@@ -23,7 +23,7 @@ a limiter that makes calls wait their turn, and it says for each call what is kn
 | Too many calls from one address | The bank's edge (AWS) blocks the address for about a day with an HTML 403 | observed |
 | A webhook the bank sends you | You must answer `200` within 5 s; the bank tries again after 60 and 600 s, then turns the webhook off | spec of `POST /personal/webhook` |
 
-The other APIs get their limits on their own guides when their crates are done. A limit
+The other APIs get their limits in their own guides, as those are written. A limit
 that is not in this table is not known, not absent: do not read silence as permission.
 
 ## One limiter for the client
@@ -35,8 +35,8 @@ call → [your code] → limiter waits its turn → request → (retry policy) �
 `IntervalLimiter` keeps a minimum interval between calls:
 
 - `IntervalLimiter::new(interval)`: one interval for every call of the client.
-- `IntervalLimiter::per_key(interval)`: a separate interval for each **key** the crate gives
-  the call. Calls without a key share one more interval.
+- `IntervalLimiter::per_key(interval)`: a separate interval for each **key** the call has.
+  Calls without a key share one more interval.
 
 What the key is depends on the call, and each call documents it:
 
@@ -46,7 +46,7 @@ What the key is depends on the call, and each call documents it:
 | Jar calls | The jar's id |
 | Client info, set webhook, rates | None: they share one interval |
 
-<Example example="monobank-personal/statements#client" />
+<Example example="monobank/statements#client" />
 
 Rules that matter:
 
@@ -71,7 +71,7 @@ the **limiter**. So:
   need a limit they share. `RateLimiter` is a trait for that: implement it on top of Redis
   or a database, and return `Error::RateLimiter` when the store is down.
 
-<Example example="monobank-personal/rates#limiter" />
+<Example example="monobank/rates#limiter" />
 
 ## Why the SDK does not run calls in parallel for you
 

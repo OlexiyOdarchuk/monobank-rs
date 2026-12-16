@@ -17,7 +17,7 @@ logs. The SDK keeps it in a `Secret`, whose `Debug` prints `***`.
 
 ## Make the client
 
-<Example example="monobank-personal/client_info#client" />
+<Example example="monobank/client_info#client" />
 
 `Client::new` never fails and does no I/O. An empty token, or one an HTTP header cannot
 carry, is reported by the first call as `Error::InvalidRequest`. The client is cheap to
@@ -26,7 +26,7 @@ starts and share it.
 
 ## Read the accounts
 
-<Example example="monobank-personal/client_info#read" />
+<Example example="monobank/client_info#read" />
 
 `client_info()` is `GET /personal/client-info`. It returns a `ClientInfo`:
 
@@ -45,7 +45,7 @@ method of the same name that gives a `Money` in the account's currency: `account
 
 ## Find the account you mean
 
-<Example example="monobank-personal/client_info#find" />
+<Example example="monobank/client_info#find" />
 
 Do not take `accounts[0]`: the order is the bank's. `ClientInfo` has lookups:
 
@@ -89,5 +89,5 @@ your accounts and jars to `url`. The rules of the bank, as the SDK documents the
 - The call is not retried. If it fails with `Error::Transport` the webhook may or may not
   be set: read `ClientInfo::web_hook_url` to know.
 
-Never act on a webhook you did not verify. The building blocks for that (the bank's key
-with rotation, deduplication, a body-size limit) are in `monobank_core::webhook`.
+Never act on a webhook you did not verify: the bank signs every event, and anyone can post
+to your URL.

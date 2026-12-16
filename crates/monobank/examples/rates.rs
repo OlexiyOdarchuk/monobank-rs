@@ -1,7 +1,7 @@
 //! Exchange rates and conversion. Needs no token.
 //!
 //! ```sh
-//! cargo run -p monobank-personal --example rates
+//! cargo run -p monobank --example rates
 //! ```
 //!
 //! The pieces between `// region: name` and `// endregion` are shown on the
@@ -9,7 +9,8 @@
 
 use std::time::{Duration, Instant};
 
-use monobank_personal::{Currency, IntervalLimiter, Money, PublicClient, Rates};
+use monobank::personal::{PublicClient, Rates};
+use monobank::{Currency, IntervalLimiter, Money};
 use tokio::sync::Mutex;
 
 // region: cache
@@ -31,7 +32,7 @@ impl RateCache {
         }
     }
 
-    async fn get(&self) -> monobank_personal::Result<Rates> {
+    async fn get(&self) -> monobank::Result<Rates> {
         // Held across the call on purpose: a second reader waits for the first one's
         // answer instead of sending its own request.
         let mut cached = self.cached.lock().await;

@@ -31,15 +31,18 @@ import Example from '~/components/Example.astro';
 
 ## Потік
 
-<Example example="monobank-personal/statements#client" />
+Потік — це `futures::Stream`. Щоб читати його через `try_next()`, додайте `futures-util`
+(`cargo add futures-util`) і `use futures_util::TryStreamExt`.
+
+<Example example="monobank/statements#client" />
 
 `Client::builder(token).rate_limiter(IntervalLimiter::per_key(60 s))` змушує клієнт чекати
 своєї черги, а не падати з 429. Ключ обмежувача для виписки — ідентифікатор рахунку, тож
 кожен рахунок має власну хвилину.
 
-<Example example="monobank-personal/statements#account" />
+<Example example="monobank/statements#account" />
 
-<Example example="monobank-personal/statements#stream" />
+<Example example="monobank/statements#stream" />
 
 Що робить `statement_stream(&account.id, from, to)`:
 
@@ -68,7 +71,7 @@ import Example from '~/components/Example.astro';
 
 ## Гроші в рядку
 
-<Example example="monobank-personal/statements#report" />
+<Example example="monobank/statements#report" />
 
 Суми задані в найменших одиницях. У якій валюті кожна з них, **не так, як каже специфікація**:
 

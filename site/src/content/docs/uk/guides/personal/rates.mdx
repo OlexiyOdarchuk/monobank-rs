@@ -29,7 +29,10 @@ import Example from '~/components/Example.astro';
 
 ## Збережіть курси
 
-<Example example="monobank-personal/rates#cache" />
+Кеш використовує `tokio::sync::Mutex`, тож увімкніть feature `sync` у tokio
+(`cargo add tokio --features sync,time`).
+
+<Example example="monobank/rates#cache" />
 
 `RateCache` тримає `Rates` і момент, коли їх отримали. Блокування свідомо утримується на
 час виклику банку: якщо коли кеш прострочений, надійде десять запитів, один із них
@@ -39,14 +42,14 @@ import Example from '~/components/Example.astro';
 
 ## Додайте обмежувач про всяк випадок
 
-<Example example="monobank-personal/rates#limiter" />
+<Example example="monobank/rates#limiter" />
 
 Якщо через помилку якийсь цикл просить курси надто часто, клієнт тепер чекає, а не
 витрачає ваш дозвіл. Див. [Ліміти запитів](/monobank-rs/uk/solutions/rate-limits/).
 
 ## Прочитайте курс
 
-<Example example="monobank-personal/rates#fetch" />
+<Example example="monobank/rates#fetch" />
 
 `rate_buy`, `rate_sell` і `rate_cross` — це `Option`: специфікація дозволяє будь-яку
 комбінацію. Це єдині числа з плаваючою комою в SDK. Не робіть із ними арифметики.
@@ -54,7 +57,7 @@ import Example from '~/components/Example.astro';
 
 ## Конвертуйте точно
 
-<Example example="monobank-personal/rates#convert" />
+<Example example="monobank/rates#convert" />
 
 `Rates::convert` дотримується таких правил, по черзі:
 

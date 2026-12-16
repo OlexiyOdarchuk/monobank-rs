@@ -1,6 +1,6 @@
 ---
 title: Вступ
-description: "Що охоплює SDK, який крейт за що відповідає і як він пов'язаний із Go SDK."
+description: "Що охоплює SDK, який feature за що відповідає і як він пов'язаний із Go SDK."
 sidebar:
   order: 1
 counterpart: start/introduction
@@ -16,21 +16,31 @@ API банку здаються простими, доки не потрапля
 Документація про це то мовчить, то помиляється. SDK бере це на себе, а цей сайт чесно
 каже, де офіційна документація банку неповна.
 
-## Крейти
+## Що додати
 
-| Крейт | Що робить |
-|---|---|
-| [`monobank-types`](https://docs.rs/monobank-types) | `Money`, `Currency` (ISO 4217), `Mcc` і `Category`. Без вводу-виводу. |
-| [`monobank-core`](https://docs.rs/monobank-core) | HTTP-транспорт, єдиний тип `Error`, повторні спроби, обмеження частоти запитів, `Secret`, будівельні блоки для вебхуків. |
-| [`monobank-personal`](https://docs.rs/monobank-personal) | Публічні ендпоїнти без токена (курси, ключ банку, банки) і персональний API з токеном (рахунки, виписки, встановлення вебхука). |
-| [`monobank-acquiring`](https://docs.rs/monobank-acquiring) | API еквайрингу: рахунки на оплату, холди, повернення, квитанції, збережені картки, підписки та інше. |
-| [`monobank-corporate`](https://docs.rs/monobank-corporate), [`monobank-business`](https://docs.rs/monobank-business), [`monobank-installment`](https://docs.rs/monobank-installment), [`monobank-openbanking`](https://docs.rs/monobank-openbanking) | API для провайдерів, corp-api для юридичних осіб, «Покупка частинами», Open Banking. |
-| [`monobank-testkit`](https://docs.rs/monobank-testkit) | Допоміжні засоби для мок-серверів, підписувачі вебхуків, тестові дані. |
-| [`monobank`](https://docs.rs/monobank) | Один крейт, що реекспортує решту за допомогою feature-ів. |
+Один крейт, `monobank`. Кожен з API банку — його модуль за feature-ом:
 
-Посібники на цьому сайті охоплюють публічні ендпоїнти та персональний API. Для решти крейтів
-починайте з довідки на docs.rs; їхні посібники додаються в міру написання. Потрібен Rust
-1.88 або новіший.
+```sh
+cargo add monobank                        # персональний API: курси, банки, рахунки, виписки
+cargo add monobank --features acquiring   # те саме, плюс еквайринг
+```
+
+| Feature | Модуль | Що охоплює |
+|---|---|---|
+| `personal` (типово) | `monobank::personal` | Публічні ендпоїнти без токена (курси, ключ банку, банки) і персональний API з токеном (рахунки, виписки, встановлення вебхука). |
+| `acquiring` | `monobank::acquiring` | Еквайринг: рахунки на оплату, холди, повернення, квитанції, збережені картки, підписки та інше. |
+| `corporate`, `business`, `installment`, `openbanking` | `monobank::corporate`, `monobank::business`, `monobank::installment`, `monobank::openbanking` | API для провайдерів, corp-api для юридичних осіб, «Покупка частинами», Open Banking. |
+| `rustls` (типово), `native-tls` | | TLS-бібліотека HTTP-клієнта. |
+| `axum` | | Готові обробники вебхуків для axum. |
+
+Те, що спільне для всіх API, лежить у корені крейта: `monobank::{Error, Result, Money,
+Currency, Mcc, Secret, RetryPolicy, IntervalLimiter, ...}`, а весь модуль про гроші — це
+`monobank::types`. Кожен модуль також реекспортує те, що потрібне його власним викликам, тож
+програмі з одним API вистачає `use monobank::personal::...`. Потрібен Rust 1.88 або новіший.
+
+Посібники на цьому сайті охоплюють публічні ендпоїнти та персональний API. Для решти API
+починайте з довідки на [docs.rs](https://docs.rs/monobank); їхні посібники додаються в міру
+написання.
 
 Якщо не знаєте, який з API банку вам потрібен, почніть зі сторінки
 [Який API обрати](/monobank-rs/uk/start/choosing-an-api/).
@@ -56,7 +66,7 @@ API банку здаються простими, доки не потрапля
 
 Цей сайт пояснює, як щось робити. Довідник кожного типу й методу генерується з коду, тому
 не може розійтися з ним, і тут його не скопійовано. Він лежить на
-[docs.rs](https://docs.rs/monobank-personal); без мережі той самий довідник збере
+[docs.rs](https://docs.rs/monobank); без мережі той самий довідник збере
 `cargo doc --open`.
 
 ## Go SDK

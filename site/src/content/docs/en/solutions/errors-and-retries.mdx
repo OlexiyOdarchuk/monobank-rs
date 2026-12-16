@@ -8,7 +8,7 @@ counterpart: solutions/errors-and-retries
 
 import Example from '~/components/Example.astro';
 
-Every call of every crate returns one error type, `Error`, so one `match` handles them all.
+Every call of every API returns one error type, `Error`, so one `match` handles them all.
 It is `#[non_exhaustive]`: new variants can come, so keep a wildcard arm. It is
 `Send + Sync + 'static` and goes into `anyhow` and the error types of web frameworks as
 it is.
@@ -46,17 +46,17 @@ there for debugging only, behind `ApiError::body()`, and may hold personal data.
 | `retry_after()` | How long the bank asked you to wait. |
 | `trace_id()` | Покупка частинами sends one; give it to the bank's support. |
 
-<Example example="monobank-personal/errors#next_step" />
+<Example example="monobank/errors#next_step" />
 
 ## What the SDK retries
 
 A request is repeated by the SDK only if **both** hold:
 
 1. **Repeating it cannot do the work twice.** A read (`GET`, `HEAD`); a call with an
-   `Idempotency-Key`; or a call its crate documents as idempotent. A `POST` that creates
+   `Idempotency-Key`; or a call whose documentation says it is idempotent. A `POST` that creates
    something (an invoice, a payment) without a key is **never** repeated: a `502` can come
    after the bank already did the work, and a second request would do it again. A
-   `DELETE` is not repeated unless its crate knows a repeat is harmless: a `502` that
+   `DELETE` is not repeated unless its documentation says a repeat is harmless: a `502` that
    comes after the bank deleted the object would be followed by a `404`, and you would see an error for
    something that worked.
 2. **The failure is temporary:** no answer at all, or HTTP 429, 500, 502, 503 or 504. Any
@@ -70,7 +70,7 @@ random time between zero and `base_delay × 2^(retry − 1)` ("full jitter", so 
 failed together do not retry together). The defaults are 3 attempts, 500 ms base and 30 s
 cap.
 
-<Example example="monobank-personal/errors#policy" />
+<Example example="monobank/errors#policy" />
 
 :::caution[The personal API sends no Retry-After]
 A 429 from it is retried like a 5xx: after about 0.5 s, then 1 s. Its window is 60 seconds,

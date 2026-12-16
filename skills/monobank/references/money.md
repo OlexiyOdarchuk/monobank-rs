@@ -1,10 +1,10 @@
-# Money, currencies and merchant categories (`monobank-types`)
+# Money, currencies and merchant categories (`monobank::types`)
 
 Money is `Money`: a whole number of minor units (`i64`) and a `Currency`. **Never `f64`.** `Money`
 has no float inside and no conversion to or from one. The bank sends `12550` for 125.50 UAH;
 `Display` prints it back with the currency's decimals.
 
-<!-- example: monobank-types/money#minor_units -->
+<!-- example: monobank/money#minor_units -->
 ```rust
 // The bank sends 12550 for 125.50 hryvnias: whole minor units (kopiyky), as an
 // integer. The currency travels next to it, as an ISO 4217 number (980).
@@ -17,7 +17,7 @@ An amount typed by a person is read with `Money::parse_major`, in integer arithm
 decimals are accepted only if they are zeros (`"1.500"`); `"1.505"` is an error. The decimal point is
 `.`; clean the text yourself.
 
-<!-- example: monobank-types/money#parse -->
+<!-- example: monobank/money#parse -->
 ```rust
 // An amount typed by a person is read digit by digit, never through a float.
 let price = Money::parse_major("149.99", Currency::UAH)?;
@@ -30,7 +30,7 @@ Not every currency has two decimals (yen 0, Bahraini dinar 3): use `Currency::de
 fixed 100. A code that is not in the table is still a valid `Currency`; withdrawn ISO codes stay as
 `#[deprecated]` constants so old statements decode.
 
-<!-- example: monobank-types/money#decimals -->
+<!-- example: monobank/money#decimals -->
 ```rust
 // Not every currency has two decimals: the yen has none, the Bahraini dinar three.
 assert_eq!(Money::parse_major("1250", Currency::JPY)?.minor(), 1250);
@@ -40,7 +40,7 @@ assert_eq!(Currency::BHD.decimals(), 3);
 Sum with `checked_add` (also `checked_sub`, `checked_mul`): overflow and mixed currencies are errors,
 never a wrong number. Keep one total per `Currency`.
 
-<!-- example: monobank-types/money#totals -->
+<!-- example: monobank/money#totals -->
 ```rust
 // One total per currency. `checked_add` fails on overflow and on mixed currencies,
 // so a wrong total cannot happen quietly.
@@ -60,12 +60,13 @@ let uah = totals.get(&Currency::UAH).ok_or("no hryvnia total")?;
 assert_eq!(uah.abs()?.to_string(), "165.50 UAH");
 ```
 
-Converting between currencies needs a rate: `Rates::convert` in `monobank-personal`.
+Converting between currencies needs a rate: `Rates::convert` in `monobank::personal`.
+`Money`, `Currency` and `Mcc` are at the root of `monobank`; the rest is in `monobank::types`.
 
 `Mcc::category` puts a merchant code into a `Category` for reports. Match with a wildcard arm:
 groups can be added, and a code outside every group is `Category::Unknown`.
 
-<!-- example: monobank-types/money#category -->
+<!-- example: monobank/money#category -->
 ```rust
 // Merchant codes (MCC) fall into groups for reports. A match needs a wildcard arm:
 // groups may be added.

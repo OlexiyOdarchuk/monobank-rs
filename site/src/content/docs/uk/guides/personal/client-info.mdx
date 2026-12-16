@@ -17,7 +17,7 @@ SDK зберігає його в `Secret`, чий `Debug` друкує `***`.
 
 ## Створіть клієнт
 
-<Example example="monobank-personal/client_info#client" />
+<Example example="monobank/client_info#client" />
 
 `Client::new` ніколи не повертає помилку й не робить вводу-виводу. Порожній токен чи такий,
 який не вміщується в HTTP-заголовок, перший виклик повідомить як `Error::InvalidRequest`.
@@ -26,7 +26,7 @@ SDK зберігає його в `Secret`, чий `Debug` друкує `***`.
 
 ## Прочитайте рахунки
 
-<Example example="monobank-personal/client_info#read" />
+<Example example="monobank/client_info#read" />
 
 `client_info()` — це `GET /personal/client-info`. Він повертає `ClientInfo`:
 
@@ -45,7 +45,7 @@ SDK зберігає його в `Secret`, чий `Debug` друкує `***`.
 
 ## Знайдіть потрібний рахунок
 
-<Example example="monobank-personal/client_info#find" />
+<Example example="monobank/client_info#find" />
 
 Не беріть `accounts[0]`: порядок визначає банк. У `ClientInfo` є пошук:
 
@@ -88,5 +88,5 @@ SDK зберігає його в `Secret`, чий `Debug` друкує `***`.
 - Виклик не повторюється автоматично. Якщо він завершився `Error::Transport`, вебхук міг
   встановитися, а міг і ні: прочитайте `ClientInfo::web_hook_url`, щоб дізнатися.
 
-Ніколи не діяйте за вебхуком, якого не перевірили. Будівельні блоки для перевірки (ключ
-банку з ротацією, усунення дублікатів, обмеження розміру тіла) лежать у `monobank_core::webhook`.
+Ніколи не діяйте за вебхуком, якого не перевірили: банк підписує кожну подію, а надіслати
+запит на вашу адресу може будь-хто.

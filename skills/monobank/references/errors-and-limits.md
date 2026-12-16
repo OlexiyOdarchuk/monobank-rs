@@ -20,7 +20,7 @@ Ukrainian). Helpers: `is_unauthorized`, `is_forbidden`, `is_not_found`, `is_rate
 code `TMR`), `is_edge_block` (an HTML 403: the bank's edge blocked the IP for about a day; never
 retry it), `retry_after`.
 
-<!-- example: monobank-personal/errors#next_step -->
+<!-- example: monobank/errors#next_step -->
 ```rust
 /// What a program should do after a call failed, once the SDK has done its own retries.
 enum Next {
@@ -63,7 +63,7 @@ with full jitter (base 500 ms, cap 30 s, 3 attempts). A longer wait than the cap
 the error comes back with `retry_after()`. The personal API sends no `Retry-After`, so its 429 is
 retried after about 0.5 s and 1 s, which does not outwait its 60 s window: use a limiter.
 
-<!-- example: monobank-personal/errors#policy -->
+<!-- example: monobank/errors#policy -->
 ```rust
 // The defaults are 3 attempts, 500 ms base delay, 30 s cap. Spelled out here; change
 // what your program needs. `RetryPolicy::none()` turns the SDK's retries off.
@@ -97,7 +97,7 @@ one interval). It is asked once per call, not per retry. Make one client per tok
 clones share the limiter. To share a limit between different clients, wrap the limiter in an `Arc`.
 For several processes implement `RateLimiter` over Redis or a database.
 
-<!-- example: monobank-personal/rates#limiter -->
+<!-- example: monobank/rates#limiter -->
 ```rust
 // A safety net on top of the cache: if some loop asks too often, the client waits
 // instead of the bank answering HTTP 429 (and, for a flood, blocking the address).

@@ -23,13 +23,13 @@ Rules, whichever framework you use:
 ## What the SDK gives you
 
 - `Client::set_webhook` (personal): registers your `https` URL; see `personal.md`.
-- `monobank_core::webhook`: the building blocks a receiver is made from. `KeyCache` holds the
-  bank's public key and refreshes it when `X-Key-Id` changes, at most once per 30 s, so forged
-  requests cannot make you call the bank. `Deduper` and `MemoryDeduper` record handled events
-  (in-memory state is lost on restart: use your own `Deduper` over a database in production).
-  `check_body_size`, `Delivery` and `WebhookError` (its `status()` is the HTTP status to answer:
-  signature 401, bad body 400, too large 413, key or deduper unavailable 503, handler failed 500).
-- Ready-made receivers for a web framework: look in `cargo doc -p monobank-personal` and
-  `cargo doc -p monobank-acquiring` for a `webhook` module before you write one. Use only what you
-  find there. If there is none, build the receiver from the parts above and do not invent an API.
+- Ready-made receivers for a web framework are behind the `axum` feature of `monobank`. Look in
+  `cargo doc -p monobank --all-features` for a `webhook` module in `monobank::personal` and
+  `monobank::acquiring` before you write one. Use only what you find there, and do not invent an
+  API. If there is none for your API or framework, say so and build the receiver by hand with the
+  rules above.
+- A receiver must read the bank's public key (and refresh it when `X-Key-Id` changes, at most once
+  per 30 s, so forged requests cannot make you call the bank), check the signature over the exact
+  body bytes, limit the body size, and record handled events. In-memory records are lost on
+  restart: use a database in production.
 - Acquiring signs its webhooks with ECDSA (P-256) and has its own bank key (`Client::pubkey`).

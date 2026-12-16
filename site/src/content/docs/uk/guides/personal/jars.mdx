@@ -31,7 +31,7 @@ import Example from '~/components/Example.astro';
 
 ## Знайдіть довгий ідентифікатор
 
-<Example example="monobank-personal/jar_progress#resolve" />
+<Example example="monobank/jar_progress#resolve" />
 
 `ShortJarId::from_link` приймає звичні форми (`https://send.monobank.ua/jar/<id>`, старіший
 `https://send.monobank.ua/<id>`, з параметрами запиту чи кінцевою косою рискою або без них),
@@ -40,19 +40,19 @@ import Example from '~/components/Example.astro';
 
 ## Покажіть прогрес
 
-<Example example="monobank-personal/jar_progress#progress" />
+<Example example="monobank/jar_progress#progress" />
 
 `jar.amount()` і `jar.goal()` — це `Money`; `goal()` дорівнює `None` для банки без мети.
 Відсоток рахуйте цілими числами, як тут:
 
-<Example example="monobank-personal/jar_progress#percent" />
+<Example example="monobank/jar_progress#percent" />
 
 Опитуйте так часто, як спливає ваш кеш, раз на хвилину-дві, **а не на кожного відвідувача**:
 інакше сторінку, яку відкриває багато людей, довелося б опитувати для кожної з них.
 
 ## Коли щось іде не так
 
-<Example example="monobank-personal/jar_progress#failures" />
+<Example example="monobank/jar_progress#failures" />
 
 - **Невідомий довгий ідентифікатор** дає HTTP **400** з `errCode` `DEFAULT_ERROR` і
   `errText` `invalid alias`, а не 404 (спостерігали 2026-12-16). Банку видалили, або

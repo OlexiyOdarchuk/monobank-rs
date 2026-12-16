@@ -14,7 +14,7 @@ import Example from '~/components/Example.astro';
 
 ```sh
 cargo new monobank-demo && cd monobank-demo
-cargo add monobank-personal
+cargo add monobank
 cargo add tokio --features macros,rt-multi-thread
 ```
 
@@ -27,7 +27,7 @@ SDK асинхронний і потребує середовища викона
 
 Курси валют банку публічні.
 
-<Example example="monobank-personal/quick_start#program" />
+<Example example="monobank/quick_start#program" />
 
 ```sh
 cargo run
@@ -52,8 +52,8 @@ export MONO_TOKEN=...      # не кладіть його в git: додайте
 
 Тепер прочитайте свої рахунки:
 
-<Example example="monobank-personal/client_info#client" />
-<Example example="monobank-personal/client_info#read" />
+<Example example="monobank/client_info#client" />
+<Example example="monobank/client_info#read" />
 
 Банк дозволяє цей запит раз на 60 секунд, тож зберігайте відповідь, а не питайте знову.
 Повний посібник: [Дані клієнта й рахунки](/monobank-rs/uk/guides/personal/client-info/).

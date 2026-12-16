@@ -1,0 +1,105 @@
+---
+title: Використання з ШІ
+description: "Дайте своєму ШІ-асистентові правила для інтеграцій із monobank: Agent Skill, фрагмент для AGENTS.md і llms.txt."
+sidebar:
+  order: 1
+counterpart: use-with-ai
+---
+
+Багато інтеграцій тепер пишуть з асистентом (Claude Code, Codex, Cursor, Copilot).
+Асистент, що вгадує з пам'яті, пише застарілий або хибний код: числа з комою для грошей,
+жодної перевірки підпису вебхука, токен у логах, цикл, що смикає банк щосекунди. Цей SDK
+постачає те, що потрібно асистентові, у формах, які асистенти вже читають.
+
+## Agent Skill
+
+У репозиторії є skill у відкритому форматі [Agent Skills](https://agentskills.io): тека з
+`SKILL.md` і `references/`. Claude Code та інші асистенти, що читають цей формат,
+завантажують `SKILL.md`, коли ваша задача стосується monobank, а за подробицями читають
+довідкові файли.
+
+У ньому:
+
+- який feature і модуль крейта `monobank` для якої задачі та точка входу кожного;
+- правила, у яких легко помилитися: гроші в найменших одиницях і ніколи не `f64`, кожен
+  вебхук перевірений, жодних токенів і персональних даних у логах, ліміти банку, повторні
+  спроби й ідемпотентність;
+- довідкові файли, по одному на галузь (персональний API, вебхуки, помилки й ліміти,
+  гроші), з робочими прикладами. Приклади — ті самі файли, що й у посібниках, і CI їх
+  компілює.
+
+### Встановлення
+
+Виконайте в корені свого проєкту. Для Claude Code skill кладеться в `.claude/skills/`:
+
+```sh
+mkdir -p .claude/skills && curl -sfL https://codeload.github.com/OlexiyOdarchuk/monobank-rs/tar.gz/refs/heads/main | tar -xz --strip-components=2 -C .claude/skills monobank-rs-main/skills/monobank
+```
+
+Для асистентів, що читають `.agents/skills/` (Codex та інші), та сама команда з цією текою:
+
+```sh
+mkdir -p .agents/skills && curl -sfL https://codeload.github.com/OlexiyOdarchuk/monobank-rs/tar.gz/refs/heads/main | tar -xz --strip-components=2 -C .agents/skills monobank-rs-main/skills/monobank
+```
+
+Потрібні лише `curl` і `tar` (обидва є в Linux, macOS і нових версіях Windows).
+
+Або [завантажте zip](/monobank-rs/monobank-skill.zip), який сайт збирає з тих самих
+файлів, і розпакуйте його в `.claude/skills/` чи `.agents/skills/`. У ньому одна тека,
+`monobank/`.
+
+### Як тримати актуальним
+
+Команда ставить skill із гілки `main`, тож він відповідає найновішому коду. Щоб він
+відповідав версії бібліотеки, від якої ви залежите, візьміть тег цієї версії:
+замініть `refs/heads/main` на `refs/tags/v0.1.0`, а `monobank-rs-main` на
+`monobank-rs-0.1.0`. Щоб оновити, видаліть `.claude/skills/monobank` і виконайте команду
+знову, щоб файл, видалений в оригіналі, не лишився.
+
+### Перевірка
+
+Skill перевіряється в CI відносно коду. `scripts/check-skill.mjs` падає, коли метод чи тип,
+названий у skill, не існує в крейтах, і коли блок коду відрізняється від прикладу, з якого
+його взято. Skill усе одно може на день відстати, і він не замінює читання повідомлень
+компілятора.
+
+## Для асистентів, що не завантажують skill
+
+Покладіть п'ять рядків у `AGENTS.md` свого проєкту (або `CLAUDE.md`, або файл правил вашого
+інструмента):
+
+```md
+## monobank
+This project calls the monobank APIs through monobank-rs: the `monobank` crate (`cargo add monobank`), `monobank::personal::...`.
+Read https://olexiyodarchuk.github.io/monobank-rs/llms.txt (or .claude/skills/monobank/SKILL.md) before writing code against it.
+Money is `Money` (integer minor units), never `f64`. Verify every webhook. Never log tokens or personal data.
+Respect the bank's limits (personal API: one call per 60 s): use the SDK's rate limiter and retry policy, not your own loops.
+Do not guess names: look them up in the docs or the source.
+```
+
+Фрагмент англійською навмисно: так його однаково добре читають усі асистенти й моделі.
+
+## Для асистентів, що читають вебсторінки
+
+Цей сайт публікує свої англійські сторінки як простий текст, для асистентів та інструментів,
+що підтягують сторінку в свій контекст:
+
+| Файл | Що це |
+|---|---|
+| [`llms.txt`](/monobank-rs/llms.txt) | Коротка мапа документації |
+| [`llms-small.txt`](/monobank-rs/llms-small.txt) | Стислий варіант без другорядного вмісту |
+| [`llms-full.txt`](/monobank-rs/llms-full.txt) | Усі сторінки |
+
+Вони збираються з тих самих сторінок, що ви читаєте тут, тож не можуть від них розійтися.
+Довідник кожного типу й методу генерується з коду (на [docs.rs](https://docs.rs/monobank)
+або `cargo doc` без мережі); за іменами та сигнатурами асистентам варто читати його.
+
+## Кілька звичок, що допомагають
+
+- **Ніколи не вставляйте справжній токен у чат.** Покладіть його в середовище (`MONO_TOKEN`)
+  і хай програма читає його звідти.
+- **Просіть приклад, а не переписування.** Приклади в `crates/monobank/examples/` компілюються.
+  Попросіть асистента почати з того, що найближчий до вашої задачі.
+- **Запускайте перевірки.** `cargo clippy` і тести одразу ловлять вигаданий метод; хибний
+  ліміт чи пропущену перевірку підпису вони не ловлять, тож частину коду, що стосується
+  грошей і вебхуків, прочитайте самі.

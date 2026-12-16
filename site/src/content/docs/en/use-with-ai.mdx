@@ -20,7 +20,7 @@ your task touches monobank, and read the references when they need details.
 
 It holds:
 
-- which crate for which task, and the entry point of each;
+- which feature and module of the `monobank` crate for which task, and the entry point of each;
 - the rules that are easy to get wrong: money in minor units and never `f64`, every
   webhook verified, no tokens or personal data in logs, the bank's limits, retries and
   idempotency;
@@ -35,9 +35,13 @@ Run it in the root of your project. For Claude Code, the skill goes to `.claude/
 mkdir -p .claude/skills && curl -sfL https://codeload.github.com/OlexiyOdarchuk/monobank-rs/tar.gz/refs/heads/main | tar -xz --strip-components=2 -C .claude/skills monobank-rs-main/skills/monobank
 ```
 
-For other assistants that read `.agents/skills/`, change the folder in two places:
-`.agents/skills`. It needs only `curl` and `tar` (both ship with Linux, macOS and recent
-Windows).
+For assistants that read `.agents/skills/` (Codex and others), the same command with that folder:
+
+```sh
+mkdir -p .agents/skills && curl -sfL https://codeload.github.com/OlexiyOdarchuk/monobank-rs/tar.gz/refs/heads/main | tar -xz --strip-components=2 -C .agents/skills monobank-rs-main/skills/monobank
+```
+
+It needs only `curl` and `tar` (both ship with Linux, macOS and recent Windows).
 
 Or [download the zip](/monobank-rs/monobank-skill.zip), which the site builds from the same
 files, and unpack it into `.claude/skills/` or `.agents/skills/`. It holds one folder,
@@ -65,7 +69,7 @@ tool):
 
 ```md
 ## monobank
-This project calls the monobank APIs through monobank-rs (crates `monobank-*`).
+This project calls the monobank APIs through monobank-rs: the `monobank` crate (`cargo add monobank`), `monobank::personal::...`.
 Read https://olexiyodarchuk.github.io/monobank-rs/llms.txt (or .claude/skills/monobank/SKILL.md) before writing code against it.
 Money is `Money` (integer minor units), never `f64`. Verify every webhook. Never log tokens or personal data.
 Respect the bank's limits (personal API: one call per 60 s): use the SDK's rate limiter and retry policy, not your own loops.
@@ -84,14 +88,14 @@ page into their context:
 | [`llms-full.txt`](/monobank-rs/llms-full.txt) | Every page |
 
 They are built from the same pages you read here, so they cannot drift from them. The
-reference of every type and method is generated from the code (on [docs.rs](https://docs.rs/monobank-personal),
+reference of every type and method is generated from the code (on [docs.rs](https://docs.rs/monobank),
 or `cargo doc` offline); assistants should read that for names and signatures.
 
 ## A few habits that help
 
 - **Never paste a real token into a chat.** Put it in the environment (`MONO_TOKEN`) and let
   the program read it.
-- **Ask for the example, not a rewrite.** The examples in `crates/*/examples/` compile. Ask the
+- **Ask for the example, not a rewrite.** The examples in `crates/monobank/examples/` compile. Ask the
   assistant to start from the one closest to your task.
 - **Run the checks.** `cargo clippy` and the tests catch an invented method at once; a wrong
   limit or a missing signature check they do not catch, so read the part of the code that

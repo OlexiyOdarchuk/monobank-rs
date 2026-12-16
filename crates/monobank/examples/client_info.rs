@@ -1,14 +1,15 @@
 //! Your accounts and balances, with a personal token.
 //!
 //! ```sh
-//! MONO_TOKEN=... cargo run -p monobank-personal --example client_info
+//! MONO_TOKEN=... cargo run -p monobank --example client_info
 //! ```
 //!
 //! Get a token at <https://api.monobank.ua/>. The program prints the kind, currency and
 //! balance of each account and nothing that identifies you: no name, id, IBAN or card
 //! number. Keep it that way in your own programs; logs outlive the accounts.
 
-use monobank_personal::{Client, Currency};
+use monobank::Currency;
+use monobank::personal::Client;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

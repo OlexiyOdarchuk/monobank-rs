@@ -29,7 +29,10 @@ everybody from it.**
 
 ## Keep the rates
 
-<Example example="monobank-personal/rates#cache" />
+The cache uses `tokio::sync::Mutex`, so turn on the `sync` feature of tokio
+(`cargo add tokio --features sync,time`).
+
+<Example example="monobank/rates#cache" />
 
 `RateCache` holds the `Rates` and the moment they were fetched. The lock is held across
 the call to the bank on purpose: if ten requests arrive when the cache has expired, one of
@@ -39,14 +42,14 @@ Put one of these in your application state (an `Arc<RateCache>`), not one per re
 
 ## Add a limiter as a safety net
 
-<Example example="monobank-personal/rates#limiter" />
+<Example example="monobank/rates#limiter" />
 
 If a bug makes some loop ask for rates too often, the client now waits instead of
 spending your allowance. See [Rate limits](/monobank-rs/en/solutions/rate-limits/).
 
 ## Read a rate
 
-<Example example="monobank-personal/rates#fetch" />
+<Example example="monobank/rates#fetch" />
 
 `rate_buy`, `rate_sell` and `rate_cross` are `Option`s: the spec allows any combination.
 They are the only floats in the SDK. Do not do arithmetic with them. Convert with
@@ -54,7 +57,7 @@ They are the only floats in the SDK. Do not do arithmetic with them. Convert wit
 
 ## Convert exactly
 
-<Example example="monobank-personal/rates#convert" />
+<Example example="monobank/rates#convert" />
 
 `Rates::convert` follows these rules, in order:
 

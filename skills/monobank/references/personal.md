@@ -1,8 +1,9 @@
-# Personal API and public endpoints (`monobank-personal`)
+# Personal API and public endpoints (`monobank::personal`)
 
-Everything here is in the crate `monobank-personal`. It re-exports `Money`, `Currency`, `Mcc`,
-`Error`, `ApiError`, `IntervalLimiter`, `RetryPolicy`, `Secret` and `jiff::Timestamp`, so most
-programs need no other SDK crate. Examples are in `crates/monobank-personal/examples/`.
+Everything here is in the module `monobank::personal` (feature `personal`, on by default) of the one
+crate `monobank`. Items shared with the other APIs are at the root: `monobank::{Error, Result, Money,
+Currency, Mcc, IntervalLimiter, RetryPolicy, Secret}`. The module also has `Timestamp`
+(`jiff::Timestamp`). Examples are in `crates/monobank/examples/`.
 
 | Task | Client | Call |
 |---|---|---|
@@ -22,7 +23,7 @@ the environment (`MONO_TOKEN`), never from the source.
 The bank updates the table at most once in 5 minutes and answers frequent calls with 429, so keep
 the `Rates` for 5 minutes and put a limiter on the client.
 
-<!-- example: monobank-personal/rates#cache -->
+<!-- example: monobank/rates#cache -->
 ```rust
 /// The bank's rates, shared by the whole program: one call to the bank per 5 minutes,
 /// however many readers there are.
@@ -42,7 +43,7 @@ impl RateCache {
         }
     }
 
-    async fn get(&self) -> monobank_personal::Result<Rates> {
+    async fn get(&self) -> monobank::Result<Rates> {
         // Held across the call on purpose: a second reader waits for the first one's
         // answer instead of sending its own request.
         let mut cached = self.cached.lock().await;
@@ -61,7 +62,7 @@ impl RateCache {
 Most currencies are quoted against the hryvnia: ask for `pair(Currency::USD, Currency::UAH)`.
 `rate_buy`, `rate_sell`, `rate_cross` are the only floats in the SDK; do not compute with them.
 
-<!-- example: monobank-personal/rates#convert -->
+<!-- example: monobank/rates#convert -->
 ```rust
 // 100.00 US dollars, as 10000 cents: the amount is an integer.
 let dollars = Money::new(10_000, Currency::USD);
@@ -86,7 +87,7 @@ and keep it, then poll `by_long_id`. An unknown long id answers HTTP 400 `invali
 `send.monobank.ua` can send an error with HTTP 200 (the SDK reports it as an `ApiError`).
 Never show `owner_name` or `owner_icon` without the owner's consent.
 
-<!-- example: monobank-personal/jar_progress#resolve -->
+<!-- example: monobank/jar_progress#resolve -->
 ```rust
 /// The long id of the jar behind a share link. Call it once per link and keep the
 /// result: `send.monobank.ua` has the tightest limits of the bank's hosts.
@@ -100,7 +101,7 @@ async fn long_id_of(
 }
 ```
 
-<!-- example: monobank-personal/jar_progress#progress -->
+<!-- example: monobank/jar_progress#progress -->
 ```rust
 // As often as your cache expires (every minute or two), not once per visitor.
 match client.by_long_id(&long_id).await {
@@ -129,7 +130,7 @@ One call per 60 s: keep the answer. Pick accounts by what you know (`accounts_by
 `account_by_iban`, `account`), not by position. Amounts are minor units; the methods
 `balance()` and `credit_limit()` give `Money`.
 
-<!-- example: monobank-personal/client_info#read -->
+<!-- example: monobank/client_info#read -->
 ```rust
 // The bank allows one call per 60 seconds: keep `info` instead of asking again.
 let info = client.client_info().await?;
@@ -156,7 +157,7 @@ per call; at most 500 rows per answer, newest first, older rows dropped without 
 the spec is wrong); `amount_in(account_currency)` and `balance_in(..)` are in the account's.
 `description`, `comment`, `counter_name`, `counter_iban` are personal data.
 
-<!-- example: monobank-personal/statements#client -->
+<!-- example: monobank/statements#client -->
 ```rust
 // The bank allows one statement call per account per minute. With this limiter the
 // client waits its turn instead of failing with HTTP 429. The statement stream also
@@ -166,11 +167,11 @@ let client = Client::builder(std::env::var("MONO_TOKEN")?)
     .build()?;
 ```
 
-<!-- example: monobank-personal/statements#stream -->
+<!-- example: monobank/statements#stream -->
 ```rust
 // Any period works: the stream cuts it into windows of at most 31 days, newest
 // first, and asks again when a window holds more than the 500 rows one answer has.
-let from = Timestamp::now() - SignedDuration::from_hours(30 * 24);
+let from = Timestamp::now() - Duration::from_secs(30 * 24 * 3600);
 let rows = client.statement_stream(&account.id, from, None);
 let mut rows = std::pin::pin!(rows);
 

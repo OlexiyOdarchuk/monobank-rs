@@ -12,7 +12,7 @@
 //    exactly that region of crates/<crate>/examples/<file>.rs (the files CI compiles, and the
 //    same regions the site shows). So code in the skill always builds.
 // 3. Every name in `inline code` that looks like an item of the SDK (`Type::method`,
-//    `monobank_x::path`, `.method(..)`, `snake_case_name`, `CamelCaseType`) is defined in the
+//    `monobank::personal::path`, `.method(..)`, `snake_case_name`, `CamelCaseType`) is defined in the
 //    source of crates/*/src. A name that does not exist fails the check. Names of other
 //    libraries (std, tokio, jiff, ...) are allowed by the lists below.
 // 4. Links to files inside the skill exist.
@@ -83,6 +83,9 @@ for (const crate of readdirSync(join(root, 'crates'))) {
       for (const m of line.matchAll(/\b(?:fn|struct|enum|trait|type|const|static|mod|union)\s+([A-Za-z_]\w*)/g)) {
         defined.add(m[1]);
       }
+      // `pub use some_crate as name;` makes `name` a module of the facade.
+      const alias = /^\s*pub use .* as ([A-Za-z_]\w*)\s*;/.exec(line);
+      if (alias) defined.add(alias[1]);
       // `pub name:` fields, and variants of enums and of `string_enum!`.
       const field = /^\s*pub(?:\([^)]*\))?\s+([a-z_]\w*)\s*:/.exec(line);
       if (field) defined.add(field[1]);
@@ -130,7 +133,14 @@ function checkFrontMatter(file, text) {
 function checkInline(file, lineNo, span) {
   // Environment variables, headers, JSON names, versions, paths and the like are not Rust.
   if (/^[A-Z0-9_]+$/.test(span) || /[\s/-]/.test(span.replace(/\(.*$/s, '')) && !/::|\./.test(span)) return;
-  // Paths: Type::member, monobank_x::module::Item.
+  // Brace groups: `monobank::{Error, Money, ...}`. Each name in them must exist.
+  for (const m of span.matchAll(/(?:^|[^\w])([A-Za-z_]\w*)::\{([^}]*)\}/g)) {
+    if (EXTERNAL_ROOTS.has(m[1])) continue;
+    for (const name of m[2].split(',').map((n) => n.trim()).filter((n) => /^[A-Za-z_]\w*$/.test(n))) {
+      if (!known(name)) fail(file, lineNo, `\`${span}\`: "${name}" is not defined in crates/*/src`);
+    }
+  }
+  // Paths: Type::member, monobank::personal::Item.
   for (const m of span.matchAll(/[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+/g)) {
     const segments = m[0].split('::');
     if (EXTERNAL_ROOTS.has(segments[0])) continue;

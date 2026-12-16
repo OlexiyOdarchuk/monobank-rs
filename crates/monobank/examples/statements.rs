@@ -1,7 +1,7 @@
 //! Spending by category for the last 30 days, from a statement.
 //!
 //! ```sh
-//! MONO_TOKEN=... cargo run -p monobank-personal --example statements
+//! MONO_TOKEN=... cargo run -p monobank --example statements
 //! ```
 //!
 //! Reads the statement of your first hryvnia account and prints the total per merchant
@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use futures_util::TryStreamExt;
-use jiff::SignedDuration;
-use monobank_personal::{Client, Currency, Error, IntervalLimiter, Money, Timestamp};
+use monobank::personal::{Client, Timestamp};
+use monobank::{Currency, Error, IntervalLimiter, Money};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -37,7 +37,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // region: stream
     // Any period works: the stream cuts it into windows of at most 31 days, newest
     // first, and asks again when a window holds more than the 500 rows one answer has.
-    let from = Timestamp::now() - SignedDuration::from_hours(30 * 24);
+    let from = Timestamp::now() - Duration::from_secs(30 * 24 * 3600);
     let rows = client.statement_stream(&account.id, from, None);
     let mut rows = std::pin::pin!(rows);
 

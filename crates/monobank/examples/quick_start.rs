@@ -2,11 +2,12 @@
 //! Needs no token.
 //!
 //! ```sh
-//! cargo run -p monobank-personal --example quick_start
+//! cargo run -p monobank --example quick_start
 //! ```
 
 // region: program
-use monobank_personal::{Currency, Money, PublicClient};
+use monobank::personal::PublicClient;
+use monobank::{Currency, Money};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

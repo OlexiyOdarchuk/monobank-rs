@@ -1,14 +1,15 @@
 //! Money and currencies: whole minor units, no floats.
 //!
 //! ```sh
-//! cargo run -p monobank-types --example money
+//! cargo run -p monobank --example money
 //! ```
 //!
 //! Needs no network. Every claim below is an `assert`, so running it checks them.
 
 use std::collections::HashMap;
 
-use monobank_types::{Category, Currency, Mcc, Money, MoneyError};
+use monobank::types::{Category, MoneyError};
+use monobank::{Currency, Mcc, Money};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // region: minor_units

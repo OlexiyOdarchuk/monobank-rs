@@ -1,7 +1,7 @@
 //! What to do after a failed call.
 //!
 //! ```sh
-//! cargo run -p monobank-personal --example errors
+//! cargo run -p monobank --example errors
 //! ```
 //!
 //! Makes one call to the public rates endpoint and shows what it would do on each kind
@@ -10,7 +10,8 @@
 
 use std::time::Duration;
 
-use monobank_personal::{Error, PublicClient, RetryPolicy};
+use monobank::personal::PublicClient;
+use monobank::{Error, RetryPolicy};
 
 // region: next_step
 /// What a program should do after a call failed, once the SDK has done its own retries.

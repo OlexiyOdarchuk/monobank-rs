@@ -1,14 +1,14 @@
 //! The progress of a public jar, without a token.
 //!
 //! ```sh
-//! cargo run -p monobank-personal --example jar_progress -- https://send.monobank.ua/jar/<id>
+//! cargo run -p monobank --example jar_progress -- https://send.monobank.ua/jar/<id>
 //! ```
 //!
 //! Prints the jar's name, balance and goal. The owner's name and picture are never
 //! printed: they are personal data.
 
-use monobank_personal::Error;
-use monobank_personal::jar::{JarClient, LongJarId, ShortJarId};
+use monobank::Error;
+use monobank::personal::jar::{JarClient, LongJarId, ShortJarId};
 
 // region: percent
 /// How much of the goal is reached, in whole percent, at most 100: for a progress bar.

@@ -32,7 +32,7 @@ per link and store it, then poll the balance with the long id.**
 
 ## Find the long id
 
-<Example example="monobank-personal/jar_progress#resolve" />
+<Example example="monobank/jar_progress#resolve" />
 
 `ShortJarId::from_link` accepts the usual forms (`https://send.monobank.ua/jar/<id>`, the
 older `https://send.monobank.ua/<id>`, with or without a query or a trailing slash) and
@@ -41,19 +41,19 @@ link. `JarPage::long_jar_id` is `None` when the link leads to something that is 
 
 ## Show the progress
 
-<Example example="monobank-personal/jar_progress#progress" />
+<Example example="monobank/jar_progress#progress" />
 
 `jar.amount()` and `jar.goal()` are `Money`; `goal()` is `None` for a jar without a goal.
 Compute the percentage with integers, as here:
 
-<Example example="monobank-personal/jar_progress#percent" />
+<Example example="monobank/jar_progress#percent" />
 
 Poll as often as your cache expires, every minute or two, **not once per visitor**: a
 page that many people open would otherwise call the bank for each of them.
 
 ## When it fails
 
-<Example example="monobank-personal/jar_progress#failures" />
+<Example example="monobank/jar_progress#failures" />
 
 - **An unknown long id** answers HTTP **400** with `errCode` `DEFAULT_ERROR` and
   `errText` `invalid alias`, not 404 (observed on 2026-12-16). The jar was deleted, or

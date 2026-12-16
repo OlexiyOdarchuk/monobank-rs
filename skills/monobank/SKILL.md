@@ -9,23 +9,32 @@ An unofficial async Rust SDK for the monobank APIs. Not made by monobank. Docs:
 <https://olexiyodarchuk.github.io/monobank-rs/> (`llms.txt` there has every page as text).
 The API reference of each item is `cargo doc` / docs.rs. **Do not guess names: look them up.**
 
-Install with `cargo add monobank-personal` (or the crate for your task, below). Reference:
-<https://docs.rs/monobank-personal>.
+Add **one** crate, `monobank`; each API is a module behind a feature:
 
-## Which crate
+```sh
+cargo add monobank                        # personal (default): rates, jars, accounts, statements
+cargo add monobank --features acquiring   # also acquiring
+```
 
-| Task | Crate | Entry point |
+Write `use monobank::personal::...` / `use monobank::acquiring::...`. Items every API shares are at
+the root: `monobank::{Error, Result, Money, Currency, Mcc, Secret, RetryPolicy, IntervalLimiter}`,
+plus `monobank::types`. Do not add the smaller `monobank-*` crates it is built from. Reference:
+<https://docs.rs/monobank>.
+
+## Which module
+
+| Task | Feature | Entry point |
 |---|---|---|
-| Exchange rates, convert amounts (no token) | `monobank-personal` | `PublicClient::rates`, `Rates::convert` |
-| A public jar's balance and goal (no token) | `monobank-personal` | `jar::JarClient::by_long_id` |
-| My accounts, balances, statements (personal token) | `monobank-personal` | `Client::client_info`, `Client::statement_stream` |
-| Take card payments (merchant token) | `monobank-acquiring` | `Client::create_invoice`, `Client::invoice_status` |
-| Money, currencies, merchant categories | `monobank-types` | `Money`, `Currency`, `Mcc` |
-| Errors, retries, limiter, secrets, webhook parts | `monobank-core` | `Error`, `RetryPolicy`, `IntervalLimiter`, `Secret` |
+| Exchange rates, convert amounts (no token) | `personal` | `monobank::personal::PublicClient::rates`, `Rates::convert` |
+| A public jar's balance and goal (no token) | `personal` | `monobank::personal::jar::JarClient::by_long_id` |
+| My accounts, balances, statements (personal token) | `personal` | `Client::client_info`, `Client::statement_stream` |
+| Take card payments (merchant token) | `acquiring` | `monobank::acquiring::Client::create_invoice`, `Client::invoice_status` |
+| Money, currencies, merchant categories | always | `monobank::{Money, Currency, Mcc}`, `monobank::types` |
+| Errors, retries, limiter, secrets | always | `monobank::{Error, RetryPolicy, IntervalLimiter, Secret}` |
 
-This skill covers the crates in the table. For `monobank-corporate`, `-business`, `-installment`,
-`-openbanking`, `-testkit` and the `monobank` facade, read the crate's own docs (`cargo doc`) first and
-use only names you find there: never invent an API for them.
+This skill covers what the table lists. For the `corporate`, `business`, `installment` and
+`openbanking` features read the docs of their module (`cargo doc -p monobank --all-features`) first
+and use only names you find there: never invent an API for them.
 
 ## Rules that are easy to get wrong
 
@@ -59,9 +68,9 @@ use only names you find there: never invent an API for them.
 
 ## Verify before you answer
 
-- Every name you use exists: `cargo doc -p monobank-personal --open`, or grep the crate. If a
+- Every name you use exists: `cargo doc -p monobank --all-features --open`, or grep the source. If a
   method is not in the references, check the source before using it.
-- Code you show compiles: copy from `crates/*/examples/` (`rates`, `jar_progress`, `client_info`,
+- Code you show compiles: copy from `crates/monobank/examples/` (`rates`, `jar_progress`, `client_info`,
   `statements`, `errors`, `money`), do not rewrite from memory.
 - A live example needs `MONO_TOKEN` in the environment and prints no personal data.
 
