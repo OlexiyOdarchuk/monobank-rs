@@ -130,8 +130,8 @@ pub enum Error {
     #[error("the client-side rate limiter failed")]
     RateLimiter(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
 
-    /// A webhook [`Deduper`](crate::webhook::Deduper) could not say whether a webhook
-    /// is new (its store is unreachable, say). The SDK's
+    /// A webhook [`Deduper`](crate::webhook::Deduper) could not claim, confirm or
+    /// release a webhook (its store is unreachable, say). The SDK's
     /// [`MemoryDeduper`](crate::webhook::MemoryDeduper) never returns it; your own
     /// deduper puts its error inside.
     #[error("the webhook deduper failed")]

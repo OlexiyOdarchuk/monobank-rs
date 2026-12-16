@@ -348,38 +348,57 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   nor keep the key from being fetched (no background task needed). A fetch still running
   after a whole interval is given up and replaced; one that panicked is cleared, so the
   next allowed refresh starts anew.
-- `trait Deduper { fn first_seen(&self, key: &str) -> BoxFuture<Result<bool>>; fn
-  forget(&self, key: &str) -> BoxFuture<Result<()>> }`: `first_seen` checks and
-  records in one step (two concurrent deliveries are not both processed); `forget`
-  undoes it when the user's handler fails, so the bank's redelivery is processed and not
-  taken for a duplicate (go-monobank-sdk records only after success for the same
-  reason). A store failure is `Error::Deduper`, answered 503. `MemoryDeduper` (bounded,
-  default 10 000 keys, oldest evicted first). Documented: in-memory loses state on
-  restart; use a persistent one in production.
+- `trait Deduper { fn claim(&self, key: &str, lease: Duration) -> BoxFuture<Result<Claim>>;
+  fn confirm(&self, key: &str) -> BoxFuture<Result<()>>; fn release(&self, key: &str)
+  -> BoxFuture<Result<()>> }` (maintainer, 2026-12-16, #61). A claim is a lease: a free
+  key (absent, released, or its lease ran out) becomes "in progress" until now + lease
+  and `claim` returns `Claim::Claimed`, in one step, so two concurrent deliveries are
+  not both processed. An unexpired claim returns `Claim::InProgress` (answered 503, the
+  bank retries); a confirmed key returns `Claim::Done` (a `Duplicate`, answered 200).
+  On success the receiver `confirm`s (the key is done for the deduper's window), on
+  failure it `release`s (only an in-progress key is freed; a done key stays done). A
+  claim nobody confirms or releases (crash, dropped future) runs out with its lease,
+  so the bank's redelivery is processed and the event is not lost. The lease is the
+  receiver's (`DEFAULT_LEASE` 30 s, `dedup_lease` on the builder): longer than a
+  handler takes, shorter than the bank's first redelivery (60 s). The dedup window is
+  the deduper's: `MemoryDeduper` is bounded by count (default 10 000 keys, oldest
+  claim evicted first, leases measured on tokio's clock, expired ones found on access,
+  no background task); a persistent one keeps done keys for a time (Redis `SET NX PX
+  lease` for the claim, `SET done EX window` for the confirm, delete-if-in-progress for
+  the release), which is how the relay's 24 h `max_event_age` window fits (#55). A store
+  failure is `Error::Deduper`, answered 503. Documented: in-memory loses state on
+  restart; use a persistent one in production. go-monobank-sdk instead serialises
+  deliveries per id in one process and records only after success.
 - Body limit: `DEFAULT_MAX_BODY_BYTES` (1 MiB), `check_body_size`.
 - `Delivery<T>` (`New(T)`, `Duplicate`) and `WebhookError` with `status()`: signature
   401, invalid body 400, too large 413, key unavailable or deduper failed 503, handler
   failed 500. `InvalidBody` never quotes the body in `Display`/`Debug`.
   `KeyUnavailable::new()` lets a receiver answer 503 itself: for a webhook that names a
   key it could not fetch yet, or when it stopped waiting for the fetch.
+  `WebhookError::InProgress` (503): another delivery holds the event's claim.
 
 - `trait DedupKey { fn dedup_key(&self) -> Option<Cow<str>> }`, implemented by each
-  API crate's event (no key: always new, never recorded); `claim(&dedup, event)` (ends
-  `receive`), `forget(&dedup, &event)` (its counterpart, behind `receiver.forget`) and
-  `handle_with(&dedup, event, handler)` (ends `handle`: claim, run, `forget` on error).
+  API crate's event (no key: always new, never recorded); `claim(&dedup, event, lease)`
+  (ends `receive`), `confirm(&dedup, &event)` and `release(&dedup, &event)` (behind
+  `receiver.confirm` and `receiver.release`), and `handle_with(&dedup, event, lease,
+  handler)` (ends `handle`: claim, run, `confirm` on success, `release` on error, the
+  release skipped once the lease ran out, since a redelivery may hold the key by then).
   An empty key counts as no key.
 
 Each API crate adds `verify(key, body, x_sign)`, `parse(body)` and a `Receiver` that
 combines them. Its main way in is the closure form (maintainer, 2026-12-16):
 `receiver.handle(&headers, &body, |event| async { .. }).await -> Result<(), WebhookError>`
-claims the dedup key, runs the closure, and on an error forgets the key and answers 500,
-so the bank's redelivery is processed. `receiver.receive(&headers, &body).await ->
-Result<Delivery<Event>, WebhookError>` is for full control: `Delivery` is `New(event)`
-or `Duplicate`, and if the caller's processing fails it must call
-`receiver.forget(&event)`, or the redelivery is a `Duplicate` and the event is lost;
-only `handle` forgets by itself. `WebhookError::status()` gives the HTTP status to
-answer; 503 for an unavailable key or a failed deduper (maintainer, 2026-12-16). With
-the `axum` feature, `receiver.into_router(handler)` gives a ready `axum::Router`.
+claims the dedup key, runs the closure, confirms the key on success, and on an error
+releases the key and answers 500, so the bank's redelivery is processed.
+`receiver.receive(&headers, &body).await -> Result<Delivery<Event>, WebhookError>` is
+for full control: `Delivery` is `New(event)` or `Duplicate`, and the caller then calls
+`receiver.confirm(&event)` after its processing succeeded or `receiver.release(&event)`
+after it failed; without either, the claim holds until the lease runs out (deliveries
+until then get 503, the next one is processed). `WebhookError::status()` gives the
+HTTP status to answer; 503 for an unavailable key, an event in progress or a failed
+deduper (maintainer, 2026-12-16). With the `axum` feature,
+`receiver.into_router(handler)` gives a ready `axum::Router`; it runs each POST in a
+`tokio::spawn` task, so a bank that hangs up does not stop the handler halfway.
 
 ### Fitting into applications and frameworks
 
@@ -546,11 +565,14 @@ Rust package (service provider, config section, webhook routes) is its own issue
 | Bank key rotated | Key cache refreshes once, then verifies again; inside the 30 s throttle a webhook naming the new key gets 503 and is verified on redelivery. A webhook signed with the retired key gets 401 once a fetch shows the bank's current key (no grace period). |
 | Forged webhook flood | Verification fails (401); key refresh throttled to one per 30 s, and forged requests naming unknown key ids inside the throttle get 503. |
 | Key fetch fails | The old key stays (`warn` event); with no key yet, 503 and the bank redelivers. |
-| Own deduper's store down | `Error::Deduper`; the receiver answers 503 and the bank redelivers. |
-| Caller drops the future | Request cancelled; no background work left behind. |
+| Own deduper's store down | `Error::Deduper`; the receiver answers 503 and the bank redelivers. A failed confirm still answers 200 (the event was processed); a failed release leaves the claim until its lease runs out. |
+| Two deliveries of one webhook at once | The first claims it; the second gets 503 (`InProgress`) while the first's lease holds, and the bank's next delivery is a duplicate (first succeeded) or processed (first failed). |
+| Webhook handler dropped or process crashed mid-handler | Nothing is confirmed or released; the claim's lease (30 s) runs out and the bank's redelivery (60 s) is processed. |
+| Webhook handler takes longer than its lease | A redelivery after the lease runs it again at the same time; the slow one does not release the new claim. |
+| Caller drops the future | Request cancelled; no background work left behind (a webhook claim expires with its lease). |
 | A statement call fails mid-stream | The error is the stream's last item; the rows before it are correct, and a new stream can go on from the last row's time. |
 | 500 or more rows in one second | `Error::PageOverflow` ends the stream (some rows of that second may be missing); no endless loop. |
-| Process restarts | Memory dedup state lost (documented); persistent `Deduper` is the user's. |
+| Process restarts | Memory dedup state lost (documented); persistent `Deduper` is the user's, and its unfinished claims run out with their leases. |
 
 ## Tests
 

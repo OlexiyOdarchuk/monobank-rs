@@ -17,7 +17,7 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 use k256::ecdsa::signature::Signer as _;
 use k256::ecdsa::{Signature, SigningKey};
 use monobank_personal::webhook::{
-    Deduper, Delivery, MemoryDeduper, Receiver, SignatureError, WebhookError, WebhookEvent,
+    Claim, Deduper, Delivery, MemoryDeduper, Receiver, SignatureError, WebhookError, WebhookEvent,
 };
 use monobank_personal::{BoxFuture, Error, PublicClient, RetryPolicy};
 use wiremock::matchers::{method, path};
@@ -144,7 +144,17 @@ async fn a_signed_event_is_new_once_and_the_key_is_fetched_as_the_spec_says() {
     assert!(request.headers.get("x-token").is_none());
     assert!(request.body.is_empty());
 
-    // The bank's redelivery (after 60 s) of the same event.
+    // A second delivery while the first is still being processed: 503.
+    let error = receiver
+        .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WebhookError::InProgress), "{error:?}");
+    assert_eq!(status(&error), StatusCode::SERVICE_UNAVAILABLE);
+
+    // Processed: the bank's redelivery (after 60 s) of the same event is a duplicate.
+    let event = monobank_personal::webhook::parse(BODY.as_bytes()).unwrap();
+    receiver.confirm(&event).await.unwrap();
     let again = receiver
         .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
         .await
@@ -158,10 +168,10 @@ async fn the_go_sdk_signatures_are_accepted() {
     let server = bank(&key_one(), ID_ONE).await;
     let receiver = receiver(&server);
     for sign in [GO_SIGN_HIGH_S, GO_SIGN_DER] {
-        // Each signature is of the same event: forget it first, so each check sees it
+        // Each signature is of the same event: release it first, so each check sees it
         // as new.
         receiver
-            .forget(&monobank_personal::webhook::parse(BODY.as_bytes()).unwrap())
+            .release(&monobank_personal::webhook::parse(BODY.as_bytes()).unwrap())
             .await
             .unwrap();
         let delivery = receiver
@@ -592,7 +602,7 @@ async fn a_signed_body_that_is_not_an_event_is_400_and_an_unknown_type_is_kept()
 }
 
 #[tokio::test]
-async fn handle_forgets_a_failed_event_so_the_redelivery_runs_again() {
+async fn handle_releases_a_failed_event_so_the_redelivery_runs_again() {
     let server = bank(&key_one(), ID_ONE).await;
     let receiver = receiver(&server);
     let headers = signed(&key_one(), ID_ONE, BODY);
@@ -623,16 +633,20 @@ async fn handle_forgets_a_failed_event_so_the_redelivery_runs_again() {
 }
 
 #[tokio::test]
-async fn receive_then_forget_lets_the_redelivery_through() {
+async fn receive_then_release_lets_the_redelivery_through_and_confirm_does_not() {
     let server = bank(&key_one(), ID_ONE).await;
     let receiver = receiver(&server);
     let headers = signed(&key_one(), ID_ONE, BODY);
     let Delivery::New(event) = receiver.receive(&headers, BODY.as_bytes()).await.unwrap() else {
         panic!("new");
     };
-    receiver.forget(&event).await.unwrap();
+    receiver.release(&event).await.unwrap();
+    let Delivery::New(event) = receiver.receive(&headers, BODY.as_bytes()).await.unwrap() else {
+        panic!("new again after the release");
+    };
+    receiver.confirm(&event).await.unwrap();
     assert!(
-        !receiver
+        receiver
             .receive(&headers, BODY.as_bytes())
             .await
             .unwrap()
@@ -640,15 +654,56 @@ async fn receive_then_forget_lets_the_redelivery_through() {
     );
 }
 
+#[tokio::test]
+async fn an_unconfirmed_claim_runs_out_after_the_lease() {
+    // Processing that never reported back (a crash, a dropped request): 503 inside the
+    // lease, processed again after it.
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .dedup_lease(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let headers = signed(&key_one(), ID_ONE, BODY);
+    receiver
+        .receive(&headers, BODY.as_bytes())
+        .await
+        .unwrap()
+        .into_new()
+        .expect("new");
+    // The key is held now, so the rest needs no I/O and can run on a paused clock.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(9_999)).await;
+    let error = receiver
+        .receive(&headers, BODY.as_bytes())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WebhookError::InProgress), "{error:?}");
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let delivery = receiver.receive(&headers, BODY.as_bytes()).await.unwrap();
+    assert!(
+        !delivery.is_duplicate(),
+        "the lease ran out: processed again"
+    );
+}
+
 /// A deduper whose store is down.
 struct Down;
 
 impl Deduper for Down {
-    fn first_seen<'a>(&'a self, _: &'a str) -> BoxFuture<'a, monobank_personal::Result<bool>> {
+    fn claim<'a>(
+        &'a self,
+        _: &'a str,
+        _: Duration,
+    ) -> BoxFuture<'a, monobank_personal::Result<Claim>> {
         Box::pin(async { Err(Error::Deduper("store down".into())) })
     }
 
-    fn forget<'a>(&'a self, _: &'a str) -> BoxFuture<'a, monobank_personal::Result<()>> {
+    fn confirm<'a>(&'a self, _: &'a str) -> BoxFuture<'a, monobank_personal::Result<()>> {
+        Box::pin(async { Err(Error::Deduper("store down".into())) })
+    }
+
+    fn release<'a>(&'a self, _: &'a str) -> BoxFuture<'a, monobank_personal::Result<()>> {
         Box::pin(async { Err(Error::Deduper("store down".into())) })
     }
 }
@@ -674,12 +729,13 @@ async fn the_deduper_is_pluggable_and_shared_by_clones() {
         .build()
         .unwrap();
     let clone = receiver.clone();
-    receiver
+    let event = receiver
         .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
         .await
         .unwrap()
         .into_new()
         .expect("new");
+    receiver.confirm(&event).await.unwrap();
     assert!(
         clone
             .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
@@ -861,6 +917,32 @@ mod router {
             1,
             "a duplicate does not run"
         );
+    }
+
+    #[tokio::test]
+    async fn a_delivery_during_processing_is_503_and_the_next_one_a_duplicate() {
+        let server = bank(&key_one(), ID_ONE).await;
+        let started = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let url = serve(slow_router(&server, 800, &started, &finished)).await;
+        let deliver = || {
+            http()
+                .post(&url)
+                .headers(signed(&key_one(), ID_ONE, BODY))
+                .body(BODY)
+                .send()
+        };
+        let first = tokio::spawn(deliver());
+        while started.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let second = deliver().await.unwrap();
+        assert_eq!(second.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+        let third = deliver().await.unwrap();
+        assert_eq!(third.status(), StatusCode::OK);
+        assert_eq!(started.load(Ordering::SeqCst), 1, "only the first one ran");
+        assert_eq!(finished.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
