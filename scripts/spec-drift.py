@@ -94,7 +94,7 @@ def main() -> int:
     update = "--update" in sys.argv
     SPECS.mkdir(exist_ok=True)
     known = json.loads(CHECKSUMS.read_text()) if CHECKSUMS.exists() else {}
-    current, drifted, failed = {}, [], []
+    current, drifted, failed, unpinned = {}, [], [], []
     for name in SOURCES:
         try:
             sha, version = digest(name)
@@ -108,8 +108,12 @@ def main() -> int:
             continue
         current[name] = {"sha256": sha, "version": version}
         was = known.get(name, {})
-        if update or not was:
+        if update:
             print(f"{name:12} recorded  {sha[:16]}  version={version or 'n/a'}")
+        elif not was:
+            # A source without a pin is never checked: fail until someone records it.
+            print(f"{name:12} NEW       {sha[:16]}  version={version or 'n/a'} (no pin)")
+            unpinned.append(name)
         elif was.get("sha256") != sha:
             print(f"{name:12} CHANGED   {was.get('sha256', '')[:16]} -> {sha[:16]}"
                   f"  version {was.get('version') or 'n/a'} -> {version or 'n/a'}")
@@ -122,9 +126,12 @@ def main() -> int:
     if drifted and not update:
         print("\nA published spec changed. Check the affected crate against it (specs/ has")
         print("the new one), then record the pins: python3 scripts/spec-drift.py --update")
+    if unpinned:
+        print(f"\nNo pin for: {', '.join(unpinned)}. Record it: python3 scripts/spec-drift.py --update")
     if failed:
-        print(f"\nCould not download: {', '.join(failed)}. Their old pins are kept; run again.")
-    return 1 if failed or (drifted and not update) else 0
+        print(f"\nCould not download or read: {', '.join(failed)}. Their pins are not changed.")
+        print("Run again; if it keeps failing, the page format may have changed.")
+    return 1 if failed or ((drifted or unpinned) and not update) else 0
 
 
 if __name__ == "__main__":
