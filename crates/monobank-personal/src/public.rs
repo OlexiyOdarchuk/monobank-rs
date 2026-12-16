@@ -1,0 +1,180 @@
+//! The client for the endpoints of the personal API that need no token.
+
+use monobank_core::{ApiRequest, NoAuth, Result, Transport, TransportBuilder};
+
+use crate::rates::Rates;
+use crate::server_key::ServerKey;
+
+/// Where the personal API lives (`servers` of the spec).
+pub(crate) const API_BASE_URL: &str = "https://api.monobank.ua";
+
+/// A client for the public endpoints of the personal API: exchange rates and the bank's
+/// public key. No token and no account are needed.
+///
+/// `new` never fails and does no I/O; `builder` changes the defaults (see
+/// [`PublicClientBuilder`]). Cheap to clone: clones share the connection pool and the
+/// rate limiter.
+///
+/// ```no_run
+/// use monobank_personal::PublicClient;
+///
+/// # async fn run() -> monobank_personal::Result<()> {
+/// let client = PublicClient::new();
+/// let rates = client.rates().await?;
+/// println!("{} rates", rates.len());
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone)]
+pub struct PublicClient {
+    transport: Transport,
+}
+
+impl Default for PublicClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PublicClient {
+    /// A client with the defaults: `https://api.monobank.ua`, the SDK's own HTTP client
+    /// (built on the first call), [`RetryPolicy::default`](crate::RetryPolicy::default),
+    /// no rate limiter.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            transport: Transport::new(API_BASE_URL),
+        }
+    }
+
+    /// A builder to change the defaults: your own HTTP client, a test server, retries,
+    /// a rate limiter.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use monobank_personal::{IntervalLimiter, PublicClient};
+    ///
+    /// # fn run() -> monobank_personal::Result<()> {
+    /// let client = PublicClient::builder()
+    ///     .rate_limiter(IntervalLimiter::new(Duration::from_secs(60)))
+    ///     .build()?;
+    /// # let _ = client;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn builder() -> PublicClientBuilder {
+        PublicClientBuilder {
+            transport: Transport::builder(API_BASE_URL),
+        }
+    }
+
+    /// The bank's exchange rates: a [`Rate`](crate::Rate) row per currency pair.
+    ///
+    /// `GET /bank/currency`, no token.
+    /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Publichni-dani/paths/~1bank~1currency/get).
+    ///
+    /// The bank caches the table and updates it at most once in 5 minutes (the spec),
+    /// and answers frequent calls with HTTP 429: keep the [`Rates`] for 5 minutes
+    /// instead of calling again. Use [`Rates::convert`] to convert amounts. Retried
+    /// after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): HTTP 429 when called too often
+    ///   ([`is_rate_limited`](crate::ApiError::is_rate_limited)); an HTML 403 when the
+    ///   bank's edge blocked the IP address
+    ///   ([`is_edge_block`](crate::ApiError::is_edge_block)). The spec lists no other
+    ///   error.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer (network, TLS,
+    ///   timeout).
+    /// - [`Error::Decode`](crate::Error::Decode): the answer is not a rate table.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank_personal::{Currency, Money, PublicClient};
+    ///
+    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    /// let rates = PublicClient::new().rates().await?;
+    /// if let Some(usd) = rates.pair(Currency::USD, Currency::UAH) {
+    ///     println!("USD: buy {:?}, sell {:?}", usd.rate_buy, usd.rate_sell);
+    /// }
+    /// let price = rates.convert(Money::new(19_99, Currency::EUR), Currency::UAH)?;
+    /// println!("19.99 EUR = {price}");
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/bank/currency")]
+    #[doc(alias = "currency")]
+    pub async fn rates(&self) -> Result<Rates> {
+        let request = ApiRequest::get("/bank/currency");
+        Ok(self.transport.execute(request, &NoAuth).await?.body)
+    }
+
+    /// The bank's current public key, its id, and the bank's clock.
+    ///
+    /// `GET /bank/sync`, no token.
+    /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Publichni-dani/paths/~1bank~1sync/get).
+    ///
+    /// The bank signs the webhooks of the personal API with this key and names it in
+    /// their `X-Key-Id` header (observed; the spec `v250818` does not document webhook
+    /// signatures). The key changes rarely: keep it, and fetch it again when a webhook
+    /// names another [`key_id`](ServerKey::key_id). Retried after a temporary failure
+    /// (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): HTTP 429 when called too often; an HTML
+    ///   403 when the bank's edge blocked the IP address. The spec lists no other
+    ///   error.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer.
+    /// - [`Error::Decode`](crate::Error::Decode): the answer has another shape, or its
+    ///   `serverPubKey` is not base64 of a valid secp256k1 point.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank_personal::PublicClient;
+    ///
+    /// # async fn run() -> monobank_personal::Result<()> {
+    /// let key = PublicClient::new().server_key().await?;
+    /// println!("key {} at {}", key.key_id, key.server_time);
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/bank/sync")]
+    #[doc(alias = "serverPubKey")]
+    pub async fn server_key(&self) -> Result<ServerKey> {
+        let request = ApiRequest::get("/bank/sync");
+        Ok(self.transport.execute(request, &NoAuth).await?.body)
+    }
+}
+
+/// Changes the defaults of a [`PublicClient`]; made by [`PublicClient::builder`].
+///
+/// Only [`base_url`](Self::base_url) and [`build`](Self::build) can fail, for a URL
+/// that is invalid or plain `http` to another machine.
+#[derive(Debug, Clone)]
+#[must_use]
+pub struct PublicClientBuilder {
+    transport: TransportBuilder,
+}
+
+impl PublicClientBuilder {
+    monobank_core::transport_builder_methods!(transport);
+
+    /// Makes the client. The SDK's own HTTP client, if you did not give one, is built
+    /// on the first call.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InsecureUrl`](crate::Error::InsecureUrl) if the base URL is plain
+    /// `http` to a host other than this machine, without
+    /// [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+    pub fn build(self) -> Result<PublicClient> {
+        Ok(PublicClient {
+            transport: self.transport.build()?,
+        })
+    }
+}

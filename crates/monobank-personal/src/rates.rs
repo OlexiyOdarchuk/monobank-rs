@@ -1,0 +1,469 @@
+//! The bank's exchange rates (`GET /bank/currency`) and conversion between currencies.
+
+use jiff::Timestamp;
+use monobank_core::serde_helpers;
+use monobank_types::{Currency, Money};
+use serde::{Deserialize, Serialize};
+
+/// One row of the bank's rate table: what one unit of currency A costs in currency B.
+///
+/// The bank gives either a buy and a sell rate (for the currencies it trades itself:
+/// the dollar, the euro) or only a cross rate (for the others). The spec allows any
+/// combination, so each rate is an `Option`.
+///
+/// Rates are per major unit (one dollar, one yen) and come as JSON numbers with up to
+/// four decimals, read into `f64`. They are the only floats in the SDK: amounts stay
+/// integers in [`Money`], and [`Rates::convert`] goes through `f64` only for the
+/// multiplication.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "CurrencyInfo")]
+pub struct Rate {
+    /// Currency A, the one priced (`currencyCodeA`): `840` (USD) in the USD/UAH row.
+    pub currency_code_a: Currency,
+    /// Currency B, the one the price is in (`currencyCodeB`): `980` (UAH) in the
+    /// USD/UAH row.
+    pub currency_code_b: Currency,
+    /// When the bank set this rate (`date`, unix seconds).
+    #[serde(with = "serde_helpers::unix_seconds")]
+    pub date: Timestamp,
+    /// What the bank pays in B for one A, when you sell A (`rateBuy`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_buy: Option<f64>,
+    /// What the bank asks in B for one A, when you buy A (`rateSell`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_sell: Option<f64>,
+    /// One rate for both directions (`rateCross`), for pairs without a buy and a sell
+    /// rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_cross: Option<f64>,
+}
+
+/// The bank's rate table, as [`PublicClient::rates`](crate::PublicClient::rates)
+/// returns it: a list of [`Rate`] rows.
+///
+/// Serializes back to the bank's JSON, so it can be cached as is. The bank updates the
+/// table at most once in 5 minutes.
+///
+/// ```
+/// use monobank_personal::{Currency, Rates};
+///
+/// let rates: Rates = serde_json::from_str(
+///     r#"[{"currencyCodeA":840,"currencyCodeB":980,"date":1552392228,"rateBuy":41.5,"rateSell":42.0}]"#,
+/// )?;
+/// let usd = rates.pair(Currency::USD, Currency::UAH).ok_or("no USD/UAH row")?;
+/// assert_eq!(usd.rate_sell, Some(42.0));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Rates(Vec<Rate>);
+
+impl Rates {
+    /// The rows, in the bank's order.
+    #[must_use]
+    pub fn as_slice(&self) -> &[Rate] {
+        &self.0
+    }
+
+    /// The rows, in the bank's order.
+    pub fn iter(&self) -> std::slice::Iter<'_, Rate> {
+        self.0.iter()
+    }
+
+    /// The number of rows.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether the table has no rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The first row that prices `a` in `b` (`currencyCodeA == a`,
+    /// `currencyCodeB == b`). The bank quotes most currencies in hryvnias, so ask for
+    /// `pair(Currency::USD, Currency::UAH)`, not the other way round.
+    #[must_use]
+    pub fn pair(&self, a: Currency, b: Currency) -> Option<&Rate> {
+        self.0
+            .iter()
+            .find(|row| row.currency_code_a == a && row.currency_code_b == b)
+    }
+
+    /// Converts `amount` into the currency `to`, at the rate the bank would exchange it.
+    ///
+    /// The rules, in order:
+    ///
+    /// 1. The same currency: `amount` as it is.
+    /// 2. A row for the pair, in either direction. From A to B the amount is multiplied
+    ///    by `rateBuy` (you sell A, the bank buys it); from B to A it is divided by
+    ///    `rateSell` (you buy A, the bank sells it). Without that rate (absent or zero)
+    ///    `rateCross` is used. A row with no usable rate is skipped, and the next row
+    ///    for the pair is tried.
+    /// 3. No row for the pair, and neither currency is the hryvnia: through the
+    ///    hryvnia, `amount` to UAH by rule 2, then UAH to `to`.
+    ///
+    /// Rates are per major unit, so the decimals of both currencies count: 100 yen
+    /// (0 decimals) at 0.2824 is 28.24 hryvnias (2824 kopecks). The result is rounded
+    /// once, at the end, to the nearest minor unit, halves away from zero (as in
+    /// go-monobank-sdk). The arithmetic is in `f64`: exact for amounts up to 2^53 minor
+    /// units (90 trillion hryvnias); beyond that the last digits are approximate.
+    ///
+    /// # Errors
+    ///
+    /// - [`ConvertError::NoRate`] if the table has no usable rate for the pair, neither
+    ///   directly nor through the hryvnia.
+    /// - [`ConvertError::Overflow`] if the result does not fit `i64` minor units.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use monobank_personal::{Currency, Money, Rates};
+    ///
+    /// let rates: Rates = serde_json::from_str(
+    ///     r#"[
+    ///         {"currencyCodeA":840,"currencyCodeB":980,"date":1552392228,"rateBuy":41.5,"rateSell":42.0},
+    ///         {"currencyCodeA":826,"currencyCodeB":980,"date":1552392228,"rateCross":50.0}
+    ///     ]"#,
+    /// )?;
+    ///
+    /// // Selling 100 dollars: the bank buys them at 41.50.
+    /// let uah = rates.convert(Money::new(100_00, Currency::USD), Currency::UAH)?;
+    /// assert_eq!(uah, Money::new(4150_00, Currency::UAH));
+    ///
+    /// // Buying dollars for 42 hryvnias: the bank sells them at 42.00.
+    /// let usd = rates.convert(Money::new(42_00, Currency::UAH), Currency::USD)?;
+    /// assert_eq!(usd, Money::new(1_00, Currency::USD));
+    ///
+    /// // Pounds to dollars: no direct row, so through the hryvnia (50.00, then 42.00).
+    /// let usd = rates.convert(Money::new(84_00, Currency::GBP), Currency::USD)?;
+    /// assert_eq!(usd, Money::new(100_00, Currency::USD));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn convert(&self, amount: Money, to: Currency) -> Result<Money, ConvertError> {
+        let from = amount.currency();
+        if from == to {
+            return Ok(amount);
+        }
+        let no_rate = ConvertError::NoRate { from, to };
+        let (first, second) = match self.leg(from, to) {
+            Some(leg) => (leg, None),
+            None if from != Currency::UAH && to != Currency::UAH => {
+                let to_uah = self.leg(from, Currency::UAH).ok_or(no_rate)?;
+                let from_uah = self.leg(Currency::UAH, to).ok_or(no_rate)?;
+                (to_uah, Some(from_uah))
+            }
+            None => return Err(no_rate),
+        };
+        let minor = scale(amount.minor(), first, second, from, to)?;
+        Ok(Money::new(minor, to))
+    }
+
+    /// The first usable rate from `from` to `to`, by rule 2 of `convert`.
+    fn leg(&self, from: Currency, to: Currency) -> Option<Leg> {
+        self.0.iter().find_map(|row| {
+            if row.currency_code_a == from && row.currency_code_b == to {
+                usable(row.rate_buy)
+                    .or_else(|| usable(row.rate_cross))
+                    .map(Leg::Times)
+            } else if row.currency_code_a == to && row.currency_code_b == from {
+                usable(row.rate_sell)
+                    .or_else(|| usable(row.rate_cross))
+                    .map(Leg::DividedBy)
+            } else {
+                None
+            }
+        })
+    }
+}
+
+impl<'a> IntoIterator for &'a Rates {
+    type Item = &'a Rate;
+    type IntoIter = std::slice::Iter<'a, Rate>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl IntoIterator for Rates {
+    type Item = Rate;
+    type IntoIter = std::vec::IntoIter<Rate>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+/// Why [`Rates::convert`] could not convert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
+pub enum ConvertError {
+    /// The table has no usable rate between the two currencies, neither directly nor
+    /// through the hryvnia.
+    #[error("no exchange rate from {from} to {to}")]
+    NoRate {
+        /// The currency of the amount.
+        from: Currency,
+        /// The currency asked for.
+        to: Currency,
+    },
+    /// The converted amount does not fit `i64` minor units.
+    #[error("the converted amount does not fit i64 minor units")]
+    Overflow,
+}
+
+/// One exchange: multiply by a rate (A to B) or divide by it (B to A).
+#[derive(Debug, Clone, Copy)]
+enum Leg {
+    Times(f64),
+    DividedBy(f64),
+}
+
+/// A rate that can be used: present, finite and above zero. The bank sends `0` for a
+/// rate it does not quote (go-monobank-sdk saw it for less liquid pairs).
+fn usable(rate: Option<f64>) -> Option<f64> {
+    rate.filter(|r| r.is_finite() && *r > 0.0)
+}
+
+/// `minor` of `from` through the legs, shifted to the decimals of `to`, rounded once.
+#[allow(
+    clippy::float_arithmetic,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "the bank's rates are floats; the result is range-checked before the cast"
+)]
+fn scale(
+    minor: i64,
+    first: Leg,
+    second: Option<Leg>,
+    from: Currency,
+    to: Currency,
+) -> Result<i64, ConvertError> {
+    // -2^63 and 2^63 (one past i64::MAX), both exact in f64.
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    let mut value = minor as f64;
+    for leg in std::iter::once(first).chain(second) {
+        value = match leg {
+            Leg::Times(rate) => value * rate,
+            Leg::DividedBy(rate) => value / rate,
+        };
+    }
+    let shift = i32::from(to.decimals()) - i32::from(from.decimals());
+    let power = 10_f64.powi(shift.abs());
+    value = if shift >= 0 {
+        value * power
+    } else {
+        value / power
+    };
+    // `round` takes halves away from zero, as go-monobank-sdk does.
+    let rounded = value.round();
+    if !rounded.is_finite() || !(-LIMIT..LIMIT).contains(&rounded) {
+        return Err(ConvertError::Overflow);
+    }
+    Ok(rounded as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UAH: Currency = Currency::UAH;
+    const USD: Currency = Currency::USD;
+    const EUR: Currency = Currency::EUR;
+    const GBP: Currency = Currency::GBP;
+    const JPY: Currency = Currency::JPY;
+    const PLN: Currency = Currency::PLN;
+
+    fn row(a: u16, b: u16, buy: Option<f64>, sell: Option<f64>, cross: Option<f64>) -> Rate {
+        Rate {
+            currency_code_a: Currency::new(a),
+            currency_code_b: Currency::new(b),
+            date: Timestamp::from_second(1_552_392_228).unwrap(),
+            rate_buy: buy,
+            rate_sell: sell,
+            rate_cross: cross,
+        }
+    }
+
+    /// The table of go-monobank-sdk's tests: USD/UAH with buy and sell, EUR/UAH cross
+    /// only.
+    fn go_rates() -> Rates {
+        Rates(vec![
+            row(840, 980, Some(40.0), Some(42.0), None),
+            row(978, 980, None, None, Some(45.0)),
+        ])
+    }
+
+    fn convert(rates: &Rates, minor: i64, from: Currency, to: Currency) -> Money {
+        rates.convert(Money::new(minor, from), to).unwrap()
+    }
+
+    #[test]
+    fn same_currency_is_unchanged() {
+        let m = Money::new(1000, UAH);
+        assert_eq!(go_rates().convert(m, UAH), Ok(m));
+        // Even with an empty table.
+        assert_eq!(Rates::default().convert(m, UAH), Ok(m));
+    }
+
+    #[test]
+    fn direct_pair_uses_buy_from_a_and_sell_to_a() {
+        let rates = go_rates();
+        // 1 USD sold: the bank buys at 40.
+        assert_eq!(convert(&rates, 100, USD, UAH), Money::new(4000, UAH));
+        // 42 UAH for dollars: the bank sells at 42.
+        assert_eq!(convert(&rates, 4200, UAH, USD), Money::new(100, USD));
+    }
+
+    #[test]
+    fn buy_and_sell_side_with_a_real_spread() {
+        let rates = Rates(vec![row(840, 980, Some(41.5), Some(42.0), None)]);
+        assert_eq!(convert(&rates, 10000, USD, UAH).minor(), 415_000);
+        assert_eq!(convert(&rates, 4200, UAH, USD).minor(), 100);
+        assert_eq!(convert(&rates, 100, USD, UAH).minor(), 4150);
+    }
+
+    #[test]
+    fn cross_rate_when_no_buy_or_sell() {
+        let rates = go_rates();
+        assert_eq!(convert(&rates, 100, EUR, UAH), Money::new(4500, UAH));
+        assert_eq!(convert(&rates, 4500, UAH, EUR), Money::new(100, EUR));
+        // Buy given but zero, sell missing: cross for both directions.
+        let rates = Rates(vec![row(840, 980, Some(0.0), None, Some(41.0))]);
+        assert_eq!(convert(&rates, 100, USD, UAH).minor(), 4100);
+        assert_eq!(convert(&rates, 4100, UAH, USD).minor(), 100);
+    }
+
+    #[test]
+    fn through_the_hryvnia_both_ways() {
+        // GBP has only a cross rate to UAH, USD buy/sell; no GBP/USD row.
+        let rates = Rates(vec![
+            row(840, 980, Some(40.0), Some(50.0), None),
+            row(826, 980, None, None, Some(60.0)),
+        ]);
+        // 10 GBP -> 600 UAH -> 600 / 50 (the bank sells dollars) = 12 USD.
+        assert_eq!(convert(&rates, 1000, GBP, USD), Money::new(1200, USD));
+        // 12 USD -> 480 UAH (the bank buys dollars at 40) -> 480 / 60 = 8 GBP.
+        assert_eq!(convert(&rates, 1200, USD, GBP), Money::new(800, GBP));
+    }
+
+    #[test]
+    fn direct_pair_wins_over_the_hryvnia() {
+        let rates = Rates(vec![
+            row(840, 980, Some(40.0), Some(42.0), None),
+            row(978, 980, Some(44.0), Some(46.0), None),
+            row(978, 840, Some(1.07), Some(1.08), None),
+        ]);
+        // 100 EUR sold for dollars: EUR/USD buy 1.07, not 44 / 42.
+        assert_eq!(convert(&rates, 10000, EUR, USD).minor(), 10700);
+        // 108 USD for euros: EUR/USD sell 1.08.
+        assert_eq!(convert(&rates, 10800, USD, EUR).minor(), 10000);
+    }
+
+    #[test]
+    fn missing_pair_is_an_error() {
+        let err = go_rates().convert(Money::new(100, GBP), PLN);
+        assert_eq!(err, Err(ConvertError::NoRate { from: GBP, to: PLN }));
+        // One leg through the hryvnia is not enough.
+        let err = go_rates().convert(Money::new(100, USD), PLN);
+        assert_eq!(err, Err(ConvertError::NoRate { from: USD, to: PLN }));
+        let err = go_rates().convert(Money::new(100, UAH), PLN);
+        assert_eq!(err, Err(ConvertError::NoRate { from: UAH, to: PLN }));
+        assert_eq!(
+            err.unwrap_err().to_string(),
+            "no exchange rate from UAH to PLN"
+        );
+    }
+
+    #[test]
+    fn rows_without_a_usable_rate_are_skipped() {
+        let rates = Rates(vec![
+            row(840, 980, Some(0.0), Some(0.0), Some(0.0)),
+            row(840, 980, None, None, None),
+            row(840, 980, Some(-1.0), Some(-1.0), None),
+            row(840, 980, Some(40.0), Some(42.0), None),
+        ]);
+        assert_eq!(convert(&rates, 4200, UAH, USD).minor(), 100);
+        assert_eq!(convert(&rates, 100, USD, UAH).minor(), 4000);
+        let only_zero = Rates(vec![row(840, 980, Some(0.0), Some(0.0), Some(0.0))]);
+        assert!(only_zero.convert(Money::new(1, USD), UAH).is_err());
+    }
+
+    #[test]
+    fn rounds_once_halves_away_from_zero() {
+        let rates = Rates(vec![row(840, 980, Some(42.5), Some(42.5), None)]);
+        assert_eq!(convert(&rates, 100, USD, UAH).minor(), 4250);
+        // 100 / 42.5 = 2.35 cents.
+        assert_eq!(convert(&rates, 100, UAH, USD).minor(), 2);
+        assert_eq!(convert(&rates, -100, UAH, USD).minor(), -2);
+        // Exact halves: 1 cent at 2.5 is 2.5 kopecks.
+        let rates = Rates(vec![row(840, 980, Some(2.5), Some(2.5), None)]);
+        assert_eq!(convert(&rates, 1, USD, UAH).minor(), 3);
+        assert_eq!(convert(&rates, -1, USD, UAH).minor(), -3);
+        assert_eq!(convert(&rates, 3, USD, UAH).minor(), 8);
+        // Through the hryvnia the middle amount is not rounded: 1 GBP cent at 0.6
+        // is 0.6 kopecks, divided by 0.5 is 1.2 cents, so 1, not 2 (0.6 -> 1 -> 2).
+        let rates = Rates(vec![
+            row(826, 980, None, None, Some(0.6)),
+            row(840, 980, None, None, Some(0.5)),
+        ]);
+        assert_eq!(convert(&rates, 1, GBP, USD).minor(), 1);
+    }
+
+    #[test]
+    fn decimals_of_both_currencies_count() {
+        let rates = Rates(vec![row(392, 980, None, None, Some(0.2824))]);
+        // 100 yen (no decimals) = 28.24 UAH = 2824 kopecks.
+        assert_eq!(convert(&rates, 100, JPY, UAH), Money::new(2824, UAH));
+        // 28.24 UAH = 100 yen.
+        assert_eq!(convert(&rates, 2824, UAH, JPY), Money::new(100, JPY));
+        // Through the hryvnia: 1 dollar at 40 = 40 UAH = 141.64... yen -> 142.
+        let rates = Rates(vec![
+            row(392, 980, None, None, Some(0.2824)),
+            row(840, 980, Some(40.0), Some(42.0), None),
+        ]);
+        assert_eq!(convert(&rates, 100, USD, JPY), Money::new(142, JPY));
+    }
+
+    #[test]
+    fn overflow_is_an_error() {
+        let rates = go_rates();
+        let err = rates.convert(Money::new(i64::MAX, USD), UAH);
+        assert_eq!(err, Err(ConvertError::Overflow));
+        let err = rates.convert(Money::new(i64::MIN, USD), UAH);
+        assert_eq!(err, Err(ConvertError::Overflow));
+        // Shrinking by a rate stays in range.
+        assert!(rates.convert(Money::new(i64::MIN, UAH), USD).is_ok());
+    }
+
+    #[test]
+    fn decodes_and_writes_back_the_wire_form() {
+        let json = r#"[{"currencyCodeA":840,"currencyCodeB":980,"date":1552392228,"rateSell":27.0,"rateBuy":27.2,"rateCross":27.1},{"currencyCodeA":978,"currencyCodeB":980,"date":1552392228,"rateCross":30.5}]"#;
+        let rates: Rates = serde_json::from_str(json).unwrap();
+        assert_eq!(rates.len(), 2);
+        let usd = rates.pair(USD, UAH).unwrap();
+        assert_eq!(usd.date.as_second(), 1_552_392_228);
+        assert_eq!(
+            (usd.rate_buy, usd.rate_sell, usd.rate_cross),
+            (Some(27.2), Some(27.0), Some(27.1))
+        );
+        assert_eq!(rates.pair(UAH, USD), None);
+        let eur = rates.pair(EUR, UAH).unwrap();
+        assert_eq!((eur.rate_buy, eur.rate_sell), (None, None));
+        let back: Rates = serde_json::from_str(&serde_json::to_string(&rates).unwrap()).unwrap();
+        assert_eq!(back, rates);
+        assert!(
+            !serde_json::to_string(&rates)
+                .unwrap()
+                .contains("\"rateBuy\":null")
+        );
+        assert_eq!(rates.iter().count(), 2);
+        assert_eq!((&rates).into_iter().count(), 2);
+        assert_eq!(rates.into_iter().count(), 2);
+    }
+}
