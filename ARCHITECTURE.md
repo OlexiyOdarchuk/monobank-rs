@@ -74,6 +74,9 @@ Rules:
   `installment`, `openbanking`), `axum` for webhook handlers, `rustls` (default) or
   `native-tls`. Default features: `personal` + `rustls`. Users write
   `cargo add monobank --features acquiring` and `use monobank::acquiring::Client`.
+  The facade is wired from the start (2026-12-16): a crate's own pull request adds its
+  feature and re-export to `crates/monobank/` (and its `rustls`/`native-tls`/`axum`
+  passthrough with `?`), so the docs and examples always use `monobank`.
 - All crates share one version and are released together (workspace version).
 - `monobank-testkit` is a dev-dependency of the API crates and a public crate for users.
 
@@ -102,8 +105,8 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
 
-TLS features: the workspace entries of `reqwest` and `monobank-core` have no TLS
-backend and no default features. Every crate that depends on `monobank-core`, and the
+TLS features: the workspace entries of `reqwest`, `monobank-core` and the API crates
+have no TLS backend and no default features. Every crate that depends on `monobank-core`, and the
 facade, declares:
 
 ```toml
