@@ -1,7 +1,8 @@
 //! The one HTTP path of every API crate.
 
+use std::borrow::Cow;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -30,7 +31,12 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// Sends requests for an API crate: base URL, retries, rate limit, errors, tracing.
 ///
 /// Cheap to clone (an `Arc` inside); clones share the connection pool and the rate
-/// limiter. Built with [`TransportBuilder`].
+/// limiter. Made by [`Transport::new`] (for `Client::new`) or [`TransportBuilder`].
+///
+/// The SDK's own HTTP client is built on the first request, once, and shared by all
+/// clones: making a transport never fails and does no I/O, and if the build fails (the
+/// TLS backend could not start) that call returns [`Error::Transport`] and the next
+/// one tries again.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct Transport {
@@ -38,16 +44,52 @@ pub struct Transport {
 }
 
 struct Inner {
-    http: reqwest::Client,
-    base_url: Url,
+    http: Http,
+    /// A default base URL that does not parse is a bug of the API crate; `new` cannot
+    /// fail, so it is reported by every call instead.
+    base_url: std::result::Result<Url, Deferred>,
     retry: RetryPolicy,
     limiter: Option<Arc<dyn RateLimiter>>,
+}
+
+enum Http {
+    /// The user's own client.
+    Given(reqwest::Client),
+    /// The SDK's client, built on first use.
+    Lazy {
+        configure: Vec<ConfigureClient>,
+        client: OnceLock<reqwest::Client>,
+    },
+}
+
+/// A configuration error kept for the first call. `Error` is not `Clone`.
+#[derive(Clone)]
+enum Deferred {
+    Invalid(Cow<'static, str>),
+    Insecure(String),
+}
+
+impl Deferred {
+    fn from_error(error: Error) -> Self {
+        match error {
+            Error::InsecureUrl(origin) => Self::Insecure(origin),
+            Error::InvalidRequest(e) => Self::Invalid(Cow::Owned(e.message().to_owned())),
+            _ => Self::Invalid(Cow::Borrowed("the base URL is invalid")),
+        }
+    }
+
+    fn to_error(&self) -> Error {
+        match self {
+            Self::Invalid(message) => Error::invalid(message.clone()),
+            Self::Insecure(origin) => Error::InsecureUrl(origin.clone()),
+        }
+    }
 }
 
 impl fmt::Debug for Transport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Transport")
-            .field("base_url", &self.inner.base_url.as_str())
+            .field("base_url", &self.base_url().map(Url::as_str))
             .field("retry", &self.inner.retry)
             .field("rate_limiter", &self.inner.limiter.is_some())
             .finish_non_exhaustive()
@@ -55,15 +97,41 @@ impl fmt::Debug for Transport {
 }
 
 impl Transport {
+    /// A transport with the defaults and `default_base_url`, for `Client::new`. Never
+    /// fails: a problem shows up on the first call.
+    #[must_use]
+    pub fn new(default_base_url: &'static str) -> Self {
+        TransportBuilder::new(default_base_url).into_transport()
+    }
+
     /// A builder whose base URL is `default_base_url` unless the user sets another.
     pub fn builder(default_base_url: &'static str) -> TransportBuilder {
         TransportBuilder::new(default_base_url)
     }
 
-    /// The base URL requests go to.
+    /// The base URL requests go to (`None` if the default one is invalid).
     #[must_use]
-    pub fn base_url(&self) -> &Url {
-        &self.inner.base_url
+    pub fn base_url(&self) -> Option<&Url> {
+        self.inner.base_url.as_ref().ok()
+    }
+
+    /// The HTTP client, building the SDK's own on first use.
+    fn http(&self) -> Result<&reqwest::Client> {
+        match &self.inner.http {
+            Http::Given(client) => Ok(client),
+            Http::Lazy { configure, client } => {
+                if let Some(built) = client.get() {
+                    return Ok(built);
+                }
+                // Not under a lock: two first calls may both build, one result is
+                // kept. A failure is not stored, so the next call tries again.
+                let built = default_http_client(configure)?;
+                let _ = client.set(built);
+                client
+                    .get()
+                    .ok_or_else(|| Error::invalid("the HTTP client could not be stored"))
+            }
+        }
     }
 
     /// Sends `request` and decodes a JSON answer into `T`.
@@ -142,7 +210,9 @@ impl Transport {
         span: &tracing::Span,
     ) -> Result<ApiResponse<Bytes>> {
         let inner = &*self.inner;
-        let target = request.target(&inner.base_url)?;
+        let base_url = inner.base_url.as_ref().map_err(Deferred::to_error)?;
+        let target = request.target(base_url)?;
+        let http = self.http()?;
         let ApiRequest {
             method,
             route,
@@ -194,8 +264,7 @@ impl Transport {
             )) {
                 return Attempt::Done(Err(e));
             }
-            let mut builder = inner
-                .http
+            let mut builder = http
                 .request(method.clone(), target.url.clone())
                 .headers(attempt_headers);
             if let Some(body) = body {
@@ -259,6 +328,7 @@ impl Transport {
 /// The settings of a [`Transport`], shared by the `Client::builder` of every API crate
 /// (see [`transport_builder_methods!`](crate::transport_builder_methods)).
 #[doc(hidden)]
+#[derive(Clone)]
 #[must_use]
 pub struct TransportBuilder {
     default_base_url: &'static str,
@@ -270,8 +340,8 @@ pub struct TransportBuilder {
     limiter: Option<Arc<dyn RateLimiter>>,
 }
 
-type ConfigureClient =
-    Box<dyn FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync>;
+/// `Fn`, not `FnOnce`: a failed lazy build is tried again on the next call.
+type ConfigureClient = Arc<dyn Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync>;
 
 impl fmt::Debug for TransportBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -307,11 +377,14 @@ impl TransportBuilder {
     /// the timeouts and the TLS backend already set; redirects stay off whatever it
     /// does. Several calls apply in order. Ignored if the user gives their own client
     /// with `http_client` (then they must add, say, the identity to it themselves).
+    ///
+    /// It runs when the client is built, on the first request, and again if that build
+    /// failed: clone what it needs (a `reqwest::Identity` is cheap to clone).
     pub fn configure_default_client(
         mut self,
-        configure: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync + 'static,
+        configure: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync + 'static,
     ) -> Self {
-        self.configure.push(Box::new(configure));
+        self.configure.push(Arc::new(configure));
         self
     }
 
@@ -350,7 +423,8 @@ impl TransportBuilder {
         self
     }
 
-    /// Checks the settings and builds the transport.
+    /// Checks the settings the user gave and makes the transport. The SDK's own HTTP
+    /// client is built later, on the first request (see [`Transport`]).
     ///
     /// # Errors
     ///
@@ -358,38 +432,49 @@ impl TransportBuilder {
     ///   loopback, unless [`allow_insecure_base_url`](Self::allow_insecure_base_url).
     /// - [`Error::InvalidRequest`] if the default base URL is invalid (a bug of the
     ///   API crate).
-    /// - [`Error::Transport`] if the default HTTP client cannot be built (the TLS
-    ///   backend failed to start).
     pub fn build(self) -> Result<Transport> {
+        let transport = self.into_transport();
+        if let Err(deferred) = &transport.inner.base_url {
+            return Err(deferred.to_error());
+        }
+        Ok(transport)
+    }
+
+    /// The transport, with any configuration error kept for the first call.
+    fn into_transport(self) -> Transport {
         let base_url = match self.base_url {
-            Some(url) => url,
-            None => parse_base_url(self.default_base_url)?,
-        };
+            Some(url) => Ok(url),
+            None => parse_base_url(self.default_base_url),
+        }
         // Checked here, not in `base_url`, so the order of the builder calls does not
         // matter.
-        ensure_secure_url(&base_url, self.allow_insecure)?;
+        .and_then(|url| ensure_secure_url(&url, self.allow_insecure).map(|()| url))
+        .map_err(Deferred::from_error);
         let http = match self.http {
-            Some(client) => client,
-            None => default_http_client(self.configure)?,
+            Some(client) => Http::Given(client),
+            None => Http::Lazy {
+                configure: self.configure,
+                client: OnceLock::new(),
+            },
         };
-        Ok(Transport {
+        Transport {
             inner: Arc::new(Inner {
                 http,
                 base_url,
                 retry: self.retry,
                 limiter: self.limiter,
             }),
-        })
+        }
     }
 }
 
-fn default_http_client(configure: Vec<ConfigureClient>) -> Result<reqwest::Client> {
+fn default_http_client(configure: &[ConfigureClient]) -> Result<reqwest::Client> {
     let builder = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT);
     #[cfg(feature = "native-tls")]
     let builder = builder.tls_backend_native();
-    let builder = configure.into_iter().fold(builder, |b, f| f(b));
+    let builder = configure.iter().fold(builder, |b, f| f(b));
     // Set last, so no adjustment can turn it back on: a redirect would carry the token
     // headers to wherever it points. The APIs do not redirect; a 3xx comes back as an
     // error instead.
@@ -460,26 +545,47 @@ fn is_loopback(url: &Url) -> bool {
 /// `allow_insecure_base_url`, `retry` and `rate_limiter`, documented for users of that
 /// crate.
 ///
+/// The pattern of every API crate: `Client::new` never fails (the HTTP client is built
+/// on the first call), `builder()...build()` checks what the user configured.
+///
 /// ```
-/// use monobank_core::{Result, Transport, TransportBuilder};
+/// use monobank_core::{Result, Secret, TokenAuth, Transport, TransportBuilder};
+///
+/// const BASE_URL: &str = "https://api.monobank.ua";
+///
+/// #[derive(Clone)]
+/// pub struct Client {
+///     transport: Transport,
+///     auth: TokenAuth,
+/// }
+///
+/// impl Client {
+///     pub fn new(token: impl Into<Secret>) -> Self {
+///         Self { transport: Transport::new(BASE_URL), auth: TokenAuth::new(token.into()) }
+///     }
+///
+///     pub fn builder(token: impl Into<Secret>) -> ClientBuilder {
+///         ClientBuilder { transport: Transport::builder(BASE_URL), token: token.into() }
+///     }
+/// }
 ///
 /// pub struct ClientBuilder {
 ///     transport: TransportBuilder,
+///     token: Secret,
 /// }
 ///
 /// impl ClientBuilder {
 ///     monobank_core::transport_builder_methods!(transport);
 ///
-///     pub fn build(self) -> Result<Transport> {
-///         self.transport.build()
+///     pub fn build(self) -> Result<Client> {
+///         Ok(Client { transport: self.transport.build()?, auth: TokenAuth::new(self.token) })
 ///     }
 /// }
 ///
 /// # fn main() -> Result<()> {
-/// let transport = ClientBuilder { transport: Transport::builder("https://api.monobank.ua") }
-///     .base_url("http://127.0.0.1:9000")?
-///     .build()?;
-/// # let _ = transport;
+/// let client = Client::new("token");
+/// let local = Client::builder("token").base_url("http://127.0.0.1:9000")?.build()?;
+/// # let _ = (client, local);
 /// # Ok(())
 /// # }
 /// ```

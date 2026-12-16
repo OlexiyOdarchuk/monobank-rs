@@ -475,6 +475,78 @@ async fn configured_default_client_keeps_redirects_off() {
 }
 
 #[tokio::test]
+async fn failed_client_build_surfaces_on_the_call_and_is_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"name":"ok"}"#))
+        .mount(&server)
+        .await;
+    let builds = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&builds);
+    let t = Transport::builder("https://api.monobank.ua")
+        .base_url(&server.uri())
+        .unwrap()
+        // The first build fails (a header value with a line break), later ones work.
+        .configure_default_client(move |b| {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                b.user_agent("broken\nagent")
+            } else {
+                b
+            }
+        })
+        .build()
+        .unwrap();
+    // Making the transport built nothing.
+    assert_eq!(builds.load(Ordering::SeqCst), 0);
+    let clone = t.clone();
+
+    let err = t
+        .execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Transport(_)), "{err:?}");
+    assert_eq!(requests(&server).await, 0);
+
+    clone
+        .execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap();
+    t.execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap();
+    // Built once more after the failure, then shared by the clones.
+    assert_eq!(builds.load(Ordering::SeqCst), 2);
+    assert_eq!(requests(&server).await, 2);
+}
+
+#[test]
+fn construction_needs_no_runtime_and_does_no_io() {
+    // A plain test: no tokio runtime exists here.
+    let t = Transport::new("https://api.monobank.ua");
+    assert!(t.base_url().is_some());
+    let built = Transport::builder("https://api.monobank.ua")
+        .configure_default_client(|_| panic!("the client must not be built yet"))
+        .build()
+        .unwrap();
+    let _ = built;
+}
+
+#[tokio::test]
+async fn invalid_default_base_url_is_reported_by_the_call() {
+    let t = Transport::new("not a url");
+    assert!(t.base_url().is_none());
+    let err = t
+        .execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
+    assert!(matches!(
+        Transport::builder("not a url").build(),
+        Err(Error::InvalidRequest(_))
+    ));
+}
+
+#[tokio::test]
 async fn decode_error_keeps_the_body() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -665,7 +737,7 @@ fn builder_macro_forwards_settings() {
         .http_client(reqwest::Client::new())
         .build()
         .unwrap();
-    assert_eq!(t.base_url().as_str(), "http://example.com/prefix");
+    assert_eq!(t.base_url().unwrap().as_str(), "http://example.com/prefix");
     assert!(matches!(
         ClientBuilder::new()
             .base_url("http://example.com")

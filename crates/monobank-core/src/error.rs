@@ -33,7 +33,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// | Variant | What happened | What to do |
 /// |---|---|---|
 /// | [`Api`](Error::Api) | The bank answered with a status the call does not expect. | See [`ApiError`]: its helpers say whether to retry, re-authenticate or show the message. |
-/// | [`Transport`](Error::Transport) | No answer: DNS, connect, TLS, timeout, broken connection. Rarely: the HTTP client could not be built at all (its TLS backend failed to start), when a client is built. | Retry later. The SDK has already retried requests that are safe to repeat (see [`RetryPolicy`](crate::RetryPolicy)); a payment that failed here may still have reached the bank, so check its status before sending it again. A client that could not be built is a problem of the system (certificates, TLS library), not of the network. |
+/// | [`Transport`](Error::Transport) | No answer: DNS, connect, TLS, timeout, broken connection. Rarely: the SDK's HTTP client, built on the first request, could not be built (TLS start-up failed). | Retry later. The SDK has already retried requests that are safe to repeat (see [`RetryPolicy`](crate::RetryPolicy)); a payment that failed here may still have reached the bank, so check its status before sending it again. A failed TLS start-up is a problem of the system (certificates, TLS library), not of the network; each call tries again. |
 /// | [`Decode`](Error::Decode) | The bank answered with success, but the body is not what the SDK expects. | Log it and report it as a bug of the SDK: the bank changed its format. Do not repeat a payment: it went through. |
 /// | [`InvalidRequest`](Error::InvalidRequest) | The SDK refused to send the request (an empty id, a bad header value, an empty token). In theory also: the system's random number generator failed while making an id. | Fix the input; retrying does not help. |
 /// | [`InsecureUrl`](Error::InsecureUrl) | A client was configured with a plain `http://` URL of a host that is not this machine. | Use `https://`, or allow it explicitly with `allow_insecure_base_url(true)`. |
@@ -78,8 +78,9 @@ pub enum Error {
     /// The request did not get an answer: DNS, connect, TLS, timeout, or the connection
     /// broke while the answer was read.
     ///
-    /// Also returned when a client is built and its HTTP client cannot be (the TLS
-    /// backend failed to start): retrying does not help then.
+    /// Also returned when the SDK's own HTTP client, built on the first request,
+    /// could not be built: TLS start-up failed (certificates, TLS library). Nothing was
+    /// sent; the next call tries to build it again.
     ///
     /// The `reqwest::Error` inside has its URL removed (a URL can hold ids and query
     /// parameters).

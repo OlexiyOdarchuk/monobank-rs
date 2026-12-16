@@ -136,6 +136,14 @@ let client = monobank::personal::Client::builder(token)
     .build()?;
 ```
 
+`Client::new` never fails, never panics and does no I/O (maintainer, 2026-12-16): the
+SDK's HTTP client is built on the first request, once, and shared by all clones; if that
+build fails (TLS start-up), the call returns `Error::Transport` and the next call tries
+again. Anything else `new` could reject (a token a header cannot carry) is likewise that
+call's `Error::InvalidRequest`. `builder()...build()` returns `Result` only for what the
+user configured explicitly (an invalid or insecure base URL). No runtime is needed to
+make a client.
+
 Internally every API crate calls one transport. A request is built from the route, the
 path template of the spec, which also names it in logs:
 
@@ -153,9 +161,11 @@ transport.execute_bytes(request, &authorizer).await     // PDFs
 
 The `Client::builder` of each crate holds a `TransportBuilder` and gets `http_client`,
 `base_url`, `allow_insecure_base_url`, `retry` and `rate_limiter` from the
-`transport_builder_methods!` macro. A crate that needs more of the HTTP client (Open
-Banking: the mTLS identity) uses `TransportBuilder::configure_default_client`, which keeps
-the timeouts, the TLS backend and redirects off. These pieces are `#[doc(hidden)]`: users
+`transport_builder_methods!` macro; its `new` uses the infallible `Transport::new`. A
+crate that needs more of the HTTP client (Open
+Banking: the mTLS identity) uses `TransportBuilder::configure_default_client` (an `Fn`,
+run at the lazy build and again after a failed one), which keeps the timeouts, the TLS
+backend and redirects off. These pieces are `#[doc(hidden)]`: users
 of the SDK never call them.
 
 ### Authentication
