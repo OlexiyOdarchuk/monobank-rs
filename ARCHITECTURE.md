@@ -287,7 +287,9 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   key; with no key at all the caller gets `KeyUnavailable` (answered 503). The running
   fetch is kept in the cache, not in the caller's future: a dropped caller leaves it for
   the next one to carry on, so requests that disconnect can neither start extra fetches
-  nor keep the key from being fetched (no background task needed).
+  nor keep the key from being fetched (no background task needed). A fetch still running
+  after a whole interval is given up and replaced; one that panicked is cleared, so the
+  next allowed refresh starts anew.
 - `trait Deduper { fn first_seen(&self, key: &str) -> BoxFuture<Result<bool>>; fn
   forget(&self, key: &str) -> BoxFuture<Result<()>> }`: `first_seen` checks and
   records in one step (two concurrent deliveries are not both processed); `forget`
@@ -303,8 +305,9 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
 
 - `trait DedupKey { fn dedup_key(&self) -> Option<Cow<str>> }`, implemented by each
   API crate's event (no key: always new, never recorded); `claim(&dedup, event)` (ends
-  `receive`) and `handle_with(&dedup, event, handler)` (ends `handle`: claim, run,
-  `forget` on error).
+  `receive`), `forget(&dedup, &event)` (its counterpart, behind `receiver.forget`) and
+  `handle_with(&dedup, event, handler)` (ends `handle`: claim, run, `forget` on error).
+  An empty key counts as no key.
 
 Each API crate adds `verify(key, body, x_sign)`, `parse(body)` and a `Receiver` that
 combines them. Its main way in is the closure form (maintainer, 2026-12-16):

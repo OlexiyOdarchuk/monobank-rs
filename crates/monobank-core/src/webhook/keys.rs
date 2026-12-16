@@ -156,9 +156,11 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
     ///
     /// Callers that need a fresh key wait while it runs, and the bank waits only a few
     /// seconds for the answer to a webhook; callers may give up on their own (with a
-    /// timeout) and the fetch goes on with the next one. The fetch itself must end:
-    /// no new one starts while it runs. The SDK's own HTTP client gives up after 60
-    /// seconds.
+    /// timeout) and the fetch goes on with the next one. A fetch still running after a
+    /// whole [`min_refresh_interval`](Self::min_refresh_interval) is given up, and the
+    /// next caller that needs a fresh key starts a new one. If `fetch` or its future
+    /// panics, the panic reaches the caller that was driving it, and the next allowed
+    /// refresh starts a new fetch.
     #[must_use]
     pub fn new<F>(fetch: F) -> Self
     where
@@ -261,9 +263,18 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
         if !stale(current.as_ref()) {
             return current.ok_or_else(KeyUnavailable::never_fetched);
         }
-        // A fetch left behind by a dropped call is carried on, not started again.
+        let now = Instant::now();
+        // A fetch left behind by a dropped call is carried on, not started again;
+        // but one running for a whole interval is given up: it may hang forever, and
+        // its result, if it ever came, could be hours old.
+        if state.in_flight.is_some()
+            && state
+                .last_attempt
+                .is_none_or(|last| now.saturating_duration_since(last) >= self.min_interval)
+        {
+            state.in_flight = None;
+        }
         if state.in_flight.is_none() {
-            let now = Instant::now();
             if let Some(last) = state.last_attempt
                 && now.saturating_duration_since(last) < self.min_interval
             {
@@ -272,10 +283,14 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
             state.last_attempt = Some(now);
             state.in_flight = Some((self.fetch)());
         }
-        let Some(fetch) = state.in_flight.as_mut() else {
-            return current.ok_or_else(|| KeyUnavailable::from_state(&state));
+        let result = {
+            let slot = ClearOnPanic(&mut state.in_flight);
+            // Never `None` here: it was just filled or found filled.
+            let Some(fetch) = slot.0.as_mut() else {
+                return current.ok_or_else(KeyUnavailable::never_fetched);
+            };
+            fetch.as_mut().await
         };
-        let result = fetch.as_mut().await;
         state.in_flight = None;
         match result {
             Ok(key) => {
@@ -296,6 +311,19 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
                     source: Some(error),
                 })
             }
+        }
+    }
+}
+
+/// Empties the slot of the running fetch if polling it panics: a future that panicked
+/// panics again on every later poll, so keeping it would break the cache for good. A
+/// caller that is merely dropped (not panicking) leaves the fetch for the next one.
+struct ClearOnPanic<'a, T>(&'a mut Option<T>);
+
+impl<T> Drop for ClearOnPanic<'_, T> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            *self.0 = None;
         }
     }
 }

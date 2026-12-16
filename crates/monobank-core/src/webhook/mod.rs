@@ -192,11 +192,18 @@ impl<T> Delivery<T> {
 ///
 /// The webhook events of the API crates implement it (personal: the statement item
 /// id; acquiring: `invoiceId` with `modifiedDate`); it is what their receivers give the
-/// [`Deduper`], and what their `forget(&event)` removes.
+/// [`Deduper`], and what their `forget(&event)` (built on [`forget`]) removes.
 pub trait DedupKey {
     /// The key, or `None` if the event carries no id: such an event is always new and
-    /// is never recorded.
+    /// is never recorded. Return `None` when the id is empty, never a key built from
+    /// empty parts such as `"acc|"`: a store would record it once and take every later
+    /// event without an id for a duplicate. (An empty key is treated as `None`.)
     fn dedup_key(&self) -> Option<Cow<'_, str>>;
+}
+
+/// The key of `event`, if it has a usable one.
+fn key_of<T: DedupKey>(event: &T) -> Option<Cow<'_, str>> {
+    event.dedup_key().filter(|key| !key.is_empty())
 }
 
 /// Asks `dedup` whether `event` is new, recording it if so: [`Delivery::New`] with the
@@ -214,7 +221,7 @@ where
     T: DedupKey,
     D: Deduper + ?Sized,
 {
-    let first = match event.dedup_key() {
+    let first = match key_of(&event) {
         Some(key) => dedup
             .first_seen(&key)
             .await
@@ -226,6 +233,25 @@ where
     } else {
         Delivery::Duplicate
     })
+}
+
+/// Forgets `event` in `dedup`, so its next delivery counts as new: the counterpart of
+/// [`claim`], for when processing a [`Delivery::New`] failed. A receiver's
+/// `forget(&event)` calls it. An event without a key was never recorded: nothing to do.
+///
+/// # Errors
+///
+/// [`WebhookError::Deduper`] if the deduper fails; the redelivery is then taken for a
+/// duplicate.
+pub async fn forget<T, D>(dedup: &D, event: &T) -> Result<(), WebhookError>
+where
+    T: DedupKey,
+    D: Deduper + ?Sized,
+{
+    match key_of(event) {
+        Some(key) => dedup.forget(&key).await.map_err(WebhookError::Deduper),
+        None => Ok(()),
+    }
 }
 
 /// Runs `handler` on `event` once per webhook: claims the event's key in `dedup`, runs
@@ -257,7 +283,7 @@ where
     E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
 {
     // Owned: the event moves into the handler, the key is needed after it.
-    let key = event.dedup_key().map(Cow::into_owned);
+    let key = key_of(&event).map(Cow::into_owned);
     if let Some(key) = &key
         && !dedup.first_seen(key).await.map_err(WebhookError::Deduper)?
     {

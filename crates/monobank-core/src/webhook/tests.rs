@@ -441,3 +441,81 @@ async fn claim_records_and_leaves_forget_to_the_caller() {
     );
     assert!(!claim(&dedup, Event(None)).await.unwrap().is_duplicate());
 }
+
+/// A cache whose first fetch behaves as `first` says and whose later fetches return
+/// key "k{n}".
+fn odd_first_fetch(first: &'static str, calls: &Arc<AtomicUsize>) -> KeyCache<u32> {
+    let calls = Arc::clone(calls);
+    KeyCache::new(move || {
+        let n = calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            if n == 0 {
+                match first {
+                    "panic" => panic!("the fetcher broke"),
+                    _ => std::future::pending::<()>().await,
+                }
+            }
+            Ok(BankKey::new(u32::try_from(n).unwrap()).with_id(format!("k{n}")))
+        })
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_panicking_fetch_does_not_break_the_cache() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let keys = Arc::new(odd_first_fetch("panic", &calls));
+    let task = {
+        let keys = Arc::clone(&keys);
+        tokio::spawn(async move { keys.get().await.map(|_| ()) })
+    };
+    assert!(task.await.unwrap_err().is_panic());
+    // Inside the interval: no new fetch, and no panic from the dead future either.
+    assert!(keys.get().await.is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    tokio::time::advance(THROTTLE).await;
+    assert_eq!(keys.get().await.unwrap().id(), Some("k1"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hung_fetch_is_given_up_after_the_interval() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let keys = odd_first_fetch("hang", &calls);
+    let five = Duration::from_secs(5);
+    assert!(tokio::time::timeout(five, keys.get()).await.is_err());
+    // Inside the interval the hung fetch is carried on, not replaced.
+    assert!(tokio::time::timeout(five, keys.get()).await.is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    tokio::time::advance(THROTTLE).await;
+    assert_eq!(keys.get().await.unwrap().id(), Some("k1"));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn an_empty_key_is_no_key() {
+    let dedup = MemoryDeduper::new();
+    for _ in 0..2 {
+        assert!(!claim(&dedup, Event(Some(""))).await.unwrap().is_duplicate());
+    }
+    forget(&dedup, &Event(Some(""))).await.unwrap();
+    assert!(dedup.is_empty());
+}
+
+#[tokio::test]
+async fn forget_helper_makes_an_event_new_again() {
+    let dedup = MemoryDeduper::new();
+    let event = claim(&dedup, Event(Some("tx1")))
+        .await
+        .unwrap()
+        .into_new()
+        .unwrap();
+    forget(&dedup, &event).await.unwrap();
+    assert!(
+        !claim(&dedup, Event(Some("tx1")))
+            .await
+            .unwrap()
+            .is_duplicate()
+    );
+    forget(&dedup, &Event(None)).await.unwrap();
+    let err = forget(&Broken, &event).await.unwrap_err();
+    assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
