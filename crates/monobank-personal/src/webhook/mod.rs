@@ -4,8 +4,9 @@
 //!    answers the bank's GET with 200 (you do that in your framework, or
 //!    `Receiver::into_router` does, with the `axum` feature) and checks every POST.
 //! 2. Point the webhook there with [`Client::set_webhook`](crate::Client::set_webhook)
-//!    (`POST /personal/webhook`). The bank first sends a GET to the URL and sets the
-//!    webhook only if it gets 200.
+//!    (`POST /personal/webhook`, [official
+//!    docs](https://api.monobank.ua/docs/index.html#tag/Kliyentski-personalni-dani/paths/~1personal~1webhook/post)).
+//!    The bank first sends a GET to the URL and sets the webhook only if it gets 200.
 //! 3. For each transaction the bank POSTs `{"type": "StatementItem", "data":
 //!    {"account": ..., "statementItem": ...}}`, a [`WebhookEvent`]. Answer 200 within
 //!    5 s; otherwise it delivers again after 60 and 600 s, and after the third failure
@@ -23,6 +24,17 @@
 //! [`status`](WebhookError::status) is the answer (with the `axum` feature it is an
 //! `IntoResponse`). It is `Clone + Send + Sync + 'static`.
 //!
+//! Two things to know before writing your own handler:
+//!
+//! - **Run the receiver in a task of its own** (`tokio::spawn`, then await it). The
+//!   bank hangs up after 5 s and frameworks then drop the request's future; if that
+//!   happens after the event was recorded and before your processing finished, the
+//!   redelivery is taken for a duplicate and the event is lost. The examples below do
+//!   this; `Receiver::into_router` does it for you.
+//! - A request that names a made-up key id in `X-Key-Id` is answered 503, not 401
+//!   (it could be the bank right after it changed its key), so scanners and forged
+//!   requests show up as 5xx in monitoring.
+//!
 //! # axum
 //!
 //! The ready router (feature `axum`):
@@ -38,6 +50,8 @@
 //!     }
 //!     Ok::<_, std::convert::Infallible>(())
 //! });
+//! // Answers `/monobank/webhook`, not `/monobank/webhook/`: set the URL without the
+//! // trailing slash.
 //! let app = axum::Router::new().nest("/monobank/webhook", webhook);
 //! # let _ = app;
 //! # Ok(())
@@ -59,14 +73,21 @@
 //!     headers: HeaderMap,
 //!     body: Bytes,
 //! ) -> Result<StatusCode, WebhookError> {
-//!     receiver
-//!         .handle(&headers, &body, |event| async move {
-//!             if let WebhookEvent::StatementItem(event) = event {
-//!                 println!("{} kopiyky", event.statement_item.amount);
-//!             }
-//!             Ok::<_, std::convert::Infallible>(())
-//!         })
-//!         .await?;
+//!     // A task of its own: it finishes even if the bank hangs up and axum drops this
+//!     // handler. (A panic in it answers 500 here, but unlike `into_router` does not
+//!     // forget the event.)
+//!     tokio::spawn(async move {
+//!         receiver
+//!             .handle(&headers, &body, |event| async move {
+//!                 if let WebhookEvent::StatementItem(event) = event {
+//!                     println!("{} kopiyky", event.statement_item.amount);
+//!                 }
+//!                 Ok::<_, std::convert::Infallible>(())
+//!             })
+//!             .await
+//!     })
+//!     .await
+//!     .map_err(WebhookError::handler)??;
 //!     Ok(StatusCode::OK)
 //! }
 //!
@@ -101,23 +122,32 @@
 //!     receiver: Inject<Receiver>,
 //!     request: Request,
 //! ) -> Result<StatusCode, WebhookError> {
-//!     let body = request.content().unwrap_or_default();
-//!     receiver
-//!         .handle(request.headers(), &body, |event| async move {
-//!             if let WebhookEvent::StatementItem(event) = event {
-//!                 tracing::info!(amount = event.statement_item.amount, "monobank");
-//!             }
-//!             Ok::<_, std::convert::Infallible>(())
-//!         })
-//!         .await?;
+//!     let receiver = Receiver::clone(&receiver);
+//!     let headers = request.headers().clone();
+//!     let body = request.content().unwrap_or_default().to_vec();
+//!     // A task of its own: it finishes even if the bank hangs up and the request is
+//!     // dropped.
+//!     tokio::spawn(async move {
+//!         receiver
+//!             .handle(&headers, &body, |event| async move {
+//!                 if let WebhookEvent::StatementItem(event) = event {
+//!                     tracing::info!(amount = event.statement_item.amount, "monobank");
+//!                 }
+//!                 Ok::<_, std::convert::Infallible>(())
+//!             })
+//!             .await
+//!     })
+//!     .await
+//!     .map_err(WebhookError::handler)??;
 //!     Ok(StatusCode::OK)
 //! }
 //! ```
 //!
 //! # Other frameworks, and your own receiver
 //!
-//! Give [`Receiver::handle`] or [`Receiver::receive`] the headers and the body bytes,
-//! answer 200 on `Ok` and [`WebhookError::status`] on `Err`, and answer GET with 200.
+//! Give [`Receiver::handle`] or [`Receiver::receive`] the headers and the body bytes in
+//! a task of their own, answer 200 on `Ok` and [`WebhookError::status`] on `Err`, and
+//! answer GET with 200.
 //! The pieces are public too: [`verify`] checks a signature, [`parse`] reads an event;
 //! the deduper and the errors are re-exported here, and the key cache is in
 //! [`monobank_core::webhook`].

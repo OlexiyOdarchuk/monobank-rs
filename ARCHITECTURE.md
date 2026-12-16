@@ -97,7 +97,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tracing` | One span per request; no tokens or bodies at any level. |
 | `k256` | secp256k1: corporate request signing, personal webhook verification. |
 | `p256` | P-256: acquiring webhook verification. |
-| `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256, installment HMAC with constant-time compare. |
+| `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature), installment HMAC with constant-time compare. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. |
 | `url` | `Url` and its `Host` (loopback check of base URLs); reqwest is built on it, so it costs nothing. |
 | `getrandom` | Randomness for UUIDs, jitter and corporate signatures (already in the tree through the crypto crates). |
@@ -487,7 +487,10 @@ Rust package (service provider, config section, webhook routes) is its own issue
   Receiver (`monobank_personal::webhook`): `verify` takes raw `r||s` and DER and either
   `s` (k256 alone accepts only the low one, a generic signer gives the high one half the
   time); `parse` keeps an unknown `type` as `WebhookEvent::Unknown`; the dedup key is
-  the statement item's `id`. Order: body limit (413), `X-Sign` present and well-formed
+  `account|id` (one transfer between own accounts gives two events, and nothing says
+  their ids differ), and for an unknown type `unknown|<type>|<hex SHA-256 of the raw
+  data>`, so replays of future types are not processed again (none without data or
+  with an empty part). Order: body limit (413), `X-Sign` present and well-formed
   (401, before any key fetch), the key named by `X-Key-Id` through `KeyCache` (waited
   for at most 3 s, `key_timeout`; then 503), the signature (401), the body (400), the
   deduper. A signature that fails while `X-Key-Id` names a key other than the one held
@@ -500,7 +503,11 @@ Rust package (service provider, config section, webhook routes) is its own issue
   bank's exact bytes, `X-Sign` and `X-Key-Id`, for a relay to forward. `build()` returns
   `Result` although nothing can fail yet, so the relay's checked options fit later. The
   `axum` feature adds `into_router(handler)`: GET 200, POST `handle`, body limit set on
-  the router.
+  the router. Each POST runs `handle` in `tokio::spawn`: when the bank hangs up after
+  5 s, axum drops the request future, and a handler dropped after the claim would
+  leave the event recorded and the redelivery taken for a duplicate. A panicking
+  handler answers 500 and the event is forgotten. The docs tell users of `handle` and
+  `receive` in their own handlers to spawn too.
 - **corporate**: key from SEC1 PEM (`EC PRIVATE KEY`, secp256k1); `X-Key-Id` =
   hex(SHA-1(uncompressed public point)); signature = base64(DER ECDSA(SHA-256(...))).
   Auth pending is HTTP 401 "Request is unauthorized yet": modelled as

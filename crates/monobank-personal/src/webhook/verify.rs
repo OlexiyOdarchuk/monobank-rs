@@ -23,6 +23,9 @@ use crate::server_key::ServerKey;
 /// them exactly, and the same JSON written again (other spacing, other order) does not
 /// verify.
 ///
+/// `X-Sign` is not unique per event (raw or DER, either `s`, and a signer may use a
+/// fresh nonce each time): never use it as an idempotency or dedup key.
+///
 /// Most programs use [`Receiver`](super::Receiver), which fetches the key, verifies,
 /// parses and filters redeliveries. Call `verify` for a receiver of your own.
 ///

@@ -5,6 +5,8 @@ use std::fmt;
 
 use monobank_core::webhook::{DedupKey, InvalidBody};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use sha2::{Digest as _, Sha256};
 
 use crate::client_info::AccountId;
 use crate::statement::StatementItem;
@@ -53,13 +55,31 @@ impl WebhookEvent {
     }
 }
 
-/// Redeliveries are recognised by the transaction's `id` (as in go-monobank-sdk). An
-/// event without an id, and an [`Unknown`](WebhookEvent::Unknown) one, is always new.
+/// How redeliveries are recognised:
+///
+/// - a transaction: `account|id`, the account and the transaction's `id`. The account
+///   is part of it because one transfer between the client's own accounts gives two
+///   events, one per account, and nothing says their ids differ. An event with an
+///   empty account or id has no key and is always new.
+/// - an [`Unknown`](WebhookEvent::Unknown) event: `unknown|<type>|<hex SHA-256 of
+///   its data as sent>`, so a replay of a type the SDK does not know yet is not
+///   processed again. One without `data` has no key and is always new.
+///
+/// Never use `X-Sign` as the key: one event has several valid signatures (raw or DER,
+/// either `s`).
 impl DedupKey for WebhookEvent {
     fn dedup_key(&self) -> Option<Cow<'_, str>> {
         match self {
-            Self::StatementItem(event) => Some(Cow::Borrowed(event.statement_item.id.as_str())),
-            Self::Unknown(_) => None,
+            Self::StatementItem(event) => {
+                let account = event.account.as_str();
+                let id = event.statement_item.id.as_str();
+                if account.is_empty() || id.is_empty() {
+                    None
+                } else {
+                    Some(Cow::Owned(format!("{account}|{id}")))
+                }
+            }
+            Self::Unknown(event) => event.dedup_key.as_deref().map(Cow::Borrowed),
         }
     }
 }
@@ -87,6 +107,9 @@ pub struct StatementEvent {
 pub struct UnknownEvent {
     event_type: String,
     data: serde_json::Value,
+    /// `unknown|<type>|<hex SHA-256 of the raw data>`, made while the raw data is at
+    /// hand; `None` without data.
+    dedup_key: Option<String>,
 }
 
 impl UnknownEvent {
@@ -156,13 +179,40 @@ pub fn parse(body: &[u8]) -> Result<WebhookEvent, InvalidBody> {
         let body: Body<StatementEvent> = serde_json::from_slice(body).map_err(InvalidBody::json)?;
         Ok(WebhookEvent::StatementItem(body.data))
     } else {
-        let body: Body<Option<serde_json::Value>> =
-            serde_json::from_slice(body).map_err(InvalidBody::json)?;
+        #[derive(Deserialize)]
+        struct Raw<'a> {
+            #[serde(borrow)]
+            data: Option<&'a RawValue>,
+        }
+        let raw: Raw<'_> = serde_json::from_slice(body).map_err(InvalidBody::json)?;
+        let (data, dedup_key) = match raw.data {
+            None => (serde_json::Value::Null, None),
+            Some(raw) => {
+                let data = serde_json::from_str(raw.get()).map_err(InvalidBody::json)?;
+                // The bytes as sent, not the parsed value: the key must not depend on
+                // how this version of the SDK would write the JSON.
+                let digest = Sha256::digest(raw.get().as_bytes());
+                let key = format!("unknown|{}|{}", head.event_type, hex(&digest));
+                (data, Some(key))
+            }
+        };
         Ok(WebhookEvent::Unknown(UnknownEvent {
             event_type: head.event_type.into_owned(),
-            data: body.data.unwrap_or_default(),
+            data,
+            dedup_key,
         }))
     }
+}
+
+/// Lowercase hex of `bytes`.
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        // Writing to a `String` never fails.
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
 }
 
 #[cfg(test)]
@@ -186,7 +236,10 @@ mod tests {
         assert_eq!(row.amount, -95_000);
         assert_eq!(row.currency_code, Currency::UAH);
         assert_eq!(row.comment.as_deref(), Some("За каву"));
-        assert_eq!(event.dedup_key().as_deref(), Some("ZuHWzqkKGVo="));
+        assert_eq!(
+            event.dedup_key().as_deref(),
+            Some("kKGVoZuHWzqVoZuH|ZuHWzqkKGVo=")
+        );
     }
 
     #[test]
@@ -211,10 +264,22 @@ mod tests {
         };
         assert_eq!(unknown.event_type(), "CardBlocked");
         assert_eq!(unknown.data()["card"], "x");
-        assert_eq!(event.dedup_key(), None);
-        // No data at all is still an event.
+        // SHA-256 of `{"card":"x"}`, the data as sent.
+        assert_eq!(
+            event.dedup_key().as_deref(),
+            Some(
+                "unknown|CardBlocked|5f177d04df515280007c78e9a074c9c4935f65b7d7fa7cd79d4c4e7f514294e2"
+            )
+        );
+        // Other data, or the same data written otherwise, is another key.
+        let other = parse(br#"{"type":"CardBlocked","data":{"card":"y"}}"#).unwrap();
+        assert_ne!(other.dedup_key(), event.dedup_key());
+        let spaced = parse(br#"{"type":"CardBlocked","data":{"card": "x"}}"#).unwrap();
+        assert_ne!(spaced.dedup_key(), event.dedup_key());
+        // No data at all is still an event, without a key.
         let event = parse(br#"{"type":"Ping"}"#).unwrap();
         assert_eq!(event.event_type(), "Ping");
+        assert_eq!(event.dedup_key(), None);
         // The type is matched exactly.
         let event = parse(br#"{"type":"statementitem","data":{}}"#).unwrap();
         assert!(matches!(event, WebhookEvent::Unknown(_)));
@@ -240,7 +305,19 @@ mod tests {
 
     #[test]
     fn an_escaped_type_is_read() {
-        let event = parse(br#"{"type":"StatementItem","data":{"account":"a","statementItem":{"id":"i","time":1,"mcc":1,"originalMcc":1,"hold":false,"amount":1,"operationAmount":1,"currencyCode":980,"commissionRate":0,"cashbackAmount":0,"balance":1}}}"#).unwrap();
+        // `\u0049` is `I`: the type is compared after JSON unescaping.
+        let event = parse(br#"{"type":"Statement\u0049tem","data":{"account":"a","statementItem":{"id":"i","time":1,"mcc":1,"originalMcc":1,"hold":false,"amount":1,"operationAmount":1,"currencyCode":980,"commissionRate":0,"cashbackAmount":0,"balance":1}}}"#).unwrap();
         assert!(event.as_statement_item().is_some());
+        assert_eq!(event.dedup_key().as_deref(), Some("a|i"));
+    }
+
+    #[test]
+    fn an_empty_account_or_id_gives_no_key() {
+        for (account, id) in [("", "i"), ("a", "")] {
+            let body = format!(
+                r#"{{"type":"StatementItem","data":{{"account":"{account}","statementItem":{{"id":"{id}","time":1,"mcc":1,"originalMcc":1,"hold":false,"amount":1,"operationAmount":1,"currencyCode":980,"commissionRate":0,"cashbackAmount":0,"balance":1}}}}}}"#
+            );
+            assert_eq!(parse(body.as_bytes()).unwrap().dedup_key(), None);
+        }
     }
 }

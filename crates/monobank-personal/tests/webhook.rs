@@ -158,7 +158,8 @@ async fn the_go_sdk_signatures_are_accepted() {
     let server = bank(&key_one(), ID_ONE).await;
     let receiver = receiver(&server);
     for sign in [GO_SIGN_HIGH_S, GO_SIGN_DER] {
-        // Separate deduper per check: the body is the same event.
+        // Each signature is of the same event: forget it first, so each check sees it
+        // as new.
         receiver
             .forget(&monobank_personal::webhook::parse(BODY.as_bytes()).unwrap())
             .await
@@ -709,8 +710,108 @@ mod router {
             .await
             .unwrap();
         assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        // Refused by the router's limit while reading, not by the receiver after it
+        // (whose answer is "body too large").
+        let text = too_large.text().await.unwrap();
+        assert!(text.contains("length limit"), "{text}");
 
         let put = client.put(&url).send().await.unwrap();
         assert_eq!(put.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    /// A router whose handler sleeps `ms` and then counts, panicking on amount -666.
+    fn slow_router(
+        server: &MockServer,
+        ms: u64,
+        started: &Arc<AtomicUsize>,
+        finished: &Arc<AtomicUsize>,
+    ) -> axum::Router {
+        let started = Arc::clone(started);
+        let finished = Arc::clone(finished);
+        Receiver::builder()
+            .key_client(key_client(server))
+            .build()
+            .unwrap()
+            .into_router(move |event: WebhookEvent| {
+                let started = Arc::clone(&started);
+                let finished = Arc::clone(&finished);
+                async move {
+                    let first = started.fetch_add(1, Ordering::SeqCst) == 0;
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                    let amount = event.as_statement_item().unwrap().statement_item.amount;
+                    assert!(
+                        !(first && amount == -666),
+                        "handler panics on its first run"
+                    );
+                    finished.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, std::convert::Infallible>(())
+                }
+            })
+    }
+
+    #[tokio::test]
+    async fn a_bank_that_hangs_up_does_not_lose_the_event() {
+        // The bank gives up after 5 s (here 200 ms) while the handler still runs
+        // (800 ms). The handler must finish, so the redelivery is rightly a
+        // duplicate; without the router's own task it was cancelled after the claim
+        // and the event was lost.
+        let server = bank(&key_one(), ID_ONE).await;
+        let started = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let url = serve(slow_router(&server, 800, &started, &finished)).await;
+        let impatient = monobank_personal::reqwest::Client::builder()
+            .timeout(Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let sent = impatient
+            .post(&url)
+            .headers(signed(&key_one(), ID_ONE, BODY))
+            .body(BODY)
+            .send()
+            .await;
+        assert!(sent.is_err(), "the client gave up first");
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            finished.load(Ordering::SeqCst),
+            1,
+            "the handler ran to the end"
+        );
+
+        let again = http()
+            .post(&url)
+            .headers(signed(&key_one(), ID_ONE, BODY))
+            .body(BODY)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(again.status(), StatusCode::OK);
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            1,
+            "a duplicate does not run"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_panicking_handler_answers_500_and_the_redelivery_runs_it_again() {
+        let server = bank(&key_one(), ID_ONE).await;
+        let started = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let url = serve(slow_router(&server, 0, &started, &finished)).await;
+        let body = body_with("tx-panic", -666);
+        let deliver = || {
+            http()
+                .post(&url)
+                .headers(signed(&key_one(), ID_ONE, &body))
+                .body(body.clone())
+                .send()
+        };
+        let first = deliver().await.unwrap();
+        assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let second = deliver().await.unwrap();
+        assert_eq!(second.status(), StatusCode::OK);
+        assert_eq!(started.load(Ordering::SeqCst), 2);
+        assert_eq!(finished.load(Ordering::SeqCst), 1);
     }
 }
