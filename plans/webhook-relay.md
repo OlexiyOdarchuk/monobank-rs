@@ -1,11 +1,13 @@
 # Webhook relay for monobank personal webhooks
 
-Status: draft for the maintainer, 2026-12-16. Protocol version: `relay/1`.
+Status: draft for the maintainer, 2026-12-16, revised after an independent review the
+same day. Protocol version: `relay/1`.
 Rust: an option of the personal webhook receiver (#7), after #7.
 Go: the same protocol in go-monobank-sdk; the two must work with each other.
 
-This note is the contract. The protocol part (endpoints, headers, JSON, status codes)
-is the same for every language; the API sketch at the end is for Rust.
+This note is the contract. The protocol part (endpoints, headers, JSON, status codes,
+error codes, grammars) is the same for every language; the API sketch at the end is for
+Rust. A store's file format is private to each implementation.
 
 ## What and why
 
@@ -19,88 +21,131 @@ The personal webhook receiver (the same type as in #7, no new one) gets two opti
 
 - **where to send** (relay): pass verified events on to other URLs, each with its own
   filter;
-- **where to take from** (source): get events from monobank (default) or from another
-  relay. The only difference is the address and the credential.
+- **where to register** (source): register with monobank (default) or with a relay.
+  The only difference is the address and the credential.
 
 A receiver can do both, so relays can be chained (with a hop limit).
 
 Out of scope: acquiring and corporate webhooks (one URL per invoice or provider; no need
-found), changing events, a hosted service.
+found), changing events, a hosted service, running several replicas of one relay.
 
 ## The one idea everything rests on
 
 A relay forwards the bank's request **as it came**: the body byte for byte, with the
 bank's `X-Sign` and `X-Key-Id`. The signature covers the body, so every target checks the
-event against the bank's own public key (`/bank/sync`, no token needed), exactly as if
-the bank had sent it. The relay has no signing key, cannot forge or alter an event, and
-nobody has to trust it for authenticity. Any existing receiver (go-monobank-sdk,
-monobank-rs, anything that checks the bank's signature) works as a target unchanged.
+event against the bank's own public key, exactly as if the bank had sent it. The relay
+has no signing key, cannot forge or alter an event, and nobody has to trust it for
+authenticity. Any existing receiver (go-monobank-sdk, monobank-rs, anything that checks
+the bank's signature) works as a target unchanged.
+
+This holds only if the key never comes from the relay:
+
+- **A relay never serves `/bank/sync`** (it answers `404`), nor any other `/bank/*`
+  path.
+- **Targets and relay-sourced receivers always fetch the bank's key from
+  `https://api.monobank.ua`**, whatever base URL their API client uses. The source option
+  changes where registration goes, never the key client. An implementation that builds
+  its key client from the same base URL as its API client is wrong; a test checks it.
 
 What a relay can still do wrong: drop events, delay them, send them to the wrong place,
-replay old ones. Targets already deduplicate (the bank itself redelivers), so replays
-are harmless; the rest is what the rules below are for.
+replay old ones. The rules below cover each.
+
+## Two URLs of a relay
+
+- **Ingress URL**: where the bank (or an upstream relay) posts events, for example
+  `https://relay.example/mono/hook`. This is what the bank's webhook is set to.
+- **API base URL**: where programs call the bank-compatible and relay endpoints. The
+  bank-compatible endpoints (`/personal/webhook`, `/personal/client-info`) are served
+  **at the root of their host** (for example `https://relay-api.example`), because
+  go-monobank-sdk up to v2.3.0 drops a base URL's path prefix (go-monobank-sdk #53, K7).
+  `/relay/v1/*` lives on the same host.
+
+Both may be the same host. The relay refuses to register its own ingress URL as a target.
 
 ## Roles and credentials
 
 | Credential (sent as `X-Token`) | Who holds it | May |
 |---|---|---|
-| The account's monobank token | The account owner | Everything: own targets, all targets, keys |
-| Admin secret (configured in the relay, optional) | The relay's operator | Everything, without handing out the bank token |
+| The account's monobank token | The account owner | Everything over `/relay/v1`; on the bank-compatible endpoints, one slot (below) |
+| Admin secret (configured, optional) | The relay's operator | Everything over `/relay/v1`, without the bank token |
 | Relay key (issued by the relay) | One program | Its own targets, within the key's scope |
 
 All three travel in the same `X-Token` header, so a program uses any monobank SDK
-unchanged: it points the SDK's base URL at the relay and uses the relay key (or the
-account token) as "the token". That is the "only the URL differs" rule.
+unchanged: it points the SDK's base URL at the relay's API base URL and uses its relay
+key (or the account token) as "the token".
 
-When to use which: a program that already reads the statement (and so has the token
-anyway) may register with the token. A program that only needs events (a dashboard, a
-notifier, a family member's or a contractor's service) gets a relay key with a scope:
-it never sees the bank token and cannot read anything beyond its scope. The admin secret
-is for operating the relay (issuing keys, cleaning up) without the bank token, and keeps
-working when the bank's API is down or its limit is used up.
+When to use which: one program per relay key. A program that already reads the
+statement (and so has the token anyway) may use the token, but **several programs on one
+token share one slot**, like with the bank; give each its own key instead. A program
+that only needs events (a dashboard, a notifier, a family member's or a contractor's
+service) gets a key with a scope: it never sees the bank token and cannot read anything
+beyond its scope. The admin secret is for operating the relay (keys, clean-up) without
+the bank token, and keeps working while the bank's API is down or its limit is used up.
 
-### How the relay recognises a credential
+### Recognising a credential
 
-In this order, stopping at the first match:
+A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
 
-1. The value has the relay-key form (`mrk_<id>_<secret>`): look the key up by `<id>`,
-   compare `SHA-256(value)` with the stored hash in constant time, check expiry.
-2. An admin secret is configured and the value equals it (constant-time compare).
-3. Account-token check is enabled (default: yes when the relay is given the account's
-   personal client): call the bank's `GET /personal/client-info` with the value; accept
-   if the answer's `clientId` equals the relay's own account's `clientId`. A positive
-   result is cached by `SHA-256(value)` for 10 minutes (the bank allows this call once
-   per 60 s per token). The value itself is never stored or logged.
-4. Otherwise `403`.
+1. **Relay-key form** (grammar below): look the key up by id, compare `SHA-256` of the
+   UTF-8 key with the stored digest in constant time, check expiry. Unknown, wrong or
+   expired: `403 FORBIDDEN`.
+2. **Admin secret**, if configured: compare `SHA-256(value)` with `SHA-256(secret)` in
+   constant time (equal lengths, so the length does not leak).
+3. **Account token**, if the account-token check is switched on (explicitly; it is off
+   by default): call the bank's `GET /personal/client-info` with the value; accept if
+   the answer's `clientId` equals the relay's own account's. The value is never stored
+   or logged. Results are cached by `SHA-256(value)`: accepted for 10 minutes, refused
+   for 1 minute. The bank's answer itself is kept in memory for 60 s, so a following
+   `client-info` call is served from it instead of hitting the bank's 1-per-60-s limit.
+   If the bank cannot answer (network error, `5xx`, `429`) or the relay's own bank-check
+   limit is used up: `503 BANK_UNAVAILABLE` with `Retry-After`, never `403`.
+4. Anything else: `403 FORBIDDEN`.
 
-Abuse limits: failed credentials are limited per client IP (10 per minute, then `429`
-with `Retry-After`), and bank checks (step 3) are limited for the whole relay (one per
-5 s). Random tokens therefore cannot make the relay hammer the bank, which would get the
-relay's IP blocked.
+### Abuse limits
+
+- Failed credentials: 10 per minute per client address, then `429 RATE_LIMITED` with
+  `Retry-After`. IPv6 addresses are counted per /64. Without a known client address all
+  requests share one counter.
+- Bank checks (step 3): one per 5 s for the whole relay. Random tokens therefore cannot
+  make the relay hammer the bank and get the relay's IP blocked.
+- The client address comes from the program, not guessed by the relay: the
+  framework-free entry point takes it as an argument (see "Serving"). Behind a reverse
+  proxy, `X-Forwarded-For` is read only when the direct peer is in a configured list of
+  trusted proxies, and then its right-most untrusted address is used.
 
 ### Relay keys
 
-- Form: `mrk_` + id (10 base32 chars, public) + `_` + secret (32 random bytes,
-  base64url). The full key is shown once, when it is issued. The relay stores the id,
-  `SHA-256` of the full key, and the metadata; never the key.
-- Metadata: `name` (free text, for people), `scope` (a filter, see below: the most this
-  key may ever receive), `maxTargets` (default 1), `expiresAt` (optional), `createdAt`,
-  `lastUsedAt`.
-- Issued and revoked by the owner or admin: in code, or over HTTP (`/relay/v1/keys`).
-  Revoking a key removes its targets.
+- **Grammar:** `mrk_` + id + `_` + secret, where id is exactly 10 characters of
+  `[a-z2-7]` and secret is exactly 43 characters of `[A-Za-z0-9_-]` (32 random bytes,
+  unpadded base64url). 58 characters in total. Parse by position, never by splitting on
+  `_` (the secret may contain `_`). Anything else is not the relay-key form.
+- Shown once, when issued. Stored: id, `SHA-256` of the full key, metadata. A fast hash
+  is right here: slow hashes protect low-entropy secrets, and 256 random bits cannot be
+  searched offline.
+- **Metadata:** `name` (free text for people; never logged), `scope` (a filter: the most
+  this key may ever receive), `maxTargets` (default 1), `expiresAt` (optional),
+  `createdAt`, `lastUsedAt`.
+- Issued, changed and revoked by the owner or admin, in code or over `/relay/v1/keys`.
+  Revoking or expiring a key removes its targets and drops their queued deliveries.
 - Rotation: issue a new key, switch the program, revoke the old one.
+
+### Admin secret
+
+At least 32 characters and not in the relay-key form; `build()` refuses anything else.
 
 ## Filters
 
-One filter shape is used in three places:
+One filter shape is used for the **scope of a key** (set by whoever issues it), the
+**filter of a target** (sent when it registers, or set in code), and static targets in
+code (which may use a code predicate instead).
 
-- the **scope of a key** (set by whoever issues it; the program can never widen it);
-- the **filter of a target** (sent when it registers, or set in code);
-- static targets in code, which may also take a code predicate instead.
+The effective filter of a target is its key's scope AND its own filter. A target's
+filter is always accepted; it can narrow what it gets, never widen it. If the two are
+disjoint on some field (they can never both match), registration is refused with `403
+OUT_OF_SCOPE`, so a program learns at once that it would get nothing.
 
-An event reaches a target only if it passes the key's scope **and** the target's
-filter. Within one field, values are alternatives (OR); different fields must all match
-(AND). An empty filter, or a missing field, matches everything.
+Within one field, values are alternatives (OR); different fields must all match (AND).
+A missing field, or an empty object, matches everything.
 
 ```json
 {
@@ -108,204 +153,317 @@ filter. Within one field, values are alternatives (OR); different fields must al
   "direction": "credit",
   "minAmount": 10000,
   "maxAmount": 5000000,
-  "currencies": [980],
+  "currencyCodes": [980],
   "mcc": [5411, [5811, 5814]],
-  "categories": ["groceries", "cafe"],
+  "categories": ["Groceries", "Restaurants"],
   "hold": false
 }
 ```
 
-| Field | Matches on (`data.account`, `data.statementItem`) |
-|---|---|
-| `accounts` | `data.account` (card accounts and jars alike) |
-| `direction` | `credit`: `amount > 0`; `debit`: `amount < 0` |
-| `minAmount`, `maxAmount` | `abs(amount)`, minor units of the account currency, inclusive |
-| `currencies` | the account's currency (ISO 4217 numeric) |
-| `mcc` | `mcc`; an entry is a code or an inclusive `[from, to]` range |
-| `categories` | the category of `mcc`, names as monobank-types `Category::as_str` |
-| `hold` | `hold` |
+| Field | Value | Matches |
+|---|---|---|
+| `accounts` | strings | `data.account` (card accounts and jars alike) |
+| `direction` | `"credit"` or `"debit"` | `amount > 0` / `amount < 0`; an amount of 0 matches neither |
+| `minAmount`, `maxAmount` | integers ≥ 0 | `abs(amount)` in minor units of the account currency, inclusive |
+| `currencyCodes` | integers 0–999 | `statementItem.currencyCode` **as sent**; the bank's spec is not consistent on whether it is the account or the operation currency, so treat it as "the currency on the item" |
+| `mcc` | entries: an integer 0–9999, or `[from, to]` with `from ≤ to` | `statementItem.mcc` (not `originalMcc`) |
+| `categories` | names, case-sensitive | the category of `statementItem.mcc` from the shared MCC table (monobank-types `Category::as_str`, go-monobank-sdk `mcc.Category`): `Unknown`, …, `Charity` |
+| `hold` | boolean | `statementItem.hold` |
 
-Unknown fields in a filter are an error (`400`), so a typo never silently widens what a
-program receives. New fields come with a protocol version bump.
+Rules both implementations follow:
 
-Filtering selects events; it never changes them. The forwarded body is always the
-bank's.
+- Unknown field, bad value or unknown category name: `400 BAD_FILTER`. A typo never
+  silently widens what a program receives. New fields come with a protocol version bump.
+- An event without the field a filter tests never matches that filter.
+- An event whose `type` is not `StatementItem` goes only to targets whose scope and
+  filter are both empty.
+- Filtering selects events; it never changes them. The forwarded body is always the
+  bank's.
 
 ## Protocol `relay/1`
 
-Base URL: wherever the relay is served (`https://relay.example`, optionally with a path
-prefix). Bodies are JSON, UTF-8. Every answer carries `X-Mono-Relay: 1`.
+Bodies are JSON, UTF-8. Every answer carries `X-Mono-Relay: 1`. Times are unix seconds
+(as the bank uses), `null` when unset. URLs are compared after lowercasing scheme and
+host and dropping a default port; paths and queries compare exactly.
 
-### Bank-compatible endpoints (any monobank SDK can call these)
+### Errors
+
+Every error answer has the bank's shape, `{"errCode": "...", "errText": "..."}`:
+
+| Status | `errCode` | When |
+|---|---|---|
+| 400 | `BAD_REQUEST` | Body is not valid JSON, a field has the wrong type, an unknown URL form |
+| 400 | `BAD_FILTER` | Filter field unknown or invalid |
+| 401 | `UNAUTHORIZED` | `X-Token` missing or empty |
+| 403 | `FORBIDDEN` | Credential not accepted, or not allowed to do this |
+| 403 | `OUT_OF_SCOPE` | Filter disjoint from the key's scope |
+| 404 | `NOT_FOUND` | No such target or key (also: any `/bank/*` path) |
+| 409 | `KEY_FULL` | A key with `maxTargets > 1` is full |
+| 422 | `TARGET_CHECK_FAILED` | The validation `GET` did not answer `200` within 5 s (a `3xx` counts as failed) |
+| 422 | `TARGET_ADDRESS_FORBIDDEN` | Not `https`, a forbidden address, user info, a bad port, the relay's own ingress |
+| 429 | `RATE_LIMITED` | Abuse limit; `Retry-After` set |
+| 503 | `BANK_UNAVAILABLE` | Account-token check could not reach the bank; `Retry-After` set |
+| 503 | `SHUTTING_DOWN` | The relay is stopping |
+
+### Bank-compatible endpoints (at the root of the API host)
 
 **`POST /personal/webhook`**, header `X-Token`, body `{"webHookUrl": "<url>"}`.
 Optional relay-aware field: `"filter": {…}`.
 
-- Non-empty URL: check it (address rules below), send it a `GET`, expect `200` within
-  5 s, then add it as a target owned by this credential, or update the filter if this
-  credential already has that URL. Answer `200` with an empty body, as the bank does.
-- Empty URL (`""`): remove every target owned by this credential, as the bank switches
-  the webhook off. Answer `200`.
-- A key with `maxTargets = 1` (the default) setting a new URL **replaces** its old one,
-  exactly the bank's behaviour, so bank-only clients behave as they expect. A key with
-  more targets that is full: `409`.
+Each credential has slots:
+
+- the account token: **one** slot, shared by every program using that token;
+- a relay key: `maxTargets` slots (default 1);
+- the admin secret: works like a key with unlimited slots.
+
+Then:
+
+- **Non-empty URL**, credential with one slot: check the URL (address rules), send it the
+  validation `GET`, and on `200` put it in the slot, replacing what was there (the bank's
+  behaviour). Answer `200` with an empty body.
+- **Non-empty URL**, credential with several slots: if this credential already has that
+  URL, update its filter only when `filter` is present (no validation `GET` again);
+  otherwise check, validate and add, or `409 KEY_FULL`.
+- **Same URL again with no `filter`**: keep the existing filter. An unchanged SDK that
+  re-asserts its webhook never widens what it gets.
+- **Empty URL (`""`)**: empty this credential's slots (the account token: its one slot
+  only). Answer `200`.
 
 **`GET /personal/client-info`**, header `X-Token`.
 
-- Relay key: a minimal, bank-shaped answer with no personal data:
-  `{"clientId": "<key id>", "name": "<key name>", "webHookUrl": "<first target or ''>",
-  "permissions": "", "accounts": [], "jars": []}`. This is what monobank SDKs read to
-  check "is my webhook set, and where".
-- Account token: the bank's own answer, passed through unchanged except `webHookUrl`,
-  which is replaced by the first target this credential owns (or `""`).
-- Admin secret: as a relay key named `admin`.
+- Relay key or admin secret: a bank-shaped answer with no personal data:
+  `{"clientId": "<key id or 'admin'>", "name": "<key name or 'admin'>",
+  "webHookUrl": "<the URL in its first slot, or ''>", "permissions": "",
+  "accounts": [], "jars": []}`. This is what monobank SDKs read to check "is my webhook
+  set, and where".
+- Account token: the bank's answer (from the 60 s memory when available), parsed as a
+  JSON object, with only the `webHookUrl` member replaced by the URL in the token's slot
+  (or `""`); every other member kept as the bank sent it.
 
-### Relay endpoints
+**Any `/bank/*` path**: `404 NOT_FOUND`. Never proxied.
+
+### Relay endpoints (`/relay/v1`)
 
 | Method and path | Who | What |
 |---|---|---|
-| `GET /relay/v1/info` | anyone | `{"protocol": "relay/1", "hopLimit": 4}`, so clients can detect a relay |
-| `GET /relay/v1/targets` | any credential | Targets it owns (owner and admin: all), with filter and health |
-| `DELETE /relay/v1/targets?url=<url>` | any credential | Remove one own target (owner and admin: any) |
-| `POST /relay/v1/keys` | owner, admin | Issue a key: `{"name", "scope", "maxTargets", "expiresAt"}` → `{"id", "key"}`; `key` is shown only here |
-| `GET /relay/v1/keys` | owner, admin | Keys without secrets: id, name, scope, maxTargets, dates |
-| `DELETE /relay/v1/keys/<id>` | owner, admin | Revoke a key and remove its targets |
+| `GET /relay/v1/info` | anyone | `{"protocol": "relay/1"}` |
+| `GET /relay/v1/whoami` | any credential | `{"kind": "key"\|"admin"\|"account", "id", "name", "scope", "maxTargets", "expiresAt"}` |
+| `GET /relay/v1/targets` | any credential | Its targets (owner and admin: all) |
+| `POST /relay/v1/targets` | owner, admin | Add a target with `{"url", "filter"}` beyond the slot rules (multi-target owner work) |
+| `PATCH /relay/v1/targets/<id>` | owner of the target, account, admin | Change `filter` or `paused` |
+| `DELETE /relay/v1/targets/<id>` | owner of the target, account, admin | Remove it, drop its queued deliveries |
+| `POST /relay/v1/keys` | account, admin | `{"name", "scope", "maxTargets", "expiresAt"}` → `{"id", "key"}`; `key` shown only here |
+| `GET /relay/v1/keys` | account, admin | Keys without secrets |
+| `PATCH /relay/v1/keys/<id>` | account, admin | Change `name`, `scope`, `maxTargets`, `expiresAt` without reissuing |
+| `DELETE /relay/v1/keys/<id>` | account, admin | Revoke; removes its targets |
 
-A target in answers: `{"url", "filter", "owner": "<key id>" | "account" | "admin" |
-"static", "createdAt", "lastSuccessAt", "failingSince"}`.
+A target in answers:
 
-Errors use the bank's shape, `{"errCode": "...", "errText": "..."}`: `400` bad body or
-filter, `403` bad credential or out of scope, `404` no such target or key, `409` key
-full, `422` the target failed its check (GET not `200`, a forbidden address, the relay's
-own URL), `429` limited (with `Retry-After`).
+```json
+{
+  "id": "<opaque, 16 chars [a-z2-7]>",
+  "url": "<full URL: only to its owner, the account and admin; others never see it>",
+  "filter": {},
+  "owner": "<key id>" ,
+  "paused": false,
+  "createdAt": 0, "lastSuccessAt": null, "failingSince": null,
+  "queued": 0, "dropped": 0
+}
+```
+
+`owner` is a key id, `"account"`, `"admin"`, `"static"` (from code) or `"adopted"`.
+Targets are addressed by `id`, never by URL in a path or query, so secret-path URLs do
+not end up in access logs.
 
 ### Delivery to a target
 
-- `POST <target url>`, the bank's body unchanged; headers: `Content-Type:
+- `POST <target url>` with the bank's body unchanged; headers: `Content-Type:
   application/json`, `X-Sign` and `X-Key-Id` from the bank, `X-Mono-Relay-Hops: <n>`,
   `User-Agent: monobank-relay/<version>`. Nothing else.
-- `200`–`299` means delivered. Network errors, timeouts (5 s, as the bank allows), `429`
-  and `5xx` are retried after 60 s and 600 s, as the bank does; then the event is dropped
-  for that target with a warn event (host only). Other `4xx`: not retried.
-- One delivery in flight per target, so each target gets events in the order the relay
-  received them.
-- Redirects are not followed.
+- Timeout 5 s, covering connect, TLS and the status line; the response body is read up
+  to 4 KiB and discarded.
+- `2xx`: delivered. Network error, timeout, `408`, `429`, `5xx`: retried. Other answers:
+  not retried.
+- Each event has its own schedule: attempt 2 starts 60 s after attempt 1 ended, attempt
+  3 starts 600 s after attempt 2 ended (the bank's own timing). After attempt 3 the event
+  is dropped for that target (`dropped` + 1, warn event with the host only).
+- At most 4 deliveries in flight per target. No ordering guarantee (the bank gives
+  none).
+- Redirects are never followed. Environment proxies (`HTTP(S)_PROXY`) are never used.
+- A paused target gets nothing and queues nothing.
 
 ### Hops and loops
 
-A relay sends `X-Mono-Relay-Hops` (`1` from the first relay, incoming value + 1 after
-that). A relay that receives an event with hops at the limit (default 4) processes it
-itself but does not relay it. A relay refuses its own public URL as a target (`422`).
+`X-Mono-Relay-Hops`: absent means 0; a relay sends the incoming value + 1. A malformed
+value, or one at or above the limit (4), means the event is processed locally and not
+relayed.
 
 ### Target address rules
 
-- `https` only. Static targets from code may use `http` on loopback (tests, a program on
-  the same machine).
-- Registered and adopted targets: the host is resolved and **every** address must be
-  public: no loopback, private, link-local, CGNAT (100.64/10), multicast, unspecified,
-  documentation ranges, or IPv4-mapped forms of them. The connection goes to the address
-  that was checked, so DNS rebinding does not help. No user info in the URL. Port 443,
-  or any port above 1024.
-- The same rules apply to the validation `GET`.
+For targets registered over HTTP and adopted targets, and for their validation `GET`:
+
+- `https` only; no user info; port 443 or above 1024; the host a DNS name or an IP
+  literal in canonical form (`0x7f.1`, `2130706433` and the like are refused).
+- The host is resolved on **every** connection (not only at registration) and every
+  address must be globally reachable. Refused (IANA special-purpose registries,
+  "Globally Reachable = False"): `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`,
+  `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`,
+  `192.88.99.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`,
+  `203.0.113.0/24`, `224.0.0.0/4`, `240.0.0.0/4`, `::/128`, `::1/128`,
+  `::ffff:0:0/96`, `100::/64`, `2001::/32`, `2001:db8::/32`, `fc00::/7`, `fe80::/10`,
+  `ff00::/8`; `64:ff9b::/96`, `64:ff9b:1::/48` and `2002::/16` are checked by the IPv4
+  address they embed. Both implementations use this list, not their standard library's
+  idea of "private".
+- The connection goes to the checked address; TLS (SNI and certificate) uses the host
+  name. No redirects, no environment proxies.
+
+Static targets from code are trusted: any address, and plain `http` when the code says
+`.allow_insecure()` (docker-compose networks like `http://budget:8080/hook`). An
+operator switch can let the account and admin register private addresses over HTTP.
 
 ## Behaviour
 
-### Receiving from the bank (as in #7)
+### Receiving from the bank (as in #7, plus freshness)
 
 Size limit, signature, duplicates, as the receiver already does. The bank's validation
 `GET` is answered `200` and not relayed. Forged and duplicate events are never relayed.
 
+With relaying on, the ingress also refuses events whose `statementItem.time` is older
+than `max_event_age` (default 24 h) with `200` and no processing, so a key holder cannot
+replay an old signed event after the deduper has forgotten it. The deduper must keep
+keys at least that long; with a relay, a persistent deduper is recommended.
+
 ### Relaying
 
-For each new verified event: for every target whose key scope and filter match, queue a
+For each new verified event: for every target whose effective filter matches, queue a
 delivery; then the user's own handler runs, as without a relay. The bank's answer never
-waits for targets. If the user's handler fails (the receiver answers `500` and the bank
-redelivers), deliveries already queued stay queued and the redelivery is not relayed
-again; targets deduplicate in any case.
+waits for targets.
+
+If the user's handler fails (`500`; the receiver forgets the dedup key so the bank's
+redelivery is processed), the redelivery must not be relayed again: the relay keeps its
+own bounded record of relayed event keys (same key as the dedup key, kept
+`max_event_age`). This applies to `handle` and to `receive` + `forget` alike.
 
 ### Targets that keep failing
 
-A registered target whose every delivery has failed for 24 hours (configurable) is
-removed, with a warn event, the way the bank switches off a webhook. Targets given in
-code are never removed. A removed target's program can register again.
+`failingSince` is the time of the first failed attempt after the last success. At each
+attempt: if `failingSince` is more than 24 hours ago (configurable), the target is
+removed with a warn event. No timer; a target that gets no events is not failing.
+Applies to targets registered over HTTP and adopted ones; static targets are never
+removed.
 
 ### Taking over an existing webhook
 
-`adopt_existing`:
+`adopt_existing()`, which needs the account's personal client:
 
-1. Read `webHookUrl` from the bank's `client-info`.
-2. If it is set and is not this relay: send it a `GET`; on `200` add it as a target owned
-   by `account`, with an empty filter. If the `GET` fails: stop with an error, change
-   nothing.
-3. Set the bank's webhook to this relay (the bank then sends its own validation `GET`).
-4. If that fails, remove the target added in step 2.
+1. The relay's ingress must already be serving (the bank will validate it in step 3).
+2. Read `webHookUrl` from the bank's `client-info`.
+3. If it is set and is not this relay's ingress: send it a `GET`; on `200` add it as a
+   target with owner `adopted` and an empty filter. If the `GET` fails: stop with an
+   error, change nothing.
+4. Set the bank's webhook to the ingress URL.
+5. If that fails, remove the target added in step 3.
 
-The program that had the webhook keeps getting every event, now through the relay.
+Documented caveat: a program that checks the bank's `client-info` and re-sets its own
+URL takes the webhook back, and the relay goes silent. Point such a program at the relay
+(its own key), or switch its self-repair off. `relay().bank_webhook_points_here()` checks
+the bank's setting, for an occasional health check.
 
-### Taking from a relay (the source option)
+### Registering with a relay (the source option)
 
-A receiver whose source is a relay registers with the relay instead of the bank: the
-same request, the same `X-Token` header (its relay key or the account token), plus its
-filter if it has one. It still verifies every event with the bank's key from
-`/bank/sync`, and can check where its webhook points with `client-info`, as with the
-bank.
+A receiver whose source is a relay registers with the relay's API base URL instead of
+the bank: the same request, the same `X-Token` header (its relay key), plus its filter if
+it has one. It can check where its webhook points with `client-info`, as with the bank.
+It always fetches the bank's key from `api.monobank.ua`.
+
+## Serving
+
+- Framework-free entry point, for any HTTP server:
+  `relay.serve(method, path_and_query, &headers, &body, client_addr: Option<IpAddr>) ->
+  http::Response<Bytes>`. It answers the bank-compatible and `/relay/v1` endpoints;
+  events still go to the receiver's ingress handler.
+- With the `axum` feature, `receiver.into_router()` mounts the ingress and, when the API
+  is on, the API routes, taking the client address from `ConnectInfo` and
+  `trusted_proxies([..])`.
 
 ## Storage
 
 - A store interface for targets and keys, with two built in: in memory, and a JSON file
-  (written atomically: temp file, fsync, rename), so keys and registered targets survive
-  a restart without a database.
-- The delivery queue is in memory: deliveries not sent before the process stops are lost.
-  At most 1024 queued deliveries per target; past that the oldest is dropped with a warn.
+  (written atomically: temp file, fsync, rename; mode `0600`, because target URLs are
+  often secrets).
+- One relay is one process. Running several replicas needs a user store shared between
+  them, and each replica still has its own queue.
+- The delivery queue is in memory: deliveries not sent before the process stops are
+  lost. At most 1024 queued deliveries per target; past that the oldest is dropped
+  (`dropped` + 1, warn).
 - Bounds: at most 256 targets and 256 keys by default.
 
 ## Background work
 
 The SDK otherwise starts no tasks. The relay is the one opt-in exception: deliveries run
-as tasks on the runtime the receiver is called from (Rust: `tokio::spawn`; Go:
-goroutines). A shutdown call waits for queued deliveries up to a timeout, for clean
-stops. ARCHITECTURE.md records the exception.
+as tasks on the runtime the receiver is called from (Rust: via
+`tokio::runtime::Handle::try_current()`, returning an error, never panicking, when there
+is none; a target's worker whose runtime is gone is started again on the next event; Go:
+goroutines). `shutdown(timeout)` stops accepting (the ingress and the API answer `503
+SHUTTING_DOWN`, so the bank redelivers later) and waits for queued deliveries up to the
+timeout. ARCHITECTURE.md records the exception.
+
+## Observability
+
+An `on_delivery(report)` hook (target id, host, attempt, outcome, latency) for people who
+want metrics; nothing built in. Logs carry hosts only: never paths, query strings,
+bodies, tokens, keys, key names or client addresses.
 
 ## Security summary
 
-- Authenticity comes from the bank's signature, end to end. The relay cannot forge.
-- Least privilege: programs that only need events get a relay key limited by scope,
-  never the bank token.
-- No secrets at rest: relay keys stored as hashes, the account token never stored, the
-  admin secret only in the program's configuration.
-- No SSRF: address rules on registration and checks, connections pinned to the checked
-  address, no redirects.
-- Nothing private in logs: hosts only, never paths, query strings, bodies, tokens or keys.
+- Authenticity comes from the bank's signature, end to end; the bank's key never comes
+  from a relay.
+- Least privilege: programs that only need events get a relay key limited by scope.
+- Secrets at rest: relay keys stored as hashes, the account token never stored, the
+  admin secret only in configuration; the store file is `0600` because target URLs may
+  be secrets.
+- No SSRF: the address list, resolution on every connection, pinned connections, no
+  redirects, no environment proxies.
+- Replays: `max_event_age` and the dedup window.
 - The relay forwards personal data (statement items) to its targets. The documentation
-  says so plainly: a target sees what its scope allows, and nothing else about the
-  account.
+  says so plainly: a target sees what its scope allows, nothing else about the account.
 
 ## Failure behaviour
 
 | What | Result |
 |---|---|
-| A target is down | Retried after 60 s and 600 s, then dropped for that target (warn, host only) |
-| A target fails for 24 h | Removed (registered targets only) |
+| A target is down | Each event retried at +60 s and +600 s, then dropped for that target |
+| A target fails for 24 h | Removed (registered and adopted targets) |
 | The process restarts | Keys and targets kept (file store); queued deliveries lost |
-| The bank's key rotates | Nothing to do: targets refresh their own copy of the bank's key |
-| Credential of another account | `403`, nothing stored |
-| A private, non-https or own URL | `422`, nothing stored |
-| A key out of scope or full | `403` / `409` |
-| Many bad credentials from one IP | `429`; the bank is not called |
+| The bank's key rotates | Nothing to do: targets refresh their own copy from the bank |
+| Credential of another account | `403 FORBIDDEN` |
+| The bank cannot check a token | `503 BANK_UNAVAILABLE`, `Retry-After` |
+| A private, non-https or own URL | `422 TARGET_ADDRESS_FORBIDDEN` |
+| A filter outside the key's scope | `403 OUT_OF_SCOPE` |
+| Many bad credentials from one address | `429 RATE_LIMITED`; the bank is not called |
+| An old event replayed to the ingress | `200`, not processed, not relayed |
 | `adopt_existing` cannot reach the old URL | Error, the bank's webhook unchanged |
 | Hop limit reached | Processed locally, not relayed |
+| Shutting down | `503 SHUTTING_DOWN`; queued deliveries drained up to the timeout |
 
 ## Tests (both languages)
 
 - Byte-exact relaying: the target verifies the bank's signature on the relayed body.
-- Filters: each field, AND/OR rules, scope ∩ filter, unknown field `400`.
-- Credentials: each of the three kinds, another account `403`, the bank-check cache and
-  limits, keys stored only as hashes, nothing in logs (capturing logger).
-- Bank compatibility: an unchanged monobank SDK (go-monobank-sdk and monobank-rs) pointed
-  at a relay sets, reads and clears its webhook.
-- Address rules: every blocked range, DNS rebinding, redirects, user info.
-- Delivery: retries and timing (paused clock), order per target, the bank's answer not
-  delayed, hop limit, removal after 24 h.
+- The key client always uses `api.monobank.ua`, even when the API client's base URL is a
+  relay; `/bank/sync` on a relay is `404`.
+- Filters: each field and rule above, scope AND filter, disjoint → `OUT_OF_SCOPE`,
+  unknown field → `BAD_FILTER`.
+- Credentials: each kind, the key grammar (including `_` in the secret), another account
+  `403`, bank down `503`, caches and limits, keys stored only as digests, nothing private
+  in logs (capturing logger).
+- Bank compatibility: unchanged go-monobank-sdk and monobank-rs, pointed at a relay with
+  a relay key, set, read and clear their webhook; two programs on one account token share
+  one slot.
+- Address rules: every listed range, canonical-form checks, DNS rebinding between check
+  and connect, redirects, environment proxies ignored.
+- Delivery: schedule (paused clock), 4 in flight, 408/429/5xx retried, `2xx` done,
+  queue bound, hops, removal after 24 h, `max_event_age`, no re-relay after a handler
+  failure.
 - Cross-language: a Go relay feeding a Rust receiver and the other way round.
 
 ## Rust API sketch
@@ -314,40 +472,52 @@ Options on the same personal webhook receiver builder as in #7; no new receiver 
 
 ```rust
 let receiver = PersonalWebhook::builder(public_client)
-    // where to take from (default: monobank)
-    .source(Source::Relay { url: "https://relay.example".into(), token: relay_key })
+    // where to register (default: Source::Bank)
+    .source(Source::Relay { api_url: "https://relay-api.example".into(), key: relay_key })
     // where to send
     .relay_to("https://budget.example/mono", Filter::default().direction(Direction::Credit))
-    .relay_to_with("https://bot.example/hook", |e: &StatementEvent| e.amount().is_negative())
+    .relay_to_with("http://notifier:8080/hook", |e: &StatementEvent| e.amount().is_negative())
     // the HTTP API: registration, keys, removal
-    .relay_api(RelayApi::new("https://this-relay.example/mono")
-        .account_token_check(personal_client.clone())
+    .relay_api(RelayApi::new("https://relay.example/mono/hook")      // the ingress URL
+        .account_token_check(personal_client.clone())                // explicit, off by default
         .admin_secret(Secret::new(admin_secret))
-        .store(FileStore::new("relay.json")))
+        .store(FileStore::new("relay.json"))
+        .trusted_proxies(["10.0.0.1".parse()?]))
     .build()?;
 
+receiver.register("https://this-app.example/mono").await?;           // with its source
 let issued = receiver.relay().issue_key(KeyRequest::new("family bot")
     .scope(Filter::default().accounts([jar_id]).direction(Direction::Credit))).await?;
 receiver.relay().adopt_existing(&personal_client).await?;
-receiver.register(&personal_client, "https://this-app.example/mono").await?; // with its source
-receiver.relay().shutdown(Duration::from_secs(10)).await;                   // drain the queue
+receiver.relay().shutdown(Duration::from_secs(10)).await;
 ```
-
-With the `axum` feature, `receiver.into_router()` also mounts the bank-compatible and
-`/relay/v1` endpoints when `relay_api` is set.
 
 ## Order (Rust)
 
-1. After #7: relaying to static targets with filters, the `source` option, `register`.
-2. Then: the HTTP API (credentials, keys, registration, removal, address rules),
-   `adopt_existing`, the file store.
+1. After #7: relaying to static targets with filters, `max_event_age`, the `source`
+   option, `register`.
+2. Then: the HTTP API (credentials, keys, targets, address rules), `adopt_existing`, the
+   file store.
 
 ## Decided (maintainer, 2026-12-16)
 
-- Same receiver type, options for where to send and where to take from; registering with
+- Same receiver type, options for where to send and where to register; registering with
   a relay differs from registering with the bank only by the URL.
-- Both credentials: the account token and relay-issued keys (plus an optional admin
-  secret), all in `X-Token`.
+- Credentials: the account token and relay-issued keys, plus an optional admin secret,
+  all in `X-Token`.
 - Filters per target and per key.
-- Targets that fail for a day are removed (registered ones only).
+- Targets that fail for a day are removed (not those from code).
 - Removing a target over HTTP is in from the start.
+
+## Changed after the independent review (2026-12-16)
+
+The bank key never comes from a relay; ingress and API URLs named apart, bank-compatible
+endpoints at the host root; the client address passed in, trusted proxies; `currencies`
+became `currencyCodes` (as sent) and category names fixed; one slot per account token;
+bank-check memory and `503 BANK_UNAVAILABLE`; the exact address list and no environment
+proxies; key grammar, `errCode` table, times, hops, filter edge cases, URL identity,
+targets by id, the exact retry schedule; replay protection (`max_event_age`); per-event
+retries with 4 in flight instead of strict order; no re-relay after a handler failure;
+`adopt_existing` caveats; background-work rules; static targets may be private or http;
+store mode `0600`, single process; admin secret rules; `failingSince` defined;
+`whoami`, key and target `PATCH`, `paused`, `queued`/`dropped`, `on_delivery`.
