@@ -53,7 +53,7 @@ mod transport;
 
 pub use error::{ApiError, DecodeError, Error, InvalidRequest, Result, SignatureError};
 pub use id::IdempotencyKey;
-pub use limit::{BoxFuture, IntervalLimiter, RateLimiter};
+pub use limit::{BoxFuture, IntervalLimiter, RateLimitContext, RateLimiter};
 pub use retry::RetryPolicy;
 pub use secret::Secret;
 

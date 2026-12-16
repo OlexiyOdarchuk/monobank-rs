@@ -192,6 +192,7 @@ pub enum Error {
     InvalidRequest(InvalidRequest), // rejected locally before sending
     InsecureUrl(String),
     Signature(SignatureError),   // webhook or callback did not verify
+    RateLimiter(Box<dyn std::error::Error + Send + Sync>), // own limiter failed; nothing sent
 }
 ```
 
@@ -226,8 +227,11 @@ Response structs are `#[non_exhaustive]` so new fields are not a breaking change
   3 attempts. If the bank asks for a longer wait than the cap, the SDK does not wait a
   shorter time (it would only get another 429): it returns the `ApiError` with
   `retry_after`. `RetryPolicy::none()` turns retries off.
-- Rate limiter: `trait RateLimiter { fn acquire(&self, key: Option<&str>) -> BoxFuture<()> }`,
-  called once per logical request (not per retry). Built in: `IntervalLimiter` (minimum
+- Rate limiter: `trait RateLimiter { fn acquire(&self, call: RateLimitContext<'_>) -> BoxFuture<Result<()>> }`
+  (maintainer, 2026-12-16): the context (`#[non_exhaustive]`, read through methods) has
+  the method, the route template and the optional key, and can grow; a limiter that
+  cannot decide (a shared store is down) returns `Error::RateLimiter` and nothing is
+  sent. Called once per logical request (not per retry). Built in: `IntervalLimiter` (minimum
   interval, optionally per key, idle keys dropped lazily on access, no background task).
 - Personal statements: the bank allows one call per 60 s. Range iterators wait between
   their own pages (`statement_pacing`, default 60 s, `Duration::ZERO` turns it off).

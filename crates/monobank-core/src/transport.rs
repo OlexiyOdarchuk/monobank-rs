@@ -14,7 +14,7 @@ use url::Host;
 
 use crate::auth::{Authorizer, SignableRequest};
 use crate::error::{ApiError, DecodeError, Error, Result};
-use crate::limit::RateLimiter;
+use crate::limit::{RateLimitContext, RateLimiter};
 use crate::request::{ApiRequest, ApiResponse, RetryClass};
 use crate::retry::{
     Attempt, RetryPolicy, is_retryable_status, is_retryable_transport, run_with_retries,
@@ -113,6 +113,7 @@ impl Transport {
     ///
     /// - [`Error::InvalidRequest`] if the route or a header is invalid, or `auth`
     ///   refuses; nothing is sent.
+    /// - [`Error::RateLimiter`] if the rate limiter fails; nothing is sent.
     /// - [`Error::Transport`] if the last attempt got no answer.
     /// - [`Error::Api`] if the last answer had a status `request` does not expect.
     pub async fn execute_bytes(
@@ -170,7 +171,13 @@ impl Transport {
             }
         };
         if let Some(limiter) = &inner.limiter {
-            limiter.acquire(limiter_key.as_deref()).await;
+            limiter
+                .acquire(RateLimitContext::new(
+                    &method,
+                    route,
+                    limiter_key.as_deref(),
+                ))
+                .await?;
         }
 
         // Shared references only: each attempt's future copies them.

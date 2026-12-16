@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use monobank_core::reqwest::StatusCode;
 use monobank_core::reqwest::header::HeaderValue;
 use monobank_core::{
-    ApiRequest, Authorizer, BoxFuture, Error, IdempotencyKey, NoAuth, RateLimiter, RetryPolicy,
-    Secret, SignableRequest, TokenAuth, Transport,
+    ApiRequest, Authorizer, BoxFuture, Error, IdempotencyKey, NoAuth, RateLimitContext,
+    RateLimiter, RetryPolicy, Secret, SignableRequest, TokenAuth, Transport,
 };
 use serde::Deserialize;
 use wiremock::matchers::{body_bytes, header, method, path, query_param};
@@ -54,13 +54,21 @@ impl Authorizer for CountingAuth {
 }
 
 #[derive(Default)]
-struct CountingLimiter(AtomicUsize, std::sync::Mutex<Vec<Option<String>>>);
+struct CountingLimiter(AtomicUsize, std::sync::Mutex<Vec<String>>);
 
 impl RateLimiter for CountingLimiter {
-    fn acquire<'a>(&'a self, key: Option<&'a str>) -> BoxFuture<'a, ()> {
+    fn acquire<'a>(
+        &'a self,
+        call: RateLimitContext<'a>,
+    ) -> BoxFuture<'a, monobank_core::Result<()>> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        self.1.lock().unwrap().push(key.map(str::to_owned));
-        Box::pin(async {})
+        self.1.lock().unwrap().push(format!(
+            "{} {} {:?}",
+            call.method(),
+            call.route(),
+            call.key()
+        ));
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -512,7 +520,41 @@ async fn limiter_is_asked_once_per_call() {
         .unwrap();
     assert_eq!(requests(&server).await, 3);
     assert_eq!(limiter.0.load(Ordering::SeqCst), 1);
-    assert_eq!(*limiter.1.lock().unwrap(), [Some("acc-1".to_owned())]);
+    assert_eq!(*limiter.1.lock().unwrap(), [r#"GET /x Some("acc-1")"#]);
+}
+
+/// Its store is down.
+struct FailingLimiter;
+
+impl RateLimiter for FailingLimiter {
+    fn acquire<'a>(&'a self, _: RateLimitContext<'a>) -> BoxFuture<'a, monobank_core::Result<()>> {
+        Box::pin(async {
+            Err(Error::RateLimiter(Box::new(std::io::Error::other(
+                "store down",
+            ))))
+        })
+    }
+}
+
+#[tokio::test]
+async fn failing_limiter_stops_the_call() {
+    let server = MockServer::start().await;
+    let t = Transport::builder("https://api.monobank.ua")
+        .base_url(&server.uri())
+        .unwrap()
+        .rate_limiter(FailingLimiter)
+        .build()
+        .unwrap();
+    let err = t
+        .execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::RateLimiter(_)), "{err:?}");
+    assert_eq!(
+        std::error::Error::source(&err).unwrap().to_string(),
+        "store down"
+    );
+    assert_eq!(requests(&server).await, 0);
 }
 
 #[tokio::test]

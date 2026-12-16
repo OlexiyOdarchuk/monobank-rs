@@ -38,6 +38,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// | [`InvalidRequest`](Error::InvalidRequest) | The SDK refused to send the request (an empty id, a bad header value, an empty token). In theory also: the system's random number generator failed while making an id. | Fix the input; retrying does not help. |
 /// | [`InsecureUrl`](Error::InsecureUrl) | A client was configured with a plain `http://` URL of a host that is not this machine. | Use `https://`, or allow it explicitly with `allow_insecure_base_url(true)`. |
 /// | [`Signature`](Error::Signature) | A webhook or callback did not carry a valid signature. | Answer the sender with an error; do not act on the content. |
+/// | [`RateLimiter`](Error::RateLimiter) | Your own [`RateLimiter`](crate::RateLimiter) failed (its store is down); nothing was sent. | See its error; the call is safe to repeat later. |
 ///
 /// It implements `std::error::Error + Send + Sync + 'static`, so it goes into `anyhow`,
 /// `Box<dyn Error>` and the error types of web frameworks as is.
@@ -107,6 +108,13 @@ pub enum Error {
     /// A webhook or callback did not verify.
     #[error(transparent)]
     Signature(SignatureError),
+
+    /// A [`RateLimiter`](crate::RateLimiter) could not decide whether the call may go
+    /// (a shared store is unreachable, say). Nothing was sent, so repeating the call
+    /// later is safe. The SDK's [`IntervalLimiter`](crate::IntervalLimiter) never
+    /// returns it; your own limiter puts its error inside.
+    #[error("the client-side rate limiter failed")]
+    RateLimiter(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
 }
 
 impl Error {
