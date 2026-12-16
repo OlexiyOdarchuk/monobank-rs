@@ -26,7 +26,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// The SDK has [`IntervalLimiter`]; implement this trait for anything else: a token
 /// bucket, or a limit shared between processes through Redis. Dropping the future must
 /// cancel the wait. If the limiter cannot decide (its store is down), return
-/// [`Error::RateLimiter`]: the call fails with it and nothing is sent.
+/// [`Error::RateLimiter`](crate::Error::RateLimiter): the call fails with it and nothing is sent.
 ///
 /// ```
 /// use std::time::Duration;
@@ -62,7 +62,7 @@ pub trait RateLimiter: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`Error::RateLimiter`] if the limiter cannot decide; the call is then not sent.
+    /// [`Error::RateLimiter`](crate::Error::RateLimiter) if the limiter cannot decide; the call is then not sent.
     fn acquire<'a>(&'a self, call: RateLimitContext<'a>) -> BoxFuture<'a, Result<()>>;
 }
 
