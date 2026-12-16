@@ -26,7 +26,15 @@
 //! | Terminals in a smartphone | [`t2p_terminals`](Client::t2p_terminals), [`t2p_payment_status`](Client::t2p_payment_status) |
 //! | POS refunds | [`pos_cancel`](Client::pos_cancel), [`pos_cancel_status`](Client::pos_cancel_status) |
 //!
-//! Checking webhook signatures and helpers that wait for an invoice are not here yet.
+//! And around the calls:
+//!
+//! | Task | Items |
+//! |---|---|
+//! | Receive webhooks: signature, redeliveries, what to answer | [`webhook::Receiver`] (axum router with the `axum` feature), [`webhook::verify`] |
+//! | Wait for an invoice to settle; see `expired` | [`poll_invoice`](Client::poll_invoice) |
+//! | A basket checked against the amount | [`basket::Basket`] |
+//! | Compare the statement with your records | [`reconcile::reconcile`] |
+//! | What a failed subscription charge means | [`subscription::classify_charge`] |
 //!
 //! # First invoice
 //!
@@ -57,6 +65,54 @@
 //! println!("{} {}", state.status, state.amount());
 //! # Ok(())
 //! # }
+//! ```
+//!
+//! # The flow of a payment
+//!
+//! 1. **Create** the invoice ([`create_invoice`](Client::create_invoice)) with a
+//!    `webHookUrl`, and send the buyer to its `pageUrl`. A basket built with
+//!    [`basket::Basket`] is checked against the amount first.
+//! 2. **The buyer pays** on the bank's page and is sent back to `redirectUrl`. That
+//!    return proves nothing: anyone can open the URL, and the buyer may never come
+//!    back.
+//! 3. **The webhook** says what happened: the bank POSTs the invoice, signed, at each
+//!    change of status. [`webhook::Receiver`] checks the signature, filters the bank's
+//!    redeliveries and runs your code once per state; webhooks may come out of order, so
+//!    keep the state with the later `modifiedDate`. No webhook comes when an invoice
+//!    **expires**: [`poll_invoice`](Client::poll_invoice) shows that, and fills in a
+//!    webhook that was lost.
+//! 4. **Refund** with [`cancel_invoice`](Client::cancel_invoice) (a hold is captured
+//!    with [`finalize_invoice`](Client::finalize_invoice)); the refund's outcome comes
+//!    by webhook too.
+//! 5. **Reconcile** now and then: [`reconcile::reconcile`] compares the merchant's
+//!    [`statement`](Client::statement) with your records and finds payments you
+//!    missed, records the bank does not know, and refunds made elsewhere.
+//!
+//! ```no_run
+//! use monobank_acquiring::invoice::InvoiceStatus;
+//! use monobank_acquiring::webhook::{HeaderMap, Receiver};
+//! use monobank_acquiring::Client;
+//!
+//! # async fn mark_paid(_: &monobank_acquiring::InvoiceId) -> Result<(), std::io::Error> { Ok(()) }
+//! // Made once, when the app starts; cheap to clone into each request.
+//! let receiver = Receiver::new(Client::new("merchant token"));
+//!
+//! // In the handler of POST webHookUrl, with the body as it came:
+//! async fn on_webhook(receiver: &Receiver, headers: &HeaderMap, body: &[u8]) -> u16 {
+//!     let result = receiver
+//!         .handle(headers, body, |invoice| async move {
+//!             match invoice.status {
+//!                 InvoiceStatus::Success => mark_paid(&invoice.invoice_id).await,
+//!                 _ => Ok(()),
+//!             }
+//!         })
+//!         .await;
+//!     match result {
+//!         Ok(()) => 200,
+//!         Err(error) => error.status().as_u16(), // 401, 503, ...: the bank tries again
+//!     }
+//! }
+//! # let _ = receiver;
 //! ```
 //!
 //! # Money
@@ -111,6 +167,7 @@
 //! - `rustls` (default): TLS through rustls.
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
 //!   drop rustls.
+//! - `axum`: `webhook::Receiver::into_router`, and `WebhookError` as an axum response.
 
 pub mod basket;
 mod client;

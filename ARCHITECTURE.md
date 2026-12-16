@@ -8,8 +8,9 @@ needs the maintainer first.
 Status: approved by the maintainer on 2026-12-16. Implemented: the transport of
 `monobank-core` (#3), its webhook building blocks (#4); the public endpoints and jars
 of `monobank-personal` (#5), its personal API and statement stream (#6), its webhook
-receiver (#7); the `/api/merchant` endpoints and models of `monobank-acquiring` (#10);
-the whole of `monobank-installment` (#12).
+receiver (#7); the `/api/merchant` endpoints and models of `monobank-acquiring` (#10),
+its webhook receiver, polling, basket and reconciliation (#11); the whole of
+`monobank-installment` (#12).
 
 ## What this is
 
@@ -592,9 +593,40 @@ Rust package (service provider, config section, webhook routes) is its own issue
 - **business**: every mutating call takes an `IdempotencyKey` (UUID v4); no
   key, no send. Two new endpoints, and the webhook format, from the current spec.
 - **acquiring**: invoices, holds, QR, wallet/tokens, subscriptions, monopay keys, split,
-  T2P, POS, statement, receipts. Webhook dedup key `(invoiceId, modifiedDate)`, optional
-  freshness check. `poll_invoice` (the only way to see `expired`), basket builder with
-  sum checks, statement reconciliation, subscription health classification.
+  T2P, POS, statement, receipts. `poll_invoice` (the only way to see `expired`), basket
+  builder with sum checks, statement reconciliation, subscription health
+  classification.
+  Webhook receiver (`monobank_acquiring::webhook`, #11): `WebhookKey` reads the
+  `/api/merchant/pubkey` key (base64 of a PEM SPKI, P-256 only; a key the SDK cannot
+  read is `Error::Decode` of that call); `verify` takes base64 DER only, as the portal's
+  samples, both values of `s`; the body is verified as received and those same bytes
+  are parsed. `Receiver::new(client)` fetches the key with the merchant's client.
+  Order: body limit (413), `X-Sign` present and DER (401, before any key fetch), the
+  key (`KeyCache`, waited for at most 3 s, `key_timeout`; then 503), the signature, the
+  body (400), the optional `max_age` (400, off by default), the deduper. No key id
+  exists, so a failed signature triggers `refresh_after_failure` (throttled, 30 s).
+  Each cached key carries the time its fetch started: a signature that fails with a
+  key fetched after the request arrived is 401; one that fails while no such key can
+  be had (throttled, fetch failed, timed out) is 503, so a forged request that armed
+  the throttle just before a real rotation cannot make the bank's webhooks count as
+  forged (go-monobank-sdk answered 401). Forged floods therefore mostly get 503 and
+  cause at most one fetch per interval. The dedup key is
+  `invoiceId|modifiedDate|status|walletData.status|finalAmount|` plus
+  `status@modifiedDate,` per `cancelList` entry, because `modifiedDate` has whole
+  seconds and a refund may not change it (go-monobank-sdk's `invoiceId|modifiedDate`
+  dropped such states); no `modifiedDate`, no key (always new). `max_age` also refuses
+  an invoice without `modifiedDate`, logs each refusal as `warn` (age only), and is
+  documented as losing late genuine webhooks. The `axum` feature adds
+  `into_router(handler)`: GET 200, POST `handle`, body limit on the router.
+  `poll_invoice(id, PollOptions)`: a deadline from the call (at most 30 days), reads
+  through the client (limiter and retries count against it), a read still running at
+  the deadline is dropped and the result is `PollOutcome::TimedOut(last)`, never an
+  error; a 429 is waited out (`Retry-After`, or twice the interval). `Basket::build`
+  computes totals in i128 from thousandths, fills a missing one half up, accepts a
+  given one rounded either way, and compares the sum with the amount unless a
+  discount is present. `reconcile` compares amount with currency, status (`reversed`
+  matches a fully refunded `success`) and the summed `cancelList`, using the latest
+  row by `date` when an invoice has several.
   An amount never means "all" by being 0: a full refund is `CancelRequest::full`, and a
   partial refund, a hold capture, a POS refund or a subscription refund of 0 or less is
   refused before sending. `GET invoice/receipt` with `email` is never repeated (each
