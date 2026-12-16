@@ -300,7 +300,8 @@ impl fmt::Display for Money {
     /// `125.50 UAH`, `-0.05 UAH`, `1250 JPY`, `1.250 BHD`. A currency that is not in the
     /// table is printed as its number (`12.50 7777`).
     ///
-    /// [`Money::parse_major`] reads the number part back.
+    /// [`Money::parse_major`] reads the number part back. Width and precision flags
+    /// (`{:>12}`, `{:.2}`) are ignored: the decimals come from the currency.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let decimals = u32::from(self.currency.decimals());
         // `unsigned_abs` keeps `i64::MIN` printable. The divisor cannot overflow: the
