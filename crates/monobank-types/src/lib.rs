@@ -3,6 +3,8 @@
 mod currency;
 mod mcc;
 mod money;
+#[cfg(feature = "serde")]
+mod serde_impls;
 
 pub use currency::{Currency, ParseCurrencyError};
 pub use mcc::{Category, Mcc};
