@@ -1,0 +1,69 @@
+---
+title: Швидкий старт
+description: "Встановіть SDK, зробіть перший запит без токена, а потім отримайте персональний токен."
+sidebar:
+  order: 2
+counterpart: start/quick-start
+---
+
+import Example from '~/components/Example.astro';
+
+П'ять хвилин до першої відповіді банку. Потрібен Rust 1.88 або новіший.
+
+## 1. Додайте крейт
+
+```sh
+cargo new monobank-demo && cd monobank-demo
+cargo add monobank-personal
+cargo add tokio --features macros,rt-multi-thread
+```
+
+SDK асинхронний і потребує середовища виконання tokio з увімкненими таймерами та вводом-виводом;
+`#[tokio::main]` це забезпечує. TLS за замовчуванням іде через rustls; feature `native-tls`
+натомість використовує системну бібліотеку. rustls тут працює на aws-lc, що збирає код на C:
+потрібен компілятор C, а на деяких платформах ще й CMake.
+
+## 2. Перший запит без токена
+
+Курси валют банку публічні.
+
+<Example example="monobank-personal/quick_start#program" />
+
+```sh
+cargo run
+```
+
+Програма надрукує щось на кшталт `100.00 USD = 4525.00 UAH`. Сума — це `Money`: ціле число
+найменших одиниць (центів) і валюта. Чому тут немає `f64`, розповідає сторінка
+[Гроші та валюти](/monobank-rs/uk/solutions/money-and-currencies/).
+
+## 3. Отримайте токен для власних рахунків
+
+Персональний API показує ваші власні рахунки та виписки.
+
+1. Відкрийте [https://api.monobank.ua/](https://api.monobank.ua/) і увійдіть через застосунок monobank.
+2. Скопіюйте токен. Це такий самий секрет, як пароль до ваших рахунків: ним читають
+   залишки й операції.
+3. Передайте його програмі через середовище, ніколи через вихідний код:
+
+```sh
+export MONO_TOKEN=...      # не кладіть його в git: додайте .env до .gitignore
+```
+
+Тепер прочитайте свої рахунки:
+
+<Example example="monobank-personal/client_info#client" />
+<Example example="monobank-personal/client_info#read" />
+
+Банк дозволяє цей запит раз на 60 секунд, тож зберігайте відповідь, а не питайте знову.
+Повний посібник: [Дані клієнта й рахунки](/monobank-rs/uk/guides/personal/client-info/).
+
+## Що далі
+
+- [Який API обрати](/monobank-rs/uk/start/choosing-an-api/): у банку кілька API, і ця сторінка
+  каже, який підходить до вашої задачі.
+- Посібники: [курси валют і конвертація](/monobank-rs/uk/guides/personal/rates/),
+  [прогрес банки](/monobank-rs/uk/guides/personal/jars/),
+  [виписки](/monobank-rs/uk/guides/personal/statements/).
+- [Помилки й повторні спроби](/monobank-rs/uk/solutions/errors-and-retries/) та
+  [Ліміти запитів](/monobank-rs/uk/solutions/rate-limits/) прочитайте, перш ніж пускати щось у продакшн.

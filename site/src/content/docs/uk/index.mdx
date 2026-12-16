@@ -1,11 +1,37 @@
 ---
 title: monobank-rs
-description: An unofficial async Rust SDK for the monobank APIs.
+description: "Неофіційний асинхронний Rust SDK для API monobank. Посібники з робочим кодом, справжні ліміти банку й правила, яких може дотримуватися ваш ШІ-асистент."
 template: splash
 hero:
-  tagline: Smoke test.
+  title: monobank-rs
+  tagline: Неофіційний асинхронний Rust SDK для API monobank. Посібники з робочим кодом, ліміти, які банк справді застосовує, і правила, яких може дотримуватися ваш ШІ-асистент.
+  image:
+    html: '<img src="/monobank-rs/pictures/ferris-holds-card.svg" alt="Краб Ферріс тримає чорну платіжну картку">'
   actions:
-    - text: Start
-      link: /monobank-rs/uk/start/introduction/
+    - text: Швидкий старт
+      link: /monobank-rs/uk/start/quick-start/
       variant: primary
+    - text: Який API обрати
+      link: /monobank-rs/uk/start/choosing-an-api/
+      variant: secondary
 ---
+
+import { CardGrid, Card } from '@astrojs/starlight/components';
+
+<CardGrid>
+  <Card title="Посібник на кожну задачу" icon="open-book">
+    Курси валют, банки, рахунки, виписки. Кожен посібник розбирає одну повну задачу з
+    кодом, який компілює CI, тож на сторінці не може бути того, що не збирається.
+  </Card>
+  <Card title="Як банк працює насправді" icon="information">
+    Ліміти, особливості й місця, де офіційна документація помиляється, кожне з датою,
+    коли це перевіряли.
+  </Card>
+  <Card title="Для ШІ-асистентів" icon="rocket">
+    Agent Skill з правилами, у яких легко помилитися, і `llms.txt` для асистентів, що
+    читають вебсторінки. [Налаштувати](/monobank-rs/uk/use-with-ai/).
+  </Card>
+</CardGrid>
+
+Цей SDK неофіційний. Його не створювали monobank чи Universal Bank, вони не пов'язані з ним
+і не схвалювали його.
