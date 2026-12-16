@@ -33,6 +33,19 @@ use crate::error::{Error, Result};
 /// - otherwise a random time between zero and `base_delay × 2^(retry − 1)`, at most
 ///   `max_delay` ("full jitter": clients that failed together do not retry together).
 ///
+/// # HTTP 429 (too many requests)
+///
+/// - **With a hint** (`Retry-After`, or corp-api's `X-Rate-Limit-Retry-After-Seconds`):
+///   the SDK waits exactly that long and tries again, if the wait is at most
+///   `max_delay`; a longer one is not waited out: the call fails at once with
+///   [`ApiError::is_rate_limited`](crate::ApiError::is_rate_limited) and
+///   [`retry_after`](crate::ApiError::retry_after) set.
+/// - **Without a hint** (the personal API sends none): retried with the backoff above,
+///   like a 5xx. With the defaults that is about 0.5 s and then 1 s, much shorter than
+///   the personal API's 60-second window, so those retries usually get 429 again and
+///   the call fails with the last one. To stay under such limits, pace the calls with an
+///   [`IntervalLimiter`](crate::IntervalLimiter) instead of relying on retries.
+///
 /// The default: 3 attempts in total, `base_delay` 500 ms, `max_delay` 30 s.
 ///
 /// The client-side rate limiter is asked once per call, not once per attempt: retries
@@ -45,7 +58,7 @@ use crate::error::{Error, Result};
 /// // Defaults: 3 attempts, 500 ms base, 30 s cap.
 /// let default = RetryPolicy::default();
 ///
-/// // Patient: 5 attempts, and wait out the personal API's 60-second limit.
+/// // Patient: 5 attempts, and accept a `Retry-After` of up to a minute.
 /// let patient = RetryPolicy::default()
 ///     .max_attempts(5)
 ///     .max_delay(Duration::from_secs(61));
