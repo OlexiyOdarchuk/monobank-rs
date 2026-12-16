@@ -112,6 +112,7 @@
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
 //!   drop rustls.
 
+pub mod basket;
 mod client;
 mod common;
 pub mod error_code;
@@ -119,13 +120,16 @@ pub mod invoice;
 pub mod merchant;
 pub mod monopay;
 pub mod order;
+pub mod poll;
 pub mod pos;
 pub mod qr;
+pub mod reconcile;
 mod redact;
 pub mod split;
 pub mod subscription;
 pub mod t2p;
 pub mod wallet;
+pub mod webhook;
 
 pub use client::{Client, ClientBuilder};
 pub use common::{
