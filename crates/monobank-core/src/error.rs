@@ -322,8 +322,9 @@ impl std::error::Error for DecodeError {}
 /// - **Show?** [`description`](Self::description) is the bank's message for the end
 ///   user (often in Ukrainian). Programs should branch on [`status`](Self::status) and
 ///   [`code`](Self::code), not on the text.
-/// - **Log?** `Display` and `Debug` are safe to log: status, method, path, code and
-///   description, no query string and no body. Add [`trace_id`](Self::trace_id) when
+/// - **Log?** `Display` and `Debug` are safe to log: status, method, the path
+///   template of the call ([`route`](Self::route), no ids), code and description; no
+///   filled path, query string or body. Add [`trace_id`](Self::trace_id) when
 ///   you write to the bank's support. [`body`](Self::body) is for debugging: it may
 ///   hold personal data.
 #[derive(Clone)]
@@ -333,6 +334,7 @@ pub struct ApiError(Box<ApiErrorInner>);
 struct ApiErrorInner {
     status: StatusCode,
     method: Method,
+    route: &'static str,
     path: String,
     description: Option<String>,
     code: Option<String>,
@@ -343,11 +345,13 @@ struct ApiErrorInner {
 }
 
 impl ApiError {
-    /// Reads an error answer. `path` must not contain the query string.
+    /// Reads an error answer to `method route`; `path` is the route filled in, without
+    /// the query string.
     #[doc(hidden)]
     #[must_use]
     pub fn from_response(
         method: Method,
+        route: &'static str,
         path: &str,
         status: StatusCode,
         headers: &HeaderMap,
@@ -367,6 +371,7 @@ impl ApiError {
         Self(Box::new(ApiErrorInner {
             status,
             method,
+            route,
             path: path.to_owned(),
             description: parsed.description,
             code: parsed.code,
@@ -389,7 +394,17 @@ impl ApiError {
         &self.0.method
     }
 
-    /// The path of the request, without the query string (it can hold ids).
+    /// The path template of the call, as in the bank's docs:
+    /// `/personal/statement/{account}/{from}/{to}`. No ids; this is what `Display`
+    /// shows.
+    #[must_use]
+    pub fn route(&self) -> &'static str {
+        self.0.route
+    }
+
+    /// The path as sent, with the ids filled in (account, invoice, order), without the
+    /// query string. For debugging: the ids may identify a person, so it is not part
+    /// of `Display` or `Debug`.
     #[must_use]
     pub fn path(&self) -> &str {
         &self.0.path
@@ -475,7 +490,7 @@ impl fmt::Display for ApiError {
         write!(
             f,
             "monobank answered HTTP {} to {} {}",
-            e.status, e.method, e.path
+            e.status, e.method, e.route
         )?;
         if e.html {
             f.write_str(" with an HTML page")?;
@@ -495,7 +510,7 @@ impl fmt::Debug for ApiError {
         f.debug_struct("ApiError")
             .field("status", &e.status)
             .field("method", &e.method)
-            .field("path", &e.path)
+            .field("route", &e.route)
             .field("description", &e.description)
             .field("code", &e.code)
             .field("trace_id", &e.trace_id)
@@ -645,6 +660,7 @@ mod tests {
         ApiError::from_response(
             Method::GET,
             "/x",
+            "/x",
             StatusCode::from_u16(status).unwrap(),
             &map,
             body.as_bytes(),
@@ -735,6 +751,31 @@ mod tests {
         // A field of the wrong type does not hide the others.
         let e = api_error(400, &[], r#"{"errorDescription":5,"errText":"ok"}"#);
         assert_eq!(e.description(), Some("ok"));
+    }
+
+    #[test]
+    fn display_and_debug_show_the_route_not_the_ids() {
+        let e = ApiError::from_response(
+            Method::GET,
+            "/personal/statement/{account}/{from}/{to}",
+            "/personal/statement/acc-SECRET-77/1/2",
+            StatusCode::NOT_FOUND,
+            &HeaderMap::new(),
+            br#"{"errorDescription":"not found"}"#,
+        );
+        for text in [
+            e.to_string(),
+            format!("{e:?}"),
+            format!("{:?}", Error::Api(e.clone())),
+        ] {
+            assert!(!text.contains("acc-SECRET-77"), "{text}");
+            assert!(
+                text.contains("/personal/statement/{account}/{from}/{to}"),
+                "{text}"
+            );
+        }
+        assert_eq!(e.path(), "/personal/statement/acc-SECRET-77/1/2");
+        assert_eq!(e.route(), "/personal/statement/{account}/{from}/{to}");
     }
 
     #[test]

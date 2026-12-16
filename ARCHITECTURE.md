@@ -195,7 +195,8 @@ pub enum Error {
 }
 ```
 
-`ApiError` has status, method, path (no query: it can hold ids), `description`
+`ApiError` has status, method, route (the path template, shown by `Display`/`Debug`),
+path (filled in, no query; only through `path()`, as ids can identify a person), `description`
 (`errorDescription` / `errText` / `message`), `code` (`errorCode` / `errCode`),
 `trace_id` (the `Trace-Id` header; installment sends it), `retry_after`, and the raw body
 truncated to 4 KiB. Open Banking's spec (`2026.11.10`) sends `apiClientMessages`

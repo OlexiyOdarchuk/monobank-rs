@@ -238,6 +238,7 @@ async fn every_error_format_is_read() {
         assert_eq!(api.trace_id(), case.trace_id, "{}", case.body);
         assert_eq!(api.body(), case.body);
         assert_eq!(api.path(), "/x");
+        assert_eq!(api.route(), "/x");
         assert_eq!(api.is_edge_block(), case.content_type == "text/html");
     }
 }

@@ -144,6 +144,7 @@ impl Transport {
         let target = request.target(&inner.base_url)?;
         let ApiRequest {
             method,
+            route,
             mut headers,
             body,
             retry,
@@ -227,6 +228,7 @@ impl Transport {
             }
             let error = ApiError::from_response(
                 method.clone(),
+                route,
                 &target.path,
                 status,
                 &response_headers,
