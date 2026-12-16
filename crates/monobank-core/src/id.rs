@@ -17,7 +17,13 @@ use crate::error::{Error, Result};
 /// with the same key. Store it with the operation (for example in the row of your
 /// payout) as text, and read it back with [`parse`](str::parse).
 ///
-/// The key is a random UUID v4, which is what corp-api recommends.
+/// [`new`](Self::new) makes a random UUID v4, which is what corp-api recommends. A key of
+/// your own (an order number, say) is read with [`parse`](str::parse): corp-api's
+/// payment endpoint (`POST /ext/v1/payment/prepare`, spec `1.0.2`) defines the header
+/// as `type: string`, `minLength: 3`, `maxLength: 256`, and says: "Алгоритм створення
+/// такого ключа клієнт реалізує на свій розсуд, але зі своєї сторони рекомендуємо
+/// використовувати UUID v4". The salary registry endpoints declare `format: uuid`:
+/// use [`new`](Self::new) there.
 ///
 /// ```
 /// use monobank_core::IdempotencyKey;
@@ -65,17 +71,27 @@ impl fmt::Debug for IdempotencyKey {
     }
 }
 
+/// The bounds of corp-api's `idempotency-key` (`minLength: 3`, `maxLength: 256`).
+const MIN_KEY_LEN: usize = 3;
+const MAX_KEY_LEN: usize = 256;
+
 impl FromStr for IdempotencyKey {
     type Err = Error;
 
-    /// Reads a stored key: a UUID in its usual form (`8-4-4-4-12` hex digits), of any
-    /// version, so keys made elsewhere work too. Stored in lowercase.
+    /// Reads a key: 3 to 256 visible ASCII characters (`!` to `~`, no spaces), the
+    /// length corp-api allows. Kept exactly as given.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`] for a shorter or longer key, or one with a space, a
+    /// control character or a non-ASCII character.
     fn from_str(s: &str) -> Result<Self> {
-        if is_uuid(s) {
-            Ok(Self(s.to_ascii_lowercase()))
+        if (MIN_KEY_LEN..=MAX_KEY_LEN).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic())
+        {
+            Ok(Self(s.to_owned()))
         } else {
             Err(Error::invalid(
-                "an idempotency key must be a UUID such as 0b6f4e3a-5c2d-4f8e-9a1b-3c4d5e6f7a8b",
+                "an idempotency key must be 3 to 256 visible ASCII characters (no spaces)",
             ))
         }
     }
@@ -118,6 +134,7 @@ fn hex_digit(nibble: u8) -> char {
     char::from_digit(u32::from(nibble), 16).unwrap_or('0')
 }
 
+#[cfg(test)]
 fn is_uuid(s: &str) -> bool {
     s.len() == 36
         && s.char_indices().all(|(i, c)| match i {
@@ -169,15 +186,36 @@ mod tests {
         let key = IdempotencyKey::new().unwrap();
         let parsed: IdempotencyKey = key.to_string().parse().unwrap();
         assert_eq!(key, parsed);
+        // Kept as given, not normalised: the bank compares the exact text.
         let upper: IdempotencyKey = "0B6F4E3A-5C2D-4F8E-9A1B-3C4D5E6F7A8B".parse().unwrap();
-        assert_eq!(upper.as_str(), "0b6f4e3a-5c2d-4f8e-9a1b-3c4d5e6f7a8b");
+        assert_eq!(upper.as_str(), "0B6F4E3A-5C2D-4F8E-9A1B-3C4D5E6F7A8B");
+    }
+
+    #[test]
+    fn parse_accepts_what_corp_api_allows() {
+        let max = "~".repeat(256);
+        for good in [
+            "abc",
+            "order-42/2026",
+            "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~",
+            max.as_str(),
+        ] {
+            let key: IdempotencyKey = good.parse().unwrap();
+            assert_eq!(key.as_str(), good);
+        }
+        let too_long = "a".repeat(257);
         for bad in [
             "",
-            "abc",
-            "0b6f4e3a5c2d4f8e9a1b3c4d5e6f7a8b",
-            "0b6f4e3a-5c2d-4f8e-9a1b-3c4d5e6f7a8g",
+            "ab",
+            too_long.as_str(),
+            "has space",
+            "tab\there",
+            "new\nline",
+            "del\u{7f}",
+            "ключ-123",
+            "abc\u{a0}",
         ] {
-            assert!(bad.parse::<IdempotencyKey>().is_err(), "{bad}");
+            assert!(bad.parse::<IdempotencyKey>().is_err(), "{bad:?}");
         }
     }
 }
