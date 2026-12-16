@@ -28,11 +28,13 @@ Rules, whichever framework you use:
   events), `check_body_size` with `DEFAULT_MAX_BODY_BYTES`, `handle_with` (runs your handler and
   forgets the event if it fails), `Delivery` and `WebhookError` (which knows the status to answer
   with; with the `axum` feature a handler can return it as is).
-- Ready-made receivers for a web framework are behind the `axum` feature of `monobank`. Look in
-  `cargo doc -p monobank --all-features` for a `webhook` module in `monobank::personal` and
-  `monobank::acquiring` before you write one. Use only what you find there, and do not invent an
-  API. If there is none for your API or framework, say so and build the receiver by hand from
-  `monobank::webhook` and the rules above.
+- The personal API has a ready receiver: `monobank::personal::webhook::Receiver` checks the
+  signature, the body size and redelivery, and gives you a `WebhookEvent`; with the `axum` feature
+  `Receiver::into_router` is a ready `axum::Router` (set the URL without a trailing slash). Run
+  the receiver in a task of its own, as its docs say. Read `cargo doc -p monobank --all-features`
+  for the exact signatures. Other APIs (acquiring) and other frameworks: look for a `webhook`
+  module before you write one, use only what you find there and do not invent an API; if there is
+  none, say so and build the receiver by hand from `monobank::webhook` and the rules above.
 - A receiver must read the bank's public key (and refresh it when `X-Key-Id` changes, at most once
   per 30 s, so forged requests cannot make you call the bank), check the signature over the exact
   body bytes, limit the body size, and record handled events. In-memory records are lost on
