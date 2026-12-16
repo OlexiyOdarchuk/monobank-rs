@@ -39,6 +39,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// | [`InsecureUrl`](Error::InsecureUrl) | A client was configured with a plain `http://` URL of a host that is not this machine. | Use `https://`, or allow it explicitly with `allow_insecure_base_url(true)`. |
 /// | [`Signature`](Error::Signature) | A webhook or callback did not carry a valid signature. | Answer the sender with an error; do not act on the content. |
 /// | [`RateLimiter`](Error::RateLimiter) | Your own [`RateLimiter`](crate::RateLimiter) failed (its store is down); nothing was sent. | See its error; the call is safe to repeat later. |
+/// | [`Deduper`](Error::Deduper) | Your own webhook [`Deduper`](crate::webhook::Deduper) failed (its store is down). | See its error; a webhook receiver answers 503 and the bank delivers again. |
 ///
 /// It implements `std::error::Error + Send + Sync + 'static`, so it goes into `anyhow`,
 /// `Box<dyn Error>` and the error types of web frameworks as is.
@@ -116,6 +117,13 @@ pub enum Error {
     /// returns it; your own limiter puts its error inside.
     #[error("the client-side rate limiter failed")]
     RateLimiter(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+
+    /// A webhook [`Deduper`](crate::webhook::Deduper) could not say whether a webhook
+    /// is new (its store is unreachable, say). The SDK's
+    /// [`MemoryDeduper`](crate::webhook::MemoryDeduper) never returns it; your own
+    /// deduper puts its error inside.
+    #[error("the webhook deduper failed")]
+    Deduper(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
 }
 
 impl Error {

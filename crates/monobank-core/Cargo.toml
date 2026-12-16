@@ -16,10 +16,12 @@ default = ["rustls"]
 # the more explicit choice. With neither, only plain-http loopback URLs work (tests).
 rustls = ["reqwest/rustls"]
 native-tls = ["reqwest/native-tls"]
+# `WebhookError` implements `axum::response::IntoResponse`.
+axum = ["dep:axum"]
 
 [dependencies]
 reqwest = { workspace = true }
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["time", "sync"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 jiff = { workspace = true }
@@ -28,6 +30,8 @@ bytes = { workspace = true }
 url = { workspace = true }
 tracing = { workspace = true }
 getrandom = { workspace = true }
+http = { workspace = true }
+axum = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }

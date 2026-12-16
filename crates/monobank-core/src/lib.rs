@@ -11,6 +11,8 @@
 //!   side instead of hitting HTTP 429.
 //! - [`IdempotencyKey`]: makes a payment or another mutating call safe to repeat.
 //! - [`Secret`]: a token that does not show up in logs.
+//! - [`webhook`]: what webhook receivers are built from; [`webhook::Deduper`] is the
+//!   one you plug in.
 //!
 //! # How a call is sent
 //!
@@ -39,6 +41,7 @@
 //! - `rustls` (default): TLS through rustls with the system's certificate store.
 //! - `native-tls`: TLS through the platform's library (OpenSSL, Secure Transport,
 //!   `SChannel`). If both are on, this one is used.
+//! - `axum`: [`webhook::WebhookError`] implements `axum::response::IntoResponse`.
 
 mod auth;
 mod error;
@@ -50,6 +53,7 @@ mod secret;
 pub mod serde_helpers;
 mod string_enum;
 mod transport;
+pub mod webhook;
 
 pub use error::{ApiError, DecodeError, Error, InvalidRequest, Result, SignatureError};
 pub use id::IdempotencyKey;

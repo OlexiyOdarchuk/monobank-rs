@@ -6,7 +6,7 @@ branch. Changing a *decision* here (public API shape, wire behaviour, security, 
 needs the maintainer first.
 
 Status: approved by the maintainer on 2026-12-16. Implemented: the transport of
-`monobank-core` (#3).
+`monobank-core` (#3), its webhook building blocks (#4).
 
 ## What this is
 
@@ -95,7 +95,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. |
 | `url` | `Url` and its `Host` (loopback check of base URLs); reqwest is built on it, so it costs nothing. |
 | `getrandom` | Randomness for UUIDs, jitter and corporate signatures (already in the tree through the crypto crates). |
-| `axum` 0.8 (optional) | Ready webhook handlers. |
+| `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). |
 | `bon` | Builders for the ~60 request types (compile-time checked required fields) instead of hundreds of hand-written setters. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
@@ -213,6 +213,7 @@ pub enum Error {
     InsecureUrl(String),
     Signature(SignatureError),   // webhook or callback did not verify
     RateLimiter(Box<dyn std::error::Error + Send + Sync>), // own limiter failed; nothing sent
+    Deduper(Box<dyn std::error::Error + Send + Sync>),     // own webhook deduper failed
 }
 ```
 
@@ -277,13 +278,27 @@ salary contacts, subscriptions: their own cursors.
 
 Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acquiring:
 
-- `KeyCache<F>`: holds the bank's public key, refreshes when `X-Key-Id` changes or a
-  signature fails; one refresh at a time (others wait for it), at most one per 30 s, so a
-  flood of forged requests cannot amplify into calls to the bank.
-- `trait Deduper { fn first_seen(&self, key: &str) -> BoxFuture<Result<bool>> }` and
-  `MemoryDeduper` (bounded). Documented: in-memory loses state on restart; use a
-  persistent one in production.
-- Body limit (default 1 MiB).
+- `KeyCache<K>`: holds the bank's public key (`BankKey<K>`: the parsed key and its
+  optional id), fetched by a closure the receiver gives it. `get()`, `refresh_if(key_id)`
+  when `X-Key-Id` names another key, `refresh_after_failure(&key)` when a signature
+  failed (acquiring has no key id); one fetch at a time (others wait for it, a
+  `tokio::sync::Mutex`), at most one started per 30 s (configurable), so a flood of
+  forged requests cannot amplify into calls to the bank. A failed fetch keeps the old
+  key; with no key at all the caller gets `KeyUnavailable` (answered 503). A fetch
+  counts against the 30 s when it starts, so dropping requests cannot defeat the
+  throttle.
+- `trait Deduper { fn first_seen(&self, key: &str) -> BoxFuture<Result<bool>>; fn
+  forget(&self, key: &str) -> BoxFuture<Result<()>> }`: `first_seen` checks and
+  records in one step (two concurrent deliveries are not both processed); `forget`
+  undoes it when the user's handler fails, so the bank's redelivery is processed and not
+  taken for a duplicate (go-monobank-sdk records only after success for the same
+  reason). A store failure is `Error::Deduper`, answered 503. `MemoryDeduper` (bounded,
+  default 10 000 keys, oldest evicted first). Documented: in-memory loses state on
+  restart; use a persistent one in production.
+- Body limit: `DEFAULT_MAX_BODY_BYTES` (1 MiB), `check_body_size`.
+- `Delivery<T>` (`New(T)`, `Duplicate`) and `WebhookError` with `status()`: signature
+  401, invalid body 400, too large 413, key unavailable or deduper failed 503, handler
+  failed 500. `InvalidBody` never quotes the body in `Display`/`Debug`.
 
 Each API crate adds `verify(key, body, x_sign)`, `parse(body)` and a `Receiver` that
 combines them: `receiver.receive(&headers, &body).await -> Result<Delivery<Event>, WebhookError>`,
@@ -390,6 +405,8 @@ Rust package (service provider, config section, webhook routes) is its own issue
 | Response not JSON / new shape | `Error::Decode` with the truncated body; unknown enum values never fail. |
 | Bank key rotated | Key cache refreshes once, then verifies again. |
 | Forged webhook flood | Verification fails; key refresh throttled to one per 30 s. |
+| Key fetch fails | The old key stays (`warn` event); with no key yet, 503 and the bank redelivers. |
+| Own deduper's store down | `Error::Deduper`; the receiver answers 503 and the bank redelivers. |
 | Caller drops the future | Request cancelled; no background work left behind. |
 | Process restarts | Memory dedup state lost (documented); persistent `Deduper` is the user's. |
 
