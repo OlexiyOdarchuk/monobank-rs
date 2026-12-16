@@ -115,6 +115,8 @@ impl Client {
     ///   cannot carry.
     /// - [`Error::Transport`]: no answer (network, TLS, timeout).
     /// - [`Error::Decode`]: the answer has another shape.
+    /// - [`Error::ResponseTooLarge`]: the answer is past the size limit the SDK reads (a
+    ///   proxy or a wrong base URL, not the bank).
     ///
     /// # Examples
     ///
@@ -164,6 +166,9 @@ impl Client {
     ///   sent).
     /// - [`Error::Transport`]: no answer. The webhook may or may not be set: read
     ///   [`ClientInfo::web_hook_url`] to know.
+    /// - [`Error::ResponseTooLarge`]: the answer is past the size limit the SDK reads (a
+    ///   proxy or a wrong base URL, not the bank). The request was sent: the webhook
+    ///   may be set.
     ///
     /// # Examples
     ///
@@ -216,6 +221,8 @@ impl Client {
     ///   or 403 for a wrong token; 429 when called more than once in 60 s.
     /// - [`Error::Transport`]: no answer.
     /// - [`Error::Decode`]: the answer has another shape.
+    /// - [`Error::ResponseTooLarge`]: the answer is past the size limit the SDK reads (a
+    ///   proxy or a wrong base URL, not the bank).
     ///
     /// # Examples
     ///
@@ -310,6 +317,8 @@ impl Client {
     /// - [`Error::PageOverflow`]: 500 or more rows share one second, so some rows of
     ///   that second may be missing. Older rows can be fetched with a stream that ends
     ///   a second before [`at`](crate::PageOverflow::at).
+    /// - [`Error::ResponseTooLarge`]: an answer is past the size limit the SDK reads (a
+    ///   proxy or a wrong base URL, not the bank).
     /// - The errors of [`statement`](Self::statement), from any of its calls.
     ///
     /// # Examples
