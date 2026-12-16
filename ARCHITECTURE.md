@@ -8,7 +8,8 @@ needs the maintainer first.
 Status: approved by the maintainer on 2026-12-16. Implemented: the transport of
 `monobank-core` (#3), its webhook building blocks (#4); the public endpoints and jars
 of `monobank-personal` (#5), its personal API and statement stream (#6), its webhook
-receiver (#7); the `/api/merchant` endpoints and models of `monobank-acquiring` (#10).
+receiver (#7); the `/api/merchant` endpoints and models of `monobank-acquiring` (#10);
+the whole of `monobank-installment` (#12).
 
 ## What this is
 
@@ -89,7 +90,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 |---|---|
 | `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler and CMake on the build machine. |
 | `tokio` (`time`, `sync`) | Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. |
-| `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. |
+| `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). |
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. |
 | `thiserror` 2 | Error enums. |
 | `http` 1 | `HeaderMap`/`StatusCode` in framework-agnostic webhook APIs. |
@@ -437,8 +438,12 @@ Rust package (service provider, config section, webhook routes) is its own issue
 - Wire structs keep the bank's fields (`amount: i64`, `currency_code: Currency`) and have
   `fn amount(&self) -> Money` accessors.
 - Installment sends money as JSON decimals (`2499.99`): its fields are `Money` with a
-  serde adapter that reads the number's digits, never through `f64` rounding of the
-  value.
+  serde adapter that reads the number's digits (`serde_json::value::RawValue`), never
+  through `f64`, and writes exactly two decimals. A non-zero digit past the kopecks is a
+  decode error, not rounded. The adapter works only when `serde_json` reads or writes
+  JSON text (what the SDK does), not through `serde_json::Value`. Guarantee-letter
+  amounts keep the text as received too (`LetterAmount`), because the bank's signature
+  covers it.
 - Unix seconds → `jiff::Timestamp`; dates → `jiff::civil::Date`.
 
 ## Per-API notes (details belong to each crate's issue)
@@ -526,8 +531,20 @@ Rust package (service provider, config section, webhook routes) is its own issue
   refused before sending. `GET invoice/receipt` with `email` is never repeated (each
   request mails the buyer); the other GETs are `Safe`, every POST `Never`. Basket
   quantities and percents are `Decimal` (thousandths, sent as a JSON number), not `f64`.
-- **installment**: `store-id` + HMAC-SHA256 `signature` header over the exact body bytes;
-  callback verification; guarantee-letter signed string; PDF endpoints return `Bytes`.
+- **installment**: `store-id` + HMAC-SHA256 `signature` header over the exact body bytes
+  (computed in the `Authorizer`, so a repeat carries the same bytes and signature); an
+  empty secret is refused, before sending and when verifying. Environments: production
+  `u2.monobank.com.ua`, sandbox and stage hosts of the docs. Every call is a POST: the
+  reads (state, data, check paid, client validation, guarantee letters, report) are
+  `Safe`, create/confirm/reject/return/QR `Never`. Callbacks: constant-time
+  `verify_callback` (wrong length `Malformed`, wrong MAC `Mismatch`) and
+  `receive_callback` over core's `WebhookError`; `OrderStateInfo` is a `DedupKey`
+  (`order_id|state|sub_state`). Guarantee-letter signed string per the docs; checking
+  the bank's ДСТУ 4145 signature itself is out of scope. The PDF is `Bytes`, up to
+  50 MiB, with `Accept: application/pdf, application/json`. Timestamps without an
+  offset (`2024-01-16T16:49:51`) are `jiff::civil::DateTime` (Kyiv time, not converted).
+  Requests are checked before sending (phone `+` and 1 to 15 digits, positive UAH
+  amounts, 3 to 25 parts, field lengths of the spec).
 - **openbanking**: mTLS via `reqwest::Identity` (QWAC PEM); `X-Request-ID` per call;
   response headers (`ASPSP-SCA-Approach`, `Location`) returned in typed response
   structs, not through hooks; sandbox test-certificate endpoints.

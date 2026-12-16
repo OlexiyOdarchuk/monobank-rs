@@ -15,10 +15,11 @@ default = ["personal", "rustls"]
 # One feature per API. Each API crate adds its line here when it is implemented.
 personal = ["dep:monobank-personal"]
 acquiring = ["dep:monobank-acquiring"]
+installment = ["dep:monobank-installment"]
 # TLS for the default HTTP client, passed to every API crate that is on. With
 # `default-features = false, features = ["native-tls"]` rustls really is left out.
-rustls = ["monobank-core/rustls", "monobank-personal?/rustls", "monobank-acquiring?/rustls"]
-native-tls = ["monobank-core/native-tls", "monobank-personal?/native-tls", "monobank-acquiring?/native-tls"]
+rustls = ["monobank-core/rustls", "monobank-personal?/rustls", "monobank-acquiring?/rustls", "monobank-installment?/rustls"]
+native-tls = ["monobank-core/native-tls", "monobank-personal?/native-tls", "monobank-acquiring?/native-tls", "monobank-installment?/native-tls"]
 # Ready webhook handlers for axum.
 axum = ["monobank-core/axum", "monobank-personal?/axum"]
 
@@ -27,6 +28,7 @@ monobank-core = { workspace = true }
 monobank-types = { workspace = true, features = ["serde"] }
 monobank-personal = { workspace = true, optional = true }
 monobank-acquiring = { workspace = true, optional = true }
+monobank-installment = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
