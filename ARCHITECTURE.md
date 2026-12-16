@@ -81,7 +81,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 
 | Dependency | Why |
 |---|---|
-| `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. |
+| `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler and CMake on the build machine. |
 | `tokio` (`time`, `sync`) | Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. |
 | `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. |
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. |
@@ -98,6 +98,20 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `bon` | Builders for the ~60 request types (compile-time checked required fields) instead of hundreds of hand-written setters. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
+
+TLS features: the workspace entries of `reqwest` and `monobank-core` have no TLS
+backend and no default features. Every crate that depends on `monobank-core`, and the
+facade, declares:
+
+```toml
+[features]
+default = ["rustls"]
+rustls = ["monobank-core/rustls"]
+native-tls = ["monobank-core/native-tls"]
+```
+
+so `default-features = false, features = ["native-tls"]` on the facade really drops
+rustls.
 
 A crate that reqwest or the crypto crates already pull in costs nothing extra and is used
 as is. Written by hand: UUID v4 (corp-api recommends v4 for `Idempotency-Key`), retry

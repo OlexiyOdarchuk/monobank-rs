@@ -19,7 +19,9 @@ categories = ["api-bindings", "finance", "web-programming::http-client"]
 # needs a line there too.
 [workspace.dependencies]
 monobank-types = { path = "crates/monobank-types", version = "0.0.0" }
-monobank-core = { path = "crates/monobank-core", version = "0.0.0" }
+# No default features: a crate's `default-features = false` cannot undo the workspace's
+# (Rust 1.88 refuses it), so each crate that uses core picks the TLS backend itself.
+monobank-core = { path = "crates/monobank-core", version = "0.0.0", default-features = false }
 monobank-personal = { path = "crates/monobank-personal", version = "0.0.0" }
 monobank-corporate = { path = "crates/monobank-corporate", version = "0.0.0" }
 monobank-business = { path = "crates/monobank-business", version = "0.0.0" }
