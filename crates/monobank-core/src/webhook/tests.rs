@@ -485,9 +485,36 @@ async fn a_hung_fetch_is_given_up_after_the_interval() {
     // Inside the interval the hung fetch is carried on, not replaced.
     assert!(tokio::time::timeout(five, keys.get()).await.is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // Past the interval, but a parked fetch gets 60 s: still carried on.
     tokio::time::advance(THROTTLE).await;
-    assert_eq!(keys.get().await.unwrap().id(), Some("k1"));
+    assert!(tokio::time::timeout(five, keys.get()).await.is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    tokio::time::advance(keys::PARKED_FETCH_LIMIT).await;
+    let key = tokio::time::timeout(five, keys.get())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(key.id(), Some("k1"));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_fetch_finishes_with_a_short_interval() {
+    // Interval 5 s, a fetch of 6 s, callers that give up after 5 s: the second
+    // caller carries the first fetch on instead of throwing it away.
+    let mut bank = Bank::new(&[Some("k1")]);
+    Arc::get_mut(&mut bank).unwrap().delay = Duration::from_secs(6);
+    let keys = bank.cache().min_refresh_interval(Duration::from_secs(5));
+    let five = Duration::from_secs(5);
+    let mut key = None;
+    for _ in 0..4 {
+        if let Ok(result) = tokio::time::timeout(five, keys.get()).await {
+            key = Some(result.unwrap());
+            break;
+        }
+    }
+    assert_eq!(key.unwrap().id(), Some("k1"));
+    assert_eq!(bank.calls(), 1);
 }
 
 #[tokio::test]

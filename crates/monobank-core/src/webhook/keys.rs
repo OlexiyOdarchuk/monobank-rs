@@ -12,6 +12,11 @@ use crate::limit::BoxFuture;
 /// How often the key may be fetched at most, unless the cache is told otherwise.
 pub const DEFAULT_MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
+/// A fetch left behind by dropped callers is given up only after this long (or the
+/// refresh interval, if longer): the SDK's own HTTP client gives up after 60 s, so a
+/// slow but working fetch gets that long to finish.
+pub(super) const PARKED_FETCH_LIMIT: Duration = Duration::from_secs(60);
+
 type Fetch<K> = dyn Fn() -> BoxFuture<'static, Result<BankKey<K>>> + Send + Sync;
 
 /// A public key of the bank that signs webhooks, with the id the bank gives it.
@@ -156,9 +161,9 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
     ///
     /// Callers that need a fresh key wait while it runs, and the bank waits only a few
     /// seconds for the answer to a webhook; callers may give up on their own (with a
-    /// timeout) and the fetch goes on with the next one. A fetch still running after a
-    /// whole [`min_refresh_interval`](Self::min_refresh_interval) is given up, and the
-    /// next caller that needs a fresh key starts a new one. If `fetch` or its future
+    /// timeout) and the fetch goes on with the next one. A fetch still running after
+    /// [`min_refresh_interval`](Self::min_refresh_interval) or 60 seconds, whichever is
+    /// longer, is given up, and the next caller that needs a fresh key starts a new one. If `fetch` or its future
     /// panics, the panic reaches the caller that was driving it, and the next allowed
     /// refresh starts a new fetch.
     #[must_use]
@@ -184,6 +189,10 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
     /// A shorter one picks up a rotated key sooner, but lets forged requests cause more
     /// calls to the bank. The bank retries a webhook it could not deliver after about a
     /// minute, so a refresh missed now is not a lost event.
+    ///
+    /// A fetch still running is replaced only after this interval or 60 seconds,
+    /// whichever is longer, so a slow key endpoint gets time to answer even with a
+    /// short interval.
     #[must_use]
     pub fn min_refresh_interval(mut self, interval: Duration) -> Self {
         self.min_interval = interval;
@@ -265,12 +274,15 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
         }
         let now = Instant::now();
         // A fetch left behind by a dropped call is carried on, not started again;
-        // but one running for a whole interval is given up: it may hang forever, and
-        // its result, if it ever came, could be hours old.
+        // but one running too long is given up: it may hang forever, and its result,
+        // if it ever came, could be hours old. Not after a mere `min_interval`: with a
+        // short interval and callers that time out, each caller would throw away a
+        // fetch that was about to finish, and none would.
+        let give_up_after = self.min_interval.max(PARKED_FETCH_LIMIT);
         if state.in_flight.is_some()
             && state
                 .last_attempt
-                .is_none_or(|last| now.saturating_duration_since(last) >= self.min_interval)
+                .is_none_or(|last| now.saturating_duration_since(last) >= give_up_after)
         {
             state.in_flight = None;
         }
