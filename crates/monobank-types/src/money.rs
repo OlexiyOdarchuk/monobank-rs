@@ -96,17 +96,19 @@ impl Money {
     /// in integer maths: `"0.10"` is exactly 10 kopecks.
     ///
     /// The text is an optional sign (`+` or `-`), digits, and optionally a point with
-    /// digits after it. At most [`Currency::decimals`] digits may follow the point (2 for
-    /// UAH, 0 for JPY); fewer are padded (`"1.5"` is 150 kopecks). The point is `.`,
-    /// not `,`, and spaces are not accepted: this is meant for data, not for a human's
-    /// free text.
+    /// digits after it. Up to [`Currency::decimals`] digits may follow the point (2 for
+    /// UAH, 0 for JPY); fewer are padded (`"1.5"` is 150 kopecks). Digits beyond that are
+    /// accepted only when they are all zeros (`"1.500"` is 1.50 UAH, `"100.0"` is 100
+    /// JPY): a non-zero one (`"1.505"`) would lose a value, so it is an error and a typo
+    /// cannot drop kopecks silently. The point is `.`, not `,`, and spaces are not
+    /// accepted: this is meant for data, not for a person's free text.
     ///
     /// # Errors
     ///
     /// [`ParseMoneyError`]: `Empty` for `""`, `Invalid` for text that is not a decimal
-    /// number (`"abc"`, `"1.2.3"`, `"-"`, `"."`, `"1,5"`), `TooManyDecimals` for `"1.234"`
-    /// in UAH (extra digits are an error, never silently dropped), and `Overflow` when
-    /// the amount does not fit `i64` minor units.
+    /// number (`"abc"`, `"1.2.3"`, `"-"`, `"."`, `"1,5"`), `TooManyDecimals` for a
+    /// non-zero digit beyond the currency's decimals (`"1.505"` in UAH, `"12.5"` in JPY),
+    /// and `Overflow` when the amount does not fit `i64` minor units.
     ///
     /// # Examples
     ///
@@ -119,10 +121,15 @@ impl Money {
     /// assert_eq!(Money::parse_major("1250", Currency::JPY)?.minor(), 1250);
     /// assert_eq!(Money::parse_major("1.250", Currency::BHD)?.minor(), 1250);
     ///
+    /// // Extra digits are fine when they are zeros...
+    /// assert_eq!(Money::parse_major("1.500", Currency::UAH)?.minor(), 150);
+    /// assert_eq!(Money::parse_major("100.0", Currency::JPY)?.minor(), 100);
+    /// // ...and an error when they would lose a value.
     /// assert_eq!(
-    ///     Money::parse_major("1.234", Currency::UAH),
+    ///     Money::parse_major("1.505", Currency::UAH),
     ///     Err(ParseMoneyError::TooManyDecimals { max: 2 }),
     /// );
+    ///
     /// assert_eq!(Money::parse_major("", Currency::UAH), Err(ParseMoneyError::Empty));
     /// assert_eq!(
     ///     Money::parse_major("92233720368547758.08", Currency::UAH),
@@ -147,9 +154,15 @@ impl Money {
             return Err(ParseMoneyError::Invalid);
         }
         let decimals = currency.decimals();
-        let padding = usize::from(decimals)
-            .checked_sub(fraction.len())
-            .ok_or(ParseMoneyError::TooManyDecimals { max: decimals })?;
+        // Digits past the currency's decimals must be zeros; they are then dropped. The
+        // text is all ASCII digits by now, so a byte offset is a character offset.
+        let (kept, extra) = fraction
+            .split_at_checked(usize::from(decimals))
+            .unwrap_or((fraction, ""));
+        if extra.bytes().any(|b| b != b'0') {
+            return Err(ParseMoneyError::TooManyDecimals { max: decimals });
+        }
+        let padding = usize::from(decimals).saturating_sub(kept.len());
 
         // One digit stream: the whole part, the fraction, zeros up to the currency's
         // decimals. The sum is built with the sign already applied (subtracting the
@@ -157,7 +170,7 @@ impl Money {
         // parses: what `Display` prints, `parse_major` reads back.
         let digits = whole
             .bytes()
-            .chain(fraction.bytes())
+            .chain(kept.bytes())
             .chain(core::iter::repeat_n(b'0', padding));
         let mut minor: i64 = 0;
         for byte in digits {
@@ -402,10 +415,12 @@ pub enum ParseMoneyError {
     Empty,
     /// The text is not a decimal number: a sign, digits, an optional point and digits.
     Invalid,
-    /// More digits after the point than the currency has decimals; `max` is that number.
-    /// The extra digits are not dropped, so a typo cannot lose kopecks silently.
+    /// A non-zero digit after the currency's decimals; `max` is the number of decimals.
+    /// The digit is not dropped, so a typo cannot lose kopecks silently (extra zeros are
+    /// fine: `"1.500"` in UAH).
     TooManyDecimals {
-        /// The decimals of the currency: the most digits allowed after the point.
+        /// The decimals of the currency: the most digits after the point that can be
+        /// non-zero.
         max: u8,
     },
     /// The amount does not fit `i64` minor units.
@@ -420,7 +435,7 @@ impl fmt::Display for ParseMoneyError {
             Self::TooManyDecimals { max } => {
                 write!(
                     f,
-                    "more than {max} digits after the point for this currency"
+                    "non-zero digit after the first {max} decimals of this currency"
                 )
             }
             Self::Overflow => f.write_str("amount too large"),
@@ -521,6 +536,15 @@ mod tests {
             ("1.2", Currency::BHD, 1200),
             ("1.2345", Currency::CLF, 12345),
             ("12.50", Currency::new(7777), 1250),
+            // Extra digits are fine when they are all zeros.
+            ("1.500", UAH, 150),
+            ("1.50000000000000000000", UAH, 150),
+            ("0.000", UAH, 0),
+            ("-2.000", UAH, -200),
+            ("100.0", Currency::JPY, 100),
+            ("100.000", Currency::JPY, 100),
+            ("1.2500", Currency::BHD, 1250),
+            ("1.23450", Currency::CLF, 12345),
         ];
         for (text, currency, minor) in cases {
             assert_eq!(
@@ -551,7 +575,19 @@ mod tests {
             ("125.50 UAH", UAH, ParseMoneyError::Invalid),
             ("٣", UAH, ParseMoneyError::Invalid),
             ("1.234", UAH, ParseMoneyError::TooManyDecimals { max: 2 }),
-            ("1.500", UAH, ParseMoneyError::TooManyDecimals { max: 2 }),
+            ("1.505", UAH, ParseMoneyError::TooManyDecimals { max: 2 }),
+            ("1.50001", UAH, ParseMoneyError::TooManyDecimals { max: 2 }),
+            ("-1.501", UAH, ParseMoneyError::TooManyDecimals { max: 2 }),
+            (
+                "1.0000000000000000001",
+                UAH,
+                ParseMoneyError::TooManyDecimals { max: 2 },
+            ),
+            (
+                "100.1",
+                Currency::JPY,
+                ParseMoneyError::TooManyDecimals { max: 0 },
+            ),
             (
                 "12.5",
                 Currency::JPY,
@@ -677,7 +713,7 @@ mod tests {
         );
         assert_eq!(
             ParseMoneyError::TooManyDecimals { max: 2 }.to_string(),
-            "more than 2 digits after the point for this currency"
+            "non-zero digit after the first 2 decimals of this currency"
         );
     }
 
@@ -722,6 +758,15 @@ mod tests {
         let (number, code) = shown.rsplit_once(' ').expect("amount and currency");
         assert_eq!(code, money.currency().to_string());
         number.to_owned()
+    }
+
+    /// `125.50` stays, `1250` becomes `1250.`: text that has a point to put digits after.
+    fn with_point(number: &str) -> String {
+        if number.contains('.') {
+            number.to_owned()
+        } else {
+            format!("{number}.")
+        }
     }
 
     fn any_currency() -> impl Strategy<Value = Currency> {
@@ -826,6 +871,37 @@ mod tests {
                     Err(ParseMoneyError::Overflow)
                 ),
             }
+        }
+
+        #[test]
+        fn extra_zero_decimals_change_nothing(
+            minor in any::<i64>(),
+            currency in any_currency(),
+            zeros in 1_usize..8,
+        ) {
+            let original = Money::new(minor, currency);
+            let text = with_point(&major_part(original)) + &"0".repeat(zeros);
+            prop_assert_eq!(Money::parse_major(&text, currency), Ok(original));
+        }
+
+        #[test]
+        fn a_non_zero_extra_decimal_is_an_error(
+            minor in any::<i64>(),
+            currency in any_currency(),
+            zeros in 0_usize..4,
+            digit in 1_u8..=9,
+            tail in "[0-9]{0,4}",
+        ) {
+            let original = Money::new(minor, currency);
+            let text = format!(
+                "{}{}{digit}{tail}",
+                with_point(&major_part(original)),
+                "0".repeat(zeros),
+            );
+            prop_assert_eq!(
+                Money::parse_major(&text, currency),
+                Err(ParseMoneyError::TooManyDecimals { max: currency.decimals() })
+            );
         }
 
         #[test]

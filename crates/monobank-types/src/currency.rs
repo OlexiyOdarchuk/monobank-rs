@@ -17,9 +17,53 @@ use core::str::FromStr;
 /// number and has [2 decimals](Self::decimals).
 ///
 /// The table is ISO 4217 "list one" (the current list of the maintenance agency, SIX,
-/// published 2026-09-17): every code in it is an associated constant named after its
-/// alpha-3 code, such as [`Currency::UAH`], [`Currency::USD`] or [`Currency::EUR`].
-/// Withdrawn codes (for example `HRK` or `RUR`) are not in it.
+/// published 2026-09-17) plus the codes withdrawn since 2017-01: every code in it is an
+/// associated constant named after its alpha-3 code, such as [`Currency::UAH`],
+/// [`Currency::USD`] or [`Currency::EUR`].
+///
+/// # Withdrawn codes and stability
+///
+/// A statement or a record from years ago can carry a code that ISO has since withdrawn,
+/// so the constants follow these rules:
+///
+/// - A constant is never removed in a minor release, only in a major one.
+/// - When ISO withdraws a code, its row and its constant stay, and the constant becomes
+///   `#[deprecated]` ("withdrawn from ISO 4217 on 2026-01; kept so old statements still
+///   decode; may be removed in a major release"). [`alpha3`](Self::alpha3),
+///   [`decimals`](Self::decimals) and the parsing of the text keep working for it. The
+///   compiler warns where the constant is used, so new code moves to the replacement
+///   (`BGN` to `EUR`, `HRK` to `EUR`).
+/// - New codes that ISO adds arrive in a minor release.
+/// - If ISO changes the minor units of a currency, [`decimals`](Self::decimals) changes
+///   with it, and the release notes (CHANGELOG) say so, because it changes how
+///   [`Money`](crate::Money) prints and parses.
+///
+/// The table has the codes withdrawn since 2017-01, the year monobank started: `BYR`,
+/// `MRO`, `STD`, `VEF`, `CUC`, `HRK`, `SLL`, `ZWL` and `BGN`. SIX's list of withdrawn
+/// codes gives no minor units, so theirs are those of the last ISO list that had them
+/// (`BYR` 0, the others 2). `ANG` (withdrawn 2025-03) is only a deprecated constant for
+/// the same number as [`Currency::XCG`]: ISO gave the code 532 to the Caribbean guilder,
+/// which replaced the Netherlands Antillean guilder, so `532` is `XCG` now and the text
+/// `"ANG"` is not recognised.
+///
+/// ```
+/// use monobank_types::Currency;
+///
+/// // An old statement with the Bulgarian lev (975) still reads, with its name.
+/// let lev = Currency::new(975);
+/// assert_eq!(lev.alpha3(), Some("BGN"));
+/// assert_eq!(lev.decimals(), 2);
+/// assert_eq!("BGN".parse::<Currency>(), Ok(lev));
+/// ```
+///
+/// Naming the constant of a withdrawn code is a compiler warning:
+///
+/// ```compile_fail
+/// #![deny(deprecated)]
+/// use monobank_types::Currency;
+///
+/// let lev = Currency::BGN; // withdrawn from ISO 4217 on 2026-01
+/// ```
 ///
 /// # Examples
 ///
@@ -144,8 +188,11 @@ impl Currency {
 // Notes on the data above and below:
 // - Do not add `Currency::ALL`: it is the code of the Albanian lek.
 // - Rows are sorted by numeric code (a test checks it): `entry` binary-searches them.
+// - A row with a fifth element is a code ISO has withdrawn: its constant is
+//   `#[deprecated]` with that text and the row stays (see "Withdrawn codes" in the docs
+//   of `Currency`). The note is a literal because `deprecated` takes no `concat!`.
 macro_rules! currencies {
-    ($(($alpha:ident, $numeric:literal, $decimals:literal, $name:literal)),* $(,)?) => {
+    ($(($alpha:ident, $numeric:literal, $decimals:literal, $name:literal $(, $withdrawn:literal)?)),* $(,)?) => {
         // One constant per code, named after its alpha-3 code.
         impl Currency {
             $(
@@ -153,12 +200,14 @@ macro_rules! currencies {
                     $name, ": `", stringify!($alpha), "`, code ", stringify!($numeric),
                     ", ", stringify!($decimals), " decimals."
                 )]
+                $(#[deprecated(note = $withdrawn)])?
                 pub const $alpha: Currency = Currency($numeric);
             )*
         }
 
-        // ISO 4217 list one (SIX, published 2026-09-17), one row per currency code,
-        // sorted by numeric code. Countries that share a currency are one row.
+        // ISO 4217 list one (SIX, published 2026-09-17) plus the codes withdrawn since
+        // 2017-01 (list three, published 2026-01-01), one row per currency code, sorted by
+        // numeric code. Countries that share a currency are one row.
         const TABLE: &[Entry] = &[
             $(Entry { numeric: $numeric, alpha3: stringify!($alpha), decimals: $decimals }),*
         ];
@@ -194,6 +243,7 @@ currencies! {
     (COP, 170, 2, "Colombian Peso"),
     (KMF, 174, 0, "Comorian Franc"),
     (CRC, 188, 2, "Costa Rican Colon"),
+    (HRK, 191, 2, "Croatian Kuna", "withdrawn from ISO 4217 on 2023-01; kept so old statements still decode; may be removed in a major release"),
     (CUP, 192, 2, "Cuban Peso"),
     (CZK, 203, 2, "Czech Koruna"),
     (DKK, 208, 2, "Danish Krone"),
@@ -238,6 +288,7 @@ currencies! {
     (MWK, 454, 2, "Malawi Kwacha"),
     (MYR, 458, 2, "Malaysian Ringgit"),
     (MVR, 462, 2, "Rufiyaa"),
+    (MRO, 478, 2, "Ouguiya", "withdrawn from ISO 4217 on 2017-12; kept so old statements still decode; may be removed in a major release"),
     (MUR, 480, 2, "Mauritius Rupee"),
     (MXN, 484, 2, "Mexican Peso"),
     (MNT, 496, 2, "Tugrik"),
@@ -263,8 +314,10 @@ currencies! {
     (RUB, 643, 2, "Russian Ruble"),
     (RWF, 646, 0, "Rwanda Franc"),
     (SHP, 654, 2, "Saint Helena Pound"),
+    (STD, 678, 2, "Dobra", "withdrawn from ISO 4217 on 2017-12; kept so old statements still decode; may be removed in a major release"),
     (SAR, 682, 2, "Saudi Riyal"),
     (SCR, 690, 2, "Seychelles Rupee"),
+    (SLL, 694, 2, "Leone", "withdrawn from ISO 4217 on 2023-12; kept so old statements still decode; may be removed in a major release"),
     (SGD, 702, 2, "Singapore Dollar"),
     (VND, 704, 0, "Dong"),
     (SOS, 706, 2, "Somali Shilling"),
@@ -297,9 +350,12 @@ currencies! {
     (VES, 928, 2, "Bolívar Soberano"),
     (MRU, 929, 2, "Ouguiya"),
     (STN, 930, 2, "Dobra"),
+    (CUC, 931, 2, "Peso Convertible", "withdrawn from ISO 4217 on 2021-06; kept so old statements still decode; may be removed in a major release"),
+    (ZWL, 932, 2, "Zimbabwe Dollar", "withdrawn from ISO 4217 on 2024-09; kept so old statements still decode; may be removed in a major release"),
     (BYN, 933, 2, "Belarusian Ruble"),
     (TMT, 934, 2, "Turkmenistan New Manat"),
     (GHS, 936, 2, "Ghana Cedi"),
+    (VEF, 937, 2, "Bolivar Fuerte", "withdrawn from ISO 4217 on 2018-08; kept so old statements still decode; may be removed in a major release"),
     (SDG, 938, 2, "Sudanese Pound"),
     (UYI, 940, 0, "Uruguay Peso en Unidades Indexadas (UI)"),
     (RSD, 941, 2, "Serbian Dinar"),
@@ -331,6 +387,8 @@ currencies! {
     (AFN, 971, 2, "Afghani"),
     (TJS, 972, 2, "Somoni"),
     (AOA, 973, 2, "Kwanza"),
+    (BYR, 974, 0, "Belarusian Ruble", "withdrawn from ISO 4217 on 2017-01; kept so old statements still decode; may be removed in a major release"),
+    (BGN, 975, 2, "Bulgarian Lev", "withdrawn from ISO 4217 on 2026-01; kept so old statements still decode; may be removed in a major release"),
     (CDF, 976, 2, "Congolese Franc"),
     (BAM, 977, 2, "Convertible Mark"),
     (EUR, 978, 2, "Euro"),
@@ -344,6 +402,17 @@ currencies! {
     (XSU, 994, 2, "Sucre; ISO 4217 gives no minor unit, 2 is used"),
     (USN, 997, 2, "US Dollar (Next day)"),
     (XXX, 999, 2, "The codes assigned for transactions where no currency is involved; ISO 4217 gives no minor unit, 2 is used"),
+}
+
+impl Currency {
+    /// The Netherlands Antillean guilder: `ANG`, code 532, 2 decimals. ISO gave the number
+    /// 532 to the Caribbean guilder ([`Currency::XCG`]) when it replaced the Antillean
+    /// guilder, so this is the same `Currency` as `XCG`, kept so code that names `ANG`
+    /// still compiles.
+    #[deprecated(
+        note = "withdrawn from ISO 4217 on 2025-03; the code 532 is now XCG (Caribbean guilder), use Currency::XCG; kept so old code still compiles; may be removed in a major release"
+    )]
+    pub const ANG: Currency = Currency(532);
 }
 
 /// Decimals of a code that is not in the table.
@@ -516,6 +585,42 @@ mod tests {
         for (currency, numeric) in expected {
             assert_eq!(currency.numeric(), numeric, "{currency}");
         }
+    }
+
+    // The withdrawn codes stay (see "Withdrawn codes and stability"): this list is the
+    // promise, so a change that drops one fails here and has to be a major release.
+    #[test]
+    #[allow(deprecated)]
+    fn withdrawn_codes_keep_their_rows_and_constants() {
+        let withdrawn = [
+            (Currency::BYR, "BYR", 974, 0),
+            (Currency::MRO, "MRO", 478, 2),
+            (Currency::STD, "STD", 678, 2),
+            (Currency::VEF, "VEF", 937, 2),
+            (Currency::CUC, "CUC", 931, 2),
+            (Currency::HRK, "HRK", 191, 2),
+            (Currency::SLL, "SLL", 694, 2),
+            (Currency::ZWL, "ZWL", 932, 2),
+            (Currency::BGN, "BGN", 975, 2),
+        ];
+        for (currency, alpha3, numeric, decimals) in withdrawn {
+            assert_eq!(currency.numeric(), numeric, "{alpha3}");
+            assert_eq!(currency.alpha3(), Some(alpha3));
+            assert_eq!(currency.decimals(), decimals, "{alpha3}");
+            assert_eq!(Currency::from_alpha3(alpha3), Some(currency));
+            assert_eq!(alpha3.parse::<Currency>(), Ok(currency));
+            assert_eq!(numeric.to_string().parse::<Currency>(), Ok(currency));
+            assert_eq!(currency.to_string(), alpha3);
+        }
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn a_withdrawn_code_whose_number_was_reused_is_the_new_currency() {
+        // ISO gave 532 to the Caribbean guilder when it replaced the Antillean guilder.
+        assert_eq!(Currency::ANG, Currency::XCG);
+        assert_eq!(Currency::ANG.alpha3(), Some("XCG"));
+        assert_eq!(Currency::from_alpha3("ANG"), None);
     }
 
     #[test]

@@ -157,8 +157,9 @@
 //! # Data source
 //!
 //! The currency table is ISO 4217 "list one" as published by SIX, the maintenance agency,
-//! on 2026-09-17. Withdrawn codes (`HRK`, `RUR`, ...) are not in it; they still work as
-//! unknown codes. The merchant groups follow the Go SDK
+//! on 2026-09-17, plus the codes ISO has withdrawn since 2017-01 (`BGN`, `HRK`, ...),
+//! which stay as `#[deprecated]` constants so that old statements still decode; the
+//! policy is in the [`Currency`] docs. The merchant groups follow the Go SDK
 //! ([go-monobank-sdk](https://github.com/OlexiyOdarchuk/go-monobank-sdk), `mcc`
 //! package), not the whole of ISO 18245.
 

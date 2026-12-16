@@ -266,6 +266,13 @@ Rust package (service provider, config section, webhook routes) is its own issue
 - `Money { minor: i64, currency: Currency }`: checked `add`/`sub`/`mul` (overflow and
   currency mismatch are errors), `Display` uses the currency's decimals (UAH 2, JPY 0,
   BHD 3), `parse_major("0.10", UAH)` in integer maths.
+- `parse_major` takes extra decimal digits only when they are zeros (`"1.500"` UAH is
+  1.50); `"1.505"` is an error, because it would lose a value.
+- `Currency` constants never disappear in a minor release. A code ISO withdraws keeps its
+  row and constant, marked `#[deprecated]` ("withdrawn from ISO 4217 on <date>; kept so
+  old statements still decode; may be removed in a major release"), so `alpha3` and
+  `decimals` keep working on old data. The table has the codes withdrawn since 2017-01
+  (monobank's first year). A change of a currency's minor units is a CHANGELOG entry.
 - Wire structs keep the bank's fields (`amount: i64`, `currency_code: Currency`) and have
   `fn amount(&self) -> Money` accessors.
 - Installment sends money as JSON decimals (`2499.99`): its fields are `Money` with a
