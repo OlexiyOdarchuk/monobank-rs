@@ -30,10 +30,9 @@ monobank_core::id_type! {
 ///   ([`Account::cashback_type`](crate::Account::cashback_type)), hryvnias or miles.
 /// - [`commission_rate`](Self::commission_rate): the spec does not say.
 ///
-/// The spec describes `currencyCode` as the account's currency, but `amount` and
-/// `operationAmount` differ for a payment in another currency, and one code cannot
-/// fit both: the SDK reads it as the operation's currency, as go-monobank-sdk's
-/// audit concluded. Not yet confirmed against the bank's live data.
+/// `currencyCode` is the operation's currency (checked live 2026-12-16; the spec says
+/// account currency): on a row whose `currencyCode` differed from the account's,
+/// `amount` and `operationAmount` differed too.
 ///
 /// `Debug` hides the description, the comment and the counterparty. `Serialize` writes
 /// the SDK's JSON form (the bank's names), which `Deserialize` reads back.
@@ -62,7 +61,8 @@ pub struct StatementItem {
     /// The amount in minor units of the operation's currency (`operationAmount`). See
     /// [`operation_amount()`](Self::operation_amount).
     pub operation_amount: i64,
-    /// The currency of the operation (`currencyCode`); see the type's docs.
+    /// The currency of the operation (`currencyCode`; checked live 2026-12-16, the spec
+    /// says account currency).
     pub currency_code: Currency,
     /// The commission in minor units (`commissionRate`).
     pub commission_rate: i64,

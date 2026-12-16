@@ -75,8 +75,9 @@ impl Client {
     ///
     /// # fn run() -> monobank_personal::Result<()> {
     /// let client = Client::builder("token")
-    ///     // One call per minute, whatever it is: the safe choice.
-    ///     .rate_limiter(IntervalLimiter::new(Duration::from_secs(60)))
+    ///     // One statement call per minute per account; the calls without a key
+    ///     // (client info, webhook) share one more minute.
+    ///     .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
     ///     .build()?;
     /// # let _ = client;
     /// # Ok(())
@@ -189,11 +190,11 @@ impl Client {
     ///
     /// The bank answers at most 500 rows, newest first, and leaves older ones out
     /// without saying so (observed: the spec does not say). The bank allows one call
-    /// per 60 s (the spec). The account id is the limiter key: with
-    /// [`IntervalLimiter::per_key`](crate::IntervalLimiter::per_key) each account gets
-    /// its own interval. The spec does not say whether the limit counts per account or
-    /// per token; [`IntervalLimiter::new`](crate::IntervalLimiter::new) is the safe
-    /// choice. Retried after a temporary failure (it only reads).
+    /// per 60 s (the spec), and the limit counts per account: on 2026-12-16 four calls
+    /// for four accounts within a second all succeeded (one observation, not a
+    /// guarantee; the spec does not say). The account id is the limiter key, so
+    /// [`IntervalLimiter::per_key`](crate::IntervalLimiter::per_key) of 60 s gives each
+    /// account its own interval. Retried after a temporary failure (it only reads).
     ///
     /// # Errors
     ///

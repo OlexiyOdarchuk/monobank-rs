@@ -66,9 +66,11 @@
 //! # Limits
 //!
 //! The personal API allows one [`client_info`](Client::client_info) and one
-//! [`statement`](Client::statement) call per 60 s and answers more with HTTP 429: keep
-//! the [`ClientInfo`], and give the [`Client`] a rate limiter
-//! ([`IntervalLimiter::new`] of 60 s is the safe one) so it waits instead.
+//! [`statement`](Client::statement) call per 60 s and answers more with HTTP 429; the
+//! statement limit counts per account (observed once, on 2026-12-16). Keep the
+//! [`ClientInfo`], and give the [`Client`] a rate limiter
+//! ([`IntervalLimiter::per_key`] of 60 s: statements are keyed by account) so it waits
+//! instead.
 //! [`statement_stream`](Client::statement_stream) waits 60 s between its own calls.
 //!
 //! The bank updates the rate table at most once in 5 minutes and answers frequent calls

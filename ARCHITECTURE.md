@@ -448,16 +448,18 @@ Rust package (service provider, config section, webhook routes) is its own issue
   on 2026-12-16, after two other `/bank/jar` calls about 12 minutes earlier (one for
   another id); its real limit is not measured yet.
   Personal API (`Client`, X-Token): the statement call's limiter key is the account
-  id; the spec does not say whether its 1-per-60-s limit counts per account or per
-  token, so `IntervalLimiter::new` is the documented safe choice and `per_key` the
-  per-account one. `client-info` has no key. `statement_stream` paces its own calls
+  id. The spec does not say whether its 1-per-60-s limit counts per account or per
+  token; on 2026-12-16 four statement calls for four accounts, right after
+  `client-info`, all succeeded within 0.6 s with no 429, so it counts per account (one
+  observation, not a guarantee), and the docs recommend `IntervalLimiter::per_key` of
+  60 s. `client-info` has no key. `statement_stream` paces its own calls
   (`statement_pacing`, measured from the end of the previous call) and also goes
-  through the limiter. Statement money: `currencyCode` is read as the operation's
-  currency, so only `operationAmount` gets it (`operation_amount()`); `amount` and
-  `balance` take the account's currency from the caller (`amount_in`), and cashback
-  has no currency attached. The spec says `currencyCode` is the account's currency;
-  the reading follows go-monobank-sdk's audit and is not yet confirmed on live data
-  (the live test prints the counts that settle it). `managedClients[].tin` is read as
+  through the limiter. Statement money: `currencyCode` is the operation's currency
+  (checked live 2026-12-16; the spec says account currency): on the one row of 82
+  whose `currencyCode` differed from the account's, `amount != operationAmount`. So
+  only `operationAmount` gets it (`operation_amount()`); `amount` and `balance` take
+  the account's currency from the caller (`amount_in`), and cashback has no currency
+  attached. `managedClients[].tin` is read as
   a string or a number (the spec's example is a number). `Debug` masks account and
   jar ids, IBANs (country + last 4), card masks (last 4), names (first letter), the
   webhook URL's path, the TIN, and a statement row's description, comment and
