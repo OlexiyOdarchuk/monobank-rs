@@ -13,7 +13,8 @@ Status: approved by the maintainer on 2026-12-16. Implemented: the transport of
 An unofficial, async Rust SDK for every public monobank API. It is a rewrite of
 [go-monobank-sdk](https://github.com/OlexiyOdarchuk/go-monobank-sdk) (v2.3.0), not a port:
 the Go code is the source of domain knowledge (what the API really does, where the
-spec is wrong or silent), the Rust code follows Rust idioms.
+spec is wrong or silent), the Rust code follows Rust idioms. The Go code also has bugs:
+each one found is fixed in Rust, not carried over, and the pull request lists it.
 
 | API | Spec (pinned in `specs/checksums.json`) | Crate |
 |---|---|---|

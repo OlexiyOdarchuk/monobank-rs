@@ -94,13 +94,17 @@ def main() -> int:
     update = "--update" in sys.argv
     SPECS.mkdir(exist_ok=True)
     known = json.loads(CHECKSUMS.read_text()) if CHECKSUMS.exists() else {}
-    current, drifted = {}, []
+    current, drifted, failed = {}, [], []
     for name in SOURCES:
         try:
             sha, version = digest(name)
         except Exception as exc:  # noqa: BLE001 - any failure is worth reporting
             print(f"{name:12} ERROR     {exc}")
-            drifted.append(name)
+            failed.append(name)
+            # Keep the old pin: a failed download says nothing about the spec, and
+            # dropping it would make the next run report the source as new.
+            if name in known:
+                current[name] = known[name]
             continue
         current[name] = {"sha256": sha, "version": version}
         was = known.get(name, {})
@@ -115,12 +119,12 @@ def main() -> int:
     if update:
         CHECKSUMS.write_text(json.dumps(current, indent=2, ensure_ascii=False) + "\n")
         print(f"\nwrote {CHECKSUMS.relative_to(ROOT)}")
-        return 0
-    if drifted:
+    if drifted and not update:
         print("\nA published spec changed. Check the affected crate against it (specs/ has")
         print("the new one), then record the pins: python3 scripts/spec-drift.py --update")
-        return 1
-    return 0
+    if failed:
+        print(f"\nCould not download: {', '.join(failed)}. Their old pins are kept; run again.")
+    return 1 if failed or (drifted and not update) else 0
 
 
 if __name__ == "__main__":

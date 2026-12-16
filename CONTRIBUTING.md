@@ -37,6 +37,9 @@ agent's review adds to your own check; it does not replace it.
 - **Spec first.** The SDK follows monobank's published specs. Exact names are copied
   from them; where the spec is wrong or silent, the code says what was observed and
   where.
+- **The Go SDK is a witness, not a source to copy.** It shows what the API really does,
+  and it also has bugs. A bug found there is fixed in Rust and named in the pull request,
+  so the Go SDK can be fixed too.
 - **Unknown values do not fail.** Banks add statuses and fields. A new value must reach
   the caller as `Unknown(..)`, not as a decode error at 3 a.m.
 - **Nothing private in logs.** Tokens, bodies, query strings, names and IBANs never reach

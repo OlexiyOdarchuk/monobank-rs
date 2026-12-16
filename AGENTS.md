@@ -41,6 +41,10 @@ is wrong), and write Rust the Rust way. Never translate Go line by line.
    <https://monobank.ua/api-docs/acquiring> (they are newer than the ReDoc spec). If the
    spec, the Go SDK and the issue disagree, say so in the pull request; do not pick
    silently.
+4. Read the Go code critically: it has bugs and logic errors (ids in logs, a script
+   that drops data and exits 0, wrong edge cases). Never carry one over. Do it right in
+   Rust and list it in the pull request under "Go bugs not carried over": Go file:line,
+   what was wrong, what the Rust code does instead.
 3. Copy exact names (paths, headers, JSON fields, enum values) from the spec, not from
    memory.
 
