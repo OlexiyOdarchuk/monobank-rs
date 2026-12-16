@@ -7,7 +7,8 @@ needs the maintainer first.
 
 Status: approved by the maintainer on 2026-12-16. Implemented: the transport of
 `monobank-core` (#3), its webhook building blocks (#4); the public endpoints and jars
-of `monobank-personal` (#5).
+of `monobank-personal` (#5); the `/api/merchant` endpoints and models of
+`monobank-acquiring` (#10).
 
 ## What this is
 
@@ -449,6 +450,11 @@ Rust package (service provider, config section, webhook routes) is its own issue
   T2P, POS, statement, receipts. Webhook dedup key `(invoiceId, modifiedDate)`, optional
   freshness check. `poll_invoice` (the only way to see `expired`), basket builder with
   sum checks, statement reconciliation, subscription health classification.
+  An amount never means "all" by being 0: a full refund is `CancelRequest::full`, and a
+  partial refund, a hold capture, a POS refund or a subscription refund of 0 or less is
+  refused before sending. `GET invoice/receipt` with `email` is never repeated (each
+  request mails the buyer); the other GETs are `Safe`, every POST `Never`. Basket
+  quantities and percents are `Decimal` (thousandths, sent as a JSON number), not `f64`.
 - **installment**: `store-id` + HMAC-SHA256 `signature` header over the exact body bytes;
   callback verification; guarantee-letter signed string; PDF endpoints return `Bytes`.
 - **openbanking**: mTLS via `reqwest::Identity` (QWAC PEM); `X-Request-ID` per call;
