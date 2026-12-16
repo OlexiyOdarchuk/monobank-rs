@@ -24,9 +24,11 @@ jiff = { workspace = true }
 thiserror = { workspace = true }
 base64 = { workspace = true }
 k256 = { workspace = true }
+futures-util = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 wiremock = { workspace = true }
 proptest = { workspace = true }
 

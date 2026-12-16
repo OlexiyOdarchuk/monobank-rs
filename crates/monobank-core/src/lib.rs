@@ -62,7 +62,8 @@ mod transport;
 pub mod webhook;
 
 pub use error::{
-    ApiError, DecodeError, Error, InvalidRequest, ResponseTooLarge, Result, SignatureError,
+    ApiError, DecodeError, Error, InvalidRequest, PageOverflow, ResponseTooLarge, Result,
+    SignatureError,
 };
 pub use id::IdempotencyKey;
 pub use limit::{BoxFuture, IntervalLimiter, RateLimitContext, RateLimiter};

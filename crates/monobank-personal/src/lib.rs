@@ -95,21 +95,32 @@
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
 //!   drop rustls.
 
+mod client;
+mod client_info;
 pub mod jar;
+mod pages;
 mod public;
 mod rates;
 mod redact;
 mod server_key;
+mod statement;
 
+pub use client::{Client, ClientBuilder, DEFAULT_STATEMENT_PACING};
+pub use client_info::{
+    Account, AccountId, AccountType, CashbackType, ClientId, ClientInfo, Iban, Jar, JarId,
+    ManagedClient, MaskedPan, SendId, Tin,
+};
 pub use public::{PublicClient, PublicClientBuilder};
 pub use rates::{ConvertError, Rate, Rates};
 pub use server_key::{ServerKey, ServerKeyId};
+pub use statement::{StatementItem, StatementItemId};
 
+pub use jiff::Timestamp;
 pub use monobank_core::{
-    ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, RateLimitContext,
-    RateLimiter, ResponseTooLarge, Result, RetryPolicy,
+    ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, PageOverflow,
+    RateLimitContext, RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret,
 };
-pub use monobank_types::{Currency, Money};
+pub use monobank_types::{Currency, Mcc, Money};
 
 /// The HTTP client library of the SDK. A client you pass to `http_client(...)` of a
 /// client builder must come from this version.

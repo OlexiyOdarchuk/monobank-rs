@@ -44,6 +44,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// | [`Signature`](Error::Signature) | A webhook or callback did not carry a valid signature. | Answer the sender with an error; do not act on the content. |
 /// | [`RateLimiter`](Error::RateLimiter) | Your own [`RateLimiter`](crate::RateLimiter) failed (its store is down); nothing was sent. | See its error; the call is safe to repeat later. |
 /// | [`Deduper`](Error::Deduper) | Your own webhook [`Deduper`](crate::webhook::Deduper) failed (its store is down). | See its error; a webhook receiver answers 503 and the bank delivers again. |
+/// | [`PageOverflow`](Error::PageOverflow) | A paginator met a whole answer's worth of rows (or more) at one second, which no request can split; some rows of that second may be missing. It ends the stream; the rows before it are correct. | Start a new range that ends a second before [`PageOverflow::at`] to get the older rows. |
 ///
 /// It implements `std::error::Error + Send + Sync + 'static`, so it goes into `anyhow`,
 /// `Box<dyn Error>` and the error types of web frameworks as is.
@@ -135,6 +136,13 @@ pub enum Error {
     /// deduper puts its error inside.
     #[error("the webhook deduper failed")]
     Deduper(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+
+    /// A paginator cannot reach the rest of the data: more rows than one answer holds
+    /// share the smallest step it can move by (one second of a statement), and the API
+    /// has no cursor to go past them. The rows it yielded before are correct; the rest
+    /// of that second and everything older were not fetched.
+    #[error(transparent)]
+    PageOverflow(PageOverflow),
 }
 
 impl Error {
@@ -180,6 +188,12 @@ impl From<ResponseTooLarge> for Error {
 impl From<InvalidRequest> for Error {
     fn from(e: InvalidRequest) -> Self {
         Self::InvalidRequest(e)
+    }
+}
+
+impl From<PageOverflow> for Error {
+    fn from(e: PageOverflow) -> Self {
+        Self::PageOverflow(e)
     }
 }
 
@@ -755,6 +769,57 @@ impl InvalidRequest {
     }
 }
 
+/// More rows than one answer holds share one second, so a paginator could not fetch
+/// them all (see [`Error::PageOverflow`]).
+///
+/// Holds the call (path template), the second and the page size, no ids.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "{}: more than {} rows at {}; the API has no cursor to return the rest",
+    .0.route, .0.page_rows, .0.at
+)]
+pub struct PageOverflow(Box<PageOverflowInner>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PageOverflowInner {
+    route: &'static str,
+    at: jiff::Timestamp,
+    page_rows: usize,
+}
+
+impl PageOverflow {
+    /// The paginator of `route` met more than `page_rows` rows at the second `at`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn new(route: &'static str, at: jiff::Timestamp, page_rows: usize) -> Self {
+        Self(Box::new(PageOverflowInner {
+            route,
+            at,
+            page_rows,
+        }))
+    }
+
+    /// The path template of the call, such as
+    /// `/personal/statement/{account}/{from}/{to}`.
+    #[must_use]
+    pub fn route(&self) -> &'static str {
+        self.0.route
+    }
+
+    /// The second that holds more rows than one answer. To get older rows, start a new
+    /// range that ends a second before it.
+    #[must_use]
+    pub fn at(&self) -> jiff::Timestamp {
+        self.0.at
+    }
+
+    /// How many rows one answer holds at most.
+    #[must_use]
+    pub fn page_rows(&self) -> usize {
+        self.0.page_rows
+    }
+}
+
 /// A webhook or callback that did not verify. Answer the sender with an error and do
 /// not act on the content.
 #[non_exhaustive]
@@ -1064,6 +1129,17 @@ mod tests {
         check::<Error>();
         check::<ApiError>();
         check::<ResponseTooLarge>();
+    }
+
+    #[test]
+    fn page_overflow_names_the_route_and_the_second() {
+        let at = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+        let err = Error::from(PageOverflow::new("/a/{id}", at, 500));
+        assert_eq!(
+            err.to_string(),
+            "/a/{id}: more than 500 rows at 2023-11-14T22:13:20Z; \
+             the API has no cursor to return the rest"
+        );
     }
 
     #[test]
