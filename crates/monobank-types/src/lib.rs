@@ -99,9 +99,9 @@
 //! `Money` has no `f64` in it and no conversion to or from one. A float cannot hold
 //! `0.10` exactly, and the errors add up over a statement. [`Money::parse_major`] reads
 //! the digits as integers, and [`Display`](core::fmt::Display) writes them back with
-//! the currency's decimals (`125.50 UAH`, `1250 JPY`, `1.250 BHD`), so
-//! `parse_major(text) -> to_string()` is exact for every amount, including `i64::MIN`.
-//! If a chart needs a float, make it at the last step, where a rounding error does not
+//! the currency's decimals (`125.50 UAH`, `1250 JPY`, `1.250 BHD`), so the number in
+//! `money.to_string()` read back with `parse_major` is the same `Money`, for every amount
+//! including `i64::MIN`. If a chart needs a float, make it at the last step, where a rounding error does not
 //! matter.
 //!
 //! # Merchant categories
@@ -127,7 +127,7 @@
 //!
 //! ```
 //! # #[cfg(feature = "serde")]
-//! # fn main() -> Result<(), serde::de::value::Error> {
+//! # fn main() -> Result<(), serde_json::Error> {
 //! use monobank_types::{Category, Currency, Mcc, Money};
 //! use serde::Deserialize;
 //!
@@ -145,12 +145,7 @@
 //!     }
 //! }
 //!
-//! // JSON `{"amount": -12550, "currencyCode": 980, "mcc": 5411}`, here through serde's
-//! // own deserializer so the example needs no JSON crate.
-//! use serde::de::value::{Error, MapDeserializer};
-//! let json_like = [("amount", -12550_i64), ("currencyCode", 980), ("mcc", 5411)];
-//! let row = Row::deserialize(MapDeserializer::<_, Error>::new(json_like.into_iter()))?;
-//!
+//! let row: Row = serde_json::from_str(r#"{"amount": -12550, "currencyCode": 980, "mcc": 5411}"#)?;
 //! assert_eq!(row.amount().to_string(), "-125.50 UAH");
 //! assert_eq!(row.mcc.category(), Category::Groceries);
 //! # Ok(())

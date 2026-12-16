@@ -391,7 +391,7 @@ impl From<Currency> for u16 {
 /// The text is neither an alpha-3 code from the ISO table nor a number.
 ///
 /// Returned by `Currency::from_str` (`"abc".parse::<Currency>()`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ParseCurrencyError;
 

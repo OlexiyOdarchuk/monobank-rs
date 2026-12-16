@@ -20,14 +20,19 @@ impl Serialize for Currency {
 }
 
 impl<'de> Deserialize<'de> for Currency {
-    /// From a number (`980`) or from text: an alpha-3 code (`"UAH"`) or a number in text
-    /// (`"980"`), as [`Currency::from_str`](core::str::FromStr::from_str) reads them.
+    /// From a number (`980`) or, in a human-readable format such as JSON, also from text:
+    /// an alpha-3 code (`"UAH"`) or a number in text (`"980"`), as
+    /// [`Currency::from_str`](core::str::FromStr::from_str) reads them.
     ///
-    /// A number that is not in the ISO table is accepted too. Needs a self-describing
-    /// format (JSON, and others like it), because the type of the value decides how it is
-    /// read.
+    /// A number that is not in the ISO table is accepted too. A compact binary format
+    /// (bincode, postcard) gets only the number it was written with: it cannot tell
+    /// text from a number, so it is not asked to.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(CurrencyVisitor)
+        if deserializer.is_human_readable() {
+            deserializer.deserialize_any(CurrencyVisitor)
+        } else {
+            u16::deserialize(deserializer).map(Currency::new)
+        }
     }
 }
 
@@ -75,237 +80,225 @@ impl<'de> Deserialize<'de> for Mcc {
 
 #[cfg(test)]
 mod tests {
-    use serde::de::IntoDeserializer;
-    use serde::de::value::{Error as ValueError, StrDeserializer};
-    use serde::ser::{self, Impossible};
+    use std::collections::BTreeMap;
+
+    use proptest::prelude::*;
+    use serde::de::value::Error as ValueError;
 
     use super::*;
+    use crate::Category;
 
-    fn currency_from_number(value: i64) -> Result<Currency, ValueError> {
-        Currency::deserialize(IntoDeserializer::<ValueError>::into_deserializer(value))
+    fn currency(json: &str) -> Result<Currency, serde_json::Error> {
+        serde_json::from_str(json)
     }
 
-    fn currency_from_unsigned(value: u64) -> Result<Currency, ValueError> {
-        Currency::deserialize(IntoDeserializer::<ValueError>::into_deserializer(value))
-    }
-
-    fn currency_from_text(value: &str) -> Result<Currency, ValueError> {
-        Currency::deserialize(StrDeserializer::<ValueError>::new(value))
-    }
-
-    fn mcc_from_number(value: u64) -> Result<Mcc, ValueError> {
-        Mcc::deserialize(IntoDeserializer::<ValueError>::into_deserializer(value))
+    fn mcc(json: &str) -> Result<Mcc, serde_json::Error> {
+        serde_json::from_str(json)
     }
 
     #[test]
-    fn currency_reads_numbers() {
-        assert_eq!(currency_from_unsigned(980), Ok(Currency::UAH));
-        assert_eq!(currency_from_number(840), Ok(Currency::USD));
-        assert_eq!(currency_from_unsigned(7777), Ok(Currency::new(7777)));
-        assert_eq!(currency_from_unsigned(0), Ok(Currency::new(0)));
-        assert_eq!(currency_from_unsigned(65535), Ok(Currency::new(65535)));
-        let narrow =
-            Currency::deserialize(IntoDeserializer::<ValueError>::into_deserializer(980_u16));
-        assert_eq!(narrow, Ok(Currency::UAH));
+    fn currency_reads_json_numbers() {
+        assert_eq!(currency("980").ok(), Some(Currency::UAH));
+        assert_eq!(currency("840").ok(), Some(Currency::USD));
+        assert_eq!(currency("7777").ok(), Some(Currency::new(7777)));
+        assert_eq!(currency("0").ok(), Some(Currency::new(0)));
+        assert_eq!(currency("65535").ok(), Some(Currency::new(65535)));
     }
 
     #[test]
-    fn currency_rejects_numbers_that_do_not_fit() {
-        assert!(currency_from_unsigned(65536).is_err());
-        assert!(currency_from_unsigned(u64::MAX).is_err());
-        assert!(currency_from_number(-980).is_err());
-        assert!(currency_from_number(i64::MIN).is_err());
+    fn currency_reads_json_text_in_both_forms() {
+        assert_eq!(currency(r#""UAH""#).ok(), Some(Currency::UAH));
+        assert_eq!(currency(r#""980""#).ok(), Some(Currency::UAH));
+        assert_eq!(currency(r#""036""#).ok(), Some(Currency::AUD));
+        assert_eq!(currency(r#""7777""#).ok(), Some(Currency::new(7777)));
     }
 
     #[test]
-    fn currency_reads_alpha3_and_numbers_in_text() {
-        assert_eq!(currency_from_text("UAH"), Ok(Currency::UAH));
-        assert_eq!(currency_from_text("980"), Ok(Currency::UAH));
-        assert_eq!(currency_from_text("036"), Ok(Currency::AUD));
-        assert_eq!(currency_from_text("7777"), Ok(Currency::new(7777)));
-    }
-
-    #[test]
-    fn currency_rejects_bad_text_naming_the_expected_forms() {
-        for bad in ["", "uah", "XYZ", "-980", "98a", "65536"] {
-            assert!(currency_from_text(bad).is_err(), "{bad:?}");
+    fn currency_rejects_what_is_not_a_currency() {
+        for bad in [
+            "-1",
+            "-980",
+            "65536",
+            "18446744073709551615",
+            "980.0",
+            "980.5",
+            "1e3",
+            "null",
+            "true",
+            "[980]",
+            "{}",
+            r#""uah""#,
+            r#""XYZ""#,
+            r#""""#,
+            r#""-980""#,
+            r#""65536""#,
+            r#"" 980""#,
+        ] {
+            assert!(currency(bad).is_err(), "{bad}");
         }
-        let message = currency_from_text("XYZ").err().map(|e| e.to_string());
-        assert_eq!(
-            message.as_deref(),
-            Some(
+    }
+
+    #[test]
+    fn currency_error_names_the_expected_forms() {
+        let message = currency(r#""XYZ""#).err().map(|e| e.to_string());
+        assert!(
+            message.as_deref().is_some_and(|m| m.starts_with(
                 "invalid value: string \"XYZ\", expected an ISO 4217 currency: \
                  a number (980) or text (\"UAH\", \"980\")"
-            )
+            )),
+            "{message:?}"
         );
     }
 
     #[test]
-    fn mcc_reads_numbers() {
-        assert_eq!(mcc_from_number(5411), Ok(Mcc::new(5411)));
-        assert_eq!(mcc_from_number(0), Ok(Mcc::new(0)));
-        assert_eq!(mcc_from_number(65535), Ok(Mcc::new(65535)));
-        assert!(mcc_from_number(65536).is_err());
+    fn mcc_reads_json_numbers() {
+        assert_eq!(mcc("5411").ok(), Some(Mcc::new(5411)));
+        assert_eq!(mcc("742").ok(), Some(Mcc::new(742)));
+        assert_eq!(mcc("0").ok(), Some(Mcc::new(0)));
+        assert_eq!(mcc("65535").ok(), Some(Mcc::new(65535)));
     }
 
     #[test]
-    fn mcc_does_not_read_text() {
-        assert!(Mcc::deserialize(StrDeserializer::<ValueError>::new("5411")).is_err());
+    fn mcc_rejects_what_is_not_a_code() {
+        for bad in ["65536", "-1", "5411.0", "null", r#""5411""#, "[]"] {
+            assert!(mcc(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
-    fn both_serialize_as_numbers() {
-        assert_eq!(Currency::UAH.serialize(U16Only), Ok(980));
-        assert_eq!(Currency::new(7777).serialize(U16Only), Ok(7777));
-        assert_eq!(Mcc::new(5411).serialize(U16Only), Ok(5411));
-        assert_eq!(Mcc::new(742).serialize(U16Only), Ok(742));
+    fn both_serialize_as_json_numbers() {
+        assert_eq!(
+            serde_json::to_string(&Currency::UAH).ok().as_deref(),
+            Some("980")
+        );
+        assert_eq!(
+            serde_json::to_string(&Currency::new(7777)).ok().as_deref(),
+            Some("7777")
+        );
+        assert_eq!(
+            serde_json::to_string(&Mcc::new(5411)).ok().as_deref(),
+            Some("5411")
+        );
+        assert_eq!(
+            serde_json::to_string(&Mcc::new(742)).ok().as_deref(),
+            Some("742")
+        );
     }
 
-    // A serializer that accepts only `u16` and returns it: enough to see what `Serialize`
-    // writes, without a format crate. Every other method is a failure, so a change of the
-    // impl to text or a struct fails the test.
-    struct U16Only;
+    #[test]
+    fn a_statement_row_of_the_personal_api() {
+        #[derive(serde::Deserialize)]
+        struct Row {
+            amount: i64,
+            #[serde(rename = "currencyCode")]
+            currency_code: Currency,
+            mcc: Mcc,
+        }
+        let json = r#"{"amount": -12550, "currencyCode": 980, "mcc": 5411, "extra": 1}"#;
+        let row: Row = serde_json::from_str(json).expect("a row");
+        assert_eq!(row.amount, -12550);
+        assert_eq!(row.currency_code, Currency::UAH);
+        assert_eq!(row.mcc.category(), Category::Groceries);
+    }
 
-    #[derive(Debug, PartialEq)]
-    struct Unsupported;
-
-    impl fmt::Display for Unsupported {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("not a u16")
+    #[test]
+    fn a_corp_api_row_with_the_currency_as_text() {
+        #[derive(serde::Deserialize)]
+        struct Row {
+            #[serde(rename = "currencyCode")]
+            currency_code: Currency,
+        }
+        for json in [r#"{"currencyCode": "UAH"}"#, r#"{"currencyCode": "980"}"#] {
+            let row: Row = serde_json::from_str(json).expect("a row");
+            assert_eq!(row.currency_code, Currency::UAH, "{json}");
         }
     }
 
-    impl core::error::Error for Unsupported {}
+    #[test]
+    fn json_object_keys_work_for_both() {
+        // `{"980": ..}`: the key is text, so this goes through the text path.
+        let totals = BTreeMap::from([(Currency::UAH, 100_i64), (Currency::USD, 7)]);
+        let json = serde_json::to_string(&totals).expect("serializes");
+        assert_eq!(json, r#"{"840":7,"980":100}"#);
+        let back: BTreeMap<Currency, i64> = serde_json::from_str(&json).expect("reads back");
+        assert_eq!(back, totals);
 
-    impl ser::Error for Unsupported {
-        fn custom<T: fmt::Display>(_message: T) -> Self {
-            Self
+        let by_mcc: BTreeMap<Mcc, u8> = serde_json::from_str(r#"{"5411": 1}"#).expect("keys");
+        assert_eq!(by_mcc, BTreeMap::from([(Mcc::new(5411), 1)]));
+    }
+
+    #[test]
+    fn every_table_currency_survives_json() {
+        for currency in crate::currency::known() {
+            let json = serde_json::to_string(&currency).expect("serializes");
+            assert_eq!(serde_json::from_str::<Currency>(&json).ok(), Some(currency));
         }
     }
 
-    macro_rules! unsupported {
-        ($($method:ident($ty:ty);)*) => {
-            $(fn $method(self, _: $ty) -> Result<u16, Unsupported> { Err(Unsupported) })*
-        };
+    // A deserializer like the one of bincode or postcard: it cannot tell what is in the
+    // data (`deserialize_any` fails) and it is not human readable. It holds the `u16`
+    // that `Serialize` wrote, so a test shows the compact path asks only for a `u16`.
+    struct Compact(u16);
+
+    impl<'de> Deserializer<'de> for Compact {
+        type Error = ValueError;
+
+        fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, ValueError> {
+            Err(de::Error::custom("not self-describing"))
+        }
+
+        fn deserialize_u16<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ValueError> {
+            visitor.visit_u16(self.0)
+        }
+
+        fn is_human_readable(&self) -> bool {
+            false
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u32 u64 u128 f32 f64 char str string bytes
+            byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct map
+            struct enum identifier ignored_any
+        }
     }
 
-    impl Serializer for U16Only {
-        type Ok = u16;
-        type Error = Unsupported;
-        type SerializeSeq = Impossible<u16, Unsupported>;
-        type SerializeTuple = Impossible<u16, Unsupported>;
-        type SerializeTupleStruct = Impossible<u16, Unsupported>;
-        type SerializeTupleVariant = Impossible<u16, Unsupported>;
-        type SerializeMap = Impossible<u16, Unsupported>;
-        type SerializeStruct = Impossible<u16, Unsupported>;
-        type SerializeStructVariant = Impossible<u16, Unsupported>;
+    #[test]
+    fn compact_formats_read_back_the_number_they_wrote() {
+        assert_eq!(
+            Currency::deserialize(Compact(980)).ok(),
+            Some(Currency::UAH)
+        );
+        assert_eq!(
+            Currency::deserialize(Compact(7777)).ok(),
+            Some(Currency::new(7777))
+        );
+        assert_eq!(Mcc::deserialize(Compact(5411)).ok(), Some(Mcc::new(5411)));
+    }
 
-        fn serialize_u16(self, value: u16) -> Result<u16, Unsupported> {
-            Ok(value)
+    proptest! {
+        #[test]
+        fn any_code_survives_json_and_the_compact_path(code in any::<u16>()) {
+            let currency = Currency::new(code);
+            let json = serde_json::to_string(&currency).expect("serializes");
+            prop_assert_eq!(&json, &code.to_string());
+            prop_assert_eq!(serde_json::from_str::<Currency>(&json).ok(), Some(currency));
+            prop_assert_eq!(Currency::deserialize(Compact(code)).ok(), Some(currency));
+
+            let mcc = Mcc::new(code);
+            let json = serde_json::to_string(&mcc).expect("serializes");
+            prop_assert_eq!(&json, &code.to_string());
+            prop_assert_eq!(serde_json::from_str::<Mcc>(&json).ok(), Some(mcc));
+            prop_assert_eq!(Mcc::deserialize(Compact(code)).ok(), Some(mcc));
         }
 
-        unsupported! {
-            serialize_bool(bool);
-            serialize_i8(i8);
-            serialize_i16(i16);
-            serialize_i32(i32);
-            serialize_i64(i64);
-            serialize_u8(u8);
-            serialize_u32(u32);
-            serialize_u64(u64);
-            serialize_f32(f32);
-            serialize_f64(f64);
-            serialize_char(char);
-            serialize_str(&str);
-            serialize_bytes(&[u8]);
-            serialize_unit_struct(&'static str);
-        }
-
-        fn serialize_none(self) -> Result<u16, Unsupported> {
-            Err(Unsupported)
-        }
-
-        fn serialize_some<T: ?Sized + Serialize>(self, _: &T) -> Result<u16, Unsupported> {
-            Err(Unsupported)
-        }
-
-        fn serialize_unit(self) -> Result<u16, Unsupported> {
-            Err(Unsupported)
-        }
-
-        fn serialize_unit_variant(
-            self,
-            _: &'static str,
-            _: u32,
-            _: &'static str,
-        ) -> Result<u16, Unsupported> {
-            Err(Unsupported)
-        }
-
-        fn serialize_newtype_struct<T: ?Sized + Serialize>(
-            self,
-            _: &'static str,
-            _: &T,
-        ) -> Result<u16, Unsupported> {
-            Err(Unsupported)
-        }
-
-        fn serialize_newtype_variant<T: ?Sized + Serialize>(
-            self,
-            _: &'static str,
-            _: u32,
-            _: &'static str,
-            _: &T,
-        ) -> Result<u16, Unsupported> {
-            Err(Unsupported)
-        }
-
-        fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, Unsupported> {
-            Err(Unsupported)
-        }
-
-        fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, Unsupported> {
-            Err(Unsupported)
-        }
-
-        fn serialize_tuple_struct(
-            self,
-            _: &'static str,
-            _: usize,
-        ) -> Result<Self::SerializeTupleStruct, Unsupported> {
-            Err(Unsupported)
-        }
-
-        fn serialize_tuple_variant(
-            self,
-            _: &'static str,
-            _: u32,
-            _: &'static str,
-            _: usize,
-        ) -> Result<Self::SerializeTupleVariant, Unsupported> {
-            Err(Unsupported)
-        }
-
-        fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, Unsupported> {
-            Err(Unsupported)
-        }
-
-        fn serialize_struct(
-            self,
-            _: &'static str,
-            _: usize,
-        ) -> Result<Self::SerializeStruct, Unsupported> {
-            Err(Unsupported)
-        }
-
-        fn serialize_struct_variant(
-            self,
-            _: &'static str,
-            _: u32,
-            _: &'static str,
-            _: usize,
-        ) -> Result<Self::SerializeStructVariant, Unsupported> {
-            Err(Unsupported)
+        // The text form of a code is read as the same currency.
+        #[test]
+        fn any_code_as_json_text_reads_the_same(code in any::<u16>()) {
+            let currency = Currency::new(code);
+            let as_alpha_or_number = format!("\"{currency}\"");
+            let as_number = format!("\"{code}\"");
+            prop_assert_eq!(serde_json::from_str::<Currency>(&as_alpha_or_number).ok(), Some(currency));
+            prop_assert_eq!(serde_json::from_str::<Currency>(&as_number).ok(), Some(currency));
         }
     }
 }

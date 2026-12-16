@@ -1,6 +1,6 @@
 //! Money: an amount in minor units with its currency.
 
-use core::fmt;
+use core::fmt::{self, Write as _};
 
 use crate::Currency;
 
@@ -295,14 +295,10 @@ impl Money {
     }
 }
 
-impl fmt::Display for Money {
-    /// The amount in major units with the currency's decimals, then the currency:
-    /// `125.50 UAH`, `-0.05 UAH`, `1250 JPY`, `1.250 BHD`. A currency that is not in the
-    /// table is printed as its number (`12.50 7777`).
-    ///
-    /// [`Money::parse_major`] reads the number part back. Width and precision flags
-    /// (`{:>12}`, `{:.2}`) are ignored: the decimals come from the currency.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Money {
+    /// Writes `125.50 UAH` to any writer, so `Display` can skip the allocation when no
+    /// width is asked for.
+    fn write_to(&self, out: &mut impl fmt::Write) -> fmt::Result {
         let decimals = u32::from(self.currency.decimals());
         // `unsigned_abs` keeps `i64::MIN` printable. The divisor cannot overflow: the
         // table has at most 4 decimals (a test checks it) and 10^19 fits u64.
@@ -311,12 +307,58 @@ impl fmt::Display for Money {
         let sign = if self.minor < 0 { "-" } else { "" };
         let whole = magnitude / divisor;
         if decimals == 0 {
-            write!(f, "{sign}{whole} {}", self.currency)
+            write!(out, "{sign}{whole} {}", self.currency)
         } else {
             let fraction = magnitude % divisor;
             let width = usize::try_from(decimals).unwrap_or(0);
-            write!(f, "{sign}{whole}.{fraction:0width$} {}", self.currency)
+            write!(out, "{sign}{whole}.{fraction:0width$} {}", self.currency)
         }
+    }
+}
+
+impl fmt::Display for Money {
+    /// The amount in major units with the currency's decimals, then the currency:
+    /// `125.50 UAH`, `-0.05 UAH`, `1250 JPY`, `1.250 BHD`. A currency that is not in the
+    /// table is printed as its number (`12.50 7777`).
+    ///
+    /// [`Money::parse_major`] reads the number part back.
+    ///
+    /// Width, fill and alignment work as for a string (`{:>14}`, `{:*<14}`; the default
+    /// is left-aligned). A precision (`{:.2}`) is ignored, not applied as a cut-off: the
+    /// decimals come from the currency, and a cut-off would turn `125.50 UAH` into
+    /// `12`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use monobank_types::{Currency, Money};
+    ///
+    /// let m = Money::new(12550, Currency::UAH);
+    /// assert_eq!(format!("{m}"), "125.50 UAH");
+    /// assert_eq!(format!("{m:>14}"), "    125.50 UAH");
+    /// assert_eq!(format!("{m:.1}"), "125.50 UAH");
+    /// ```
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Some(width) = f.width() else {
+            return self.write_to(f);
+        };
+        let mut text = String::new();
+        self.write_to(&mut text)?;
+        let padding = width.saturating_sub(text.chars().count());
+        let (before, after) = match f.align() {
+            Some(fmt::Alignment::Right) => (padding, 0),
+            Some(fmt::Alignment::Center) => (padding / 2, padding - padding / 2),
+            Some(fmt::Alignment::Left) | None => (0, padding),
+        };
+        let fill = f.fill();
+        for _ in 0..before {
+            f.write_char(fill)?;
+        }
+        f.write_str(&text)?;
+        for _ in 0..after {
+            f.write_char(fill)?;
+        }
+        Ok(())
     }
 }
 
@@ -427,6 +469,24 @@ mod tests {
             Money::new(1250, Currency::new(7777)).to_string(),
             "12.50 7777"
         );
+    }
+
+    #[test]
+    fn display_honours_width_fill_and_alignment_but_not_precision() {
+        let m = money(12550); // "125.50 UAH" is 10 characters
+        assert_eq!(format!("{m:>14}|"), "    125.50 UAH|");
+        assert_eq!(format!("{m:<14}|"), "125.50 UAH    |");
+        assert_eq!(format!("{m:14}|"), "125.50 UAH    |");
+        assert_eq!(format!("{m:^14}|"), "  125.50 UAH  |");
+        assert_eq!(format!("{m:^13}|"), " 125.50 UAH  |");
+        assert_eq!(format!("{m:*>12}|"), "**125.50 UAH|");
+        // Never cut: a width smaller than the text, or any precision, changes nothing.
+        assert_eq!(format!("{m:>3}|"), "125.50 UAH|");
+        assert_eq!(format!("{m:.2}"), "125.50 UAH");
+        assert_eq!(format!("{m:>12.1}|"), "  125.50 UAH|");
+        // Counts characters, not bytes: the number of an unknown currency is ASCII, but
+        // the fill may not be.
+        assert_eq!(format!("{m:·>12}|"), "··125.50 UAH|");
     }
 
     #[test]

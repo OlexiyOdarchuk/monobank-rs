@@ -368,6 +368,15 @@ mod tests {
     }
 
     #[test]
+    fn unassigned_codes_the_go_sdk_lists_as_health() {
+        // 5295 is `Retail` here: the Go source comment says "kept Retail", though its
+        // code returned Health. 5292 stays `Health` as in Go. Neither is an assigned
+        // MCC; these asserts pin the choice (see the pull request).
+        assert_eq!(category(5295), Category::Retail);
+        assert_eq!(category(5292), Category::Health);
+    }
+
+    #[test]
     fn lodging_is_hotels_and_airlines_and_car_rental_are_transport() {
         for code in [3500, 3501, 3750, 3999] {
             assert_eq!(category(code), Category::Hotels, "MCC {code}");
