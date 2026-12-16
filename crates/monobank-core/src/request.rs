@@ -7,6 +7,11 @@ use reqwest::{Method, StatusCode, Url};
 use crate::error::{Error, Result};
 use crate::id::IdempotencyKey;
 
+/// The most a successful answer may have when the request sets no
+/// [`max_body`](ApiRequest::max_body): 8 MiB. The biggest answers of the JSON endpoints
+/// are statements of a few hundred KiB; a PDF endpoint raises the limit for itself.
+pub(crate) const DEFAULT_MAX_BODY: usize = 8 * 1024 * 1024;
+
 /// Whether a request may be sent again after a temporary failure.
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,13 +19,18 @@ pub enum RetryClass {
     /// Repeating it cannot do the work twice: a read, or an endpoint the API crate
     /// knows to be idempotent (say why next to it).
     ///
-    /// `DELETE` gets it by default, but decide per endpoint: if a 502 comes after the
-    /// bank deleted the object, the retry answers 404, and the call fails although it
-    /// worked. Where that matters, use `Never`, or treat 404 as success with `expect`.
+    /// `GET` and `HEAD` get it by default; `DELETE` does not. If a 502 comes after the
+    /// bank deleted the object, the retry answers 404 ("already cancelled") and the call
+    /// fails although it worked. A crate opts a `DELETE` in per endpoint with
+    /// `.retry(RetryClass::Safe)`, where a repeat is harmless (the bank answers success
+    /// for an object that is already gone), with a comment saying why and a test. A
+    /// `GET` that does something besides reading (say, sends a receipt by e-mail) opts
+    /// out the other way, with [`Never`](Self::Never).
     Safe,
     /// The bank deduplicates it by this key, sent as `Idempotency-Key`.
     Idempotent(IdempotencyKey),
-    /// Never repeated: it may already have done the work when the failure came.
+    /// Attempted once, never repeated: it may already have done the work when the
+    /// failure came. The default of everything but `GET` and `HEAD`, `DELETE` included.
     Never,
 }
 
@@ -30,8 +40,8 @@ pub enum RetryClass {
 /// it names the request in logs, and [`param`](Self::param) fills its placeholders,
 /// each value percent-encoded as one path segment.
 ///
-/// Defaults: no body, `200 OK` expected, `GET`/`HEAD`/`DELETE` are
-/// [`RetryClass::Safe`], other methods [`RetryClass::Never`].
+/// Defaults: no body, `200 OK` expected, `GET`/`HEAD` are [`RetryClass::Safe`], other
+/// methods (`DELETE` too) [`RetryClass::Never`], an answer of at most 8 MiB.
 #[doc(hidden)]
 #[derive(Clone)]
 #[must_use]
@@ -45,12 +55,15 @@ pub struct ApiRequest {
     pub(crate) retry: RetryClass,
     pub(crate) expect: &'static [StatusCode],
     pub(crate) limiter_key: Option<String>,
+    pub(crate) max_body: Option<usize>,
 }
 
 impl ApiRequest {
     /// A request to `route`, a path template starting with `/`.
     pub fn new(method: Method, route: &'static str) -> Self {
-        let retry = if matches!(method, Method::GET | Method::HEAD | Method::DELETE) {
+        // DELETE is not here: when the bank applied it and a proxy answered 502, the retry
+        // gets 404 and the caller sees a failure of something that worked.
+        let retry = if matches!(method, Method::GET | Method::HEAD) {
             RetryClass::Safe
         } else {
             RetryClass::Never
@@ -65,6 +78,7 @@ impl ApiRequest {
             retry,
             expect: &[StatusCode::OK],
             limiter_key: None,
+            max_body: None,
         }
     }
 
@@ -83,8 +97,11 @@ impl ApiRequest {
         Self::new(Method::PUT, route)
     }
 
-    /// A `DELETE` request, [`RetryClass::Safe`] by default: check that this fits the
-    /// endpoint (see [`RetryClass::Safe`]).
+    /// A `DELETE` request, attempted once ([`RetryClass::Never`]): a repeat after a 502
+    /// that came when the bank had already deleted the object would answer 404 and turn
+    /// a success into an error. Where a repeat is harmless, opt in per endpoint with
+    /// `.retry(RetryClass::Safe)`, and say why in a comment next to it (see
+    /// [`RetryClass::Safe`]).
     pub fn delete(route: &'static str) -> Self {
         Self::new(Method::DELETE, route)
     }
@@ -169,6 +186,18 @@ impl ApiRequest {
     /// [`Error::Api`].
     pub fn expect(mut self, statuses: &'static [StatusCode]) -> Self {
         self.expect = statuses;
+        self
+    }
+
+    /// Raises (or lowers) the most a successful answer may have, in bytes. Without it
+    /// the limit is 8 MiB, which fits every JSON endpoint; an endpoint that returns a
+    /// document (installment PDFs) sets what it needs.
+    ///
+    /// Past the limit the call fails with [`Error::ResponseTooLarge`], without the
+    /// rest of the body being read, and the connection is dropped. An error answer has
+    /// its own fixed limit of 64 KiB, whatever this says.
+    pub fn max_body(mut self, bytes: usize) -> Self {
+        self.max_body = Some(bytes);
         self
     }
 
@@ -352,12 +381,29 @@ mod tests {
     #[test]
     fn retry_class_by_method() {
         assert_eq!(ApiRequest::get("/").retry, RetryClass::Safe);
-        assert_eq!(ApiRequest::delete("/").retry, RetryClass::Safe);
+        assert_eq!(ApiRequest::new(Method::HEAD, "/").retry, RetryClass::Safe);
+        // A DELETE that a proxy answered with 502 may have been applied.
+        assert_eq!(ApiRequest::delete("/").retry, RetryClass::Never);
+        assert_eq!(
+            ApiRequest::delete("/").retry(RetryClass::Safe).retry,
+            RetryClass::Safe
+        );
         assert_eq!(ApiRequest::post("/").retry, RetryClass::Never);
         assert_eq!(ApiRequest::put("/").retry, RetryClass::Never);
         let key = IdempotencyKey::new().unwrap();
         let req = ApiRequest::post("/").idempotency_key(key.clone());
         assert_eq!(req.retry, RetryClass::Idempotent(key));
+    }
+
+    #[test]
+    fn max_body_is_unset_until_a_crate_raises_it() {
+        assert_eq!(ApiRequest::get("/").max_body, None);
+        assert_eq!(
+            ApiRequest::get("/").max_body(1 << 20).max_body,
+            Some(1 << 20)
+        );
+        // 8 MiB: above every JSON endpoint's biggest answer, far below what could hurt.
+        assert_eq!(DEFAULT_MAX_BODY, 8 * 1024 * 1024);
     }
 
     #[test]
