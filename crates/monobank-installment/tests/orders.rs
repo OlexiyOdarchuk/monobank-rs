@@ -15,8 +15,9 @@ use monobank_installment::order::{
     CreateOrderRequest, OrderInvoice, OrderState, OrderSubState, Product, RefundMethod,
     ReturnRequest, ReturnStatus, SalesChannel,
 };
+use monobank_installment::qr::QrCartRequest;
 use monobank_installment::{
-    Currency, Error, Iban, Money, OrderId, Phone, RetryPolicy, StoreOrderId, StoreReturnId,
+    Currency, Error, Iban, Money, OrderId, Phone, QrId, RetryPolicy, StoreOrderId, StoreReturnId,
 };
 use serde_json::json;
 use support::{assert_call, hmac_of, mount, nothing_sent, only_request, setup, setup_with};
@@ -139,6 +140,20 @@ async fn create_order_refuses_bad_input_and_an_empty_answer() {
         client.create_order(&create_request()).await,
         Err(Error::Decode(_))
     ));
+}
+
+#[tokio::test]
+async fn create_order_takes_200_for_a_repeated_store_order_id() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "/api/order/create",
+        200,
+        &format!(r#"{{"order_id":"{ORDER}"}}"#),
+    )
+    .await;
+    let created = client.create_order(&create_request()).await.unwrap();
+    assert_eq!(created.order_id, order_id());
 }
 
 #[tokio::test]
@@ -333,7 +348,15 @@ async fn calls_that_change_something_are_sent_once() {
         RefundMethod::Cash,
     );
     assert!(client.return_order(&request).await.is_err());
-    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+    let cart = QrCartRequest::new(
+        QrId::new("qr"),
+        StoreOrderId::new("o"),
+        [Product::new("a", 1, uah(100))],
+        "https://shop.example/callback",
+    );
+    assert!(client.create_qr_cart(&cart).await.is_err());
+    assert!(client.cancel_qr_cart(&QrId::new("qr")).await.is_err());
+    assert_eq!(server.received_requests().await.unwrap().len(), 6);
 }
 
 #[tokio::test]
@@ -358,6 +381,23 @@ async fn the_banks_message_and_trace_id_are_kept() {
     assert_eq!(api.trace_id(), Some("abc-123"));
     // The order id is in the body, never in what an error prints.
     assert!(!err.to_string().contains(ORDER), "{err}");
+}
+
+#[tokio::test]
+async fn odd_timestamps_do_not_fail_the_details() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "/api/order/data",
+        200,
+        r#"{"create_timestamp":"2024-01-16T16:49:51Z","invoice_date":"","reverse_list":[{"sum":1,"timestamp":"2024-01-16T16:49:51+02:00"},{"sum":2,"timestamp":"garbage"}]}"#,
+    )
+    .await;
+    let details = client.order_data(&order_id()).await.unwrap();
+    assert_eq!(details.create_timestamp, None);
+    assert_eq!(details.invoice_date, None);
+    assert_eq!(details.reverse_list.len(), 2);
+    assert!(details.reverse_list.iter().all(|r| r.timestamp.is_none()));
 }
 
 #[tokio::test]

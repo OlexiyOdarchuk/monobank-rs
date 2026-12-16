@@ -179,9 +179,116 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+/// A bank time without an offset (`2024-01-16T16:49:51`, Kyiv time), read leniently:
+/// one odd value must not fail a whole answer (a report of hundreds of rows).
+///
+/// The text is kept as written (no time zone is applied). A value with an offset or
+/// `Z` (`...Z`, `...+02:00`) becomes `None` rather than being read as Kyiv time with
+/// the offset dropped, and so do an empty string, a non-string and any text that is
+/// not a date and time. Offsets are never interpreted.
+pub(crate) fn lenient_civil_time<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<jiff::civil::DateTime>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Some(serde_json::Value::String(text)) =
+        Option::<serde_json::Value>::deserialize(deserializer)?
+    else {
+        return Ok(None);
+    };
+    // jiff ignores a numeric offset when it parses a civil time; refuse it here.
+    let has_offset = text
+        .split_once(['T', 't', ' '])
+        .is_some_and(|(_, time)| time.contains(['Z', 'z', '+', '-', '[']));
+    if has_offset {
+        return Ok(None);
+    }
+    Ok(text.parse().ok())
+}
+
+/// A bank date (`2024-01-15`), read leniently as [`lenient_civil_time`]: anything
+/// that is not a plain date becomes `None`.
+pub(crate) fn lenient_date<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<jiff::civil::Date>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Some(serde_json::Value::String(text)) =
+        Option::<serde_json::Value>::deserialize(deserializer)?
+    else {
+        return Ok(None);
+    };
+    if text.len() != 10 {
+        return Ok(None);
+    }
+    Ok(text.parse().ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Deserialize)]
+    struct Times {
+        #[serde(default, deserialize_with = "lenient_civil_time")]
+        at: Option<jiff::civil::DateTime>,
+        #[serde(default, deserialize_with = "lenient_date")]
+        on: Option<jiff::civil::Date>,
+    }
+
+    fn at(json: &str) -> Option<jiff::civil::DateTime> {
+        serde_json::from_str::<Times>(&format!(r#"{{"at":{json}}}"#))
+            .unwrap()
+            .at
+    }
+
+    fn on(json: &str) -> Option<jiff::civil::Date> {
+        serde_json::from_str::<Times>(&format!(r#"{{"on":{json}}}"#))
+            .unwrap()
+            .on
+    }
+
+    #[test]
+    fn civil_times_are_read_leniently() {
+        let expected = jiff::civil::date(2024, 1, 16).at(16, 49, 51, 0);
+        assert_eq!(at(r#""2024-01-16T16:49:51""#), Some(expected));
+        assert_eq!(
+            at(r#""2024-01-16T16:49:51.25""#),
+            Some(jiff::civil::date(2024, 1, 16).at(16, 49, 51, 250_000_000))
+        );
+        for odd in [
+            r#""2024-01-16T16:49:51Z""#,
+            r#""2024-01-16T16:49:51+02:00""#,
+            r#""2024-01-16T16:49:51-05:00""#,
+            r#""2024-01-16T16:49:51[Europe/Kyiv]""#,
+            r#""""#,
+            r#""garbage""#,
+            r#""2024-13-45T99:00:00""#,
+            "1705416591",
+            "null",
+            "{}",
+        ] {
+            assert_eq!(at(odd), None, "{odd}");
+        }
+        assert!(serde_json::from_str::<Times>("{}").unwrap().at.is_none());
+    }
+
+    #[test]
+    fn dates_are_read_leniently() {
+        assert_eq!(on(r#""2024-01-15""#), Some(jiff::civil::date(2024, 1, 15)));
+        for odd in [
+            r#""2024-01-15T00:00:00""#,
+            r#""2024-01-15Z""#,
+            r#""""#,
+            r#""15.01.2024""#,
+            "20240115",
+            "null",
+        ] {
+            assert_eq!(on(odd), None, "{odd}");
+        }
+    }
 
     #[test]
     fn phone_form() {

@@ -176,8 +176,10 @@ pub(crate) fn format_hryvnias(kopecks: i64) -> String {
 /// `#[serde(with = "uah")]`: a [`Money`] in hryvnias as a JSON decimal number.
 ///
 /// Writes `2499.99` (always two decimals), reads a number or a numeric string from
-/// its text. Only `serde_json` reading JSON text can do that: a `serde_json::Value` or
-/// another format refuses the field.
+/// its text. Exact only with `serde_json` and JSON text, which is what the SDK uses.
+/// Reading from a `serde_json::Value` or another format refuses the field. Writing
+/// through `serde_json::to_value` does not fail, but the number goes through `f64`
+/// there: exact below about 10^13 hryvnias, rounded past that.
 pub(crate) mod uah {
     use serde::ser::Error as _;
 
@@ -288,9 +290,11 @@ impl std::error::Error for ParsePercentError {}
 impl FromStr for Percent {
     type Err = ParsePercentError;
 
-    /// A decimal number in JSON form: `2.5`, `10`, `-0.5`, `25e-1`.
+    /// A decimal number in JSON form: `2.5`, `10`, `-0.5`, `25e-1`; not `007.5` or
+    /// `+5`, which JSON does not allow and so could not be written back.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         Decimal::parse(text).map_err(|_| ParsePercentError)?;
+        serde_json::from_str::<serde_json::Number>(text).map_err(|_| ParsePercentError)?;
         Ok(Self(text.to_owned()))
     }
 }
@@ -334,7 +338,9 @@ impl LetterAmount {
         &self.text
     }
 
-    /// The amount in hryvnias, or `None` if the bank sent an empty string.
+    /// The amount in hryvnias, or `None` if the text is not an exact amount of
+    /// hryvnias (empty, `3500.005`, `3 500,00`): the text is still kept for the
+    /// signature.
     #[must_use]
     pub fn money(&self) -> Option<Money> {
         self.money
@@ -349,16 +355,20 @@ impl Serialize for LetterAmount {
 }
 
 impl<'de> Deserialize<'de> for LetterAmount {
-    /// A JSON number or string; an empty string has no [`money`](Self::money). Any
-    /// other text that is not an amount in hryvnias is an error.
+    /// A JSON number or string. Text that is not an exact amount of hryvnias has no
+    /// [`money`](Self::money) but is kept, so one odd amount does not fail the letter
+    /// and the signed string stays as the bank made it. Other JSON (`true`, objects)
+    /// is an error.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = Box::<RawValue>::deserialize(deserializer)?;
+        if !raw
+            .get()
+            .starts_with(['"', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
+        {
+            return Err(D::Error::custom("an amount must be a number or a string"));
+        }
         let text = scalar_text(&raw).map_err(D::Error::custom)?;
-        let money = if text.is_empty() {
-            None
-        } else {
-            Some(parse_hryvnias(&text).map_err(D::Error::custom)?)
-        };
+        let money = parse_hryvnias(&text).ok();
         Ok(Self { text, money })
     }
 }
@@ -489,6 +499,11 @@ mod tests {
         assert!(serde_json::from_str::<Percent>("\"x\"").is_err());
         assert!("1.".parse::<Percent>().is_err());
         assert!("25e-1".parse::<Percent>().is_ok());
+        assert!("0.5".parse::<Percent>().is_ok());
+        for bad in ["007.5", "+5", "05", " 2.5", ""] {
+            assert!(bad.parse::<Percent>().is_err(), "{bad}");
+        }
+        assert!(serde_json::from_str::<Percent>("\"007.5\"").is_err());
     }
 
     #[test]
@@ -501,7 +516,16 @@ mod tests {
         assert_eq!(a.money(), Some(uah(0)));
         let a: LetterAmount = serde_json::from_str("\"\"").unwrap();
         assert_eq!((a.as_received(), a.money()), ("", None));
-        assert!(serde_json::from_str::<LetterAmount>("\"abc\"").is_err());
+        // Odd text keeps the letter readable and the signed string intact.
+        for odd in ["\"abc\"", "\"3 500,00\"", "3500.005"] {
+            let a: LetterAmount = serde_json::from_str(odd).unwrap();
+            assert_eq!(a.money(), None, "{odd}");
+        }
+        let a: LetterAmount = serde_json::from_str("\"3 500,00\"").unwrap();
+        assert_eq!(a.as_received(), "3 500,00");
+        assert!(serde_json::from_str::<LetterAmount>("true").is_err());
+        assert!(serde_json::from_str::<LetterAmount>("{}").is_err());
+        let a: LetterAmount = serde_json::from_str("\"\"").unwrap();
         let back: LetterAmount = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
         assert_eq!(back, a);
     }
@@ -545,6 +569,42 @@ mod tests {
             match expected {
                 Some(k) => prop_assert_eq!(read(&shifted).unwrap(), uah(k)),
                 None => prop_assert!(read(&shifted).is_err()),
+            }
+        }
+
+        #[test]
+        fn matches_an_i128_reference(
+            negative in any::<bool>(),
+            whole in "[0-9]{1,20}",
+            fraction in proptest::option::of("[0-9]{1,6}"),
+            exp in proptest::option::of(-12i64..=12),
+        ) {
+            let mut text = String::from(if negative { "-" } else { "" });
+            text.push_str(&whole);
+            let fraction = fraction.unwrap_or_default();
+            if !fraction.is_empty() {
+                text.push('.');
+                text.push_str(&fraction);
+            }
+            if let Some(exp) = exp {
+                text.push('e');
+                text.push_str(&exp.to_string());
+            }
+            // The digits as one integer, and where the kopeck point sits from its end.
+            let digits: i128 = format!("{whole}{fraction}").parse().unwrap();
+            let shift = exp.unwrap_or(0) + 2 - i64::try_from(fraction.len()).unwrap();
+            let pow = |n: i64| 10i128.checked_pow(u32::try_from(n).unwrap());
+            let expected = if shift >= 0 {
+                pow(shift).and_then(|p| digits.checked_mul(p))
+            } else {
+                let p = pow(-shift).unwrap();
+                (digits % p == 0).then(|| digits / p)
+            }
+            .map(|k| if negative { -k } else { k })
+            .and_then(|k| i64::try_from(k).ok());
+            match expected {
+                Some(k) => prop_assert_eq!(parse_hryvnias(&text).unwrap(), uah(k), "{}", text),
+                None => prop_assert!(parse_hryvnias(&text).is_err(), "{}", text),
             }
         }
     }

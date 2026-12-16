@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use monobank_core::{ApiRequest, Result, Secret, Transport, TransportBuilder};
+use monobank_core::{ApiRequest, ApiResponse, Result, Secret, Transport, TransportBuilder};
 use serde::de::DeserializeOwned;
 
 use crate::sign::StoreAuth;
@@ -146,14 +146,10 @@ impl Client {
         Ok(inner.transport.execute(request, &inner.auth).await?.body)
     }
 
-    /// Sends `request` and returns the body as is.
-    pub(crate) async fn send_bytes(&self, request: ApiRequest) -> Result<Bytes> {
+    /// Sends `request` and returns the answer with its body as is.
+    pub(crate) async fn send_bytes(&self, request: ApiRequest) -> Result<ApiResponse<Bytes>> {
         let inner = &*self.inner;
-        Ok(inner
-            .transport
-            .execute_bytes(request, &inner.auth)
-            .await?
-            .body)
+        inner.transport.execute_bytes(request, &inner.auth).await
     }
 }
 

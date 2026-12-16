@@ -542,7 +542,12 @@ Rust package (service provider, config section, webhook routes) is its own issue
   (`order_id|state|sub_state`). Guarantee-letter signed string per the docs; checking
   the bank's ДСТУ 4145 signature itself is out of scope. The PDF is `Bytes`, up to
   50 MiB, with `Accept: application/pdf, application/json`. Timestamps without an
-  offset (`2024-01-16T16:49:51`) are `jiff::civil::DateTime` (Kyiv time, not converted).
+  offset (`2024-01-16T16:49:51`) are `Option<jiff::civil::DateTime>` (Kyiv time, not
+  converted), read leniently: an empty, `Z`/offset or unreadable value is `None`, so one
+  odd row does not fail a report; dates likewise. Money stays strict. A callback is a
+  hint (its signature covers only the body, so it can be replayed): the crate docs tell
+  stores to confirm with the bank before handing over goods. `create_order` takes 201
+  or 200 (a repeat of a `store_order_id`); the PDF answer must be a PDF.
   Requests are checked before sending (phone `+` and 1 to 15 digits, positive UAH
   amounts, 3 to 25 parts, field lengths of the spec).
 - **openbanking**: mTLS via `reqwest::Identity` (QWAC PEM); `X-Request-ID` per call;

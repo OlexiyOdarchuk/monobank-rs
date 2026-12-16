@@ -7,7 +7,9 @@
 //! - The cart's id is the order's id ([`OrderId`]); until the buyer scans the code,
 //!   [`Client::order_state`] answers 404, which is expected.
 //! - No [`Client::confirm_order`]: the order is confirmed by itself, and the callback
-//!   is `SUCCESS/ACTIVE`, not `WAITING_FOR_STORE_CONFIRM`. Hand over the goods then.
+//!   is `SUCCESS/ACTIVE`, not `WAITING_FOR_STORE_CONFIRM`. Hand over the goods when
+//!   [`Client::order_state`] of this cart's id says so too, once per cart: a captured
+//!   callback can be posted again.
 //! - A cart lives 15 minutes. Not scanned in time: a callback
 //!   `FAIL/CONFIRM_TIME_EXPIRED`. Scanned but not accepted in time: no callback at all,
 //!   so poll [`Client::order_state`] until a final state.

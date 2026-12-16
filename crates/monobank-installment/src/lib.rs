@@ -55,11 +55,15 @@
 //! .result_callback("https://shop.example/installment/callback");
 //! let created = client.create_order(&order).await?;
 //!
-//! // Later, from the callback or by polling:
+//! // Later, woken by the callback or by polling. A callback is only a hint (a
+//! // captured one can be posted again), so ask the bank, then confirm, and hand over
+//! // the goods only when the confirmation came back as SUCCESS.
 //! let state = client.order_state(&created.order_id).await?;
 //! if state.is_waiting_for_store_confirm() {
-//!     // The buyer accepted: hand over the goods, then
-//!     client.confirm_order(&created.order_id).await?;
+//!     let confirmed = client.confirm_order(&created.order_id).await?;
+//!     if confirmed.state.is_success() {
+//!         // Hand over the goods.
+//!     }
 //! }
 //! # Ok(())
 //! # }
@@ -75,7 +79,9 @@
 //! requests. [`Client::receive_callback`] takes the headers and the body as your
 //! framework gives them, refuses a missing, malformed or wrong signature, and returns
 //! the state; its error's [`status`](monobank_core::webhook::WebhookError::status) is
-//! what to answer. Treat the same state twice as one ([`OrderStateInfo`] has a
+//! what to answer. The signature covers only the body, so a callback someone captured
+//! can be posted again later: take a callback as a hint to look, and act on what
+//! [`Client::order_state`] or [`Client::confirm_order`] answer, not on the callback. Treat the same state twice as one ([`OrderStateInfo`] has a
 //! [`DedupKey`](monobank_core::webhook::DedupKey)).
 //!
 //! # Money
@@ -140,6 +146,10 @@ pub use monobank_core::{
     RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret, SignatureError,
 };
 pub use monobank_types::{Currency, Money};
+
+/// Dates and the bank's offset-free times in the API: from `jiff`, re-exported so the
+/// version always matches.
+pub use jiff::civil::{Date, DateTime};
 
 /// The HTTP client library of the SDK. A client you pass to `http_client(...)` of a
 /// client builder must come from this version.

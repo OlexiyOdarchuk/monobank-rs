@@ -223,6 +223,34 @@ async fn guarantee_letter_pdf_returns_the_bytes() {
 }
 
 #[tokio::test]
+async fn a_guarantee_letter_answer_that_is_no_pdf_is_a_decode_error() {
+    let (server, client) = setup().await;
+    Mock::given(method("POST"))
+        .and(path("/api/order/guarantee/letter"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(b"<html>proxy</html>".to_vec(), "text/html"),
+        )
+        .mount(&server)
+        .await;
+    let request = GuaranteeLetterRequest::new(OrderId::new(ORDER));
+    assert!(matches!(
+        client.guarantee_letter_pdf(&request).await,
+        Err(Error::Decode(_))
+    ));
+
+    // Labelled a PDF, with bytes before the magic: taken.
+    let (server, client) = setup().await;
+    Mock::given(method("POST"))
+        .and(path("/api/order/guarantee/letter"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(b"\n%PDF-1.7".to_vec(), "application/pdf"),
+        )
+        .mount(&server)
+        .await;
+    assert!(client.guarantee_letter_pdf(&request).await.is_ok());
+}
+
+#[tokio::test]
 #[allow(deprecated, reason = "the deprecated call is tested too")]
 async fn guarantee_letter_data_v1_and_v2() {
     for route in [
@@ -303,6 +331,26 @@ async fn daily_report_decodes_the_orders() {
     );
     let body = assert_call(&only_request(&server).await, "/api/store/report");
     assert_eq!(body, json!({"date": "2024-01-15"}));
+
+    // One odd row (a `Z` time, an empty date) does not fail the day's report.
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "/api/store/report",
+        200,
+        r#"{"orders":[{"order_id":"a","operation_timestamp":"2024-01-15T14:30:00Z","order_date":""},{"order_id":"b","operation_timestamp":"2024-01-15T14:30:00"}]}"#,
+    )
+    .await;
+    let rows = client.daily_report(date(2024, 1, 15)).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        (rows[0].operation_timestamp, rows[0].order_date),
+        (None, None)
+    );
+    assert_eq!(
+        rows[1].operation_timestamp,
+        Some(date(2024, 1, 15).at(14, 30, 0, 0))
+    );
 
     let (server, client) = setup().await;
     mount(&server, "/api/store/report", 200, r#"{"orders":null}"#).await;

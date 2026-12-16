@@ -12,8 +12,9 @@
 use std::fmt;
 
 use bytes::Bytes;
-use monobank_core::reqwest::header::{ACCEPT, HeaderValue};
-use monobank_core::{ApiRequest, Result};
+use monobank_core::reqwest::Method;
+use monobank_core::reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderValue};
+use monobank_core::{ApiRequest, ApiResponse, DecodeError, Error, Result};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
@@ -93,6 +94,21 @@ impl GuaranteeLetterRequest {
         }
         Ok(read_only(ApiRequest::post(route).json(self)?))
     }
+}
+
+/// Whether a success answer is a PDF: its magic `%PDF-`, or a non-empty body the
+/// server calls `application/pdf` (a PDF may start with a few bytes of junk).
+fn is_pdf(response: &ApiResponse<Bytes>) -> bool {
+    let labelled = response
+        .headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("application/pdf")
+        });
+    response.body.starts_with(b"%PDF-") || (labelled && !response.body.is_empty())
 }
 
 /// Text of the letter as the bank sent it: a JSON string's contents, or a number's
@@ -696,6 +712,9 @@ impl Client {
     /// - [`Error::Api`](crate::Error::Api): 400 (no letter for this order); 401; 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the order id or a
     ///   given invoice number is blank; nothing sent.
+    /// - [`Error::Decode`](crate::Error::Decode): a success answer that is not a PDF
+    ///   (neither starts with `%PDF-` nor says `Content-Type: application/pdf`), such
+    ///   as a proxy's page.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     ///
@@ -724,7 +743,19 @@ impl Client {
                 HeaderValue::from_static("application/pdf, application/json"),
             )
             .max_body(MAX_PDF_BYTES);
-        self.send_bytes(api).await
+        let response = self.send_bytes(api).await?;
+        if is_pdf(&response) {
+            Ok(response.body)
+        } else {
+            let source = <serde_json::Error as serde::de::Error>::custom("the answer is not a PDF");
+            Err(Error::Decode(DecodeError::new(
+                Method::POST,
+                PDF,
+                response.status,
+                source,
+                &response.body,
+            )))
+        }
     }
 
     /// The guarantee letter of an order as data, to make your own document, with the

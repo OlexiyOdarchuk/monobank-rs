@@ -35,9 +35,12 @@ impl Client {
     /// callback URL.
     ///
     /// The signature covers the body only, and the bank sends the same body for the
-    /// same state, so a captured callback can be posted again: treat a repeat of a
-    /// state you already handled as a duplicate ([`OrderStateInfo`] implements
-    /// [`DedupKey`] for a [`Deduper`](monobank_core::webhook::Deduper)).
+    /// same state, so a captured callback can be posted again, also after a deduper
+    /// forgot it or your service restarted. A deduper ([`OrderStateInfo`] implements
+    /// [`DedupKey`] for a [`Deduper`](monobank_core::webhook::Deduper)) drops ordinary
+    /// redeliveries, but it is no proof: take a callback as a hint, and hand over goods
+    /// only on what the bank answers to [`confirm_order`](Self::confirm_order) or
+    /// [`order_state`](Self::order_state), or on your own records.
     ///
     /// # Errors
     ///
@@ -89,21 +92,33 @@ impl Client {
     ///
     /// # Examples
     ///
+    /// A callback is a hint: a captured one can be posted again. So the handler only
+    /// answers, and the order is confirmed with the bank before any goods leave:
+    ///
     /// ```no_run
-    /// use monobank_installment::Client;
-    /// use monobank_installment::order::OrderSubState;
     /// use monobank_installment::reqwest::header::HeaderMap;
+    /// use monobank_installment::{Client, OrderId};
     ///
     /// fn on_callback(client: &Client, headers: &HeaderMap, body: &[u8]) -> u16 {
     ///     match client.receive_callback(headers, body) {
     ///         Ok(state) => {
-    ///             if state.order_sub_state == Some(OrderSubState::WaitingForStoreConfirm) {
-    ///                 // Hand over the goods, then call `confirm_order`.
+    ///             if state.is_waiting_for_store_confirm() {
+    ///                 // Queue the order for `confirm_and_hand_over`; answer at once.
     ///             }
     ///             200
     ///         }
     ///         Err(e) => e.status().as_u16(),
     ///     }
+    /// }
+    ///
+    /// async fn confirm_and_hand_over(client: &Client, order: &OrderId) -> monobank_installment::Result<()> {
+    ///     // The bank, not the callback, says whether the order still waits.
+    ///     if client.order_state(order).await?.is_waiting_for_store_confirm()
+    ///         && client.confirm_order(order).await?.state.is_success()
+    ///     {
+    ///         // Hand over the goods.
+    ///     }
+    ///     Ok(())
     /// }
     /// ```
     pub fn receive_callback(

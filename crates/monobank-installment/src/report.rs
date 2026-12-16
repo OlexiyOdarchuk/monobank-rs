@@ -6,7 +6,7 @@ use monobank_types::Money;
 use serde::{Deserialize, Serialize};
 
 use crate::Client;
-use crate::common::{OrderId, null_as_default};
+use crate::common::{OrderId, lenient_civil_time, lenient_date, null_as_default};
 use crate::money::{Percent, uah_option};
 use crate::order::read_only;
 
@@ -21,8 +21,13 @@ pub struct ReportOrder {
     /// The invoice's number (`invoice_number`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invoice_number: Option<String>,
-    /// The invoice's date (`order_date`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The invoice's date (`order_date`); `None` also for a value that is not a plain
+    /// date.
+    #[serde(
+        default,
+        deserialize_with = "lenient_date",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub order_date: Option<Date>,
     /// The number of monthly payments of the credit (`pay_parts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -41,7 +46,13 @@ pub struct ReportOrder {
     pub commission: Option<Money>,
     /// When, in Kyiv time as the bank writes it, without an offset
     /// (`operation_timestamp`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// `None` also for a value this SDK cannot read as such (empty, with an offset or `Z`),
+    /// so one odd value does not fail the answer; offsets are never interpreted.
+    #[serde(
+        default,
+        deserialize_with = "lenient_civil_time",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub operation_timestamp: Option<DateTime>,
     /// The credit contract's number (`odb_contract_number`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

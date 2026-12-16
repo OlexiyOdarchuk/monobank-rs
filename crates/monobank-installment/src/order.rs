@@ -8,14 +8,18 @@
 //!    `IN_PROCESS/WAITING_FOR_STORE_CONFIRM`: the bank posts a callback to
 //!    `result_callback` ([`Client::receive_callback`]), or you poll
 //!    [`Client::order_state`].
-//! 3. You hand over the goods and call [`Client::confirm_order`]: `SUCCESS/ACTIVE`.
-//!    If you cannot sell, [`Client::reject_order`]: `FAIL/REJECTED_BY_STORE`.
+//! 3. You call [`Client::confirm_order`]; when it answers `SUCCESS/ACTIVE`, hand over
+//!    the goods (the order of the docs' sequence diagram; the prose says "hand over and
+//!    call confirm"). If you cannot sell, [`Client::reject_order`]:
+//!    `FAIL/REJECTED_BY_STORE`.
 //! 4. Later: [`Client::return_order`] for goods brought back,
 //!    [`Client::order_data`] for the details, [`Client::check_paid`] to see whether the
 //!    buyer has paid everything.
 //!
 //! Callbacks come only for `IN_PROCESS/WAITING_FOR_STORE_CONFIRM` and for every
-//! `FAIL/*`; other changes are seen only by polling.
+//! `FAIL/*`; other changes are seen only by polling. A callback is a hint, not proof:
+//! its signature covers only the body, so a captured one can be posted again. Act on
+//! what the bank answers to `order_state` or `confirm_order`.
 
 use jiff::civil::{Date, DateTime};
 use monobank_core::reqwest::StatusCode;
@@ -25,7 +29,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::Client;
 use crate::common::{
-    Iban, MaskedCard, OrderId, Phone, StoreOrderId, StoreReturnId, null_as_default, require_id,
+    Iban, MaskedCard, OrderId, Phone, StoreOrderId, StoreReturnId, lenient_civil_time,
+    lenient_date, null_as_default, require_id,
 };
 use crate::money::{uah, uah_option};
 
@@ -38,7 +43,10 @@ const INFO: &str = "/api/order/info";
 const DATA: &str = "/api/order/data";
 const CHECK_PAID: &str = "/api/order/check/paid";
 
-const CREATED: &[StatusCode] = &[StatusCode::CREATED];
+/// A new order is `201 Created`. A repeat with the same `store_order_id` answers with
+/// the existing order, and nobody has checked whether that is 201 or 200, so both are
+/// success.
+const CREATED: &[StatusCode] = &[StatusCode::CREATED, StatusCode::OK];
 
 monobank_core::string_enum! {
     /// The overall state of an order (`state`).
@@ -86,8 +94,8 @@ monobank_core::string_enum! {
         Returned = "RETURNED",
         /// `IN_PROCESS`: waiting for the buyer to accept in the app.
         WaitingForClient = "WAITING_FOR_CLIENT",
-        /// `IN_PROCESS`: the buyer accepted; hand over the goods and call
-        /// [`Client::confirm_order`].
+        /// `IN_PROCESS`: the buyer accepted; call [`Client::confirm_order`], and hand
+        /// over the goods when it answers `SUCCESS`.
         WaitingForStoreConfirm = "WAITING_FOR_STORE_CONFIRM",
         /// `FAIL`: no monobank client with this phone; check its form.
         ClientNotFound = "CLIENT_NOT_FOUND",
@@ -135,8 +143,8 @@ pub struct OrderStateInfo {
 }
 
 impl OrderStateInfo {
-    /// Whether the buyer accepted and the store should hand over the goods and call
-    /// [`Client::confirm_order`]: `IN_PROCESS/WAITING_FOR_STORE_CONFIRM`.
+    /// Whether the buyer accepted and the store should call [`Client::confirm_order`]:
+    /// `IN_PROCESS/WAITING_FOR_STORE_CONFIRM`.
     #[must_use]
     pub fn is_waiting_for_store_confirm(&self) -> bool {
         self.state == OrderState::InProcess
@@ -575,7 +583,13 @@ pub struct Reversal {
     #[serde(with = "uah")]
     pub sum: Money,
     /// When, in Kyiv time as the bank writes it, without an offset (`timestamp`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// `None` also for a value this SDK cannot read as such (empty, with an offset or `Z`),
+    /// so one odd value does not fail the answer; offsets are never interpreted.
+    #[serde(
+        default,
+        deserialize_with = "lenient_civil_time",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub timestamp: Option<DateTime>,
 }
 
@@ -596,8 +610,13 @@ pub struct OrderDetails {
     /// The invoice's or receipt's number (`invoice_number`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invoice_number: Option<String>,
-    /// The invoice's date (`invoice_date`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The invoice's date (`invoice_date`); `None` also for a value that is not a
+    /// plain date.
+    #[serde(
+        default,
+        deserialize_with = "lenient_date",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub invoice_date: Option<Date>,
     /// The point of sale (`point_id`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -607,7 +626,13 @@ pub struct OrderDetails {
     pub store_order_id: Option<StoreOrderId>,
     /// When the order was created, in Kyiv time as the bank writes it, without an
     /// offset (`create_timestamp`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// `None` also for a value this SDK cannot read as such (empty, with an offset or `Z`),
+    /// so one odd value does not fail the answer; offsets are never interpreted.
+    #[serde(
+        default,
+        deserialize_with = "lenient_civil_time",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub create_timestamp: Option<DateTime>,
     /// The returns (`reverse_list`); empty in the answer of [`Client::order_info`].
     #[serde(default, deserialize_with = "null_as_default")]
@@ -658,7 +683,8 @@ pub(crate) fn read_only(request: ApiRequest) -> ApiRequest {
 impl Client {
     /// Creates an installment order; the buyer gets a push in the monobank app.
     ///
-    /// `POST /api/order/create`, answered with `201 Created`.
+    /// `POST /api/order/create`, answered with `201 Created` (`200 OK` is taken as
+    /// success too, for a repeat of the same `store_order_id`).
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--create).
     ///
     /// The order starts as `IN_PROCESS/WAITING_FOR_CLIENT`; what the buyer decides comes
@@ -748,15 +774,15 @@ impl Client {
         self.send(read_only(by_order(STATE, order)?)).await
     }
 
-    /// Confirms that the goods were handed over: the installments start
-    /// (`SUCCESS/ACTIVE`).
+    /// Confirms the sale: the installments start (`SUCCESS/ACTIVE`).
     ///
     /// `POST /api/order/confirm`.
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--confirm).
     ///
     /// Call it only in `IN_PROCESS/WAITING_FOR_STORE_CONFIRM`
-    /// ([`OrderStateInfo::is_waiting_for_store_confirm`]), after the buyer has the
-    /// goods. Not needed for a QR cart. Sent once: after
+    /// ([`OrderStateInfo::is_waiting_for_store_confirm`]); hand over the goods when
+    /// the answer's state is `SUCCESS`, not on a callback alone (a captured callback
+    /// can be posted again). Not needed for a QR cart. Sent once: after
     /// [`Error::Transport`](crate::Error::Transport), read
     /// [`order_state`](Self::order_state) before sending it again.
     ///
