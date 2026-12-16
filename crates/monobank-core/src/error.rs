@@ -14,6 +14,14 @@ use crate::retry::retry_after;
 /// log if the caller prints it).
 pub(crate) const MAX_ERROR_BODY: usize = 4 * 1024;
 
+/// Larger error bodies are not parsed for a message: no bank sends one, and parsing
+/// whatever a proxy returns would cost memory for nothing.
+const MAX_PARSED_ERROR_BODY: usize = 64 * 1024;
+
+/// The longest `description` or `code` kept, in characters: they go into `Display`,
+/// which ends up in logs.
+const MAX_MESSAGE_CHARS: usize = 512;
+
 /// `std::result::Result` with this crate's [`Error`].
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -510,6 +518,9 @@ impl ParsedBody {
     fn parse(body: &[u8]) -> Self {
         // Parsed as a generic value, field by field: a field of an unexpected type
         // must not hide the others.
+        if body.len() > MAX_PARSED_ERROR_BODY {
+            return Self::default();
+        }
         let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(body) else {
             return Self::default();
         };
@@ -532,7 +543,18 @@ impl ParsedBody {
 }
 
 fn non_empty_string(value: &serde_json::Value) -> Option<String> {
-    value.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+    value
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|s| cut_chars(s, MAX_MESSAGE_CHARS).to_owned())
+}
+
+/// The first `max` characters of `s`.
+fn cut_chars(s: &str, max: usize) -> &str {
+    match s.char_indices().nth(max) {
+        Some((end, _)) => s.get(..end).unwrap_or(s),
+        None => s,
+    }
 }
 
 /// A string, or a number written as text: acquiring documents codes such as `1001`
@@ -713,6 +735,28 @@ mod tests {
         // A field of the wrong type does not hide the others.
         let e = api_error(400, &[], r#"{"errorDescription":5,"errText":"ok"}"#);
         assert_eq!(e.description(), Some("ok"));
+    }
+
+    #[test]
+    fn messages_are_bounded() {
+        let long = "й".repeat(100_000);
+        let body = format!(r#"{{"errCode":"{long}","errText":"{long}"}}"#);
+        let e = api_error(400, &[], &body);
+        // Over 64 KiB: not parsed at all.
+        assert_eq!(e.description(), None);
+        assert!(e.to_string().len() < 200);
+
+        let body = format!(
+            r#"{{"errCode":"{}","errText":"{}"}}"#,
+            "c".repeat(600),
+            "й".repeat(600)
+        );
+        let e = api_error(400, &[], &body);
+        assert_eq!(e.description().unwrap().chars().count(), MAX_MESSAGE_CHARS);
+        assert_eq!(e.code().unwrap().len(), MAX_MESSAGE_CHARS);
+        assert!(e.to_string().len() < 3 * MAX_MESSAGE_CHARS + 100);
+        assert_eq!(cut_chars("abc", 2), "ab");
+        assert_eq!(cut_chars("abc", 5), "abc");
     }
 
     #[test]
