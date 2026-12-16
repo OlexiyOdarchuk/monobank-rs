@@ -99,13 +99,14 @@ site-search button[data-open-modal] {
 
 /* --- Sidebar --------------------------------------------------------------------- */
 
-.sidebar-content .top-level > li > details > summary,
+/* Group headings: small caps-style labels, quieter than the links below them. */
+.sidebar-content .top-level > li > details > summary .large,
 .sidebar-content .top-level > li > a.large {
-  font-size: 0.78rem;
+  font-size: 0.72rem;
   font-weight: 650;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.07em;
   text-transform: uppercase;
-  color: var(--mono-text-strong);
+  color: var(--mono-text-soft);
 }
 
 .sidebar-content a {
@@ -125,6 +126,23 @@ site-search button[data-open-modal] {
   font-weight: 600;
   box-shadow: inset 2px 0 0 var(--mono-accent);
   border-radius: 0 0.375rem 0.375rem 0;
+}
+
+/* --- Site title ------------------------------------------------------------------ */
+
+/* The name is plain strong text; the accent is kept for what you can act on. */
+.header .title-wrapper .site-title {
+  color: var(--mono-text-strong);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+/* The logo's ink motion lines vanish on a dark header, so it sits on a light plate. */
+:root[data-theme='dark'] .header .site-title img {
+  background: var(--mono-plate);
+  border-radius: 0.5rem;
+  padding: 0.1rem;
+  box-sizing: content-box;
 }
 
 /* --- Page content ---------------------------------------------------------------- */
