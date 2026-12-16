@@ -1,0 +1,29 @@
+# The Worker in front of https://monobank.ishawyha.dev (edge/README.md).
+# Deployed by hand from this folder with `wrangler deploy`; CI never deploys it.
+name = "monobank-docs"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+
+# Only the custom domain serves it: no *.workers.dev address and no preview URLs, so the
+# documentation has one address.
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "monobank.ishawyha.dev", custom_domain = true }]
+
+# The hub (the page at / and /en/). The Worker runs first on every request so that every
+# response, the hub's included, gets the same security headers; it hands the hub's paths
+# to this binding.
+[assets]
+directory = "./hub"
+binding = "ASSETS"
+run_worker_first = true
+html_handling = "auto-trailing-slash"
+not_found_handling = "404-page"
+
+[vars]
+# "true" once go-monobank-sdk's site is on GitHub Pages with base /go/. Until then /go/
+# redirects to the Go repository's README.
+GO_SITE_LIVE = "false"
+# Where the two sites are published. The Worker maps /rust/ and /go/ onto these.
+RUST_UPSTREAM = "https://olexiyodarchuk.github.io/monobank-rs/"
+GO_UPSTREAM = "https://olexiyodarchuk.github.io/go-monobank-sdk/"
