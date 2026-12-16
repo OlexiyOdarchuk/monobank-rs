@@ -5,7 +5,8 @@ it is. When code or a live check shows something else, update this file in the s
 branch. Changing a *decision* here (public API shape, wire behaviour, security, scope)
 needs the maintainer first.
 
-Status: approved by the maintainer on 2026-12-16. Nothing is implemented yet.
+Status: approved by the maintainer on 2026-12-16. Implemented: the transport of
+`monobank-core` (#3).
 
 ## What this is
 
@@ -80,7 +81,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 
 | Dependency | Why |
 |---|---|
-| `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. |
+| `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler and CMake on the build machine. |
 | `tokio` (`time`, `sync`) | Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. |
 | `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. |
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. |
@@ -92,11 +93,26 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `p256` | P-256: acquiring webhook verification. |
 | `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256, installment HMAC with constant-time compare. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. |
+| `url` | `Url` and its `Host` (loopback check of base URLs); reqwest is built on it, so it costs nothing. |
 | `getrandom` | Randomness for UUIDs, jitter and corporate signatures (already in the tree through the crypto crates). |
 | `axum` 0.8 (optional) | Ready webhook handlers. |
 | `bon` | Builders for the ~60 request types (compile-time checked required fields) instead of hundreds of hand-written setters. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
+
+TLS features: the workspace entries of `reqwest` and `monobank-core` have no TLS
+backend and no default features. Every crate that depends on `monobank-core`, and the
+facade, declares:
+
+```toml
+[features]
+default = ["rustls"]
+rustls = ["monobank-core/rustls"]
+native-tls = ["monobank-core/native-tls"]
+```
+
+so `default-features = false, features = ["native-tls"]` on the facade really drops
+rustls.
 
 A crate that reqwest or the crypto crates already pull in costs nothing extra and is used
 as is. Written by hand: UUID v4 (corp-api recommends v4 for `Idempotency-Key`), retry
@@ -120,16 +136,47 @@ let client = monobank::personal::Client::builder(token)
     .build()?;
 ```
 
-Internally every API crate calls one transport:
+`Client::new` never fails, never panics and does no I/O (maintainer, 2026-12-16): the
+SDK's HTTP client is built on the first request, once, and shared by all clones; if that
+build fails (TLS start-up), the call returns `Error::Transport` and the next call tries
+again. Anything else `new` could reject (a token a header cannot carry) is likewise that
+call's `Error::InvalidRequest`. `builder()...build()` returns `Result` only for what the
+user configured explicitly (an invalid or insecure base URL). No runtime is needed to
+make a client. To get a TLS start-up failure when the app starts, not on the first call,
+build the `reqwest::Client` yourself and pass it with `Client::builder(token)
+.http_client(..)`: then nothing is lazy, and the client can share a connection pool with
+the rest of the app.
 
 ```rust
-transport.execute::<T>(ApiRequest {
-    method, path, query, body: Option<Bytes>, headers,
-    retry: RetryClass::Safe | RetryClass::Idempotent(key) | RetryClass::Never,
-    expect: &[StatusCode::OK],
-    limiter_key: Option<&str>,
-}, &authorizer).await
+let http = reqwest::Client::builder()
+    .redirect(reqwest::redirect::Policy::none())
+    .build()?;                                  // fails here, at start-up
+let client = monobank::personal::Client::builder(token).http_client(http).build()?;
 ```
+
+Internally every API crate calls one transport. A request is built from the route, the
+path template of the spec, which also names it in logs:
+
+```rust
+let request = ApiRequest::get("/personal/statement/{account}/{from}/{to}")
+    .param("account", account.as_str())     // percent-encoded; "", "." and ".." refused
+    .param("from", from).param("to", to)
+    .query_opt("cursor", cursor)
+    .limiter_key(account.as_str());         // default: none
+// POST: .json(&body)?, .expect(&[StatusCode::CREATED]), .idempotency_key(key)
+// (RetryClass::Idempotent); GET/HEAD/DELETE are RetryClass::Safe, others Never.
+transport.execute::<T>(request, &authorizer).await      // -> ApiResponse { status, headers, body }
+transport.execute_bytes(request, &authorizer).await     // PDFs
+```
+
+The `Client::builder` of each crate holds a `TransportBuilder` and gets `http_client`,
+`base_url`, `allow_insecure_base_url`, `retry` and `rate_limiter` from the
+`transport_builder_methods!` macro; its `new` uses the infallible `Transport::new`. A
+crate that needs more of the HTTP client (Open
+Banking: the mTLS identity) uses `TransportBuilder::configure_default_client` (an `Fn`,
+run at the lazy build and again after a failed one), which keeps the timeouts, the TLS
+backend and redirects off. These pieces are `#[doc(hidden)]`: users
+of the SDK never call them.
 
 ### Authentication
 
@@ -139,11 +186,14 @@ pub trait Authorizer: Send + Sync {
 }
 ```
 
-`SignableRequest` exposes method, path with query, body bytes and mutable headers: enough
-for every scheme. X-Token (personal, business, acquiring), corporate ECDSA over
-`X-Time | X-Request-Id or X-Permissions | path`, installment HMAC over the body, Open
-Banking `X-Request-ID`. It is synchronous: signing is CPU work, and it runs again on each
-retry, so a retried corporate request gets a fresh `X-Time`.
+`SignableRequest` exposes method, path (percent-encoded, without the query and without a
+base URL prefix), query, body bytes and mutable headers: enough for every scheme. X-Token
+(personal, business, acquiring), corporate ECDSA over
+`X-Time | X-Request-Id or X-Permissions | path`, installment HMAC over the body. It is
+synchronous: signing is CPU work, and it runs again on each retry, so a retried corporate
+request gets a fresh `X-Time`. A header that must stay the same across retries (Open
+Banking's `X-Request-ID`, which go-monobank-sdk keeps per call) goes into the request's
+own headers, not into the authorizer.
 
 Secrets live in `Secret` (`Debug` prints `***`, no `Display`). Types with personal data
 (client name, IBAN, card masks, INN) have a hand-written `Debug` that masks them, so
@@ -158,18 +208,28 @@ One error type for the whole family, re-exported by each crate as `monobank_x::E
 pub enum Error {
     Api(ApiError),               // the bank answered with an unexpected status
     Transport(reqwest::Error),   // connect, TLS, timeout
-    Decode { source: serde_json::Error, body: String /* truncated */ },
+    Decode(DecodeError),         // success status, body of another shape
     InvalidRequest(InvalidRequest), // rejected locally before sending
     InsecureUrl(String),
     Signature(SignatureError),   // webhook or callback did not verify
+    RateLimiter(Box<dyn std::error::Error + Send + Sync>), // own limiter failed; nothing sent
 }
 ```
 
-`ApiError` has status, method, path (no query: it can hold ids), `description`
+`ApiError` has status, method, route (the path template, shown by `Display`/`Debug`),
+path (filled in, no query; only through `path()`, as ids can identify a person), `description`
 (`errorDescription` / `errText` / `message`), `code` (`errorCode` / `errCode`),
-`trace_id` (installment), `retry_after`, and the raw body truncated to 4 KiB. Helpers:
-`is_unauthorized()`, `is_not_found()`, `is_rate_limited()`, `is_edge_block()` (AWS edge
-403 with an HTML body, which blocks the IP for about a day: never retried).
+`trace_id` (the `Trace-Id` header; installment sends it), `retry_after`, and the raw body
+truncated to 4 KiB. Open Banking's spec (`2026.11.10`) sends `apiClientMessages`
+(`category`, `code`, `text`), not the Berlin Group `tppMessages`; both are read (first
+message). Helpers: `is_unauthorized()`, `is_forbidden()`, `is_not_found()`,
+`is_rate_limited()`, `is_edge_block()` (AWS edge 403 with an HTML body, which blocks the
+IP for about a day: never retried). `Display` and `Debug` of the errors leave out the
+body and the query string, so logging an error is safe; the body is reachable through
+`ApiError::body()` and `DecodeError::body()`. `DecodeError` is opaque like `ApiError`:
+method, route template, status, serde's category, line and column; serde's own message
+quotes the offending value (an IBAN, a name), so it is only behind
+`DecodeError::serde_error()` and not in the `source()` chain.
 
 Values the bank may extend (statuses, types) are enums with an `Unknown(String)` variant
 from a small `string_enum!` macro, so a new value from the bank is not a decode error.
@@ -182,11 +242,16 @@ Response structs are `#[non_exhaustive]` so new fields are not a breaking change
 - Only when safe: GET/HEAD/DELETE, or a request with an `Idempotency-Key`, or one marked
   idempotent by its crate. A POST without a key is not retried: a 502 can come after the
   bank already did the work.
-- Backoff: exponential with full jitter, honours `Retry-After` and corp-api's
-  `X-Rate-Limit-Retry-After-Seconds`, each wait capped (default 30 s), default 3
-  attempts. `RetryPolicy::none()` turns it off.
-- Rate limiter: `trait RateLimiter { fn acquire(&self, key: Option<&str>) -> BoxFuture<()> }`,
-  called once per logical request (not per retry). Built in: `IntervalLimiter` (minimum
+- Backoff: exponential with full jitter (base 500 ms), honours `Retry-After` and
+  corp-api's `X-Rate-Limit-Retry-After-Seconds`, each wait capped (default 30 s), default
+  3 attempts. If the bank asks for a longer wait than the cap, the SDK does not wait a
+  shorter time (it would only get another 429): it returns the `ApiError` with
+  `retry_after`. `RetryPolicy::none()` turns retries off.
+- Rate limiter: `trait RateLimiter { fn acquire(&self, call: RateLimitContext<'_>) -> BoxFuture<Result<()>> }`
+  (maintainer, 2026-12-16): the context (`#[non_exhaustive]`, read through methods) has
+  the method, the route template and the optional key, and can grow; a limiter that
+  cannot decide (a shared store is down) returns `Error::RateLimiter` and nothing is
+  sent. Called once per logical request (not per retry). Built in: `IntervalLimiter` (minimum
   interval, optionally per key, idle keys dropped lazily on access, no background task).
 - Personal statements: the bank allows one call per 60 s. Range iterators wait between
   their own pages (`statement_pacing`, default 60 s, `Duration::ZERO` turns it off).
@@ -255,11 +320,17 @@ Rust package (service provider, config section, webhook routes) is its own issue
 ### Security rules
 
 - Plain `http://` base URLs only for loopback, unless `allow_insecure_base_url(true)`.
-  Same for the corporate callback URL.
+  Same for the corporate callback URL (`ensure_secure_url`). Base URLs with a user name,
+  password, query or fragment are refused.
+- The SDK's own HTTP client does not follow redirects: a redirect would carry `X-Token`
+  and signatures to wherever it points. A 3xx comes back as `ApiError`.
 - Signature checks are mandatory in receivers; HMAC compared in constant time; both DER
   and raw `r||s` ECDSA accepted where the bank uses either.
 - No `unsafe` (`#![forbid(unsafe_code)]` in every crate).
-- Logs: no tokens, no bodies, no query strings, no personal data.
+- Logs: no tokens, no bodies, no query strings, no personal data. One span per call,
+  `monobank.request`, with the method, the route template (no ids), status and attempt;
+  a `debug` event per retry. The `reqwest::Error` inside `Error::Transport` has its URL
+  removed.
 
 ### Money and time
 

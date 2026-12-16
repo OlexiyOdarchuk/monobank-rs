@@ -1,4 +1,77 @@
-//! HTTP transport, errors, authentication, retries, rate limits and webhook building blocks of the monobank SDK.
+//! The shared core of the monobank SDK: errors, retries, rate limits, idempotency
+//! keys and secrets, and the HTTP transport every API crate uses.
 //!
-//! Not implemented yet: see the issues of this crate in
-//! <https://github.com/OlexiyOdarchuk/monobank-rs/issues> and `ARCHITECTURE.md`.
+//! Most programs depend on the `monobank` crate, which re-exports what is here. The
+//! types a user of the SDK meets:
+//!
+//! - [`Error`] and [`ApiError`]: what went wrong in a call, and what to do about it.
+//! - [`RetryPolicy`]: which failed requests the SDK repeats by itself, and how long it
+//!   waits between attempts.
+//! - [`IntervalLimiter`] (and the [`RateLimiter`] trait): pace requests on the client
+//!   side instead of hitting HTTP 429.
+//! - [`IdempotencyKey`]: makes a payment or another mutating call safe to repeat.
+//! - [`Secret`]: a token that does not show up in logs.
+//!
+//! # How a call is sent
+//!
+//! 1. The request is checked locally (ids in the path, header values); a bad one fails
+//!    with [`Error::InvalidRequest`] and nothing is sent.
+//! 2. The client's rate limiter, if any, is asked once.
+//! 3. The request is sent with the credentials, and repeated after a temporary failure
+//!    if it is safe to repeat ([`RetryPolicy`] has the rules). Credentials are computed
+//!    again for each attempt, so signatures stay fresh.
+//! 4. A status the call does not expect becomes [`Error::Api`]; a body that does not
+//!    match becomes [`Error::Decode`].
+//!
+//! Nothing runs in the background: dropping the future of a call cancels it. Calls need
+//! a tokio runtime with time and I/O enabled (what `#[tokio::main]` gives).
+//!
+//! # Logs
+//!
+//! Each call is one `tracing` span, `monobank.request`, with the method, the path
+//! template of the spec (`/personal/statement/{account}/{from}/{to}`: no ids), the
+//! status and the attempt number; retries add a `debug` event. Tokens, query strings,
+//! bodies and personal data never reach `tracing`, and `Display`/`Debug` of [`Error`]
+//! and [`Secret`] leave them out too.
+//!
+//! # Features
+//!
+//! - `rustls` (default): TLS through rustls with the system's certificate store.
+//! - `native-tls`: TLS through the platform's library (OpenSSL, Secure Transport,
+//!   `SChannel`). If both are on, this one is used.
+
+mod auth;
+mod error;
+mod id;
+mod limit;
+mod request;
+mod retry;
+mod secret;
+pub mod serde_helpers;
+mod string_enum;
+mod transport;
+
+pub use error::{ApiError, DecodeError, Error, InvalidRequest, Result, SignatureError};
+pub use id::IdempotencyKey;
+pub use limit::{BoxFuture, IntervalLimiter, RateLimitContext, RateLimiter};
+pub use retry::RetryPolicy;
+pub use secret::Secret;
+
+/// The HTTP client library of the SDK. A client you pass to `http_client(...)` of a
+/// client builder must come from this version.
+pub use reqwest;
+
+#[doc(hidden)]
+pub use auth::{Authorizer, NoAuth, SignableRequest, TokenAuth};
+#[doc(hidden)]
+pub use id::uuid_v4;
+#[doc(hidden)]
+pub use request::{ApiRequest, ApiResponse, RetryClass};
+#[doc(hidden)]
+pub use transport::{Transport, TransportBuilder, USER_AGENT, ensure_secure_url};
+
+/// What the macros of this crate refer to; not part of the API.
+#[doc(hidden)]
+pub mod __private {
+    pub use serde;
+}

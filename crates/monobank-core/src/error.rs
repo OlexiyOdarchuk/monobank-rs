@@ -1,0 +1,903 @@
+//! The one error type of the SDK.
+
+use std::borrow::Cow;
+use std::fmt;
+use std::time::Duration;
+
+use reqwest::header::{CONTENT_TYPE, HeaderMap};
+use reqwest::{Method, StatusCode};
+
+use crate::retry::retry_after;
+
+/// How much of a response body an error keeps. Enough for any error message the
+/// banks send, and a bound on what an error drags around (and what may end up in a
+/// log if the caller prints it).
+pub(crate) const MAX_ERROR_BODY: usize = 4 * 1024;
+
+/// Larger error bodies are not parsed for a message: no bank sends one, and parsing
+/// whatever a proxy returns would cost memory for nothing.
+const MAX_PARSED_ERROR_BODY: usize = 64 * 1024;
+
+/// The longest `description` or `code` kept, in characters: they go into `Display`,
+/// which ends up in logs.
+const MAX_MESSAGE_CHARS: usize = 512;
+
+/// `std::result::Result` with this crate's [`Error`].
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Everything that can go wrong in a call to a monobank API.
+///
+/// Every crate of the SDK returns this type (re-exported as `monobank_x::Error`), so
+/// one `match` handles all of them. The variants say *where* the call failed:
+///
+/// | Variant | What happened | What to do |
+/// |---|---|---|
+/// | [`Api`](Error::Api) | The bank answered with a status the call does not expect. | See [`ApiError`]: its helpers say whether to retry, re-authenticate or show the message. |
+/// | [`Transport`](Error::Transport) | No answer: DNS, connect, TLS, timeout, broken connection. Rarely: the SDK's HTTP client, built on the first request, could not be built (TLS start-up failed). | Retry later. The SDK has already retried requests that are safe to repeat (see [`RetryPolicy`](crate::RetryPolicy)); a payment that failed here may still have reached the bank, so check its status before sending it again. A failed TLS start-up is a problem of the system (certificates, TLS library), not of the network; each call tries again. |
+/// | [`Decode`](Error::Decode) | The bank answered with success, but the body is not what the SDK expects. | Log it and report it as a bug of the SDK: the bank changed its format. Do not repeat a payment: it went through. |
+/// | [`InvalidRequest`](Error::InvalidRequest) | The SDK refused to send the request (an empty id, a bad header value, an empty token). In theory also: the system's random number generator failed while making an id. | Fix the input; retrying does not help. |
+/// | [`InsecureUrl`](Error::InsecureUrl) | A client was configured with a plain `http://` URL of a host that is not this machine. | Use `https://`, or allow it explicitly with `allow_insecure_base_url(true)`. |
+/// | [`Signature`](Error::Signature) | A webhook or callback did not carry a valid signature. | Answer the sender with an error; do not act on the content. |
+/// | [`RateLimiter`](Error::RateLimiter) | Your own [`RateLimiter`](crate::RateLimiter) failed (its store is down); nothing was sent. | See its error; the call is safe to repeat later. |
+///
+/// It implements `std::error::Error + Send + Sync + 'static`, so it goes into `anyhow`,
+/// `Box<dyn Error>` and the error types of web frameworks as is.
+///
+/// Its `Display` and `Debug` never contain tokens, query strings or response bodies,
+/// so logging an `Error` (also with `{:#}` or `{:?}` in `anyhow`) is safe. The body is
+/// still there for debugging, through [`ApiError::body`] and [`DecodeError::body`].
+///
+/// ```no_run
+/// # fn handle(result: monobank_core::Result<()>) {
+/// use monobank_core::Error;
+///
+/// match result {
+///     Ok(()) => {}
+///     Err(Error::Api(e)) if e.is_rate_limited() => {
+///         // Wait at least `e.retry_after()` before the next call.
+///     }
+///     Err(Error::Api(e)) if e.is_unauthorized() => {
+///         // The token is wrong or revoked: ask for a new one.
+///     }
+///     Err(Error::Api(e)) => {
+///         // The bank refused: its message is for the person who made the request.
+///         eprintln!("{}", e.description().unwrap_or("the bank refused the request"));
+///     }
+///     Err(e) => eprintln!("monobank call failed: {e}"),
+/// }
+/// # }
+/// ```
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The bank answered with a status the call does not expect (4xx, 5xx, or an
+    /// unexpected 2xx/3xx).
+    #[error(transparent)]
+    Api(ApiError),
+
+    /// The request did not get an answer: DNS, connect, TLS, timeout, or the connection
+    /// broke while the answer was read.
+    ///
+    /// Also returned when the SDK's own HTTP client, built on the first request,
+    /// could not be built: TLS start-up failed (certificates, TLS library). Nothing was
+    /// sent; the next call tries to build it again.
+    ///
+    /// The `reqwest::Error` inside has its URL removed (a URL can hold ids and query
+    /// parameters).
+    #[error(transparent)]
+    Transport(reqwest::Error),
+
+    /// The bank answered with a success status, but the body could not be decoded into
+    /// the expected type.
+    #[error(transparent)]
+    Decode(DecodeError),
+
+    /// The request was rejected before it was sent. In theory also: the system's
+    /// random number generator failed while making an id (see
+    /// [`IdempotencyKey::new`](crate::IdempotencyKey::new)).
+    #[error(transparent)]
+    InvalidRequest(InvalidRequest),
+
+    /// A plain `http://` URL of a host other than this machine, without
+    /// `allow_insecure_base_url(true)`. Holds the scheme, host and port of the URL.
+    #[error(
+        "refusing plain http to {0}: credentials would travel unencrypted \
+         (use https, or allow it with allow_insecure_base_url(true))"
+    )]
+    InsecureUrl(String),
+
+    /// A webhook or callback did not verify.
+    #[error(transparent)]
+    Signature(SignatureError),
+
+    /// A [`RateLimiter`](crate::RateLimiter) could not decide whether the call may go
+    /// (a shared store is unreachable, say). Nothing was sent, so repeating the call
+    /// later is safe. The SDK's [`IntervalLimiter`](crate::IntervalLimiter) never
+    /// returns it; your own limiter puts its error inside.
+    #[error("the client-side rate limiter failed")]
+    RateLimiter(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+}
+
+impl Error {
+    /// The [`ApiError`] inside, if the bank answered with an unexpected status.
+    #[must_use]
+    pub fn api_error(&self) -> Option<&ApiError> {
+        match self {
+            Self::Api(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// A request rejected locally, with a message for the developer.
+    pub(crate) fn invalid(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::InvalidRequest(InvalidRequest::new(message))
+    }
+
+    /// Wraps a transport error, removing its URL: it can hold ids and query strings,
+    /// and the `Display` of a reqwest error prints it.
+    pub(crate) fn transport(error: reqwest::Error) -> Self {
+        Self::Transport(error.without_url())
+    }
+}
+
+impl From<ApiError> for Error {
+    fn from(e: ApiError) -> Self {
+        Self::Api(e)
+    }
+}
+
+impl From<DecodeError> for Error {
+    fn from(e: DecodeError) -> Self {
+        Self::Decode(e)
+    }
+}
+
+impl From<InvalidRequest> for Error {
+    fn from(e: InvalidRequest) -> Self {
+        Self::InvalidRequest(e)
+    }
+}
+
+impl From<SignatureError> for Error {
+    fn from(e: SignatureError) -> Self {
+        Self::Signature(e)
+    }
+}
+
+/// Prints the size of a body instead of the body.
+struct Omitted(usize);
+
+impl fmt::Debug for Omitted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{} bytes omitted>", self.0)
+    }
+}
+
+/// The bank answered with a success status, but the body is not what the SDK expects.
+///
+/// Usually the bank changed its format: log the error and report it as a bug of the
+/// SDK. The call itself went through, so do not repeat a payment.
+///
+/// `Display` and `Debug` give the call (method and path template), the status, what
+/// kind of mismatch it was and where in the body, never a value from the body:
+/// `serde_json`'s own message quotes the offending value, which may be an IBAN or a
+/// name. That message is only behind [`serde_error`](Self::serde_error), and the body
+/// behind [`body`](Self::body); neither is part of the error chain
+/// (`std::error::Error::source` returns `None`).
+pub struct DecodeError(Box<DecodeErrorInner>);
+
+struct DecodeErrorInner {
+    method: Method,
+    route: &'static str,
+    status: StatusCode,
+    source: serde_json::Error,
+    body: String,
+}
+
+impl DecodeError {
+    /// A body of the answer to `method route` (the path template) that did not decode.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn new(
+        method: Method,
+        route: &'static str,
+        status: StatusCode,
+        source: serde_json::Error,
+        body: &[u8],
+    ) -> Self {
+        Self(Box::new(DecodeErrorInner {
+            method,
+            route,
+            status,
+            source,
+            body: truncated_text(body),
+        }))
+    }
+
+    /// The HTTP method of the request.
+    #[must_use]
+    pub fn method(&self) -> &Method {
+        &self.0.method
+    }
+
+    /// The path template of the call, such as `/personal/client-info` (no ids).
+    #[must_use]
+    pub fn route(&self) -> &'static str {
+        self.0.route
+    }
+
+    /// The HTTP status of the answer.
+    #[must_use]
+    pub fn status(&self) -> StatusCode {
+        self.0.status
+    }
+
+    /// What kind of mismatch: not JSON at all (`Syntax`), cut short (`Eof`), or JSON of
+    /// another shape (`Data`).
+    #[must_use]
+    pub fn category(&self) -> serde_json::error::Category {
+        self.0.source.classify()
+    }
+
+    /// The line of the body where decoding stopped (from 1).
+    #[must_use]
+    pub fn line(&self) -> usize {
+        self.0.source.line()
+    }
+
+    /// The column of the body where decoding stopped (from 1).
+    #[must_use]
+    pub fn column(&self) -> usize {
+        self.0.source.column()
+    }
+
+    /// The error of `serde_json`, which names the field. For debugging only: its
+    /// message may quote a value from the body (personal data).
+    #[must_use]
+    pub fn serde_error(&self) -> &serde_json::Error {
+        &self.0.source
+    }
+
+    /// The body as received, cut to 4 KiB (lossy UTF-8). For debugging only: it may
+    /// hold personal data.
+    #[must_use]
+    pub fn body(&self) -> &str {
+        &self.0.body
+    }
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use serde_json::error::Category;
+        let e = &self.0;
+        let what = match self.category() {
+            Category::Data => "has another shape than expected",
+            Category::Syntax => "is not valid JSON",
+            Category::Eof => "ends too early",
+            Category::Io => "could not be read",
+        };
+        write!(
+            f,
+            "the answer of monobank to {} {} (HTTP {}) {what}, at line {}, column {}",
+            e.method,
+            e.route,
+            e.status,
+            self.line(),
+            self.column()
+        )
+    }
+}
+
+impl fmt::Debug for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let e = &self.0;
+        f.debug_struct("DecodeError")
+            .field("method", &e.method)
+            .field("route", &e.route)
+            .field("status", &e.status)
+            .field("category", &self.category())
+            .field("line", &self.line())
+            .field("column", &self.column())
+            .field("body", &Omitted(e.body.len()))
+            .finish()
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
+/// The bank answered with a status the call does not expect.
+///
+/// Every monobank API has its own error body; `ApiError` reads all of them into the
+/// same fields:
+///
+/// | API | Body | [`description`](Self::description) | [`code`](Self::code) |
+/// |---|---|---|---|
+/// | personal, corporate | `{"errorDescription"}` | `errorDescription` | — |
+/// | corp-api (business) | `{"errorCode", "errorDescription"}` | `errorDescription` | `errorCode` |
+/// | acquiring, send.monobank.ua | `{"errCode", "errText"}` | `errText` | `errCode` |
+/// | Покупка частинами (installment) | `{"message"}` | `message` | — |
+/// | Open Banking | `{"apiClientMessages": [{"category", "code", "text"}]}` (Berlin Group `tppMessages` too) | first `text` | first `code` |
+/// | the bank's edge (AWS) | HTML page | — | — |
+///
+/// # What to do with it
+///
+/// - **Retry?** Only [`is_rate_limited`](Self::is_rate_limited) (after
+///   [`retry_after`](Self::retry_after), or your own backoff) and 5xx
+///   ([`status`](Self::status)`().is_server_error()`) are worth repeating, and only for
+///   requests that cannot do the work twice (reads, or calls with an
+///   [`IdempotencyKey`](crate::IdempotencyKey)). The SDK has already retried those as
+///   far as its [`RetryPolicy`](crate::RetryPolicy) allows. Never retry
+///   [`is_edge_block`](Self::is_edge_block): it makes the block longer.
+/// - **Show?** [`description`](Self::description) is the bank's message for the end
+///   user (often in Ukrainian). Programs should branch on [`status`](Self::status) and
+///   [`code`](Self::code), not on the text.
+/// - **Log?** `Display` and `Debug` are safe to log: status, method, the path
+///   template of the call ([`route`](Self::route), no ids), code and description; no
+///   filled path, query string or body. Add [`trace_id`](Self::trace_id) when
+///   you write to the bank's support. [`body`](Self::body) is for debugging: it may
+///   hold personal data.
+#[derive(Clone)]
+pub struct ApiError(Box<ApiErrorInner>);
+
+#[derive(Clone)]
+struct ApiErrorInner {
+    status: StatusCode,
+    method: Method,
+    route: &'static str,
+    path: String,
+    description: Option<String>,
+    code: Option<String>,
+    trace_id: Option<String>,
+    retry_after: Option<Duration>,
+    body: String,
+    html: bool,
+}
+
+impl ApiError {
+    /// Reads an error answer to `method route`; `path` is the route filled in, without
+    /// the query string.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_response(
+        method: Method,
+        route: &'static str,
+        path: &str,
+        status: StatusCode,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> Self {
+        let html = is_html(headers, body);
+        let parsed = if html {
+            ParsedBody::default()
+        } else {
+            ParsedBody::parse(body)
+        };
+        let trace_id = headers
+            .get("trace-id")
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
+        Self(Box::new(ApiErrorInner {
+            status,
+            method,
+            route,
+            path: path.to_owned(),
+            description: parsed.description,
+            code: parsed.code,
+            trace_id,
+            retry_after: retry_after(headers),
+            body: truncated_text(body),
+            html,
+        }))
+    }
+
+    /// The HTTP status of the answer.
+    #[must_use]
+    pub fn status(&self) -> StatusCode {
+        self.0.status
+    }
+
+    /// The HTTP method of the request.
+    #[must_use]
+    pub fn method(&self) -> &Method {
+        &self.0.method
+    }
+
+    /// The path template of the call, as in the bank's docs:
+    /// `/personal/statement/{account}/{from}/{to}`. No ids; this is what `Display`
+    /// shows.
+    #[must_use]
+    pub fn route(&self) -> &'static str {
+        self.0.route
+    }
+
+    /// The path as sent, with the ids filled in (account, invoice, order), without the
+    /// query string. For debugging: the ids may identify a person, so it is not part
+    /// of `Display` or `Debug`.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.0.path
+    }
+
+    /// The bank's message (`errorDescription`, `errText`, `message`, or the first Open
+    /// Banking message text). Meant for the end user; often in Ukrainian.
+    #[must_use]
+    pub fn description(&self) -> Option<&str> {
+        self.0.description.as_deref()
+    }
+
+    /// The bank's machine-readable code (`errorCode`, `errCode`, or the first Open
+    /// Banking message code), such as `"BAD_REQUEST"` or `"1001"`. Each API crate
+    /// documents the codes of its calls.
+    #[must_use]
+    pub fn code(&self) -> Option<&str> {
+        self.0.code.as_deref()
+    }
+
+    /// The `Trace-Id` header of the answer (Покупка частинами sends it): give it to the
+    /// bank's support to find the request.
+    #[must_use]
+    pub fn trace_id(&self) -> Option<&str> {
+        self.0.trace_id.as_deref()
+    }
+
+    /// How long the bank asked to wait before the next request, from `Retry-After` or
+    /// corp-api's `X-Rate-Limit-Retry-After-Seconds`.
+    #[must_use]
+    pub fn retry_after(&self) -> Option<Duration> {
+        self.0.retry_after
+    }
+
+    /// The body of the answer, cut to 4 KiB (lossy UTF-8). For debugging only: it may
+    /// hold personal data, so it is not part of `Display` or `Debug`.
+    #[must_use]
+    pub fn body(&self) -> &str {
+        &self.0.body
+    }
+
+    /// 401: the token (or signature) is missing, wrong or revoked. Retrying does not
+    /// help; get a new token. Corporate API: also "the user has not confirmed access
+    /// yet", which `monobank-corporate` reports as a status, not an error.
+    #[must_use]
+    pub fn is_unauthorized(&self) -> bool {
+        self.0.status == StatusCode::UNAUTHORIZED
+    }
+
+    /// 403: the credentials are fine but lack the right for this call, or the bank's
+    /// edge blocked the address (then [`is_edge_block`](Self::is_edge_block) is also
+    /// true).
+    #[must_use]
+    pub fn is_forbidden(&self) -> bool {
+        self.0.status == StatusCode::FORBIDDEN
+    }
+
+    /// 404: the object (account, invoice, order) does not exist, or the id is wrong.
+    #[must_use]
+    pub fn is_not_found(&self) -> bool {
+        self.0.status == StatusCode::NOT_FOUND
+    }
+
+    /// 429: too many requests. Wait [`retry_after`](Self::retry_after) if the bank said
+    /// how long, otherwise the documented interval of the call (personal API: 60 s).
+    #[must_use]
+    pub fn is_rate_limited(&self) -> bool {
+        self.0.status == StatusCode::TOO_MANY_REQUESTS
+    }
+
+    /// 403 with an HTML page: the bank's edge (AWS) blocked this IP address, typically
+    /// for about a day, after too many requests. Never retried by the SDK: every new
+    /// request can make the block longer. Stop calling the API from this address.
+    #[must_use]
+    pub fn is_edge_block(&self) -> bool {
+        self.0.status == StatusCode::FORBIDDEN && self.0.html
+    }
+}
+
+impl fmt::Display for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let e = &self.0;
+        write!(
+            f,
+            "monobank answered HTTP {} to {} {}",
+            e.status, e.method, e.route
+        )?;
+        if e.html {
+            f.write_str(" with an HTML page")?;
+        }
+        match (&e.code, &e.description) {
+            (Some(code), Some(text)) => write!(f, ": {code}: {text}"),
+            (Some(code), None) => write!(f, ": {code}"),
+            (None, Some(text)) => write!(f, ": {text}"),
+            (None, None) => Ok(()),
+        }
+    }
+}
+
+impl fmt::Debug for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let e = &self.0;
+        f.debug_struct("ApiError")
+            .field("status", &e.status)
+            .field("method", &e.method)
+            .field("route", &e.route)
+            .field("description", &e.description)
+            .field("code", &e.code)
+            .field("trace_id", &e.trace_id)
+            .field("retry_after", &e.retry_after)
+            .field("body", &Omitted(e.body.len()))
+            .finish()
+    }
+}
+
+impl std::error::Error for ApiError {}
+
+/// The fields of the banks' error bodies, whichever format was used.
+#[derive(Default)]
+struct ParsedBody {
+    description: Option<String>,
+    code: Option<String>,
+}
+
+impl ParsedBody {
+    fn parse(body: &[u8]) -> Self {
+        // Parsed as a generic value, field by field: a field of an unexpected type
+        // must not hide the others.
+        if body.len() > MAX_PARSED_ERROR_BODY {
+            return Self::default();
+        }
+        let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(body) else {
+            return Self::default();
+        };
+        let text = |key: &str| map.get(key).and_then(non_empty_string);
+        let code = |key: &str| map.get(key).and_then(code_text);
+        let first_message = ["apiClientMessages", "tppMessages"]
+            .iter()
+            .find_map(|key| map.get(*key)?.as_array()?.first()?.as_object());
+        let message_field = |key: &str| first_message.and_then(|m| m.get(key));
+        Self {
+            description: text("errorDescription")
+                .or_else(|| text("errText"))
+                .or_else(|| text("message"))
+                .or_else(|| message_field("text").and_then(non_empty_string)),
+            code: code("errorCode")
+                .or_else(|| code("errCode"))
+                .or_else(|| message_field("code").and_then(code_text)),
+        }
+    }
+}
+
+fn non_empty_string(value: &serde_json::Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|s| cut_chars(s, MAX_MESSAGE_CHARS).to_owned())
+}
+
+/// The first `max` characters of `s`.
+fn cut_chars(s: &str, max: usize) -> &str {
+    match s.char_indices().nth(max) {
+        Some((end, _)) => s.get(..end).unwrap_or(s),
+        None => s,
+    }
+}
+
+/// A string, or a number written as text: acquiring documents codes such as `1001`
+/// and does not promise they come quoted.
+fn code_text(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        other => non_empty_string(other),
+    }
+}
+
+fn is_html(headers: &HeaderMap, body: &[u8]) -> bool {
+    let by_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("text/html"));
+    by_type || body.trim_ascii_start().starts_with(b"<")
+}
+
+/// The start of a body as text: at most [`MAX_ERROR_BODY`] bytes, cut at a character
+/// boundary, invalid UTF-8 replaced.
+pub(crate) fn truncated_text(body: &[u8]) -> String {
+    let head = body.get(..MAX_ERROR_BODY).unwrap_or(body);
+    match std::str::from_utf8(head) {
+        Ok(s) => s.to_owned(),
+        // The cut went through a multi-byte character: drop its first bytes.
+        Err(e) if e.error_len().is_none() => {
+            String::from_utf8_lossy(head.get(..e.valid_up_to()).unwrap_or_default()).into_owned()
+        }
+        Err(_) => String::from_utf8_lossy(head).into_owned(),
+    }
+}
+
+/// The SDK refused to send a request: the input cannot make a valid one.
+///
+/// Retrying does not help; the message says what to fix.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("invalid request: {message}")]
+pub struct InvalidRequest {
+    message: Cow<'static, str>,
+}
+
+impl InvalidRequest {
+    /// A rejection with a message for the developer. The message must not contain
+    /// secrets or personal data.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn new(message: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+
+    /// What is wrong with the request.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+/// A webhook or callback that did not verify. Answer the sender with an error and do
+/// not act on the content.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SignatureError {
+    /// The request has no signature header.
+    #[error("the request is not signed")]
+    Missing,
+    /// The signature header is not in the expected format (base64, length, encoding).
+    #[error("the signature is malformed")]
+    Malformed,
+    /// The signature is well-formed but does not match the body.
+    #[error("the signature does not match the body")]
+    Mismatch,
+}
+
+#[cfg(test)]
+mod tests {
+    use reqwest::header::HeaderValue;
+
+    use super::*;
+
+    fn api_error(status: u16, headers: &[(&'static str, &str)], body: &str) -> ApiError {
+        let mut map = HeaderMap::new();
+        for (name, value) in headers {
+            map.insert(*name, HeaderValue::from_str(value).unwrap());
+        }
+        ApiError::from_response(
+            Method::GET,
+            "/x",
+            "/x",
+            StatusCode::from_u16(status).unwrap(),
+            &map,
+            body.as_bytes(),
+        )
+    }
+
+    #[test]
+    fn personal_and_corporate_format() {
+        let e = api_error(400, &[], r#"{"errorDescription":"Unknown 'X-Token'"}"#);
+        assert_eq!(e.description(), Some("Unknown 'X-Token'"));
+        assert_eq!(e.code(), None);
+    }
+
+    #[test]
+    fn corp_api_format() {
+        let e = api_error(
+            400,
+            &[],
+            r#"{"errorCode":"VALIDATION_ERROR","errorDescription":"must be a valid URL"}"#,
+        );
+        assert_eq!(e.description(), Some("must be a valid URL"));
+        assert_eq!(e.code(), Some("VALIDATION_ERROR"));
+    }
+
+    #[test]
+    fn acquiring_format() {
+        let e = api_error(
+            404,
+            &[],
+            r#"{"errCode":"NOT_FOUND","errText":"invalid 'invoiceId'"}"#,
+        );
+        assert_eq!(e.description(), Some("invalid 'invoiceId'"));
+        assert_eq!(e.code(), Some("NOT_FOUND"));
+        assert!(e.is_not_found());
+        let numeric = api_error(400, &[], r#"{"errCode":1001,"errText":"bad"}"#);
+        assert_eq!(numeric.code(), Some("1001"));
+    }
+
+    #[test]
+    fn installment_format_with_trace_id() {
+        let e = api_error(
+            500,
+            &[("trace-id", "abc123")],
+            r#"{"message":"Котик перегриз кабель"}"#,
+        );
+        assert_eq!(e.description(), Some("Котик перегриз кабель"));
+        assert_eq!(e.trace_id(), Some("abc123"));
+    }
+
+    #[test]
+    fn open_banking_formats() {
+        let e = api_error(
+            400,
+            &[],
+            r#"{"apiClientMessages":[{"category":"ERROR","code":"CURRENCY_MISMATCH","text":"expected UAH, got USD"}]}"#,
+        );
+        assert_eq!(e.code(), Some("CURRENCY_MISMATCH"));
+        assert_eq!(e.description(), Some("expected UAH, got USD"));
+        let e = api_error(
+            401,
+            &[],
+            r#"{"tppMessages":[{"category":"ERROR","code":"CERTIFICATE_INVALID","text":"bad cert"}]}"#,
+        );
+        assert_eq!(e.code(), Some("CERTIFICATE_INVALID"));
+        assert_eq!(e.description(), Some("bad cert"));
+    }
+
+    #[test]
+    fn html_edge_block() {
+        let page = "<html><body>403 Forbidden</body></html>";
+        let e = api_error(403, &[("content-type", "text/html")], page);
+        assert!(e.is_edge_block());
+        assert!(e.is_forbidden());
+        assert_eq!(e.description(), None);
+        assert_eq!(e.body(), page);
+        // No content type, but the body is a page.
+        assert!(api_error(403, &[], "  <!DOCTYPE html>").is_edge_block());
+        // A JSON 403 is an ordinary refusal.
+        assert!(!api_error(403, &[], r#"{"errorDescription":"no"}"#).is_edge_block());
+    }
+
+    #[test]
+    fn odd_bodies_do_not_fail() {
+        for body in ["", "null", "[]", "not json", r#"{"message":{"nested":1}}"#] {
+            let e = api_error(500, &[], body);
+            assert_eq!(e.description(), None, "{body}");
+        }
+        // A field of the wrong type does not hide the others.
+        let e = api_error(400, &[], r#"{"errorDescription":5,"errText":"ok"}"#);
+        assert_eq!(e.description(), Some("ok"));
+    }
+
+    #[test]
+    fn display_and_debug_show_the_route_not_the_ids() {
+        let e = ApiError::from_response(
+            Method::GET,
+            "/personal/statement/{account}/{from}/{to}",
+            "/personal/statement/acc-SECRET-77/1/2",
+            StatusCode::NOT_FOUND,
+            &HeaderMap::new(),
+            br#"{"errorDescription":"not found"}"#,
+        );
+        for text in [
+            e.to_string(),
+            format!("{e:?}"),
+            format!("{:?}", Error::Api(e.clone())),
+        ] {
+            assert!(!text.contains("acc-SECRET-77"), "{text}");
+            assert!(
+                text.contains("/personal/statement/{account}/{from}/{to}"),
+                "{text}"
+            );
+        }
+        assert_eq!(e.path(), "/personal/statement/acc-SECRET-77/1/2");
+        assert_eq!(e.route(), "/personal/statement/{account}/{from}/{to}");
+    }
+
+    #[test]
+    fn messages_are_bounded() {
+        let long = "й".repeat(100_000);
+        let body = format!(r#"{{"errCode":"{long}","errText":"{long}"}}"#);
+        let e = api_error(400, &[], &body);
+        // Over 64 KiB: not parsed at all.
+        assert_eq!(e.description(), None);
+        assert!(e.to_string().len() < 200);
+
+        let body = format!(
+            r#"{{"errCode":"{}","errText":"{}"}}"#,
+            "c".repeat(600),
+            "й".repeat(600)
+        );
+        let e = api_error(400, &[], &body);
+        assert_eq!(e.description().unwrap().chars().count(), MAX_MESSAGE_CHARS);
+        assert_eq!(e.code().unwrap().len(), MAX_MESSAGE_CHARS);
+        assert!(e.to_string().len() < 3 * MAX_MESSAGE_CHARS + 100);
+        assert_eq!(cut_chars("abc", 2), "ab");
+        assert_eq!(cut_chars("abc", 5), "abc");
+    }
+
+    #[test]
+    fn retry_after_is_read() {
+        let e = api_error(429, &[("retry-after", "7")], "");
+        assert!(e.is_rate_limited());
+        assert_eq!(e.retry_after(), Some(Duration::from_secs(7)));
+        let e = api_error(429, &[("x-rate-limit-retry-after-seconds", "3")], "");
+        assert_eq!(e.retry_after(), Some(Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn body_is_truncated_at_a_char_boundary() {
+        let body = "є".repeat(MAX_ERROR_BODY); // two bytes each
+        let e = api_error(500, &[], &body);
+        assert_eq!(e.body().len(), MAX_ERROR_BODY);
+        let odd = format!("a{body}");
+        let e = api_error(500, &[], &odd);
+        assert_eq!(e.body().len(), MAX_ERROR_BODY - 1);
+        assert!(e.body().ends_with('є'));
+    }
+
+    #[test]
+    fn display_and_debug_hide_the_body() {
+        let e = api_error(
+            400,
+            &[],
+            r#"{"errCode":"BAD_REQUEST","errText":"secret-body-part"}"#,
+        );
+        assert_eq!(
+            e.to_string(),
+            "monobank answered HTTP 400 Bad Request to GET /x: BAD_REQUEST: secret-body-part"
+        );
+        let debug = format!("{e:?}");
+        assert!(debug.contains("bytes omitted"));
+        assert!(!debug.contains(r#""errCode""#));
+    }
+
+    #[test]
+    fn decode_error_does_not_quote_the_body() {
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code, reason = "only decoded")]
+        struct Account {
+            id: u64,
+        }
+        const IBAN: &str = "UA213223130000026007233566001";
+        let body = format!(r#"{{"id":"{IBAN}"}}"#);
+        let source = serde_json::from_str::<Account>(&body).unwrap_err();
+        // The trap: serde quotes the value.
+        assert!(source.to_string().contains(IBAN));
+        let err = Error::Decode(DecodeError::new(
+            Method::GET,
+            "/accounts/{id}",
+            StatusCode::OK,
+            source,
+            body.as_bytes(),
+        ));
+        let mut shown = vec![err.to_string(), format!("{err:?}"), format!("{err:#?}")];
+        let mut cause: Option<&dyn std::error::Error> = std::error::Error::source(&err);
+        while let Some(e) = cause {
+            shown.push(e.to_string());
+            shown.push(format!("{e:?}"));
+            cause = e.source();
+        }
+        for text in &shown {
+            assert!(!text.contains(IBAN), "{text}");
+            assert!(!text.contains("UA2132"), "{text}");
+        }
+        assert_eq!(
+            err.to_string(),
+            "the answer of monobank to GET /accounts/{id} (HTTP 200 OK) has another shape \
+             than expected, at line 1, column 37"
+        );
+        let Error::Decode(decode) = &err else {
+            unreachable!()
+        };
+        assert_eq!(decode.body(), body);
+        assert_eq!(decode.category(), serde_json::error::Category::Data);
+        assert!(decode.serde_error().to_string().contains("id"));
+    }
+
+    #[test]
+    fn error_is_send_sync_static() {
+        fn check<T: std::error::Error + Send + Sync + 'static>() {}
+        check::<Error>();
+        check::<ApiError>();
+    }
+
+    #[test]
+    fn error_stays_small() {
+        // Results of every call carry it: keep it two words wide or so.
+        assert!(size_of::<Error>() <= 40);
+    }
+}

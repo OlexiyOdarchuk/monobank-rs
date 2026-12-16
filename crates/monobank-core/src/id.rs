@@ -1,0 +1,221 @@
+//! Random identifiers: idempotency keys and request ids (UUID v4).
+
+use std::fmt;
+use std::str::FromStr;
+
+use crate::error::{Error, Result};
+
+/// A key that makes a mutating request safe to repeat (`Idempotency-Key` header).
+///
+/// The bank remembers the key with the result: a second request with the same key
+/// returns the first result instead of, say, paying twice. With a key the SDK retries
+/// the request after a network error or a 5xx (see
+/// [`RetryPolicy`](crate::RetryPolicy)); without one it never does.
+///
+/// Make one key per operation, and **keep it until you know the outcome**: if your
+/// process dies between sending and getting the answer, send the same operation again
+/// with the same key. Store it with the operation (for example in the row of your
+/// payout) as text, and read it back with [`parse`](str::parse).
+///
+/// [`new`](Self::new) makes a random UUID v4, which is what corp-api recommends. A key of
+/// your own (an order number, say) is read with [`parse`](str::parse): corp-api's
+/// payment endpoint (`POST /ext/v1/payment/prepare`, spec `1.0.2`) defines the header
+/// as `type: string`, `minLength: 3`, `maxLength: 256`, and says: "Алгоритм створення
+/// такого ключа клієнт реалізує на свій розсуд, але зі своєї сторони рекомендуємо
+/// використовувати UUID v4". The salary registry endpoints declare `format: uuid`:
+/// use [`new`](Self::new) there.
+///
+/// ```
+/// use monobank_core::IdempotencyKey;
+///
+/// # fn main() -> Result<(), monobank_core::Error> {
+/// let key = IdempotencyKey::new()?;
+/// let stored = key.to_string(); // save with the operation
+///
+/// // After a restart: the same operation, the same key.
+/// let again: IdempotencyKey = stored.parse()?;
+/// assert_eq!(key, again);
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct IdempotencyKey(String);
+
+impl IdempotencyKey {
+    /// A new random key (UUID v4).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`] if the operating system's random number generator
+    /// fails, which on supported systems does not happen in practice.
+    pub fn new() -> Result<Self> {
+        uuid_v4().map(Self)
+    }
+
+    /// The key as sent in the header.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for IdempotencyKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl fmt::Debug for IdempotencyKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("IdempotencyKey").field(&self.0).finish()
+    }
+}
+
+/// The bounds of corp-api's `idempotency-key` (`minLength: 3`, `maxLength: 256`).
+const MIN_KEY_LEN: usize = 3;
+const MAX_KEY_LEN: usize = 256;
+
+impl FromStr for IdempotencyKey {
+    type Err = Error;
+
+    /// Reads a key: 3 to 256 visible ASCII characters (`!` to `~`, no spaces), the
+    /// length corp-api allows. Kept exactly as given.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`] for a shorter or longer key, or one with a space, a
+    /// control character or a non-ASCII character.
+    fn from_str(s: &str) -> Result<Self> {
+        if (MIN_KEY_LEN..=MAX_KEY_LEN).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic())
+        {
+            Ok(Self(s.to_owned()))
+        } else {
+            Err(Error::invalid(
+                "an idempotency key must be 3 to 256 visible ASCII characters (no spaces)",
+            ))
+        }
+    }
+}
+
+/// A random UUID v4 in lowercase hyphenated form, for request ids (`X-Request-Id`,
+/// `X-Request-ID`).
+///
+/// # Errors
+///
+/// [`Error::InvalidRequest`] if the operating system's random number generator fails.
+#[doc(hidden)]
+pub fn uuid_v4() -> Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| Error::invalid("the system random number generator failed"))?;
+    Ok(format_uuid_v4(bytes))
+}
+
+/// Sets the version (4) and variant (RFC 9562: `10`) bits and formats the bytes.
+fn format_uuid_v4(mut bytes: [u8; 16]) -> String {
+    if let Some(b) = bytes.get_mut(6) {
+        *b = (*b & 0x0f) | 0x40;
+    }
+    if let Some(b) = bytes.get_mut(8) {
+        *b = (*b & 0x3f) | 0x80;
+    }
+    let mut out = String::with_capacity(36);
+    for (i, b) in bytes.iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            out.push('-');
+        }
+        out.push(hex_digit(b >> 4));
+        out.push(hex_digit(b & 0x0f));
+    }
+    out
+}
+
+fn hex_digit(nibble: u8) -> char {
+    char::from_digit(u32::from(nibble), 16).unwrap_or('0')
+}
+
+#[cfg(test)]
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn version_and_variant_bits() {
+        for bytes in [[0u8; 16], [0xff; 16]] {
+            let s = format_uuid_v4(bytes);
+            assert_eq!(s.as_bytes()[14], b'4', "{s}");
+            assert!(matches!(s.as_bytes()[19], b'8' | b'9' | b'a' | b'b'), "{s}");
+        }
+        assert_eq!(
+            format_uuid_v4([0u8; 16]),
+            "00000000-0000-4000-8000-000000000000"
+        );
+        assert_eq!(
+            format_uuid_v4([0xff; 16]),
+            "ffffffff-ffff-4fff-bfff-ffffffffffff"
+        );
+    }
+
+    #[test]
+    fn format() {
+        let s = uuid_v4().unwrap();
+        assert!(is_uuid(&s), "{s}");
+        assert_eq!(s, s.to_ascii_lowercase());
+        assert_eq!(s.as_bytes()[14], b'4');
+        assert!(matches!(s.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+    }
+
+    #[test]
+    fn unique() {
+        let keys: HashSet<String> = (0..10_000).map(|_| uuid_v4().unwrap()).collect();
+        assert_eq!(keys.len(), 10_000);
+    }
+
+    #[test]
+    fn parse_round_trip() {
+        let key = IdempotencyKey::new().unwrap();
+        let parsed: IdempotencyKey = key.to_string().parse().unwrap();
+        assert_eq!(key, parsed);
+        // Kept as given, not normalised: the bank compares the exact text.
+        let upper: IdempotencyKey = "0B6F4E3A-5C2D-4F8E-9A1B-3C4D5E6F7A8B".parse().unwrap();
+        assert_eq!(upper.as_str(), "0B6F4E3A-5C2D-4F8E-9A1B-3C4D5E6F7A8B");
+    }
+
+    #[test]
+    fn parse_accepts_what_corp_api_allows() {
+        let max = "~".repeat(256);
+        for good in [
+            "abc",
+            "order-42/2026",
+            "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~",
+            max.as_str(),
+        ] {
+            let key: IdempotencyKey = good.parse().unwrap();
+            assert_eq!(key.as_str(), good);
+        }
+        let too_long = "a".repeat(257);
+        for bad in [
+            "",
+            "ab",
+            too_long.as_str(),
+            "has space",
+            "tab\there",
+            "new\nline",
+            "del\u{7f}",
+            "ключ-123",
+            "abc\u{a0}",
+        ] {
+            assert!(bad.parse::<IdempotencyKey>().is_err(), "{bad:?}");
+        }
+    }
+}

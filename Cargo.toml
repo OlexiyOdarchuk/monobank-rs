@@ -19,7 +19,9 @@ categories = ["api-bindings", "finance", "web-programming::http-client"]
 # needs a line there too.
 [workspace.dependencies]
 monobank-types = { path = "crates/monobank-types", version = "0.0.0" }
-monobank-core = { path = "crates/monobank-core", version = "0.0.0" }
+# No default features: a crate's `default-features = false` cannot undo the workspace's
+# (Rust 1.88 refuses it), so each crate that uses core picks the TLS backend itself.
+monobank-core = { path = "crates/monobank-core", version = "0.0.0", default-features = false }
 monobank-personal = { path = "crates/monobank-personal", version = "0.0.0" }
 monobank-corporate = { path = "crates/monobank-corporate", version = "0.0.0" }
 monobank-business = { path = "crates/monobank-business", version = "0.0.0" }
@@ -28,8 +30,9 @@ monobank-installment = { path = "crates/monobank-installment", version = "0.0.0"
 monobank-openbanking = { path = "crates/monobank-openbanking", version = "0.0.0" }
 monobank-testkit = { path = "crates/monobank-testkit", version = "0.0.0" }
 
-# rustls by default; `native-tls` is a feature of the crates that make HTTP calls.
-reqwest = { version = "0.13", default-features = false, features = ["json", "http2", "rustls"] }
+# No TLS backend here: each crate that makes HTTP calls has `rustls` (default) and
+# `native-tls` features, and a backend listed here could not be turned off by them.
+reqwest = { version = "0.13", default-features = false, features = ["json", "http2"] }
 tokio = { version = "1", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -37,6 +40,7 @@ jiff = { version = "1", default-features = false, features = ["std", "serde"] }
 thiserror = "2"
 http = "1"
 bytes = "1"
+url = "2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing = { version = "0.1", default-features = false, features = ["std", "attributes"] }
 base64 = "0.23"

@@ -10,7 +10,29 @@ keywords.workspace = true
 categories.workspace = true
 readme = "README.md"
 
+[features]
+default = ["rustls"]
+# TLS for the default HTTP client. With both on, native-tls is used: turning it on is
+# the more explicit choice. With neither, only plain-http loopback URLs work (tests).
+rustls = ["reqwest/rustls"]
+native-tls = ["reqwest/native-tls"]
+
 [dependencies]
+reqwest = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+jiff = { workspace = true }
+thiserror = { workspace = true }
+bytes = { workspace = true }
+url = { workspace = true }
+tracing = { workspace = true }
+getrandom = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
+wiremock = { workspace = true }
+proptest = { workspace = true }
 
 [lints]
 workspace = true
