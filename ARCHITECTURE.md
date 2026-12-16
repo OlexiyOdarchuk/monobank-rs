@@ -142,7 +142,17 @@ build fails (TLS start-up), the call returns `Error::Transport` and the next cal
 again. Anything else `new` could reject (a token a header cannot carry) is likewise that
 call's `Error::InvalidRequest`. `builder()...build()` returns `Result` only for what the
 user configured explicitly (an invalid or insecure base URL). No runtime is needed to
-make a client.
+make a client. To get a TLS start-up failure when the app starts, not on the first call,
+build the `reqwest::Client` yourself and pass it with `Client::builder(token)
+.http_client(..)`: then nothing is lazy, and the client can share a connection pool with
+the rest of the app.
+
+```rust
+let http = reqwest::Client::builder()
+    .redirect(reqwest::redirect::Policy::none())
+    .build()?;                                  // fails here, at start-up
+let client = monobank::personal::Client::builder(token).http_client(http).build()?;
+```
 
 Internally every API crate calls one transport. A request is built from the route, the
 path template of the spec, which also names it in logs:

@@ -36,7 +36,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// The SDK's own HTTP client is built on the first request, once, and shared by all
 /// clones: making a transport never fails and does no I/O, and if the build fails (the
 /// TLS backend could not start) that call returns [`Error::Transport`] and the next
-/// one tries again.
+/// one tries again. To see a TLS start-up failure when the app starts instead, build the
+/// `reqwest::Client` yourself and pass it to [`TransportBuilder::http_client`]: then
+/// nothing is lazy, and the client can share a connection pool with the rest of the app.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct Transport {
@@ -546,7 +548,10 @@ fn is_loopback(url: &Url) -> bool {
 /// crate.
 ///
 /// The pattern of every API crate: `Client::new` never fails (the HTTP client is built
-/// on the first call), `builder()...build()` checks what the user configured.
+/// on the first call), `builder()...build()` checks what the user configured. Who wants
+/// a TLS start-up failure when the app starts, not on the first call, builds the
+/// `reqwest::Client` and passes it with `Client::builder(..).http_client(..)`: then
+/// nothing is lazy, and the client can share a connection pool with the rest of the app.
 ///
 /// ```
 /// use monobank_core::{Result, Secret, TokenAuth, Transport, TransportBuilder};
@@ -582,10 +587,16 @@ fn is_loopback(url: &Url) -> bool {
 ///     }
 /// }
 ///
-/// # fn main() -> Result<()> {
+/// # fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 /// let client = Client::new("token");
 /// let local = Client::builder("token").base_url("http://127.0.0.1:9000")?.build()?;
-/// # let _ = (client, local);
+///
+/// // A TLS start-up failure shows up here, not on the first call.
+/// let http = monobank_core::reqwest::Client::builder()
+///     .redirect(monobank_core::reqwest::redirect::Policy::none())
+///     .build()?;
+/// let eager = Client::builder("token").http_client(http).build()?;
+/// # let _ = (client, local, eager);
 /// # Ok(())
 /// # }
 /// ```
@@ -601,6 +612,11 @@ macro_rules! transport_builder_methods {
         /// a 60 s request timeout and does not follow redirects: a redirect would carry
         /// your credentials to wherever it points. Turn redirects off in yours too
         /// (`reqwest::redirect::Policy::none()`).
+        ///
+        /// Without it the SDK builds its own client on the first request, so a TLS
+        /// start-up failure shows up on that call. Pass a client built when the app
+        /// starts to see such a failure there instead; it can also share a connection
+        /// pool with the rest of the app.
         pub fn http_client(mut self, client: $crate::reqwest::Client) -> Self {
             self.$field = self.$field.http_client(client);
             self
