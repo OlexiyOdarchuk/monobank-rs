@@ -14,9 +14,12 @@ use crate::retry::retry_after;
 /// log if the caller prints it).
 pub(crate) const MAX_ERROR_BODY: usize = 4 * 1024;
 
-/// Larger error bodies are not parsed for a message: no bank sends one, and parsing
-/// whatever a proxy returns would cost memory for nothing.
-const MAX_PARSED_ERROR_BODY: usize = 64 * 1024;
+/// How much of an error answer the transport reads. An answer that reaches it is not
+/// parsed for a message, as the transport cannot tell one of exactly this size from one
+/// that was cut: no bank sends one this large, and reading or parsing whatever a proxy
+/// streams would cost memory for nothing. It is still classified by its status; only
+/// what follows the limit is discarded.
+pub(crate) const MAX_ERROR_READ: usize = 64 * 1024;
 
 /// The longest `description` or `code` kept, in characters: they go into `Display`,
 /// which ends up in logs.
@@ -35,6 +38,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// | [`Api`](Error::Api) | The bank answered with a status the call does not expect. | See [`ApiError`]: its helpers say whether to retry, re-authenticate or show the message. |
 /// | [`Transport`](Error::Transport) | No answer: DNS, connect, TLS, timeout, broken connection. Rarely: the SDK's HTTP client, built on the first request, could not be built (TLS start-up failed). | Retry later. The SDK has already retried requests that are safe to repeat (see [`RetryPolicy`](crate::RetryPolicy)); a payment that failed here may still have reached the bank, so check its status before sending it again. A failed TLS start-up is a problem of the system (certificates, TLS library), not of the network; each call tries again. |
 /// | [`Decode`](Error::Decode) | The bank answered with success, but the body is not what the SDK expects. | Log it and report it as a bug of the SDK: the bank changed its format. Do not repeat a payment: it went through. |
+/// | [`ResponseTooLarge`](Error::ResponseTooLarge) | The answer is bigger than the SDK reads (8 MiB; a call that returns documents has more). The rest was not read: the SDK stopped and discarded it (HTTP/1.1 closes the connection, HTTP/2 resets the stream). | Check the base URL, the proxy and the network: the bank's answers are far smaller. The request was sent, so a payment may have gone through; check its status before sending it again. |
 /// | [`InvalidRequest`](Error::InvalidRequest) | The SDK refused to send the request (an empty id, a bad header value, an empty token). In theory also: the system's random number generator failed while making an id. | Fix the input; retrying does not help. |
 /// | [`InsecureUrl`](Error::InsecureUrl) | A client was configured with a plain `http://` URL of a host that is not this machine. | Use `https://`, or allow it explicitly with `allow_insecure_base_url(true)`. |
 /// | [`Signature`](Error::Signature) | A webhook or callback did not carry a valid signature. | Answer the sender with an error; do not act on the content. |
@@ -92,6 +96,13 @@ pub enum Error {
     /// the expected type.
     #[error(transparent)]
     Decode(DecodeError),
+
+    /// The answer is larger than the SDK reads, so it stopped and discarded the rest
+    /// (HTTP/1.1 closes the connection, HTTP/2 resets the stream). A proxy, a captive portal or a wrong base URL can stream a body
+    /// without end; the bank's own answers are far smaller than the limit. The request
+    /// itself reached the host, so this says nothing about whether it did its work.
+    #[error(transparent)]
+    ResponseTooLarge(ResponseTooLarge),
 
     /// The request was rejected before it was sent. In theory also: the system's
     /// random number generator failed while making an id (see
@@ -157,6 +168,12 @@ impl From<ApiError> for Error {
 impl From<DecodeError> for Error {
     fn from(e: DecodeError) -> Self {
         Self::Decode(e)
+    }
+}
+
+impl From<ResponseTooLarge> for Error {
+    fn from(e: ResponseTooLarge) -> Self {
+        Self::ResponseTooLarge(e)
     }
 }
 
@@ -312,6 +329,93 @@ impl fmt::Debug for DecodeError {
 }
 
 impl std::error::Error for DecodeError {}
+
+/// The answer to a call is larger than the limit the SDK reads, so it stopped reading
+/// and discarded the rest (HTTP/1.1 closes the connection, HTTP/2 resets the stream).
+///
+/// The limit is 8 MiB for a successful answer unless the call raises it (the endpoints
+/// that return documents do), and 64 KiB for an error answer, which is then still
+/// classified by its status as an [`ApiError`] and never gets here. The usual cause is
+/// not the bank: a proxy, a captive portal or a wrong base URL answering with a page
+/// that does not end.
+///
+/// `Display` and `Debug` have the call (method and path template), the status and the
+/// limit, and nothing from the body, which was not kept. Not repeated by the SDK: a
+/// second try would meet the same answer.
+pub struct ResponseTooLarge(Box<ResponseTooLargeInner>);
+
+struct ResponseTooLargeInner {
+    method: Method,
+    route: &'static str,
+    status: StatusCode,
+    limit: usize,
+}
+
+impl ResponseTooLarge {
+    pub(crate) fn new(
+        method: Method,
+        route: &'static str,
+        status: StatusCode,
+        limit: usize,
+    ) -> Self {
+        Self(Box::new(ResponseTooLargeInner {
+            method,
+            route,
+            status,
+            limit,
+        }))
+    }
+
+    /// The HTTP method of the request.
+    #[must_use]
+    pub fn method(&self) -> &Method {
+        &self.0.method
+    }
+
+    /// The path template of the call, such as `/personal/client-info` (no ids).
+    #[must_use]
+    pub fn route(&self) -> &'static str {
+        self.0.route
+    }
+
+    /// The HTTP status of the answer.
+    #[must_use]
+    pub fn status(&self) -> StatusCode {
+        self.0.status
+    }
+
+    /// The limit, in bytes, that the answer went past.
+    #[must_use]
+    pub fn limit(&self) -> usize {
+        self.0.limit
+    }
+}
+
+impl fmt::Display for ResponseTooLarge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let e = &self.0;
+        write!(
+            f,
+            "the answer to {} {} (HTTP {}) is larger than the limit of {} bytes; \
+             the SDK stopped reading it",
+            e.method, e.route, e.status, e.limit
+        )
+    }
+}
+
+impl fmt::Debug for ResponseTooLarge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let e = &self.0;
+        f.debug_struct("ResponseTooLarge")
+            .field("method", &e.method)
+            .field("route", &e.route)
+            .field("status", &e.status)
+            .field("limit", &e.limit)
+            .finish()
+    }
+}
+
+impl std::error::Error for ResponseTooLarge {}
 
 /// The bank answered with a status the call does not expect.
 ///
@@ -552,7 +656,9 @@ impl ParsedBody {
     fn parse(body: &[u8]) -> Self {
         // Parsed as a generic value, field by field: a field of an unexpected type
         // must not hide the others.
-        if body.len() > MAX_PARSED_ERROR_BODY {
+        // `>=`: the transport hands over at most this much, so a body of this size may
+        // be one that was cut, and a cut one is not a message the bank wrote.
+        if body.len() >= MAX_ERROR_READ {
             return Self::default();
         }
         let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(body) else {
@@ -798,6 +904,23 @@ mod tests {
     }
 
     #[test]
+    fn a_body_that_reaches_the_read_limit_is_not_parsed() {
+        // The transport cuts at the limit, so a body of this size may be a cut one, and
+        // a short object followed by blanks is still valid JSON after the cut.
+        let padded = |len: usize| {
+            let object = r#"{"errText":"early"}"#;
+            format!("{object}{}", " ".repeat(len - object.len()))
+        };
+        let e = api_error(400, &[], &padded(MAX_ERROR_READ - 1));
+        assert_eq!(e.description(), Some("early"));
+        for len in [MAX_ERROR_READ, MAX_ERROR_READ + 1] {
+            let e = api_error(400, &[], &padded(len));
+            assert_eq!(e.description(), None, "{len}");
+            assert_eq!(e.status(), StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[test]
     fn messages_are_bounded() {
         let long = "й".repeat(100_000);
         let body = format!(r#"{{"errCode":"{long}","errText":"{long}"}}"#);
@@ -911,10 +1034,36 @@ mod tests {
     }
 
     #[test]
+    fn too_large_names_the_call_and_the_limit_only() {
+        let err = Error::from(ResponseTooLarge::new(
+            Method::GET,
+            "/personal/statement/{account}/{from}/{to}",
+            StatusCode::OK,
+            1024,
+        ));
+        assert_eq!(
+            err.to_string(),
+            "the answer to GET /personal/statement/{account}/{from}/{to} (HTTP 200 OK) is larger \
+             than the limit of 1024 bytes; the SDK stopped reading it"
+        );
+        assert_eq!(
+            format!("{err:?}"),
+            "ResponseTooLarge(ResponseTooLarge { method: GET, \
+             route: \"/personal/statement/{account}/{from}/{to}\", status: 200, limit: 1024 })"
+        );
+        let Error::ResponseTooLarge(e) = &err else {
+            unreachable!()
+        };
+        assert_eq!((e.status(), e.limit()), (StatusCode::OK, 1024));
+        assert!(std::error::Error::source(&err).is_none());
+    }
+
+    #[test]
     fn error_is_send_sync_static() {
         fn check<T: std::error::Error + Send + Sync + 'static>() {}
         check::<Error>();
         check::<ApiError>();
+        check::<ResponseTooLarge>();
     }
 
     #[test]

@@ -84,6 +84,11 @@
 //! ([`is_rate_limited`](ApiError::is_rate_limited), ...). Logging an error is safe: it
 //! never contains bodies or personal data.
 //!
+//! Any call can also return [`Error::ResponseTooLarge`]: the answer went past the limit
+//! the SDK reads (8 MiB; 64 KiB for an error answer, which is still an [`Error::Api`]),
+//! so it stopped and discarded the rest. The usual cause is a proxy, a captive portal or
+//! a wrong base URL, not the bank. It is not repeated.
+//!
 //! # Features
 //!
 //! - `rustls` (default): TLS through rustls.
@@ -102,7 +107,7 @@ pub use server_key::{ServerKey, ServerKeyId};
 
 pub use monobank_core::{
     ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, RateLimitContext,
-    RateLimiter, Result, RetryPolicy,
+    RateLimiter, ResponseTooLarge, Result, RetryPolicy,
 };
 pub use monobank_types::{Currency, Money};
 

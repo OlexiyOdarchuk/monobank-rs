@@ -168,7 +168,8 @@ let request = ApiRequest::get("/personal/statement/{account}/{from}/{to}")
     .query_opt("cursor", cursor)
     .limiter_key(account.as_str());         // default: none
 // POST: .json(&body)?, .expect(&[StatusCode::CREATED]), .idempotency_key(key)
-// (RetryClass::Idempotent); GET/HEAD/DELETE are RetryClass::Safe, others Never.
+// (RetryClass::Idempotent); GET/HEAD are RetryClass::Safe, others (DELETE too) Never;
+// .retry(RetryClass::Safe) opts a DELETE in. .max_body(n) raises the answer limit.
 transport.execute::<T>(request, &authorizer).await      // -> ApiResponse { status, headers, body }
 transport.execute_bytes(request, &authorizer).await     // PDFs
 ```
@@ -213,6 +214,7 @@ pub enum Error {
     Api(ApiError),               // the bank answered with an unexpected status
     Transport(reqwest::Error),   // connect, TLS, timeout
     Decode(DecodeError),         // success status, body of another shape
+    ResponseTooLarge(ResponseTooLarge), // answer past the size limit; rest not read
     InvalidRequest(InvalidRequest), // rejected locally before sending
     InsecureUrl(String),
     Signature(SignatureError),   // webhook or callback did not verify
@@ -240,13 +242,42 @@ Values the bank may extend (statuses, types) are enums with an `Unknown(String)`
 from a small `string_enum!` macro, so a new value from the bank is not a decode error.
 Response structs are `#[non_exhaustive]` so new fields are not a breaking change.
 
+### Response size
+
+The transport never holds more of an answer than it is told to. The body is read piece
+by piece (`reqwest::Response::chunk`), not whole, and the read stops at a limit chosen
+from the status: an expected status gets 8 MiB, or the request's own `max_body(n)` (a
+hidden setting for the crates whose endpoints return documents, such as the installment
+PDFs); any other status gets 64 KiB, whatever `max_body` says. A proxy, a captive portal
+or a wrong base URL can stream a body without end; the 60 s timeout limits time, not
+size, and the limit also counts what a user's HTTP client decompresses.
+
+- Past the limit of an expected answer: `Error::ResponseTooLarge` (method, route
+  template, status and limit; nothing of the body), not retried (a repeat meets the same
+  answer). A `Content-Length` over the limit fails at once without reading; without one
+  (chunked, or a host that lies) the count decides.
+- Past 64 KiB of an error answer: the first 64 KiB are kept (of which `ApiError::body`
+  shows 4 KiB), and the answer is classified by its status as always, so a 502 behind a
+  huge page is still retried. No message is parsed from a body of 64 KiB or more (the
+  transport cannot tell exactly 64 KiB from a cut one, and no bank writes one so large).
+- In both cases the rest is not read, and the response is dropped, which discards it:
+  on HTTP/1.1 hyper closes a connection whose body was not read to its end, so it does
+  not go back to the pool; on HTTP/2 the stream is reset (`RST_STREAM`) and the
+  connection stays pooled. Memory stays bounded either way: flow control limits what
+  the host can send before the reset arrives.
+
 ### Retries and rate limits
 
 - Retried: transport errors before a response, 429, 500, 502, 503, 504. Never 4xx
   otherwise.
-- Only when safe: GET/HEAD/DELETE, or a request with an `Idempotency-Key`, or one marked
+- Only when safe: GET/HEAD, or a request with an `Idempotency-Key`, or one marked
   idempotent by its crate. A POST without a key is not retried: a 502 can come after the
-  bank already did the work.
+  bank already did the work. Nor is a DELETE, unless its crate opts in per endpoint
+  (`.retry(RetryClass::Safe)`, with a comment why a repeat is harmless and a test): when
+  the bank applied a DELETE and a proxy answered 502, the retry gets 404 ("already
+  cancelled") and the caller sees an error for something that worked (go-monobank-sdk
+  repeats every DELETE and shows it). An endpoint that answers success for an object
+  already gone may opt in.
 - Backoff: exponential with full jitter (base 500 ms), honours `Retry-After` and
   corp-api's `X-Rate-Limit-Retry-After-Seconds`, each wait capped (default 30 s), default
   3 attempts. If the bank asks for a longer wait than the cap, the SDK does not wait a
@@ -432,6 +463,9 @@ Rust package (service provider, config section, webhook routes) is its own issue
 | 429 | Retried with backoff if allowed; else `ApiError` with `retry_after`. |
 | Edge 403 (HTML) | `is_edge_block()`, never retried. |
 | Response not JSON / new shape | `Error::Decode` with the truncated body; unknown enum values never fail. |
+| Success body past the limit (8 MiB, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops and the rest is discarded (HTTP/1.1 closes the connection, HTTP/2 resets the stream), not retried. |
+| Error body past 64 KiB | The first 64 KiB are kept, no message is parsed; classified by status as usual (a 5xx is still retried if allowed). |
+| DELETE answered 502, 504 or with no answer | Attempted once: `Error::Api` or `Error::Transport` is returned, and the caller checks the object. A crate may opt an endpoint into retries. |
 | Bank key rotated | Key cache refreshes once, then verifies again. |
 | Forged webhook flood | Verification fails; key refresh throttled to one per 30 s. |
 | Key fetch fails | The old key stays (`warn` event); with no key yet, 503 and the bank redelivers. |

@@ -5,15 +5,17 @@
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
 )]
 
-use std::sync::Arc;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use monobank_core::reqwest::StatusCode;
 use monobank_core::reqwest::header::HeaderValue;
 use monobank_core::{
     ApiRequest, Authorizer, BoxFuture, Error, IdempotencyKey, NoAuth, RateLimitContext,
-    RateLimiter, RetryPolicy, Secret, SignableRequest, TokenAuth, Transport,
+    RateLimiter, RetryClass, RetryPolicy, Secret, SignableRequest, TokenAuth, Transport,
 };
 use serde::Deserialize;
 use wiremock::matchers::{body_bytes, header, method, path, query_param};
@@ -627,7 +629,7 @@ async fn failing_limiter_stops_the_call() {
 #[tokio::test]
 async fn transport_errors_are_retried_only_when_safe() {
     // A port nothing listens on: bind, note the port, close.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
+    let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
@@ -652,6 +654,15 @@ async fn transport_errors_are_retried_only_when_safe() {
     let auth = CountingAuth::default();
     let err = t
         .execute::<ClientInfo>(ApiRequest::post("/x"), &auth)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Transport(_)));
+    assert_eq!(auth.0.load(Ordering::SeqCst), 1);
+
+    // A DELETE may have been applied before the connection broke.
+    let auth = CountingAuth::default();
+    let err = t
+        .execute::<ClientInfo>(ApiRequest::delete("/x"), &auth)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Transport(_)));
@@ -693,6 +704,472 @@ async fn insecure_url_refused_and_loopback_allowed() {
         .await
         .unwrap();
     assert_eq!(response.body.name, "local");
+}
+
+#[tokio::test]
+async fn delete_answered_502_is_attempted_once_by_default() {
+    // The bank may have applied the delete and a proxy answered for it; a repeat would
+    // get 404 ("already deleted") and turn a success into an error.
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .respond_with(ResponseTemplate::new(502))
+        .mount(&server)
+        .await;
+    let err = transport(&server)
+        .execute::<ClientInfo>(
+            ApiRequest::delete("/contacts/{id}").param("id", "1"),
+            &NoAuth,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.api_error().unwrap().status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(requests(&server).await, 1);
+}
+
+#[tokio::test]
+async fn delete_that_a_crate_marks_safe_is_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .respond_with(ResponseTemplate::new(502))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"name":"gone"}"#))
+        .mount(&server)
+        .await;
+    let request = ApiRequest::delete("/contacts/{id}")
+        .param("id", "1")
+        .retry(RetryClass::Safe);
+    let response = transport(&server)
+        .execute::<ClientInfo>(request, &NoAuth)
+        .await
+        .unwrap();
+    assert_eq!(response.body.name, "gone");
+    assert_eq!(requests(&server).await, 2);
+}
+
+/// `n` bytes of text that is not JSON, starting with a marker that must never show up
+/// in an error.
+fn page(n: usize) -> Vec<u8> {
+    let mut body = b"PRIVATE-MARKER ".to_vec();
+    body.resize(n, b'x');
+    body
+}
+
+fn assert_too_large(err: &Error, status: StatusCode, limit: usize) {
+    assert!(matches!(err, Error::ResponseTooLarge(_)), "{err:?}");
+    let Error::ResponseTooLarge(e) = err else {
+        unreachable!()
+    };
+    assert_eq!((e.status(), e.limit()), (status, limit));
+    assert_eq!(e.route(), "/x");
+    let shown = format!("{err} {err:?}");
+    assert!(!shown.contains("PRIVATE-MARKER"), "{shown}");
+}
+
+#[tokio::test]
+async fn success_body_over_the_default_limit_fails_and_is_not_retried() {
+    const DEFAULT: usize = 8 * 1024 * 1024;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(page(DEFAULT + 1)))
+        .mount(&server)
+        .await;
+    let t = transport(&server);
+    let err = t
+        .execute::<serde::de::IgnoredAny>(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap_err();
+    assert_too_large(&err, StatusCode::OK, DEFAULT);
+    let err = t
+        .execute_bytes(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap_err();
+    assert_too_large(&err, StatusCode::OK, DEFAULT);
+    // A repeat would meet the same answer: two calls, two requests.
+    assert_eq!(requests(&server).await, 2);
+}
+
+#[tokio::test]
+async fn max_body_lets_a_larger_body_through() {
+    let server = MockServer::start().await;
+    let big = page(9 * 1024 * 1024);
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(big.clone()))
+        .mount(&server)
+        .await;
+    let t = transport(&server);
+    let request = ApiRequest::get("/x");
+    assert!(matches!(
+        t.execute_bytes(request.clone(), &NoAuth).await,
+        Err(Error::ResponseTooLarge(_))
+    ));
+    let response = t
+        .execute_bytes(request.max_body(16 * 1024 * 1024), &NoAuth)
+        .await
+        .unwrap();
+    assert_eq!(response.body.len(), big.len());
+}
+
+#[tokio::test]
+async fn body_at_the_limit_passes_and_one_byte_more_does_not() {
+    let server = MockServer::start().await;
+    Mock::given(path("/at"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(page(1024)))
+        .mount(&server)
+        .await;
+    Mock::given(path("/over"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(page(1025)))
+        .mount(&server)
+        .await;
+    let t = transport(&server);
+    let ok = t
+        .execute_bytes(ApiRequest::get("/at").max_body(1024), &NoAuth)
+        .await
+        .unwrap();
+    assert_eq!(ok.body.len(), 1024);
+    let err = t
+        .execute_bytes(ApiRequest::get("/over").max_body(1024), &NoAuth)
+        .await
+        .unwrap_err();
+    let Error::ResponseTooLarge(e) = &err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(e.route(), "/over");
+    // The limit can also be lowered.
+    assert!(matches!(
+        t.execute_bytes(ApiRequest::get("/at").max_body(10), &NoAuth)
+            .await,
+        Err(Error::ResponseTooLarge(_))
+    ));
+}
+
+#[tokio::test]
+async fn error_body_over_64_kib_is_classified_by_its_status() {
+    let server = MockServer::start().await;
+    Mock::given(path("/bad"))
+        .respond_with(ResponseTemplate::new(400).set_body_bytes(page(300 * 1024)))
+        .mount(&server)
+        .await;
+    Mock::given(path("/busy"))
+        .respond_with(ResponseTemplate::new(503).set_body_bytes(page(300 * 1024)))
+        .mount(&server)
+        .await;
+    // A short JSON object followed by blanks past the limit: the cut at 64 KiB is still
+    // valid JSON, but a body that large is not read for a message.
+    let mut padded = br#"{"errorDescription":"too late"}"#.to_vec();
+    padded.resize(100 * 1024, b' ');
+    Mock::given(path("/padded"))
+        .respond_with(ResponseTemplate::new(400).set_body_raw(padded, "application/json"))
+        .mount(&server)
+        .await;
+    let t = transport(&server);
+
+    let err = t
+        .execute::<ClientInfo>(ApiRequest::get("/bad"), &NoAuth)
+        .await
+        .unwrap_err();
+    let api = err.api_error().unwrap();
+    assert_eq!(api.status(), StatusCode::BAD_REQUEST);
+    assert!(api.body().starts_with("PRIVATE-MARKER"));
+    assert!(api.body().len() <= 4 * 1024);
+    let err = t
+        .execute::<ClientInfo>(ApiRequest::get("/padded"), &NoAuth)
+        .await
+        .unwrap_err();
+    let api = err.api_error().unwrap();
+    assert_eq!(api.status(), StatusCode::BAD_REQUEST);
+    assert!(api.description().is_none());
+    assert!(api.body().starts_with(r#"{"errorDescription":"too late"}"#));
+    // A raised limit is for answers that were asked for, not for error pages.
+    let err = t
+        .execute::<ClientInfo>(ApiRequest::get("/bad").max_body(1024 * 1024), &NoAuth)
+        .await
+        .unwrap_err();
+    assert_eq!(err.api_error().unwrap().status(), StatusCode::BAD_REQUEST);
+
+    // The status still decides whether it is repeated.
+    let err = t
+        .execute::<ClientInfo>(ApiRequest::get("/busy"), &NoAuth)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.api_error().unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let seen = server.received_requests().await.unwrap();
+    assert_eq!(seen.iter().filter(|r| r.url.path() == "/busy").count(), 3);
+}
+
+#[tokio::test]
+async fn an_unexpected_2xx_is_an_error_with_the_small_limit() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(202).set_body_bytes(page(200 * 1024)))
+        .mount(&server)
+        .await;
+    let err = transport(&server)
+        .execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap_err();
+    assert_eq!(err.api_error().unwrap().status(), StatusCode::ACCEPTED);
+}
+
+/// What a test server saw of one connection.
+#[derive(Debug)]
+struct Seen {
+    /// Bytes of the body it wrote before it stopped.
+    written: usize,
+    /// A write failed: the client closed the connection (as opposed to the server giving
+    /// up waiting, or running out of body to send).
+    client_hung_up: bool,
+}
+
+/// A TCP server (not wiremock, which sends whole bodies) that answers each request with
+/// the response `serve` writes, and reports on the connection through the channel.
+fn raw_server(
+    serve: impl Fn(&mut TcpStream) -> Seen + Send + Sync + 'static,
+) -> (String, mpsc::Receiver<Seen>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let serve = Arc::new(serve);
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let (serve, tx) = (Arc::clone(&serve), tx.clone());
+            std::thread::spawn(move || {
+                // Wait for the whole request head, then answer.
+                let mut head = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => head.extend_from_slice(buf.get(..n).unwrap_or_default()),
+                    }
+                }
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(10)))
+                    .unwrap();
+                let _ = tx.send(serve(&mut stream));
+            });
+        }
+    });
+    (url, rx)
+}
+
+/// Writes chunks of `chunk` bytes until the client hangs up or `budget` bytes are out.
+fn stream_forever(stream: &mut TcpStream, chunk: usize, budget: usize) -> Seen {
+    let data = vec![b'x'; chunk];
+    let mut written = 0;
+    while written < budget {
+        if stream.write_all(&data).is_err() {
+            return Seen {
+                written,
+                client_hung_up: true,
+            };
+        }
+        written += chunk;
+    }
+    Seen {
+        written,
+        client_hung_up: false,
+    }
+}
+
+const STREAM_BUDGET: usize = 256 * 1024 * 1024;
+
+fn client_for(url: &str) -> Transport {
+    Transport::builder("https://api.monobank.ua")
+        .base_url(url)
+        .retry(fast_retries())
+        .build()
+        .unwrap()
+}
+
+/// The server's report on its one connection. Waits on a blocking thread: the client's
+/// connection task needs the test's runtime to close the socket, and a test thread that
+/// blocks would hold it back.
+async fn report(seen: mpsc::Receiver<Seen>) -> Seen {
+    tokio::task::spawn_blocking(move || seen.recv_timeout(Duration::from_secs(20)))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// The client stopped reading long before the budget and closed the connection.
+fn assert_dropped_early(seen: &Seen, read_cap: usize) {
+    assert!(seen.client_hung_up, "{seen:?}");
+    // The cap plus what the sockets buffer in flight, far from the whole body.
+    assert!(seen.written < read_cap + 48 * 1024 * 1024, "{seen:?}");
+}
+
+#[tokio::test]
+async fn endless_success_body_is_cut_off_and_the_connection_dropped() {
+    // No Content-Length: only reading the body can find out how long it is.
+    let (url, seen) = raw_server(|stream| {
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        stream_forever(stream, 16 * 1024, STREAM_BUDGET)
+    });
+    let started = Instant::now();
+    let err = client_for(&url)
+        .execute_bytes(ApiRequest::get("/x").max_body(1024 * 1024), &NoAuth)
+        .await
+        .unwrap_err();
+    assert_too_large(&err, StatusCode::OK, 1024 * 1024);
+    assert_dropped_early(&report(seen).await, 1024 * 1024);
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[tokio::test]
+async fn endless_chunked_body_is_cut_off_and_the_connection_dropped() {
+    let (url, seen) = raw_server(|stream| {
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+            .unwrap();
+        let mut chunk = b"4000\r\n".to_vec();
+        chunk.extend(std::iter::repeat_n(b'x', 0x4000));
+        chunk.extend_from_slice(b"\r\n");
+        let mut written = 0;
+        while written < STREAM_BUDGET {
+            if stream.write_all(&chunk).is_err() {
+                return Seen {
+                    written,
+                    client_hung_up: true,
+                };
+            }
+            written += 0x4000;
+        }
+        Seen {
+            written,
+            client_hung_up: false,
+        }
+    });
+    let err = client_for(&url)
+        .execute::<serde::de::IgnoredAny>(ApiRequest::get("/x").max_body(1024 * 1024), &NoAuth)
+        .await
+        .unwrap_err();
+    assert_too_large(&err, StatusCode::OK, 1024 * 1024);
+    assert_dropped_early(&report(seen).await, 1024 * 1024);
+}
+
+#[tokio::test]
+async fn a_huge_announced_length_fails_before_the_body_is_read() {
+    let (url, seen) = raw_server(|stream| {
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4294967296\r\n\r\n")
+            .unwrap();
+        // No body at all. A client that waits for one hangs until its own 60 s timeout;
+        // one that goes by the announced length answers at once and hangs up.
+        stream
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        let mut buf = [0u8; 16];
+        let client_hung_up = match stream.read(&mut buf) {
+            Ok(n) => n == 0,
+            Err(e) => !matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ),
+        };
+        Seen {
+            written: 0,
+            client_hung_up,
+        }
+    });
+    let started = Instant::now();
+    let err = client_for(&url)
+        .execute_bytes(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap_err();
+    assert_too_large(&err, StatusCode::OK, 8 * 1024 * 1024);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(report(seen).await.client_hung_up);
+}
+
+#[tokio::test]
+async fn a_huge_announced_length_with_a_body_streaming_is_not_read_either() {
+    let (url, seen) = raw_server(|stream| {
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4294967296\r\n\r\n")
+            .unwrap();
+        stream_forever(stream, 16 * 1024, STREAM_BUDGET)
+    });
+    let err = client_for(&url)
+        .execute_bytes(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap_err();
+    assert_too_large(&err, StatusCode::OK, 8 * 1024 * 1024);
+    // The server stops writing because the client hung up, not because it ran dry.
+    assert_dropped_early(&report(seen).await, 0);
+}
+
+#[tokio::test]
+async fn endless_error_body_is_cut_at_64_kib_and_the_status_decides() {
+    let (url, seen) = raw_server(|stream| {
+        stream
+            .write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n",
+            )
+            .unwrap();
+        stream_forever(stream, 16 * 1024, STREAM_BUDGET)
+    });
+    // `max_body` is for the answer that was asked for, not for this one.
+    let err = client_for(&url)
+        .execute::<ClientInfo>(ApiRequest::get("/x").max_body(1024 * 1024 * 1024), &NoAuth)
+        .await
+        .unwrap_err();
+    let api = err.api_error().unwrap();
+    assert_eq!(api.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(api.body().len(), 4 * 1024);
+    assert_dropped_early(&report(seen).await, 64 * 1024);
+}
+
+#[tokio::test]
+async fn body_split_in_many_chunks_is_counted_across_them() {
+    // 1024 bytes in 16 chunks of 64: exactly at the limit, then one more byte.
+    for (extra, ok) in [(0usize, true), (1, false)] {
+        let (url, _seen) = raw_server(move |stream| {
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                .unwrap();
+            let mut written = 0;
+            for _ in 0..16 {
+                stream.write_all(b"40\r\n").unwrap();
+                stream.write_all(&[b'x'; 64]).unwrap();
+                stream.write_all(b"\r\n").unwrap();
+                written += 64;
+                stream.flush().unwrap();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if extra > 0 {
+                stream.write_all(b"1\r\ny\r\n").unwrap();
+                written += 1;
+            }
+            // A client that has not hung up yet may still close first: the result is
+            // what is asserted, not the end of this connection.
+            let _ = stream.write_all(b"0\r\n\r\n");
+            Seen {
+                written,
+                client_hung_up: false,
+            }
+        });
+        let result = client_for(&url)
+            .execute_bytes(ApiRequest::get("/x").max_body(1024), &NoAuth)
+            .await;
+        match (ok, result) {
+            (true, Ok(response)) => assert_eq!(response.body.len(), 1024),
+            (false, Err(Error::ResponseTooLarge(e))) => assert_eq!(e.limit(), 1024),
+            (_, other) => panic!("extra {extra}: {other:?}"),
+        }
+    }
 }
 
 /// A crate's `Client::builder` made of the shared pieces.
