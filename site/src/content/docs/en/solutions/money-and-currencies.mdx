@@ -51,7 +51,8 @@ Bahraini dinar. Never hard-code a divisor of 100.
 `Currency` wraps the ISO number the bank sends. Every active ISO 4217 currency is a constant
 (`Currency::UAH`). A code that is not in the table is still a valid `Currency`, because the bank
 may send one, so decoding never fails on an unfamiliar currency. Codes ISO has withdrawn
-since 2017 stay as `#[deprecated]` constants, so old statements still decode. `Currency`
+since 2017 stay as `#[deprecated]` constants: using one gives a compiler warning, and decoding
+is not affected. `Currency`
 reads `"UAH"` and `"980"` alike where an API sends text (corp-api does).
 
 ## Add and total money safely

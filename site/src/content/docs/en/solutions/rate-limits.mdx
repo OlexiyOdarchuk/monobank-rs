@@ -1,6 +1,6 @@
 ---
 title: "monobank API rate limits and how to respect them"
-description: "The monobank API rate limits we know, with sources and dates, and how to share one client and one limiter so your Rust program waits instead of getting 429."
+description: "The known monobank API rate limits, with sources and dates, and how to share one client and one limiter so your Rust program waits instead of getting 429."
 sidebar:
   order: 2
   label: "Rate limits"
@@ -12,7 +12,7 @@ import Example from '~/components/Example.astro';
 monobank's limits are tight and mostly per token. The SDK does not hide them: it gives you
 a limiter that makes calls wait their turn, and it says for each call what is known.
 
-## The limits we know
+## Known limits
 
 | Call | Limit | Source |
 |---|---|---|
@@ -45,7 +45,7 @@ What the key is depends on the call, and each call documents it:
 |---|---|
 | Statement | The account id, so each account has its own minute |
 | Jar calls | The jar's id |
-| Client info, set webhook, rates | None: they share one interval |
+| Client info, set webhook, rates | None: the calls of the same client share one interval |
 
 <Example example="monobank/statements#client" />
 

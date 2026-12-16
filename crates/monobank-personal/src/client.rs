@@ -299,8 +299,8 @@ impl Client {
     ///   on.
     /// - Between its own calls it waits the client's
     ///   [`statement_pacing`](ClientBuilder::statement_pacing) (60 s by default), so a
-    ///   year takes 12 calls or more and as many minutes. The calls also go through the
-    ///   client's rate limiter.
+    ///   year takes 12 calls or more and at least 11 minutes of waiting between them.
+    ///   The calls also go through the client's rate limiter.
     ///
     /// `from` and `to` are included, in whole seconds. `to = None` means the moment the
     /// stream is first polled. Nothing is fetched until the stream is polled, at most

@@ -30,14 +30,18 @@ everybody from it.**
 
 ## Cache the rates
 
-The cache uses `tokio::sync::Mutex`, so turn on the `sync` feature of tokio
-(`cargo add tokio --features sync,time`).
+The cache uses `tokio::sync::watch` and a background task, so turn on the `sync` and `time`
+features of tokio (`cargo add tokio --features sync,time,rt-multi-thread,macros`).
 
 <Example example="monobank/rates#cache" />
 
-`RateCache` holds the `Rates` and the moment they were fetched. The lock is held across
-the call to the bank on purpose: if ten requests arrive when the cache has expired, one of
-them calls the bank and the other nine wait for its answer.
+`RateCache::start` fetches the rates once, so a bad network or a blocked address fails at
+start-up, and then a background task asks the bank every 5 minutes. A reader takes the
+latest copy with `latest()` and never waits for the bank, however many readers there are.
+
+If a refresh fails, the previous rates stay and the task logs the error. A `Snapshot` says
+how old its rates are with `age()`: a program that must not convert with rates older than,
+say, an hour checks it and stops instead of using them.
 
 Put one of these in your application state (an `Arc<RateCache>`), not one per request.
 
@@ -86,5 +90,6 @@ count: 100 yen (no decimals) at 0.2824 is 28.24 hryvnias.
 | The table has no rate for the pair | `ConvertError::NoRate` | Show nothing, or say that the rate is unavailable. |
 | The result does not fit 64 bits | `ConvertError::Overflow` | Only for absurd amounts. |
 
-If the cache is empty and the call fails, there is nothing to serve. Decide that in your
-program: a page without a converted price is better than a wrong one.
+If the very first call fails, `RateCache::start` returns the error and there is nothing to
+serve. Decide that in your program: a page without a converted price is better than a wrong
+one.

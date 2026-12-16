@@ -6,8 +6,10 @@
 //
 // It needs only Node (no npm install). What it checks, in SKILL.md and references/*.md:
 //
-// 1. Front matter: `name` is lower-case letters, digits and hyphens, at most 64 characters,
-//    and equals the folder name; `description` is present and at most 1024 characters.
+// 1. Front matter: valid YAML for the small subset a skill uses (an unquoted value with
+//    `: ` in it is rejected, as real loaders reject it; a self-test keeps the checker honest);
+//    `name` is lower-case letters, digits and hyphens, at most 64 characters, and equals the
+//    folder name; `description` is present and at most 1024 characters.
 // 2. Every ```rust block is introduced by `<!-- example: crate/file#region -->` and holds
 //    exactly that region of crates/<crate>/examples/<file>.rs (the files CI compiles, and the
 //    same regions the site shows). So code in the skill always builds.
@@ -115,12 +117,60 @@ if (existsSync(refs)) {
   for (const name of readdirSync(refs).sort()) if (name.endsWith('.md')) files.push(join(refs, name));
 }
 
-function checkFrontMatter(file, text) {
+/**
+ * Reads the front matter the way a YAML parser would for the small subset a skill uses
+ * (`key: value` lines, quoted or plain scalars, `>` and `|` blocks) and reports what such a
+ * parser rejects. A plain value must not contain `: ` or ` #`, which is how
+ * `description: Write code for the SDK: exchange rates` breaks real loaders.
+ * @returns {{ fields: Map<string, string>, problems: string[] } | null} null without front matter
+ */
+export function parseFrontMatter(text) {
   const m = /^---\n([\s\S]*?)\n---\n/.exec(text);
-  if (!m) return fail(file, 1, 'SKILL.md must start with YAML front matter');
-  const field = (key) => new RegExp(`^${key}:\\s*(.+)$`, 'm').exec(m[1])?.[1].trim();
-  const name = field('name');
-  const description = field('description');
+  if (!m) return null;
+  const fields = new Map();
+  const problems = [];
+  const lines = m[1].split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.trim() === '' || line.trimStart().startsWith('#')) continue;
+    const entry = /^([A-Za-z_][\w-]*):(?:\s+(.*))?$/.exec(line);
+    if (!entry) {
+      problems.push(`front matter line ${i + 1} is not \`key: value\`: ${line}`);
+      continue;
+    }
+    const [, key, raw = ''] = entry;
+    const value = raw.trim();
+    if (value === '') {
+      fields.set(key, '');
+    } else if (/^[>|][+-]?\d?$/.test(value)) {
+      const block = [];
+      while (i + 1 < lines.length && /^\s+\S|^\s*$/.test(lines[i + 1])) block.push(lines[(i += 1)].trim());
+      fields.set(key, block.join(value.startsWith('>') ? ' ' : '\n').trim());
+    } else if (value.startsWith('"')) {
+      try {
+        fields.set(key, JSON.parse(value));
+      } catch {
+        problems.push(`\`${key}\` is not a valid double-quoted YAML string`);
+      }
+    } else if (value.startsWith("'")) {
+      if (/^'(?:[^']|'')*'$/.test(value)) fields.set(key, value.slice(1, -1).replaceAll("''", "'"));
+      else problems.push(`\`${key}\` is not a valid single-quoted YAML string`);
+    } else {
+      if (/^[[\]{},#&*!%@`]/.test(value)) problems.push(`\`${key}\`: a plain value cannot start with "${value[0]}"; quote it`);
+      else if (/: |:$/.test(value)) problems.push(`\`${key}\`: a plain value cannot contain ": "; quote it (or use \`>-\`)`);
+      else if (/ #/.test(value)) problems.push(`\`${key}\`: a plain value cannot contain " #"; quote it`);
+      fields.set(key, value);
+    }
+  }
+  return { fields, problems };
+}
+
+function checkFrontMatter(file, text) {
+  const parsed = parseFrontMatter(text);
+  if (!parsed) return fail(file, 1, 'SKILL.md must start with YAML front matter');
+  for (const problem of parsed.problems) fail(file, 1, problem);
+  const name = parsed.fields.get('name');
+  const description = parsed.fields.get('description');
   if (!name) fail(file, 1, 'front matter has no `name`');
   else {
     if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) || name.length > 64) fail(file, 1, `bad skill name "${name}"`);
@@ -129,6 +179,35 @@ function checkFrontMatter(file, text) {
   if (!description) fail(file, 1, 'front matter has no `description`');
   else if (description.length > 1024) fail(file, 1, `description is ${description.length} characters (max 1024)`);
 }
+
+/** The checker must reject what a YAML loader rejects; fail loudly if it stops doing so. */
+function selfTest() {
+  const wrap = (body) => `---\nname: monobank\n${body}\n---\n`;
+  const bad = [
+    'description: Write code for the SDK: exchange rates and money',
+    'description: Rates # and money',
+    'description: "Unclosed',
+    'description: *star',
+  ];
+  const good = [
+    'description: "Write code for the SDK: exchange rates and money"',
+    "description: 'Write code for the SDK: it''s fine'",
+    'description: >-\n  Write code for the SDK: exchange rates\n  and money',
+    'description: Plain text with a colon:inside and no space',
+  ];
+  for (const body of bad) {
+    if ((parseFrontMatter(wrap(body))?.problems.length ?? 0) === 0) {
+      throw new Error(`check-skill self-test: this front matter should be rejected but is accepted:\n${body}`);
+    }
+  }
+  for (const body of good) {
+    const parsed = parseFrontMatter(wrap(body));
+    if (!parsed || parsed.problems.length > 0 || !parsed.fields.get('description')) {
+      throw new Error(`check-skill self-test: this front matter should be accepted:\n${body}\n${parsed?.problems.join('\n')}`);
+    }
+  }
+}
+selfTest();
 
 function checkInline(file, lineNo, span) {
   // Environment variables, headers, JSON names, versions, paths and the like are not Rust.

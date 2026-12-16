@@ -21,40 +21,67 @@ the environment (`MONO_TOKEN`), never from the source.
 ## Rates
 
 The bank updates the table at most once in 5 minutes and answers frequent calls with 429, so keep
-the `Rates` for 5 minutes and put a limiter on the client.
+the `Rates` for 5 minutes and put a limiter on the client. The cache below refreshes in one
+background task, readers never wait for the bank, and a failed refresh keeps the old rates
+(each snapshot records when it was fetched, so a reader can refuse rates that are too old).
 
 <!-- example: monobank/rates#cache -->
 ```rust
-/// The bank's rates, shared by the whole program: one call to the bank per 5 minutes,
-/// however many readers there are.
+/// Rates and the moment they were fetched.
+struct Snapshot {
+    fetched_at: Instant,
+    rates: Rates,
+}
+
+impl Snapshot {
+    fn new(rates: Rates) -> Arc<Self> {
+        Arc::new(Self {
+            fetched_at: Instant::now(),
+            rates,
+        })
+    }
+
+    /// How old the rates are. Much more than `REFRESH_EVERY` means refreshes are failing.
+    fn age(&self) -> Duration {
+        self.fetched_at.elapsed()
+    }
+}
+
+/// The bank's rates for the whole program. One background task asks the bank every
+/// 5 minutes; readers take the latest copy and never wait for the bank, so a slow bank
+/// or a failed refresh costs them nothing.
 struct RateCache {
-    client: PublicClient,
-    cached: Mutex<Option<(Instant, Rates)>>,
+    latest: watch::Receiver<Arc<Snapshot>>,
 }
 
 impl RateCache {
     /// The bank updates its table at most once in 5 minutes.
-    const MAX_AGE: Duration = Duration::from_secs(5 * 60);
+    const REFRESH_EVERY: Duration = Duration::from_secs(5 * 60);
 
-    fn new(client: PublicClient) -> Self {
-        Self {
-            client,
-            cached: Mutex::new(None),
-        }
+    /// Fetches once, so that a bad network or a blocked address fails here, at start-up,
+    /// then keeps the rates fresh until the cache is dropped.
+    async fn start(client: PublicClient) -> monobank::Result<Self> {
+        let (publish, latest) = watch::channel(Snapshot::new(client.rates().await?));
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = tokio::time::sleep(Self::REFRESH_EVERY) => {}
+                    () = publish.closed() => return, // every reader is gone
+                }
+                match client.rates().await {
+                    Ok(rates) => {
+                        publish.send_replace(Snapshot::new(rates));
+                    }
+                    // Keep serving the previous rates; `age()` tells readers how old they are.
+                    Err(error) => eprintln!("rates refresh failed, keeping the old ones: {error}"),
+                }
+            }
+        });
+        Ok(Self { latest })
     }
 
-    async fn get(&self) -> monobank::Result<Rates> {
-        // Held across the call on purpose: a second reader waits for the first one's
-        // answer instead of sending its own request.
-        let mut cached = self.cached.lock().await;
-        if let Some((fetched_at, rates)) = cached.as_ref()
-            && fetched_at.elapsed() < Self::MAX_AGE
-        {
-            return Ok(rates.clone());
-        }
-        let fresh = self.client.rates().await?;
-        *cached = Some((Instant::now(), fresh.clone()));
-        Ok(fresh)
+    fn latest(&self) -> Arc<Snapshot> {
+        Arc::clone(&self.latest.borrow())
     }
 }
 ```

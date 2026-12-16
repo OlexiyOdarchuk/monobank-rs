@@ -26,7 +26,7 @@ there for debugging only, behind `ApiError::body()`, and may hold personal data.
 | `Api` | The bank answered with a status the call does not expect. | Ask the `ApiError` (below). |
 | `Transport` | No answer: DNS, connect, TLS, timeout, a broken connection. Rarely: the SDK's HTTP client could not be built (TLS start-up). | Retry later. The SDK has already retried what is safe to repeat. A payment that failed here may have reached the bank: check its status before sending it again. |
 | `Decode` | The bank answered with success, but the body is not what the SDK expects. | Report it as a bug of the SDK: the bank changed its format. Do **not** repeat a payment: it went through. |
-| `ResponseTooLarge` | The answer is bigger than the SDK reads (8 MiB; 64 KiB for an error status). The rest was discarded. | Check the base URL, the proxy and the network. The bank's own answers are far smaller. |
+| `ResponseTooLarge` | A successful answer is bigger than the SDK reads (8 MiB, or the request's own limit). The rest was discarded. An error answer is cut at 64 KiB and still comes back as `Api`. | Check the base URL, the proxy and the network. The bank's own answers are far smaller. |
 | `InvalidRequest` | The SDK refused to send the request: an empty id, a bad header value, an empty token, a period that is not valid. Nothing was sent. | Fix the input. Repeating does not help. |
 | `InsecureUrl` | A base URL (or webhook URL) is plain `http` to a host that is not this machine. | Use `https`. |
 | `Signature` | A webhook did not carry a valid signature. | Answer with an error and do not act on the content. |

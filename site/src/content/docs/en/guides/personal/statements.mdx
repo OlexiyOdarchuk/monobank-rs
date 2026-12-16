@@ -15,8 +15,8 @@ whole year, for a report, a budget app or a ledger. You need a personal token (s
 
 ## Statement limits: 31 days, 500 rows, 60 seconds
 
-`GET /personal/statement/{account}/{from}/{to}` is limited in three ways, and the second
-and third are **not in the bank's spec**:
+`GET /personal/statement/{account}/{from}/{to}` is limited in four ways, and the last two
+are **not in the bank's spec**:
 
 | Limit | Value | Source |
 |---|---|---|
@@ -55,7 +55,7 @@ What `statement_stream(&account.id, from, to)` does:
   rows; the order of rows inside an answer does not matter to it.
 - **Pacing.** Between its own calls it waits 60 seconds (`statement_pacing` on the
   builder; `Duration::ZERO` turns it off, for a test server). A year takes at least 12
-  calls, so at least 12 minutes. Plan for a background job, not a web request.
+  calls, so at least 11 minutes of waiting between them. Plan for a background job, not a web request.
 - **Whole seconds, both ends included.** `to = None` means the moment the stream is first
   polled.
 - **Cheap.** Nothing is fetched until you poll it, at most one answer (500 rows) is held

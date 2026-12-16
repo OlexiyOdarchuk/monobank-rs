@@ -1,6 +1,6 @@
 ---
 name: monobank
-description: Write correct Rust code for the monobank (Ukraine) APIs with the unofficial monobank-rs SDK: exchange rates, public jars, personal accounts and statements, acquiring payments, webhooks, errors, rate limits and money. Use when code calls api.monobank.ua or the acquiring API, handles a monobank webhook or X-Token, or imports a monobank_* crate.
+description: "Write correct Rust code for the monobank (Ukraine) APIs with the unofficial monobank-rs SDK: exchange rates, public jars, personal accounts and statements, acquiring payments, webhooks, errors, rate limits and money. Use when code has `use monobank::` or a monobank_* crate, calls api.monobank.ua or the acquiring API, or handles a monobank webhook or X-Token."
 ---
 
 # monobank-rs
@@ -28,7 +28,7 @@ plus `monobank::types`. Do not add the smaller `monobank-*` crates it is built f
 | Exchange rates, convert amounts (no token) | `personal` | `monobank::personal::PublicClient::rates`, `Rates::convert` |
 | A public jar's balance and goal (no token) | `personal` | `monobank::personal::jar::JarClient::by_long_id` |
 | My accounts, balances, statements (personal token) | `personal` | `Client::client_info`, `Client::statement_stream` |
-| Take card payments (merchant token) | `acquiring` | `monobank::acquiring::Client::create_invoice`, `Client::invoice_status` |
+| Take card payments (merchant token) | `acquiring` | `monobank::acquiring::Client::create_invoice`, `Client::invoice_status`; no reference file here, read the module docs: `cargo doc -p monobank --features acquiring --open` |
 | Money, currencies, merchant categories | always | `monobank::{Money, Currency, Mcc}`, `monobank::types` |
 | Errors, retries, limiter, secrets | always | `monobank::{Error, RetryPolicy, IntervalLimiter, Secret}` |
 

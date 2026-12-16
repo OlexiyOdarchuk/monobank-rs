@@ -21,7 +21,8 @@ cargo add tokio --features macros,rt-multi-thread
 
 The SDK is async and needs a tokio runtime with time and I/O enabled, which
 `#[tokio::main]` gives. TLS is rustls by default; the `native-tls` feature uses the
-system's library instead. rustls builds C code (aws-lc), so you need a C compiler and CMake.
+system's library instead. rustls builds C code (aws-lc), so you need a C compiler; CMake is needed only for special
+builds (FIPS, no assembly, sanitizers).
 
 ## 2. A first call, without a token
 
@@ -47,13 +48,12 @@ The personal API shows your own accounts and statements.
 3. Give it to your program through the environment, never through the source:
 
 ```sh
-export MONO_TOKEN=...      # keep it out of git: add .env to .gitignore
+export MONO_TOKEN=...      # only in your shell: never in the source or in git
 ```
 
-Then read your accounts:
+Then read your accounts: put this in `src/main.rs` and run `cargo run`.
 
-<Example example="monobank/client_info#client" />
-<Example example="monobank/client_info#read" />
+<Example example="monobank/client_info#program" />
 
 The bank allows this call once per 60 seconds, so keep the answer instead of asking
 again. The full guide is [Client info and accounts](/monobank-rs/en/guides/personal/client-info/).

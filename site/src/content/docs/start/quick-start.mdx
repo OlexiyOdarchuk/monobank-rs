@@ -22,7 +22,8 @@ cargo add tokio --features macros,rt-multi-thread
 SDK асинхронний і потребує середовища виконання tokio з увімкненими таймерами та вводом-виводом;
 `#[tokio::main]` це забезпечує. TLS за замовчуванням іде через rustls; feature `native-tls`
 натомість використовує системну бібліотеку. rustls збирає код на C (aws-lc),
-тож потрібні компілятор C і CMake.
+тож потрібен компілятор C; CMake потрібен лише для особливих збірок (FIPS, без асемблера,
+санітайзери).
 
 ## 2. Перший запит без токена
 
@@ -48,13 +49,12 @@ cargo run
 3. Передайте його програмі через середовище, ніколи через вихідний код:
 
 ```sh
-export MONO_TOKEN=...      # не кладіть його в git: додайте .env до .gitignore
+export MONO_TOKEN=...      # лише в оболонці: ніколи в коді чи в git
 ```
 
-Тепер прочитайте свої рахунки:
+Тепер прочитайте свої рахунки: покладіть це в `src/main.rs` і запустіть `cargo run`.
 
-<Example example="monobank/client_info#client" />
-<Example example="monobank/client_info#read" />
+<Example example="monobank/client_info#program" />
 
 Банк дозволяє цей запит раз на 60 секунд, тож зберігайте відповідь, а не питайте знову.
 Повний посібник: [Дані клієнта й рахунки](/monobank-rs/guides/personal/client-info/).

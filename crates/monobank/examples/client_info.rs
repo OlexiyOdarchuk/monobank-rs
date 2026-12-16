@@ -8,6 +8,7 @@
 //! balance of each account and nothing that identifies you: no name, id, IBAN or card
 //! number. Keep it that way in your own programs; logs outlive the accounts.
 
+// region: program
 use monobank::Currency;
 use monobank::personal::Client;
 
@@ -42,3 +43,4 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // endregion
     Ok(())
 }
+// endregion
