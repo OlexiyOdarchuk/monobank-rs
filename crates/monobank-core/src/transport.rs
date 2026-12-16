@@ -360,8 +360,8 @@ struct CappedBody {
 }
 
 /// Reads the body piece by piece and stops as soon as it is past `limit`. The response
-/// is dropped by the caller, and a connection with an unread body is closed, not
-/// returned to the pool.
+/// is dropped on return, and a connection with an unread body is closed, not returned
+/// to the pool.
 ///
 /// The limit is on what the SDK holds, so it also counts a body the HTTP client
 /// decompresses (a client the user passed in may), not only what travels.

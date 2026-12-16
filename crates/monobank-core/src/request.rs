@@ -8,8 +8,9 @@ use crate::error::{Error, Result};
 use crate::id::IdempotencyKey;
 
 /// The most a successful answer may have when the request sets no
-/// [`max_body`](ApiRequest::max_body): 8 MiB. The biggest answers of the JSON endpoints
-/// are statements of a few hundred KiB; a PDF endpoint raises the limit for itself.
+/// [`max_body`](ApiRequest::max_body): 8 MiB. Far above the JSON answers known today (a
+/// personal statement has at most 500 rows); an endpoint that returns a document raises
+/// the limit for itself.
 pub(crate) const DEFAULT_MAX_BODY: usize = 8 * 1024 * 1024;
 
 /// Whether a request may be sent again after a temporary failure.
@@ -190,8 +191,8 @@ impl ApiRequest {
     }
 
     /// Raises (or lowers) the most a successful answer may have, in bytes. Without it
-    /// the limit is 8 MiB, which fits every JSON endpoint; an endpoint that returns a
-    /// document (installment PDFs) sets what it needs.
+    /// the limit is 8 MiB, far above the JSON answers known today; an endpoint that
+    /// returns a document (installment PDFs) sets what it needs.
     ///
     /// Past the limit the call fails with [`Error::ResponseTooLarge`], without the
     /// rest of the body being read, and the connection is dropped. An error answer has
@@ -402,7 +403,7 @@ mod tests {
             ApiRequest::get("/").max_body(1 << 20).max_body,
             Some(1 << 20)
         );
-        // 8 MiB: above every JSON endpoint's biggest answer, far below what could hurt.
+        // 8 MiB: far above the JSON answers known today, far below what could hurt.
         assert_eq!(DEFAULT_MAX_BODY, 8 * 1024 * 1024);
     }
 

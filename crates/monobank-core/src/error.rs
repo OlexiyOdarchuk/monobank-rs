@@ -37,7 +37,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// | [`Api`](Error::Api) | The bank answered with a status the call does not expect. | See [`ApiError`]: its helpers say whether to retry, re-authenticate or show the message. |
 /// | [`Transport`](Error::Transport) | No answer: DNS, connect, TLS, timeout, broken connection. Rarely: the SDK's HTTP client, built on the first request, could not be built (TLS start-up failed). | Retry later. The SDK has already retried requests that are safe to repeat (see [`RetryPolicy`](crate::RetryPolicy)); a payment that failed here may still have reached the bank, so check its status before sending it again. A failed TLS start-up is a problem of the system (certificates, TLS library), not of the network; each call tries again. |
 /// | [`Decode`](Error::Decode) | The bank answered with success, but the body is not what the SDK expects. | Log it and report it as a bug of the SDK: the bank changed its format. Do not repeat a payment: it went through. |
-/// | [`ResponseTooLarge`](Error::ResponseTooLarge) | The answer is bigger than the SDK reads (8 MiB; a call that returns documents has more). The rest was not read and the connection was dropped. | Check the base URL, the proxy and the network: no monobank endpoint answers like this. The request was sent, so a payment may have gone through; check its status before sending it again. |
+/// | [`ResponseTooLarge`](Error::ResponseTooLarge) | The answer is bigger than the SDK reads (8 MiB; a call that returns documents has more). The rest was not read and the connection was dropped. | Check the base URL, the proxy and the network: the bank's answers are far smaller. The request was sent, so a payment may have gone through; check its status before sending it again. |
 /// | [`InvalidRequest`](Error::InvalidRequest) | The SDK refused to send the request (an empty id, a bad header value, an empty token). In theory also: the system's random number generator failed while making an id. | Fix the input; retrying does not help. |
 /// | [`InsecureUrl`](Error::InsecureUrl) | A client was configured with a plain `http://` URL of a host that is not this machine. | Use `https://`, or allow it explicitly with `allow_insecure_base_url(true)`. |
 /// | [`Signature`](Error::Signature) | A webhook or callback did not carry a valid signature. | Answer the sender with an error; do not act on the content. |
@@ -98,7 +98,7 @@ pub enum Error {
 
     /// The answer is larger than the SDK reads, so it stopped, and dropped the
     /// connection. A proxy, a captive portal or a wrong base URL can stream a body
-    /// without end; no monobank endpoint answers with more than the limit. The request
+    /// without end; the bank's own answers are far smaller than the limit. The request
     /// itself reached the host, so this says nothing about whether it did its work.
     #[error(transparent)]
     ResponseTooLarge(ResponseTooLarge),

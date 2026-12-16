@@ -958,7 +958,6 @@ const STREAM_BUDGET: usize = 256 * 1024 * 1024;
 fn client_for(url: &str) -> Transport {
     Transport::builder("https://api.monobank.ua")
         .base_url(url)
-        .unwrap()
         .retry(fast_retries())
         .build()
         .unwrap()
