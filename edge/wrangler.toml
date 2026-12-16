@@ -2,7 +2,7 @@
 # Deployed by hand from this folder with `wrangler deploy`; CI never deploys it.
 name = "monobank-docs"
 main = "src/worker.js"
-compatibility_date = "2026-12-01"
+compatibility_date = "2026-10-01"
 
 # Only the custom domain serves it: no *.workers.dev address and no preview URLs, so the
 # documentation has one address.

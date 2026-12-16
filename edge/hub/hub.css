@@ -1,0 +1,282 @@
+/*
+ * The hub at monobank.ishawyha.dev: the page that leads to the Rust and the Go site.
+ * Colours and fonts are those of the sites (site/theme/tokens.css): warm paper, the ink of
+ * the pictures, Ferris orange for Rust, the gopher's blue for Go. The text colours of the
+ * accents are the readable variants tokens.css derives, written out here as plain hex.
+ * Every text colour keeps at least 4.5:1 on the background it sits on.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  --rust: #f74c00;
+  --go: #61e0ee;
+  --plate: #fbf9f5;
+
+  --bg: #fbf9f5;
+  --bg-raised: #f4f1ea;
+  --hairline: #e1dccf;
+  --text-strong: #14171b;
+  --text: #2c3238;
+  --text-soft: #545a62;
+  --rust-text: #ad411e;
+  --go-text: #006e7c;
+  --focus: #14171b;
+
+  --font: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, 'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141619;
+    --bg-raised: #1b1e22;
+    --hairline: #2b2f35;
+    --text-strong: #f4f1ea;
+    --text: #d3d0c8;
+    --text-soft: #a2a6ac;
+    --rust-text: #ff7e57;
+    --go-text: #61e0ee;
+    --focus: #f4f1ea;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 1.0625rem;
+  line-height: 1.6;
+  font-feature-settings: 'kern', 'liga';
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+a {
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+  border-radius: 0.25rem;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--rust) 28%, transparent);
+}
+
+.page {
+  max-width: 62rem;
+  margin: 0 auto;
+  padding: 1rem 1.25rem 2.5rem;
+}
+
+/* --- Top line: where you are, and the other language ------------------------------ */
+
+.top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  min-height: 2.75rem;
+  font-size: 0.9375rem;
+}
+
+.top .where {
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  color: var(--text-soft);
+}
+
+.top .lang {
+  padding: 0.5rem 0.75rem;
+  margin-right: -0.75rem;
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--hairline);
+  text-underline-offset: 0.25em;
+}
+
+.top .lang:hover {
+  color: var(--text-strong);
+  text-decoration-color: currentColor;
+}
+
+/* --- The picture ------------------------------------------------------------------ */
+
+/* The pictures are drawn in dark ink, so they always sit on paper; in the dark theme the
+   paper becomes a plate. */
+.art {
+  margin: 1rem 0 0;
+  padding: clamp(0.5rem, 2vw, 1.25rem) clamp(0.5rem, 3vw, 2rem);
+  background: var(--plate);
+  border-radius: 1.25rem;
+}
+
+.art svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+@media (prefers-color-scheme: light) {
+  .art {
+    padding-left: 0;
+    padding-right: 0;
+  }
+}
+
+/* --- Heading ---------------------------------------------------------------------- */
+
+.intro {
+  margin: clamp(1.25rem, 4vw, 2.25rem) 0 0;
+  max-width: 44rem;
+}
+
+h1 {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: clamp(2rem, 1.4rem + 3vw, 3.25rem);
+  font-weight: 800;
+  line-height: 1.08;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+.lead {
+  margin: 0.9rem 0 0;
+  font-size: clamp(1.0625rem, 1rem + 0.4vw, 1.1875rem);
+  color: var(--text);
+  text-wrap: pretty;
+}
+
+/* --- The two choices -------------------------------------------------------------- */
+
+.choices {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1rem;
+  margin: 2rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+@media (min-width: 44rem) {
+  .choices {
+    grid-template-columns: 1fr 1fr;
+    gap: 1.25rem;
+  }
+}
+
+.choice {
+  --accent: var(--rust);
+  --accent-text: var(--rust-text);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 1.25rem 1.25rem 1.1rem;
+  border: 1px solid var(--hairline);
+  border-top: 0.375rem solid var(--accent);
+  border-radius: 0.875rem;
+  background: var(--bg-raised);
+  text-decoration: none;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.choice.go {
+  --accent: var(--go);
+  --accent-text: var(--go-text);
+}
+
+.choice:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-raised));
+}
+
+.choice h2 {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: clamp(1.375rem, 1.2rem + 0.8vw, 1.625rem);
+  font-weight: 750;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+}
+
+.choice h2 .lang-name {
+  color: var(--accent-text);
+}
+
+.choice h2 .pkg {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.choice p {
+  margin: 0.5rem 0 1rem;
+  color: var(--text);
+}
+
+.choice .go-to {
+  margin-top: auto;
+  color: var(--accent-text);
+  font-weight: 650;
+}
+
+.choice .go-to::after {
+  content: ' →';
+}
+
+.choice:hover .go-to {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+/* --- Footer ----------------------------------------------------------------------- */
+
+footer {
+  margin-top: 3rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--hairline);
+  color: var(--text-soft);
+  font-size: 0.875rem;
+  line-height: 1.6;
+}
+
+footer p {
+  margin: 0 0 0.5rem;
+}
+
+footer .unofficial {
+  color: var(--text);
+  font-weight: 600;
+}
+
+footer a {
+  color: var(--text);
+  text-underline-offset: 0.2em;
+}
+
+footer a:hover {
+  color: var(--text-strong);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .choice {
+    transition: none;
+  }
+}
