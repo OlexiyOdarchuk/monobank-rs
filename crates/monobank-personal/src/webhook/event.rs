@@ -1,0 +1,246 @@
+//! What the bank sends to the webhook: `{"type": ..., "data": ...}`.
+
+use std::borrow::Cow;
+use std::fmt;
+
+use monobank_core::webhook::{DedupKey, InvalidBody};
+use serde::{Deserialize, Serialize};
+
+use crate::client_info::AccountId;
+use crate::statement::StatementItem;
+
+/// The value of `type` for a transaction.
+const STATEMENT_ITEM: &str = "StatementItem";
+
+/// An event the bank sent to the webhook, from [`parse`] or a
+/// [`Receiver`](super::Receiver).
+///
+/// The spec (`v250818`) documents one type, `StatementItem`: a new transaction on one
+/// of the client's accounts or jars. A transfer between two of the client's own
+/// accounts gives two events, one per account (observed on 2026-12-16). Another type
+/// the bank may add later is [`Unknown`](Self::Unknown), not an error, so a new kind
+/// of event never makes the receiver answer 400.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one event per request, moved once into the handler; a Box would only make matching clumsier"
+)]
+pub enum WebhookEvent {
+    /// `type: "StatementItem"`: a transaction.
+    StatementItem(StatementEvent),
+    /// A `type` the SDK does not know yet, with its `data` as JSON.
+    Unknown(UnknownEvent),
+}
+
+impl WebhookEvent {
+    /// The `type` of the event as the bank sent it, such as `"StatementItem"`.
+    #[must_use]
+    pub fn event_type(&self) -> &str {
+        match self {
+            Self::StatementItem(_) => STATEMENT_ITEM,
+            Self::Unknown(event) => event.event_type(),
+        }
+    }
+
+    /// The transaction, if the event is one.
+    #[must_use]
+    pub fn as_statement_item(&self) -> Option<&StatementEvent> {
+        match self {
+            Self::StatementItem(event) => Some(event),
+            Self::Unknown(_) => None,
+        }
+    }
+}
+
+/// Redeliveries are recognised by the transaction's `id` (as in go-monobank-sdk). An
+/// event without an id, and an [`Unknown`](WebhookEvent::Unknown) one, is always new.
+impl DedupKey for WebhookEvent {
+    fn dedup_key(&self) -> Option<Cow<'_, str>> {
+        match self {
+            Self::StatementItem(event) => Some(Cow::Borrowed(event.statement_item.id.as_str())),
+            Self::Unknown(_) => None,
+        }
+    }
+}
+
+/// A new transaction: the `data` of a `StatementItem` event.
+///
+/// `statement_item` is the row as [`Client::statement`](crate::Client::statement)
+/// gives it; the currency of its `amount` and `balance` is the account's, which is
+/// not in the event (see [`StatementItem`]). `Debug` hides the account id and the
+/// row's personal data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct StatementEvent {
+    /// The account or jar the transaction is on (`account`).
+    pub account: AccountId,
+    /// The transaction (`statementItem`).
+    pub statement_item: StatementItem,
+}
+
+/// An event of a `type` the SDK does not know yet.
+///
+/// `Debug` shows the type only: `data` may hold personal data.
+#[derive(Clone, PartialEq)]
+pub struct UnknownEvent {
+    event_type: String,
+    data: serde_json::Value,
+}
+
+impl UnknownEvent {
+    /// The `type` as the bank sent it.
+    #[must_use]
+    pub fn event_type(&self) -> &str {
+        &self.event_type
+    }
+
+    /// The `data`, or `null` if the event had none.
+    #[must_use]
+    pub fn data(&self) -> &serde_json::Value {
+        &self.data
+    }
+}
+
+impl fmt::Debug for UnknownEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UnknownEvent")
+            .field("event_type", &self.event_type)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Reads an event from the body of a webhook.
+///
+/// It does not check the signature: call it only on a body that
+/// [`verify`](super::verify) accepted, or use [`Receiver`](super::Receiver), which
+/// does both. The body is `{"type": "StatementItem", "data": {"account": "...",
+/// "statementItem": {...}}}` (the spec, `POST /personal/webhook`); another `type` is
+/// kept as [`WebhookEvent::Unknown`].
+///
+/// ```
+/// use monobank_personal::webhook::{WebhookEvent, parse};
+///
+/// let body = r#"{"type":"StatementItem","data":{"account":"kKGVoZuHWzqVoZuH",
+///     "statementItem":{"id":"ZuHWzqkKGVo=","time":1554466347,"description":"Покупка щастя",
+///     "mcc":7997,"originalMcc":7997,"hold":false,"amount":-95000,"operationAmount":-95000,
+///     "currencyCode":980,"commissionRate":0,"cashbackAmount":19000,"balance":10050000}}}"#;
+/// let event = parse(body.as_bytes())?;
+/// let WebhookEvent::StatementItem(event) = event else {
+///     return Ok(());
+/// };
+/// assert_eq!(event.statement_item.amount, -95000);
+/// # Ok::<(), monobank_core::webhook::InvalidBody>(())
+/// ```
+///
+/// # Errors
+///
+/// [`InvalidBody`] if the body is not JSON, has no `type`, or is a `StatementItem`
+/// event of another shape. Its `Display` and `Debug` never quote the body.
+pub fn parse(body: &[u8]) -> Result<WebhookEvent, InvalidBody> {
+    #[derive(Deserialize)]
+    struct Head<'a> {
+        #[serde(rename = "type", borrow)]
+        event_type: Cow<'a, str>,
+    }
+    #[derive(Deserialize)]
+    struct Body<T> {
+        data: T,
+    }
+
+    // Two passes over a body of a few kilobytes: the first finds the type, so the
+    // second reports errors at their place in the body.
+    let head: Head<'_> = serde_json::from_slice(body).map_err(InvalidBody::json)?;
+    if head.event_type == STATEMENT_ITEM {
+        let body: Body<StatementEvent> = serde_json::from_slice(body).map_err(InvalidBody::json)?;
+        Ok(WebhookEvent::StatementItem(body.data))
+    } else {
+        let body: Body<Option<serde_json::Value>> =
+            serde_json::from_slice(body).map_err(InvalidBody::json)?;
+        Ok(WebhookEvent::Unknown(UnknownEvent {
+            event_type: head.event_type.into_owned(),
+            data: body.data.unwrap_or_default(),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use monobank_types::Currency;
+
+    use super::*;
+
+    /// The spec's example of `StatementItem` in the envelope the spec describes.
+    const SPEC_EVENT: &str = r#"{"type":"StatementItem","data":{"account":"kKGVoZuHWzqVoZuH","statementItem":{"id":"ZuHWzqkKGVo=","time":1554466347,"description":"Покупка щастя","mcc":7997,"originalMcc":7997,"hold":false,"amount":-95000,"operationAmount":-95000,"currencyCode":980,"commissionRate":0,"cashbackAmount":19000,"balance":10050000,"comment":"За каву","receiptId":"XXXX-XXXX-XXXX-XXXX","invoiceId":"2103.в.27","counterEdrpou":"3096889974","counterIban":"UA898999980000355639201001404","counterName":"ТОВАРИСТВО З ОБМЕЖЕНОЮ ВІДПОВІДАЛЬНІСТЮ «ВОРОНА»"}}}"#;
+
+    #[test]
+    fn parses_the_spec_example() {
+        let event = parse(SPEC_EVENT.as_bytes()).unwrap();
+        assert_eq!(event.event_type(), "StatementItem");
+        let item = event.as_statement_item().unwrap();
+        assert_eq!(item.account.as_str(), "kKGVoZuHWzqVoZuH");
+        let row = &item.statement_item;
+        assert_eq!(row.id.as_str(), "ZuHWzqkKGVo=");
+        assert_eq!(row.time.as_second(), 1_554_466_347);
+        assert_eq!(row.amount, -95_000);
+        assert_eq!(row.currency_code, Currency::UAH);
+        assert_eq!(row.comment.as_deref(), Some("За каву"));
+        assert_eq!(event.dedup_key().as_deref(), Some("ZuHWzqkKGVo="));
+    }
+
+    #[test]
+    fn debug_hides_personal_data() {
+        let event = parse(SPEC_EVENT.as_bytes()).unwrap();
+        let shown = format!("{event:?}");
+        for private in ["kKGVoZuHWzqVoZuH", "Покупка", "За каву", "ВОРОНА", "XXXX-"]
+        {
+            assert!(!shown.contains(private), "{private} in {shown}");
+        }
+        let unknown = parse(br#"{"type":"Other","data":{"name":"Taras Shevchenko"}}"#).unwrap();
+        let shown = format!("{unknown:?}");
+        assert!(!shown.contains("Taras"), "{shown}");
+        assert!(shown.contains("Other"), "{shown}");
+    }
+
+    #[test]
+    fn unknown_types_are_kept() {
+        let event = parse(br#"{"type":"CardBlocked","data":{"card":"x"}}"#).unwrap();
+        let WebhookEvent::Unknown(unknown) = &event else {
+            panic!("{event:?}");
+        };
+        assert_eq!(unknown.event_type(), "CardBlocked");
+        assert_eq!(unknown.data()["card"], "x");
+        assert_eq!(event.dedup_key(), None);
+        // No data at all is still an event.
+        let event = parse(br#"{"type":"Ping"}"#).unwrap();
+        assert_eq!(event.event_type(), "Ping");
+        // The type is matched exactly.
+        let event = parse(br#"{"type":"statementitem","data":{}}"#).unwrap();
+        assert!(matches!(event, WebhookEvent::Unknown(_)));
+    }
+
+    #[test]
+    fn malformed_bodies_are_errors_without_their_content() {
+        for body in [
+            &b"not json"[..],
+            b"",
+            b"[]",
+            br#"{"data":{}}"#,
+            br#"{"type":"StatementItem"}"#,
+            br#"{"type":"StatementItem","data":{"account":"a"}}"#,
+            br#"{"type":"StatementItem","data":{"account":"a","statementItem":{"id":"Taras Shevchenko"}}}"#,
+            br#"{"type":7}"#,
+        ] {
+            let error = parse(body).unwrap_err();
+            let shown = format!("{error} {error:?}");
+            assert!(!shown.contains("Taras"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn an_escaped_type_is_read() {
+        let event = parse(br#"{"type":"StatementItem","data":{"account":"a","statementItem":{"id":"i","time":1,"mcc":1,"originalMcc":1,"hold":false,"amount":1,"operationAmount":1,"currencyCode":980,"commissionRate":0,"cashbackAmount":0,"balance":1}}}"#).unwrap();
+        assert!(event.as_statement_item().is_some());
+    }
+}

@@ -1,0 +1,138 @@
+//! Receiving the personal API's webhook: the bank's POST for each new transaction.
+//!
+//! 1. Make a [`Receiver`] when the app starts and serve it at an `https` URL: it
+//!    answers the bank's GET with 200 (you do that in your framework, or
+//!    `Receiver::into_router` does, with the `axum` feature) and checks every POST.
+//! 2. Point the webhook there with [`Client::set_webhook`](crate::Client::set_webhook)
+//!    (`POST /personal/webhook`). The bank first sends a GET to the URL and sets the
+//!    webhook only if it gets 200.
+//! 3. For each transaction the bank POSTs `{"type": "StatementItem", "data":
+//!    {"account": ..., "statementItem": ...}}`, a [`WebhookEvent`]. Answer 200 within
+//!    5 s; otherwise it delivers again after 60 and 600 s, and after the third failure
+//!    it switches the webhook off (the spec).
+//!
+//! Signatures: the spec (`v250818`) documents none, but a live check on 2026-12-16
+//! (issue #7) showed every event signed: `X-Key-Id` is the `serverKeyId` of
+//! `GET /bank/sync`, and `X-Sign` is base64 of a raw 64-byte `r||s` ECDSA signature
+//! (secp256k1) over SHA-256 of the exact body; the bank's GET check comes unsigned.
+//! These are observations, not a documented contract. The receiver requires the
+//! signature ([`verify`]), so a stranger who learns the URL cannot make up events.
+//!
+//! The receiver takes the request's [`HeaderMap`] and its body as bytes, which every
+//! framework gives, and returns [`WebhookError`], whose
+//! [`status`](WebhookError::status) is the answer (with the `axum` feature it is an
+//! `IntoResponse`). It is `Clone + Send + Sync + 'static`.
+//!
+//! # axum
+//!
+//! The ready router (feature `axum`):
+//!
+#![cfg_attr(feature = "axum", doc = "```no_run")]
+#![cfg_attr(not(feature = "axum"), doc = "```ignore")]
+//! use monobank_personal::webhook::{Receiver, WebhookEvent};
+//!
+//! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+//! let webhook = Receiver::new().into_router(|event: WebhookEvent| async move {
+//!     if let WebhookEvent::StatementItem(event) = event {
+//!         println!("{} kopiyky", event.statement_item.amount);
+//!     }
+//!     Ok::<_, std::convert::Infallible>(())
+//! });
+//! let app = axum::Router::new().nest("/monobank/webhook", webhook);
+//! # let _ = app;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Or your own handler, with the receiver in the state:
+//!
+#![cfg_attr(feature = "axum", doc = "```no_run")]
+#![cfg_attr(not(feature = "axum"), doc = "```ignore")]
+//! use axum::body::Bytes;
+//! use axum::extract::{DefaultBodyLimit, State};
+//! use axum::http::{HeaderMap, StatusCode};
+//! use axum::routing::post;
+//! use monobank_personal::webhook::{Receiver, WebhookError, WebhookEvent};
+//!
+//! async fn monobank(
+//!     State(receiver): State<Receiver>,
+//!     headers: HeaderMap,
+//!     body: Bytes,
+//! ) -> Result<StatusCode, WebhookError> {
+//!     receiver
+//!         .handle(&headers, &body, |event| async move {
+//!             if let WebhookEvent::StatementItem(event) = event {
+//!                 println!("{} kopiyky", event.statement_item.amount);
+//!             }
+//!             Ok::<_, std::convert::Infallible>(())
+//!         })
+//!         .await?;
+//!     Ok(StatusCode::OK)
+//! }
+//!
+//! let app: axum::Router = axum::Router::new()
+//!     .route("/monobank/webhook", post(monobank).get(async || StatusCode::OK))
+//!     .layer(DefaultBodyLimit::max(monobank_personal::webhook::DEFAULT_MAX_BODY_BYTES))
+//!     .with_state(Receiver::new());
+//! # let _ = app;
+//! ```
+//!
+//! # Laravel for Rust
+//!
+//! [Laravel for Rust](https://laravel.com/rust/docs) runs on axum 0.8, http 1 and tokio
+//! 1, as the SDK does. Register the receiver once (`app.instance(Receiver::new())` in
+//! `src/app.rs`), route the URL in a route file without the `web` group (no session,
+//! no CSRF check), and give the receiver `request.headers()` and `request.content()`,
+//! the body as sent. With the `axum` feature `WebhookError` is a response. Not compiled
+//! here (it needs the `laravel` crate):
+//!
+//! ```ignore
+//! // src/routes/webhooks.rs, registered with `routing.routes(routes::webhooks::routes)`
+//! use laravel::http::StatusCode;
+//! use laravel::prelude::*;
+//! use monobank_personal::webhook::{Receiver, WebhookError, WebhookEvent};
+//!
+//! pub fn routes(route: &mut Router) {
+//!     route.get("/monobank/webhook", async || StatusCode::OK);
+//!     route.post("/monobank/webhook", monobank);
+//! }
+//!
+//! async fn monobank(
+//!     receiver: Inject<Receiver>,
+//!     request: Request,
+//! ) -> Result<StatusCode, WebhookError> {
+//!     let body = request.content().unwrap_or_default();
+//!     receiver
+//!         .handle(request.headers(), &body, |event| async move {
+//!             if let WebhookEvent::StatementItem(event) = event {
+//!                 tracing::info!(amount = event.statement_item.amount, "monobank");
+//!             }
+//!             Ok::<_, std::convert::Infallible>(())
+//!         })
+//!         .await?;
+//!     Ok(StatusCode::OK)
+//! }
+//! ```
+//!
+//! # Other frameworks, and your own receiver
+//!
+//! Give [`Receiver::handle`] or [`Receiver::receive`] the headers and the body bytes,
+//! answer 200 on `Ok` and [`WebhookError::status`] on `Err`, and answer GET with 200.
+//! The pieces are public too: [`verify`] checks a signature, [`parse`] reads an event;
+//! the deduper and the errors are re-exported here, and the key cache is in
+//! [`monobank_core::webhook`].
+
+mod event;
+mod receiver;
+mod verify;
+
+pub use event::{StatementEvent, UnknownEvent, WebhookEvent, parse};
+pub use receiver::{DEFAULT_KEY_TIMEOUT, Receiver, ReceiverBuilder};
+pub use verify::verify;
+
+pub use http::HeaderMap;
+pub use monobank_core::SignatureError;
+pub use monobank_core::webhook::{
+    DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL, Deduper, Delivery, InvalidBody,
+    KeyUnavailable, MemoryDeduper, WebhookError,
+};

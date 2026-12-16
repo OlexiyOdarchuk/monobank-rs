@@ -350,7 +350,8 @@ impl<K> KeyCache<K> {
 }
 
 /// The bank's webhook key is not available: none has been fetched yet, and the fetch
-/// failed or is throttled.
+/// failed or is throttled; or (made by a receiver with [`new`](Self::new)) the key a
+/// webhook names could not be had in time.
 ///
 /// A receiver answers it with HTTP 503 (see
 /// [`WebhookError::KeyUnavailable`](super::WebhookError::KeyUnavailable)), so the bank
@@ -363,7 +364,23 @@ pub struct KeyUnavailable {
     source: Option<Arc<Error>>,
 }
 
+impl Default for KeyUnavailable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl KeyUnavailable {
+    /// One without a fetch error, for a receiver that cannot verify now but may later:
+    /// the webhook names a key other than the cached one and the cache would not fetch
+    /// again yet (throttled, or the fetch failed), or the fetch is still running when
+    /// the receiver stops waiting for it. Answered with 503, so the bank delivers the
+    /// webhook again, instead of 401 for a webhook that may be genuine.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::never_fetched()
+    }
+
     fn never_fetched() -> Self {
         Self { source: None }
     }

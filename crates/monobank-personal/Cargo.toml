@@ -14,6 +14,8 @@ readme = "README.md"
 default = ["rustls"]
 rustls = ["monobank-core/rustls"]
 native-tls = ["monobank-core/native-tls"]
+# `Receiver::into_router` and `impl IntoResponse for WebhookError`.
+axum = ["dep:axum", "monobank-core/axum"]
 
 [dependencies]
 monobank-core = { workspace = true }
@@ -26,11 +28,15 @@ base64 = { workspace = true }
 k256 = { workspace = true }
 futures-util = { workspace = true }
 tokio = { workspace = true, features = ["time"] }
+http = { workspace = true }
+axum = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util", "net"] }
 wiremock = { workspace = true }
 proptest = { workspace = true }
+# A real server for the router's tests.
+axum = { workspace = true, features = ["tokio", "http1"] }
 
 [lints]
 workspace = true

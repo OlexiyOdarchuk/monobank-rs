@@ -1,0 +1,535 @@
+//! The receiver: key, signature, body, redeliveries, in one call.
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use http::HeaderMap;
+use k256::ecdsa::VerifyingKey;
+use monobank_core::webhook::{
+    BankKey, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL, Deduper, Delivery, KeyCache,
+    KeyUnavailable, MemoryDeduper, WebhookError, check_body_size, claim, forget, handle_with,
+};
+use monobank_core::{Result, SignatureError};
+
+use super::event::{WebhookEvent, parse};
+use super::verify::XSign;
+use crate::public::PublicClient;
+use crate::server_key::ServerKey;
+
+/// How long a delivery waits for the bank's key unless told otherwise: 3 s.
+///
+/// The bank gives the whole answer 5 s (the spec); the rest is for your handler.
+pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Receives the personal API's webhook events: checks the size and the bank's
+/// signature, reads the event, filters the bank's redeliveries, and says what to
+/// answer.
+///
+/// Set the webhook's URL with [`Client::set_webhook`](crate::Client::set_webhook);
+/// the bank then sends each new transaction as a POST there. Give the receiver the
+/// request's headers and its body **as it came** (the bytes, not re-encoded JSON):
+///
+/// - [`handle`](Self::handle) runs your closure on a new event; if the closure fails,
+///   the event is forgotten and the answer is 500, so the bank's redelivery is
+///   processed. The main way in.
+/// - [`receive`](Self::receive) returns the event for you to process; if that fails,
+///   call [`forget`](Self::forget) before answering, or the redelivery is taken for a
+///   duplicate and the event is lost.
+/// - With the `axum` feature, `into_router` gives a ready axum router.
+///
+/// Answer the bank with 200 when they succeed (a duplicate too), and with
+/// [`WebhookError::status`] when they fail. Answer a **GET** to the same URL with 200
+/// and nothing else: the bank sends one, unsigned, to check the URL when the webhook
+/// is set (observed on 2026-12-16), and the spec requires 200.
+///
+/// What the bank does, as observed on 2026-12-16 (issue #7; the spec `v250818`
+/// documents no signature on events): every event is signed, `X-Key-Id` names the key
+/// of `GET /bank/sync`, and `X-Sign` is base64 of a raw `r||s` ECDSA signature over
+/// SHA-256 of the body (see [`verify`](super::verify)). So the signature is
+/// required: an unsigned POST is answered 401.
+///
+/// Every answer other than 200 within 5 s makes the bank deliver the event again after
+/// 60 and 600 s, and after the third failure it switches the webhook off until it is
+/// set again (the spec). That includes 401 and 400, which the bank's own events never
+/// get unless something is wrong.
+///
+/// | Step | Fails with | Status |
+/// |---|---|---|
+/// | The body is at most [`max_body_bytes`](ReceiverBuilder::max_body_bytes) | [`WebhookError::TooLarge`] | 413 |
+/// | `X-Sign` is there and is a signature | [`WebhookError::Signature`] | 401 |
+/// | The bank's key, fetched with `GET /bank/sync` the first time and again when `X-Key-Id` names another key | [`WebhookError::KeyUnavailable`] | 503 |
+/// | The signature matches the body | [`WebhookError::Signature`] | 401 |
+/// | The body is an event | [`WebhookError::InvalidBody`] | 400 |
+/// | The event was not seen before ([`Deduper`]) | [`WebhookError::Deduper`] | 503 |
+/// | Your handler (in `handle`) | [`WebhookError::Handler`] | 500 |
+///
+/// The key: anyone can POST to the URL and name any key id, so the receiver fetches
+/// the key at most once per 30 s ([`min_key_refresh_interval`](ReceiverBuilder::min_key_refresh_interval)),
+/// one fetch at a time, and the fetch is not cancelled when the request that started
+/// it goes away (core's [`KeyCache`]): a stranger can neither make it call the bank
+/// often nor keep it from fetching. A delivery that names a key the receiver could not
+/// get in that time is answered 503, not 401, so the bank tries again a minute later,
+/// when the receiver can fetch. A delivery waits for the key at most
+/// [`key_timeout`](ReceiverBuilder::key_timeout) (3 s), then gets 503; the fetch goes
+/// on for the next one.
+///
+/// The key is always fetched with the receiver's own [`PublicClient`]
+/// (`https://api.monobank.ua` unless you give another with
+/// [`key_client`](ReceiverBuilder::key_client)), never through the client the
+/// webhook was set with: whatever receives or registers events, the key that checks
+/// them comes from the bank.
+///
+/// Redeliveries are recognised by the transaction id with a [`MemoryDeduper`] of the
+/// last 10 000 ids unless you give another [`Deduper`]. It forgets everything when the
+/// process restarts; then a redelivery is processed twice, and an event someone
+/// captured can be replayed (events carry no one-time token). In production use a
+/// persistent one shared by all instances.
+///
+/// Cheap to clone (an [`Arc`] inside); clones share the key and the deduper.
+/// `Send + Sync + 'static`, needs no framework: make one when the app starts and put
+/// it into your framework's state. See the [module docs](super) for axum and Laravel
+/// for Rust.
+///
+/// ```no_run
+/// use monobank_personal::webhook::{Receiver, WebhookEvent};
+///
+/// # async fn run(headers: monobank_personal::webhook::HeaderMap, body: Vec<u8>) {
+/// let receiver = Receiver::new();
+///
+/// // In the POST handler of your framework:
+/// let result = receiver
+///     .handle(&headers, &body, |event| async move {
+///         if let WebhookEvent::StatementItem(event) = event {
+///             println!("{} kopiyky", event.statement_item.amount);
+///         }
+///         Ok::<_, std::io::Error>(())
+///     })
+///     .await;
+/// let status = match result {
+///     Ok(()) => 200,
+///     Err(error) => error.status().as_u16(),
+/// };
+/// # let _ = status;
+/// # }
+/// ```
+#[derive(Clone)]
+#[doc(alias = "webHookUrl")]
+pub struct Receiver {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    keys: KeyCache<ServerKey>,
+    /// Only for `Debug`: the key cache holds its own clone inside the fetch closure.
+    key_client: PublicClient,
+    dedup: Arc<dyn Deduper>,
+    max_body: usize,
+    key_timeout: Duration,
+}
+
+impl Default for Receiver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for Receiver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Receiver")
+            .field("keys", &self.inner.keys)
+            .field("key_client", &self.inner.key_client)
+            .field("max_body_bytes", &self.inner.max_body)
+            .field("key_timeout", &self.inner.key_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Receiver {
+    /// A receiver with the defaults: the key from `https://api.monobank.ua`, a
+    /// [`MemoryDeduper`], a body limit of 1 MiB. Does no I/O: the key is fetched by the
+    /// first delivery.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::from_builder(Self::builder())
+    }
+
+    /// A builder to change the defaults: the deduper, the body limit, the client the
+    /// key is fetched with, how the key is refreshed.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use monobank_personal::webhook::{MemoryDeduper, Receiver};
+    ///
+    /// # fn run() -> monobank_personal::Result<()> {
+    /// let receiver = Receiver::builder()
+    ///     .deduper(Arc::new(MemoryDeduper::with_capacity(50_000)))
+    ///     .max_body_bytes(256 * 1024)
+    ///     .build()?;
+    /// # let _ = receiver;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn builder() -> ReceiverBuilder {
+        ReceiverBuilder {
+            key_client: None,
+            dedup: None,
+            max_body: DEFAULT_MAX_BODY_BYTES,
+            min_refresh: DEFAULT_MIN_REFRESH_INTERVAL,
+            key_timeout: DEFAULT_KEY_TIMEOUT,
+        }
+    }
+
+    fn from_builder(builder: ReceiverBuilder) -> Self {
+        let key_client = builder.key_client.unwrap_or_default();
+        let fetch_client = key_client.clone();
+        let keys = KeyCache::new(move || {
+            let client = fetch_client.clone();
+            Box::pin(async move {
+                let key = client.server_key().await?;
+                let id = key.key_id.as_str().to_owned();
+                Ok(BankKey::new(key).with_id(id))
+            })
+        })
+        .min_refresh_interval(builder.min_refresh);
+        let dedup = builder
+            .dedup
+            .unwrap_or_else(|| Arc::new(MemoryDeduper::new()));
+        Self {
+            inner: Arc::new(Inner {
+                keys,
+                key_client,
+                dedup,
+                max_body: builder.max_body,
+                key_timeout: builder.key_timeout,
+            }),
+        }
+    }
+
+    /// Checks a delivery and runs `handler` on its event, once per event: the main way
+    /// to receive.
+    ///
+    /// `headers` and `body` are those of the bank's POST, the body as it came. Returns
+    /// `Ok` for a new event your handler processed and for a redelivery of one already
+    /// processed (the handler does not run): answer both with 200. If the handler
+    /// fails, the event is forgotten by the deduper and the result is
+    /// [`WebhookError::Handler`] (500), so the bank's redelivery runs the handler
+    /// again. The handler runs inside the request, within the bank's 5 s: put long work
+    /// on a queue.
+    ///
+    /// # Errors
+    ///
+    /// [`WebhookError`]; its [`status`](WebhookError::status) is the answer. See the
+    /// table on [`Receiver`].
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank_personal::webhook::{Receiver, WebhookError, WebhookEvent};
+    ///
+    /// # async fn store(_: &monobank_personal::StatementItem) -> Result<(), std::io::Error> { Ok(()) }
+    /// async fn on_post(
+    ///     receiver: &Receiver,
+    ///     headers: &monobank_personal::webhook::HeaderMap,
+    ///     body: &[u8],
+    /// ) -> Result<(), WebhookError> {
+    ///     receiver
+    ///         .handle(headers, body, |event| async move {
+    ///             match event {
+    ///                 WebhookEvent::StatementItem(event) => store(&event.statement_item).await,
+    ///                 _ => Ok(()), // a type this SDK does not know yet
+    ///             }
+    ///         })
+    ///         .await
+    /// }
+    /// ```
+    pub async fn handle<F, Fut, E>(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        handler: F,
+    ) -> std::result::Result<(), WebhookError>
+    where
+        F: FnOnce(WebhookEvent) -> Fut,
+        Fut: Future<Output = std::result::Result<(), E>>,
+        E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
+    {
+        let event = self.verified_event(headers, body).await?;
+        handle_with(&*self.inner.dedup, event, handler).await
+    }
+
+    /// Checks a delivery and returns its event, for full control over what follows.
+    ///
+    /// [`Delivery::New`] holds a verified event that the deduper has now recorded;
+    /// [`Delivery::Duplicate`] is a redelivery of one already received. Answer both
+    /// with 200. **If processing a new event fails, call [`forget`](Self::forget) with
+    /// it before answering with an error**, or the bank's redelivery comes back as a
+    /// duplicate and the event is lost. [`handle`](Self::handle) does that for you.
+    ///
+    /// # Errors
+    ///
+    /// [`WebhookError`]; its [`status`](WebhookError::status) is the answer. See the
+    /// table on [`Receiver`].
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank_personal::webhook::{Delivery, Receiver, WebhookError};
+    ///
+    /// # async fn save(_: &monobank_personal::webhook::WebhookEvent) -> Result<(), std::io::Error> { Ok(()) }
+    /// async fn on_post(
+    ///     receiver: &Receiver,
+    ///     headers: &monobank_personal::webhook::HeaderMap,
+    ///     body: &[u8],
+    /// ) -> Result<(), WebhookError> {
+    ///     let Delivery::New(event) = receiver.receive(headers, body).await? else {
+    ///         return Ok(()); // a redelivery: already processed
+    ///     };
+    ///     if let Err(error) = save(&event).await {
+    ///         receiver.forget(&event).await?;
+    ///         return Err(WebhookError::handler(error));
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    pub async fn receive(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> std::result::Result<Delivery<WebhookEvent>, WebhookError> {
+        let event = self.verified_event(headers, body).await?;
+        claim(&*self.inner.dedup, event).await
+    }
+
+    /// Forgets an event [`receive`](Self::receive) returned as new, so the bank's
+    /// redelivery of it is processed: call it when processing the event failed.
+    ///
+    /// # Errors
+    ///
+    /// [`WebhookError::Deduper`] if the deduper's store fails; the redelivery is then
+    /// taken for a duplicate.
+    pub async fn forget(&self, event: &WebhookEvent) -> std::result::Result<(), WebhookError> {
+        forget(&*self.inner.dedup, event).await
+    }
+
+    /// The bank's key the receiver holds now, if it has fetched one. Does no I/O.
+    #[must_use]
+    pub fn cached_key(&self) -> Option<ServerKey> {
+        self.inner.keys.cached().map(|key| key.key().clone())
+    }
+
+    /// Size, signature and parsing; everything but the deduper.
+    async fn verified_event(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> std::result::Result<WebhookEvent, WebhookError> {
+        check_body_size(body, self.inner.max_body)?;
+        // Before the key: a request that cannot verify must not cause a fetch.
+        let x_sign = header(headers, "x-sign")?.ok_or(SignatureError::Missing)?;
+        let x_sign = XSign::parse(x_sign)?;
+        let key_id = header(headers, "x-key-id")?;
+        let key = self.key(key_id).await?;
+        if let Err(error) = x_sign.verify(&VerifyingKey::from(&key.key().public_key), body) {
+            // The webhook names a key the receiver does not hold and could not fetch
+            // now (throttled or failed). It may be the bank's after a rotation: 503
+            // makes the bank deliver it again after the throttle, where 401 would only
+            // count towards switching the webhook off.
+            if key_id.is_some_and(|id| key.id() != Some(id)) {
+                return Err(KeyUnavailable::new().into());
+            }
+            return Err(error.into());
+        }
+        // `headers` and `body` are only borrowed: after this point they are still the
+        // bank's exact bytes and its `X-Sign` and `X-Key-Id`, as a relay that forwards
+        // the event unchanged needs them.
+        Ok(parse(body)?)
+    }
+
+    /// The key named `key_id`, or the cached one; waits at most `key_timeout`.
+    async fn key(
+        &self,
+        key_id: Option<&str>,
+    ) -> std::result::Result<Arc<BankKey<ServerKey>>, WebhookError> {
+        let keys = &self.inner.keys;
+        let wait = async {
+            match key_id {
+                Some(id) => keys.refresh_if(id).await,
+                None => keys.get().await,
+            }
+        };
+        // A fetch this delivery stops waiting for stays in the cache, and the next
+        // delivery carries it on.
+        match tokio::time::timeout(self.inner.key_timeout, wait).await {
+            Ok(key) => Ok(key?),
+            Err(_elapsed) => Err(KeyUnavailable::new().into()),
+        }
+    }
+}
+
+/// A header as text: `None` if it is absent or empty.
+fn header<'a>(
+    headers: &'a HeaderMap,
+    name: &str,
+) -> std::result::Result<Option<&'a str>, SignatureError> {
+    match headers.get(name) {
+        None => Ok(None),
+        Some(value) => match value.to_str() {
+            Ok("") => Ok(None),
+            Ok(text) => Ok(Some(text)),
+            Err(_) => Err(SignatureError::Malformed),
+        },
+    }
+}
+
+/// Changes the defaults of a [`Receiver`]; made by [`Receiver::builder`].
+#[must_use]
+pub struct ReceiverBuilder {
+    key_client: Option<PublicClient>,
+    dedup: Option<Arc<dyn Deduper>>,
+    max_body: usize,
+    min_refresh: Duration,
+    key_timeout: Duration,
+}
+
+impl fmt::Debug for ReceiverBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReceiverBuilder")
+            .field("key_client", &self.key_client)
+            .field("max_body_bytes", &self.max_body)
+            .field("min_key_refresh_interval", &self.min_refresh)
+            .field("key_timeout", &self.key_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ReceiverBuilder {
+    /// Where redeliveries are remembered. Default: a [`MemoryDeduper`] of the last
+    /// 10 000 events, lost when the process restarts.
+    ///
+    /// How long an event is remembered is the deduper's choice: the bank redelivers
+    /// within about 11 minutes, so it must hold at least that long. In production,
+    /// and with several instances of the service, give one over a store they share.
+    /// To keep a handle to it, pass an [`Arc`] (it implements [`Deduper`] too).
+    pub fn deduper(mut self, deduper: impl Deduper + 'static) -> Self {
+        self.dedup = Some(Arc::new(deduper));
+        self
+    }
+
+    /// The largest body accepted, in bytes. Default:
+    /// [`DEFAULT_MAX_BODY_BYTES`] (1 MiB); an event is a few kilobytes.
+    ///
+    /// Set the same limit in your framework, so a larger body is refused while it is
+    /// read rather than after; `Receiver::into_router` (feature `axum`) does.
+    pub fn max_body_bytes(mut self, max: usize) -> Self {
+        self.max_body = max;
+        self
+    }
+
+    /// The client the bank's key is fetched with (`GET /bank/sync`). Default:
+    /// [`PublicClient::new`], which asks `https://api.monobank.ua`.
+    ///
+    /// Give one for your own HTTP client (a proxy, timeouts), retries, a rate limiter,
+    /// or a test server. It must reach the bank's own `/bank/sync`: the key decides
+    /// which events are genuine, so never point it at anything that also forwards or
+    /// receives events.
+    pub fn key_client(mut self, client: PublicClient) -> Self {
+        self.key_client = Some(client);
+        self
+    }
+
+    /// The shortest time between two fetches of the key. Default:
+    /// [`DEFAULT_MIN_REFRESH_INTERVAL`] (30 s).
+    ///
+    /// Shorter picks up a new key of the bank sooner, but lets forged requests cause
+    /// more calls to the bank; a delivery that came inside the interval with a new key
+    /// is answered 503 and delivered again a minute later anyway.
+    pub fn min_key_refresh_interval(mut self, interval: Duration) -> Self {
+        self.min_refresh = interval;
+        self
+    }
+
+    /// How long a delivery waits for the key to be fetched before it is answered 503.
+    /// Default: [`DEFAULT_KEY_TIMEOUT`] (3 s). The fetch itself goes on for the next
+    /// delivery.
+    pub fn key_timeout(mut self, timeout: Duration) -> Self {
+        self.key_timeout = timeout;
+        self
+    }
+
+    /// Makes the receiver. Does no I/O: the key is fetched by the first delivery.
+    ///
+    /// # Errors
+    ///
+    /// None of the options above can fail. The `Result` is there for options that
+    /// check a value (such as the URLs of the planned webhook relay), so they can be
+    /// added without changing this call.
+    pub fn build(self) -> Result<Receiver> {
+        Ok(Receiver::from_builder(self))
+    }
+}
+
+#[cfg(feature = "axum")]
+mod with_axum {
+    use axum::Router;
+    use axum::body::Bytes;
+    use axum::extract::DefaultBodyLimit;
+    use axum::routing::get;
+    use http::{HeaderMap, StatusCode};
+
+    use super::Receiver;
+    use crate::webhook::WebhookEvent;
+
+    impl Receiver {
+        /// A ready [`axum::Router`] for the webhook URL: GET answers 200 (the bank's
+        /// check of the URL), POST runs [`handle`](Self::handle) with `handler`.
+        ///
+        /// The route is `/`: mount it where the webhook URL points with
+        /// [`Router::nest`]. Bodies over
+        /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused
+        /// with 413 while they are read. A handler error answers 500 and the event is
+        /// forgotten, so the bank delivers it again; other failures answer
+        /// [`WebhookError::status`](crate::webhook::WebhookError::status) with a short
+        /// fixed text. Other methods get 405.
+        ///
+        /// Needs the `axum` feature.
+        ///
+        /// ```no_run
+        /// use monobank_personal::webhook::{Receiver, WebhookEvent};
+        ///
+        /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+        /// let webhook = Receiver::new().into_router(|event: WebhookEvent| async move {
+        ///     if let Some(event) = event.as_statement_item() {
+        ///         println!("{} kopiyky", event.statement_item.amount);
+        ///     }
+        ///     Ok::<_, std::convert::Infallible>(())
+        /// });
+        /// let app = axum::Router::new().nest("/monobank/webhook", webhook);
+        /// # let _ = app;
+        /// # Ok(())
+        /// # }
+        /// ```
+        pub fn into_router<F, Fut, E>(self, handler: F) -> Router
+        where
+            F: Fn(WebhookEvent) -> Fut + Clone + Send + Sync + 'static,
+            Fut: Future<Output = Result<(), E>> + Send + 'static,
+            E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
+        {
+            let limit = self.inner.max_body;
+            let post = move |headers: HeaderMap, body: Bytes| {
+                let receiver = self.clone();
+                let handler = handler.clone();
+                async move {
+                    receiver
+                        .handle(&headers, &body, handler)
+                        .await
+                        .map(|()| StatusCode::OK)
+                }
+            };
+            Router::new()
+                .route("/", get(async || StatusCode::OK).post(post))
+                .layer(DefaultBodyLimit::max(limit))
+        }
+    }
+}
