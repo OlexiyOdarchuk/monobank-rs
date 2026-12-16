@@ -1,6 +1,6 @@
 ---
 title: Introduction
-description: "What the SDK covers today, which crate does what, and how it relates to the Go SDK."
+description: "What the SDK covers, which crate does what, and how it relates to the Go SDK."
 sidebar:
   order: 1
 counterpart: start/introduction
@@ -17,23 +17,21 @@ documentation is sometimes silent about this and sometimes wrong. The SDK handle
 things for you, and this site says plainly where the bank's own documentation is
 incomplete.
 
-## What works today
+## The crates
 
-:::caution[Status]
-The version is `0.0.0`. Nothing is on crates.io yet, so the
-[Quick start](/monobank-rs/en/start/quick-start/) uses a git dependency. Names can still
-change before `0.1.0`.
-:::
+| Crate | What it does |
+|---|---|
+| [`monobank-types`](https://docs.rs/monobank-types) | `Money`, `Currency` (ISO 4217), `Mcc` and `Category`. No I/O. |
+| [`monobank-core`](https://docs.rs/monobank-core) | HTTP transport, the one `Error` type, retries, rate limiting, `Secret`, webhook building blocks. |
+| [`monobank-personal`](https://docs.rs/monobank-personal) | Public endpoints without a token (rates, the bank's key, jars) and the personal API with a token (accounts, statements, setting the webhook). |
+| [`monobank-acquiring`](https://docs.rs/monobank-acquiring) | The acquiring API: invoices, holds, refunds, receipts, saved cards, subscriptions and more. |
+| [`monobank-corporate`](https://docs.rs/monobank-corporate), [`monobank-business`](https://docs.rs/monobank-business), [`monobank-installment`](https://docs.rs/monobank-installment), [`monobank-openbanking`](https://docs.rs/monobank-openbanking) | Providers API, corp-api for legal entities, Покупка частинами, Open Banking. |
+| [`monobank-testkit`](https://docs.rs/monobank-testkit) | Mock-server helpers, webhook signers, fixtures. |
+| [`monobank`](https://docs.rs/monobank) | One crate that re-exports the others behind features. |
 
-| Crate | What it does | State |
-|---|---|---|
-| `monobank-types` | `Money`, `Currency` (ISO 4217), `Mcc` and `Category`. No I/O. | Ready |
-| `monobank-core` | HTTP transport, the one `Error` type, retries, rate limiting, `Secret`, webhook building blocks. | Ready |
-| `monobank-personal` | Public endpoints without a token (rates, the bank's key, jars) and the personal API with a token (accounts, statements, setting the webhook). | Ready, except the webhook receiver |
-| `monobank-acquiring` | All `/api/merchant` endpoints of acquiring: invoices, holds, refunds, receipts and more. | Endpoints ready; webhooks and guides come next |
-| `monobank-corporate`, `monobank-business`, `monobank-installment`, `monobank-openbanking` | Providers API, corp-api for legal entities, Покупка частинами, Open Banking. | Planned |
-| `monobank-testkit` | Mock-server helpers, webhook signers, fixtures. | Planned |
-| `monobank` | One crate that re-exports the others behind features. | Planned |
+The guides on this site cover the public endpoints and the personal API. For the other
+crates, start from their reference on docs.rs; their guides are added as they are written.
+Rust 1.88 or newer is required.
 
 Start with [Choosing an API](/monobank-rs/en/start/choosing-an-api/) if you are not sure
 which of the bank's APIs you need.
@@ -57,8 +55,8 @@ which of the bank's APIs you need.
 ## The API reference
 
 This site explains how to do things. The reference of every type and method is generated
-from the code, so it cannot drift from it, and it is not copied here. Until the crates are
-published, build it yourself with `cargo doc --open`; afterwards it lives on docs.rs.
+from the code, so it cannot drift from it, and it is not copied here. It lives on
+[docs.rs](https://docs.rs/monobank-personal); offline, `cargo doc --open` builds the same.
 
 ## The Go SDK
 

@@ -16,10 +16,10 @@ you want to do, then by what the bank gives you.
 | Read your own accounts, balances and statements | `Client` in `monobank-personal` | A personal token from <https://api.monobank.ua/> |
 | Get your own transactions pushed to a URL | `Client::set_webhook` in `monobank-personal` | The same token, and an `https` address the bank can reach |
 | Accept card payments in a shop or on a site: invoices, refunds, holds, receipts | `monobank-acquiring` | An acquiring agreement; a merchant token (a test token is in the merchant portal) |
-| Build a service that works with many monobank customers' accounts, with their consent | `monobank-corporate` (planned) | Registration with the bank; a signing key of your own |
-| Work with a business account (a legal entity): payments, statements, payroll | `monobank-business` (planned) | A corp-api token |
-| Offer installments (Покупка частинами) | `monobank-installment` (planned) | A store id and its secret |
-| Build a PSD2 service as a licensed third party | `monobank-openbanking` (planned) | A qualified certificate (QWAC); mTLS |
+| Build a service that works with many monobank customers' accounts, with their consent | `monobank-corporate` | Registration with the bank; a signing key of your own |
+| Work with a business account (a legal entity): payments, statements, payroll | `monobank-business` | A corp-api token |
+| Offer installments (Покупка частинами) | `monobank-installment` | A store id and its secret |
+| Build a PSD2 service as a licensed third party | `monobank-openbanking` | A qualified certificate (QWAC); mTLS |
 
 ## A few rules of thumb
 
@@ -33,8 +33,9 @@ you want to do, then by what the bank gives you.
 - **Jars are an unofficial endpoint.** The bank has not published the jar endpoints in
   its specs. The SDK reads them, and they can change without notice. See
   [Jar progress](/monobank-rs/en/guides/personal/jars/).
-- **The facade crate `monobank` is not ready.** Use the crate of the API you need.
-  Each crate re-exports the types you meet in its calls (`Money`, `Currency`, `Error`).
+- **Use the crate of the API you need.** Each crate re-exports the types you meet in its
+  calls (`Money`, `Currency`, `Error`). The `monobank` crate gathers them behind features
+  when one program uses several APIs.
 
 Each API signs its requests differently: a token header (personal, acquiring,
 corp-api), an ECDSA signature (providers), an HMAC (installments), a client certificate

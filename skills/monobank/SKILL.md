@@ -9,8 +9,8 @@ An unofficial async Rust SDK for the monobank APIs. Not made by monobank. Docs:
 <https://olexiyodarchuk.github.io/monobank-rs/> (`llms.txt` there has every page as text).
 The API reference of each item is `cargo doc` / docs.rs. **Do not guess names: look them up.**
 
-The crates are not on crates.io yet. Depend on the repository:
-`monobank-personal = { git = "https://github.com/OlexiyOdarchuk/monobank-rs" }`.
+Install with `cargo add monobank-personal` (or the crate for your task, below). Reference:
+<https://docs.rs/monobank-personal>.
 
 ## Which crate
 
@@ -23,8 +23,9 @@ The crates are not on crates.io yet. Depend on the repository:
 | Money, currencies, merchant categories | `monobank-types` | `Money`, `Currency`, `Mcc` |
 | Errors, retries, limiter, secrets, webhook parts | `monobank-core` | `Error`, `RetryPolicy`, `IntervalLimiter`, `Secret` |
 
-`monobank-corporate`, `-business`, `-installment`, `-openbanking`, `-testkit` and the `monobank`
-facade are placeholders: say so instead of inventing an API for them.
+This skill covers the crates in the table. For `monobank-corporate`, `-business`, `-installment`,
+`-openbanking`, `-testkit` and the `monobank` facade, read the crate's own docs (`cargo doc`) first and
+use only names you find there: never invent an API for them.
 
 ## Rules that are easy to get wrong
 

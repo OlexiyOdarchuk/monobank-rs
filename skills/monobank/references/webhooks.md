@@ -20,16 +20,16 @@ Rules, whichever framework you use:
    query; `Debug` of the SDK's types shows only its origin. Never log the URL.
 7. A new event field or status must not crash the handler: unknown values are `Unknown(..)`.
 
-## What exists in this release
+## What the SDK gives you
 
 - `Client::set_webhook` (personal): registers your `https` URL; see `personal.md`.
-- `monobank_core::webhook`: the building blocks the receivers are made from. `KeyCache` holds the
+- `monobank_core::webhook`: the building blocks a receiver is made from. `KeyCache` holds the
   bank's public key and refreshes it when `X-Key-Id` changes, at most once per 30 s, so forged
   requests cannot make you call the bank. `Deduper` and `MemoryDeduper` record handled events
   (in-memory state is lost on restart: use your own `Deduper` over a database in production).
   `check_body_size`, `Delivery` and `WebhookError` (its `status()` is the HTTP status to answer:
   signature 401, bad body 400, too large 413, key or deduper unavailable 503, handler failed 500).
-- The ready receivers of `monobank-personal` and `monobank-acquiring` (`handle`, `receive`) are
-  **not in this release**. Do not invent their API. Until they land, build a receiver from the parts
-  above, or tell the user that it is not available yet.
+- Ready-made receivers for a web framework: look in `cargo doc -p monobank-personal` and
+  `cargo doc -p monobank-acquiring` for a `webhook` module before you write one. Use only what you
+  find there. If there is none, build the receiver from the parts above and do not invent an API.
 - Acquiring signs its webhooks with ECDSA (P-256) and has its own bank key (`Client::pubkey`).

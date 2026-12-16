@@ -89,5 +89,5 @@ your accounts and jars to `url`. The rules of the bank, as the SDK documents the
 - The call is not retried. If it fails with `Error::Transport` the webhook may or may not
   be set: read `ClientInfo::web_hook_url` to know.
 
-The receiver for these events, with signature verification, is not part of this release;
-its guide comes with it. Never act on a webhook you did not verify.
+Never act on a webhook you did not verify. The building blocks for that (the bank's key
+with rotation, deduplication, a body-size limit) are in `monobank_core::webhook`.

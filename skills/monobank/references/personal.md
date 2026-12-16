@@ -204,5 +204,4 @@ loop {
 `set_webhook(url)`: the URL must be `https` (plain `http` only to this machine). The bank first
 sends a `GET` that must answer 200, then a `POST` per transaction that must be answered 200 within
 5 s; it retries after 60 s and 600 s and then turns the webhook off (call `set_webhook` again).
-The call is not retried. The receiver that verifies the events is not in this release: see
-`webhooks.md`.
+The call is not retried. Verifying the events you receive: see `webhooks.md`.

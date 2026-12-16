@@ -45,11 +45,11 @@ files, and unpack it into `.claude/skills/` or `.agents/skills/`. It holds one f
 
 ### Keep it current
 
-The command installs the skill from the `main` branch, so it matches the code on `main`. Once
-the library has releases, use the tag of the version you depend on, so the skill and the
-library agree: replace `refs/heads/main` with `refs/tags/v0.1.0` and `monobank-rs-main`
-with `monobank-rs-0.1.0`. To update, delete `.claude/skills/monobank` and run the command
-again, so a file that was removed upstream does not stay.
+The command installs the skill from the `main` branch, so it matches the newest code. To
+match the version of the library you depend on, take the tag of that version instead:
+replace `refs/heads/main` with `refs/tags/v0.1.0` and `monobank-rs-main` with
+`monobank-rs-0.1.0`. To update, delete `.claude/skills/monobank` and run the command again,
+so a file that was removed upstream does not stay.
 
 ### Check what it says
 
@@ -84,8 +84,8 @@ page into their context:
 | [`llms-full.txt`](/monobank-rs/llms-full.txt) | Every page |
 
 They are built from the same pages you read here, so they cannot drift from them. The
-reference of every type and method is generated from the code (`cargo doc`, and docs.rs once
-the crates are published); assistants should read that for names and signatures.
+reference of every type and method is generated from the code (on [docs.rs](https://docs.rs/monobank-personal),
+or `cargo doc` offline); assistants should read that for names and signatures.
 
 ## A few habits that help
 

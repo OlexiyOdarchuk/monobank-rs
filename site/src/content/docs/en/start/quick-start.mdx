@@ -12,21 +12,15 @@ Five minutes to a first answer from the bank. You need Rust 1.88 or newer.
 
 ## 1. Add the crate
 
-:::caution[Not on crates.io yet]
-Until the first release, depend on the repository. When it is published, this becomes
-`cargo add monobank-personal`.
-:::
-
-```toml
-# Cargo.toml
-[dependencies]
-monobank-personal = { git = "https://github.com/OlexiyOdarchuk/monobank-rs" }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```sh
+cargo new monobank-demo && cd monobank-demo
+cargo add monobank-personal
+cargo add tokio --features macros,rt-multi-thread
 ```
 
 The SDK is async and needs a tokio runtime with time and I/O enabled, which
 `#[tokio::main]` gives. TLS is rustls by default; the `native-tls` feature uses the
-system's library instead. rustls builds C code, so you need a C compiler and CMake.
+system's library instead. rustls here uses aws-lc, which builds C code: you need a C compiler, and on some platforms CMake too.
 
 ## 2. A first call, without a token
 
