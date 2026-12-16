@@ -43,6 +43,13 @@ is wrong), and write Rust the Rust way. Never translate Go line by line.
    silently.
 3. Copy exact names (paths, headers, JSON fields, enum values) from the spec, not from
    memory.
+4. Read the Go code you are porting critically: it has bugs and logic errors (a script
+   that drops data and exits 0, check-then-act races, wrong edge cases). Never carry one
+   over: do it right in Rust and list it in the pull request under "Go bugs not carried
+   over" (Go file:line, what was wrong, what the Rust code does instead). A Go bug outside
+   the code you port: list it only. A bug that leaks tokens or personal data, or lets a
+   forged request through, is not written in the pull request: report it privately, as
+   the Go SDK's SECURITY.md says, and write only "one reported privately".
 
 ## Rules
 

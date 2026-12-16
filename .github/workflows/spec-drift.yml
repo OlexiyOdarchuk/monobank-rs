@@ -2,7 +2,7 @@ name: Spec drift
 
 # The SDK follows monobank's published specs; when one changes, the code may silently
 # stop matching the API. Weekly, scripts/spec-drift.py compares the specs' hashes with
-# specs/checksums.json and, on a change, opens an issue (or comments on the open one).
+# specs/checksums.json and, on a change or an error, opens an issue (or comments on the open one).
 on:
   schedule:
     - cron: "41 6 * * 1"
@@ -33,12 +33,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          body=$(printf 'The weekly check found a change in a published spec:\n\n```\n%s\n```\n\nCheck the affected crate against the new spec, then record the pins with `python3 scripts/spec-drift.py --update`.' "$(cat drift.txt)")
+          body=$(printf 'The weekly check found a change in a published spec, or could not download or read one:\n\n```\n%s\n```\n\nCheck the affected crate against the new spec, then record the pins with `python3 scripts/spec-drift.py --update`.' "$(cat drift.txt)")
           open=$(gh issue list --label spec-drift --state open --json number --jq '.[0].number')
           if [ -n "$open" ]; then
             gh issue comment "$open" --body "$body"
           else
-            gh issue create --title "A monobank API spec changed" --label spec-drift --body "$body"
+            gh issue create --title "A monobank API spec changed or could not be checked" --label spec-drift --body "$body"
           fi
       - name: Fail on a change in a pull request
         if: steps.drift.outputs.code != '0' && github.event_name == 'pull_request'
