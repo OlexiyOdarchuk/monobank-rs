@@ -145,6 +145,19 @@ site-search button[data-open-modal] {
   box-sizing: content-box;
 }
 
+/* On a phone the header holds the logo, the switch, search and the menu: the name shrinks to
+   the logo (still read aloud). */
+@media (max-width: 32rem) {
+  .header .title-wrapper .site-title span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
 /* --- Page content ---------------------------------------------------------------- */
 
 .content-panel {
