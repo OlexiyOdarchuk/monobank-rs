@@ -146,9 +146,9 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
     /// [`min_refresh_interval`](Self::min_refresh_interval). An error it returns is
     /// logged and kept for the callers that find no key.
     ///
-    /// Callers that need a fresh key wait while it runs, so give it a timeout: the bank
-    /// waits only a few seconds for an answer to a webhook. The SDK's clients time out
-    /// on their own.
+    /// Callers that need a fresh key wait while it runs, and the bank waits only a few
+    /// seconds for the answer to a webhook. The SDK's own HTTP client gives up after
+    /// 60 seconds; wrap the call in `tokio::time::timeout` for less.
     #[must_use]
     pub fn new<F>(fetch: F) -> Self
     where
