@@ -226,6 +226,32 @@ where `Delivery` is `New(event)` or `Duplicate` and `WebhookError::status()` giv
 HTTP status to answer. With the `axum` feature, `receiver.into_router(handler)` gives a
 ready `axum::Router`. An error from the user's handler answers 500, so the bank retries.
 
+### Fitting into applications and frameworks
+
+The SDK is a library, not a framework: it must drop into axum, [Laravel for
+Rust](https://laravel.com/rust/docs) (`laravel-rust`, built on axum 0.8, http 1 and
+tokio 1, the same stack as ours), actix or a plain tokio program without glue code.
+Rules that make this so:
+
+- Clients and receivers are `Clone + Send + Sync + 'static`, hold no global state, and
+  are built from plain values (`Client::new(token)`), so any configuration system and
+  any service container can make them: in Laravel for Rust,
+  `app.singleton(async |app| Ok(monobank::acquiring::Client::new(&config.token)))`
+  and `Inject<monobank::acquiring::Client>` in a handler.
+- Receivers take `(&http::HeaderMap, &[u8])`: what every framework gives (Laravel for
+  Rust: `request.headers()` and `request.content()`, the body as sent). No receiver needs
+  a framework type.
+- With the `axum` feature, `WebhookError` implements `axum::response::IntoResponse`, so
+  a handler in axum or Laravel for Rust returns it as is; the ready axum `Router` is an
+  extra for plain axum apps.
+- Errors implement `std::error::Error + Send + Sync + 'static`, so they pass through
+  `anyhow`, `thiserror` wrappers and frameworks' own error types.
+- No tokio runtime is started by the SDK and nothing runs in the background, so it
+  behaves the same inside any runtime the application owns.
+
+The facade's guide shows each of these with a complete example (#15); a ready Laravel for
+Rust package (service provider, config section, webhook routes) is its own issue.
+
 ### Security rules
 
 - Plain `http://` base URLs only for loopback, unless `allow_insecure_base_url(true)`.
