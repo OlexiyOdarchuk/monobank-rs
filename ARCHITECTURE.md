@@ -10,7 +10,7 @@ Status: approved by the maintainer on 2026-12-16. Implemented: the transport of
 of `monobank-personal` (#5), its personal API and statement stream (#6), its webhook
 receiver (#7); the `/api/merchant` endpoints and models of `monobank-acquiring` (#10),
 its webhook receiver, polling, basket and reconciliation (#11); the whole of
-`monobank-installment` (#12).
+`monobank-installment` (#12); the corp-api calls of `monobank-business` (#9).
 
 ## What this is
 
@@ -91,7 +91,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 |---|---|
 | `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler on the build machine (CMake only for special builds such as FIPS). |
 | `tokio` (`time`, `sync`) | Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. |
-| `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). |
+| `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). `monobank-business` turns it on too: corp-api sends balances as decimal JSON numbers, and reading their text keeps every digit, where `f64` would not. |
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. |
 | `thiserror` 2 | Error enums. |
 | `http` 1 | `HeaderMap`/`StatusCode` in framework-agnostic webhook APIs. |
@@ -594,8 +594,31 @@ Rust package (service provider, config section, webhook routes) is its own issue
   hex(SHA-1(uncompressed public point)); signature = base64(DER ECDSA(SHA-256(...))).
   Auth pending is HTTP 401 "Request is unauthorized yet": modelled as
   `AuthStatus::Pending`, not an error. Five new endpoints of `v261113`.
-- **business**: every mutating call takes an `IdempotencyKey` (UUID v4); no
-  key, no send. Two new endpoints, and the webhook format, from the current spec.
+- **business**: all 27 calls of spec `1.0.2`. `Idempotency-Key` goes only where the
+  spec has it: `payment/prepare` (any 3 to 256 characters) and both salary registry
+  uploads (`format: uuid`, checked before sending); those calls are repeated with the
+  same key. The other changing calls have no key in the spec and are sent once,
+  except those the spec calls safe to repeat (payslip upload and delete, webhook
+  settings) and the recipient search (a `POST` that reads). The approved line here
+  was "every mutating call takes an `IdempotencyKey`; no key, no send": that departs
+  from the spec, so #9's pull request asks the maintainer. DELETEs of contacts and of
+  a payslip import are never repeated (a repeat after a lost 200 answers 404).
+  Balances are decimal JSON numbers kept as their exact text (`DecimalAmount`, read
+  through `serde_json`'s `RawValue`), never `f64`; requests take `Money` and refuse
+  amounts outside 1..=10 000 000 000 minor units, and salary amounts not in UAH. An
+  empty or `{}` 200 answer to a call that returns an id is a decode error. Ids that
+  the spec types as UUIDs are checked, so a value like `search` cannot turn
+  `/salary-contacts/{id}` into another endpoint. `statement_stream` has no cursor to
+  follow: it narrows the period past each full page of 500, re-asks the boundary
+  second and drops ids it has yielded, reads the order (oldest or newest first) from
+  each answer rather than from `direction` (deprecated), and when 500 or more rows
+  share one second it reads both sides of that second and ends with `PageOverflow`.
+  That `{to}` is inclusive is taken from the spec's example; not yet checked live.
+  `Debug` masks IBANs (country + last 4), tax numbers, documents, names (first
+  letter), card numbers, salary amounts, payment purposes, decline reasons and the
+  webhook URLs' paths and secrets. Payslip calls send `X-Token` though the spec lists
+  none for them. Registering the webhook is implemented; verifying its events
+  (HMAC-SHA256 `X-Bank-Signature`, Bearer token, ±5 min) is not, until a live check.
 - **acquiring**: invoices, holds, QR, wallet/tokens, subscriptions, monopay keys, split,
   T2P, POS, statement, receipts. `poll_invoice` (the only way to see `expired`), basket
   builder with sum checks, statement reconciliation, subscription health
