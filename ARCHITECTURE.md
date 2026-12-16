@@ -152,8 +152,10 @@ transport.execute_bytes(request, &authorizer).await     // PDFs
 
 The `Client::builder` of each crate holds a `TransportBuilder` and gets `http_client`,
 `base_url`, `allow_insecure_base_url`, `retry` and `rate_limiter` from the
-`transport_builder_methods!` macro. These pieces are `#[doc(hidden)]`: users of the SDK
-never call them.
+`transport_builder_methods!` macro. A crate that needs more of the HTTP client (Open
+Banking: the mTLS identity) uses `TransportBuilder::configure_default_client`, which keeps
+the timeouts, the TLS backend and redirects off. These pieces are `#[doc(hidden)]`: users
+of the SDK never call them.
 
 ### Authentication
 

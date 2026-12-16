@@ -250,16 +250,19 @@ impl Transport {
 /// The settings of a [`Transport`], shared by the `Client::builder` of every API crate
 /// (see [`transport_builder_methods!`](crate::transport_builder_methods)).
 #[doc(hidden)]
-#[derive(Clone)]
 #[must_use]
 pub struct TransportBuilder {
     default_base_url: &'static str,
     base_url: Option<Url>,
     allow_insecure: bool,
     http: Option<reqwest::Client>,
+    configure: Vec<ConfigureClient>,
     retry: RetryPolicy,
     limiter: Option<Arc<dyn RateLimiter>>,
 }
+
+type ConfigureClient =
+    Box<dyn FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync>;
 
 impl fmt::Debug for TransportBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -267,6 +270,8 @@ impl fmt::Debug for TransportBuilder {
             .field("default_base_url", &self.default_base_url)
             .field("base_url", &self.base_url.as_ref().map(Url::as_str))
             .field("allow_insecure", &self.allow_insecure)
+            .field("own_http_client", &self.http.is_some())
+            .field("configured_default_client", &!self.configure.is_empty())
             .field("retry", &self.retry)
             .field("rate_limiter", &self.limiter.is_some())
             .finish_non_exhaustive()
@@ -282,9 +287,23 @@ impl TransportBuilder {
             base_url: None,
             allow_insecure: false,
             http: None,
+            configure: Vec::new(),
             retry: RetryPolicy::default(),
             limiter: None,
         }
+    }
+
+    /// Adjusts the SDK's own HTTP client, for what an API crate needs on top of the
+    /// defaults (Open Banking: the mTLS identity). `configure` gets the builder with
+    /// the timeouts and the TLS backend already set; redirects stay off whatever it
+    /// does. Several calls apply in order. Ignored if the user gives their own client
+    /// with `http_client` (then they must add, say, the identity to it themselves).
+    pub fn configure_default_client(
+        mut self,
+        configure: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync + 'static,
+    ) -> Self {
+        self.configure.push(Box::new(configure));
+        self
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods).
@@ -342,7 +361,7 @@ impl TransportBuilder {
         ensure_secure_url(&base_url, self.allow_insecure)?;
         let http = match self.http {
             Some(client) => client,
-            None => default_http_client()?,
+            None => default_http_client(self.configure)?,
         };
         Ok(Transport {
             inner: Arc::new(Inner {
@@ -355,16 +374,20 @@ impl TransportBuilder {
     }
 }
 
-fn default_http_client() -> Result<reqwest::Client> {
+fn default_http_client(configure: Vec<ConfigureClient>) -> Result<reqwest::Client> {
     let builder = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-        // A redirect would carry the token headers to wherever it points; the APIs do
-        // not redirect, so a 3xx comes back as an error instead.
-        .redirect(reqwest::redirect::Policy::none());
+        .timeout(REQUEST_TIMEOUT);
     #[cfg(feature = "native-tls")]
     let builder = builder.tls_backend_native();
-    builder.build().map_err(Error::transport)
+    let builder = configure.into_iter().fold(builder, |b, f| f(b));
+    // Set last, so no adjustment can turn it back on: a redirect would carry the token
+    // headers to wherever it points. The APIs do not redirect; a 3xx comes back as an
+    // error instead.
+    builder
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(Error::transport)
 }
 
 /// Parses a base URL: absolute, `http` or `https`, with a host, and nothing that would
@@ -581,7 +604,8 @@ mod tests {
     fn transport_is_clone_send_sync_static() {
         fn check<T: Clone + Send + Sync + 'static>() {}
         check::<Transport>();
-        check::<TransportBuilder>();
+        fn check_builder<T: Send + Sync + 'static>() {}
+        check_builder::<TransportBuilder>();
     }
 
     #[test]

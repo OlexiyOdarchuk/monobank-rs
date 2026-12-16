@@ -439,6 +439,33 @@ async fn redirects_are_not_followed() {
 }
 
 #[tokio::test]
+async fn configured_default_client_keeps_redirects_off() {
+    let server = MockServer::start().await;
+    Mock::given(path("/x"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/y"))
+        .mount(&server)
+        .await;
+    Mock::given(path("/y"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"name":"moved"}"#))
+        .mount(&server)
+        .await;
+    let t = Transport::builder("https://api.monobank.ua")
+        .base_url(&server.uri())
+        .unwrap()
+        .configure_default_client(|b| b.user_agent("ignored"))
+        // Even an adjustment that asks for redirects does not get them.
+        .configure_default_client(|b| b.redirect(reqwest::redirect::Policy::limited(5)))
+        .build()
+        .unwrap();
+    let err = t
+        .execute::<ClientInfo>(ApiRequest::get("/x"), &token())
+        .await
+        .unwrap_err();
+    assert_eq!(err.api_error().unwrap().status(), StatusCode::FOUND);
+    assert_eq!(requests(&server).await, 1);
+}
+
+#[tokio::test]
 async fn decode_error_keeps_the_body() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
