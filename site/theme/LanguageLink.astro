@@ -2,19 +2,23 @@
 // A link to the same page in the other language. Replaces Starlight's language menu:
 // with two languages a menu is one click too many.
 import config from 'virtual:starlight/user-config';
+import { localeFolder } from './locales.mjs';
 
 const route = Astro.locals.starlightRoute;
-const locale = route.locale ?? Object.keys(config.locales ?? {})[0];
-const otherLocale = Object.keys(config.locales ?? {}).find((code) => code !== locale);
+const keys = Object.keys(config.locales ?? {});
+// `route.locale` is undefined for the default language, which is served at the root.
+const current = route.locale ?? config.defaultLocale.locale ?? 'root';
+const otherKey = keys.find((key) => key !== current);
 const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
-const prefix = `${base}${locale}/`;
 const path = Astro.url.pathname;
-// The same page when the path starts with the locale; the other language's home page
-// on pages outside the language folders (404).
-const href = path.startsWith(prefix)
-  ? `${base}${otherLocale}/${path.slice(prefix.length)}`
-  : `${base}${otherLocale}/`;
-const target = otherLocale ? config.locales?.[otherLocale] : undefined;
+const rest = path.startsWith(base) ? path.slice(base.length) : '';
+// The path below the current language's folder.
+const own = localeFolder(current);
+const page = own ? (rest.startsWith(own) ? rest.slice(own.length) : '') : rest;
+const is404 = /(^|\/)404(\.html|\/)?$/.test(path);
+// The same page; on the 404 page, the other language's home page.
+const href = `${base}${localeFolder(otherKey)}${is404 ? '' : page}`;
+const target = otherKey ? config.locales?.[otherKey] : undefined;
 ---
 
 {

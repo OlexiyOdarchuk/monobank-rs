@@ -2,13 +2,12 @@
 // "Rust | Go": the two sister sites, side by side. The current one is plain text; the
 // other is a link to the same page there when the page has `counterpart` in its front
 // matter, otherwise to that site's home page in the reader's language.
-import { other, sites } from './sites.mjs';
+import { other, pageUrl, sites } from './sites.mjs';
 
 const route = Astro.locals.starlightRoute;
-const locale = route.locale ?? 'en';
-const counterpart = route.entry?.data?.counterpart?.replace(/^\/+|\/+$/g, '');
-const target = sites[other];
-const href = `${target.origin}${target.base}${locale}/${counterpart ? `${counterpart}/` : ''}`;
+const counterpart = route.entry?.data?.counterpart;
+// `route.locale` is undefined for the default language, which is served at the root.
+const href = pageUrl(other, route.locale, counterpart);
 
 const order = ['rust', 'go'];
 const label = Astro.locals.t('sdkSwitch.label');
@@ -22,7 +21,7 @@ const label = Astro.locals.t('sdkSwitch.label');
           {Astro.locals.t(`sdkSwitch.${key}`)}
         </span>
       ) : (
-        <a class="segment" {href} title={Astro.locals.t('sdkSwitch.goTitle')}>
+        <a class="segment" {href} title={Astro.locals.t('sdkSwitch.otherTitle', { name: sites[key].name })}>
           {Astro.locals.t(`sdkSwitch.${key}`)}
         </a>
       ),

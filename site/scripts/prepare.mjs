@@ -4,11 +4,13 @@
 //    the folders the site reads them from. The copies are git-ignored, so the artwork
 //    cannot drift from the original and nobody edits a copy by mistake.
 // 2. Packs skills/monobank into public/monobank-skill.zip (the "Use with AI" page links it).
+// 3. Writes public/llms.txt, llms-full.txt and llms-small.txt from the English pages.
 // The link-preview pictures (public/og-rust.png, public/og-go.png) are committed: they are
 // rendered by hand with `npm run make-og`, because chats and social networks do not read SVG.
 import { copyFile, mkdir, readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildLlms } from './build-llms.mjs';
 import { buildSkillZip } from './build-skill-zip.mjs';
 
 const site = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -28,5 +30,6 @@ for (const target of [join(site, 'public', 'pictures'), join(site, 'src', 'asset
 }
 
 const zipped = await buildSkillZip();
+const llmsPages = await buildLlms();
 const left = (await readdir(brand)).filter((n) => n.endsWith('.svg') && !used.includes(n));
-console.log(`prepare: copied ${used.length} pictures, packed ${zipped} files of the skill (pictures not used here: ${left.join(', ')})`);
+console.log(`prepare: copied ${used.length} pictures, packed ${zipped} files of the skill, wrote llms.txt from ${llmsPages} pages (pictures not used here: ${left.join(', ')})`);

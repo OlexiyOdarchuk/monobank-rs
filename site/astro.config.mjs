@@ -2,10 +2,11 @@
 import starlight from '@astrojs/starlight';
 import { defineConfig } from 'astro/config';
 import starlightLinksValidator from 'starlight-links-validator';
-import starlightLlmsTxt from 'starlight-llms-txt';
-import { sites } from './theme/sites.mjs';
+import { defaultLocale, locales } from './theme/locales.mjs';
+import { other, sites } from './theme/sites.mjs';
 
 const here = sites[sites.current];
+const there = sites[other];
 
 export default defineConfig({
   site: here.origin,
@@ -13,20 +14,16 @@ export default defineConfig({
   trailingSlash: 'always',
   integrations: [
     starlight({
-      title: 'monobank-rs',
+      title: here.title,
       description:
-        'An unofficial async Rust SDK for the monobank APIs: guides, the bank\'s real limits, and an Agent Skill for AI assistants.',
-      logo: { src: './src/assets/brand/rust-courier.svg', alt: '', replacesTitle: false },
-      favicon: '/pictures/rust-courier.svg',
-      defaultLocale: 'en',
-      locales: {
-        en: { label: 'English', lang: 'en' },
-        uk: { label: 'Українська', lang: 'uk' },
-      },
-      social: [
-        { icon: 'github', label: 'GitHub', href: 'https://github.com/OlexiyOdarchuk/monobank-rs' },
-      ],
-      editLink: { baseUrl: 'https://github.com/OlexiyOdarchuk/monobank-rs/edit/main/site/' },
+        'Неофіційний асинхронний Rust SDK для API monobank: посібники, ліміти, які банк справді застосовує, і Agent Skill для ШІ-асистентів.',
+      logo: { src: `./src/assets/brand/${sites.current}-courier.svg`, alt: '', replacesTitle: false },
+      favicon: `/pictures/${sites.current}-courier.svg`,
+      // Ukrainian at the site root, English under en/ (theme/locales.mjs).
+      defaultLocale,
+      locales,
+      social: [{ icon: 'github', label: 'GitHub', href: here.repo }],
+      editLink: { baseUrl: `${here.repo}/edit/main/site/` },
       customCss: ['./theme/tokens.css', './theme/starlight.css'],
       routeMiddleware: './theme/route-data.ts',
       components: {
@@ -55,38 +52,39 @@ export default defineConfig({
         },
       },
       head: [
-        { tag: 'meta', attrs: { property: 'og:image', content: `${here.origin}${here.base}og-${sites.current}.png` } },
         { tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
         { tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
         { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' } },
-        { tag: 'meta', attrs: { name: 'twitter:image', content: `${here.origin}${here.base}og-${sites.current}.png` } },
       ],
+      // The labels are Ukrainian (the default language); English is in `translations`.
       sidebar: [
         {
-          label: 'Start',
-          translations: { uk: 'Початок' },
+          // The page that the two sites share. Its label names this SDK first.
+          slug: 'rust-and-go',
+          label: `${here.name} і ${there.name}`,
+          translations: { en: `${here.name} and ${there.name}` },
+        },
+        {
+          label: 'Початок',
+          translations: { en: 'Start' },
           items: [{ autogenerate: { directory: 'start' } }],
         },
         {
-          label: 'Personal API guides',
-          translations: { uk: 'Посібники: особисте API' },
+          label: 'Посібники: особисте API',
+          translations: { en: 'Personal API guides' },
           items: [{ autogenerate: { directory: 'guides/personal' } }],
         },
         {
-          label: 'Recommended solutions',
-          translations: { uk: 'Рекомендовані рішення' },
+          label: 'Рекомендовані рішення',
+          translations: { en: 'Recommended solutions' },
           items: [{ autogenerate: { directory: 'solutions' } }],
         },
         {
-          label: 'AI assistants',
-          translations: { uk: 'ШІ-асистенти' },
+          label: 'ШІ-асистенти',
+          translations: { en: 'AI assistants' },
           items: [{ slug: 'use-with-ai' }],
         },
-        {
-          label: 'About',
-          translations: { uk: 'Про проєкт' },
-          items: [{ slug: 'rust-and-go' }, { slug: 'about' }],
-        },
+        { slug: 'about' },
       ],
       plugins: [
         starlightLinksValidator({
@@ -98,27 +96,6 @@ export default defineConfig({
             `${here.base}llms-small.txt`,
             `${here.base}monobank-skill.zip`,
           ],
-        }),
-        starlightLlmsTxt({
-          projectName: 'monobank-rs',
-          description:
-            'An unofficial async Rust SDK for the monobank APIs (personal, corporate, corp-api, acquiring, installment, Open Banking). Guides with working code, the bank\'s real limits, and rules for writing correct integrations. Not made by or affiliated with monobank.',
-          details:
-            'The pages are in English; the site also has a Ukrainian version under /uk/. The API reference of every item is generated from the code and lives on docs.rs. An Agent Skill with the same rules is in the repository, in skills/monobank.',
-          optionalLinks: [
-            {
-              label: 'Agent Skill (rules and examples for assistants)',
-              url: 'https://github.com/OlexiyOdarchuk/monobank-rs/tree/main/skills/monobank',
-            },
-            {
-              label: 'Architecture of the SDK',
-              url: 'https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/ARCHITECTURE.md',
-            },
-            { label: 'Repository', url: 'https://github.com/OlexiyOdarchuk/monobank-rs' },
-          ],
-          promote: ['en/index', 'en/start/**', 'en/guides/**', 'en/solutions/**'],
-          demote: ['en/about'],
-          exclude: ['en/about', 'en/rust-and-go'],
         }),
       ],
     }),

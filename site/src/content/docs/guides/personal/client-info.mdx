@@ -10,7 +10,7 @@ counterpart: guides/personal/client-info
 import Example from '~/components/Example.astro';
 
 **Задача:** прочитати власні рахунки та залишки. Потрібен персональний токен із
-[https://api.monobank.ua/](https://api.monobank.ua/); див. [Швидкий старт](/monobank-rs/uk/start/quick-start/).
+[https://api.monobank.ua/](https://api.monobank.ua/); див. [Швидкий старт](/monobank-rs/start/quick-start/).
 
 Токен читає лише рахунки того, хто його створив. Він такий самий чутливий, як пароль:
 тримайте його в середовищі або сховищі секретів, ніколи у вихідному коді й ніколи в логах.
@@ -34,7 +34,7 @@ SDK зберігає його в `Secret`, чий `Debug` друкує `***`.
 | Поле | Що це |
 |---|---|
 | `accounts` | Ваші рахунки: `id`, `balance`, `credit_limit`, `account_type`, `currency_code`, `cashback_type`, `masked_pan`, `iban`. |
-| `jars` | Ваші власні банки (не публічні з [посібника про банки](/monobank-rs/uk/guides/personal/jars/)). |
+| `jars` | Ваші власні банки (не публічні з [посібника про банки](/monobank-rs/guides/personal/jars/)). |
 | `permissions` | Одна літера на кожен дозвіл токена, наприклад `"psfj"`. Специфікація літер не перелічує. |
 | `web_hook_url` | Адреса, на яку банк надсилає ваші операції, якщо її задано. |
 | `managed_clients` | Клієнти, які надали вам як бухгалтерові доступ до своїх рахунків ФОП. |
@@ -59,11 +59,11 @@ SDK зберігає його в `Secret`, чий `Debug` друкує `***`.
 
 - **Один запит на 60 секунд** (специфікація банку). Зберігайте `ClientInfo` і читайте зі
   своєї копії. Якщо щось викликає `client_info()` у циклі, дайте клієнту обмежувач
-  частоти, щоб він чекав, а не падав: див. [Ліміти запитів](/monobank-rs/uk/solutions/rate-limits/).
+  частоти, щоб він чекав, а не падав: див. [Ліміти запитів](/monobank-rs/solutions/rate-limits/).
 - **401 або 403** (`is_unauthorized()`, `is_forbidden()`): токен хибний або відкликаний.
   Повтор не допоможе; отримайте новий токен.
 - **429** (`is_rate_limited()`): запит частіше, ніж раз на 60 секунд.
-- Решту розібрано в [Помилки й повторні спроби](/monobank-rs/uk/solutions/errors-and-retries/).
+- Решту розібрано в [Помилки й повторні спроби](/monobank-rs/solutions/errors-and-retries/).
 
 ## Персональні дані у відповіді
 

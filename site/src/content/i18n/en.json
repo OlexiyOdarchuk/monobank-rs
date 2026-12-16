@@ -2,8 +2,10 @@
   "sdkSwitch.label": "SDK language",
   "sdkSwitch.rust": "Rust",
   "sdkSwitch.go": "Go",
-  "sdkSwitch.goTitle": "The same page for the Go SDK",
+  "sdkSwitch.otherTitle": "Documentation of the {{name}} SDK",
   "languageLink.label": "Language",
   "languageLink.title": "Read this page in Ukrainian",
-  "ogImageAlt": "monobank-rs: Ferris the crab holding a black payment card"
+  "ogImageAlt.rust": "monobank-rs: Ferris the crab holding a black payment card",
+  "ogImageAlt.go": "go-monobank-sdk: the Go gopher holding a black payment card",
+  "ogImageAltPair": "monobank-rs and go-monobank-sdk: Ferris the crab and the Go gopher passing a black payment card"
 }

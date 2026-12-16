@@ -1,24 +1,44 @@
 ---
 title: "monobank SDK for Rust and Go"
-description: "monobank-rs and go-monobank-sdk: two unofficial monobank API SDKs with the same rules and guides, how they relate, and how to switch between their sites."
+description: "monobank-rs and go-monobank-sdk: two unofficial monobank API SDKs with the same rules and guides, how they relate, and which one to pick."
 sidebar:
   order: 1
   label: "Rust and Go"
 counterpart: rust-and-go
+ogImage: pair
 ---
+
+import { Image } from 'astro:assets';
+import Only from '~/components/Only.astro';
+import { sitePath } from '~theme/here.mjs';
+import passing from '~/assets/brand/passing-air.svg';
 
 There are two SDKs for the same bank, and they are meant to be used side by side:
 
+<Only site="rust">
+
 - **monobank-rs**, this one, for Rust.
-- [**go-monobank-sdk**](https://github.com/OlexiyOdarchuk/go-monobank-sdk), for Go. Its documentation site has the same look and
-  the same structure as this one, and the two link to each other.
+- [**go-monobank-sdk**](https://github.com/OlexiyOdarchuk/go-monobank-sdk), for Go.
+
+</Only>
+<Only site="go">
+
+- **go-monobank-sdk**, this one, for Go.
+- [**monobank-rs**](https://github.com/OlexiyOdarchuk/monobank-rs), for Rust.
+
+</Only>
+
+The documentation site of each has the same look and the same structure, and the two link
+to each other.
 
 <figure class="mono-plate">
-  <img src="/monobank-rs/pictures/passing-air.svg" alt="Ferris the crab and the Go gopher pass a black payment card to each other through the air" width="720" />
+  <Image src={passing} alt="Ferris the crab and the Go gopher pass a black payment card to each other through the air" width={720} />
   <figcaption>Ferris and the gopher passing a card.</figcaption>
 </figure>
 
 ## How they relate
+
+<Only site="rust">
 
 monobank-rs is a **rewrite** of go-monobank-sdk (v2.3.0), not a port. The Go code is the
 witness of what the API really does: its quirks, its undocumented behaviour, the places
@@ -26,20 +46,35 @@ where the bank's spec is wrong. The Rust code follows Rust's idioms instead of t
 Go line by line. The Go code also has bugs, and each one found while writing the Rust
 version is fixed in Rust and reported, so the Go SDK can be fixed too.
 
+</Only>
+<Only site="go">
+
+go-monobank-sdk is the **original**. monobank-rs is its rewrite in Rust, not a port: the Go
+code is the witness of what the API really does, and the Rust code follows Rust's idioms.
+A bug found in the Go SDK during the rewrite is fixed here too.
+
+</Only>
+
 What the two share:
 
 - **The same rules.** Money in minor units, every webhook verified, no secrets in logs,
   the limits of each endpoint, retries that never repeat a payment.
 - **The same facts about the bank,** with the date they were checked.
-- **The same Agent Skill, per language.** See [Use with AI](/monobank-rs/en/use-with-ai/).
+- **The same Agent Skill, per language.** See <a href={sitePath('use-with-ai', 'en')}>Use with AI</a>.
 - **The same guides.** A guide that exists on both sites links to its twin.
 
 What differs is what the languages make natural: Rust has `Money` as a type that cannot be
 added to another currency, a `Stream` for statements and an `Error` you `match`; Go has
 its own idioms for the same things.
 
+## Which one to choose
+
+The language of your project decides. Both SDKs cover the same bank APIs under the same
+rules, so what you learn from one holds for the other. A generated map of the endpoints
+will list each call in both SDKs side by side.
+
 ## Move between the sites
 
 The **Rust | Go** switch in the header goes to the same page on the other site when it
-exists, and to the other site's home page otherwise. Both sites have English and Ukrainian
+exists, and to the other site's home page otherwise. Both sites have Ukrainian and English
 versions, and the switch keeps your language.

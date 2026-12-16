@@ -12,6 +12,9 @@ export const collections = {
         // as a path below that site's language folder: `guides/personal/rates`. The
         // "Rust | Go" switch in the header links there; without it, to the home page.
         counterpart: z.string().optional(),
+        // The link-preview picture of this page, when it is not the site's own:
+        // `pair` is og-pair-<language>.png, the two SDKs passing a card.
+        ogImage: z.enum(['pair']).optional(),
       }),
     }),
   }),
@@ -23,11 +26,13 @@ export const collections = {
         'sdkSwitch.label': z.string().optional(),
         'sdkSwitch.rust': z.string().optional(),
         'sdkSwitch.go': z.string().optional(),
-        'sdkSwitch.goTitle': z.string().optional(),
+        'sdkSwitch.otherTitle': z.string().optional(),
         'languageLink.label': z.string().optional(),
         'languageLink.title': z.string().optional(),
         // The alt text of the link-preview picture (og:image:alt).
-        ogImageAlt: z.string().optional(),
+        'ogImageAlt.rust': z.string().optional(),
+        'ogImageAlt.go': z.string().optional(),
+        ogImageAltPair: z.string().optional(),
       }),
     }),
   }),
