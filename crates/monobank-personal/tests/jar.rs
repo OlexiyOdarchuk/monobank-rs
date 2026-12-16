@@ -326,3 +326,15 @@ async fn the_limiter_key_is_the_jar_id() {
         ]
     );
 }
+
+#[test]
+fn builder_debug_hides_credentials_and_queries() {
+    let builder = JarClient::builder()
+        .base_url("https://user:secret@a.example/?token=qval1")
+        .send_base_url("https://user2:secret2@b.example:8443/x?token=qval2");
+    let debug = format!("{builder:?}");
+    assert!(debug.contains("https://a.example") && debug.contains("https://b.example:8443"));
+    for hidden in ["user", "secret", "token", "qval1", "qval2"] {
+        assert!(!debug.contains(hidden), "{hidden} in {debug}");
+    }
+}

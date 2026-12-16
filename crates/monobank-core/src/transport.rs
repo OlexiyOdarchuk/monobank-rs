@@ -350,7 +350,9 @@ impl fmt::Debug for TransportBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TransportBuilder")
             .field("default_base_url", &self.default_base_url)
-            .field("base_url", &self.base_url)
+            // Only the origin: the text is not checked yet and may hold a password or
+            // a query string.
+            .field("base_url", &self.base_url.as_deref().map(url_origin))
             .field("allow_insecure", &self.allow_insecure)
             .field("own_http_client", &self.http.is_some())
             .field("configured_default_client", &!self.configure.is_empty())
@@ -463,6 +465,15 @@ impl TransportBuilder {
             }),
         }
     }
+}
+
+/// The scheme, host and port of `url`, or `<invalid>`: what a `Debug` of a base URL
+/// that is not checked yet may show.
+fn url_origin(url: &str) -> String {
+    Url::parse(url).map_or_else(
+        |_| "<invalid>".to_owned(),
+        |u| u.origin().ascii_serialization(),
+    )
 }
 
 fn default_http_client(configure: &[ConfigureClient]) -> Result<reqwest::Client> {
@@ -723,6 +734,25 @@ mod tests {
             .base_url("not a url")
             .build();
         assert!(matches!(invalid, Err(Error::InvalidRequest(_))));
+    }
+
+    #[test]
+    fn builder_debug_shows_only_the_origin() {
+        let builder = Transport::builder("https://api.monobank.ua")
+            .base_url("https://user:secret@h.example:8443/p?token=abc#frag");
+        let debug = format!("{builder:?}");
+        assert!(debug.contains("https://h.example:8443"), "{debug}");
+        for hidden in ["user", "secret", "token", "abc", "frag", "/p"] {
+            assert!(!debug.contains(hidden), "{hidden} in {debug}");
+        }
+        let invalid = format!(
+            "{:?}",
+            Transport::builder("https://a").base_url("x?token=abc")
+        );
+        assert!(
+            invalid.contains("<invalid>") && !invalid.contains("abc"),
+            "{invalid}"
+        );
     }
 
     #[test]

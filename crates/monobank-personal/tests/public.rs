@@ -189,3 +189,13 @@ fn futures_are_send() {
     check(&jars.by_long_id(&long));
     check(&jars.by_short_id(&short));
 }
+
+#[test]
+fn builder_debug_hides_credentials_and_queries() {
+    let debug = format!(
+        "{:?}",
+        PublicClient::builder().base_url("https://user:secret@h.com/?token=abc")
+    );
+    assert!(debug.contains("https://h.com"), "{debug}");
+    assert!(!debug.contains("secret") && !debug.contains("token") && !debug.contains("user"));
+}

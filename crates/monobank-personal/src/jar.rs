@@ -46,7 +46,7 @@
 
 use std::fmt;
 
-use monobank_core::reqwest::{Method, StatusCode};
+use monobank_core::reqwest::{Method, StatusCode, Url};
 use monobank_core::{
     ApiError, ApiRequest, DecodeError, Error, InvalidRequest, NoAuth, Result, RetryClass,
     Transport, TransportBuilder,
@@ -105,18 +105,16 @@ impl ShortJarId {
         /// `/jar/`, to tell an id from another page of the site.
         const OLD_LINK_ID_LEN: usize = 10;
         let link = link.trim();
-        let rest = match link.split_once("://") {
-            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => rest,
-            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => rest,
+        // The default port of the scheme may be written out; no other port.
+        let (rest, default_port) = match link.split_once("://") {
+            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => (rest, ":443"),
+            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => (rest, ":80"),
             Some(_) => return None,
-            None => link,
+            None => (link, ":443"),
         };
         let (host, path) = rest.split_once('/')?;
         let host = host.to_ascii_lowercase();
-        let host = host
-            .strip_suffix(":443")
-            .or_else(|| host.strip_suffix(":80"))
-            .unwrap_or(&host);
+        let host = host.strip_suffix(default_port).unwrap_or(&host);
         if host != "send.monobank.ua" {
             return None;
         }
@@ -542,11 +540,28 @@ fn decode<T: serde::de::DeserializeOwned>(
 ///
 /// Only [`build`](Self::build) can fail, for a URL that is invalid or plain `http` to
 /// another machine.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[must_use]
 pub struct JarClientBuilder {
     transport: TransportBuilder,
     send_base_url: Option<String>,
+}
+
+impl fmt::Debug for JarClientBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Only the origin: the text is not checked yet and may hold a password or a
+        // query string.
+        let send_origin = self.send_base_url.as_deref().map(|url| {
+            Url::parse(url).map_or_else(
+                |_| "<invalid>".to_owned(),
+                |u| u.origin().ascii_serialization(),
+            )
+        });
+        f.debug_struct("JarClientBuilder")
+            .field("transport", &self.transport)
+            .field("send_base_url", &send_origin)
+            .finish()
+    }
 }
 
 impl JarClientBuilder {
@@ -596,6 +611,7 @@ mod tests {
             "https://send.monobank.ua/jar/3KnuZcZuKz?ref=x#y",
             "HTTPS://SEND.monobank.ua/jar/3KnuZcZuKz",
             "https://send.monobank.ua:443/jar/3KnuZcZuKz",
+            "http://send.monobank.ua:80/jar/3KnuZcZuKz",
             "send.monobank.ua/jar/3KnuZcZuKz",
             "https://send.monobank.ua/3KnuZcZuKz",
             "  http://send.monobank.ua/3KnuZcZuKz ",
@@ -611,6 +627,8 @@ mod tests {
             "https://send.monobank.ua/terms",
             "https://send.monobank.ua/api/handler",
             "https://send.monobank.ua:8443/jar/3KnuZcZuKz",
+            "https://send.monobank.ua:80/jar/3KnuZcZuKz",
+            "http://send.monobank.ua:443/jar/3KnuZcZuKz",
             "ftp://send.monobank.ua/jar/3KnuZcZuKz",
             "https://send.monobank.ua.evil.com/jar/3KnuZcZuKz",
             "https://evil.com/send.monobank.ua/jar/3KnuZcZuKz",
