@@ -28,6 +28,7 @@ k256 = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 wiremock = { workspace = true }
+proptest = { workspace = true }
 
 [lints]
 workspace = true

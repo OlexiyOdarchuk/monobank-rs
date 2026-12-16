@@ -153,8 +153,8 @@ impl PublicClient {
 
 /// Changes the defaults of a [`PublicClient`]; made by [`PublicClient::builder`].
 ///
-/// Only [`base_url`](Self::base_url) and [`build`](Self::build) can fail, for a URL
-/// that is invalid or plain `http` to another machine.
+/// Only [`build`](Self::build) can fail, for a base URL that is invalid or plain
+/// `http` to another machine.
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct PublicClientBuilder {
@@ -169,9 +169,12 @@ impl PublicClientBuilder {
     ///
     /// # Errors
     ///
-    /// [`Error::InsecureUrl`](crate::Error::InsecureUrl) if the base URL is plain
-    /// `http` to a host other than this machine, without
-    /// [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the base URL is not
+    ///   an absolute `http` or `https` URL, or has a user name, password, query or
+    ///   fragment.
+    /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl) if the base URL is plain
+    ///   `http` to a host other than this machine, without
+    ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
     pub fn build(self) -> Result<PublicClient> {
         Ok(PublicClient {
             transport: self.transport.build()?,

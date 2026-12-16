@@ -8,7 +8,7 @@
 
 use monobank_personal::jar::{JarClient, JarStatus, LongJarId, ShortJarId};
 use monobank_personal::reqwest::StatusCode;
-use monobank_personal::{Currency, Error, Money, RetryPolicy};
+use monobank_personal::{Currency, Error, Money, RateLimitContext, RateLimiter, RetryPolicy};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -24,10 +24,8 @@ async fn setup() -> (MockServer, MockServer, JarClient) {
     let api = MockServer::start().await;
     let send = MockServer::start().await;
     let client = JarClient::builder()
-        .base_url(&api.uri())
-        .unwrap()
-        .send_base_url(&send.uri())
-        .unwrap()
+        .base_url(api.uri())
+        .send_base_url(send.uri())
         .retry(RetryPolicy::none())
         .build()
         .unwrap();
@@ -229,8 +227,7 @@ async fn by_short_id_is_retried_although_a_post() {
         .mount(&send)
         .await;
     let client = JarClient::builder()
-        .send_base_url(&send.uri())
-        .unwrap()
+        .send_base_url(send.uri())
         .retry(RetryPolicy::default().base_delay(std::time::Duration::from_millis(1)))
         .build()
         .unwrap();
@@ -242,26 +239,90 @@ async fn by_short_id_is_retried_although_a_post() {
 fn builder_checks_both_urls() {
     let err = JarClient::builder()
         .send_base_url("http://example.com")
-        .unwrap()
         .build()
         .unwrap_err();
     assert!(matches!(err, Error::InsecureUrl(_)), "{err:?}");
-    let err = JarClient::builder().send_base_url("not a url").unwrap_err();
+    let err = JarClient::builder()
+        .send_base_url("not a url")
+        .build()
+        .unwrap_err();
     assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
     let err = JarClient::builder()
         .base_url("http://example.com")
-        .unwrap()
         .build()
         .unwrap_err();
     assert!(matches!(err, Error::InsecureUrl(_)), "{err:?}");
     assert!(
         JarClient::builder()
             .base_url("http://example.com")
-            .unwrap()
             .send_base_url("http://example.org")
-            .unwrap()
             .allow_insecure_base_url(true)
             .build()
             .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn a_tmr_with_status_200_is_rate_limited() {
+    let (_api, send, client) = setup().await;
+    Mock::given(path("/api/handler"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(r#"{"errCode":"TMR","errText":"Too many requests"}"#),
+        )
+        .mount(&send)
+        .await;
+    let err = client.by_short_id(&ShortJarId::new("a")).await.unwrap_err();
+    assert!(err.api_error().unwrap().is_rate_limited());
+}
+
+/// Records the route and key of every call it is asked about.
+#[derive(Default)]
+struct RecordingLimiter(std::sync::Mutex<Vec<(String, Option<String>)>>);
+
+impl RateLimiter for RecordingLimiter {
+    fn acquire<'a>(
+        &'a self,
+        call: RateLimitContext<'a>,
+    ) -> monobank_personal::BoxFuture<'a, monobank_personal::Result<()>> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((call.route().to_owned(), call.key().map(str::to_owned)));
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn the_limiter_key_is_the_jar_id() {
+    let api = MockServer::start().await;
+    let send = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(JAR))
+        .mount(&api)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(PAGE))
+        .mount(&send)
+        .await;
+    let limiter = std::sync::Arc::new(RecordingLimiter::default());
+    let client = JarClient::builder()
+        .base_url(api.uri())
+        .send_base_url(send.uri())
+        .rate_limiter(std::sync::Arc::clone(&limiter))
+        .build()
+        .unwrap();
+    client.by_long_id(&LongJarId::new("long1")).await.unwrap();
+    client
+        .by_short_id(&ShortJarId::new("short1"))
+        .await
+        .unwrap();
+    let calls = limiter.0.lock().unwrap().clone();
+    assert_eq!(
+        calls,
+        [
+            ("/bank/jar/{longJarId}".to_owned(), Some("long1".to_owned())),
+            ("/api/handler".to_owned(), Some("short1".to_owned())),
+        ]
     );
 }

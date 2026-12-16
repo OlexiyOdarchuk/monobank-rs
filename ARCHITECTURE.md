@@ -19,7 +19,7 @@ each one found is fixed in Rust, not carried over, and the pull request lists it
 
 | API | Spec (pinned in `specs/checksums.json`) | Crate |
 |---|---|---|
-| Public: rates, bank key, jars (no token) | api.monobank.ua/docs (`v250818`), community docs for jars | `monobank-personal` |
+| Public: rates, bank key, jars (no token) | api.monobank.ua/docs (`v250818`); jars: no spec, go-monobank-sdk and observed behaviour | `monobank-personal` |
 | Personal Open API (X-Token) + webhooks | api.monobank.ua/docs (`v250818`) | `monobank-personal` |
 | Corporate / providers (ECDSA secp256k1) + monoКЕП | api.monobank.ua/docs/corporate.html (**`v261113`**, Go covers `v260831`) | `monobank-corporate` |
 | corp-api for legal entities | corp-api.monobank.ua (`1.0.2`, revised after Go's check) | `monobank-business` |
@@ -132,7 +132,7 @@ connection pool per client and its clones.
 let client = monobank::personal::Client::new(token);            // defaults
 let client = monobank::personal::Client::builder(token)
     .http_client(my_reqwest_client)        // proxies, timeouts, own TLS
-    .base_url("http://127.0.0.1:9000")?    // tests; plain http only for loopback
+    .base_url("http://127.0.0.1:9000")     // tests; plain http only for loopback
     .retry(RetryPolicy::default())
     .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
     .build()?;
@@ -143,7 +143,9 @@ SDK's HTTP client is built on the first request, once, and shared by all clones;
 build fails (TLS start-up), the call returns `Error::Transport` and the next call tries
 again. Anything else `new` could reject (a token a header cannot carry) is likewise that
 call's `Error::InvalidRequest`. `builder()...build()` returns `Result` only for what the
-user configured explicitly (an invalid or insecure base URL). No runtime is needed to
+user configured explicitly (an invalid or insecure base URL). Setters never fail:
+`base_url` stores the text and `build` checks it, as in reqwest, so a builder chain has
+one `?` (maintainer, 2026-12-16). No runtime is needed to
 make a client. To get a TLS start-up failure when the app starts, not on the first call,
 build the `reqwest::Client` yourself and pass it with `Client::builder(token)
 .http_client(..)`: then nothing is lazy, and the client can share a connection pool with
@@ -226,8 +228,8 @@ path (filled in, no query; only through `path()`, as ids can identify a person),
 truncated to 4 KiB. Open Banking's spec (`2026.11.10`) sends `apiClientMessages`
 (`category`, `code`, `text`), not the Berlin Group `tppMessages`; both are read (first
 message). Helpers: `is_unauthorized()`, `is_forbidden()`, `is_not_found()`,
-`is_rate_limited()`, `is_edge_block()` (AWS edge 403 with an HTML body, which blocks the
-IP for about a day: never retried). `Display` and `Debug` of the errors leave out the
+`is_rate_limited()` (429, or code `TMR`), `is_edge_block()` (AWS edge 403 with an HTML
+body, which blocks the IP for about a day: never retried). `Display` and `Debug` of the errors leave out the
 body and the query string, so logging an error is safe; the body is reachable through
 `ApiError::body()` and `DecodeError::body()`. `DecodeError` is opaque like `ApiError`:
 method, route template, status, serde's category, line and column; serde's own message
@@ -396,9 +398,11 @@ Rust package (service provider, config section, webhook routes) is its own issue
   `/bank/jar`'s `jarId` is the short id of the share link; `send.monobank.ua` sends the
   long id as `extJarId` and the currency as text (`"980"`), and some errors with
   HTTP 200 (read as `ApiError` with status 200). `JarClient` holds two transports
-  made from one `TransportBuilder` (clones share the HTTP client and the limiter).
-  `/bank/jar` is rate-limited too: 429 `TMR` to the second call for one jar within
-  half an hour (observed 2026-12-16).
+  made from one `TransportBuilder`: the clone shares the rate limiter and a client
+  given with `http_client`; without one, each transport builds its own HTTP client.
+  Jar calls give the jar's id as the limiter key. `/bank/jar` answered 429 `TMR` once
+  on 2026-12-16, after two other `/bank/jar` calls about 12 minutes earlier (one for
+  another id); its real limit is not measured yet.
   Webhook signatures: the personal spec (`v250818`) documents no signature on webhook
   events, but a live check (2026-12-16, issue #7) showed every event signed: `X-Key-Id`
   equals `/bank/sync`'s `serverKeyId`, and `X-Sign` is base64 of a raw 64-byte `r||s`
@@ -456,8 +460,9 @@ like code.
 
 Types that explain themselves:
 
-- Newtypes for identifiers (`AccountId`, `InvoiceId`, `OrderId`, ...), so a wrong id
-  does not compile; enums instead of strings and `bool` flags; `Money` instead of bare
+- Newtypes for identifiers (`AccountId`, `InvoiceId`, `OrderId`, ...), made with
+  core's `id_type!` (`#[no_debug]` for an id that is personal data, with a masking
+  `Debug` written by hand), so a wrong id does not compile; enums instead of strings and `bool` flags; `Money` instead of bare
   `i64`; `jiff` types instead of integers for time.
 - Required parameters are arguments or required builder fields: a request that the bank
   would reject for a missing field does not compile.

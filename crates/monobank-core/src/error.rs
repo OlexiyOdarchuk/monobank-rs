@@ -485,11 +485,13 @@ impl ApiError {
         self.0.status == StatusCode::NOT_FOUND
     }
 
-    /// 429: too many requests. Wait [`retry_after`](Self::retry_after) if the bank said
-    /// how long, otherwise the documented interval of the call (personal API: 60 s).
+    /// Too many requests: HTTP 429, or the [`code`](Self::code) `TMR` (the jar
+    /// endpoints use it, and `send.monobank.ua` sends it with HTTP 200 too). Wait
+    /// [`retry_after`](Self::retry_after) if the bank said how long, otherwise the
+    /// documented interval of the call (personal API: 60 s).
     #[must_use]
     pub fn is_rate_limited(&self) -> bool {
-        self.0.status == StatusCode::TOO_MANY_REQUESTS
+        self.0.status == StatusCode::TOO_MANY_REQUESTS || self.0.code.as_deref() == Some("TMR")
     }
 
     /// 403 with an HTML page: the bank's edge (AWS) blocked this IP address, typically
@@ -824,6 +826,18 @@ mod tests {
         assert_eq!(e.retry_after(), Some(Duration::from_secs(7)));
         let e = api_error(429, &[("x-rate-limit-retry-after-seconds", "3")], "");
         assert_eq!(e.retry_after(), Some(Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn tmr_code_is_rate_limited_whatever_the_status() {
+        let e = api_error(
+            200,
+            &[],
+            r#"{"errCode":"TMR","errText":"Too many requests"}"#,
+        );
+        assert!(e.is_rate_limited());
+        assert!(!api_error(200, &[], r#"{"errCode":"NOT_FOUND"}"#).is_rate_limited());
+        assert!(!api_error(400, &[], "").is_rate_limited());
     }
 
     #[test]

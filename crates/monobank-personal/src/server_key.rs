@@ -1,13 +1,10 @@
 //! The bank's public key (`GET /bank/sync`).
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use jiff::Timestamp;
 use monobank_core::serde_helpers;
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Serialize};
 
-use crate::id::id_type;
+use monobank_core::id_type;
 
 id_type! {
     /// The id of the bank's key (`serverKeyId`, a hex string). Webhooks name the key
@@ -23,7 +20,10 @@ id_type! {
 ///
 /// The key is a secp256k1 point; the bank signs webhooks of the personal API with it.
 /// It was checked to be a valid point of the curve when the answer was decoded.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+///
+/// `Serialize` writes the SDK's JSON form (the key as base64 of the uncompressed
+/// point), which `Deserialize` reads back, so the key can be cached.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "SyncInfo")]
 pub struct ServerKey {
@@ -32,7 +32,7 @@ pub struct ServerKey {
     pub key_id: ServerKeyId,
     /// The key (`serverPubKey`: base64 of the uncompressed SEC1 point, 65 bytes
     /// starting with `0x04`; a compressed point would be accepted too).
-    #[serde(rename = "serverPubKey", deserialize_with = "public_key")]
+    #[serde(rename = "serverPubKey", with = "public_key")]
     pub public_key: k256::PublicKey,
     /// The bank's clock when it answered (`serverTimeMsec`, unix milliseconds).
     #[serde(rename = "serverTimeMsec", with = "serde_helpers::unix_millis")]
@@ -40,18 +40,40 @@ pub struct ServerKey {
 }
 
 /// Base64 of a SEC1 point, checked to lie on secp256k1 and not be the identity.
-fn public_key<'de, D: Deserializer<'de>>(deserializer: D) -> Result<k256::PublicKey, D::Error> {
-    // Owned: a JSON string may escape `/` as `\/`, and then it cannot be borrowed.
-    let text = String::deserialize(deserializer)?;
-    let bytes = STANDARD
-        .decode(text.as_bytes())
-        .map_err(|_| D::Error::custom("serverPubKey is not base64"))?;
-    k256::PublicKey::from_sec1_bytes(&bytes)
-        .map_err(|_| D::Error::custom("serverPubKey is not a secp256k1 point"))
+mod public_key {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use k256::elliptic_curve::sec1::ToSec1Point as _;
+
+    use serde::de::Error as _;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    /// Writes base64 of the uncompressed point, as the bank sends it.
+    pub(super) fn serialize<S: Serializer>(
+        key: &k256::PublicKey,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(key.to_sec1_point(false).as_bytes()))
+    }
+
+    /// Reads base64 of a SEC1 point (uncompressed or compressed).
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<k256::PublicKey, D::Error> {
+        // Owned: a JSON string may escape `/` as `\/`, and then it cannot be borrowed.
+        let text = String::deserialize(deserializer)?;
+        let bytes = STANDARD
+            .decode(text.as_bytes())
+            .map_err(|_| D::Error::custom("serverPubKey is not base64"))?;
+        k256::PublicKey::from_sec1_bytes(&bytes)
+            .map_err(|_| D::Error::custom("serverPubKey is not a secp256k1 point"))
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
     use k256::elliptic_curve::sec1::ToSec1Point as _;
 
     use super::*;
@@ -76,6 +98,16 @@ mod tests {
         assert_eq!(key.server_time.as_millisecond(), 1_755_509_467_397);
         let point = key.public_key.to_sec1_point(false);
         assert_eq!(STANDARD.encode(point.as_bytes()), SPEC_KEY);
+    }
+
+    #[test]
+    fn round_trips_through_the_sdk_json_form() {
+        let key: ServerKey = serde_json::from_str(SPEC_EXAMPLE).unwrap();
+        let json = serde_json::to_value(&key).unwrap();
+        assert_eq!(json["serverPubKey"], SPEC_KEY);
+        assert_eq!(json["serverTimeMsec"], 1_755_509_467_397_i64);
+        let back: ServerKey = serde_json::from_value(json).unwrap();
+        assert_eq!(back, key);
     }
 
     #[test]

@@ -15,8 +15,8 @@
 //! of the answers that no one has documented are left out.
 //!
 //! Limits are not published, and both hosts answer HTTP 429 (`errCode` `TMR`) when
-//! called too often; `/bank/jar` refused the second call for one jar within half an
-//! hour (observed). `send.monobank.ua` has tighter limits still (go-monobank-sdk): look
+//! called too often (`/bank/jar` did so once on 2026-12-16; how often is too often was
+//! not measured). `send.monobank.ua` has tighter limits (go-monobank-sdk): look
 //! the long id up by the share link once ([`JarPage::long_jar_id`]), keep it, poll the
 //! balance with [`JarClient::by_long_id`], and cache what you show, as a widget seen by
 //! many people would otherwise call the bank for each of them. A client-side
@@ -54,9 +54,9 @@ use monobank_core::{
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
-use crate::id::id_type;
 use crate::public::API_BASE_URL;
 use crate::redact::Redacted;
+use monobank_core::id_type;
 
 /// Where the share links of jars live.
 const SEND_BASE_URL: &str = "https://send.monobank.ua";
@@ -84,10 +84,12 @@ id_type! {
 
 impl ShortJarId {
     /// Takes the short id out of a share link: `https://send.monobank.ua/jar/3KnuZcZuKz`,
-    /// `send.monobank.ua/3KnuZcZuKz` (older links), with or without a query.
+    /// or `https://send.monobank.ua/3KnuZcZuKz` (older links), with or without a query.
+    /// The scheme and host may be in any case, with the default port.
     ///
-    /// `None` if `link` is not a link of `send.monobank.ua` or the id is not letters and
-    /// digits.
+    /// `None` if `link` is not a jar link of `send.monobank.ua`: another host, another
+    /// page of the site (`/terms`), or an id that is not letters and digits. An older
+    /// link without `/jar/` counts only when its id has the 10 characters of jar ids.
     ///
     /// ```
     /// use monobank_personal::jar::ShortJarId;
@@ -95,25 +97,40 @@ impl ShortJarId {
     /// let id = ShortJarId::from_link("https://send.monobank.ua/jar/3KnuZcZuKz?a=1");
     /// assert_eq!(id, Some(ShortJarId::new("3KnuZcZuKz")));
     /// assert_eq!(ShortJarId::from_link("https://example.com/jar/3KnuZcZuKz"), None);
+    /// assert_eq!(ShortJarId::from_link("https://send.monobank.ua/terms"), None);
     /// ```
     #[must_use]
     pub fn from_link(link: &str) -> Option<Self> {
+        /// The length of every short id seen so far; used only for links without
+        /// `/jar/`, to tell an id from another page of the site.
+        const OLD_LINK_ID_LEN: usize = 10;
         let link = link.trim();
-        let rest = link
-            .strip_prefix("https://")
-            .or_else(|| link.strip_prefix("http://"))
-            .unwrap_or(link);
-        let path = rest.strip_prefix("send.monobank.ua/")?;
-        let path = path.split(['?', '#']).next().unwrap_or_default();
-        let id = path
-            .strip_prefix("jar/")
-            .unwrap_or(path)
-            .trim_end_matches('/');
-        // `jar` alone is the path of a link without an id, not an id.
-        if id.is_empty() || id == "jar" || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        let rest = match link.split_once("://") {
+            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => rest,
+            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => rest,
+            Some(_) => return None,
+            None => link,
+        };
+        let (host, path) = rest.split_once('/')?;
+        let host = host.to_ascii_lowercase();
+        let host = host
+            .strip_suffix(":443")
+            .or_else(|| host.strip_suffix(":80"))
+            .unwrap_or(&host);
+        if host != "send.monobank.ua" {
             return None;
         }
-        Some(Self(id.to_owned()))
+        let path = path.split(['?', '#']).next().unwrap_or_default();
+        let path = path.strip_suffix('/').unwrap_or(path);
+        let id = match path.strip_prefix("jar/") {
+            Some(id) => id,
+            None if path.len() == OLD_LINK_ID_LEN => path,
+            None => return None,
+        };
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return None;
+        }
+        Some(Self::new(id))
     }
 }
 
@@ -129,7 +146,8 @@ monobank_core::string_enum! {
 
 /// A jar, as [`JarClient::by_long_id`] returns it.
 ///
-/// `Debug` hides the owner's name and avatar.
+/// `Debug` hides the owner's name and avatar. `Serialize` writes the SDK's JSON form,
+/// which `Deserialize` reads back.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -142,7 +160,8 @@ pub struct Jar {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// The owner's first name and the first letter of the surname, as the bank shows
-    /// it (`ownerName`): personal data.
+    /// it (`ownerName`): personal data. Empty if the answer has none.
+    #[serde(default)]
     pub owner_name: String,
     /// The URL of the owner's avatar (`ownerIcon`): personal data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -152,6 +171,7 @@ pub struct Jar {
     pub amount: i64,
     /// The goal in minor units (`goal`), `0` without a goal; see
     /// [`goal()`](Self::goal).
+    #[serde(default)]
     pub goal: i64,
     /// The currency of the jar (`currency`).
     pub currency: Currency,
@@ -194,7 +214,8 @@ impl fmt::Debug for Jar {
 ///
 /// The fields come from another endpoint than [`Jar`] and have other names. Most are
 /// optional: the short id of a share link may also belong to something that is not a
-/// jar. `Debug` hides the owner's name.
+/// jar. `Debug` hides the owner's name. `Serialize` writes the SDK's JSON form (the
+/// long id as `extJarId`, the currency as a number), which `Deserialize` reads back.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", from = "JarPageWire")]
 #[non_exhaustive]
@@ -269,7 +290,7 @@ impl fmt::Debug for JarPage {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JarPageWire {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     name: String,
     #[serde(default)]
     description: Option<String>,
@@ -289,8 +310,17 @@ struct JarPageWire {
     ext_jar_id: Option<LongJarId>,
     #[serde(default)]
     long_jar_id: Option<LongJarId>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     is_trusted: bool,
+}
+
+/// `null` read as the default value, like a missing field.
+fn null_as_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 impl From<JarPageWire> for JarPage {
@@ -391,8 +421,8 @@ impl JarClient {
     ///
     /// # fn run() -> monobank_personal::Result<()> {
     /// let client = JarClient::builder()
-    ///     .base_url("http://127.0.0.1:9000")?
-    ///     .send_base_url("http://127.0.0.1:9001")?
+    ///     .base_url("http://127.0.0.1:9000")
+    ///     .send_base_url("http://127.0.0.1:9001")
     ///     .build()?;
     /// # let _ = client;
     /// # Ok(())
@@ -409,15 +439,16 @@ impl JarClient {
     ///
     /// `GET https://api.monobank.ua/bank/jar/{longJarId}`, no token. **Unofficial:**
     /// not in the bank's specs (see the [module docs](self)). Retried after a temporary
-    /// failure (it only reads). Limits are not published (see the module docs): poll
-    /// at most every few minutes, and cache the answer.
+    /// failure (it only reads). Limits are not published (see the module docs): cache
+    /// the answer instead of calling for every viewer.
     ///
     /// # Errors
     ///
     /// - [`Error::Api`]: an unknown id answers HTTP 400 with
     ///   [`code`](ApiError::code) `DEFAULT_ERROR` and
     ///   [`description`](ApiError::description) `invalid alias` (observed); HTTP 429
-    ///   with code `TMR` when called too often (observed); an HTML 403 when the bank's
+    ///   with code `TMR` when called too often (observed; the limit is not published);
+    ///   an HTML 403 when the bank's
     ///   edge blocked the IP address.
     /// - [`Error::InvalidRequest`]: `id` is empty, `.` or `..`; nothing was sent.
     /// - [`Error::Transport`]: no answer.
@@ -425,7 +456,10 @@ impl JarClient {
     #[doc(alias = "/bank/jar/{longJarId}")]
     #[doc(alias = "/bank/jar")]
     pub async fn by_long_id(&self, id: &LongJarId) -> Result<Jar> {
-        let request = ApiRequest::get(LONG_ID_ROUTE).param("longJarId", id.as_str());
+        let request = ApiRequest::get(LONG_ID_ROUTE)
+            .param("longJarId", id.as_str())
+            // `IntervalLimiter::per_key` then paces each jar on its own.
+            .limiter_key(id.as_str());
         Ok(self.api.execute(request, &NoAuth).await?.body)
     }
 
@@ -463,7 +497,9 @@ impl JarClient {
                 pc: "random",
             })?
             // A lookup: sending it twice changes nothing.
-            .retry(RetryClass::Safe);
+            .retry(RetryClass::Safe)
+            // `IntervalLimiter::per_key` then paces each jar on its own.
+            .limiter_key(id.as_str());
         let response = self.send.execute_bytes(request, &NoAuth).await?;
         if ErrorProbe::is_error(&response.body) {
             return Err(ApiError::from_response(
@@ -497,12 +533,15 @@ fn decode<T: serde::de::DeserializeOwned>(
 /// The settings apply to both hosts, except the addresses: [`base_url`](Self::base_url)
 /// replaces `https://api.monobank.ua` ([`JarClient::by_long_id`]) and
 /// [`send_base_url`](Self::send_base_url) replaces `https://send.monobank.ua`
-/// ([`JarClient::by_short_id`]). Both hosts share one rate limiter; it can tell them
-/// apart by [`RateLimitContext::route`](crate::RateLimitContext::route)
-/// (`/bank/jar/{longJarId}` or `/api/handler`).
+/// ([`JarClient::by_short_id`]). Both hosts share one rate limiter. Each call gives it
+/// the jar's id as the key ([`RateLimitContext::key`](crate::RateLimitContext::key)):
+/// the long id for `by_long_id`, the short id for `by_short_id`, so
+/// `IntervalLimiter::per_key` paces each jar on its own. The route
+/// ([`RateLimitContext::route`](crate::RateLimitContext::route):
+/// `/bank/jar/{longJarId}` or `/api/handler`) tells the hosts apart.
 ///
-/// Only the two URL setters and [`build`](Self::build) can fail, for a URL that is
-/// invalid or plain `http` to another machine.
+/// Only [`build`](Self::build) can fail, for a URL that is invalid or plain `http` to
+/// another machine.
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct JarClientBuilder {
@@ -514,18 +553,11 @@ impl JarClientBuilder {
     monobank_core::transport_builder_methods!(transport);
 
     /// Sends [`JarClient::by_short_id`] to another address instead of
-    /// `https://send.monobank.ua`: a test server, a proxy. The same rules as
-    /// [`base_url`](Self::base_url).
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidRequest`] if `url` is not an absolute `http` or `https` URL, or
-    /// has a user name, password, query or fragment.
-    pub fn send_base_url(mut self, url: &str) -> Result<Self> {
-        // Checked now, so the error comes from the call that caused it.
-        Transport::builder(SEND_BASE_URL).base_url(url).map(drop)?;
-        self.send_base_url = Some(url.to_owned());
-        Ok(self)
+    /// `https://send.monobank.ua`: a test server, a proxy. `build` checks it by the
+    /// same rules as [`base_url`](Self::base_url).
+    pub fn send_base_url(mut self, url: impl Into<String>) -> Self {
+        self.send_base_url = Some(url.into());
+        self
     }
 
     /// Makes the client. The SDK's own HTTP client, if you did not give one, is built
@@ -533,12 +565,19 @@ impl JarClientBuilder {
     ///
     /// # Errors
     ///
-    /// [`Error::InsecureUrl`] if a base URL is plain `http` to a host other than this
-    /// machine, without [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+    /// - [`Error::InvalidRequest`] if a base URL is not an absolute `http` or `https`
+    ///   URL, or has a user name, password, query or fragment.
+    /// - [`Error::InsecureUrl`] if a base URL is plain `http` to a host other than
+    ///   this machine, without
+    ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
     pub fn build(self) -> Result<JarClient> {
-        let send_url = self.send_base_url.as_deref().unwrap_or(SEND_BASE_URL);
-        // A clone shares the HTTP client and the rate limiter (both behind an `Arc`).
-        let send = self.transport.clone().base_url(send_url)?.build()?;
+        let send_url = self
+            .send_base_url
+            .unwrap_or_else(|| SEND_BASE_URL.to_owned());
+        // A clone shares the rate limiter and a client given with `http_client`. Without
+        // one, each transport builds its own HTTP client on its first call: two hosts,
+        // two connection pools anyway.
+        let send = self.transport.clone().base_url(send_url).build()?;
         let api = self.transport.build()?;
         Ok(JarClient { api, send })
     }
@@ -555,6 +594,8 @@ mod tests {
             "https://send.monobank.ua/jar/3KnuZcZuKz",
             "https://send.monobank.ua/jar/3KnuZcZuKz/",
             "https://send.monobank.ua/jar/3KnuZcZuKz?ref=x#y",
+            "HTTPS://SEND.monobank.ua/jar/3KnuZcZuKz",
+            "https://send.monobank.ua:443/jar/3KnuZcZuKz",
             "send.monobank.ua/jar/3KnuZcZuKz",
             "https://send.monobank.ua/3KnuZcZuKz",
             "  http://send.monobank.ua/3KnuZcZuKz ",
@@ -567,6 +608,10 @@ mod tests {
             "https://send.monobank.ua/",
             "https://send.monobank.ua/jar/",
             "https://send.monobank.ua/jar",
+            "https://send.monobank.ua/terms",
+            "https://send.monobank.ua/api/handler",
+            "https://send.monobank.ua:8443/jar/3KnuZcZuKz",
+            "ftp://send.monobank.ua/jar/3KnuZcZuKz",
             "https://send.monobank.ua.evil.com/jar/3KnuZcZuKz",
             "https://evil.com/send.monobank.ua/jar/3KnuZcZuKz",
             "https://send.monobank.ua/jar/3Knu/ZcZuKz",
@@ -598,6 +643,37 @@ mod tests {
         assert_eq!(page(r#"{"extJarId":"ext","longJarId":"old"}"#), long("ext"));
         assert_eq!(page(r#"{"extJarId":"","longJarId":"old"}"#), long("old"));
         assert_eq!(page(r#"{"name":"x"}"#), None);
+    }
+
+    #[test]
+    fn round_trips_through_the_sdk_json_form() {
+        let jar: Jar = serde_json::from_str(
+            r#"{"jarId":"a","title":"t","description":"d","ownerName":"o","ownerIcon":"i","amount":150,"goal":7,"currency":980,"closed":true}"#,
+        )
+        .unwrap();
+        let back: Jar = serde_json::from_str(&serde_json::to_string(&jar).unwrap()).unwrap();
+        assert_eq!(back, jar);
+        let page: JarPage = serde_json::from_str(
+            r#"{"name":"n","description":"d","avatar":"a","ownerName":"o","jarAmount":1,"jarGoal":2,"currency":"980","jarStatus":"ACTIVE","longJarId":"l","isTrusted":true}"#,
+        )
+        .unwrap();
+        let json = serde_json::to_value(&page).unwrap();
+        assert_eq!(json["extJarId"], "l");
+        assert_eq!(json["currency"], 980);
+        let back: JarPage = serde_json::from_value(json).unwrap();
+        assert_eq!(back, page);
+    }
+
+    #[test]
+    fn missing_goal_and_owner_and_null_flags_decode() {
+        let jar: Jar =
+            serde_json::from_str(r#"{"jarId":"a","title":"t","amount":1,"currency":980}"#).unwrap();
+        assert_eq!(
+            (jar.goal, jar.goal(), jar.owner_name.as_str()),
+            (0, None, "")
+        );
+        let page: JarPage = serde_json::from_str(r#"{"name":null,"isTrusted":null}"#).unwrap();
+        assert_eq!((page.name.as_str(), page.is_trusted), ("", false));
     }
 
     #[test]

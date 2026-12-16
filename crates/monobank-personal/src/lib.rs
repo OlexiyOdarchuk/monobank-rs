@@ -49,8 +49,8 @@
 //!   call; if that fails (the TLS library could not start), the call returns
 //!   [`Error::Transport`] and the next call tries again.
 //! - `builder()...build()` changes the defaults: another HTTP client, a test server's
-//!   address, retries, a client-side rate limiter. Only `build` and `base_url` can fail,
-//!   for a URL that is invalid or plain `http` to another machine.
+//!   address, retries, a client-side rate limiter. Only `build` can fail, for a base
+//!   URL that is invalid or plain `http` to another machine.
 //! - A client is cheap to clone (clones share the connection pool and the rate
 //!   limiter) and is `Send + Sync + 'static`: make one when the app starts and share it,
 //!   or put it into your framework's state.
@@ -90,7 +90,6 @@
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
 //!   drop rustls.
 
-mod id;
 pub mod jar;
 mod public;
 mod rates;
@@ -102,8 +101,8 @@ pub use rates::{ConvertError, Rate, Rates};
 pub use server_key::{ServerKey, ServerKeyId};
 
 pub use monobank_core::{
-    ApiError, DecodeError, Error, IntervalLimiter, InvalidRequest, RateLimitContext, RateLimiter,
-    Result, RetryPolicy,
+    ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, RateLimitContext,
+    RateLimiter, Result, RetryPolicy,
 };
 pub use monobank_types::{Currency, Money};
 

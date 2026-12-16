@@ -1155,6 +1155,7 @@ dependencies = [
  "k256",
  "monobank-core",
  "monobank-types",
+ "proptest",
  "serde",
  "serde_json",
  "thiserror",

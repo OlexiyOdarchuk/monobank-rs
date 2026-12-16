@@ -28,8 +28,7 @@ fn fast_retries() -> RetryPolicy {
 
 fn transport(server: &MockServer) -> Transport {
     Transport::builder("https://api.monobank.ua")
-        .base_url(&server.uri())
-        .unwrap()
+        .base_url(server.uri())
         .retry(fast_retries())
         .build()
         .unwrap()
@@ -459,8 +458,7 @@ async fn configured_default_client_keeps_redirects_off() {
         .mount(&server)
         .await;
     let t = Transport::builder("https://api.monobank.ua")
-        .base_url(&server.uri())
-        .unwrap()
+        .base_url(server.uri())
         .configure_default_client(|b| b.user_agent("ignored"))
         // Even an adjustment that asks for redirects does not get them.
         .configure_default_client(|b| b.redirect(reqwest::redirect::Policy::limited(5)))
@@ -484,8 +482,7 @@ async fn failed_client_build_surfaces_on_the_call_and_is_retried() {
     let builds = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&builds);
     let t = Transport::builder("https://api.monobank.ua")
-        .base_url(&server.uri())
-        .unwrap()
+        .base_url(server.uri())
         // The first build fails (a header value with a line break), later ones work.
         .configure_default_client(move |b| {
             if counter.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -581,8 +578,7 @@ async fn limiter_is_asked_once_per_call() {
         .await;
     let limiter = Arc::new(CountingLimiter::default());
     let t = Transport::builder("https://api.monobank.ua")
-        .base_url(&server.uri())
-        .unwrap()
+        .base_url(server.uri())
         .retry(fast_retries())
         .rate_limiter(Arc::clone(&limiter))
         .build()
@@ -612,8 +608,7 @@ impl RateLimiter for FailingLimiter {
 async fn failing_limiter_stops_the_call() {
     let server = MockServer::start().await;
     let t = Transport::builder("https://api.monobank.ua")
-        .base_url(&server.uri())
-        .unwrap()
+        .base_url(server.uri())
         .rate_limiter(FailingLimiter)
         .build()
         .unwrap();
@@ -638,8 +633,7 @@ async fn transport_errors_are_retried_only_when_safe() {
         .unwrap()
         .port();
     let t = Transport::builder("https://api.monobank.ua")
-        .base_url(&format!("http://127.0.0.1:{port}"))
-        .unwrap()
+        .base_url(format!("http://127.0.0.1:{port}"))
         .retry(fast_retries())
         .build()
         .unwrap();
@@ -684,7 +678,6 @@ async fn invalid_requests_are_not_sent() {
 async fn insecure_url_refused_and_loopback_allowed() {
     let refused = Transport::builder("https://api.monobank.ua")
         .base_url("http://api.monobank.ua")
-        .unwrap()
         .build();
     assert!(matches!(refused, Err(Error::InsecureUrl(_))));
 
@@ -730,7 +723,6 @@ fn builder_macro_forwards_settings() {
     use builder_macro::ClientBuilder;
     let t = ClientBuilder::new()
         .base_url("http://example.com/prefix")
-        .unwrap()
         .allow_insecure_base_url(true)
         .retry(RetryPolicy::none())
         .rate_limiter(monobank_core::IntervalLimiter::new(Duration::from_secs(1)))
@@ -739,10 +731,7 @@ fn builder_macro_forwards_settings() {
         .unwrap();
     assert_eq!(t.base_url().unwrap().as_str(), "http://example.com/prefix");
     assert!(matches!(
-        ClientBuilder::new()
-            .base_url("http://example.com")
-            .unwrap()
-            .build(),
+        ClientBuilder::new().base_url("http://example.com").build(),
         Err(Error::InsecureUrl(_))
     ));
 }

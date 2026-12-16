@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 ///
 /// Rates are per major unit (one dollar, one yen) and come as JSON numbers with up to
 /// four decimals, read into `f64`. They are the only floats in the SDK: amounts stay
-/// integers in [`Money`], and [`Rates::convert`] goes through `f64` only for the
-/// multiplication.
+/// integers in [`Money`], and [`Rates::convert`] turns each rate into an integer of
+/// 8 decimals before it computes anything.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -43,7 +43,8 @@ pub struct Rate {
 /// The bank's rate table, as [`PublicClient::rates`](crate::PublicClient::rates)
 /// returns it: a list of [`Rate`] rows.
 ///
-/// Serializes back to the bank's JSON, so it can be cached as is. The bank updates the
+/// `Serialize` writes the SDK's JSON form (here the same as the bank's), which
+/// `Deserialize` reads back, so the table can be cached. The bank updates the
 /// table at most once in 5 minutes.
 ///
 /// ```
@@ -109,15 +110,16 @@ impl Rates {
     ///
     /// Rates are per major unit, so the decimals of both currencies count: 100 yen
     /// (0 decimals) at 0.2824 is 28.24 hryvnias (2824 kopecks). The result is rounded
-    /// once, at the end, to the nearest minor unit, halves away from zero (as in
-    /// go-monobank-sdk). The arithmetic is in `f64`: exact for amounts up to 2^53 minor
-    /// units (90 trillion hryvnias); beyond that the last digits are approximate.
+    /// once, at the end, to the nearest minor unit, halves away from zero (as
+    /// go-monobank-sdk means to). The arithmetic is exact: each rate is read to 8
+    /// decimals as an integer, and the amount is computed as a fraction of integers.
     ///
     /// # Errors
     ///
     /// - [`ConvertError::NoRate`] if the table has no usable rate for the pair, neither
     ///   directly nor through the hryvnia.
-    /// - [`ConvertError::Overflow`] if the result does not fit `i64` minor units.
+    /// - [`ConvertError::Overflow`] if the result does not fit `i64` minor units (or,
+    ///   for amounts near the limits of `i64`, the exact computation outgrows `i128`).
     ///
     /// # Examples
     ///
@@ -217,26 +219,40 @@ pub enum ConvertError {
     Overflow,
 }
 
-/// One exchange: multiply by a rate (A to B) or divide by it (B to A).
+/// One exchange: multiply by a rate (A to B) or divide by it (B to A). The rate is in
+/// units of `RATE_SCALE`: 41.5 is `4_150_000_000`.
 #[derive(Debug, Clone, Copy)]
 enum Leg {
-    Times(f64),
-    DividedBy(f64),
+    Times(i128),
+    DividedBy(i128),
 }
 
-/// A rate that can be used: present, finite and above zero. The bank sends `0` for a
-/// rate it does not quote (go-monobank-sdk saw it for less liquid pairs).
-fn usable(rate: Option<f64>) -> Option<f64> {
-    rate.filter(|r| r.is_finite() && *r > 0.0)
-}
+/// Rates are read to 8 decimals; the bank sends at most 4.
+const RATE_SCALE: i128 = 100_000_000;
 
-/// `minor` of `from` through the legs, shifted to the decimals of `to`, rounded once.
+/// A rate that can be used, as an integer of `RATE_SCALE` units: present, finite and
+/// above zero. The bank sends `0` for a rate it does not quote (go-monobank-sdk saw it
+/// for less liquid pairs).
+///
+/// The float is only read here: `0.2825` is `0.28249999…` in `f64`, and multiplying
+/// amounts by it would round some halves the wrong way. Rounded to 8 decimals it is
+/// exactly `28_250_000`, and the rest of the conversion is integer arithmetic.
 #[allow(
     clippy::float_arithmetic,
     clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    reason = "the bank's rates are floats; the result is range-checked before the cast"
+    reason = "the bank's rates are floats; the scaled value is range-checked before the cast"
 )]
+fn usable(rate: Option<f64>) -> Option<i128> {
+    // Far above any exchange rate, and far below the range of i128.
+    const MAX_SCALED: f64 = 1e30;
+    let scaled = (rate? * 1e8).round();
+    (1.0..=MAX_SCALED)
+        .contains(&scaled)
+        .then_some(scaled as i128)
+}
+
+/// `minor` of `from` through the legs, shifted to the decimals of `to`, rounded once,
+/// halves away from zero. Exact: a fraction of integers, divided at the end.
 fn scale(
     minor: i64,
     first: Leg,
@@ -244,28 +260,45 @@ fn scale(
     from: Currency,
     to: Currency,
 ) -> Result<i64, ConvertError> {
-    // -2^63 and 2^63 (one past i64::MAX), both exact in f64.
-    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
-    let mut value = minor as f64;
-    for leg in std::iter::once(first).chain(second) {
-        value = match leg {
-            Leg::Times(rate) => value * rate,
-            Leg::DividedBy(rate) => value / rate,
-        };
-    }
     let shift = i32::from(to.decimals()) - i32::from(from.decimals());
-    let power = 10_f64.powi(shift.abs());
-    value = if shift >= 0 {
-        value * power
+    let power = 10_i128.pow(shift.unsigned_abs());
+    let (mut num, mut den) = if shift >= 0 {
+        (i128::from(minor) * power, 1)
     } else {
-        value / power
+        (i128::from(minor), power)
     };
-    // `round` takes halves away from zero, as go-monobank-sdk does.
-    let rounded = value.round();
-    if !rounded.is_finite() || !(-LIMIT..LIMIT).contains(&rounded) {
-        return Err(ConvertError::Overflow);
+    for leg in std::iter::once(first).chain(second) {
+        let (times, over) = match leg {
+            Leg::Times(rate) => (rate, RATE_SCALE),
+            Leg::DividedBy(rate) => (RATE_SCALE, rate),
+        };
+        num = num.checked_mul(times).ok_or(ConvertError::Overflow)?;
+        den = den.checked_mul(over).ok_or(ConvertError::Overflow)?;
+        let common = gcd(num.unsigned_abs(), den.unsigned_abs());
+        if common > 1 {
+            let common = i128::try_from(common).map_err(|_| ConvertError::Overflow)?;
+            num /= common;
+            den /= common;
+        }
     }
-    Ok(rounded as i64)
+    let quotient = num / den;
+    let remainder = (num % den).unsigned_abs();
+    // `den` is positive; a remainder of at least half rounds away from zero.
+    let twice = remainder.checked_mul(2).ok_or(ConvertError::Overflow)?;
+    let rounded = if twice >= den.unsigned_abs() {
+        quotient + num.signum()
+    } else {
+        quotient
+    };
+    i64::try_from(rounded).map_err(|_| ConvertError::Overflow)
+}
+
+/// The greatest common divisor (Euclid); `gcd(0, d)` is `d`.
+fn gcd(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
 }
 
 #[cfg(test)]
@@ -428,6 +461,56 @@ mod tests {
             row(840, 980, Some(40.0), Some(42.0), None),
         ]);
         assert_eq!(convert(&rates, 100, USD, JPY), Money::new(142, JPY));
+    }
+
+    #[test]
+    fn halves_are_not_lost_to_float_error() {
+        // 0.2825 is 0.28249999... in f64: 2 yen is exactly 56.5 kopecks.
+        let rates = Rates(vec![row(392, 980, None, None, Some(0.2825))]);
+        assert_eq!(convert(&rates, 2, JPY, UAH).minor(), 57);
+        assert_eq!(convert(&rates, -2, JPY, UAH).minor(), -57);
+        // 7 kopecks / 0.56 is exactly 12.5.
+        let rates = Rates(vec![row(985, 980, None, Some(0.56), None)]);
+        assert_eq!(convert(&rates, 7, UAH, PLN).minor(), 13);
+        assert_eq!(convert(&rates, -7, UAH, PLN).minor(), -13);
+    }
+
+    /// `n / d` rounded to the nearest integer, halves away from zero; `d > 0`.
+    fn div_round(n: i128, d: i128) -> i128 {
+        let (q, r) = (n / d, n % d);
+        if 2 * r.abs() >= d { q + n.signum() } else { q }
+    }
+
+    proptest::proptest! {
+        /// Against exact decimal arithmetic: the rate has 4 decimals, as the bank's do.
+        #[test]
+        fn matches_exact_decimal_arithmetic(
+            minor in -1_000_000_000_000_i64..1_000_000_000_000,
+            rate in 1_i64..10_000_000,
+        ) {
+            // Read from text, as serde_json reads the bank's numbers.
+            let r: f64 = format!("{}.{:04}", rate / 10_000, rate % 10_000).parse().unwrap();
+            let rates = Rates(vec![
+                row(840, 980, Some(r), Some(r), None),
+                row(392, 980, None, None, Some(r)),
+            ]);
+            let (m, k) = (i128::from(minor), i128::from(rate));
+            // USD to UAH: times the rate.
+            proptest::prop_assert_eq!(
+                i128::from(convert(&rates, minor, USD, UAH).minor()),
+                div_round(m * k, 10_000)
+            );
+            // UAH to USD: divided by the rate.
+            proptest::prop_assert_eq!(
+                i128::from(convert(&rates, minor, UAH, USD).minor()),
+                div_round(m * 10_000, k)
+            );
+            // JPY (no decimals) to UAH: times the rate and 100.
+            proptest::prop_assert_eq!(
+                i128::from(convert(&rates, minor, JPY, UAH).minor()),
+                div_round(m * k * 100, 10_000)
+            );
+        }
     }
 
     #[test]

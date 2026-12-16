@@ -19,8 +19,7 @@ const SYNC_EXAMPLE: &str = r#"{"serverKeyId":"2626ff34473bb66260b930af946fa9641a
 
 fn client(server: &MockServer) -> PublicClient {
     PublicClient::builder()
-        .base_url(&server.uri())
-        .unwrap()
+        .base_url(server.uri())
         .retry(RetryPolicy::none())
         .build()
         .unwrap()
@@ -141,8 +140,7 @@ async fn rates_are_retried_after_a_server_error() {
         .mount(&server)
         .await;
     let client = PublicClient::builder()
-        .base_url(&server.uri())
-        .unwrap()
+        .base_url(server.uri())
         .retry(RetryPolicy::default().base_delay(std::time::Duration::from_millis(1)))
         .build()
         .unwrap();
@@ -154,14 +152,12 @@ async fn rates_are_retried_after_a_server_error() {
 fn plain_http_to_another_host_is_refused() {
     let err = PublicClient::builder()
         .base_url("http://example.com")
-        .unwrap()
         .build()
         .unwrap_err();
     assert!(matches!(err, Error::InsecureUrl(_)), "{err:?}");
     assert!(
         PublicClient::builder()
             .base_url("http://example.com")
-            .unwrap()
             .allow_insecure_base_url(true)
             .build()
             .is_ok()
