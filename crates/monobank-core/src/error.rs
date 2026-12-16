@@ -137,10 +137,11 @@ pub enum Error {
     #[error("the webhook deduper failed")]
     Deduper(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
 
-    /// A paginator cannot reach the rest of the data: more rows than one answer holds
-    /// share the smallest step it can move by (one second of a statement), and the API
-    /// has no cursor to go past them. The rows it yielded before are correct; the rest
-    /// of that second and everything older were not fetched.
+    /// A paginator cannot be sure it got all the data: a whole answer's worth of rows
+    /// (or more) share the smallest step it can move by (one second of a statement),
+    /// and the API has no cursor to go past them, so some rows of that second may be
+    /// missing. The rows it yielded before are correct; everything older was not
+    /// fetched (see [`PageOverflow::at`]).
     #[error(transparent)]
     PageOverflow(PageOverflow),
 }
@@ -769,13 +770,13 @@ impl InvalidRequest {
     }
 }
 
-/// More rows than one answer holds share one second, so a paginator could not fetch
-/// them all (see [`Error::PageOverflow`]).
+/// A whole answer's worth of rows or more share one second, so a paginator cannot
+/// know whether it got them all (see [`Error::PageOverflow`]).
 ///
 /// Holds the call (path template), the second and the page size, no ids.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "{}: more than {} rows at {}; the API has no cursor to return the rest",
+    "{}: {} or more rows at {}; some may be missing (the API has no cursor past them)",
     .0.route, .0.page_rows, .0.at
 )]
 pub struct PageOverflow(Box<PageOverflowInner>);
@@ -788,7 +789,7 @@ struct PageOverflowInner {
 }
 
 impl PageOverflow {
-    /// The paginator of `route` met more than `page_rows` rows at the second `at`.
+    /// The paginator of `route` met `page_rows` rows or more at the second `at`.
     #[doc(hidden)]
     #[must_use]
     pub fn new(route: &'static str, at: jiff::Timestamp, page_rows: usize) -> Self {
@@ -806,14 +807,14 @@ impl PageOverflow {
         self.0.route
     }
 
-    /// The second that holds more rows than one answer. To get older rows, start a new
-    /// range that ends a second before it.
+    /// The second that holds a whole answer's worth of rows or more. The stream ended
+    /// there: to get the older rows, start a new range `(from, at - 1 s)`.
     #[must_use]
     pub fn at(&self) -> jiff::Timestamp {
         self.0.at
     }
 
-    /// How many rows one answer holds at most.
+    /// How many rows one answer holds at most (500 for statements).
     #[must_use]
     pub fn page_rows(&self) -> usize {
         self.0.page_rows
@@ -1137,8 +1138,8 @@ mod tests {
         let err = Error::from(PageOverflow::new("/a/{id}", at, 500));
         assert_eq!(
             err.to_string(),
-            "/a/{id}: more than 500 rows at 2023-11-14T22:13:20Z; \
-             the API has no cursor to return the rest"
+            "/a/{id}: 500 or more rows at 2023-11-14T22:13:20Z; \
+             some may be missing (the API has no cursor past them)"
         );
     }
 

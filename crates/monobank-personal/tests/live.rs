@@ -98,5 +98,10 @@ async fn live_client_info_and_statement() {
         foreign.len(),
         amounts_differ
     );
-    assert!(rows.iter().all(|row| (from..=to).contains(&row.time)));
+    // The request floors both ends to whole seconds.
+    let seconds = from.as_second()..=to.as_second();
+    assert!(
+        rows.iter()
+            .all(|row| seconds.contains(&row.time.as_second()))
+    );
 }

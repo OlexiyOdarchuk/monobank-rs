@@ -8,9 +8,16 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::redact::{Ends, Initial, UrlOrigin};
 
 monobank_core::id_type! {
+    #[no_debug]
     /// The id of a client (`clientId`). For the client of the token it is also the id of
-    /// their page on `send.monobank.ua`.
+    /// their page on `send.monobank.ua`, so it identifies the person: `Debug` hides it.
     pub struct ClientId;
+}
+
+impl fmt::Debug for ClientId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ClientId(***)")
+    }
 }
 
 monobank_core::id_type! {
@@ -61,9 +68,16 @@ impl From<JarId> for AccountId {
 }
 
 monobank_core::id_type! {
+    #[no_debug]
     /// The id for `https://send.monobank.ua/{sendId}` (`sendId`): the page where others
-    /// can pay into the account or jar.
+    /// can pay into the account or jar. It leads to the person: `Debug` hides it.
     pub struct SendId;
+}
+
+impl fmt::Debug for SendId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SendId(***)")
+    }
 }
 
 monobank_core::id_type! {

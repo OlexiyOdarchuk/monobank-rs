@@ -34,7 +34,8 @@ monobank_core::id_type! {
 /// account currency): on a row whose `currencyCode` differed from the account's,
 /// `amount` and `operationAmount` differed too.
 ///
-/// `Debug` hides the description, the comment and the counterparty. `Serialize` writes
+/// `Debug` hides the description, the comment, the receipt number and the
+/// counterparty. `Serialize` writes
 /// the SDK's JSON form (the bank's names), which `Deserialize` reads back.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -133,7 +134,7 @@ impl fmt::Debug for StatementItem {
             .field("cashback_amount", &self.cashback_amount)
             .field("balance", &self.balance)
             .field("comment", &hidden(&self.comment))
-            .field("receipt_id", &self.receipt_id)
+            .field("receipt_id", &hidden(&self.receipt_id))
             .field("invoice_id", &self.invoice_id)
             .field("counter_edrpou", &hidden(&self.counter_edrpou))
             .field("counter_iban", &self.counter_iban)

@@ -4,6 +4,11 @@
 //! All arithmetic is in whole Unix seconds; both ends of a window are inclusive, as
 //! the bank treats them. Windows go from the newest to the oldest, and each answer is
 //! sorted newest first, so the stream is newest first throughout.
+//!
+//! The pager relies on one observed behaviour, not in the spec: when more rows match
+//! than an answer holds, the bank keeps the **newest** 500 and drops the older ones.
+//! Everything else (the order of rows inside an answer) is not relied on. If the bank
+//! ever cut the newest rows instead, rows would be missed without an error.
 
 use std::collections::HashSet;
 use std::future::Future;
@@ -19,12 +24,12 @@ use crate::statement::{StatementItem, StatementItemId};
 /// The longest window one call may ask for: 31 days and 1 hour (the spec).
 pub(crate) const MAX_WINDOW_SECONDS: i64 = 2_682_000;
 
-/// The window the stream asks for: 31 days. Only the oldest window of a range may be
-/// longer, up to [`MAX_WINDOW_SECONDS`], so that a range never ends in a sliver.
+/// The longest window the stream asks for: 31 days, an hour under the spec's maximum,
+/// which nobody has confirmed the bank accepts.
 const WINDOW_SECONDS: i64 = 31 * 24 * 60 * 60;
 
 /// The most rows one answer holds (observed: not in the spec). A full answer may have
-/// left older rows out.
+/// left older rows out: the bank keeps the newest.
 pub(crate) const PAGE_ROWS: usize = 500;
 
 /// The path template, for [`PageOverflow`].
@@ -109,32 +114,41 @@ where
 
     /// Fetches the next answer into `rows`; `false` when the range is read.
     async fn read_more(&mut self) -> Result<bool> {
-        if self.window.is_none() && self.to.is_some_and(|to| to < self.from) {
+        let range_to = *self.to.get_or_insert_with(|| Timestamp::now().as_second());
+        if self.window.is_none() && range_to < self.from {
             return Err(Error::InvalidRequest(InvalidRequest::new(
-                "the statement range ends before it starts",
+                "the statement range ends before it starts (or starts in the future)",
             )));
         }
-        let Some((from, upto)) = self.next_bounds() else {
+        let Some((from, upto)) = self.next_bounds(range_to) else {
             return Ok(false);
         };
         self.wait_for_pacing().await;
-        // The bank refuses `to == from`; one more second is asked for and dropped.
-        let answer = (self.fetch)(from, upto.max(from.saturating_add(1))).await;
+        // The bank refuses `to == from`, so a lone second is asked together with the
+        // second before it, not after: the bank cuts the older rows of a full answer,
+        // so the extra second is the one that gets cut, never the one asked for.
+        let ask_from = if upto == from {
+            from.saturating_sub(1)
+        } else {
+            from
+        };
+        let answer = (self.fetch)(ask_from, upto).await;
         self.last_call = Some(Instant::now());
         let answer = answer?;
 
         let Some(window) = self.window.as_mut() else {
             return Ok(false);
         };
-        let full = answer.len() >= PAGE_ROWS;
         // The oldest row by time, not by position: the order of an answer is not
         // documented.
         let oldest = answer
             .iter()
             .map(|row| row.time.as_second())
             .min()
-            .unwrap_or(from)
-            .max(from);
+            .unwrap_or(from);
+        // An answer that reaches below `from` (into the extra second) holds all of
+        // `from..=upto`, however long it is.
+        let full = answer.len() >= PAGE_ROWS && oldest >= from;
         let at_oldest: Vec<StatementItemId> = if full {
             answer
                 .iter()
@@ -155,8 +169,9 @@ where
 
         if full {
             if rows.is_empty() {
-                // A full answer with nothing new: more than a page of rows in one
-                // second, which no `to` can split.
+                // A full answer with nothing new: all of it is ids seen at the
+                // boundary second, so that second holds a page of rows or more, and no
+                // `to` can split it.
                 let at = Timestamp::from_second(oldest).unwrap_or(Timestamp::UNIX_EPOCH);
                 return Err(Error::from(PageOverflow::new(ROUTE, at, PAGE_ROWS)));
             }
@@ -175,8 +190,7 @@ where
 
     /// The `from` and the inclusive `to` of the next call, moving to the next window
     /// when the current one is read; `None` at the end of the range.
-    fn next_bounds(&mut self) -> Option<(i64, i64)> {
-        let range_to = *self.to.get_or_insert_with(|| Timestamp::now().as_second());
+    fn next_bounds(&mut self, range_to: i64) -> Option<(i64, i64)> {
         let next_to = match &self.window {
             Some(window) => match window.upto {
                 Some(upto) => return Some((window.from, upto)),
@@ -187,13 +201,7 @@ where
         if next_to < self.from {
             return None;
         }
-        // The rest of the range in one call if it fits, else 31 days: the rest is then
-        // longer than an hour, so no window is a lone second.
-        let from = if next_to.saturating_sub(self.from) <= MAX_WINDOW_SECONDS {
-            self.from
-        } else {
-            next_to.saturating_sub(WINDOW_SECONDS)
-        };
+        let from = next_to.saturating_sub(WINDOW_SECONDS).max(self.from);
         self.window = Some(Window {
             from,
             upto: Some(next_to),
@@ -224,12 +232,27 @@ mod tests {
     const DAY: i64 = 24 * 60 * 60;
 
     fn row(id: &str, time: i64) -> StatementItem {
-        serde_json::from_value(serde_json::json!({
-            "id": id, "time": time, "description": "", "mcc": 0, "originalMcc": 0,
-            "hold": false, "amount": -1, "operationAmount": -1, "currencyCode": 980,
-            "commissionRate": 0, "cashbackAmount": 0, "balance": 0,
-        }))
-        .unwrap()
+        // Built directly, not through serde: the property test makes millions.
+        StatementItem {
+            id: StatementItemId::new(id),
+            time: Timestamp::from_second(time).unwrap(),
+            description: String::new(),
+            mcc: monobank_types::Mcc::new(0),
+            original_mcc: monobank_types::Mcc::new(0),
+            hold: false,
+            amount: -1,
+            operation_amount: -1,
+            currency_code: monobank_types::Currency::UAH,
+            commission_rate: 0,
+            cashback_amount: 0,
+            balance: 0,
+            comment: None,
+            receipt_id: None,
+            invoice_id: None,
+            counter_edrpou: None,
+            counter_iban: None,
+            counter_name: None,
+        }
     }
 
     /// A bank with `rows`, answering at most `PAGE_ROWS` of them, newest first (or
@@ -261,7 +284,7 @@ mod tests {
             let bank = self.clone();
             move |from, to| {
                 assert!(from < to, "the bank refuses from >= to: {from}..{to}");
-                assert!(to - from <= MAX_WINDOW_SECONDS, "window too long");
+                assert!(to - from <= WINDOW_SECONDS, "window longer than 31 days");
                 bank.calls.lock().unwrap().push((from, to));
                 let mut answer: Vec<StatementItem> = bank
                     .rows
@@ -333,14 +356,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn long_ranges_go_in_31_day_windows_newest_first_with_no_lone_second() {
-        // 31 days + 1 second: Go's helpers ended this with a from == to call.
+    async fn long_ranges_go_in_31_day_windows_newest_first() {
+        // 31 days + 1 second: Go's helpers ended this with a from == to call. Here the
+        // lone second is asked with the second before it.
         let from = 1_700_000_000;
         let to = from + WINDOW_SECONDS + 1;
-        let bank = Bank::new(vec![row("old", from), row("new", to)], false);
+        let bank = Bank::new(
+            vec![row("before", from - 1), row("old", from), row("new", to)],
+            false,
+        );
         let got = collect(&bank, from, to).await;
         assert_eq!(ids(&got), ["new", "old"]);
-        assert_eq!(bank.calls(), [(from, to)]);
+        assert_eq!(bank.calls(), [(from + 1, to), (from - 1, from)]);
 
         // 70 days: two 31-day windows and the rest, newest first, without gaps or
         // overlaps.
@@ -363,17 +390,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_single_second_is_asked_as_two_and_the_extra_one_dropped() {
-        let bank = Bank::new(vec![row("in", 100), row("after", 101)], false);
+    async fn a_single_second_is_asked_with_the_second_before_it() {
+        // The bank keeps the newest rows of a full answer, so with the second after
+        // (as `[100, 101]`) 500 rows at 101 would push the one at 100 out.
+        let mut rows = vec![row("in", 100), row("before", 99)];
+        rows.extend((0..500).map(|i| row(&format!("after{i}"), 101)));
+        let bank = Bank::new(rows, false);
         let got = collect(&bank, 100, 100).await;
         assert_eq!(ids(&got), ["in"]);
-        assert_eq!(bank.calls(), [(100, 101)]);
+        assert_eq!(bank.calls(), [(99, 100)]);
+    }
+
+    #[tokio::test]
+    async fn a_full_answer_that_reaches_the_extra_second_is_complete() {
+        // Range [100, 200] with 300 rows at 100, 400 at 101, 100 at 102 (the review's
+        // case) and 400 at 99: re-anchored down to the lone second 100, whose answer
+        // reaches 99, so no false PageOverflow.
+        let mut rows: Vec<_> = (0..300).map(|i| row(&format!("a{i}"), 100)).collect();
+        rows.extend((0..400).map(|i| row(&format!("b{i}"), 101)));
+        rows.extend((0..100).map(|i| row(&format!("c{i}"), 102)));
+        rows.extend((0..400).map(|i| row(&format!("d{i}"), 99)));
+        let bank = Bank::new(rows, false);
+        let got = collect(&bank, 100, 200).await;
+        assert_eq!(got.len(), 800);
+        assert!(got.iter().all(Result::is_ok));
     }
 
     #[tokio::test]
     async fn from_after_to_is_an_error_without_a_call() {
         let bank = Bank::new(vec![row("x", 100)], false);
         let got = collect(&bank, 101, 100).await;
+        assert!(matches!(got.as_slice(), [Err(Error::InvalidRequest(_))]));
+        // `to = None` is now, so a `from` in the future is the same mistake.
+        let tomorrow = Timestamp::now().as_second() + DAY;
+        let got: Vec<_> = statement_rows(tomorrow, None, Duration::ZERO, bank.fetch())
+            .collect()
+            .await;
         assert!(matches!(got.as_slice(), [Err(Error::InvalidRequest(_))]));
         assert!(bank.calls().is_empty());
     }
@@ -450,5 +502,180 @@ mod tests {
         assert_eq!(first.len(), 501);
         tokio::time::sleep(Duration::from_secs(3600)).await;
         assert_eq!(bank.calls().len(), 2, "no call after the drop");
+    }
+
+    /// The pager against a fake bank in any answer order, with bursts of rows at the
+    /// range ends and the window edges: every row comes once, newest first, or the
+    /// stream ends with a `PageOverflow` at a second that really holds a page or more,
+    /// after every newer row.
+    mod properties {
+        use std::collections::BTreeMap;
+
+        use proptest::prelude::*;
+
+        use super::*;
+
+        /// The rows yielded, the error that ended the stream, and the calls made.
+        fn run(
+            rows: Vec<StatementItem>,
+            from: i64,
+            to: i64,
+            oldest_first: bool,
+            shuffle_seed: Option<u64>,
+        ) -> (Vec<StatementItem>, Option<Error>, Vec<(i64, i64)>) {
+            let rows = Arc::new(rows);
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let record = Arc::clone(&calls);
+            let fetch = move |f: i64, t: i64| {
+                assert!(f < t, "from >= to: {f}..{t}");
+                assert!(t - f <= WINDOW_SECONDS, "window longer than 31 days");
+                let mut calls = record.lock().unwrap();
+                calls.push((f, t));
+                assert!(calls.len() < 10_000, "runaway");
+                drop(calls);
+                let mut answer: Vec<StatementItem> = rows
+                    .iter()
+                    .filter(|r| (f..=t).contains(&r.time.as_second()))
+                    .cloned()
+                    .collect();
+                // Newest first, ties by id, cut to a page: the bank keeps the newest.
+                answer.sort_by(|a, b| (b.time, b.id.as_str()).cmp(&(a.time, a.id.as_str())));
+                answer.truncate(PAGE_ROWS);
+                if oldest_first {
+                    answer.reverse();
+                }
+                if let Some(mut seed) = shuffle_seed {
+                    // A fixed pseudo-random shuffle, so a failing case repeats.
+                    for i in (1..answer.len()).rev() {
+                        seed = seed
+                            .wrapping_mul(6_364_136_223_846_793_005)
+                            .wrapping_add(1_442_695_040_888_963_407);
+                        let j = usize::try_from(seed >> 33).unwrap() % (i + 1);
+                        answer.swap(i, j);
+                    }
+                }
+                std::future::ready(Ok(answer))
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            let got: Vec<Result<StatementItem>> =
+                runtime.block_on(statement_rows(from, Some(to), Duration::ZERO, fetch).collect());
+            let mut yielded = Vec::new();
+            let mut error = None;
+            for item in got {
+                assert!(error.is_none(), "an item after the error");
+                match item {
+                    Ok(row) => yielded.push(row),
+                    Err(e) => error = Some(e),
+                }
+            }
+            let calls = calls.lock().unwrap().clone();
+            (yielded, error, calls)
+        }
+
+        fn check(
+            rows: &[StatementItem],
+            from: i64,
+            to: i64,
+            oldest_first: bool,
+            shuffle_seed: Option<u64>,
+        ) -> std::result::Result<(), TestCaseError> {
+            let (got, error, calls) = run(rows.to_vec(), from, to, oldest_first, shuffle_seed);
+            let in_range = |r: &&StatementItem| (from..=to).contains(&r.time.as_second());
+            let mut per_second: BTreeMap<i64, usize> = BTreeMap::new();
+            for r in rows.iter().filter(in_range) {
+                *per_second.entry(r.time.as_second()).or_default() += 1;
+            }
+            let ids: Vec<&str> = got.iter().map(|r| r.id.as_str()).collect();
+            let unique: HashSet<&str> = ids.iter().copied().collect();
+            prop_assert_eq!(unique.len(), ids.len(), "duplicates; calls {:?}", calls);
+            prop_assert!(got.iter().all(|r| in_range(&r)), "a row out of range");
+            prop_assert!(
+                got.windows(2).all(|w| w[0].time >= w[1].time),
+                "not newest first"
+            );
+            let want: HashSet<&str> = rows
+                .iter()
+                .filter(in_range)
+                .map(|r| r.id.as_str())
+                .collect();
+            match error {
+                None => prop_assert_eq!(unique, want, "missing rows; calls {:?}", calls),
+                Some(Error::PageOverflow(overflow)) => {
+                    let at = overflow.at().as_second();
+                    let held = per_second.get(&at).copied().unwrap_or(0);
+                    prop_assert!(
+                        held >= PAGE_ROWS,
+                        "false PageOverflow at {} holding {} rows; calls {:?}",
+                        at,
+                        held,
+                        calls
+                    );
+                    for r in rows.iter().filter(in_range) {
+                        if r.time.as_second() > at {
+                            prop_assert!(unique.contains(r.id.as_str()), "a newer row missing");
+                        }
+                    }
+                }
+                Some(e) => prop_assert!(false, "unexpected error {e:?}"),
+            }
+            Ok(())
+        }
+
+        type Case = (Vec<StatementItem>, i64, i64, bool, Option<u64>);
+
+        fn case() -> impl Strategy<Value = Case> {
+            let from = 1_700_000_000_i64;
+            (
+                prop_oneof![
+                    0_i64..30,
+                    (0_i64..120).prop_map(|days| days * DAY + 7),
+                    Just(WINDOW_SECONDS + 1),
+                    Just(2 * WINDOW_SECONDS + 3600),
+                ],
+                proptest::collection::vec((0_u32..6, 0_i64..40, 1_usize..420), 0..8),
+                any::<bool>(),
+                proptest::option::of(any::<u64>()),
+            )
+                .prop_map(move |(len, bursts, oldest_first, shuffle)| {
+                    let to = from + len;
+                    let mut rows = Vec::new();
+                    for (anchor, offset, count) in bursts {
+                        // Bursts near the range ends and the window edges.
+                        let base = match anchor {
+                            0 => from,
+                            1 => to,
+                            2 => to - WINDOW_SECONDS,
+                            3 => to - WINDOW_SECONDS - 1,
+                            4 => to - 2 * WINDOW_SECONDS - 1,
+                            _ => from + len / 2,
+                        };
+                        let time = (base + offset - 20).clamp(from - 2, to + 2);
+                        for _ in 0..count {
+                            rows.push(row(&format!("id{:06}", rows.len()), time));
+                        }
+                    }
+                    (rows, from, to, oldest_first, shuffle)
+                })
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig { cases: 3000, ..ProptestConfig::default() })]
+            #[test]
+            fn every_row_once_or_a_true_overflow((rows, from, to, oldest_first, shuffle) in case()) {
+                check(&rows, from, to, oldest_first, shuffle)?;
+            }
+        }
+
+        #[test]
+        fn rows_split_over_two_seconds_are_not_an_overflow() {
+            // Found by the property: 229 + 271 rows, re-anchored to a lone second.
+            let mut rows: Vec<_> = (0..229).map(|i| row(&format!("a{i}"), 100)).collect();
+            rows.extend((0..271).map(|i| row(&format!("b{i}"), 101)));
+            check(&rows, 100, 101, false, None).unwrap();
+            check(&rows, 100, 200, true, Some(7)).unwrap();
+        }
     }
 }

@@ -107,12 +107,7 @@ async fn client_info_sends_the_token_and_decodes_the_spec_example() {
 
 #[test]
 fn client_info_debug_masks_personal_data() {
-    // The managed client's id is not masked; in the spec it equals the account id.
-    let example = CLIENT_INFO_EXAMPLE.replace(
-        r#""clientId":"kKGVoZuHWzqVoZuH""#,
-        r#""clientId":"managed1""#,
-    );
-    let info: ClientInfo = serde_json::from_str(&example).unwrap();
+    let info: ClientInfo = serde_json::from_str(CLIENT_INFO_EXAMPLE).unwrap();
     let debug = format!("{info:?}");
     for hidden in [
         "Мазепа",
@@ -123,6 +118,8 @@ fn client_info_debug_masks_personal_data() {
         "537541",
         "1234567890",
         "Шевченко",
+        "3MSaMMtczs",
+        "uHWzqVoZuH",
     ] {
         assert!(!debug.contains(hidden), "{hidden} in {debug}");
     }
@@ -135,7 +132,8 @@ fn client_info_debug_masks_personal_data() {
         "JarId(***)",
         "Tin(***)",
         "name: Ш***",
-        "3MSaMMtczs",
+        "ClientId(***)",
+        "SendId(***)",
     ] {
         assert!(debug.contains(shown), "{shown} not in {debug}");
     }
@@ -169,6 +167,46 @@ async fn set_webhook_posts_the_url() {
         body,
         serde_json::json!({"webHookUrl": "https://example.com/some_random_data_for_security"})
     );
+}
+
+#[tokio::test]
+async fn set_webhook_refuses_urls_that_are_not_https_without_a_call() {
+    let server = MockServer::start().await;
+    let client = client(&server);
+    for url in [
+        "",
+        "example.com/hook",
+        "/hook",
+        "ftp://example.com/hook",
+        "https://user:pw@example.com/hook",
+        "https://example.com/hook#part",
+    ] {
+        let err = client.set_webhook(url).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidRequest(_)), "{url}: {err:?}");
+    }
+    let err = client
+        .set_webhook("http://example.com/s3cret")
+        .await
+        .unwrap_err();
+    let Error::InsecureUrl(origin) = &err else {
+        panic!("{err:?}")
+    };
+    assert_eq!(origin, "http://example.com");
+    assert!(!format!("{err} {err:?}").contains("s3cret"));
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    // A query is allowed, and the URL goes out as written.
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    client
+        .set_webhook("https://example.com/hook?key=s3cret")
+        .await
+        .unwrap();
+    let body: serde_json::Value =
+        serde_json::from_slice(&only_request(&server).await.body).unwrap();
+    assert_eq!(body["webHookUrl"], "https://example.com/hook?key=s3cret");
 }
 
 #[tokio::test]
@@ -255,6 +293,7 @@ async fn statement_sends_the_window_and_decodes_the_spec_example() {
         "3096889974",
         "UA898999980000355639201001404",
         "ВОРОНА",
+        "XXXX-XXXX-XXXX-XXXX",
     ] {
         assert!(!debug.contains(hidden), "{hidden} in {debug}");
     }

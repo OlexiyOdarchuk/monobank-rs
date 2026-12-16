@@ -220,7 +220,7 @@ pub enum Error {
     Signature(SignatureError),   // webhook or callback did not verify
     RateLimiter(Box<dyn std::error::Error + Send + Sync>), // own limiter failed; nothing sent
     Deduper(Box<dyn std::error::Error + Send + Sync>),     // own webhook deduper failed
-    PageOverflow(PageOverflow),  // a paginator cannot reach the rest of one second
+    PageOverflow(PageOverflow),  // a page's worth of rows in one second: some may be missing
 }
 ```
 
@@ -313,14 +313,21 @@ duplicates by id (behaviour found by the Go SDK, not in the spec). corp-api stat
 salary contacts, subscriptions: their own cursors.
 
 The personal statement stream (`monobank-personal`, `pages.rs`) works in whole Unix
-seconds, both ends included, and walks the windows from the newest to the oldest, so it
-yields newest first throughout (each answer is sorted by time). The oldest window takes
-the rest of the range if it fits in 31 days + 1 hour, so no call asks for a lone second;
-a range of one second is asked as two and the extra second dropped (the bank refuses
-`to == from`). The oldest row of a full answer is found by time, not by position. A full
-answer with nothing new (more than 500 rows in one second) ends the stream with
-`Error::PageOverflow`, instead of looping. `to = None` is resolved when the stream is
-first polled. At most one answer and the ids of one second are held.
+seconds, both ends included, and walks windows of at most 31 days (an hour under the
+spec's maximum, which nobody has confirmed the bank accepts) from the newest to the
+oldest, so it yields newest first throughout (each answer is sorted by time). It
+relies on one observed behaviour: an answer with more matches than it holds keeps the
+**newest** 500 rows. A lone second `s` (the bank refuses `to == from`) is asked as
+`(s - 1, s)`, so the extra second is the older one and is the one cut from a full
+answer; an answer that reaches below the window's `from` is complete whatever its
+length. The oldest row of a full answer is found by time, not by position. A full
+answer with nothing new (500 or more rows in one second, so some may be missing) ends
+the stream with `Error::PageOverflow`, instead of looping; older rows can be fetched
+with a range ending a second before it. `to = None` is resolved when the stream is
+first polled, and a `from` after it is `InvalidRequest`. At most one answer and the
+ids of one second are held. A property test against a fake bank (any answer order,
+bursts of rows at window edges) checks that every row comes once, or the overflow is
+real.
 
 ### Webhooks
 
@@ -460,10 +467,13 @@ Rust package (service provider, config section, webhook routes) is its own issue
   only `operationAmount` gets it (`operation_amount()`); `amount` and `balance` take
   the account's currency from the caller (`amount_in`), and cashback has no currency
   attached. `managedClients[].tin` is read as
-  a string or a number (the spec's example is a number). `Debug` masks account and
-  jar ids, IBANs (country + last 4), card masks (last 4), names (first letter), the
-  webhook URL's path, the TIN, and a statement row's description, comment and
-  counterparty.
+  a string or a number (the spec's example is a number). `Debug` masks client,
+  account, jar and send ids, IBANs (country + last 4), card masks (last 4), names
+  (first letter), the webhook URL's path, the TIN, and a statement row's description,
+  comment, receipt number and counterparty. `set_webhook` requires an `https` URL
+  (the base-URL rule with a query allowed: absolute, a host, no user info or fragment,
+  plain `http` only to loopback), because every transaction travels to it; removing
+  the webhook is not offered (an empty URL is not confirmed to do it).
   Webhook signatures: the personal spec (`v250818`) documents no signature on webhook
   events, but a live check (2026-12-16, issue #7) showed every event signed: `X-Key-Id`
   equals `/bank/sync`'s `serverKeyId`, and `X-Sign` is base64 of a raw 64-byte `r||s`
@@ -507,7 +517,7 @@ Rust package (service provider, config section, webhook routes) is its own issue
 | Own deduper's store down | `Error::Deduper`; the receiver answers 503 and the bank redelivers. |
 | Caller drops the future | Request cancelled; no background work left behind. |
 | A statement call fails mid-stream | The error is the stream's last item; the rows before it are correct, and a new stream can go on from the last row's time. |
-| More rows in one second than one answer holds | `Error::PageOverflow` ends the stream; no endless loop. |
+| 500 or more rows in one second | `Error::PageOverflow` ends the stream (some rows of that second may be missing); no endless loop. |
 | Process restarts | Memory dedup state lost (documented); persistent `Deduper` is the user's. |
 
 ## Tests

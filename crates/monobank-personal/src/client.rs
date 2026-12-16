@@ -4,8 +4,10 @@ use std::time::Duration;
 
 use futures_util::Stream;
 use jiff::Timestamp;
+use monobank_core::reqwest::Url;
 use monobank_core::{
     ApiRequest, Error, InvalidRequest, Result, Secret, TokenAuth, Transport, TransportBuilder,
+    ensure_secure_url,
 };
 use serde::Serialize;
 
@@ -144,13 +146,22 @@ impl Client {
     /// Then each event is a `POST` that must be answered with 200 within 5 s; the bank
     /// tries again after 60 and 600 s, and after the third failure turns the webhook
     /// off: call this again to turn it back on. Events of a managed client's accounts
-    /// are not sent. The spec does not say what an empty `url` does. Not retried.
+    /// are not sent. Not retried.
+    ///
+    /// `url` must be `https`: every transaction of the client travels to it. It is
+    /// checked like a base URL: absolute, with a host, no user name or password, no
+    /// fragment, and plain `http` only to this machine (for local tests). A query is
+    /// allowed. The SDK sends it as you wrote it. Removing the webhook is not offered:
+    /// the spec does not say how, and an empty URL is not confirmed to do it.
     ///
     /// # Errors
     ///
     /// - [`Error::Api`]: the bank refused, for example because `url` did not answer
     ///   its `GET` with 200; 401 or 403 for a wrong token; 429 when called too often.
-    /// - [`Error::InvalidRequest`]: the token is empty or not a valid header.
+    /// - [`Error::InvalidRequest`]: `url` is not an absolute `https` URL as above
+    ///   (nothing is sent); the token is empty or not a valid header.
+    /// - [`Error::InsecureUrl`]: `url` is plain `http` to another machine (nothing is
+    ///   sent).
     /// - [`Error::Transport`]: no answer. The webhook may or may not be set: read
     ///   [`ClientInfo::web_hook_url`] to know.
     ///
@@ -166,6 +177,7 @@ impl Client {
     #[doc(alias = "/personal/webhook")]
     #[doc(alias = "webHookUrl")]
     pub async fn set_webhook(&self, url: &str) -> Result<()> {
+        check_webhook_url(url)?;
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Body<'a> {
@@ -272,12 +284,12 @@ impl Client {
     /// Calls `GET /personal/statement/{account}/{from}/{to}` (see
     /// [`statement`](Self::statement)) as often as needed:
     ///
-    /// - The period is cut into 31-day windows, the newest first (the oldest window may
-    ///   be up to 31 days and 1 hour, so no call asks for a lone second).
-    /// - When an answer has 500 rows, the bank may have left older ones out (observed,
-    ///   not in the spec), so the window is asked again up to the oldest row's second,
-    ///   and rows already yielded are dropped by id. The order of the rows inside an
-    ///   answer is not relied on.
+    /// - The period is cut into windows of at most 31 days, the newest first.
+    /// - When more rows match than an answer holds (500), the bank keeps the newest
+    ///   and leaves older ones out (observed, not in the spec). **The stream relies on
+    ///   that**: it asks the window again up to the oldest row's second and drops rows
+    ///   already yielded by id. The order of the rows inside an answer is not relied
+    ///   on.
     /// - Between its own calls it waits the client's
     ///   [`statement_pacing`](ClientBuilder::statement_pacing) (60 s by default), so a
     ///   year takes 12 calls or more and as many minutes. The calls also go through the
@@ -293,11 +305,11 @@ impl Client {
     /// An error is the stream's last item; the rows before it are correct, so a new
     /// stream can go on from the time of the last row.
     ///
-    /// - [`Error::InvalidRequest`]: `to` is before `from` (nothing is sent), or the
-    ///   token is not valid.
-    /// - [`Error::PageOverflow`]: more than 500 rows share one second, so the rest of
-    ///   that second cannot be fetched. Older rows can be, with a stream that ends a
-    ///   second earlier.
+    /// - [`Error::InvalidRequest`]: `to` is before `from`, or `to = None` and `from`
+    ///   is in the future (nothing is sent); or the token is not valid.
+    /// - [`Error::PageOverflow`]: 500 or more rows share one second, so some rows of
+    ///   that second may be missing. Older rows can be fetched with a stream that ends
+    ///   a second before [`at`](crate::PageOverflow::at).
     /// - The errors of [`statement`](Self::statement), from any of its calls.
     ///
     /// # Examples
@@ -338,6 +350,25 @@ impl Client {
             },
         )
     }
+}
+
+/// The rule of base URLs, but with a query allowed: a webhook URL often carries its
+/// secret there. Messages never quote the URL, which holds that secret.
+fn check_webhook_url(url: &str) -> Result<()> {
+    let parsed =
+        Url::parse(url).map_err(|_| invalid("the webhook URL is not a valid absolute URL"))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
+        return Err(invalid("the webhook URL must be https, with a host"));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(invalid(
+            "the webhook URL must not contain a user name or password",
+        ));
+    }
+    if parsed.fragment().is_some() {
+        return Err(invalid("the webhook URL must not have a fragment"));
+    }
+    ensure_secure_url(&parsed, false)
 }
 
 fn invalid(message: &'static str) -> Error {
