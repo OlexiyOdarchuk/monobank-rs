@@ -6,7 +6,8 @@ branch. Changing a *decision* here (public API shape, wire behaviour, security, 
 needs the maintainer first.
 
 Status: approved by the maintainer on 2026-12-16. Implemented: the transport of
-`monobank-core` (#3), its webhook building blocks (#4).
+`monobank-core` (#3), its webhook building blocks (#4); the public endpoints and jars
+of `monobank-personal` (#5).
 
 ## What this is
 
@@ -385,11 +386,19 @@ Rust package (service provider, config section, webhook routes) is its own issue
 ## Per-API notes (details belong to each crate's issue)
 
 - **personal**: `/bank/currency` + `Rates::convert` (direct pair or cross through UAH,
-  buy/sell side by direction); `/bank/sync` server key (secp256k1, uncompressed point).
-  Public jars in their own module `monobank_personal::jar` with their own `JarClient`
-  that needs no token: by long id (`/bank/jar/{id}`) and by short share link
-  (`send.monobank.ua`, tighter limits: cache the long id). Rates and the bank key need
-  no token either (`PublicClient`).
+  buy/sell side by direction, rounded once; rates are per major unit, so the decimals
+  of both currencies count: JPY has none); `/bank/sync` server key (secp256k1,
+  uncompressed point). Public jars in their own module `monobank_personal::jar` with
+  their own `JarClient` that needs no token: by long id (`/bank/jar/{id}`) and by short
+  share link (`send.monobank.ua`, tighter limits: cache the long id). Rates and the bank
+  key need no token either (`PublicClient`). Observed on 2026-12-16: an unknown long id
+  answers 400 `{"errCode":"DEFAULT_ERROR","errText":"invalid alias"}` (not 404);
+  `/bank/jar`'s `jarId` is the short id of the share link; `send.monobank.ua` sends the
+  long id as `extJarId` and the currency as text (`"980"`), and some errors with
+  HTTP 200 (read as `ApiError` with status 200). `JarClient` holds two transports
+  made from one `TransportBuilder` (clones share the HTTP client and the limiter).
+  `/bank/jar` is rate-limited too: 429 `TMR` to the second call for one jar within
+  half an hour (observed 2026-12-16).
   Webhook signatures: the personal spec (`v250818`) documents no signature on webhook
   events, but a live check (2026-12-16, issue #7) showed every event signed: `X-Key-Id`
   equals `/bank/sync`'s `serverKeyId`, and `X-Sign` is base64 of a raw 64-byte `r||s`

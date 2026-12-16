@@ -14,9 +14,13 @@
 //! 2026-12-16; the shape, the errors and the limits can change without notice. Fields
 //! of the answers that no one has documented are left out.
 //!
-//! `send.monobank.ua` has tighter limits than `api.monobank.ua`: look the long id up by
-//! the share link once ([`JarPage::long_jar_id`]), keep it, and poll the balance with
-//! [`JarClient::by_long_id`].
+//! Limits are not published, and both hosts answer HTTP 429 (`errCode` `TMR`) when
+//! called too often; `/bank/jar` refused the second call for one jar within half an
+//! hour (observed). `send.monobank.ua` has tighter limits still (go-monobank-sdk): look
+//! the long id up by the share link once ([`JarPage::long_jar_id`]), keep it, poll the
+//! balance with [`JarClient::by_long_id`], and cache what you show, as a widget seen by
+//! many people would otherwise call the bank for each of them. A client-side
+//! [`IntervalLimiter`](crate::IntervalLimiter) keeps the calls apart.
 //!
 //! ```no_run
 //! use monobank_personal::jar::{JarClient, ShortJarId};
@@ -105,7 +109,8 @@ impl ShortJarId {
             .strip_prefix("jar/")
             .unwrap_or(path)
             .trim_end_matches('/');
-        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        // `jar` alone is the path of a link without an id, not an id.
+        if id.is_empty() || id == "jar" || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return None;
         }
         Some(Self(id.to_owned()))
@@ -404,15 +409,16 @@ impl JarClient {
     ///
     /// `GET https://api.monobank.ua/bank/jar/{longJarId}`, no token. **Unofficial:**
     /// not in the bank's specs (see the [module docs](self)). Retried after a temporary
-    /// failure (it only reads). Limits are not published; this host is more lenient
-    /// than `send.monobank.ua`, so poll balances here.
+    /// failure (it only reads). Limits are not published (see the module docs): poll
+    /// at most every few minutes, and cache the answer.
     ///
     /// # Errors
     ///
     /// - [`Error::Api`]: an unknown id answers HTTP 400 with
     ///   [`code`](ApiError::code) `DEFAULT_ERROR` and
     ///   [`description`](ApiError::description) `invalid alias` (observed); HTTP 429
-    ///   when called too often; an HTML 403 when the bank's edge blocked the IP address.
+    ///   with code `TMR` when called too often (observed); an HTML 403 when the bank's
+    ///   edge blocked the IP address.
     /// - [`Error::InvalidRequest`]: `id` is empty, `.` or `..`; nothing was sent.
     /// - [`Error::Transport`]: no answer.
     /// - [`Error::Decode`]: the answer has another shape.
@@ -430,7 +436,8 @@ impl JarClient {
     /// `POST https://send.monobank.ua/api/handler` with
     /// `{"c": "hello", "clientId": <id>, "Pc": "random"}`, no token. **Unofficial:**
     /// not in the bank's specs (see the [module docs](self)). This host has tighter
-    /// limits than `api.monobank.ua`: call it once per link and keep the long id.
+    /// limits than `api.monobank.ua` (go-monobank-sdk): call it once per link and keep
+    /// the long id.
     /// Retried after a temporary failure: although a `POST`, it only reads.
     ///
     /// # Errors
@@ -559,6 +566,7 @@ mod tests {
             "3KnuZcZuKz",
             "https://send.monobank.ua/",
             "https://send.monobank.ua/jar/",
+            "https://send.monobank.ua/jar",
             "https://send.monobank.ua.evil.com/jar/3KnuZcZuKz",
             "https://evil.com/send.monobank.ua/jar/3KnuZcZuKz",
             "https://send.monobank.ua/jar/3Knu/ZcZuKz",
