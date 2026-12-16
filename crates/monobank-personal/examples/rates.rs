@@ -70,13 +70,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // region: convert
     // 100.00 US dollars, as 10000 cents: the amount is an integer.
-    let dollars = Money::new(100_00, Currency::USD);
+    let dollars = Money::new(10_000, Currency::USD);
     // Selling dollars: the bank pays its buy rate.
     let hryvnias = rates.convert(dollars, Currency::UAH)?;
     println!("{dollars} = {hryvnias}");
 
     // No direct pair: the conversion goes through the hryvnia, rounded once at the end.
-    let zloty = rates.convert(Money::new(50_00, Currency::EUR), Currency::PLN)?;
+    let zloty = rates.convert(Money::new(5_000, Currency::EUR), Currency::PLN)?;
     println!("50.00 EUR = {zloty}");
     // endregion
     Ok(())
