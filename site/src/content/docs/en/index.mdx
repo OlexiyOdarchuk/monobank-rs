@@ -16,7 +16,10 @@ hero:
       variant: secondary
 ---
 
+import { Image } from 'astro:assets';
 import { CardGrid, Card } from '@astrojs/starlight/components';
+import { here, there, sitePath } from '~theme/here.mjs';
+import passing from '~/assets/brand/passing-air.svg';
 
 <CardGrid>
   <Card title="A guide for each task" icon="open-book">
@@ -30,6 +33,11 @@ import { CardGrid, Card } from '@astrojs/starlight/components';
   <Card title="For AI assistants" icon="rocket">
     An Agent Skill with the rules that are easy to get wrong, and `llms.txt` for
     assistants that read the web. [Set them up](/monobank-rs/en/use-with-ai/).
+  </Card>
+  <Card title={`${here.name} and ${there.name}`} icon="random">
+    The same SDK exists for {there.name}: {there.title}, with the same rules and guides.
+    <a href={sitePath('rust-and-go', 'en')}>How they relate</a>.
+    <Image class="pair-picture" src={passing} alt="Ferris the crab and the Go gopher pass a black payment card to each other through the air" width={220} />
   </Card>
 </CardGrid>
 

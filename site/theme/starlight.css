@@ -363,6 +363,15 @@ site-search button[data-open-modal] {
   color: var(--mono-text-strong);
 }
 
+/* The two SDKs passing a card, small, on the "Rust and Go" card of the home page. */
+.card .pair-picture {
+  display: block;
+  width: 11rem;
+  max-width: 100%;
+  height: auto;
+  margin-top: 0.75rem;
+}
+
 /* --- Focus ----------------------------------------------------------------------- */
 
 :focus-visible {
