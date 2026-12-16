@@ -25,6 +25,7 @@ serde_json = { workspace = true }
 jiff = { workspace = true }
 thiserror = { workspace = true }
 bytes = { workspace = true }
+url = { workspace = true }
 tracing = { workspace = true }
 getrandom = { workspace = true }
 

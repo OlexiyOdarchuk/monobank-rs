@@ -1,6 +1,7 @@
 //! Client-side rate limiting.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -74,17 +75,33 @@ impl<T: RateLimiter + ?Sized> RateLimiter for Arc<T> {
 /// # let _ = (strict, per_account);
 /// // monobank::personal::Client::builder(token).rate_limiter(per_account).build()?;
 /// ```
-#[derive(Debug)]
 pub struct IntervalLimiter {
     interval: Duration,
     per_key: bool,
     state: Mutex<State>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct State {
     /// When the next request of each key may go; `None` is the shared slot.
     next: HashMap<Option<String>, Instant>,
+}
+
+impl fmt::Debug for IntervalLimiter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The keys are account ids and the like: count them, do not print them.
+        let keys = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .next
+            .len();
+        f.debug_struct("IntervalLimiter")
+            .field("interval", &self.interval)
+            .field("per_key", &self.per_key)
+            .field("tracked_keys", &keys)
+            .finish()
+    }
 }
 
 impl IntervalLimiter {
@@ -221,6 +238,15 @@ mod tests {
         drop(limiter.acquire(None));
         limiter.acquire(None).await;
         assert_eq!(start.elapsed(), 2 * MINUTE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn debug_does_not_show_keys() {
+        let limiter = IntervalLimiter::per_key(MINUTE);
+        limiter.acquire(Some("UA213223130000026007233566001")).await;
+        let debug = format!("{limiter:?}");
+        assert!(!debug.contains("UA2132"), "{debug}");
+        assert!(debug.contains("tracked_keys: 1"), "{debug}");
     }
 
     #[test]

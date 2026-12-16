@@ -93,6 +93,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `p256` | P-256: acquiring webhook verification. |
 | `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256, installment HMAC with constant-time compare. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. |
+| `url` | `Url` and its `Host` (loopback check of base URLs); reqwest is built on it, so it costs nothing. |
 | `getrandom` | Randomness for UUIDs, jitter and corporate signatures (already in the tree through the crypto crates). |
 | `axum` 0.8 (optional) | Ready webhook handlers. |
 | `bon` | Builders for the ~60 request types (compile-time checked required fields) instead of hundreds of hand-written setters. |

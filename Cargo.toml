@@ -40,6 +40,7 @@ jiff = { version = "1", default-features = false, features = ["std", "serde"] }
 thiserror = "2"
 http = "1"
 bytes = "1"
+url = "2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing = { version = "0.1", default-features = false, features = ["std", "attributes"] }
 base64 = "0.23"

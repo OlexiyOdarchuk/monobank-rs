@@ -13,6 +13,10 @@ use crate::id::IdempotencyKey;
 pub enum RetryClass {
     /// Repeating it cannot do the work twice: a read, or an endpoint the API crate
     /// knows to be idempotent (say why next to it).
+    ///
+    /// `DELETE` gets it by default, but decide per endpoint: if a 502 comes after the
+    /// bank deleted the object, the retry answers 404, and the call fails although it
+    /// worked. Where that matters, use `Never`, or treat 404 as success with `expect`.
     Safe,
     /// The bank deduplicates it by this key, sent as `Idempotency-Key`.
     Idempotent(IdempotencyKey),
@@ -79,7 +83,8 @@ impl ApiRequest {
         Self::new(Method::PUT, route)
     }
 
-    /// A `DELETE` request.
+    /// A `DELETE` request, [`RetryClass::Safe`] by default: check that this fits the
+    /// endpoint (see [`RetryClass::Safe`]).
     pub fn delete(route: &'static str) -> Self {
         Self::new(Method::DELETE, route)
     }

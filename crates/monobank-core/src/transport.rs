@@ -1,7 +1,6 @@
 //! The one HTTP path of every API crate.
 
 use std::fmt;
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,6 +10,7 @@ use reqwest::header::{ACCEPT, HeaderName, HeaderValue, USER_AGENT as USER_AGENT_
 use serde::de::DeserializeOwned;
 use tracing::Instrument;
 use tracing::field::Empty;
+use url::Host;
 
 use crate::auth::{Authorizer, SignableRequest};
 use crate::error::{ApiError, DecodeError, Error, Result};
@@ -435,14 +435,12 @@ pub fn ensure_secure_url(url: &Url, allow_insecure: bool) -> Result<()> {
 }
 
 fn is_loopback(url: &Url) -> bool {
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    // IPv6 hosts come in brackets.
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    match bare.parse::<IpAddr>() {
-        Ok(ip) => ip.is_loopback(),
-        Err(_) => host.eq_ignore_ascii_case("localhost"),
+    match url.host() {
+        // The URL parser lowercases domains.
+        Some(Host::Domain(domain)) => domain == "localhost",
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
     }
 }
 
@@ -557,6 +555,7 @@ mod tests {
             "http://api.monobank.ua",
             "http://10.0.0.1",
             "http://localhost.evil.com",
+            "http://127.0.0.1.evil.com",
             "http://[::ffff:127.0.0.1]",
             "http://0.0.0.0",
         ] {

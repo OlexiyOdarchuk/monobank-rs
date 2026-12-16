@@ -1,6 +1,7 @@
 //! How a request gets its credentials.
 
 use std::borrow::Cow;
+use std::fmt;
 
 use reqwest::Method;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -30,13 +31,26 @@ pub trait Authorizer: Send + Sync {
 /// What an [`Authorizer`] sees of a request: everything a signature can cover, and the
 /// headers to put it in.
 #[doc(hidden)]
-#[derive(Debug)]
 pub struct SignableRequest<'a> {
     method: &'a Method,
     path: &'a str,
     query: Option<&'a str>,
     body: &'a [u8],
     headers: &'a mut HeaderMap,
+}
+
+impl fmt::Debug for SignableRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The body holds personal data, the query ids: only their sizes. Header values
+        // print as is unless marked sensitive, which credentials must be.
+        f.debug_struct("SignableRequest")
+            .field("method", self.method)
+            .field("path", &self.path)
+            .field("query_len", &self.query.map_or(0, str::len))
+            .field("body_len", &self.body.len())
+            .field("headers", &self.headers)
+            .finish()
+    }
 }
 
 impl<'a> SignableRequest<'a> {
@@ -183,6 +197,24 @@ mod tests {
             sign(&TokenAuth::new(Secret::from("a\nb"))),
             Err(Error::InvalidRequest(_))
         ));
+    }
+
+    #[test]
+    fn debug_leaves_out_body_and_query() {
+        let mut headers = HeaderMap::new();
+        let req = SignableRequest::new(
+            &Method::POST,
+            "/a",
+            Some("iban=UA21"),
+            b"{\"inn\":\"1234567890\"}",
+            &mut headers,
+        );
+        let debug = format!("{req:?}");
+        assert!(
+            !debug.contains("1234567890") && !debug.contains("UA21"),
+            "{debug}"
+        );
+        assert!(debug.contains("body_len: 20"), "{debug}");
     }
 
     #[test]
