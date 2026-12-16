@@ -1350,7 +1350,7 @@ impl Client {
     ///
     /// The answer says the refund was accepted; its outcome comes in the invoice's
     /// [`cancel_list`](Invoice::cancel_list). Not retried: a repeat could refund twice.
-    /// After [`Error::Transport`], read the invoice before trying again.
+    /// After [`Error::Transport`](crate::Error::Transport), read the invoice before trying again.
     ///
     /// # Errors
     ///
@@ -1383,7 +1383,7 @@ impl Client {
     /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--finalize).
     ///
     /// The answer says the capture was accepted; the invoice's status says when it is
-    /// done. Not retried: read the invoice after [`Error::Transport`].
+    /// done. Not retried: read the invoice after [`Error::Transport`](crate::Error::Transport).
     ///
     /// # Errors
     ///
@@ -1409,7 +1409,7 @@ impl Client {
     /// `POST /api/merchant/invoice/remove`.
     /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--remove).
     ///
-    /// Not retried: after [`Error::Transport`], read the invoice.
+    /// Not retried: after [`Error::Transport`](crate::Error::Transport), read the invoice.
     ///
     /// # Errors
     ///

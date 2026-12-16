@@ -224,7 +224,7 @@ impl Client {
     ///
     /// If the answer has a [`tds_url`](PaymentResult::tds_url), send the buyer there.
     /// Sends the CMS headers if the client has them. Not retried: a repeat could charge
-    /// twice. After [`Error::Transport`], read the invoice before trying again.
+    /// twice. After [`Error::Transport`](crate::Error::Transport), read the invoice before trying again.
     ///
     /// # Errors
     ///
