@@ -116,8 +116,10 @@ impl<T> Delivery<T> {
 /// the redelivery fails the same way, so log those: a 400 for a signed body means the
 /// bank sends something the SDK cannot read.
 ///
-/// `Display` and `Debug` contain no body, no signature and no ids, so the error is safe
-/// to log. With the `axum` feature it implements `axum::response::IntoResponse`: the
+/// `Display` and `Debug` contain nothing the SDK adds from the request (no body, no
+/// signature, no ids), so the error is safe to log as long as the errors of your
+/// handler and deduper inside ([`Handler`](Self::Handler), [`Deduper`](Self::Deduper))
+/// are. With the `axum` feature it implements `axum::response::IntoResponse`: the
 /// status and a short fixed text.
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
@@ -143,8 +145,8 @@ pub enum WebhookError {
     KeyUnavailable(#[from] KeyUnavailable),
 
     /// The [`Deduper`] could not say whether the webhook is new.
-    #[error("the webhook deduper failed")]
-    Deduper(#[source] Error),
+    #[error(transparent)]
+    Deduper(Error),
 
     /// Your handler of the event failed. The receiver has told the deduper to forget
     /// the webhook, so the bank's next delivery is processed.

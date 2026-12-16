@@ -186,7 +186,7 @@ async fn refresh_after_failure_replaces_a_key_once() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_cancelled_fetch_still_counts() {
+async fn a_dropped_fetch_is_resumed_by_the_next_caller() {
     let bank = Bank::new(&[Some("k1"), Some("k2")]);
     let keys = bank.cache();
     keys.get().await.unwrap();
@@ -195,8 +195,40 @@ async fn a_cancelled_fetch_still_counts() {
     let dropped = tokio::time::timeout(Duration::from_millis(10), keys.refresh_if("k2")).await;
     assert!(dropped.is_err());
     assert_eq!(bank.calls(), 2);
-    // The next caller does not start another fetch at once.
-    assert_eq!(keys.refresh_if("k2").await.unwrap().id(), Some("k1"));
+    // The next caller carries that fetch on: the new key, and no second fetch.
+    assert_eq!(keys.refresh_if("k2").await.unwrap().id(), Some("k2"));
+    assert_eq!(bank.calls(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropped_requests_do_not_keep_the_cache_empty() {
+    // The bank rotates its key every round; a forged request each interval starts the
+    // fetch and disconnects 10 ms in, before the fetch ends.
+    let ids = ["r0", "r1", "r2", "r3", "r4"];
+    let bank = Bank::new(&ids.map(Some));
+    let keys = bank.cache();
+    for (round, id) in ids.into_iter().enumerate() {
+        let dropped = tokio::time::timeout(Duration::from_millis(10), keys.refresh_if("x")).await;
+        assert!(dropped.is_err());
+        tokio::time::advance(Duration::from_secs(5)).await;
+        // The bank's real webhook a few seconds later gets the key from that fetch.
+        assert_eq!(keys.refresh_if(id).await.unwrap().id(), Some(id));
+        assert_eq!(bank.calls(), round + 1);
+        tokio::time::advance(THROTTLE).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn rotation_is_not_blocked_by_dropped_requests() {
+    let bank = Bank::new(&[Some("k1"), Some("k2")]);
+    let keys = bank.cache();
+    keys.get().await.unwrap();
+    tokio::time::advance(THROTTLE).await;
+    let dropped = tokio::time::timeout(Duration::from_millis(10), keys.refresh_if("x")).await;
+    assert!(dropped.is_err());
+    tokio::time::advance(Duration::from_secs(5)).await;
+    // The real webhook naming the rotated key, inside the interval: it gets it.
+    assert_eq!(keys.refresh_if("k2").await.unwrap().id(), Some("k2"));
     assert_eq!(bank.calls(), 2);
 }
 

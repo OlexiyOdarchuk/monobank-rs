@@ -284,9 +284,10 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   failed (acquiring has no key id); one fetch at a time (others wait for it, a
   `tokio::sync::Mutex`), at most one started per 30 s (configurable), so a flood of
   forged requests cannot amplify into calls to the bank. A failed fetch keeps the old
-  key; with no key at all the caller gets `KeyUnavailable` (answered 503). A fetch
-  counts against the 30 s when it starts, so dropping requests cannot defeat the
-  throttle.
+  key; with no key at all the caller gets `KeyUnavailable` (answered 503). The running
+  fetch is kept in the cache, not in the caller's future: a dropped caller leaves it for
+  the next one to carry on, so requests that disconnect can neither start extra fetches
+  nor keep the key from being fetched (no background task needed).
 - `trait Deduper { fn first_seen(&self, key: &str) -> BoxFuture<Result<bool>>; fn
   forget(&self, key: &str) -> BoxFuture<Result<()>> }`: `first_seen` checks and
   records in one step (two concurrent deliveries are not both processed); `forget`

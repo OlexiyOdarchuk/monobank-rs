@@ -81,8 +81,12 @@ impl<K> fmt::Debug for BankKey<K> {
 ///
 /// The receivers of the API crates hold one. Build your own for a receiver of your own,
 /// with a fetch function that calls the bank. Nothing runs in the background: fetches
-/// happen inside the calls, and dropping a call's future cancels its fetch (that fetch
-/// still counts against the interval). Share it between tasks with an [`Arc`].
+/// happen inside the calls. The running fetch belongs to the cache, not to the call that
+/// started it: if that call is dropped (the client disconnected, a timeout fired), the
+/// fetch stays and the next call that needs a fresh key carries it on. So a receiver
+/// may wrap the key step in a short timeout (about 5 s, answered with 503) without
+/// losing the fetch, and requests that disconnect cannot keep the key from being
+/// fetched. Share the cache between tasks with an [`Arc`].
 ///
 /// ```
 /// use std::sync::Arc;
@@ -116,11 +120,15 @@ pub struct KeyCache<K> {
     /// across an `await`, so verifying requests never wait for a fetch.
     current: Mutex<Option<Arc<BankKey<K>>>>,
     /// Held for the whole fetch, so only one runs and the others wait for its result.
-    refresh: tokio::sync::Mutex<RefreshState>,
+    refresh: tokio::sync::Mutex<RefreshState<K>>,
 }
 
-#[derive(Default)]
-struct RefreshState {
+struct RefreshState<K> {
+    /// The fetch started and not finished yet. Kept here, not in the future of the
+    /// call that started it, so a dropped call leaves it for the next one to drive:
+    /// otherwise one request per interval that disconnects early would cancel every
+    /// fetch and keep the cache empty.
+    in_flight: Option<BoxFuture<'static, Result<BankKey<K>>>>,
     /// When the last fetch started.
     last_attempt: Option<Instant>,
     /// Why the last fetch failed, while no fetch has succeeded since.
@@ -147,8 +155,10 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
     /// logged and kept for the callers that find no key.
     ///
     /// Callers that need a fresh key wait while it runs, and the bank waits only a few
-    /// seconds for the answer to a webhook. The SDK's own HTTP client gives up after
-    /// 60 seconds; wrap the call in `tokio::time::timeout` for less.
+    /// seconds for the answer to a webhook; callers may give up on their own (with a
+    /// timeout) and the fetch goes on with the next one. The fetch itself must end:
+    /// no new one starts while it runs. The SDK's own HTTP client gives up after 60
+    /// seconds.
     #[must_use]
     pub fn new<F>(fetch: F) -> Self
     where
@@ -158,7 +168,11 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
             fetch: Box::new(fetch),
             min_interval: DEFAULT_MIN_REFRESH_INTERVAL,
             current: Mutex::new(None),
-            refresh: tokio::sync::Mutex::default(),
+            refresh: tokio::sync::Mutex::new(RefreshState {
+                in_flight: None,
+                last_attempt: None,
+                last_error: None,
+            }),
         }
     }
 
@@ -247,16 +261,23 @@ impl<K: Send + Sync + 'static> KeyCache<K> {
         if !stale(current.as_ref()) {
             return current.ok_or_else(KeyUnavailable::never_fetched);
         }
-        let now = Instant::now();
-        if let Some(last) = state.last_attempt
-            && now.saturating_duration_since(last) < self.min_interval
-        {
-            return current.ok_or_else(|| KeyUnavailable::from_state(&state));
+        // A fetch left behind by a dropped call is carried on, not started again.
+        if state.in_flight.is_none() {
+            let now = Instant::now();
+            if let Some(last) = state.last_attempt
+                && now.saturating_duration_since(last) < self.min_interval
+            {
+                return current.ok_or_else(|| KeyUnavailable::from_state(&state));
+            }
+            state.last_attempt = Some(now);
+            state.in_flight = Some((self.fetch)());
         }
-        // Counted at the start, not at the end: a caller that drops its future (a
-        // client closing the connection) must not let the next one fetch at once.
-        state.last_attempt = Some(now);
-        match (self.fetch)().await {
+        let Some(fetch) = state.in_flight.as_mut() else {
+            return current.ok_or_else(|| KeyUnavailable::from_state(&state));
+        };
+        let result = fetch.as_mut().await;
+        state.in_flight = None;
+        match result {
             Ok(key) => {
                 let key = Arc::new(key);
                 *self.current.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -307,7 +328,7 @@ impl KeyUnavailable {
         Self { source: None }
     }
 
-    fn from_state(state: &RefreshState) -> Self {
+    fn from_state<K>(state: &RefreshState<K>) -> Self {
         Self {
             source: state.last_error.clone(),
         }

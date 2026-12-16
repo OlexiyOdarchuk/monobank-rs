@@ -22,6 +22,12 @@ use crate::limit::BoxFuture;
 ///    answers HTTP 500, so the bank's next delivery is processed instead of being
 ///    taken for a duplicate.
 ///
+/// A redelivery that arrives while the handler of the first delivery is still running
+/// is a `Duplicate` (answered 200); if that handler then fails and `forget`s the key,
+/// the event is lost, since the bank already got its 200. This happens only with
+/// handlers that run longer than the bank's retry interval (about 60 seconds), so
+/// answer quickly and put long work on a queue.
+///
 /// Keys reach the deduper only after the signature verified, so a stranger cannot fill
 /// it.
 ///
@@ -242,14 +248,16 @@ impl fmt::Debug for MemoryDeduper {
 impl Deduper for MemoryDeduper {
     /// Never fails.
     fn first_seen<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<bool>> {
-        let first = self.insert(key);
-        Box::pin(async move { Ok(first) })
+        // Inside the future: a future that is never polled must not record anything.
+        Box::pin(async move { Ok(self.insert(key)) })
     }
 
     /// Never fails.
     fn forget<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<()>> {
-        self.remove(key);
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            self.remove(key);
+            Ok(())
+        })
     }
 }
 
@@ -299,6 +307,16 @@ mod tests {
         assert!(d.first_seen("c").await.unwrap());
         assert!(!d.first_seen("a").await.unwrap());
         assert_eq!(d.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn an_unpolled_call_changes_nothing() {
+        let d = MemoryDeduper::with_capacity(2);
+        drop(d.first_seen("a"));
+        assert!(d.is_empty());
+        assert!(d.first_seen("a").await.unwrap());
+        drop(d.forget("a"));
+        assert!(!d.first_seen("a").await.unwrap());
     }
 
     #[tokio::test]
