@@ -105,8 +105,8 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
 
-TLS features: the workspace entries of `reqwest` and `monobank-core` have no TLS
-backend and no default features. Every crate that depends on `monobank-core`, and the
+TLS features: the workspace entries of `reqwest`, `monobank-core` and the API crates
+have no TLS backend and no default features. Every crate that depends on `monobank-core`, and the
 facade, declares:
 
 ```toml

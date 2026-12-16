@@ -25,8 +25,8 @@ axum = ["monobank-core/axum"]
 [dependencies]
 monobank-core = { workspace = true }
 monobank-types = { workspace = true, features = ["serde"] }
-monobank-personal = { workspace = true, optional = true, default-features = false }
-monobank-acquiring = { workspace = true, optional = true, default-features = false }
+monobank-personal = { workspace = true, optional = true }
+monobank-acquiring = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

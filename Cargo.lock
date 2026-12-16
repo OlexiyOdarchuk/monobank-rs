@@ -1105,6 +1105,13 @@ dependencies = [
 [[package]]
 name = "monobank"
 version = "0.0.0"
+dependencies = [
+ "monobank-acquiring",
+ "monobank-core",
+ "monobank-personal",
+ "monobank-types",
+ "tokio",
+]
 
 [[package]]
 name = "monobank-acquiring"
