@@ -450,7 +450,11 @@ async fn decode_error_keeps_the_body() {
         .await
         .unwrap_err();
     match err {
-        Error::Decode { body, .. } => assert_eq!(body, r#"{"surname":"X"}"#),
+        Error::Decode(e) => {
+            assert_eq!(e.body(), r#"{"surname":"X"}"#);
+            assert_eq!(e.route(), "/x");
+            assert_eq!(e.status(), StatusCode::OK);
+        }
         other => panic!("{other:?}"),
     }
 }

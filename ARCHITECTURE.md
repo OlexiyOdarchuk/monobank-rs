@@ -171,7 +171,7 @@ One error type for the whole family, re-exported by each crate as `monobank_x::E
 pub enum Error {
     Api(ApiError),               // the bank answered with an unexpected status
     Transport(reqwest::Error),   // connect, TLS, timeout
-    Decode { source: serde_json::Error, body: String /* truncated */ },
+    Decode(DecodeError),         // success status, body of another shape
     InvalidRequest(InvalidRequest), // rejected locally before sending
     InsecureUrl(String),
     Signature(SignatureError),   // webhook or callback did not verify
@@ -187,7 +187,10 @@ message). Helpers: `is_unauthorized()`, `is_forbidden()`, `is_not_found()`,
 `is_rate_limited()`, `is_edge_block()` (AWS edge 403 with an HTML body, which blocks the
 IP for about a day: never retried). `Display` and `Debug` of the errors leave out the
 body and the query string, so logging an error is safe; the body is reachable through
-`ApiError::body()` and `Error::Decode { body, .. }`.
+`ApiError::body()` and `DecodeError::body()`. `DecodeError` is opaque like `ApiError`:
+method, route template, status, serde's category, line and column; serde's own message
+quotes the offending value (an IBAN, a name), so it is only behind
+`DecodeError::serde_error()` and not in the `source()` chain.
 
 Values the bank may extend (statuses, types) are enums with an `Unknown(String)` variant
 from a small `string_enum!` macro, so a new value from the bank is not a decode error.

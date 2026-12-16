@@ -25,9 +25,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// | Variant | What happened | What to do |
 /// |---|---|---|
 /// | [`Api`](Error::Api) | The bank answered with a status the call does not expect. | See [`ApiError`]: its helpers say whether to retry, re-authenticate or show the message. |
-/// | [`Transport`](Error::Transport) | No answer: DNS, connect, TLS, timeout, broken connection. | Retry later. The SDK has already retried requests that are safe to repeat (see [`RetryPolicy`](crate::RetryPolicy)); a payment that failed here may still have reached the bank, so check its status before sending it again. |
+/// | [`Transport`](Error::Transport) | No answer: DNS, connect, TLS, timeout, broken connection. Rarely: the HTTP client could not be built at all (its TLS backend failed to start), when a client is built. | Retry later. The SDK has already retried requests that are safe to repeat (see [`RetryPolicy`](crate::RetryPolicy)); a payment that failed here may still have reached the bank, so check its status before sending it again. A client that could not be built is a problem of the system (certificates, TLS library), not of the network. |
 /// | [`Decode`](Error::Decode) | The bank answered with success, but the body is not what the SDK expects. | Log it and report it as a bug of the SDK: the bank changed its format. Do not repeat a payment: it went through. |
-/// | [`InvalidRequest`](Error::InvalidRequest) | The SDK refused to send the request (an empty id, a bad header value, an empty token). | Fix the input; retrying does not help. |
+/// | [`InvalidRequest`](Error::InvalidRequest) | The SDK refused to send the request (an empty id, a bad header value, an empty token). In theory also: the system's random number generator failed while making an id. | Fix the input; retrying does not help. |
 /// | [`InsecureUrl`](Error::InsecureUrl) | A client was configured with a plain `http://` URL of a host that is not this machine. | Use `https://`, or allow it explicitly with `allow_insecure_base_url(true)`. |
 /// | [`Signature`](Error::Signature) | A webhook or callback did not carry a valid signature. | Answer the sender with an error; do not act on the content. |
 ///
@@ -35,8 +35,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// `Box<dyn Error>` and the error types of web frameworks as is.
 ///
 /// Its `Display` and `Debug` never contain tokens, query strings or response bodies,
-/// so logging an `Error` is safe. The body is still there for debugging, through
-/// [`ApiError::body`] and the `body` field of [`Decode`](Error::Decode).
+/// so logging an `Error` (also with `{:#}` or `{:?}` in `anyhow`) is safe. The body is
+/// still there for debugging, through [`ApiError::body`] and [`DecodeError::body`].
 ///
 /// ```no_run
 /// # fn handle(result: monobank_core::Result<()>) {
@@ -59,7 +59,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// # }
 /// ```
 #[non_exhaustive]
-#[derive(thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The bank answered with a status the call does not expect (4xx, 5xx, or an
     /// unexpected 2xx/3xx).
@@ -69,6 +69,9 @@ pub enum Error {
     /// The request did not get an answer: DNS, connect, TLS, timeout, or the connection
     /// broke while the answer was read.
     ///
+    /// Also returned when a client is built and its HTTP client cannot be (the TLS
+    /// backend failed to start): retrying does not help then.
+    ///
     /// The `reqwest::Error` inside has its URL removed (a URL can hold ids and query
     /// parameters).
     #[error(transparent)]
@@ -76,16 +79,12 @@ pub enum Error {
 
     /// The bank answered with a success status, but the body could not be decoded into
     /// the expected type.
-    #[error("could not decode the answer of the bank")]
-    Decode {
-        /// What did not match.
-        source: serde_json::Error,
-        /// The body as received, cut to 4 KiB (lossy UTF-8). Not shown by `Display` or
-        /// `Debug`: it may hold personal data.
-        body: String,
-    },
+    #[error(transparent)]
+    Decode(DecodeError),
 
-    /// The request was rejected before it was sent.
+    /// The request was rejected before it was sent. In theory also: the system's
+    /// random number generator failed while making an id (see
+    /// [`IdempotencyKey::new`](crate::IdempotencyKey::new)).
     #[error(transparent)]
     InvalidRequest(InvalidRequest),
 
@@ -122,36 +121,17 @@ impl Error {
     pub(crate) fn transport(error: reqwest::Error) -> Self {
         Self::Transport(error.without_url())
     }
-
-    /// A decode error that keeps the start of the body.
-    pub(crate) fn decode(source: serde_json::Error, body: &[u8]) -> Self {
-        Self::Decode {
-            source,
-            body: truncated_text(body),
-        }
-    }
-}
-
-impl fmt::Debug for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Api(e) => f.debug_tuple("Api").field(e).finish(),
-            Self::Transport(e) => f.debug_tuple("Transport").field(e).finish(),
-            Self::Decode { source, body } => f
-                .debug_struct("Decode")
-                .field("source", source)
-                .field("body", &Omitted(body.len()))
-                .finish(),
-            Self::InvalidRequest(e) => f.debug_tuple("InvalidRequest").field(e).finish(),
-            Self::InsecureUrl(url) => f.debug_tuple("InsecureUrl").field(url).finish(),
-            Self::Signature(e) => f.debug_tuple("Signature").field(e).finish(),
-        }
-    }
 }
 
 impl From<ApiError> for Error {
     fn from(e: ApiError) -> Self {
         Self::Api(e)
+    }
+}
+
+impl From<DecodeError> for Error {
+    fn from(e: DecodeError) -> Self {
+        Self::Decode(e)
     }
 }
 
@@ -175,6 +155,138 @@ impl fmt::Debug for Omitted {
         write!(f, "<{} bytes omitted>", self.0)
     }
 }
+
+/// The bank answered with a success status, but the body is not what the SDK expects.
+///
+/// Usually the bank changed its format: log the error and report it as a bug of the
+/// SDK. The call itself went through, so do not repeat a payment.
+///
+/// `Display` and `Debug` give the call (method and path template), the status, what
+/// kind of mismatch it was and where in the body, never a value from the body:
+/// `serde_json`'s own message quotes the offending value, which may be an IBAN or a
+/// name. That message is only behind [`serde_error`](Self::serde_error), and the body
+/// behind [`body`](Self::body); neither is part of the error chain
+/// (`std::error::Error::source` returns `None`).
+pub struct DecodeError(Box<DecodeErrorInner>);
+
+struct DecodeErrorInner {
+    method: Method,
+    route: &'static str,
+    status: StatusCode,
+    source: serde_json::Error,
+    body: String,
+}
+
+impl DecodeError {
+    /// A body of the answer to `method route` (the path template) that did not decode.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn new(
+        method: Method,
+        route: &'static str,
+        status: StatusCode,
+        source: serde_json::Error,
+        body: &[u8],
+    ) -> Self {
+        Self(Box::new(DecodeErrorInner {
+            method,
+            route,
+            status,
+            source,
+            body: truncated_text(body),
+        }))
+    }
+
+    /// The HTTP method of the request.
+    #[must_use]
+    pub fn method(&self) -> &Method {
+        &self.0.method
+    }
+
+    /// The path template of the call, such as `/personal/client-info` (no ids).
+    #[must_use]
+    pub fn route(&self) -> &'static str {
+        self.0.route
+    }
+
+    /// The HTTP status of the answer.
+    #[must_use]
+    pub fn status(&self) -> StatusCode {
+        self.0.status
+    }
+
+    /// What kind of mismatch: not JSON at all (`Syntax`), cut short (`Eof`), or JSON of
+    /// another shape (`Data`).
+    #[must_use]
+    pub fn category(&self) -> serde_json::error::Category {
+        self.0.source.classify()
+    }
+
+    /// The line of the body where decoding stopped (from 1).
+    #[must_use]
+    pub fn line(&self) -> usize {
+        self.0.source.line()
+    }
+
+    /// The column of the body where decoding stopped (from 1).
+    #[must_use]
+    pub fn column(&self) -> usize {
+        self.0.source.column()
+    }
+
+    /// The error of `serde_json`, which names the field. For debugging only: its
+    /// message may quote a value from the body (personal data).
+    #[must_use]
+    pub fn serde_error(&self) -> &serde_json::Error {
+        &self.0.source
+    }
+
+    /// The body as received, cut to 4 KiB (lossy UTF-8). For debugging only: it may
+    /// hold personal data.
+    #[must_use]
+    pub fn body(&self) -> &str {
+        &self.0.body
+    }
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use serde_json::error::Category;
+        let e = &self.0;
+        let what = match self.category() {
+            Category::Data => "has another shape than expected",
+            Category::Syntax => "is not valid JSON",
+            Category::Eof => "ends too early",
+            Category::Io => "could not be read",
+        };
+        write!(
+            f,
+            "the answer of monobank to {} {} (HTTP {}) {what}, at line {}, column {}",
+            e.method,
+            e.route,
+            e.status,
+            self.line(),
+            self.column()
+        )
+    }
+}
+
+impl fmt::Debug for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let e = &self.0;
+        f.debug_struct("DecodeError")
+            .field("method", &e.method)
+            .field("route", &e.route)
+            .field("status", &e.status)
+            .field("category", &self.category())
+            .field("line", &self.line())
+            .field("column", &self.column())
+            .field("body", &Omitted(e.body.len()))
+            .finish()
+    }
+}
+
+impl std::error::Error for DecodeError {}
 
 /// The bank answered with a status the call does not expect.
 ///
@@ -637,13 +749,49 @@ mod tests {
         let debug = format!("{e:?}");
         assert!(debug.contains("bytes omitted"));
         assert!(!debug.contains(r#""errCode""#));
+    }
 
-        let err = Error::decode(
-            serde_json::from_str::<u8>("\"x\"").unwrap_err(),
-            b"{\"iban\":\"UA00\"}",
+    #[test]
+    fn decode_error_does_not_quote_the_body() {
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code, reason = "only decoded")]
+        struct Account {
+            id: u64,
+        }
+        const IBAN: &str = "UA213223130000026007233566001";
+        let body = format!(r#"{{"id":"{IBAN}"}}"#);
+        let source = serde_json::from_str::<Account>(&body).unwrap_err();
+        // The trap: serde quotes the value.
+        assert!(source.to_string().contains(IBAN));
+        let err = Error::Decode(DecodeError::new(
+            Method::GET,
+            "/accounts/{id}",
+            StatusCode::OK,
+            source,
+            body.as_bytes(),
+        ));
+        let mut shown = vec![err.to_string(), format!("{err:?}"), format!("{err:#?}")];
+        let mut cause: Option<&dyn std::error::Error> = std::error::Error::source(&err);
+        while let Some(e) = cause {
+            shown.push(e.to_string());
+            shown.push(format!("{e:?}"));
+            cause = e.source();
+        }
+        for text in &shown {
+            assert!(!text.contains(IBAN), "{text}");
+            assert!(!text.contains("UA2132"), "{text}");
+        }
+        assert_eq!(
+            err.to_string(),
+            "the answer of monobank to GET /accounts/{id} (HTTP 200 OK) has another shape \
+             than expected, at line 1, column 37"
         );
-        assert!(!format!("{err:?}").contains("UA00"));
-        assert!(!err.to_string().contains("UA00"));
+        let Error::Decode(decode) = &err else {
+            unreachable!()
+        };
+        assert_eq!(decode.body(), body);
+        assert_eq!(decode.category(), serde_json::error::Category::Data);
+        assert!(decode.serde_error().to_string().contains("id"));
     }
 
     #[test]

@@ -51,7 +51,7 @@ pub mod serde_helpers;
 mod string_enum;
 mod transport;
 
-pub use error::{ApiError, Error, InvalidRequest, Result, SignatureError};
+pub use error::{ApiError, DecodeError, Error, InvalidRequest, Result, SignatureError};
 pub use id::IdempotencyKey;
 pub use limit::{BoxFuture, IntervalLimiter, RateLimiter};
 pub use retry::RetryPolicy;

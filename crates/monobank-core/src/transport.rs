@@ -13,7 +13,7 @@ use tracing::Instrument;
 use tracing::field::Empty;
 
 use crate::auth::{Authorizer, SignableRequest};
-use crate::error::{ApiError, Error, Result};
+use crate::error::{ApiError, DecodeError, Error, Result};
 use crate::limit::RateLimiter;
 use crate::request::{ApiRequest, ApiResponse, RetryClass};
 use crate::retry::{
@@ -80,6 +80,7 @@ impl Transport {
         request: ApiRequest,
         auth: &dyn Authorizer,
     ) -> Result<ApiResponse<T>> {
+        let (method, route) = (request.method.clone(), request.route);
         let response = self.execute_bytes(request, auth).await?;
         let raw = response.body.trim_ascii();
         let json = if raw.is_empty() {
@@ -93,7 +94,13 @@ impl Transport {
                 headers: response.headers,
                 body,
             }),
-            Err(source) => Err(Error::decode(source, &response.body)),
+            Err(source) => Err(Error::Decode(DecodeError::new(
+                method,
+                route,
+                response.status,
+                source,
+                &response.body,
+            ))),
         }
     }
 
