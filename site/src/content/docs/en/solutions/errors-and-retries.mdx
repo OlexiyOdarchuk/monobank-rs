@@ -31,7 +31,7 @@ there for debugging only, behind `ApiError::body()`, and may hold personal data.
 | `InsecureUrl` | A base URL (or webhook URL) is plain `http` to a host that is not this machine. | Use `https`. |
 | `Signature` | A webhook did not carry a valid signature. | Answer with an error and do not act on the content. |
 | `RateLimiter`, `Deduper` | Your own limiter or webhook deduper failed (its store is down). | See its error. A request refused by the limiter was not sent. |
-| `PageOverflow` | A statement stream met 500 or more rows in one second. | See [Statements](/monobank-rs/en/guides/personal/statements/). |
+| `PageOverflow` | A statement stream met 500 or more rows in one second. | See [Statements](/rust/en/guides/personal/statements/). |
 
 ## Reading an `ApiError`
 
@@ -76,7 +76,7 @@ cap.
 :::caution[The personal API sends no Retry-After]
 A 429 from it is retried like a 5xx: after about 0.5 s, then 1 s. Its window is 60 seconds,
 so those retries usually get 429 again and the call fails with the last one. Retries do not
-keep you inside a limit; a [rate limiter](/monobank-rs/en/solutions/rate-limits/) does.
+keep you inside a limit; a [rate limiter](/rust/en/solutions/rate-limits/) does.
 :::
 
 ## Payments and calls that must not be repeated

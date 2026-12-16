@@ -87,12 +87,12 @@ import Example from '~/components/Example.astro';
 
 Найдешевший запит — той, якого ви не робите. Курси на 5 хвилин, дані клієнта, доки немає
 причини читати їх знову, довгий ідентифікатор банки назавжди. Див.
-[Курси](/monobank-rs/guides/personal/rates/), [Банки](/monobank-rs/guides/personal/jars/)
-і [Дані клієнта](/monobank-rs/guides/personal/client-info/).
+[Курси](/rust/guides/personal/rates/), [Банки](/rust/guides/personal/jars/)
+і [Дані клієнта](/rust/guides/personal/client-info/).
 
 ## Коли ліміт усе ж спрацював
 
 `ApiError::is_rate_limited()` дорівнює true для HTTP 429 і для коду `TMR`. Чекайте
 `retry_after()`, якщо банк сказав, скільки, інакше задокументований інтервал виклику.
 **Блокування межею** (`is_edge_block()`) — інша річ: припиніть звертатися з цієї адреси
-взагалі й див. [Помилки й повторні спроби](/monobank-rs/solutions/errors-and-retries/).
+взагалі й див. [Помилки й повторні спроби](/rust/solutions/errors-and-retries/).

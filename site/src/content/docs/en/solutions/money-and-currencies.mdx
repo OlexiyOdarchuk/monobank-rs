@@ -30,7 +30,7 @@ step, where a rounding error does not matter.
 
 The one place floats appear is the bank's exchange *rates* (`rate_buy` and so on). The SDK
 turns each into an 8-decimal integer before it computes anything; use `Rates::convert`
-([guide](/monobank-rs/en/guides/personal/rates/)).
+([guide](/rust/en/guides/personal/rates/)).
 
 ## Read an amount a person typed
 
@@ -72,7 +72,7 @@ Converting between currencies needs a rate: that is `Rates::convert`, not part o
 ## Currencies in a statement row
 
 Which currency an amount is in depends on the field; see
-[Statements](/monobank-rs/en/guides/personal/statements/). In short: `currencyCode` is the
+[Statements](/rust/en/guides/personal/statements/). In short: `currencyCode` is the
 operation's currency, and `amount` and `balance` are in the account's.
 
 ## Merchant categories (MCC)

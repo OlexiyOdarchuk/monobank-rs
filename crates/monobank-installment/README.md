@@ -1,6 +1,8 @@
 # monobank-installment
 
-monobank Pokupka chastynamy (installments): orders, QR cart, guarantee letters, signed callbacks.
+🇺🇦 Українська · [🇬🇧 English](README.en.md)
 
-Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
-Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead.
+Покупка частинами monobank: замовлення, QR-кошик, гарантійні листи, підписані зворотні виклики.
+
+Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust SDK для
+API monobank. Більшість користувачів натомість залежить від крейту `monobank`.

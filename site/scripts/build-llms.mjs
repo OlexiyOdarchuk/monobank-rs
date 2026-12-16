@@ -12,9 +12,10 @@
 //     the page shows (lib/regions.mjs);
 //   - <Only site="rust">...</Only> keeps the block when it is for sites.current;
 //   - <figure>...</figure> (pictures) is dropped;
-//   - <a href={sitePath('slug')}>text</a> becomes a link to that page of the site;
+//   - <a href={sitePath('slug')}>text</a> (a page of this site) and
+//     <a href={pageUrl('go', 'en')}>text</a> (a page of either site) become Markdown links;
 //   - :::caution[Title] ... ::: becomes a quotation;
-//   - links to the site (`/monobank-rs/en/...`) and relative links become full URLs.
+//   - links to the site (`/rust/en/...`) and relative links become full URLs.
 import { readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -59,9 +60,17 @@ function toMarkdown(id, body, url) {
     which === sites.current ? inner : '',
   );
   text = text.replace(/<figure[\s\S]*?<\/figure>\n?/g, '');
-  text = text.replace(/<a href=\{sitePath\('([^']+)'(?:, '(\w+)')?\)\}>([^<]*)<\/a>/g, (_, slug, locale, label) =>
-    `[${label}](${pageUrl(sites.current, locale, slug)})`,
-  );
+  const helpers = { sitePath: (slug, locale) => pageUrl(sites.current, locale, slug), pageUrl };
+  text = text.replace(/<a href=\{(\w+)\(([^)]*)\)\}>([^<]*)<\/a>/g, (_, name, args, label) => {
+    const helper = helpers[name];
+    if (!helper) throw new Error(`${id}: build-llms.mjs does not know ${name}()`);
+    const values = args.split(',').map((a) => a.trim()).filter(Boolean).map((a) => {
+      const quoted = /^'([^']*)'$/.exec(a);
+      if (!quoted) throw new Error(`${id}: arguments of ${name}() must be 'quoted strings'`);
+      return quoted[1];
+    });
+    return `[${label}](${helper(...values)})`;
+  });
   text = text.replace(/<Example example="([^"]+)"(?: title="[^"]*")? \/>/g, (_, reference) => {
     const ref = parseReference(reference);
     const source = readFileSync(join(root, ref.path), 'utf8');

@@ -45,20 +45,20 @@ The guides on this site cover the public endpoints and the personal API. For the
 start from the reference on [docs.rs](https://docs.rs/monobank); their guides are added as they
 are written.
 
-Start with [Choosing an API](/monobank-rs/en/start/choosing-an-api/) if you are not sure
+Start with [Choosing an API](/rust/en/start/choosing-an-api/) if you are not sure
 which of the bank's APIs you need.
 
 ## What the SDK handles for you
 
 - **One error type** for every call, and helpers that say what to do about it:
   `is_rate_limited()`, `is_unauthorized()`, `is_edge_block()`.
-  See [Errors and retries](/monobank-rs/en/solutions/errors-and-retries/).
+  See [Errors and retries](/rust/en/solutions/errors-and-retries/).
 - **Retries that never repeat a payment.** A request is repeated only when repeating it
   cannot do the work twice.
 - **Rate limiting on your side**, so you wait instead of meeting `429`.
-  See [Rate limits](/monobank-rs/en/solutions/rate-limits/).
+  See [Rate limits](/rust/en/solutions/rate-limits/).
 - **Money as integers.** `Money` holds minor units and a currency, with checked
-  arithmetic and no floats. See [Money and currencies](/monobank-rs/en/solutions/money-and-currencies/).
+  arithmetic and no floats. See [Money and currencies](/rust/en/solutions/money-and-currencies/).
 - **No secrets in logs.** Tokens are kept in a `Secret`; names, IBANs and card numbers are
   masked in `Debug`; error messages never hold a body or a query string.
 - **Unknown values do not fail.** A status or a field the bank adds tomorrow reaches you
@@ -73,10 +73,10 @@ from the code, so it cannot drift from it, and it is not copied here. It lives o
 ## Go version: go-monobank-sdk
 
 The same project exists for Go: [go-monobank-sdk](https://github.com/OlexiyOdarchuk/go-monobank-sdk).
-The Rust SDK is a rewrite of it, not a port. [Rust and Go](/monobank-rs/en/rust-and-go/) says how
+The Rust SDK is a rewrite of it, not a port. [Rust and Go](/rust/en/rust-and-go/) says how
 they relate.
 
 ## For AI assistants
 
-If an assistant writes your integration, give it the rules. [Use with AI](/monobank-rs/en/use-with-ai/)
+If an assistant writes your integration, give it the rules. [Use with AI](/rust/en/use-with-ai/)
 has the Agent Skill, a snippet for `AGENTS.md`, and the `llms.txt` links.

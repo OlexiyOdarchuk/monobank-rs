@@ -1,11 +1,13 @@
 # monobank-personal
 
-The monobank API for individuals: the public endpoints that need no token (exchange
-rates, the bank's public key, jars) and the personal API with a token (accounts,
-statements, setting the webhook). The webhook receiver comes later.
+🇺🇦 Українська · [🇬🇧 English](README.en.md)
 
-Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
-Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead.
+API monobank для фізичних осіб: публічні запити, що не потребують токена (курси валют,
+публічний ключ банку, банки), і персональне API з токеном (рахунки, виписки, встановлення
+вебхука). Приймач вебхуків з'явиться пізніше.
+
+Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust SDK для
+API monobank. Більшість користувачів натомість залежить від крейту `monobank`.
 
 ```rust,no_run
 use monobank_personal::jar::{JarClient, LongJarId};
@@ -28,21 +30,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-| Task | Client | Call |
+| Завдання | Клієнт | Виклик |
 |---|---|---|
-| Exchange rates | `PublicClient` | `rates()`, then `Rates::convert` |
-| The bank's public key | `PublicClient` | `server_key()` |
-| A jar's balance and goal | `jar::JarClient` | `by_long_id()`, `by_short_id()` |
-| Your accounts and jars (token) | `Client` | `client_info()` |
-| A statement, up to 31 days (token) | `Client` | `statement()` |
-| A statement over any period (token) | `Client` | `statement_stream()` |
-| Where the bank sends events (token) | `Client` | `set_webhook()` |
+| Курси валют | `PublicClient` | `rates()`, потім `Rates::convert` |
+| Публічний ключ банку | `PublicClient` | `server_key()` |
+| Баланс і мета банки | `jar::JarClient` | `by_long_id()`, `by_short_id()` |
+| Ваші рахунки й банки (токен) | `Client` | `client_info()` |
+| Виписка до 31 доби (токен) | `Client` | `statement()` |
+| Виписка за будь-який період (токен) | `Client` | `statement_stream()` |
+| Куди банк надсилає події (токен) | `Client` | `set_webhook()` |
 
-The bank allows one `client_info` and one statement call per 60 s; `statement_stream`
-waits 60 s between its own calls.
+Банк дозволяє один виклик `client_info` і один виклик виписки на 60 с; `statement_stream`
+чекає 60 с між власними викликами.
 
-The jar endpoints are not in the bank's published specs and can change without notice.
+Запити до банок не описані в опублікованих специфікаціях банку й можуть змінитися без
+попередження.
 
-Features: `rustls` (default) or `native-tls` for TLS.
+Features: `rustls` (типово) або `native-tls` для TLS.
 
-Licence: MIT OR Apache-2.0.
+Ліцензія: MIT OR Apache-2.0.

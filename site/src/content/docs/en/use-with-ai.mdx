@@ -45,7 +45,7 @@ mkdir -p .agents/skills && curl -sfL https://codeload.github.com/OlexiyOdarchuk/
 The commands need a POSIX shell with `curl` and `tar`: they work on Linux, on macOS, and in
 Git Bash or WSL on Windows. In PowerShell or `cmd` use the zip below.
 
-Or [download the zip](/monobank-rs/monobank-skill.zip), which the site builds from the same
+Or [download the zip](/rust/monobank-skill.zip), which the site builds from the same
 files, and unpack it into `.claude/skills/` or `.agents/skills/`. It holds one folder,
 `monobank/`.
 
@@ -73,7 +73,7 @@ tool):
 ```md
 ## monobank
 This project calls the monobank APIs through monobank-rs: the `monobank` crate (`cargo add monobank`), `monobank::personal::...`.
-Read https://olexiyodarchuk.github.io/monobank-rs/llms.txt (or .claude/skills/monobank/SKILL.md) before writing code against it.
+Read https://monobank.ishawyha.dev/rust/llms.txt (or .claude/skills/monobank/SKILL.md) before writing code against it.
 Money is `Money` (integer minor units), never `f64`. Verify every webhook. Never log tokens or personal data.
 Respect the bank's limits (personal API: one call per 60 s): use the SDK's rate limiter and retry policy, not your own loops.
 Do not guess names: look them up in the docs or the source.
@@ -86,9 +86,9 @@ page into their context:
 
 | File | What it is |
 |---|---|
-| [`llms.txt`](/monobank-rs/llms.txt) | A short map of the documentation |
-| [`llms-small.txt`](/monobank-rs/llms-small.txt) | A compact version, with the less important content removed |
-| [`llms-full.txt`](/monobank-rs/llms-full.txt) | Every page |
+| [`llms.txt`](/rust/llms.txt) | A short map of the documentation |
+| [`llms-small.txt`](/rust/llms-small.txt) | A compact version, with the less important content removed |
+| [`llms-full.txt`](/rust/llms-full.txt) | Every page |
 
 They are built from the same pages you read here, so they cannot drift from them. The
 reference of every type and method is generated from the code (on [docs.rs](https://docs.rs/monobank),

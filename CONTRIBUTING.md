@@ -1,7 +1,7 @@
 # Contributing to monobank-rs
 
 monobank-rs is an unofficial async Rust SDK for the public monobank APIs. The
-[README](README.md) says what it covers; [ARCHITECTURE.md](ARCHITECTURE.md) says how the
+[README](README.en.md) says what it covers; [ARCHITECTURE.md](ARCHITECTURE.md) says how the
 code is built and why. AI agents also read [AGENTS.md](AGENTS.md), the short version of
 this file.
 

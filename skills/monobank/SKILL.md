@@ -18,7 +18,7 @@ cargo add monobank --features acquiring   # also acquiring
 
 Write `use monobank::personal::...` / `use monobank::acquiring::...`. Items every API shares are at
 the root: `monobank::{Error, Result, Money, Currency, Mcc, Secret, RetryPolicy, IntervalLimiter}`,
-plus `monobank::types`. Do not add the smaller `monobank-*` crates it is built from. Reference:
+plus `monobank::types` and `monobank::webhook` (the parts of a webhook receiver). Do not add the smaller `monobank-*` crates it is built from. Reference:
 <https://docs.rs/monobank>.
 
 ## Which module

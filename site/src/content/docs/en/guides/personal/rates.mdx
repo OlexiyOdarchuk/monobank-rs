@@ -50,7 +50,7 @@ Put one of these in your application state (an `Arc<RateCache>`), not one per re
 <Example example="monobank/rates#limiter" />
 
 If a bug makes some loop ask for rates too often, the client now waits instead of
-spending your allowance. See [Rate limits](/monobank-rs/en/solutions/rate-limits/).
+spending your allowance. See [Rate limits](/rust/en/solutions/rate-limits/).
 
 ## Read one rate
 
@@ -84,7 +84,7 @@ count: 100 yen (no decimals) at 0.2824 is 28.24 hryvnias.
 
 | What | You see | What to do |
 |---|---|---|
-| Called too often | `Error::Api`, `is_rate_limited()` | Serve the cached rates. The SDK retries a 429 after a short delay, which does not outwait a 5-minute window, so the cache and the limiter are the protection; see [Errors and retries](/monobank-rs/en/solutions/errors-and-retries/). |
+| Called too often | `Error::Api`, `is_rate_limited()` | Serve the cached rates. The SDK retries a 429 after a short delay, which does not outwait a 5-minute window, so the cache and the limiter are the protection; see [Errors and retries](/rust/en/solutions/errors-and-retries/). |
 | The address is blocked | `Error::Api`, `is_edge_block()` | Stop calling from this address. The block lasts about a day, and each new call can lengthen it. |
 | No network | `Error::Transport` | Serve the cached rates. The SDK has already retried (reading is safe to repeat). |
 | The table has no rate for the pair | `ConvertError::NoRate` | Show nothing, or say that the rate is unavailable. |

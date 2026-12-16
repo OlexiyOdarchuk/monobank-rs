@@ -36,7 +36,7 @@ default.
   refunds.
 - **Jars are an unofficial endpoint.** The bank has not published the jar endpoints in
   its specs. The SDK reads them, and they can change without notice. See
-  [Jar progress](/monobank-rs/en/guides/personal/jars/).
+  [Jar progress](/rust/en/guides/personal/jars/).
 - **Add one crate, `monobank`, and turn on what you use.** It is built from smaller crates
   (`monobank-types`, `monobank-core`, and one per API, such as `monobank-personal` and
   `monobank-acquiring`). You do not add them; they are the reason the reference of each module

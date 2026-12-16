@@ -86,12 +86,12 @@ key are coalesced.
 
 The cheapest call is the one you do not make. Rates for 5 minutes, client info until you
 have a reason to read it again, the long id of a jar for ever. See
-[Rates](/monobank-rs/en/guides/personal/rates/), [Jars](/monobank-rs/en/guides/personal/jars/)
-and [Client info](/monobank-rs/en/guides/personal/client-info/).
+[Rates](/rust/en/guides/personal/rates/), [Jars](/rust/en/guides/personal/jars/)
+and [Client info](/rust/en/guides/personal/client-info/).
 
 ## When you hit a limit anyway
 
 `ApiError::is_rate_limited()` is true for HTTP 429 and for the code `TMR`. Wait
 `retry_after()` if the bank said how long, otherwise the documented interval of the call. An
 **edge block** (`is_edge_block()`) is different: stop calling from the address at all, and
-see [Errors and retries](/monobank-rs/en/solutions/errors-and-retries/).
+see [Errors and retries](/rust/en/solutions/errors-and-retries/).

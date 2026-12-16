@@ -37,7 +37,7 @@ cargo run
 
 Програма надрукує щось на кшталт `100.00 USD = 4525.00 UAH`. Сума — це `Money`: ціле число
 найменших одиниць (центів) і валюта. Чому тут немає `f64`, розповідає сторінка
-[Гроші та валюти](/monobank-rs/solutions/money-and-currencies/).
+[Гроші та валюти](/rust/solutions/money-and-currencies/).
 
 ## 3. Отримайте токен для власних рахунків
 
@@ -57,14 +57,14 @@ export MONO_TOKEN=...      # лише в оболонці: ніколи в ко�
 <Example example="monobank/client_info#program" />
 
 Банк дозволяє цей запит раз на 60 секунд, тож зберігайте відповідь, а не питайте знову.
-Повний посібник: [Дані клієнта й рахунки](/monobank-rs/guides/personal/client-info/).
+Повний посібник: [Дані клієнта й рахунки](/rust/guides/personal/client-info/).
 
 ## Куди йти далі
 
-- [Який API обрати](/monobank-rs/start/choosing-an-api/): у банку кілька API, і ця сторінка
+- [Який API обрати](/rust/start/choosing-an-api/): у банку кілька API, і ця сторінка
   каже, який підходить до вашої задачі.
-- Посібники: [курси валют і конвертація](/monobank-rs/guides/personal/rates/),
-  [прогрес банки](/monobank-rs/guides/personal/jars/),
-  [виписки](/monobank-rs/guides/personal/statements/).
-- [Помилки й повторні спроби](/monobank-rs/solutions/errors-and-retries/) та
-  [Ліміти запитів](/monobank-rs/solutions/rate-limits/) прочитайте, перш ніж пускати щось у продакшн.
+- Посібники: [курси валют і конвертація](/rust/guides/personal/rates/),
+  [прогрес банки](/rust/guides/personal/jars/),
+  [виписки](/rust/guides/personal/statements/).
+- [Помилки й повторні спроби](/rust/solutions/errors-and-retries/) та
+  [Ліміти запитів](/rust/solutions/rate-limits/) прочитайте, перш ніж пускати щось у продакшн.

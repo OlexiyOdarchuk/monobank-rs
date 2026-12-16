@@ -1,6 +1,7 @@
 # Documentation site
 
-Status: draft for the maintainer, 2026-12-16.
+Status: approved by the maintainer, 2026-12-16. This note describes how things are now;
+what changed while building is in the last section.
 Rust: this repository. Go: the same plan in go-monobank-sdk, with the same look and
 structure; the two sites link to each other.
 
@@ -107,9 +108,9 @@ compiles and, where it needs no bank, runs:
   call already carries (rustdoc JSON, nightly, or a small source scan); Go's side from
   its own marker. A script writes one JSON file per repository; each site reads both, so
   both maps show both languages. A missing entry in either is a CI warning.
-- **llms.txt**: `llms.txt`, `llms-full.txt` and `llms-small.txt` built from the site
-  (starlight-llms-txt), so assistants read the guides as text. Replaces the hand-written
-  `llms.txt` in #15.
+- **llms.txt**: `llms.txt`, `llms-full.txt` and `llms-small.txt` built from the English pages
+  of the site (`site/scripts/build-llms.mjs`), so assistants read the guides as text.
+  Replaces the hand-written `llms.txt` in #15.
 
 ## For AI assistants
 
@@ -145,14 +146,14 @@ answers "how do I …" from the docs; not now.
   search (Pagefind, runs in the browser, no service), built-in i18n, dark mode, good
   accessibility, Markdown/MDX content. VitePress is the choice for Vue teams and Fumadocs
   for Next.js apps; neither fits better here.
-- Plugins: `starlight-links-validator` (broken internal links fail the build),
-  `starlight-llms-txt`. Nothing else without a line in this note saying why.
+- Plugin: `starlight-links-validator` (broken internal links fail the build). Nothing else
+  without a line in this note saying why.
 - Location: `site/` in each repository, with its own `package.json` and lock file; Node
   version pinned. The Rust workspace does not depend on it.
 - Deployment: GitHub Actions builds on every pull request touching `site/`, `examples/`
   or crate docs (build and link check only), and deploys to GitHub Pages from `main`.
-  Addresses: `https://olexiyodarchuk.github.io/monobank-rs/` and
-  `https://olexiyodarchuk.github.io/go-monobank-sdk/`.
+  Addresses: `https://monobank.ishawyha.dev/rust/` and `https://monobank.ishawyha.dev/go/`
+  (decided 2026-12-16, see the last section).
 
 ## Languages
 
@@ -233,7 +234,7 @@ Go: the same steps, with the theme copied from the Rust site after step 1.
 
 - Guides as part of each crate's acceptance criteria (step 3), or as separate issues.
 - #15 changed as in step 4.
-- Address: the default `github.io` paths, or a custom domain later.
+- Address: decided 2026-12-16, one host with a path per SDK (see the last section).
 
 ## What changed while building step 1 (2026-12-16)
 
@@ -252,21 +253,41 @@ Facts that turned out different from the plan; the decisions above are otherwise
   take remark plugins without an extra package, so a page includes code with the
   `<Example example="crate/file#region" />` component (`site/src/components/Example.astro`,
   `site/lib/regions.mjs`). Pages that include code are `.mdx`.
-- **Links in content are absolute with the base** (`/monobank-rs/en/...`), because the link
-  validator checks them against the built pages (`errorOnInconsistentLocale`).
+- **Links in content are absolute with the base** (`/rust/en/...`), because the link
+  validator checks them against the built pages (`errorOnInconsistentLocale`) and refuses
+  relative ones. Pages that both sites have (`rust-and-go`, the home page) build their links
+  from `sites.mjs` in JSX instead.
 - **`counterpart`**: a page names its Go twin in front matter (`counterpart: guides/personal/rates`);
   the Rust | Go switch links to the same path on the Go site, or to its home page if there is
   no `counterpart`. The Go site must use the same slugs.
-- **`llms*.txt` carry the English pages only** (the plugin's default locale).
+- **`llms*.txt` carry the English pages only** (maintainer, 2026-12-16), written by
+  `site/scripts/build-llms.mjs` from the page sources. The `starlight-llms-txt` plugin cannot
+  do this once Ukrainian is the default language (it takes the default language's pages), and
+  its text called the pages "the official documentation"; the script is about 130 lines, drops
+  the plugin from the lock file and says the pages are not the bank's documentation.
 - **The pictures are copied from `assets/brand/` at build time** by `site/scripts/prepare.mjs`.
-  The link previews are two committed PNGs, `og-rust.png` (Ferris with the card) and
-  `og-go.png` (the gopher with the card), rendered by `npm run make-og` with headless
-  Chrome; the site uses `og-<sites.current>.png`. No `sharp`.
+  The link previews are four committed PNGs rendered by `npm run make-og` with headless
+  Chrome: `og-rust.png` and `og-go.png` (the courier with its signal and motion lines; the
+  site uses `og-<sites.current>.png`) and `og-pair-uk.png`, `og-pair-en.png` for the "Rust and
+  Go" page (the passing picture, the same on both sites). No `sharp`.
 - **Search** (maintainer, 2026-12-16): each page has its own search-minded title and
   description, the home pages have JSON-LD, `og:locale` is `en_US`/`uk_UA`, and
   `site/theme/route-data.ts` adds the language-dependent tags and an optional
   `google-site-verification` from the repository variable `GOOGLE_SITE_VERIFICATION`.
-  There is no `robots.txt` (a project site cannot serve one); the sitemap is submitted in
-  Search Console. See ARCHITECTURE.md, "Search and link previews".
+  `robots.txt` is served at the host root by the edge Worker and lists both sitemaps; the
+  sitemap is also submitted in Search Console. See ARCHITECTURE.md, "Search and link
+  previews".
+- **Ukrainian is the default language** (maintainer, 2026-12-16): the site root is Ukrainian
+  (Starlight's `root` locale), English is under `en/`. The READMEs follow: `README.md` is
+  Ukrainian and `README.en.md` English, in the root and in every crate, each with a language
+  line. Rustdoc, `llms.txt`, the skill, `AGENTS.md` and `ARCHITECTURE.md` stay English (docs.rs
+  has one language; assistants read English best). ARCHITECTURE.md, "Languages".
+- **Address** (maintainer, 2026-12-16): one host, `https://monobank.ishawyha.dev`, the Rust
+  site under `/rust/` and the Go site under `/go/`. A Cloudflare Worker on the host (a
+  separate change) serves a shared hub page and `robots.txt` at `/` and proxies `/rust/*` and
+  `/go/*` to the GitHub Pages builds of the two repositories, so the pages work only behind
+  it. The addresses are in `site/theme/sites.mjs`; the Go repository copies the folder and
+  changes only `current`. The shared "Rust and Go" page and its link-preview picture are the
+  same on both sites; its text says which side is the rewrite through `<Only site="...">`.
 - **The skill is checked by `scripts/check-skill.mjs`** and packed as `monobank-skill.zip` by
   the site build.

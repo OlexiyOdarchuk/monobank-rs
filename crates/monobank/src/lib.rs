@@ -40,6 +40,14 @@ pub use monobank_core::{
 };
 pub use monobank_types::{Currency, Mcc, Money};
 
+/// What a webhook receiver is built from, for every API: the bank's key
+/// ([`KeyCache`](webhook::KeyCache)), filtering of redelivered events
+/// ([`Deduper`](webhook::Deduper), [`MemoryDeduper`](webhook::MemoryDeduper)), the body
+/// limit ([`check_body_size`](webhook::check_body_size)) and the answer to give
+/// ([`WebhookError`](webhook::WebhookError), which an axum handler can return as is with the
+/// `axum` feature).
+pub use monobank_core::webhook;
+
 /// Personal Open API (`api.monobank.ua`): public rates and jars without a token, and
 /// with a personal token client info, statements and webhooks.
 #[cfg(feature = "personal")]

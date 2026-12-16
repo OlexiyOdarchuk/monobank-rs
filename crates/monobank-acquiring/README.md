@@ -1,9 +1,11 @@
 # monobank-acquiring
 
-monobank acquiring: invoices, holds, refunds, card payments, receipts and fiscal checks,
-the merchant's statement, QR cash desks, saved cards with Apple Pay and Google Pay,
-subscriptions, monopay keys, split payments, terminals in a smartphone (T2P) and POS
-refunds. Webhook verification and helpers are not here yet.
+🇺🇦 Українська · [🇬🇧 English](README.en.md)
+
+Еквайринг monobank: рахунки на оплату, холди, повернення, оплата карткою, квитанції та
+фіскальні чеки, виписка мерчанта, QR-каси, збережені картки з Apple Pay і Google Pay,
+підписки, ключі monopay, розділені платежі, термінали в смартфоні (T2P) і повернення на POS.
+Перевірки та допоміжні засоби для вебхуків тут ще не готові.
 
 ```rust
 use monobank_acquiring::invoice::InvoiceRequest;
@@ -19,5 +21,5 @@ async fn pay() -> monobank_acquiring::Result<()> {
 }
 ```
 
-Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
-Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead.
+Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust SDK для
+API monobank. Більшість користувачів натомість залежить від крейту `monobank`.

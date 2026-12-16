@@ -10,21 +10,23 @@ ogImage: pair
 
 import { Image } from 'astro:assets';
 import Only from '~/components/Only.astro';
-import { sitePath } from '~theme/here.mjs';
+import { pageUrl, sitePath } from '~theme/here.mjs';
 import passing from '~/assets/brand/passing-air.svg';
 
 There are two SDKs for the same bank, and they are meant to be used side by side:
 
 <Only site="rust">
 
-- **monobank-rs**, this one, for Rust.
-- [**go-monobank-sdk**](https://github.com/OlexiyOdarchuk/go-monobank-sdk), for Go.
+- **monobank-rs**, this one, for Rust: [repository](https://github.com/OlexiyOdarchuk/monobank-rs).
+- **go-monobank-sdk**, for Go: <a href={pageUrl('go', 'en')}>documentation</a> and
+  [repository](https://github.com/OlexiyOdarchuk/go-monobank-sdk).
 
 </Only>
 <Only site="go">
 
-- **go-monobank-sdk**, this one, for Go.
-- [**monobank-rs**](https://github.com/OlexiyOdarchuk/monobank-rs), for Rust.
+- **go-monobank-sdk**, this one, for Go: [repository](https://github.com/OlexiyOdarchuk/go-monobank-sdk).
+- **monobank-rs**, for Rust: <a href={pageUrl('rust', 'en')}>documentation</a> and
+  [repository](https://github.com/OlexiyOdarchuk/monobank-rs).
 
 </Only>
 

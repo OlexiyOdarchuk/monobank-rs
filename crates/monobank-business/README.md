@@ -1,6 +1,8 @@
 # monobank-business
 
-monobank corp-api for legal entities: accounts, statements, payments, salary, payslips.
+🇺🇦 Українська · [🇬🇧 English](README.en.md)
 
-Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
-Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead.
+corp-api monobank для юридичних осіб: рахунки, виписки, платежі, зарплата, розрахункові листки.
+
+Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust SDK для
+API monobank. Більшість користувачів натомість залежить від крейту `monobank`.

@@ -44,19 +44,19 @@ Currency, Mcc, Secret, RetryPolicy, IntervalLimiter, ...}`, а весь моду
 написання.
 
 Якщо не знаєте, який з API банку вам потрібен, почніть зі сторінки
-[Який API обрати](/monobank-rs/start/choosing-an-api/).
+[Який API обрати](/rust/start/choosing-an-api/).
 
 ## Що SDK бере на себе
 
 - **Один тип помилки** для кожного виклику і допоміжні методи, що підказують, що робити:
   `is_rate_limited()`, `is_unauthorized()`, `is_edge_block()`.
-  Див. [Помилки й повторні спроби](/monobank-rs/solutions/errors-and-retries/).
+  Див. [Помилки й повторні спроби](/rust/solutions/errors-and-retries/).
 - **Повторні спроби, що ніколи не повторюють платіж.** Запит повторюється лише тоді, коли
   повтор не може виконати роботу вдруге.
 - **Обмеження частоти на вашому боці**, щоб ви чекали, а не отримували `429`.
-  Див. [Ліміти запитів](/monobank-rs/solutions/rate-limits/).
+  Див. [Ліміти запитів](/rust/solutions/rate-limits/).
 - **Гроші як цілі числа.** `Money` зберігає найменші одиниці та валюту, має арифметику
-  з перевіркою переповнення й жодних чисел із плаваючою комою. Див. [Гроші та валюти](/monobank-rs/solutions/money-and-currencies/).
+  з перевіркою переповнення й жодних чисел із плаваючою комою. Див. [Гроші та валюти](/rust/solutions/money-and-currencies/).
 - **Жодних секретів у логах.** Токени лежать у `Secret`; імена, IBAN і номери карток
   маскуються в `Debug`; повідомлення про помилки ніколи не містять тіла відповіді чи
   рядка запиту.
@@ -74,10 +74,10 @@ Currency, Mcc, Secret, RetryPolicy, IntervalLimiter, ...}`, а весь моду
 
 Такий самий проєкт існує для Go: [go-monobank-sdk](https://github.com/OlexiyOdarchuk/go-monobank-sdk).
 Rust SDK — його переписування, а не портування. Як вони пов'язані, розповідає
-[Rust і Go](/monobank-rs/rust-and-go/).
+[Rust і Go](/rust/rust-and-go/).
 
 ## Для ШІ-асистентів
 
 Якщо вашу інтеграцію пише асистент, дайте йому правила. На сторінці
-[Використання з ШІ](/monobank-rs/use-with-ai/) є Agent Skill, фрагмент для `AGENTS.md`
+[Використання з ШІ](/rust/use-with-ai/) є Agent Skill, фрагмент для `AGENTS.md`
 і посилання на `llms.txt`.

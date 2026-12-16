@@ -36,7 +36,7 @@ cargo run
 
 This prints something like `100.00 USD = 4525.00 UAH`. The amount is a `Money`: a whole
 number of minor units (cents) and a currency. See
-[Money and currencies](/monobank-rs/en/solutions/money-and-currencies/) for why there is no `f64`.
+[Money and currencies](/rust/en/solutions/money-and-currencies/) for why there is no `f64`.
 
 ## 3. Get a token for your own accounts
 
@@ -56,14 +56,14 @@ Then read your accounts: put this in `src/main.rs` and run `cargo run`.
 <Example example="monobank/client_info#program" />
 
 The bank allows this call once per 60 seconds, so keep the answer instead of asking
-again. The full guide is [Client info and accounts](/monobank-rs/en/guides/personal/client-info/).
+again. The full guide is [Client info and accounts](/rust/en/guides/personal/client-info/).
 
 ## Where to go next
 
-- [Choosing an API](/monobank-rs/en/start/choosing-an-api/): the bank has several APIs, and
+- [Choosing an API](/rust/en/start/choosing-an-api/): the bank has several APIs, and
   this says which one fits your task.
-- The guides: [rates and conversion](/monobank-rs/en/guides/personal/rates/),
-  [jar progress](/monobank-rs/en/guides/personal/jars/),
-  [statements](/monobank-rs/en/guides/personal/statements/).
-- [Errors and retries](/monobank-rs/en/solutions/errors-and-retries/) and
-  [Rate limits](/monobank-rs/en/solutions/rate-limits/) before you put anything in production.
+- The guides: [rates and conversion](/rust/en/guides/personal/rates/),
+  [jar progress](/rust/en/guides/personal/jars/),
+  [statements](/rust/en/guides/personal/statements/).
+- [Errors and retries](/rust/en/solutions/errors-and-retries/) and
+  [Rate limits](/rust/en/solutions/rate-limits/) before you put anything in production.

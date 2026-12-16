@@ -23,11 +23,16 @@ Rules, whichever framework you use:
 ## What the SDK gives you
 
 - `Client::set_webhook` (personal): registers your `https` URL; see `personal.md`.
+- `monobank::webhook` has the pieces a receiver is built from, for every API: `KeyCache` (the
+  bank's key, refreshed when it rotates), `Deduper` with `MemoryDeduper` and `DedupKey` (redelivered
+  events), `check_body_size` with `DEFAULT_MAX_BODY_BYTES`, `handle_with` (runs your handler and
+  forgets the event if it fails), `Delivery` and `WebhookError` (which knows the status to answer
+  with; with the `axum` feature a handler can return it as is).
 - Ready-made receivers for a web framework are behind the `axum` feature of `monobank`. Look in
   `cargo doc -p monobank --all-features` for a `webhook` module in `monobank::personal` and
   `monobank::acquiring` before you write one. Use only what you find there, and do not invent an
-  API. If there is none for your API or framework, say so and build the receiver by hand with the
-  rules above.
+  API. If there is none for your API or framework, say so and build the receiver by hand from
+  `monobank::webhook` and the rules above.
 - A receiver must read the bank's public key (and refresh it when `X-Key-Id` changes, at most once
   per 30 s, so forged requests cannot make you call the bank), check the signature over the exact
   body bytes, limit the body size, and record handled events. In-memory records are lost on

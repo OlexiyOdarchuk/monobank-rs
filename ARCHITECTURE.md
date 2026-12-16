@@ -87,7 +87,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 
 | Dependency | Why |
 |---|---|
-| `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler and CMake on the build machine. |
+| `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler on the build machine (CMake only for special builds such as FIPS). |
 | `tokio` (`time`, `sync`) | Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. |
 | `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. |
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. |
@@ -573,8 +573,9 @@ Above the items:
 - Each crate's root docs are a guide: what the API is for, how to get credentials, a
   complete first call, the typical flows (for acquiring: create, pay, webhook, refund),
   limits, and links to the items.
-- The `monobank` facade has guide modules with docs only (`monobank::guide::webhooks`,
-  `retries_and_idempotency`, `rate_limits`, `testing`, `errors`).
+- The guides (webhooks, retries, rate limits, errors, money, testing) are on the
+  documentation site (see "Site and Agent Skill"), not in the facade's rustdoc, so there is
+  one place to keep right. The facade's root docs list the features and link to the site.
 - `crates/monobank/examples/`: runnable programs, one per guide (see "Site and Agent
   Skill" below). They use the facade, as users do, and CI compiles them with everything
   else.
@@ -586,6 +587,22 @@ Checked in CI: `missing_docs` and `clippy::missing_errors_doc` are warnings and 
 warnings; `cargo doc` runs with `-D warnings` (broken intra-doc links fail); doc tests
 run with the tests.
 
+### Languages
+
+The bank is Ukrainian, so the project's front doors are Ukrainian by default, with English
+alongside (decided 2026-12-16):
+
+- **Ukrainian first, English next to it:** the documentation site (Ukrainian at the root,
+  English under `en/`), the root `README.md` (Ukrainian) and `README.en.md`, and the same
+  pair in every `crates/*/README.md`, which crates.io shows. Each file starts with a language
+  line (`🇺🇦 Українська · [🇬🇧 English](README.en.md)` and the reverse), as in
+  go-monobank-sdk.
+- **English only:** rustdoc (doc comments, so docs.rs), `llms.txt` and its siblings, the Agent
+  Skill, `AGENTS.md`, `CONTRIBUTING.md`, `ARCHITECTURE.md` and the plans. docs.rs has
+  one language, and Rust users and AI assistants expect English there; the assistants read
+  the English files best.
+- Code in the examples (identifiers and comments) stays English on every page.
+
 ## Site and Agent Skill
 
 The guides live in a documentation site, `site/` (decisions and reasons: `plans/docs-site.md`).
@@ -593,8 +610,10 @@ The guides live in a documentation site, `site/` (decisions and reasons: `plans/
 | Path | What it is |
 |---|---|
 | `site/` | A Starlight (Astro) site with its own `package.json` and lock file; Node 22 (`site/.nvmrc`). Cargo does not see it. |
-| `site/src/content/docs/{en,uk}/` | The pages. English is the source, Ukrainian the translation, with the same file names. Interface strings are in `site/src/content/i18n/{en,uk}.json`. |
-| `site/theme/` | The theme: CSS custom properties (one accent variable), the Rust \| Go header switch and the language link. It copies into the Go SDK's site as it is. |
+| `site/src/content/docs/` and `…/en/` | The pages: Ukrainian is the root locale (default, served at the site root), English is under `en/`, with the same file names. Interface strings are in `site/src/content/i18n/{en,uk}.json`. |
+| `site/theme/` | The theme: CSS custom properties (one accent variable), `locales.mjs` (the two languages, shared by both sites), `sites.mjs` (the two sites: addresses, repositories, which one is a rewrite of which; the Go copy changes only `current`), the Rust \| Go header switch, the language link, and `route-data.ts` (head tags that depend on the language and on `sites.mjs`: `og:locale`, the link-preview picture, JSON-LD). It copies into the Go SDK's site as it is. |
+| `site/scripts/build-llms.mjs` | Writes `llms.txt`, `llms-full.txt` and `llms-small.txt` from the English pages (before every build, into `site/public/`). |
+| `site/scripts/check-translations.mjs` | Lists pages where one language was changed in git after the other, and pages that exist in one language only. A warning, not a failure. |
 | `crates/monobank/examples/` | The code of the guides. A page never holds typed-in code: it names a region, `<Example example="monobank/rates#convert" />`, and the build copies the lines between `// region: convert` and `// endregion` (nested regions allowed, markers stripped). A missing example or region fails the build. |
 | `skills/monobank/` | The Agent Skill (`SKILL.md` and `references/`): which module for which task, the rules that are easy to get wrong, and short examples taken from the same regions. |
 | `scripts/check-skill.mjs` | Fails when the skill names a type or method that is not in `crates/*/src`, or when a code block in it differs from the example it says it came from (`--fix` rewrites it). A grep, not a compiler: it catches invented names; the compiled examples catch misplaced ones. |
@@ -609,6 +628,14 @@ touch the site, the examples, the skill or the code (the site build checks every
 link). Deployment to GitHub Pages is in the same file but runs only when the repository
 variable `DEPLOY_SITE` is `true` (and Pages' source is "GitHub Actions"): off until 0.1.0.
 
+Address (decided 2026-12-16): one host for both SDKs, `https://monobank.ishawyha.dev`, with
+this site under `/rust/` and the Go site under `/go/`. A Cloudflare Worker on the host serves
+a shared hub page and `robots.txt` at `/` and proxies each path to the GitHub Pages build of
+its repository. The pages reference `/rust/...`, so the GitHub Pages address alone does not
+work, by design. Every address the site writes comes from `site/theme/sites.mjs`; the links
+inside the pages are written with the base (`/rust/...`) because the link validator wants
+absolute paths.
+
 npm packages (all build-time; the published site ships no JavaScript of its own beyond
 Starlight's):
 
@@ -616,32 +643,41 @@ Starlight's):
 |---|---|
 | `astro`, `@astrojs/starlight` | The site generator and the documentation theme: sidebar, search (Pagefind, in the browser), i18n, dark mode, code blocks. |
 | `starlight-links-validator` | Fails the build on a broken internal link or anchor. |
-| `starlight-llms-txt` | Generates `llms.txt`, `llms-full.txt` and `llms-small.txt` from the pages. |
 
 The pictures are the SVGs of `assets/brand/` (credits in `assets/brand/CREDITS.md`, shown
 on the About page); `site/scripts/prepare.mjs` copies them on every build, so the site
-holds no second copy. The link-preview pictures `site/public/og-rust.png` and `og-go.png`
-(1200x630: the character holding the card, the name, one line) are rendered from the same
-SVGs with headless Chrome by `npm run make-og` and committed, because chats and social
-networks do not read SVG; the site picks `og-<sites.current>.png`.
+holds no second copy. The link-preview pictures (1200x630) are rendered from the same SVGs
+with headless Chrome by `npm run make-og` and committed, because chats and social networks do
+not read SVG: `site/public/og-rust.png` and `og-go.png` (the courier with its signal and
+motion lines, the name, one line; the site picks `og-<sites.current>.png`) and
+`og-pair-uk.png` and `og-pair-en.png` for the "Rust and Go" page (`ogImage: pair` in its front
+matter), the same on both sites.
+
+`llms.txt` and its siblings are English whatever the default language is, so they are built
+by `site/scripts/build-llms.mjs` from the English page sources, not by the
+`starlight-llms-txt` plugin, which takes the default language's pages. The script understands
+a small subset of MDX and fails on anything else (see its header), and the text says that the
+pages are not the bank's documentation.
 
 ### Search and link previews
 
 - Every page has its own title and description (120 to 160 characters, written for what a
   person searches: the API and the task), one `h1`, and headings that say what the section
   covers. The sidebar keeps the short names (`sidebar.label`).
-- Starlight writes the canonical URL, the `hreflang` alternates for `en` and `uk` with
-  `x-default`, `og:title`, `og:description`, `og:site_name` and the sitemap link from `site`,
-  `locales` and the front matter; `sitemap-index.xml` is built in `dist/`. We add
-  (`site/theme/route-data.ts`) `og:locale` as `en_US`/`uk_UA` with the other as
-  `og:locale:alternate`, and `og:image:alt` and `twitter:image:alt` from the `ogImageAlt`
-  string of the i18n files. The home pages carry JSON-LD (`SoftwareSourceCode`) in their
-  front matter.
-- A project site at `/monobank-rs/` cannot serve `robots.txt` (only the domain root can),
-  so there is none. The sitemap (`https://olexiyodarchuk.github.io/monobank-rs/sitemap-index.xml`)
-  is submitted by hand in Google Search Console. To prove ownership there, set the
-  repository variable `GOOGLE_SITE_VERIFICATION` to the token Search Console gives; `site.yml`
-  passes it into the build and the pages then carry
+- Starlight writes the canonical URL, the `hreflang` alternates for `uk` and `en` with
+  `x-default` (the Ukrainian root), `og:title`, `og:description`, `og:site_name` and the
+  sitemap link from `site`, `locales` and the front matter; `sitemap-index.xml` is built in
+  `dist/`. `site/theme/route-data.ts` adds `og:locale` as `uk_UA`/`en_US` with the other as
+  `og:locale:alternate`; `og:image`, `twitter:image` and their alt texts (the site's picture,
+  or the pair picture on a page with `ogImage: pair`; the alt texts are strings of the i18n
+  files); and, on the home pages, JSON-LD (`SoftwareSourceCode`). The Rust site says it is
+  `isBasedOn` the Go SDK; the Go site says `relatedLink` to the Rust one, because the original
+  is not based on its rewrite (`basedOn` in `sites.mjs`).
+- `robots.txt` is served at the root of the host by the edge Worker and lists both sitemaps,
+  `https://monobank.ishawyha.dev/rust/sitemap-index.xml` and `/go/sitemap-index.xml`. The
+  sitemap is also submitted by hand in Google Search Console. To prove ownership there, set
+  the repository variable `GOOGLE_SITE_VERIFICATION` to the token Search Console gives;
+  `site.yml` passes it into the build and the pages then carry
   `<meta name="google-site-verification">`. Unset or empty, nothing is written.
 
 ## Tooling

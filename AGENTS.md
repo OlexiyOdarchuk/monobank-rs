@@ -30,7 +30,7 @@ is wrong), and write Rust the Rust way. Never translate Go line by line.
 | `crates/monobank-openbanking` | Open Banking over mTLS. |
 | `crates/monobank-testkit` | Test support (mock server helpers, signers, builders). |
 | `crates/monobank` | Facade: re-exports the others behind features. Also holds `examples/`, the code of the guides. |
-| `site/` | The documentation site (Starlight; en and uk). `npm ci && npm run build` inside it. |
+| `site/` | The documentation site (Starlight; Ukrainian at the root, English under `en/`). `npm ci && npm run build` inside it. |
 | `skills/monobank` | The Agent Skill. `node scripts/check-skill.mjs` checks it against the crates. |
 | `scripts/spec-drift.py` | Downloads monobank's specs into `specs/` (git-ignored) and checks their hashes. |
 
@@ -65,6 +65,10 @@ is wrong), and write Rust the Rust way. Never translate Go line by line.
   path, links the official docs, has `# Errors` and `#[doc(alias = "<wire path>")]`;
   entry points have compiling examples; identifiers are newtypes, not `String`.
   Comments inside code say why, not what.
+- Language: rustdoc, comments, `AGENTS.md`, `ARCHITECTURE.md`, the skill and `llms.txt` are
+  English. The site and the READMEs are Ukrainian first with English next to it
+  (`README.md` is Ukrainian, `README.en.md` English; the same pair in every crate). Change
+  both languages of a page or README in the same commit, so they do not drift.
 - Response structs are `#[non_exhaustive]`; values the bank may extend use
   `Unknown(String)`, so new data from the bank never fails decoding.
 - Secrets in `Secret`; personal data (names, IBANs, card masks, INN) masked in `Debug`.
@@ -104,6 +108,7 @@ If you changed the site, an example or the skill (`site/`, `crates/monobank/exam
 ```sh
 (cd site && npm ci && npm run build)   # builds both languages and checks every internal link
 node scripts/check-skill.mjs           # the skill names only what exists in the crates
+(cd site && node scripts/check-translations.mjs)   # warns when one language lags behind
 ```
 
 If you could not run a check, say which one in your report. Never say a check passed that
