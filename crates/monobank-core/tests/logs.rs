@@ -100,8 +100,7 @@ async fn nothing_private_in_logs() {
         .await;
 
     let transport = Transport::builder("https://api.monobank.ua")
-        .base_url(&server.uri())
-        .unwrap()
+        .base_url(server.uri())
         .retry(RetryPolicy::default().base_delay(Duration::from_millis(1)))
         .build()
         .unwrap();
@@ -138,8 +137,7 @@ async fn nothing_private_in_logs() {
         .unwrap()
         .port();
     let closed = Transport::builder("https://api.monobank.ua")
-        .base_url(&format!("http://127.0.0.1:{port}"))
-        .unwrap()
+        .base_url(format!("http://127.0.0.1:{port}"))
         .retry(RetryPolicy::default().base_delay(Duration::from_millis(1)))
         .build()
         .unwrap();

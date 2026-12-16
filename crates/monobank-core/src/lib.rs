@@ -46,6 +46,7 @@
 mod auth;
 mod error;
 mod id;
+mod id_type;
 mod limit;
 mod request;
 mod retry;

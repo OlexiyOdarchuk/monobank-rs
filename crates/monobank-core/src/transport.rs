@@ -334,7 +334,8 @@ impl Transport {
 #[must_use]
 pub struct TransportBuilder {
     default_base_url: &'static str,
-    base_url: Option<Url>,
+    /// As the user gave it: checked by `build`, so setting it cannot fail.
+    base_url: Option<String>,
     allow_insecure: bool,
     http: Option<reqwest::Client>,
     configure: Vec<ConfigureClient>,
@@ -349,7 +350,9 @@ impl fmt::Debug for TransportBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TransportBuilder")
             .field("default_base_url", &self.default_base_url)
-            .field("base_url", &self.base_url.as_ref().map(Url::as_str))
+            // Only the origin: the text is not checked yet and may hold a password or
+            // a query string.
+            .field("base_url", &self.base_url.as_deref().map(url_origin))
             .field("allow_insecure", &self.allow_insecure)
             .field("own_http_client", &self.http.is_some())
             .field("configured_default_client", &!self.configure.is_empty())
@@ -396,15 +399,11 @@ impl TransportBuilder {
         self
     }
 
-    /// See [`transport_builder_methods!`](crate::transport_builder_methods).
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidRequest`] if `url` is not an absolute `http` or `https` URL
-    /// without user name, password, query or fragment.
-    pub fn base_url(mut self, url: &str) -> Result<Self> {
-        self.base_url = Some(parse_base_url(url)?);
-        Ok(self)
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
+    /// [`build`](Self::build).
+    pub fn base_url(mut self, url: impl Into<String>) -> Self {
+        self.base_url = Some(url.into());
+        self
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods).
@@ -430,10 +429,11 @@ impl TransportBuilder {
     ///
     /// # Errors
     ///
+    /// - [`Error::InvalidRequest`] if the base URL is not an absolute `http` or `https`
+    ///   URL, or has a user name, password, query or fragment (for the default base
+    ///   URL: a bug of the API crate).
     /// - [`Error::InsecureUrl`] for a plain `http` base URL of a host that is not
     ///   loopback, unless [`allow_insecure_base_url`](Self::allow_insecure_base_url).
-    /// - [`Error::InvalidRequest`] if the default base URL is invalid (a bug of the
-    ///   API crate).
     pub fn build(self) -> Result<Transport> {
         let transport = self.into_transport();
         if let Err(deferred) = &transport.inner.base_url {
@@ -444,14 +444,11 @@ impl TransportBuilder {
 
     /// The transport, with any configuration error kept for the first call.
     fn into_transport(self) -> Transport {
-        let base_url = match self.base_url {
-            Some(url) => Ok(url),
-            None => parse_base_url(self.default_base_url),
-        }
-        // Checked here, not in `base_url`, so the order of the builder calls does not
-        // matter.
-        .and_then(|url| ensure_secure_url(&url, self.allow_insecure).map(|()| url))
-        .map_err(Deferred::from_error);
+        let base_url = parse_base_url(self.base_url.as_deref().unwrap_or(self.default_base_url))
+            // Checked here, not in `base_url`, so the order of the builder calls does not
+            // matter.
+            .and_then(|url| ensure_secure_url(&url, self.allow_insecure).map(|()| url))
+            .map_err(Deferred::from_error);
         let http = match self.http {
             Some(client) => Http::Given(client),
             None => Http::Lazy {
@@ -468,6 +465,15 @@ impl TransportBuilder {
             }),
         }
     }
+}
+
+/// The scheme, host and port of `url`, or `<invalid>`: what a `Debug` of a base URL
+/// that is not checked yet may show.
+fn url_origin(url: &str) -> String {
+    Url::parse(url).map_or_else(
+        |_| "<invalid>".to_owned(),
+        |u| u.origin().ascii_serialization(),
+    )
 }
 
 fn default_http_client(configure: &[ConfigureClient]) -> Result<reqwest::Client> {
@@ -589,7 +595,7 @@ fn is_loopback(url: &Url) -> bool {
 ///
 /// # fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 /// let client = Client::new("token");
-/// let local = Client::builder("token").base_url("http://127.0.0.1:9000")?.build()?;
+/// let local = Client::builder("token").base_url("http://127.0.0.1:9000").build()?;
 ///
 /// // A TLS start-up failure shows up here, not on the first call.
 /// let http = monobank_core::reqwest::Client::builder()
@@ -624,18 +630,16 @@ macro_rules! transport_builder_methods {
 
         /// Sends requests to another address: a test server, a proxy, a mock.
         ///
-        /// A path in the URL is kept as a prefix of every request path. Plain `http://`
-        /// is accepted only for this machine (`localhost`, `127.0.0.0/8`, `::1`), unless
-        /// [`allow_insecure_base_url`](Self::allow_insecure_base_url) is set: the build
-        /// fails otherwise, so credentials do not travel unencrypted by mistake.
-        ///
-        /// # Errors
-        ///
-        /// `Error::InvalidRequest` if `url` is not an absolute `http` or `https` URL,
-        /// or has a user name, password, query or fragment.
-        pub fn base_url(mut self, url: &str) -> $crate::Result<Self> {
-            self.$field = self.$field.base_url(url)?;
-            Ok(self)
+        /// A path in the URL is kept as a prefix of every request path. `build` checks
+        /// the URL: it must be an absolute `http` or `https` URL without a user name,
+        /// password, query or fragment (`Error::InvalidRequest` otherwise), and plain
+        /// `http://` is accepted only for this machine (`localhost`, `127.0.0.0/8`,
+        /// `::1`), unless [`allow_insecure_base_url`](Self::allow_insecure_base_url) is
+        /// set (`Error::InsecureUrl` otherwise), so credentials do not travel
+        /// unencrypted by mistake.
+        pub fn base_url(mut self, url: impl ::std::convert::Into<::std::string::String>) -> Self {
+            self.$field = self.$field.base_url(url);
+            self
         }
 
         /// Allows a plain `http://` base URL of another host (a debugging proxy, a
@@ -719,15 +723,36 @@ mod tests {
     fn insecure_check_does_not_depend_on_order() {
         let built = Transport::builder("https://api.monobank.ua")
             .base_url("http://example.com")
-            .unwrap()
             .allow_insecure_base_url(true)
             .build();
         assert!(built.is_ok());
         let refused = Transport::builder("https://api.monobank.ua")
             .base_url("http://example.com")
-            .unwrap()
             .build();
         assert!(matches!(refused, Err(Error::InsecureUrl(_))));
+        let invalid = Transport::builder("https://api.monobank.ua")
+            .base_url("not a url")
+            .build();
+        assert!(matches!(invalid, Err(Error::InvalidRequest(_))));
+    }
+
+    #[test]
+    fn builder_debug_shows_only_the_origin() {
+        let builder = Transport::builder("https://api.monobank.ua")
+            .base_url("https://user:secret@h.example:8443/p?token=abc#frag");
+        let debug = format!("{builder:?}");
+        assert!(debug.contains("https://h.example:8443"), "{debug}");
+        for hidden in ["user", "secret", "token", "abc", "frag", "/p"] {
+            assert!(!debug.contains(hidden), "{hidden} in {debug}");
+        }
+        let invalid = format!(
+            "{:?}",
+            Transport::builder("https://a").base_url("x?token=abc")
+        );
+        assert!(
+            invalid.contains("<invalid>") && !invalid.contains("abc"),
+            "{invalid}"
+        );
     }
 
     #[test]

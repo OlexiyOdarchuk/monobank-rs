@@ -1,6 +1,40 @@
 # monobank-personal
 
-monobank public endpoints (rates, bank key, jars), personal Open API and its webhooks.
+The monobank API for individuals: the public endpoints that need no token (exchange
+rates, the bank's public key, jars), and later the personal Open API and its webhooks.
 
 Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
 Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead.
+
+```rust,no_run
+use monobank_personal::jar::{JarClient, LongJarId};
+use monobank_personal::{Currency, Money, PublicClient};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Exchange rates: no token needed. The bank updates them at most once in 5 minutes,
+    // so keep them that long.
+    let rates = PublicClient::new().rates().await?;
+    let hryvnias = rates.convert(Money::new(100_00, Currency::USD), Currency::UAH)?;
+    println!("100 USD = {hryvnias}");
+
+    // A public jar by its long id (unofficial endpoint).
+    let jar = JarClient::new()
+        .by_long_id(&LongJarId::new("2zQL6sqnKgTYi7e69271YYWKTXTfMK8g"))
+        .await?;
+    println!("{}: {}", jar.title, jar.amount());
+    Ok(())
+}
+```
+
+| Task | Client | Call |
+|---|---|---|
+| Exchange rates | `PublicClient` | `rates()`, then `Rates::convert` |
+| The bank's public key | `PublicClient` | `server_key()` |
+| A jar's balance and goal | `jar::JarClient` | `by_long_id()`, `by_short_id()` |
+
+The jar endpoints are not in the bank's published specs and can change without notice.
+
+Features: `rustls` (default) or `native-tls` for TLS.
+
+Licence: MIT OR Apache-2.0.
