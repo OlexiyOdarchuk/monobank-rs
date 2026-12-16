@@ -1,7 +1,8 @@
 # monobank-personal
 
 The monobank API for individuals: the public endpoints that need no token (exchange
-rates, the bank's public key, jars), and later the personal Open API and its webhooks.
+rates, the bank's public key, jars) and the personal API with a token (accounts,
+statements, setting the webhook). The webhook receiver comes later.
 
 Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
 Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead.
@@ -32,6 +33,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Exchange rates | `PublicClient` | `rates()`, then `Rates::convert` |
 | The bank's public key | `PublicClient` | `server_key()` |
 | A jar's balance and goal | `jar::JarClient` | `by_long_id()`, `by_short_id()` |
+| Your accounts and jars (token) | `Client` | `client_info()` |
+| A statement, up to 31 days (token) | `Client` | `statement()` |
+| A statement over any period (token) | `Client` | `statement_stream()` |
+| Where the bank sends events (token) | `Client` | `set_webhook()` |
+
+The bank allows one `client_info` and one statement call per 60 s; `statement_stream`
+waits 60 s between its own calls.
 
 The jar endpoints are not in the bank's published specs and can change without notice.
 

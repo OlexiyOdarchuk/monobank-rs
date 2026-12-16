@@ -176,9 +176,7 @@ where
     /// The `from` and the inclusive `to` of the next call, moving to the next window
     /// when the current one is read; `None` at the end of the range.
     fn next_bounds(&mut self) -> Option<(i64, i64)> {
-        let range_to = *self
-            .to
-            .get_or_insert_with(|| Timestamp::now().as_second());
+        let range_to = *self.to.get_or_insert_with(|| Timestamp::now().as_second());
         let next_to = match &self.window {
             Some(window) => match window.upto {
                 Some(upto) => return Some((window.from, upto)),
@@ -258,7 +256,8 @@ mod tests {
 
         fn fetch(
             &self,
-        ) -> impl FnMut(i64, i64) -> std::future::Ready<Result<Vec<StatementItem>>> + use<> {
+        ) -> impl FnMut(i64, i64) -> std::future::Ready<Result<Vec<StatementItem>>> + use<>
+        {
             let bank = self.clone();
             move |from, to| {
                 assert!(from < to, "the bank refuses from >= to: {from}..{to}");
@@ -414,7 +413,9 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn calls_are_paced_and_the_first_is_not() {
-        let rows: Vec<_> = (0..1100).map(|i| row(&format!("r{i}"), 10_000 + i)).collect();
+        let rows: Vec<_> = (0..1100)
+            .map(|i| row(&format!("r{i}"), 10_000 + i))
+            .collect();
         let bank = Bank::new(rows, false);
         let times = Arc::new(Mutex::new(Vec::new()));
         let mut fetch = bank.fetch();
@@ -424,10 +425,9 @@ mod tests {
             record.lock().unwrap().push(start.elapsed());
             fetch(from, to)
         };
-        let got: Vec<_> =
-            statement_rows(10_000, Some(20_000), Duration::from_secs(60), paced)
-                .collect()
-                .await;
+        let got: Vec<_> = statement_rows(10_000, Some(20_000), Duration::from_secs(60), paced)
+            .collect()
+            .await;
         assert_eq!(got.len(), 1100);
         assert_eq!(
             *times.lock().unwrap(),
@@ -441,7 +441,9 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn dropping_the_stream_stops_the_calls() {
-        let rows: Vec<_> = (0..1100).map(|i| row(&format!("r{i}"), 10_000 + i)).collect();
+        let rows: Vec<_> = (0..1100)
+            .map(|i| row(&format!("r{i}"), 10_000 + i))
+            .collect();
         let bank = Bank::new(rows, false);
         let stream = statement_rows(10_000, Some(20_000), Duration::from_secs(60), bank.fetch());
         let first: Vec<_> = stream.take(501).collect().await;

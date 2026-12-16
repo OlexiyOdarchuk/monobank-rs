@@ -86,7 +86,10 @@ mod tests {
         };
         assert_eq!(format!("{short:?}"), "***");
         assert_eq!(
-            format!("{:?}", UrlOrigin("https://user:pw@example.com:8443/hook/s3cret?k=v")),
+            format!(
+                "{:?}",
+                UrlOrigin("https://user:pw@example.com:8443/hook/s3cret?k=v")
+            ),
             "https://example.com:8443/***"
         );
         assert_eq!(format!("{:?}", UrlOrigin("not a url /s3cret")), "***");

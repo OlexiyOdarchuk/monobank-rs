@@ -5,7 +5,7 @@ use std::fmt;
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::redact::{Ends, Initial, Redacted, UrlOrigin};
+use crate::redact::{Ends, Initial, UrlOrigin};
 
 monobank_core::id_type! {
     /// The id of a client (`clientId`). For the client of the token it is also the id of
@@ -216,10 +216,7 @@ impl fmt::Debug for ClientInfo {
         f.debug_struct("ClientInfo")
             .field("client_id", &self.client_id)
             .field("name", &Initial(&self.name))
-            .field(
-                "web_hook_url",
-                &self.web_hook_url.as_deref().map(UrlOrigin),
-            )
+            .field("web_hook_url", &self.web_hook_url.as_deref().map(UrlOrigin))
             .field("permissions", &self.permissions)
             .field("accounts", &self.accounts)
             .field("jars", &self.jars)
@@ -388,7 +385,7 @@ impl fmt::Debug for ManagedClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ManagedClient")
             .field("client_id", &self.client_id)
-            .field("tin", &self.tin.as_ref().map(|_| Redacted))
+            .field("tin", &self.tin)
             .field("name", &Initial(&self.name))
             .field("accounts", &self.accounts)
             .finish()
@@ -405,10 +402,12 @@ fn tin_from_string_or_number<'de, D: Deserializer<'de>>(
         Text(String),
         Number(u64),
     }
-    Ok(Option::<Wire>::deserialize(deserializer)?.map(|wire| match wire {
-        Wire::Text(text) => Tin::new(text),
-        Wire::Number(number) => Tin::new(number.to_string()),
-    }))
+    Ok(
+        Option::<Wire>::deserialize(deserializer)?.map(|wire| match wire {
+            Wire::Text(text) => Tin::new(text),
+            Wire::Number(number) => Tin::new(number.to_string()),
+        }),
+    )
 }
 
 #[cfg(test)]

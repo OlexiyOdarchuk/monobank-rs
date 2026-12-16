@@ -207,12 +207,12 @@ impl Client {
     /// # Examples
     ///
     /// ```no_run
-    /// use jiff::{Timestamp, ToSpan};
+    /// use jiff::{SignedDuration, Timestamp};
     /// use monobank_personal::{AccountId, Client};
     ///
     /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
     /// let client = Client::new("token");
-    /// let week_ago = Timestamp::now() - 7.days().to_duration()?;
+    /// let week_ago = Timestamp::now() - SignedDuration::from_hours(7 * 24);
     /// let rows = client
     ///     .statement(&AccountId::default_account(), week_ago, None)
     ///     .await?;
@@ -303,12 +303,12 @@ impl Client {
     ///
     /// ```no_run
     /// use futures_util::TryStreamExt;
-    /// use jiff::{Timestamp, ToSpan};
+    /// use jiff::{SignedDuration, Timestamp};
     /// use monobank_personal::{AccountId, Client};
     ///
     /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
     /// let client = Client::new("token");
-    /// let from = Timestamp::now() - 90.days().to_duration()?;
+    /// let from = Timestamp::now() - SignedDuration::from_hours(90 * 24);
     /// let rows = client.statement_stream(&AccountId::default_account(), from, None);
     /// let mut rows = std::pin::pin!(rows);
     /// while let Some(row) = rows.try_next().await? {
