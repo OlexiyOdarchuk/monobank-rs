@@ -82,7 +82,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 |---|---|
 | `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. |
 | `tokio` (`time`, `sync`) | Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. |
-| `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. |
+| `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. |
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. |
 | `thiserror` 2 | Error enums. |
 | `http` 1 | `HeaderMap`/`StatusCode` in framework-agnostic webhook APIs. |
@@ -266,6 +266,13 @@ Rust package (service provider, config section, webhook routes) is its own issue
 - `Money { minor: i64, currency: Currency }`: checked `add`/`sub`/`mul` (overflow and
   currency mismatch are errors), `Display` uses the currency's decimals (UAH 2, JPY 0,
   BHD 3), `parse_major("0.10", UAH)` in integer maths.
+- `parse_major` takes extra decimal digits only when they are zeros (`"1.500"` UAH is
+  1.50); `"1.505"` is an error, because it would lose a value.
+- `Currency` constants never disappear in a minor release. A code ISO withdraws keeps its
+  row and constant, marked `#[deprecated]` ("withdrawn from ISO 4217 on <date>; kept so
+  old statements still decode; may be removed in a major release"), so `alpha3` and
+  `decimals` keep working on old data. The table has the codes withdrawn since 2017-01
+  (monobank's first year). A change of a currency's minor units is a CHANGELOG entry.
 - Wire structs keep the bank's fields (`amount: i64`, `currency_code: Currency`) and have
   `fn amount(&self) -> Money` accessors.
 - Installment sends money as JSON decimals (`2499.99`): its fields are `Money` with a

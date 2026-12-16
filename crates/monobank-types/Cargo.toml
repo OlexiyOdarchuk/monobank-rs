@@ -10,7 +10,17 @@ keywords.workspace = true
 categories.workspace = true
 readme = "README.md"
 
+[features]
+# Off by default here; every API crate turns it on. Needs no format crate: the impls
+# only use serde's own traits.
+serde = ["dep:serde"]
+
 [dependencies]
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true
