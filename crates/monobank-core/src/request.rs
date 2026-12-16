@@ -1,0 +1,371 @@
+//! One call to an API, as an API crate describes it to the transport.
+
+use bytes::Bytes;
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use reqwest::{Method, StatusCode, Url};
+
+use crate::error::{Error, Result};
+use crate::id::IdempotencyKey;
+
+/// Whether a request may be sent again after a temporary failure.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RetryClass {
+    /// Repeating it cannot do the work twice: a read, or an endpoint the API crate
+    /// knows to be idempotent (say why next to it).
+    Safe,
+    /// The bank deduplicates it by this key, sent as `Idempotency-Key`.
+    Idempotent(IdempotencyKey),
+    /// Never repeated: it may already have done the work when the failure came.
+    Never,
+}
+
+/// One call: what to send, which statuses mean success, whether it may be repeated.
+///
+/// The route is the path template of the spec (`/personal/statement/{account}/{from}/{to}`):
+/// it names the request in logs, and [`param`](Self::param) fills its placeholders,
+/// each value percent-encoded as one path segment.
+///
+/// Defaults: no body, `200 OK` expected, `GET`/`HEAD`/`DELETE` are
+/// [`RetryClass::Safe`], other methods [`RetryClass::Never`].
+#[doc(hidden)]
+#[derive(Clone)]
+#[must_use]
+pub struct ApiRequest {
+    pub(crate) method: Method,
+    pub(crate) route: &'static str,
+    pub(crate) params: Vec<(&'static str, String)>,
+    pub(crate) query: Vec<(&'static str, String)>,
+    pub(crate) body: Option<Bytes>,
+    pub(crate) headers: HeaderMap,
+    pub(crate) retry: RetryClass,
+    pub(crate) expect: &'static [StatusCode],
+    pub(crate) limiter_key: Option<String>,
+}
+
+impl ApiRequest {
+    /// A request to `route`, a path template starting with `/`.
+    pub fn new(method: Method, route: &'static str) -> Self {
+        let retry = if matches!(method, Method::GET | Method::HEAD | Method::DELETE) {
+            RetryClass::Safe
+        } else {
+            RetryClass::Never
+        };
+        Self {
+            method,
+            route,
+            params: Vec::new(),
+            query: Vec::new(),
+            body: None,
+            headers: HeaderMap::new(),
+            retry,
+            expect: &[StatusCode::OK],
+            limiter_key: None,
+        }
+    }
+
+    /// A `GET` request.
+    pub fn get(route: &'static str) -> Self {
+        Self::new(Method::GET, route)
+    }
+
+    /// A `POST` request.
+    pub fn post(route: &'static str) -> Self {
+        Self::new(Method::POST, route)
+    }
+
+    /// A `PUT` request.
+    pub fn put(route: &'static str) -> Self {
+        Self::new(Method::PUT, route)
+    }
+
+    /// A `DELETE` request.
+    pub fn delete(route: &'static str) -> Self {
+        Self::new(Method::DELETE, route)
+    }
+
+    /// Fills the placeholder `{name}` of the route with `value`, percent-encoded as one
+    /// path segment. An empty value, `.` or `..` is refused when sending: each would
+    /// make the path point at another endpoint.
+    pub fn param(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        self.params.push((name, value.into()));
+        self
+    }
+
+    /// Adds a query parameter (form-encoded).
+    pub fn query(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        self.query.push((name, value.into()));
+        self
+    }
+
+    /// Adds a query parameter if there is a value.
+    pub fn query_opt(self, name: &'static str, value: Option<impl Into<String>>) -> Self {
+        match value {
+            Some(v) => self.query(name, v),
+            None => self,
+        }
+    }
+
+    /// Sets a JSON body and `Content-Type: application/json`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`] if `body` cannot be serialized (a map with non-string
+    /// keys, a failing `Serialize` impl).
+    pub fn json<T: serde::Serialize + ?Sized>(self, body: &T) -> Result<Self> {
+        let bytes = serde_json::to_vec(body)
+            .map_err(|_| Error::invalid("the request body could not be serialized to JSON"))?;
+        Ok(self.body(bytes, HeaderValue::from_static("application/json")))
+    }
+
+    /// Sets the body as is, with its content type. Signatures cover exactly these
+    /// bytes.
+    pub fn body(mut self, body: impl Into<Bytes>, content_type: HeaderValue) -> Self {
+        self.body = Some(body.into());
+        self.headers.insert(CONTENT_TYPE, content_type);
+        self
+    }
+
+    /// Sets a header.
+    pub fn header(mut self, name: HeaderName, value: HeaderValue) -> Self {
+        self.headers.insert(name, value);
+        self
+    }
+
+    /// Sets a header from text, such as an id the caller gave.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`] if `value` has characters a header cannot carry
+    /// (line breaks, control characters), or `name` is not a header name.
+    pub fn try_header(self, name: &'static str, value: &str) -> Result<Self> {
+        let header = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| Error::invalid(format!("{name} is not a valid header name")))?;
+        let value = HeaderValue::from_str(value).map_err(|_| {
+            Error::invalid(format!(
+                "the value of the {name} header has characters not allowed in a header"
+            ))
+        })?;
+        Ok(self.header(header, value))
+    }
+
+    /// Overrides whether the request may be repeated.
+    pub fn retry(mut self, retry: RetryClass) -> Self {
+        self.retry = retry;
+        self
+    }
+
+    /// Sends `key` as `Idempotency-Key` and lets the request be repeated.
+    pub fn idempotency_key(self, key: IdempotencyKey) -> Self {
+        self.retry(RetryClass::Idempotent(key))
+    }
+
+    /// The statuses that mean success (default: `200 OK`). Any other comes back as
+    /// [`Error::Api`].
+    pub fn expect(mut self, statuses: &'static [StatusCode]) -> Self {
+        self.expect = statuses;
+        self
+    }
+
+    /// What the client's rate limiter counts this request under.
+    pub fn limiter_key(mut self, key: impl Into<String>) -> Self {
+        self.limiter_key = Some(key.into());
+        self
+    }
+
+    /// The HTTP method.
+    #[must_use]
+    pub fn method(&self) -> &Method {
+        &self.method
+    }
+
+    /// The path template.
+    #[must_use]
+    pub fn route(&self) -> &'static str {
+        self.route
+    }
+
+    /// The URL to send to, and the path and query an authorizer signs.
+    pub(crate) fn target(&self, base: &Url) -> Result<Target> {
+        let path = fill_route(self.route, &self.params)?;
+        let mut url = base.clone();
+        let prefix = base.path().trim_end_matches('/');
+        url.set_path(&format!("{prefix}{path}"));
+        if !self.query.is_empty() {
+            url.query_pairs_mut()
+                .extend_pairs(self.query.iter().map(|(k, v)| (*k, v.as_str())));
+        }
+        let query = url.query().map(str::to_owned);
+        Ok(Target { url, path, query })
+    }
+}
+
+/// Where a request goes.
+pub(crate) struct Target {
+    pub(crate) url: Url,
+    /// The API path, percent-encoded, without a base URL prefix or query.
+    pub(crate) path: String,
+    pub(crate) query: Option<String>,
+}
+
+/// What the bank answered with an expected status.
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct ApiResponse<T> {
+    /// The status, one of the expected ones.
+    pub status: StatusCode,
+    /// The response headers (Open Banking returns data in them).
+    pub headers: HeaderMap,
+    /// The decoded body.
+    pub body: T,
+}
+
+/// Replaces each `{name}` of `route` with its encoded value.
+fn fill_route(route: &'static str, params: &[(&'static str, String)]) -> Result<String> {
+    if !route.starts_with('/') {
+        return Err(Error::invalid(format!(
+            "route {route} does not start with /"
+        )));
+    }
+    let mut out = String::with_capacity(route.len() + 32);
+    let mut used = 0;
+    let mut rest = route;
+    while let Some(open) = rest.find('{') {
+        let (before, after) = rest.split_at(open);
+        out.push_str(before);
+        let Some(close) = after.find('}') else {
+            return Err(Error::invalid(format!("route {route} has an unclosed {{")));
+        };
+        let name = after.get(1..close).unwrap_or_default();
+        let Some((_, value)) = params.iter().find(|(n, _)| *n == name) else {
+            return Err(Error::invalid(format!(
+                "route {route} needs the parameter {name}"
+            )));
+        };
+        if value.is_empty() || value == "." || value == ".." {
+            return Err(Error::invalid(format!(
+                "the parameter {name} of {route} is empty or a dot segment"
+            )));
+        }
+        encode_segment(value, &mut out);
+        used += 1;
+        rest = after.get(close + 1..).unwrap_or_default();
+    }
+    out.push_str(rest);
+    if used != params.len() {
+        return Err(Error::invalid(format!(
+            "route {route} got parameters it does not have"
+        )));
+    }
+    Ok(out)
+}
+
+/// Percent-encodes everything but the unreserved characters of RFC 3986, so a value
+/// cannot add path segments, a query or a fragment.
+fn encode_segment(value: &str, out: &mut String) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for &b in value.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push('%');
+            for nibble in [b >> 4, b & 0x0f] {
+                out.push(char::from(
+                    HEX.get(usize::from(nibble)).copied().unwrap_or(b'0'),
+                ));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base(url: &str) -> Url {
+        Url::parse(url).unwrap()
+    }
+
+    #[test]
+    fn fills_and_encodes_params() {
+        let req = ApiRequest::get("/personal/statement/{account}/{from}/{to}")
+            .param("account", "a/b c?d#e%")
+            .param("from", "100")
+            .param("to", "200");
+        let t = req.target(&base("https://api.monobank.ua")).unwrap();
+        assert_eq!(t.path, "/personal/statement/a%2Fb%20c%3Fd%23e%25/100/200");
+        assert_eq!(
+            t.url.as_str(),
+            "https://api.monobank.ua/personal/statement/a%2Fb%20c%3Fd%23e%25/100/200"
+        );
+        assert_eq!(t.query, None);
+        let t = ApiRequest::get("/x/{id}")
+            .param("id", "Є")
+            .target(&base("http://h"))
+            .unwrap();
+        assert_eq!(t.path, "/x/%D0%84");
+    }
+
+    #[test]
+    fn keeps_a_base_path_prefix() {
+        let req = ApiRequest::get("/bank/currency")
+            .query("a", "1 2")
+            .query("b", "&");
+        let t = req.target(&base("http://127.0.0.1:9000/proxy/")).unwrap();
+        assert_eq!(
+            t.url.as_str(),
+            "http://127.0.0.1:9000/proxy/bank/currency?a=1+2&b=%26"
+        );
+        assert_eq!(t.path, "/bank/currency");
+        assert_eq!(t.query.as_deref(), Some("a=1+2&b=%26"));
+    }
+
+    #[test]
+    fn refuses_bad_params() {
+        let b = base("https://h");
+        for value in ["", ".", ".."] {
+            let err = ApiRequest::get("/x/{id}").param("id", value).target(&b);
+            assert!(matches!(err, Err(Error::InvalidRequest(_))), "{value:?}");
+        }
+        assert!(ApiRequest::get("/x/{id}").target(&b).is_err());
+        assert!(
+            ApiRequest::get("/x/{id")
+                .param("id", "1")
+                .target(&b)
+                .is_err()
+        );
+        assert!(ApiRequest::get("/x").param("id", "1").target(&b).is_err());
+        assert!(ApiRequest::get("x").target(&b).is_err());
+        // ".." inside a longer value is a plain segment.
+        let t = ApiRequest::get("/x/{id}")
+            .param("id", "..a")
+            .target(&b)
+            .unwrap();
+        assert_eq!(t.path, "/x/..a");
+    }
+
+    #[test]
+    fn retry_class_by_method() {
+        assert_eq!(ApiRequest::get("/").retry, RetryClass::Safe);
+        assert_eq!(ApiRequest::delete("/").retry, RetryClass::Safe);
+        assert_eq!(ApiRequest::post("/").retry, RetryClass::Never);
+        assert_eq!(ApiRequest::put("/").retry, RetryClass::Never);
+        let key = IdempotencyKey::new().unwrap();
+        let req = ApiRequest::post("/").idempotency_key(key.clone());
+        assert_eq!(req.retry, RetryClass::Idempotent(key));
+    }
+
+    #[test]
+    fn json_body_sets_content_type() {
+        let req = ApiRequest::post("/")
+            .json(&serde_json::json!({"a": 1}))
+            .unwrap();
+        assert_eq!(req.body.as_deref(), Some(&b"{\"a\":1}"[..]));
+        assert_eq!(req.headers.get(CONTENT_TYPE).unwrap(), "application/json");
+        assert!(
+            ApiRequest::get("/")
+                .try_header("x-request-id", "a\nb")
+                .is_err()
+        );
+    }
+}

@@ -1,0 +1,599 @@
+//! The one HTTP path of every API crate.
+
+use std::fmt;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use reqwest::header::{ACCEPT, HeaderName, HeaderValue, USER_AGENT as USER_AGENT_HEADER};
+use reqwest::{StatusCode, Url};
+use serde::de::DeserializeOwned;
+use tracing::Instrument;
+use tracing::field::Empty;
+
+use crate::auth::{Authorizer, SignableRequest};
+use crate::error::{ApiError, Error, Result};
+use crate::limit::RateLimiter;
+use crate::request::{ApiRequest, ApiResponse, RetryClass};
+use crate::retry::{RetryPolicy, is_retryable_status, is_retryable_transport};
+
+/// The `User-Agent` of every request.
+pub const USER_AGENT: &str = concat!("monobank-rs/", env!("CARGO_PKG_VERSION"));
+
+const IDEMPOTENCY_KEY: HeaderName = HeaderName::from_static("idempotency-key");
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Sends requests for an API crate: base URL, retries, rate limit, errors, tracing.
+///
+/// Cheap to clone (an `Arc` inside); clones share the connection pool and the rate
+/// limiter. Built with [`TransportBuilder`].
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct Transport {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    http: reqwest::Client,
+    base_url: Url,
+    retry: RetryPolicy,
+    limiter: Option<Arc<dyn RateLimiter>>,
+}
+
+impl fmt::Debug for Transport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Transport")
+            .field("base_url", &self.inner.base_url.as_str())
+            .field("retry", &self.inner.retry)
+            .field("rate_limiter", &self.inner.limiter.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Transport {
+    /// A builder whose base URL is `default_base_url` unless the user sets another.
+    pub fn builder(default_base_url: &'static str) -> TransportBuilder {
+        TransportBuilder::new(default_base_url)
+    }
+
+    /// The base URL requests go to.
+    #[must_use]
+    pub fn base_url(&self) -> &Url {
+        &self.inner.base_url
+    }
+
+    /// Sends `request` and decodes a JSON answer into `T`.
+    ///
+    /// An empty body decodes as JSON `null`, so `T = ()` or `Option<_>` fits answers
+    /// without a body; [`serde::de::IgnoredAny`] accepts any answer.
+    ///
+    /// # Errors
+    ///
+    /// Every variant of [`Error`] but `Signature`: see [`send`](Self::send), and
+    /// [`Error::Decode`] if the body is not a `T`.
+    pub async fn execute<T: DeserializeOwned>(
+        &self,
+        request: ApiRequest,
+        auth: &dyn Authorizer,
+    ) -> Result<ApiResponse<T>> {
+        let response = self.send(request, auth).await?;
+        let raw = response.body.trim_ascii();
+        let json = if raw.is_empty() {
+            b"null".as_slice()
+        } else {
+            raw
+        };
+        match serde_json::from_slice(json) {
+            Ok(body) => Ok(ApiResponse {
+                status: response.status,
+                headers: response.headers,
+                body,
+            }),
+            Err(source) => Err(Error::decode(source, &response.body)),
+        }
+    }
+
+    /// Sends `request` and returns the body as is (PDF documents).
+    ///
+    /// # Errors
+    ///
+    /// As [`send`](Self::send).
+    pub async fn execute_bytes(
+        &self,
+        request: ApiRequest,
+        auth: &dyn Authorizer,
+    ) -> Result<ApiResponse<Bytes>> {
+        self.send(request, auth).await
+    }
+
+    /// Sends `request`: waits for the rate limiter once, then tries up to the retry
+    /// policy's attempts if the request may be repeated, calling `auth` before each.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`] if the route or a header is invalid, or `auth`
+    ///   refuses; nothing is sent.
+    /// - [`Error::Transport`] if the last attempt got no answer.
+    /// - [`Error::Api`] if the last answer had a status `request` does not expect.
+    pub async fn send(
+        &self,
+        request: ApiRequest,
+        auth: &dyn Authorizer,
+    ) -> Result<ApiResponse<Bytes>> {
+        // Only the template of the path: the filled path holds ids, the query holds
+        // more, and the body and headers hold personal data and credentials.
+        let span = tracing::info_span!(
+            "monobank.request",
+            method = %request.method,
+            path = request.route,
+            status = Empty,
+            attempt = Empty,
+        );
+        self.send_attempts(request, auth, &span)
+            .instrument(span.clone())
+            .await
+    }
+
+    async fn send_attempts(
+        &self,
+        request: ApiRequest,
+        auth: &dyn Authorizer,
+        span: &tracing::Span,
+    ) -> Result<ApiResponse<Bytes>> {
+        let inner = &*self.inner;
+        let target = request.target(&inner.base_url)?;
+        let mut headers = request.headers;
+        headers
+            .entry(ACCEPT)
+            .or_insert(HeaderValue::from_static("application/json"));
+        headers
+            .entry(USER_AGENT_HEADER)
+            .or_insert(HeaderValue::from_static(USER_AGENT));
+        let max_attempts = match &request.retry {
+            RetryClass::Never => 1,
+            RetryClass::Safe => inner.retry.attempts(),
+            RetryClass::Idempotent(key) => {
+                let value = HeaderValue::from_str(key.as_str()).map_err(|_| {
+                    Error::invalid("the idempotency key is not a valid header value")
+                })?;
+                headers.insert(IDEMPOTENCY_KEY, value);
+                inner.retry.attempts()
+            }
+        };
+        let body = request.body;
+
+        if let Some(limiter) = &inner.limiter {
+            limiter.acquire(request.limiter_key.as_deref()).await;
+        }
+
+        let mut attempt = 1;
+        loop {
+            span.record("attempt", attempt);
+            let mut attempt_headers = headers.clone();
+            auth.authorize(&mut SignableRequest::new(
+                &request.method,
+                &target.path,
+                target.query.as_deref(),
+                body.as_deref().unwrap_or_default(),
+                &mut attempt_headers,
+            ))?;
+            let mut builder = inner
+                .http
+                .request(request.method.clone(), target.url.clone())
+                .headers(attempt_headers);
+            if let Some(body) = &body {
+                builder = builder.body(body.clone());
+            }
+            let outcome = match builder.send().await {
+                Ok(response) => {
+                    let status = response.status();
+                    let headers = response.headers().clone();
+                    response.bytes().await.map(|body| (status, headers, body))
+                }
+                Err(e) => Err(e),
+            };
+            let may_retry = attempt < max_attempts;
+
+            let (status, response_headers, response_body) = match outcome {
+                Ok(parts) => parts,
+                Err(e) => {
+                    if may_retry
+                        && is_retryable_transport(&e)
+                        && let Some(wait) = inner.retry.delay(attempt, None)
+                    {
+                        retry_event(attempt, None, wait);
+                        tokio::time::sleep(wait).await;
+                        attempt += 1;
+                        continue;
+                    }
+                    return Err(Error::transport(e));
+                }
+            };
+            span.record("status", status.as_u16());
+            if request.expect.contains(&status) {
+                return Ok(ApiResponse {
+                    status,
+                    headers: response_headers,
+                    body: response_body,
+                });
+            }
+            let error = ApiError::from_response(
+                request.method.clone(),
+                &target.path,
+                status,
+                &response_headers,
+                &response_body,
+            );
+            if may_retry
+                && is_retryable_status(status)
+                && !error.is_edge_block()
+                && let Some(wait) = inner.retry.delay(attempt, error.retry_after())
+            {
+                retry_event(attempt, Some(status), wait);
+                tokio::time::sleep(wait).await;
+                attempt += 1;
+                continue;
+            }
+            return Err(Error::Api(error));
+        }
+    }
+}
+
+fn retry_event(attempt: u32, status: Option<StatusCode>, wait: Duration) {
+    let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+    match status {
+        Some(status) => tracing::debug!(attempt, status = status.as_u16(), wait_ms, "retrying"),
+        None => tracing::debug!(attempt, wait_ms, "retrying after a transport error"),
+    }
+}
+
+/// The settings of a [`Transport`], shared by the `Client::builder` of every API crate
+/// (see [`transport_builder_methods!`](crate::transport_builder_methods)).
+#[doc(hidden)]
+#[derive(Clone)]
+#[must_use]
+pub struct TransportBuilder {
+    default_base_url: &'static str,
+    base_url: Option<Url>,
+    allow_insecure: bool,
+    http: Option<reqwest::Client>,
+    retry: RetryPolicy,
+    limiter: Option<Arc<dyn RateLimiter>>,
+}
+
+impl fmt::Debug for TransportBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TransportBuilder")
+            .field("default_base_url", &self.default_base_url)
+            .field("base_url", &self.base_url.as_ref().map(Url::as_str))
+            .field("allow_insecure", &self.allow_insecure)
+            .field("retry", &self.retry)
+            .field("rate_limiter", &self.limiter.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TransportBuilder {
+    /// Defaults: `default_base_url`, an HTTP client with a 10 s connect timeout, a
+    /// 60 s request timeout and no redirects, [`RetryPolicy::default`], no rate limiter.
+    pub fn new(default_base_url: &'static str) -> Self {
+        Self {
+            default_base_url,
+            base_url: None,
+            allow_insecure: false,
+            http: None,
+            retry: RetryPolicy::default(),
+            limiter: None,
+        }
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods).
+    pub fn http_client(mut self, client: reqwest::Client) -> Self {
+        self.http = Some(client);
+        self
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`] if `url` is not an absolute `http` or `https` URL
+    /// without user name, password, query or fragment.
+    pub fn base_url(mut self, url: &str) -> Result<Self> {
+        self.base_url = Some(parse_base_url(url)?);
+        Ok(self)
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods).
+    pub fn allow_insecure_base_url(mut self, allow: bool) -> Self {
+        self.allow_insecure = allow;
+        self
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods).
+    pub fn retry(mut self, policy: RetryPolicy) -> Self {
+        self.retry = policy;
+        self
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods).
+    pub fn rate_limiter(mut self, limiter: impl RateLimiter + 'static) -> Self {
+        self.limiter = Some(Arc::new(limiter));
+        self
+    }
+
+    /// Checks the settings and builds the transport.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InsecureUrl`] for a plain `http` base URL of a host that is not
+    ///   loopback, unless [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+    /// - [`Error::InvalidRequest`] if the default base URL is invalid (a bug of the
+    ///   API crate).
+    /// - [`Error::Transport`] if the default HTTP client cannot be built (the TLS
+    ///   backend failed to start).
+    pub fn build(self) -> Result<Transport> {
+        let base_url = match self.base_url {
+            Some(url) => url,
+            None => parse_base_url(self.default_base_url)?,
+        };
+        // Checked here, not in `base_url`, so the order of the builder calls does not
+        // matter.
+        ensure_secure_url(&base_url, self.allow_insecure)?;
+        let http = match self.http {
+            Some(client) => client,
+            None => default_http_client()?,
+        };
+        Ok(Transport {
+            inner: Arc::new(Inner {
+                http,
+                base_url,
+                retry: self.retry,
+                limiter: self.limiter,
+            }),
+        })
+    }
+}
+
+fn default_http_client() -> Result<reqwest::Client> {
+    let builder = reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        // A redirect would carry the token headers to wherever it points; the APIs do
+        // not redirect, so a 3xx comes back as an error instead.
+        .redirect(reqwest::redirect::Policy::none());
+    #[cfg(feature = "native-tls")]
+    let builder = builder.tls_backend_native();
+    builder.build().map_err(Error::transport)
+}
+
+/// Parses a base URL: absolute, `http` or `https`, with a host, and nothing that would
+/// be sent along by accident (credentials, query, fragment).
+fn parse_base_url(url: &str) -> Result<Url> {
+    let parsed =
+        Url::parse(url).map_err(|_| Error::invalid("the base URL is not a valid absolute URL"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(Error::invalid(
+            "the base URL must use https (or http for loopback)",
+        ));
+    }
+    if parsed.host().is_none() {
+        return Err(Error::invalid("the base URL has no host"));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(Error::invalid(
+            "the base URL must not contain a user name or password",
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(Error::invalid(
+            "the base URL must not have a query or fragment",
+        ));
+    }
+    Ok(parsed)
+}
+
+/// Refuses plain `http` unless the host is this machine (`localhost`, `127.0.0.0/8`,
+/// `::1`) or `allow_insecure` is set. Also for URLs the bank calls back (corporate
+/// callback URL).
+///
+/// # Errors
+///
+/// [`Error::InsecureUrl`] for plain `http` to another host; [`Error::InvalidRequest`]
+/// for a scheme other than `http` and `https`.
+#[doc(hidden)]
+pub fn ensure_secure_url(url: &Url, allow_insecure: bool) -> Result<()> {
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" if allow_insecure || is_loopback(url) => Ok(()),
+        "http" => Err(Error::InsecureUrl(url.origin().ascii_serialization())),
+        _ => Err(Error::invalid("the URL must use https")),
+    }
+}
+
+fn is_loopback(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    // IPv6 hosts come in brackets.
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    match bare.parse::<IpAddr>() {
+        Ok(ip) => ip.is_loopback(),
+        Err(_) => host.eq_ignore_ascii_case("localhost"),
+    }
+}
+
+/// Adds the transport settings to the `Client` builder of an API crate.
+///
+/// Write it inside `impl ClientBuilder { ... }`, naming the builder's
+/// [`TransportBuilder`] field. It adds `http_client`, `base_url`,
+/// `allow_insecure_base_url`, `retry` and `rate_limiter`, documented for users of that
+/// crate.
+///
+/// ```
+/// use monobank_core::{Result, Transport, TransportBuilder};
+///
+/// pub struct ClientBuilder {
+///     transport: TransportBuilder,
+/// }
+///
+/// impl ClientBuilder {
+///     monobank_core::transport_builder_methods!(transport);
+///
+///     pub fn build(self) -> Result<Transport> {
+///         self.transport.build()
+///     }
+/// }
+///
+/// # fn main() -> Result<()> {
+/// let transport = ClientBuilder { transport: Transport::builder("https://api.monobank.ua") }
+///     .base_url("http://127.0.0.1:9000")?
+///     .build()?;
+/// # let _ = transport;
+/// # Ok(())
+/// # }
+/// ```
+#[doc(hidden)]
+#[macro_export]
+macro_rules! transport_builder_methods {
+    ($field:ident) => {
+        /// Uses your own HTTP client: for a proxy, other timeouts, your own TLS
+        /// settings, or one connection pool for several clients.
+        ///
+        /// It must be the `reqwest` version this SDK uses (re-exported as
+        /// `monobank_core::reqwest`). The SDK's own client has a 10 s connect timeout,
+        /// a 60 s request timeout and does not follow redirects: a redirect would carry
+        /// your credentials to wherever it points. Turn redirects off in yours too
+        /// (`reqwest::redirect::Policy::none()`).
+        pub fn http_client(mut self, client: $crate::reqwest::Client) -> Self {
+            self.$field = self.$field.http_client(client);
+            self
+        }
+
+        /// Sends requests to another address: a test server, a proxy, a mock.
+        ///
+        /// A path in the URL is kept as a prefix of every request path. Plain `http://`
+        /// is accepted only for this machine (`localhost`, `127.0.0.0/8`, `::1`), unless
+        /// [`allow_insecure_base_url`](Self::allow_insecure_base_url) is set: the build
+        /// fails otherwise, so credentials do not travel unencrypted by mistake.
+        ///
+        /// # Errors
+        ///
+        /// `Error::InvalidRequest` if `url` is not an absolute `http` or `https` URL,
+        /// or has a user name, password, query or fragment.
+        pub fn base_url(mut self, url: &str) -> $crate::Result<Self> {
+            self.$field = self.$field.base_url(url)?;
+            Ok(self)
+        }
+
+        /// Allows a plain `http://` base URL of another host (a debugging proxy, a
+        /// staging setup behind a VPN). Credentials then travel unencrypted.
+        pub fn allow_insecure_base_url(mut self, allow: bool) -> Self {
+            self.$field = self.$field.allow_insecure_base_url(allow);
+            self
+        }
+
+        /// When failed requests are repeated (default: `RetryPolicy::default()`, three
+        /// attempts for requests that are safe to repeat). See `RetryPolicy`.
+        pub fn retry(mut self, policy: $crate::RetryPolicy) -> Self {
+            self.$field = self.$field.retry(policy);
+            self
+        }
+
+        /// Paces requests on the client side (default: none), for example
+        /// `IntervalLimiter::per_key(Duration::from_secs(60))`. Asked once per call, not
+        /// per retry. Pass an `Arc` of a limiter to share it between clients.
+        pub fn rate_limiter(mut self, limiter: impl $crate::RateLimiter + 'static) -> Self {
+            self.$field = self.$field.rate_limiter(limiter);
+            self
+        }
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn guard(url: &str, allow: bool) -> Result<()> {
+        ensure_secure_url(&parse_base_url(url)?, allow)
+    }
+
+    #[test]
+    fn plain_http_only_for_loopback() {
+        for ok in [
+            "https://api.monobank.ua",
+            "http://localhost:8080",
+            "http://LOCALHOST",
+            "http://127.0.0.1:9000",
+            "http://127.1.2.3",
+            "http://[::1]:9000/prefix",
+        ] {
+            assert!(guard(ok, false).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://api.monobank.ua",
+            "http://10.0.0.1",
+            "http://localhost.evil.com",
+            "http://[::ffff:127.0.0.1]",
+            "http://0.0.0.0",
+        ] {
+            match guard(bad, false) {
+                Err(Error::InsecureUrl(origin)) => assert!(!origin.contains('?'), "{origin}"),
+                other => panic!("{bad}: {other:?}"),
+            }
+            assert!(guard(bad, true).is_ok(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn base_url_must_be_plain() {
+        for bad in [
+            "api.monobank.ua",
+            "ftp://api.monobank.ua",
+            "https://user:pass@api.monobank.ua",
+            "https://api.monobank.ua/?token=1",
+            "https://api.monobank.ua/#x",
+            "not a url",
+        ] {
+            assert!(
+                matches!(parse_base_url(bad), Err(Error::InvalidRequest(_))),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn insecure_check_does_not_depend_on_order() {
+        let built = Transport::builder("https://api.monobank.ua")
+            .base_url("http://example.com")
+            .unwrap()
+            .allow_insecure_base_url(true)
+            .build();
+        assert!(built.is_ok());
+        let refused = Transport::builder("https://api.monobank.ua")
+            .base_url("http://example.com")
+            .unwrap()
+            .build();
+        assert!(matches!(refused, Err(Error::InsecureUrl(_))));
+    }
+
+    #[test]
+    fn transport_is_clone_send_sync_static() {
+        fn check<T: Clone + Send + Sync + 'static>() {}
+        check::<Transport>();
+        check::<TransportBuilder>();
+    }
+
+    #[test]
+    fn futures_are_send() {
+        fn check<T: Send>(_: &T) {}
+        let transport = Transport::builder("https://api.monobank.ua")
+            .build()
+            .unwrap();
+        let auth = crate::auth::NoAuth;
+        check(&transport.execute::<()>(ApiRequest::get("/"), &auth));
+        check(&transport.execute_bytes(ApiRequest::get("/"), &auth));
+    }
+}

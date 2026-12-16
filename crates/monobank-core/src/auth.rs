@@ -1,0 +1,192 @@
+//! How a request gets its credentials.
+
+use std::borrow::Cow;
+
+use reqwest::Method;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+
+use crate::error::{Error, Result};
+use crate::secret::Secret;
+
+/// Adds credentials to a request: a token header, a signature, a request id.
+///
+/// Each API crate has its own authorizer and passes it to
+/// [`Transport::execute`](crate::Transport::execute). The transport calls it right
+/// before **every attempt**, retries included, so a signature that covers the time
+/// (corporate `X-Time`) is fresh each time. It is synchronous because signing is CPU
+/// work. A header that must stay the same across retries (Open Banking's
+/// `X-Request-ID`) belongs in the request's own headers instead.
+#[doc(hidden)]
+pub trait Authorizer: Send + Sync {
+    /// Sets the credential headers of `request`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever stops the request from being signed, usually
+    /// [`Error::InvalidRequest`]. The request is then not sent.
+    fn authorize(&self, request: &mut SignableRequest<'_>) -> Result<()>;
+}
+
+/// What an [`Authorizer`] sees of a request: everything a signature can cover, and the
+/// headers to put it in.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct SignableRequest<'a> {
+    method: &'a Method,
+    path: &'a str,
+    query: Option<&'a str>,
+    body: &'a [u8],
+    headers: &'a mut HeaderMap,
+}
+
+impl<'a> SignableRequest<'a> {
+    /// A request to sign. The transport builds it; API crates build one to test their
+    /// authorizer.
+    #[must_use]
+    pub fn new(
+        method: &'a Method,
+        path: &'a str,
+        query: Option<&'a str>,
+        body: &'a [u8],
+        headers: &'a mut HeaderMap,
+    ) -> Self {
+        Self {
+            method,
+            path,
+            query,
+            body,
+            headers,
+        }
+    }
+
+    /// The HTTP method.
+    #[must_use]
+    pub fn method(&self) -> &Method {
+        self.method
+    }
+
+    /// The path as sent, percent-encoded, without the query string and without the
+    /// path of a base URL (a proxy prefix): the path the bank's API defines.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        self.path
+    }
+
+    /// The query string as sent (percent-encoded, without `?`), if there is one.
+    #[must_use]
+    pub fn query(&self) -> Option<&str> {
+        self.query
+    }
+
+    /// The path followed by `?` and the query string, if there is one.
+    #[must_use]
+    pub fn path_and_query(&self) -> Cow<'a, str> {
+        match self.query {
+            Some(q) => Cow::Owned(format!("{}?{q}", self.path)),
+            None => Cow::Borrowed(self.path),
+        }
+    }
+
+    /// The exact body bytes that will be sent (empty if there is no body).
+    #[must_use]
+    pub fn body(&self) -> &[u8] {
+        self.body
+    }
+
+    /// The headers so far.
+    #[must_use]
+    pub fn headers(&self) -> &HeaderMap {
+        self.headers
+    }
+
+    /// The headers, to add credentials to. Mark secret values with
+    /// [`HeaderValue::set_sensitive`].
+    pub fn headers_mut(&mut self) -> &mut HeaderMap {
+        self.headers
+    }
+}
+
+/// No credentials: the public endpoints (rates, the bank's key, jars).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoAuth;
+
+impl Authorizer for NoAuth {
+    fn authorize(&self, _request: &mut SignableRequest<'_>) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// A token in the `X-Token` header: the personal API, corp-api and acquiring.
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct TokenAuth {
+    token: Secret,
+}
+
+impl TokenAuth {
+    /// The `X-Token` header of the personal API, corp-api and acquiring.
+    pub const HEADER: HeaderName = HeaderName::from_static("x-token");
+
+    /// Sends `token` as `X-Token`.
+    #[must_use]
+    pub fn new(token: Secret) -> Self {
+        Self { token }
+    }
+}
+
+impl Authorizer for TokenAuth {
+    fn authorize(&self, request: &mut SignableRequest<'_>) -> Result<()> {
+        // The bank answers an empty token with a vague 403; say what is wrong instead.
+        if self.token.is_empty() {
+            return Err(Error::invalid("the API token is empty"));
+        }
+        let mut value = HeaderValue::from_str(self.token.expose_secret()).map_err(|_| {
+            Error::invalid("the API token contains characters not allowed in an HTTP header")
+        })?;
+        // Keeps the token out of HTTP/2 header compression tables and out of the
+        // `Debug` of the headers.
+        value.set_sensitive(true);
+        request.headers_mut().insert(Self::HEADER, value);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sign(auth: &dyn Authorizer) -> Result<HeaderMap> {
+        let mut headers = HeaderMap::new();
+        let mut req = SignableRequest::new(&Method::GET, "/a", Some("b=1"), b"", &mut headers);
+        assert_eq!(req.path_and_query(), "/a?b=1");
+        auth.authorize(&mut req)?;
+        Ok(headers)
+    }
+
+    #[test]
+    fn token_auth_sets_a_sensitive_header() {
+        let headers = sign(&TokenAuth::new(Secret::from("secret-value-123"))).unwrap();
+        let value = headers.get("X-Token").unwrap();
+        assert_eq!(value, "secret-value-123");
+        assert!(value.is_sensitive());
+        assert!(!format!("{headers:?}").contains("secret-value-123"));
+    }
+
+    #[test]
+    fn token_auth_rejects_bad_tokens() {
+        assert!(matches!(
+            sign(&TokenAuth::new(Secret::from(""))),
+            Err(Error::InvalidRequest(_))
+        ));
+        assert!(matches!(
+            sign(&TokenAuth::new(Secret::from("a\nb"))),
+            Err(Error::InvalidRequest(_))
+        ));
+    }
+
+    #[test]
+    fn no_auth_adds_nothing() {
+        assert!(sign(&NoAuth).unwrap().is_empty());
+    }
+}
