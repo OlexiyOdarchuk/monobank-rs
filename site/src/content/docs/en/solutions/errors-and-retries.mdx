@@ -1,0 +1,102 @@
+---
+title: Errors and retries
+description: What each error means, what the SDK already retries by itself, and what you should do about the rest.
+sidebar:
+  order: 1
+counterpart: solutions/errors-and-retries
+---
+
+import Example from '~/components/Example.astro';
+
+Every call of every crate returns one error type, `Error`, so one `match` handles them all.
+It is `#[non_exhaustive]`: new variants can come, so keep a wildcard arm. It is
+`Send + Sync + 'static` and goes into `anyhow` and the error types of web frameworks as
+it is.
+
+**Logging an error is safe.** Its `Display` and `Debug` never hold a token, a query string,
+a response body or personal data; they hold the method, the route as the bank's docs write
+it (`/personal/statement/{account}/{from}/{to}`, no ids), and the status. The body is
+there for debugging only, behind `ApiError::body()`, and may hold personal data.
+
+## What each variant means
+
+| Variant | What happened | What to do |
+|---|---|---|
+| `Api` | The bank answered with a status the call does not expect. | Ask the `ApiError` (below). |
+| `Transport` | No answer: DNS, connect, TLS, timeout, a broken connection. Rarely: the SDK's HTTP client could not be built (TLS start-up). | Retry later. The SDK has already retried what is safe to repeat. A payment that failed here may have reached the bank: check its status before sending it again. |
+| `Decode` | The bank answered with success, but the body is not what the SDK expects. | Report it as a bug of the SDK: the bank changed its format. Do **not** repeat a payment: it went through. |
+| `ResponseTooLarge` | The answer is bigger than the SDK reads (8 MiB; 64 KiB for an error status). The rest was discarded. | Check the base URL, the proxy and the network. The bank's own answers are far smaller. |
+| `InvalidRequest` | The SDK refused to send the request: an empty id, a bad header value, an empty token, a period that is not valid. Nothing was sent. | Fix the input. Repeating does not help. |
+| `InsecureUrl` | A base URL (or webhook URL) is plain `http` to a host that is not this machine. | Use `https`. |
+| `Signature` | A webhook did not carry a valid signature. | Answer with an error and do not act on the content. |
+| `RateLimiter`, `Deduper` | Your own limiter or webhook deduper failed (its store is down). | See its error. A request refused by the limiter was not sent. |
+| `PageOverflow` | A statement stream met 500 or more rows in one second. | See [Statements](/monobank-rs/en/guides/personal/statements/). |
+
+## What to ask an `ApiError`
+
+| Method | Meaning |
+|---|---|
+| `status()`, `code()` | Branch on these. `code` is the bank's machine-readable code (`errorCode`, `errCode`). |
+| `description()` | The bank's message, for the person who made the request, often in Ukrainian. Show it; do not branch on its text. |
+| `is_unauthorized()` | 401: the token or signature is missing, wrong or revoked. Get a new one. |
+| `is_forbidden()` | 403: the credentials lack the right for this call. |
+| `is_not_found()` | 404: the object does not exist. |
+| `is_rate_limited()` | HTTP 429, or the code `TMR`. Wait `retry_after()` if the bank said, otherwise the documented interval of the call. |
+| `is_edge_block()` | A 403 with an HTML page: the bank's edge (AWS) blocked your IP address, typically for about a day, after too many requests. Stop calling from this address. The SDK never retries it, because every new request can make the block longer. |
+| `retry_after()` | How long the bank asked you to wait. |
+| `trace_id()` | Покупка частинами sends one; give it to the bank's support. |
+
+<Example example="monobank-personal/errors#next_step" />
+
+## What the SDK retries
+
+A request is repeated by the SDK only if **both** hold:
+
+1. **Repeating it cannot do the work twice.** A read (`GET`, `HEAD`); a call with an
+   `Idempotency-Key`; or a call its crate documents as idempotent. A `POST` that creates
+   something (an invoice, a payment) without a key is **never** repeated: a `502` can come
+   after the bank already did the work, and a second request would do it again. A
+   `DELETE` is not repeated unless its crate knows a repeat is harmless: a `502` that
+   comes after the bank deleted the object would be followed by a `404`, and you would see an error for
+   something that worked.
+2. **The failure is temporary:** no answer at all, or HTTP 429, 500, 502, 503 or 504. Any
+   other status is an answer, not an accident, and comes back at once.
+
+Between attempts it waits what the bank asked in `Retry-After` (or corp-api's
+`X-Rate-Limit-Retry-After-Seconds`), if that is at most `max_delay` (30 seconds by default).
+If the bank asks for longer, the SDK does not wait a shorter time, which would only get
+another 429: it returns the error with `retry_after()` set. Without a hint it waits a
+random time between zero and `base_delay × 2^(retry − 1)` ("full jitter", so clients that
+failed together do not retry together). The defaults are 3 attempts, 500 ms base and 30 s
+cap.
+
+<Example example="monobank-personal/errors#policy" />
+
+:::caution[The personal API sends no Retry-After]
+A 429 from it is retried like a 5xx: after about 0.5 s, then 1 s. Its window is 60 seconds,
+so those retries usually get 429 again and the call fails with the last one. Retries do not
+keep you inside a limit; a [rate limiter](/monobank-rs/en/solutions/rate-limits/) does.
+:::
+
+## Calls that must not be done twice
+
+For a payment or another call that changes something at the bank:
+
+- If a mutating call returns `Transport` or a `5xx`, **the bank may have done the work.**
+  Look the object up (the invoice, the payment) before you send it again.
+- Calls that take an `IdempotencyKey` make a repeat safe: the bank remembers the key with
+  the result, and a second request with the same key returns the first result. Make one key
+  per operation, **store it with the operation**, and send the same key when you repeat
+  it after a restart. With a key, the SDK also retries by itself.
+- A `Decode` error on a mutating call means the call succeeded. Do not repeat it.
+
+## Where errors come from, in order
+
+1. The request is checked locally: a bad one is `InvalidRequest` and nothing is sent.
+2. The client's rate limiter is asked once for the call, not once per attempt.
+3. The request is sent and, if safe, repeated; credentials are computed again for each
+   attempt, so signatures stay fresh.
+4. The answer is read up to a limit.
+5. A status the call does not expect is `Api`; a body of another shape is `Decode`.
+
+Nothing runs in the background. Dropping the future of a call cancels it.

@@ -1,0 +1,44 @@
+---
+title: Rust and Go
+description: How monobank-rs and go-monobank-sdk relate, what they share, and how to move between their sites.
+sidebar:
+  order: 1
+counterpart: rust-and-go
+---
+
+There are two SDKs for the same bank, and they are meant to be used side by side:
+
+- **monobank-rs**, this one, for Rust.
+- [**go-monobank-sdk**](https://github.com/OlexiyOdarchuk/go-monobank-sdk), for Go. Its documentation site has the same look and
+  the same structure as this one, and the two link to each other.
+
+<figure class="mono-plate">
+  <img src="/monobank-rs/pictures/passing-air.svg" alt="Ferris the crab and the Go gopher pass a black payment card to each other through the air" width="720" />
+  <figcaption>Ferris and the gopher passing a card.</figcaption>
+</figure>
+
+## How they relate
+
+monobank-rs is a **rewrite** of go-monobank-sdk (v2.3.0), not a port. The Go code is the
+witness of what the API really does: its quirks, its undocumented behaviour, the places
+where the bank's spec is wrong. The Rust code follows Rust's idioms instead of translating
+Go line by line. The Go code also has bugs, and each one found while writing the Rust
+version is fixed in Rust and reported, so the Go SDK can be fixed too.
+
+What the two share:
+
+- **The same rules.** Money in minor units, every webhook verified, no secrets in logs,
+  the limits of each endpoint, retries that never repeat a payment.
+- **The same facts about the bank,** with the date they were checked.
+- **The same Agent Skill, per language.** See [Use with AI](/monobank-rs/en/use-with-ai/).
+- **The same guides.** A guide that exists on both sites links to its twin.
+
+What differs is what the languages make natural: Rust has `Money` as a type that cannot be
+added to another currency, a `Stream` for statements and an `Error` you `match`; Go has
+its own idioms for the same things.
+
+## Move between the sites
+
+The **Rust | Go** switch in the header goes to the same page on the other site when it
+exists, and to the other site's home page otherwise. Both sites have English and Ukrainian
+versions, and the switch keeps your language.

@@ -1,0 +1,72 @@
+---
+name: monobank
+description: Write correct Rust code for the monobank (Ukraine) APIs with the unofficial monobank-rs SDK: exchange rates, public jars, personal accounts and statements, acquiring payments, webhooks, errors, rate limits and money. Use when code calls api.monobank.ua or the acquiring API, handles a monobank webhook or X-Token, or imports a monobank_* crate.
+---
+
+# monobank-rs
+
+An unofficial async Rust SDK for the monobank APIs. Not made by monobank. Docs:
+<https://olexiyodarchuk.github.io/monobank-rs/> (`llms.txt` there has every page as text).
+The API reference of each item is `cargo doc` / docs.rs. **Do not guess names: look them up.**
+
+The crates are not on crates.io yet. Depend on the repository:
+`monobank-personal = { git = "https://github.com/OlexiyOdarchuk/monobank-rs" }`.
+
+## Which crate
+
+| Task | Crate | Entry point |
+|---|---|---|
+| Exchange rates, convert amounts (no token) | `monobank-personal` | `PublicClient::rates`, `Rates::convert` |
+| A public jar's balance and goal (no token) | `monobank-personal` | `jar::JarClient::by_long_id` |
+| My accounts, balances, statements (personal token) | `monobank-personal` | `Client::client_info`, `Client::statement_stream` |
+| Take card payments (merchant token) | `monobank-acquiring` | `Client::create_invoice`, `Client::invoice_status` |
+| Money, currencies, merchant categories | `monobank-types` | `Money`, `Currency`, `Mcc` |
+| Errors, retries, limiter, secrets, webhook parts | `monobank-core` | `Error`, `RetryPolicy`, `IntervalLimiter`, `Secret` |
+
+`monobank-corporate`, `-business`, `-installment`, `-openbanking`, `-testkit` and the `monobank`
+facade are placeholders: say so instead of inventing an API for them.
+
+## Rules that are easy to get wrong
+
+1. **Money is `Money`: whole minor units and a currency. Never `f64`.** Parse typed amounts with
+   `Money::parse_major`, add with `checked_add`, keep one total per `Currency`. Not every
+   currency has 2 decimals. See `references/money.md`.
+2. **Respect the limits.** Personal `client_info` and `statement`: one call per 60 s (the
+   statement limit counts per account). Rates: the bank updates them at most once in 5 minutes, so
+   cache them. Too many calls from one IP get it blocked for about a day (`is_edge_block`).
+   Give the client `IntervalLimiter::per_key`; do not write sleep loops. See
+   `references/errors-and-limits.md`.
+3. **A statement is capped at 500 rows and 31 days per call, newest first.** Use
+   `statement_stream` for anything longer. In a row, `currencyCode` is the *operation's*
+   currency (checked 2026-12-16; the spec says account currency); `amount` and `balance` are in the
+   account's. See `references/personal.md`.
+4. **Retries.** The SDK repeats only requests that cannot do the work twice (reads, or calls with an
+   idempotency key). After a failed payment call, read its state before sending it again. A
+   `Decode` error on a mutating call means it succeeded.
+5. **Verify every webhook** before acting on it, answer `200` fast (the bank waits 5 s, then retries
+   after 60 s and 600 s), and make handling idempotent. Never trust a webhook body without its
+   signature. See `references/webhooks.md`.
+6. **Never log tokens or personal data**: tokens, names, IBANs, card numbers, statement
+   descriptions and comments. Keep tokens in `Secret` and read them from the environment. Printing
+   an `Error` is safe; printing `ApiError::body` is not. `Debug` of the SDK's models masks
+   personal data, but code that reads the fields and prints them does not.
+7. **Match with a wildcard.** `Error`, `Category` and the bank's enums are `#[non_exhaustive]`; new
+   values arrive as `Unknown(..)` and must not crash anything.
+8. **One client per token, built at start-up, shared.** `Client::new` does no I/O and cannot fail;
+   clones share the pool and the limiter. Use `tokio`; the SDK starts no runtime.
+9. **The jar endpoints are unofficial** and can change; look up the long id once and poll with it.
+
+## Verify before you answer
+
+- Every name you use exists: `cargo doc -p monobank-personal --open`, or grep the crate. If a
+  method is not in the references, check the source before using it.
+- Code you show compiles: copy from `crates/*/examples/` (`rates`, `jar_progress`, `client_info`,
+  `statements`, `errors`, `money`), do not rewrite from memory.
+- A live example needs `MONO_TOKEN` in the environment and prints no personal data.
+
+## Read next
+
+- `references/personal.md`: public endpoints, jars, client info, statements, webhook setup.
+- `references/errors-and-limits.md`: error handling, retries, limiter, the bank's limits.
+- `references/money.md`: `Money`, `Currency`, `Mcc`.
+- `references/webhooks.md`: rules for webhooks and the parts that exist.

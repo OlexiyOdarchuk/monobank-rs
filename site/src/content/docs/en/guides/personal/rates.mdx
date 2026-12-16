@@ -1,0 +1,86 @@
+---
+title: Currency rates and conversion
+description: Read the bank's exchange rates, convert amounts exactly, and stay inside the bank's 5-minute update window.
+sidebar:
+  order: 1
+counterpart: guides/personal/rates
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** show a price in hryvnias next to a price in dollars or euros, using the
+rate of the bank. No token and no account are needed.
+
+## How the bank gives rates
+
+`GET /bank/currency` returns a table. Each row says what one unit of currency A costs in
+currency B:
+
+- For the currencies the bank trades itself (the dollar, the euro) a row has a **buy**
+  rate and a **sell** rate: what the bank pays you for one A, and what it asks from you.
+- For the others there is only a **cross** rate, one number for both directions.
+- Most currencies are quoted against the hryvnia, so look for `USD/UAH`, not `UAH/USD`.
+- The bank updates the table **at most once in 5 minutes**, and answers frequent calls
+  with HTTP 429. Too many calls from one address can get the address blocked at the
+  bank's edge for about a day.
+
+So the rule for your program is: **ask once, keep the answer for 5 minutes, serve
+everybody from it.**
+
+## Keep the rates
+
+<Example example="monobank-personal/rates#cache" />
+
+`RateCache` holds the `Rates` and the moment they were fetched. The lock is held across
+the call to the bank on purpose: if ten requests arrive when the cache has expired, one of
+them calls the bank and the other nine wait for its answer.
+
+Put one of these in your application state (an `Arc<RateCache>`), not one per request.
+
+## Add a limiter as a safety net
+
+<Example example="monobank-personal/rates#limiter" />
+
+If a bug makes some loop ask for rates too often, the client now waits instead of
+spending your allowance. See [Rate limits](/monobank-rs/en/solutions/rate-limits/).
+
+## Read a rate
+
+<Example example="monobank-personal/rates#fetch" />
+
+`rate_buy`, `rate_sell` and `rate_cross` are `Option`s: the spec allows any combination.
+They are the only floats in the SDK. Do not do arithmetic with them. Convert with
+`Rates::convert`.
+
+## Convert exactly
+
+<Example example="monobank-personal/rates#convert" />
+
+`Rates::convert` follows these rules, in order:
+
+1. The same currency: the amount as it is.
+2. A row for the pair, in either direction. From A to B the amount is multiplied by
+   `rateBuy` (you sell A, the bank buys it). From B to A it is divided by `rateSell` (you
+   buy A, the bank sells it). When that rate is absent or zero, `rateCross` is used. A row
+   with no usable rate is skipped, and the next row for the pair is tried. The bank sends
+   `0` for a rate it does not quote.
+3. No row for the pair, and neither currency is the hryvnia: through the hryvnia. The
+   amount goes to UAH by rule 2, then from UAH to the target.
+
+The arithmetic is exact. Each rate is read to 8 decimals as an integer, the amount is a
+fraction of integers, and the result is **rounded once**, at the end, to the nearest minor
+unit, halves away from zero. Rates are per major unit, so the decimals of both currencies
+count: 100 yen (no decimals) at 0.2824 is 28.24 hryvnias.
+
+## When it fails
+
+| What | You see | What to do |
+|---|---|---|
+| Called too often | `Error::Api`, `is_rate_limited()` | Serve the cached rates. The SDK retries a 429 after a short delay, which does not outwait a 5-minute window, so the cache and the limiter are the protection; see [Errors and retries](/monobank-rs/en/solutions/errors-and-retries/). |
+| The address is blocked | `Error::Api`, `is_edge_block()` | Stop calling from this address. The block lasts about a day, and each new call can lengthen it. |
+| No network | `Error::Transport` | Serve the cached rates. The SDK has already retried (reading is safe to repeat). |
+| The table has no rate for the pair | `ConvertError::NoRate` | Show nothing, or say that the rate is unavailable. |
+| The result does not fit 64 bits | `ConvertError::Overflow` | Only for absurd amounts. |
+
+If the cache is empty and the call fails, there is nothing to serve. Decide that in your
+program: a page without a converted price is better than a wrong one.

@@ -1,0 +1,56 @@
+---
+title: About
+description: Who makes this, under what licence, how to contribute, and the credits for the pictures.
+sidebar:
+  order: 2
+counterpart: about
+---
+
+## What this is
+
+monobank-rs is an unofficial SDK. It is **not made by, affiliated with or endorsed by
+monobank or Universal Bank.** The pictures contain no monobank logo or other monobank
+artwork. The word "mono" on the card is written in a type of our own, not the bank's
+logotype.
+
+It follows monobank's published specifications and says where observed behaviour differs
+from them. Where this site says "checked on" a date, someone ran it against the real bank
+that day.
+
+## Licence
+
+MIT OR Apache-2.0, at your option. The MIT file keeps the copyright lines of the Go SDK it
+grew out of.
+
+## Contribute
+
+- The code and the issues are in [the repository](https://github.com/OlexiyOdarchuk/monobank-rs).
+  Read [CONTRIBUTING.md](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/CONTRIBUTING.md).
+  AI agents read [AGENTS.md](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/AGENTS.md),
+  the short version of it.
+- A page of this site is a file in `site/src/content/docs/`, in `en/` and `uk/` with the same
+  name; every page has an "Edit page" link. Code on the pages is not typed in: it is taken
+  from the examples in `crates/*/examples/`, which CI compiles.
+- Report a security problem privately, as
+  [SECURITY.md](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/SECURITY.md) says, not in an issue.
+
+## About this site
+
+Built with [Starlight](https://starlight.astro.build). Search runs in your browser
+(Pagefind): nothing you type is sent anywhere. There are no analytics, no cookies and no
+external fonts. `llms.txt`, `llms-full.txt` and `llms-small.txt` give the English pages as
+text for assistants.
+
+## Credits for the pictures
+
+The pictures are compositions of existing artwork. None of the characters was drawn for
+this project.
+
+- **Ferris the crab:** by Karen Rustad Tölva, from <https://rustacean.net>, dedicated to the
+  public domain (CC0). Taken from `rustacean-flat-happy.svg`. In the pictures where Ferris
+  holds the card, the two claws are rotated so that they hold it.
+- **The gophers:** from [MariaLetta/free-gophers-pack](https://github.com/MariaLetta/free-gophers-pack),
+  CC0. Characters 61 and 75 are used. In character 61 the banknote the gopher holds is
+  replaced by the card. The Go gopher was originally designed by Renée French (CC BY 4.0);
+  the pack's drawings are based on her design.
+- **The card, the signal and the motion lines:** made for this project.

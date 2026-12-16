@@ -1,0 +1,74 @@
+---
+title: Quick start
+description: Install the SDK, make a first call without a token, then get a personal token.
+sidebar:
+  order: 2
+counterpart: start/quick-start
+---
+
+import Example from '~/components/Example.astro';
+
+Five minutes to a first answer from the bank. You need Rust 1.88 or newer.
+
+## 1. Add the crate
+
+:::caution[Not on crates.io yet]
+Until the first release, depend on the repository. When it is published, this becomes
+`cargo add monobank-personal`.
+:::
+
+```toml
+# Cargo.toml
+[dependencies]
+monobank-personal = { git = "https://github.com/OlexiyOdarchuk/monobank-rs" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+The SDK is async and needs a tokio runtime with time and I/O enabled, which
+`#[tokio::main]` gives. TLS is rustls by default; the `native-tls` feature uses the
+system's library instead. rustls builds C code, so you need a C compiler and CMake.
+
+## 2. A first call, without a token
+
+The bank's exchange rates are public.
+
+<Example example="monobank-personal/quick_start#program" />
+
+```sh
+cargo run
+```
+
+This prints something like `100.00 USD = 4525.00 UAH`. The amount is a `Money`: a whole
+number of minor units (cents) and a currency. See
+[Money and currencies](/monobank-rs/en/solutions/money-and-currencies/) for why there is no `f64`.
+
+## 3. Get a token for your own accounts
+
+The personal API shows your own accounts and statements.
+
+1. Open <https://api.monobank.ua/> and sign in with the monobank app.
+2. Copy the token. It is a secret as strong as a password to your accounts: it reads your
+   balances and transactions.
+3. Give it to your program through the environment, never through the source:
+
+```sh
+export MONO_TOKEN=...      # keep it out of git: add .env to .gitignore
+```
+
+Then read your accounts:
+
+<Example example="monobank-personal/client_info#client" />
+<Example example="monobank-personal/client_info#read" />
+
+The bank allows this call once per 60 seconds, so keep the answer instead of asking
+again. The full guide is [Client info and accounts](/monobank-rs/en/guides/personal/client-info/).
+
+## What next
+
+- [Choosing an API](/monobank-rs/en/start/choosing-an-api/): the bank has several APIs, and
+  this says which one fits your task.
+- The guides: [rates and conversion](/monobank-rs/en/guides/personal/rates/),
+  [jar progress](/monobank-rs/en/guides/personal/jars/),
+  [statements](/monobank-rs/en/guides/personal/statements/).
+- [Errors and retries](/monobank-rs/en/solutions/errors-and-retries/) and
+  [Rate limits](/monobank-rs/en/solutions/rate-limits/) before you put anything in production.
