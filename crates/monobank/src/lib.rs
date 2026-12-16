@@ -29,6 +29,27 @@
 //! Every module re-exports what its calls need, so `monobank::personal::...` is enough;
 //! the items shared by all APIs are also here at the root.
 //!
+//! Receiving the personal webhook (`cargo add monobank --features axum`): the bank
+//! POSTs each new transaction, signed, to the URL set with
+//! `monobank::personal::Client::set_webhook`; see [`personal::webhook`] for other
+//! frameworks.
+//!
+#![cfg_attr(all(feature = "personal", feature = "axum"), doc = "```no_run")]
+#![cfg_attr(not(all(feature = "personal", feature = "axum")), doc = "```ignore")]
+//! use monobank::personal::webhook::{Receiver, WebhookEvent};
+//!
+//! let webhook = Receiver::new().into_router(|event: WebhookEvent| async move {
+//!     if let WebhookEvent::StatementItem(event) = event {
+//!         println!("{} kopiyky", event.statement_item.amount);
+//!     }
+//!     Ok::<_, std::convert::Infallible>(())
+//! });
+//! // An `axum::Router`: GET answers 200 (the bank's check of the URL), POST checks
+//! // the signature and runs the closure once per event. Mount it with
+//! // `Router::new().nest("/monobank/webhook", webhook)`.
+//! # let _ = webhook;
+//! ```
+//!
 //! Unofficial: this SDK is not made or endorsed by monobank.
 
 /// Money, currencies and MCC codes, shared by every API.

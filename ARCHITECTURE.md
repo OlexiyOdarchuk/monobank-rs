@@ -7,8 +7,8 @@ needs the maintainer first.
 
 Status: approved by the maintainer on 2026-12-16. Implemented: the transport of
 `monobank-core` (#3), its webhook building blocks (#4); the public endpoints and jars
-of `monobank-personal` (#5), its personal API and statement stream (#6); the
-`/api/merchant` endpoints and models of `monobank-acquiring` (#10).
+of `monobank-personal` (#5), its personal API and statement stream (#6), its webhook
+receiver (#7); the `/api/merchant` endpoints and models of `monobank-acquiring` (#10).
 
 ## What this is
 
@@ -97,7 +97,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tracing` | One span per request; no tokens or bodies at any level. |
 | `k256` | secp256k1: corporate request signing, personal webhook verification. |
 | `p256` | P-256: acquiring webhook verification. |
-| `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256, installment HMAC with constant-time compare. |
+| `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature), installment HMAC with constant-time compare. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. |
 | `url` | `Url` and its `Host` (loopback check of base URLs); reqwest is built on it, so it costs nothing. |
 | `getrandom` | Randomness for UUIDs, jitter and corporate signatures (already in the tree through the crypto crates). |
@@ -360,6 +360,8 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
 - `Delivery<T>` (`New(T)`, `Duplicate`) and `WebhookError` with `status()`: signature
   401, invalid body 400, too large 413, key unavailable or deduper failed 503, handler
   failed 500. `InvalidBody` never quotes the body in `Display`/`Debug`.
+  `KeyUnavailable::new()` lets a receiver answer 503 itself: for a webhook that names a
+  key it could not fetch yet, or when it stopped waiting for the fetch.
 
 - `trait DedupKey { fn dedup_key(&self) -> Option<Cow<str>> }`, implemented by each
   API crate's event (no key: always new, never recorded); `claim(&dedup, event)` (ends
@@ -482,6 +484,33 @@ Rust package (service provider, config section, webhook routes) is its own issue
   equals `/bank/sync`'s `serverKeyId`, and `X-Sign` is base64 of a raw 64-byte `r||s`
   ECDSA signature (secp256k1, SHA-256 of the exact body). The validation GET is unsigned.
   So the receiver requires the signature; its docs say this comes from observation.
+  Receiver (`monobank_personal::webhook`): `verify` takes raw `r||s` and DER and either
+  `s` (k256 alone accepts only the low one, a generic signer gives the high one half the
+  time); `parse` keeps an unknown `type` as `WebhookEvent::Unknown`; the dedup key is
+  `account|id` (one transfer between own accounts gives two events, and nothing says
+  their ids differ), and for an unknown type `unknown|<type>|<hex SHA-256 of the raw
+  data>`, so replays of future types are not processed again (none without data or
+  with an empty part). Order: body limit (413), `X-Sign` present and well-formed
+  (401, before any key fetch), the key named by `X-Key-Id` through `KeyCache` (waited
+  for at most 3 s, `key_timeout`; then 503), the signature (401), the body (400), the
+  deduper. Only the bank's current key is accepted, with no grace period for a retired
+  one (maintainer, 2026-12-16). A signature that fails while `X-Key-Id` names a key
+  other than the one held is 401 if a fetch finished during the delivery (the held key
+  is what the bank serves now; told by a new `Arc` from the cache), and 503 if none
+  could (throttled, failed or timed out), so the bank's redelivery a minute later is
+  verified with the new key (go-monobank-sdk answers 401 in both cases). The key
+  client is the receiver's own `PublicClient` (default `https://api.monobank.ua`,
+  replaceable only explicitly with `key_client`), never derived from the client the
+  webhook is set with, so a relay (plans/webhook-relay.md) cannot supply the key. The
+  receiver only borrows the headers and body, so after verification they are still the
+  bank's exact bytes, `X-Sign` and `X-Key-Id`, for a relay to forward. `build()` returns
+  `Result` although nothing can fail yet, so the relay's checked options fit later. The
+  `axum` feature adds `into_router(handler)`: GET 200, POST `handle`, body limit set on
+  the router. Each POST runs `handle` in `tokio::spawn`: when the bank hangs up after
+  5 s, axum drops the request future, and a handler dropped after the claim would
+  leave the event recorded and the redelivery taken for a duplicate. A panicking
+  handler answers 500 and the event is forgotten. The docs tell users of `handle` and
+  `receive` in their own handlers to spawn too.
 - **corporate**: key from SEC1 PEM (`EC PRIVATE KEY`, secp256k1); `X-Key-Id` =
   hex(SHA-1(uncompressed public point)); signature = base64(DER ECDSA(SHA-256(...))).
   Auth pending is HTTP 401 "Request is unauthorized yet": modelled as
@@ -514,8 +543,8 @@ Rust package (service provider, config section, webhook routes) is its own issue
 | Success body past the limit (8 MiB, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops and the rest is discarded (HTTP/1.1 closes the connection, HTTP/2 resets the stream), not retried. |
 | Error body past 64 KiB | The first 64 KiB are kept, no message is parsed; classified by status as usual (a 5xx is still retried if allowed). |
 | DELETE answered 502, 504 or with no answer | Attempted once: `Error::Api` or `Error::Transport` is returned, and the caller checks the object. A crate may opt an endpoint into retries. |
-| Bank key rotated | Key cache refreshes once, then verifies again. |
-| Forged webhook flood | Verification fails; key refresh throttled to one per 30 s. |
+| Bank key rotated | Key cache refreshes once, then verifies again; inside the 30 s throttle a webhook naming the new key gets 503 and is verified on redelivery. A webhook signed with the retired key gets 401 once a fetch shows the bank's current key (no grace period). |
+| Forged webhook flood | Verification fails (401); key refresh throttled to one per 30 s, and forged requests naming unknown key ids inside the throttle get 503. |
 | Key fetch fails | The old key stays (`warn` event); with no key yet, 503 and the bank redelivers. |
 | Own deduper's store down | `Error::Deduper`; the receiver answers 503 and the bank redelivers. |
 | Caller drops the future | Request cancelled; no background work left behind. |

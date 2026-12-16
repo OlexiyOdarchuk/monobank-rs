@@ -311,6 +311,13 @@ fn body_limit() {
 }
 
 #[test]
+fn key_unavailable_made_by_a_receiver_answers_503() {
+    let error = WebhookError::from(KeyUnavailable::new());
+    assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(KeyUnavailable::default().fetch_error().is_none());
+}
+
+#[test]
 fn delivery_helpers() {
     assert_eq!(Delivery::New(1).into_new(), Some(1));
     assert_eq!(Delivery::<u8>::Duplicate.into_new(), None);

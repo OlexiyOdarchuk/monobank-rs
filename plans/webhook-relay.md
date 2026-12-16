@@ -341,7 +341,8 @@ waits for targets.
 
 If the user's handler fails (`500`; the receiver forgets the dedup key so the bank's
 redelivery is processed), the redelivery must not be relayed again: the relay keeps its
-own bounded record of relayed event keys (same key as the dedup key, kept
+own bounded record of relayed event keys (same key as the dedup key, `account|id` in
+Rust, kept
 `max_event_age`). This applies to `handle` and to `receive` + `forget` alike.
 
 ### Targets that keep failing
@@ -471,7 +472,8 @@ bodies, tokens, keys, key names or client addresses.
 Options on the same personal webhook receiver builder as in #7; no new receiver type.
 
 ```rust
-let receiver = PersonalWebhook::builder(public_client)
+let receiver = Receiver::builder()
+    .key_client(public_client)   // fetches /bank/sync; never a relay's base URL
     // where to register (default: Source::Bank)
     .source(Source::Relay { api_url: "https://relay-api.example".into(), key: relay_key })
     // where to send
