@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -333,4 +334,110 @@ fn into_response_has_the_status() {
     use axum::response::IntoResponse;
     let response = WebhookError::handler("SECRET detail").into_response();
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+struct Event(Option<&'static str>);
+
+impl DedupKey for Event {
+    fn dedup_key(&self) -> Option<Cow<'_, str>> {
+        self.0.map(Cow::Borrowed)
+    }
+}
+
+/// A deduper whose store is down.
+struct Broken;
+
+impl Deduper for Broken {
+    fn first_seen<'a>(&'a self, _: &'a str) -> crate::BoxFuture<'a, crate::Result<bool>> {
+        Box::pin(async { Err(Error::Deduper("store down".into())) })
+    }
+
+    fn forget<'a>(&'a self, _: &'a str) -> crate::BoxFuture<'a, crate::Result<()>> {
+        Box::pin(async { Err(Error::Deduper("store down".into())) })
+    }
+}
+
+#[tokio::test]
+async fn a_failing_handler_forgets_so_the_redelivery_is_processed() {
+    let dedup = MemoryDeduper::new();
+    let runs = AtomicUsize::new(0);
+    let run = |fail: bool| {
+        let runs = &runs;
+        move |_: Event| async move {
+            runs.fetch_add(1, Ordering::SeqCst);
+            if fail { Err("database down") } else { Ok(()) }
+        }
+    };
+
+    let err = handle_with(&dedup, Event(Some("tx1")), run(true))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(dedup.is_empty(), "the failed event was forgotten");
+
+    // The bank's redelivery runs the handler again, and now it works.
+    handle_with(&dedup, Event(Some("tx1")), run(false))
+        .await
+        .unwrap();
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+
+    // A third delivery is a duplicate: answered Ok, the handler does not run.
+    handle_with(&dedup, Event(Some("tx1")), run(false))
+        .await
+        .unwrap();
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn an_event_without_a_key_always_runs() {
+    let dedup = MemoryDeduper::new();
+    let runs = AtomicUsize::new(0);
+    for _ in 0..2 {
+        handle_with(&dedup, Event(None), |_| async {
+            runs.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+    assert!(dedup.is_empty());
+}
+
+#[tokio::test]
+async fn a_broken_deduper_does_not_run_the_handler() {
+    let err = handle_with(&Broken, Event(Some("tx1")), |_| async {
+        panic!("must not run");
+        #[allow(unreachable_code)]
+        Ok::<_, std::convert::Infallible>(())
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(matches!(
+        claim(&Broken, Event(Some("tx1"))).await,
+        Err(WebhookError::Deduper(_))
+    ));
+}
+
+#[tokio::test]
+async fn claim_records_and_leaves_forget_to_the_caller() {
+    let dedup = MemoryDeduper::new();
+    let delivery = claim(&dedup, Event(Some("tx1"))).await.unwrap();
+    let event = delivery.into_new().unwrap();
+    assert!(
+        claim(&dedup, Event(Some("tx1")))
+            .await
+            .unwrap()
+            .is_duplicate()
+    );
+    // What `receive`'s caller must do when its processing fails.
+    dedup.forget(&event.dedup_key().unwrap()).await.unwrap();
+    assert!(
+        !claim(&dedup, Event(Some("tx1")))
+            .await
+            .unwrap()
+            .is_duplicate()
+    );
+    assert!(!claim(&dedup, Event(None)).await.unwrap().is_duplicate());
 }

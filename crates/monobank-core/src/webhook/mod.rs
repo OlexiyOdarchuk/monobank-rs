@@ -15,17 +15,101 @@
 //!    again when the bank rotated it: [`WebhookError::Signature`] if it does not
 //!    verify, [`WebhookError::KeyUnavailable`] if there is no key to verify with.
 //! 3. Parses the body: [`WebhookError::InvalidBody`].
-//! 4. Asks the [`Deduper`] whether the webhook is new: [`Delivery::Duplicate`] if not.
-//! 5. Gives you [`Delivery::New`] with the event. If your handler fails, the receiver
-//!    tells the deduper to [`forget`](Deduper::forget) it and the answer is
-//!    [`WebhookError::Handler`] (HTTP 500), so the bank delivers it again.
+//! 4. Asks the [`Deduper`] whether the webhook is new, by the event's [`DedupKey`]:
+//!    [`Delivery::Duplicate`] if not.
+//! 5. Runs your handler with the new event.
+//!
+//! Receivers have two ways in, and the difference is step 5:
+//!
+//! - **`handle(&headers, &body, |event| async { .. })`, the main one** (built on
+//!   [`handle_with`]): the receiver runs your closure, and if it fails, tells the
+//!   deduper to [`forget`](Deduper::forget) the event and answers
+//!   [`WebhookError::Handler`] (HTTP 500), so the bank's redelivery is processed.
+//! - **`receive(&headers, &body)`**, for full control (built on [`claim`]): it returns
+//!   [`Delivery::New`] with the event and you process it yourself. If your processing
+//!   fails, **you** must call the receiver's `forget(&event)` before answering;
+//!   otherwise the event stays recorded, the bank's redelivery is a
+//!   [`Delivery::Duplicate`], and the event is lost. Only the closure form calls
+//!   `forget` by itself.
 //!
 //! [`WebhookError::status`] is the HTTP status to answer with; with the `axum` feature
 //! a handler can return the error as is.
+//!
+//! A receiver of your own, with the closure flow (the signature check is a stand-in
+//! for the real one of the API crate):
+//!
+//! ```
+//! use std::borrow::Cow;
+//! use http::HeaderMap;
+//! use monobank_core::SignatureError;
+//! use monobank_core::webhook::{
+//!     DEFAULT_MAX_BODY_BYTES, DedupKey, Deduper, InvalidBody, MemoryDeduper, WebhookError,
+//!     check_body_size, handle_with,
+//! };
+//!
+//! #[derive(serde::Deserialize)]
+//! struct Payment {
+//!     id: String,
+//!     amount: i64,
+//! }
+//!
+//! impl DedupKey for Payment {
+//!     fn dedup_key(&self) -> Option<Cow<'_, str>> {
+//!         Some(Cow::Borrowed(&self.id))
+//!     }
+//! }
+//!
+//! struct Receiver<D> {
+//!     dedup: D,
+//! }
+//!
+//! impl<D: Deduper> Receiver<D> {
+//!     async fn handle<F, Fut, E>(&self, headers: &HeaderMap, body: &[u8], handler: F)
+//!         -> Result<(), WebhookError>
+//!     where
+//!         F: FnOnce(Payment) -> Fut,
+//!         Fut: Future<Output = Result<(), E>>,
+//!         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
+//!     {
+//!         check_body_size(body, DEFAULT_MAX_BODY_BYTES)?;
+//!         // Stand-in: the API crate verifies `X-Sign` with the bank's key here.
+//!         if headers.get("x-sign").is_none() {
+//!             return Err(SignatureError::Missing.into());
+//!         }
+//!         let payment: Payment = serde_json::from_slice(body).map_err(InvalidBody::json)?;
+//!         handle_with(&self.dedup, payment, handler).await
+//!     }
+//! }
+//!
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() {
+//! let receiver = Receiver { dedup: MemoryDeduper::new() };
+//! let mut headers = HeaderMap::new();
+//! headers.insert("x-sign", "signed".parse().unwrap());
+//! let body = br#"{"id":"p1","amount":100}"#;
+//!
+//! // The database is down: 500, and the event is forgotten...
+//! let err = receiver
+//!     .handle(&headers, body, |_| async { Err("database down") })
+//!     .await
+//!     .unwrap_err();
+//! assert_eq!(err.status(), 500);
+//!
+//! // ...so the bank's redelivery is processed.
+//! receiver
+//!     .handle(&headers, body, |p| async move {
+//!         assert_eq!(p.amount, 100);
+//!         Ok::<_, std::convert::Infallible>(())
+//!     })
+//!     .await
+//!     .unwrap();
+//! # }
+//! ```
 
 mod dedup;
 mod keys;
 
+use std::borrow::Cow;
 use std::fmt;
 
 use http::StatusCode;
@@ -72,6 +156,12 @@ pub fn check_body_size(body: &[u8], max: usize) -> Result<(), WebhookError> {
 ///
 /// Answer both with HTTP 200: a duplicate is the bank delivering again what it thinks
 /// you did not get, and anything but 200 makes it try again.
+///
+/// A `New` event is already recorded by the [`Deduper`]. If processing it fails, call
+/// the receiver's `forget(&event)` (it uses the event's [`DedupKey`]) before you answer
+/// with an error; otherwise the bank's redelivery comes back as `Duplicate` and the
+/// event is lost. The receivers' closure form (`handle`, see [`handle_with`]) does that
+/// for you.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub enum Delivery<T> {
@@ -96,6 +186,96 @@ impl<T> Delivery<T> {
     pub fn is_duplicate(&self) -> bool {
         matches!(self, Self::Duplicate)
     }
+}
+
+/// The key that tells deliveries of one webhook from those of another.
+///
+/// The webhook events of the API crates implement it (personal: the statement item
+/// id; acquiring: `invoiceId` with `modifiedDate`); it is what their receivers give the
+/// [`Deduper`], and what their `forget(&event)` removes.
+pub trait DedupKey {
+    /// The key, or `None` if the event carries no id: such an event is always new and
+    /// is never recorded.
+    fn dedup_key(&self) -> Option<Cow<'_, str>>;
+}
+
+/// Asks `dedup` whether `event` is new, recording it if so: [`Delivery::New`] with the
+/// event, or [`Delivery::Duplicate`]. An event without a key is always new.
+///
+/// What a receiver's `receive` ends with. The caller owns the next step: if processing
+/// the event fails, it must call [`forget`](Deduper::forget) with the event's key, or
+/// the redelivery is lost. [`handle_with`] does both steps.
+///
+/// # Errors
+///
+/// [`WebhookError::Deduper`] if the deduper fails.
+pub async fn claim<T, D>(dedup: &D, event: T) -> Result<Delivery<T>, WebhookError>
+where
+    T: DedupKey,
+    D: Deduper + ?Sized,
+{
+    let first = match event.dedup_key() {
+        Some(key) => dedup
+            .first_seen(&key)
+            .await
+            .map_err(WebhookError::Deduper)?,
+        None => true,
+    };
+    Ok(if first {
+        Delivery::New(event)
+    } else {
+        Delivery::Duplicate
+    })
+}
+
+/// Runs `handler` on `event` once per webhook: claims the event's key in `dedup`, runs
+/// the handler if the event is new, and if the handler fails, forgets the key, so the
+/// bank's redelivery is processed again.
+///
+/// What a receiver's `handle` (the closure form) ends with. A duplicate returns `Ok`
+/// without running the handler: answer it with 200 like a processed event.
+///
+/// If forgetting the key fails too (the deduper's store is down), a `warn` event is
+/// logged (without the key) and the result is still [`WebhookError::Handler`]; the
+/// redelivery is then taken for a duplicate.
+///
+/// # Errors
+///
+/// - [`WebhookError::Deduper`] if the deduper cannot say whether the event is new; the
+///   handler does not run.
+/// - [`WebhookError::Handler`] with the handler's error.
+pub async fn handle_with<T, D, F, Fut, E>(
+    dedup: &D,
+    event: T,
+    handler: F,
+) -> Result<(), WebhookError>
+where
+    T: DedupKey,
+    D: Deduper + ?Sized,
+    F: FnOnce(T) -> Fut,
+    Fut: Future<Output = Result<(), E>>,
+    E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
+{
+    // Owned: the event moves into the handler, the key is needed after it.
+    let key = event.dedup_key().map(Cow::into_owned);
+    if let Some(key) = &key
+        && !dedup.first_seen(key).await.map_err(WebhookError::Deduper)?
+    {
+        return Ok(());
+    }
+    let Err(error) = handler(event).await else {
+        return Ok(());
+    };
+    if let Some(key) = &key
+        && let Err(forget_error) = dedup.forget(key).await
+    {
+        tracing::warn!(
+            error = %forget_error,
+            "monobank: the webhook handler failed and its key could not be forgotten; \
+             the bank's redelivery will be taken for a duplicate"
+        );
+    }
+    Err(WebhookError::handler(error))
 }
 
 /// Why a webhook was not accepted, and the HTTP status to answer with

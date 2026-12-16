@@ -18,9 +18,11 @@ use crate::limit::BoxFuture;
 ///
 /// 1. [`first_seen`](Self::first_seen) says whether the key is new **and records it**,
 ///    in one step, so two deliveries arriving together are not both processed.
-/// 2. If your handler then fails, the receiver calls [`forget`](Self::forget) and
-///    answers HTTP 500, so the bank's next delivery is processed instead of being
-///    taken for a duplicate.
+/// 2. If your handler then fails, [`forget`](Self::forget) removes the key and the
+///    answer is HTTP 500, so the bank's next delivery is processed instead of being
+///    taken for a duplicate. Only the receivers' closure form (`handle`, built on
+///    [`handle_with`](super::handle_with)) calls `forget` by itself; with `receive`, a
+///    failed processing must call the receiver's `forget(&event)`.
 ///
 /// A redelivery that arrives while the handler of the first delivery is still running
 /// is a `Duplicate` (answered 200); if that handler then fails and `forget`s the key,

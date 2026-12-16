@@ -301,11 +301,22 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   401, invalid body 400, too large 413, key unavailable or deduper failed 503, handler
   failed 500. `InvalidBody` never quotes the body in `Display`/`Debug`.
 
+- `trait DedupKey { fn dedup_key(&self) -> Option<Cow<str>> }`, implemented by each
+  API crate's event (no key: always new, never recorded); `claim(&dedup, event)` (ends
+  `receive`) and `handle_with(&dedup, event, handler)` (ends `handle`: claim, run,
+  `forget` on error).
+
 Each API crate adds `verify(key, body, x_sign)`, `parse(body)` and a `Receiver` that
-combines them: `receiver.receive(&headers, &body).await -> Result<Delivery<Event>, WebhookError>`,
-where `Delivery` is `New(event)` or `Duplicate` and `WebhookError::status()` gives the
-HTTP status to answer. With the `axum` feature, `receiver.into_router(handler)` gives a
-ready `axum::Router`. An error from the user's handler answers 500, so the bank retries.
+combines them. Its main way in is the closure form (maintainer, 2026-12-16):
+`receiver.handle(&headers, &body, |event| async { .. }).await -> Result<(), WebhookError>`
+claims the dedup key, runs the closure, and on an error forgets the key and answers 500,
+so the bank's redelivery is processed. `receiver.receive(&headers, &body).await ->
+Result<Delivery<Event>, WebhookError>` is for full control: `Delivery` is `New(event)`
+or `Duplicate`, and if the caller's processing fails it must call
+`receiver.forget(&event)`, or the redelivery is a `Duplicate` and the event is lost;
+only `handle` forgets by itself. `WebhookError::status()` gives the HTTP status to
+answer; 503 for an unavailable key or a failed deduper (maintainer, 2026-12-16). With
+the `axum` feature, `receiver.into_router(handler)` gives a ready `axum::Router`.
 
 ### Fitting into applications and frameworks
 
