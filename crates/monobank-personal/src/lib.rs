@@ -1,6 +1,6 @@
 //! The monobank API for individuals: the public endpoints that need no token (exchange
-//! rates, the bank's public key, jars), and later the personal Open API and its
-//! webhooks.
+//! rates, the bank's public key, jars) and the personal API with a token (accounts,
+//! statements, setting the webhook). The webhook receiver is not implemented yet.
 //!
 //! An unofficial SDK; most programs use it through the `monobank` crate. The official
 //! documentation of the API is at <https://api.monobank.ua/docs/index.html>.
@@ -12,9 +12,14 @@
 //! | Exchange rates of the bank | [`PublicClient`] | [`rates`](PublicClient::rates), then [`Rates::convert`] |
 //! | The bank's public key (to check webhook signatures) | [`PublicClient`] | [`server_key`](PublicClient::server_key) |
 //! | A jar's balance and goal | [`jar::JarClient`] | [`by_long_id`](jar::JarClient::by_long_id), [`by_short_id`](jar::JarClient::by_short_id) |
+//! | Your name, accounts and jars | [`Client`] | [`client_info`](Client::client_info) |
+//! | A statement of up to 31 days, one call | [`Client`] | [`statement`](Client::statement) |
+//! | A statement over any period | [`Client`] | [`statement_stream`](Client::statement_stream) |
+//! | Where the bank sends events | [`Client`] | [`set_webhook`](Client::set_webhook) |
 //!
-//! None of these needs a token or an account at monobank. The personal API with a token
-//! (accounts, statements) and its webhooks are not implemented yet.
+//! [`PublicClient`] and [`jar::JarClient`] need no token or account at monobank.
+//! [`Client`] needs a personal token from <https://api.monobank.ua/>; it reads only the
+//! accounts of the person who made it.
 //!
 //! # First call
 //!
@@ -33,7 +38,40 @@
 //! # }
 //! ```
 //!
+//! With a token:
+//!
+//! ```no_run
+//! use futures_util::TryStreamExt;
+//! use jiff::SignedDuration;
+//! use monobank_personal::{Client, Timestamp};
+//!
+//! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+//! let client = Client::new(std::env::var("MONO_TOKEN")?);
+//! let info = client.client_info().await?;
+//! let Some(account) = info.accounts.first() else {
+//!     return Ok(());
+//! };
+//!
+//! // A quarter of transactions, newest first: a few calls, one a minute.
+//! let from = Timestamp::now() - SignedDuration::from_hours(90 * 24);
+//! let rows = client.statement_stream(&account.id, from, None);
+//! let mut rows = std::pin::pin!(rows);
+//! while let Some(row) = rows.try_next().await? {
+//!     println!("{} {}", row.time, row.amount_in(account.currency_code));
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! # Limits
+//!
+//! The personal API allows one [`client_info`](Client::client_info) and one
+//! [`statement`](Client::statement) call per 60 s and answers more with HTTP 429; the
+//! statement limit counts per account (observed once, on 2026-12-16). Keep the
+//! [`ClientInfo`], and give the [`Client`] a rate limiter
+//! ([`IntervalLimiter::per_key`] of 60 s: statements are keyed by account) so it waits
+//! instead.
+//! [`statement_stream`](Client::statement_stream) waits 60 s between its own calls.
 //!
 //! The bank updates the rate table at most once in 5 minutes and answers frequent calls
 //! with HTTP 429, so keep the [`Rates`] you got for at least 5 minutes instead of asking
@@ -95,21 +133,32 @@
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
 //!   drop rustls.
 
+mod client;
+mod client_info;
 pub mod jar;
+mod pages;
 mod public;
 mod rates;
 mod redact;
 mod server_key;
+mod statement;
 
+pub use client::{Client, ClientBuilder, DEFAULT_STATEMENT_PACING};
+pub use client_info::{
+    Account, AccountId, AccountType, CashbackType, ClientId, ClientInfo, Iban, Jar, JarId,
+    ManagedClient, MaskedPan, SendId, Tin,
+};
 pub use public::{PublicClient, PublicClientBuilder};
 pub use rates::{ConvertError, Rate, Rates};
 pub use server_key::{ServerKey, ServerKeyId};
+pub use statement::{StatementItem, StatementItemId};
 
+pub use jiff::Timestamp;
 pub use monobank_core::{
-    ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, RateLimitContext,
-    RateLimiter, ResponseTooLarge, Result, RetryPolicy,
+    ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, PageOverflow,
+    RateLimitContext, RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret,
 };
-pub use monobank_types::{Currency, Money};
+pub use monobank_types::{Currency, Mcc, Money};
 
 /// The HTTP client library of the SDK. A client you pass to `http_client(...)` of a
 /// client builder must come from this version.

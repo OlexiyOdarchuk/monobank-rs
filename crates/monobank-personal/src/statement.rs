@@ -1,0 +1,144 @@
+//! A row of a statement, as `GET /personal/statement/...` and the webhook send it.
+
+use std::fmt;
+
+use jiff::Timestamp;
+use monobank_core::serde_helpers::unix_seconds;
+use monobank_types::{Currency, Mcc, Money};
+use serde::{Deserialize, Serialize};
+
+use crate::client_info::Iban;
+use crate::redact::Redacted;
+
+monobank_core::id_type! {
+    /// The id of a statement row (`id`), unique per transaction.
+    pub struct StatementItemId;
+}
+
+/// One transaction of an account's statement.
+///
+/// Amounts are in minor units (kopiyky, cents). Which currency each is in:
+///
+/// - [`operation_amount`](Self::operation_amount): the currency of the operation,
+///   [`currency_code`](Self::currency_code); the method of the same name gives it as
+///   [`Money`].
+/// - [`amount`](Self::amount) and [`balance`](Self::balance): the currency of the
+///   account, which is not in the row: take it from
+///   [`Account::currency_code`](crate::Account::currency_code) and use
+///   [`amount_in`](Self::amount_in), [`balance_in`](Self::balance_in).
+/// - [`cashback_amount`](Self::cashback_amount): the account's cashback currency
+///   ([`Account::cashback_type`](crate::Account::cashback_type)), hryvnias or miles.
+/// - [`commission_rate`](Self::commission_rate): the spec does not say.
+///
+/// `currencyCode` is the operation's currency (checked live 2026-12-16; the spec says
+/// account currency): on a row whose `currencyCode` differed from the account's,
+/// `amount` and `operationAmount` differed too.
+///
+/// `Debug` hides the description, the comment, the receipt number and the
+/// counterparty. `Serialize` writes
+/// the SDK's JSON form (the bank's names), which `Deserialize` reads back.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct StatementItem {
+    /// The transaction's id (`id`).
+    pub id: StatementItemId,
+    /// When it happened (`time`, Unix seconds).
+    #[serde(with = "unix_seconds")]
+    pub time: Timestamp,
+    /// What the bank's app shows as its title (`description`): for transfers, often a
+    /// person's name.
+    #[serde(default)]
+    pub description: String,
+    /// The merchant category (`mcc`).
+    pub mcc: Mcc,
+    /// The merchant category before the bank changed it (`originalMcc`).
+    pub original_mcc: Mcc,
+    /// Whether the amount is only held, not yet settled (`hold`).
+    pub hold: bool,
+    /// The amount in minor units of the account's currency (`amount`): negative for
+    /// money out. See [`amount_in`](Self::amount_in).
+    pub amount: i64,
+    /// The amount in minor units of the operation's currency (`operationAmount`). See
+    /// [`operation_amount()`](Self::operation_amount).
+    pub operation_amount: i64,
+    /// The currency of the operation (`currencyCode`; checked live 2026-12-16, the spec
+    /// says account currency).
+    pub currency_code: Currency,
+    /// The commission in minor units (`commissionRate`).
+    pub commission_rate: i64,
+    /// The cashback in minor units of the account's cashback currency
+    /// (`cashbackAmount`).
+    pub cashback_amount: i64,
+    /// The account's balance after the transaction, in minor units of the account's
+    /// currency (`balance`). See [`balance_in`](Self::balance_in).
+    pub balance: i64,
+    /// The comment the sender wrote (`comment`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+    /// The receipt number for check.gov.ua (`receiptId`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_id: Option<String>,
+    /// The sole proprietor's receipt number for money in (`invoiceId`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invoice_id: Option<String>,
+    /// The counterparty's EDRPOU code (`counterEdrpou`); only on sole proprietor
+    /// accounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counter_edrpou: Option<String>,
+    /// The counterparty's IBAN (`counterIban`); only on sole proprietor accounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counter_iban: Option<Iban>,
+    /// The counterparty's name (`counterName`), if the bank knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counter_name: Option<String>,
+}
+
+impl StatementItem {
+    /// The amount in the operation's currency as [`Money`].
+    #[must_use]
+    pub fn operation_amount(&self) -> Money {
+        Money::new(self.operation_amount, self.currency_code)
+    }
+
+    /// The amount as [`Money`] in `account_currency`, the
+    /// [`currency_code`](crate::Account::currency_code) of the account the statement is
+    /// for.
+    #[must_use]
+    pub fn amount_in(&self, account_currency: Currency) -> Money {
+        Money::new(self.amount, account_currency)
+    }
+
+    /// The balance after the transaction as [`Money`] in `account_currency` (see
+    /// [`amount_in`](Self::amount_in)).
+    #[must_use]
+    pub fn balance_in(&self, account_currency: Currency) -> Money {
+        Money::new(self.balance, account_currency)
+    }
+}
+
+impl fmt::Debug for StatementItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let hidden = |value: &Option<String>| value.as_ref().map(|_| Redacted);
+        f.debug_struct("StatementItem")
+            .field("id", &self.id)
+            .field("time", &self.time)
+            .field("description", &Redacted)
+            .field("mcc", &self.mcc)
+            .field("original_mcc", &self.original_mcc)
+            .field("hold", &self.hold)
+            .field("amount", &self.amount)
+            .field("operation_amount", &self.operation_amount)
+            .field("currency_code", &self.currency_code)
+            .field("commission_rate", &self.commission_rate)
+            .field("cashback_amount", &self.cashback_amount)
+            .field("balance", &self.balance)
+            .field("comment", &hidden(&self.comment))
+            .field("receipt_id", &hidden(&self.receipt_id))
+            .field("invoice_id", &self.invoice_id)
+            .field("counter_edrpou", &hidden(&self.counter_edrpou))
+            .field("counter_iban", &self.counter_iban)
+            .field("counter_name", &hidden(&self.counter_name))
+            .finish()
+    }
+}
