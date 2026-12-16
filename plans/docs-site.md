@@ -158,15 +158,22 @@ answers "how do I …" from the docs; not now.
 
 English and Ukrainian from the start, through Starlight's i18n:
 
-- One content tree per language (`site/src/content/docs/en/…`, `…/uk/…`) with the same
-  file names, so a page and its translation are found by path. Interface strings (menus,
-  buttons, "edit this page") come from Starlight's translation files plus ours in
-  `site/src/content/i18n/{en,uk}.json`; no language text inside components.
-- English is the source. A page missing in Ukrainian falls back to English with
-  Starlight's notice, so a guide can ship before its translation.
+- One content tree per language with the same file names, so a page and its translation
+  are found by path. The bank is Ukrainian, so **Ukrainian is the default and the site root**
+  (Starlight's `root` locale, `site/src/content/docs/…`) and English is under `en/`
+  (`site/src/content/docs/en/…`). Interface strings (menus, buttons, "edit this page") come
+  from Starlight's translation files plus ours in `site/src/content/i18n/{en,uk}.json`; no
+  language text inside components. (Decided 2026-12-16; the first draft had English as the
+  source and Ukrainian under `uk/`.)
+- A page missing in one language falls back to the default with Starlight's notice, so a
+  guide can ship before its translation.
 - Code in examples stays English (identifiers, comments); prose around it is translated.
-- A small check lists pages whose translation is older than the source (by git date), so
-  drift is visible; it does not fail the build.
+- `llms.txt`, the Agent Skill, rustdoc, `AGENTS.md` and `ARCHITECTURE.md` stay English: they
+  are for assistants and for docs.rs. `llms.txt` is built from the English pages
+  (`site/scripts/build-llms.mjs`), whatever the default language is.
+- A small check (`site/scripts/check-translations.mjs`) lists pages where one language was
+  changed in git after the other, in either direction, and pages that exist in one language
+  only, so drift is visible; it warns and does not fail the build.
 
 ## One look, two sites
 

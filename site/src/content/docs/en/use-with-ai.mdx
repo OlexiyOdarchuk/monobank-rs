@@ -42,7 +42,8 @@ For assistants that read `.agents/skills/` (Codex and others), the same command 
 mkdir -p .agents/skills && curl -sfL https://codeload.github.com/OlexiyOdarchuk/monobank-rs/tar.gz/refs/heads/main | tar -xz --strip-components=2 -C .agents/skills monobank-rs-main/skills/monobank
 ```
 
-It needs only `curl` and `tar` (both ship with Linux, macOS and recent Windows).
+The commands need a POSIX shell with `curl` and `tar`: they work on Linux, on macOS, and in
+Git Bash or WSL on Windows. In PowerShell or `cmd` use the zip below.
 
 Or [download the zip](/monobank-rs/monobank-skill.zip), which the site builds from the same
 files, and unpack it into `.claude/skills/` or `.agents/skills/`. It holds one folder,
@@ -60,8 +61,9 @@ so a file that was removed upstream does not stay.
 
 The skill is checked in CI against the code. `scripts/check-skill.mjs` fails when a method or
 type named in the skill does not exist in the crates, and when a code block differs from the
-example it was taken from. The skill can still be out of date for a day, and it is not a
-substitute for reading the compiler's output.
+example it was taken from. These checks catch names that do not exist and code that differs from the examples. They
+cannot tell that a rule has gone stale, so the skill does not replace reading the compiler's
+output and the docs of the version you use.
 
 ## For assistants that do not load skills
 

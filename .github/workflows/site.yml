@@ -42,6 +42,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The translation check reads the date of the last commit of every page.
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: site/.nvmrc
@@ -55,6 +59,10 @@ jobs:
         working-directory: site
       - name: The Agent Skill matches the crates and the examples
         run: node scripts/check-skill.mjs
+      # A warning, not a failure: one language of a page can follow the other by a day.
+      - name: Both languages say the same
+        run: node scripts/check-translations.mjs
+        working-directory: site
       # Builds every page, reads the code of the examples from crates/*/examples (a missing
       # example or region fails the build) and checks every internal link.
       - name: Build
@@ -68,6 +76,18 @@ jobs:
         run: |
           test -f site/dist/sitemap-index.xml
           test -f site/dist/og-rust.png
+          test -f site/dist/og-pair-uk.png
+          test -f site/dist/og-pair-en.png
+          test -f site/dist/index.html
+          test -f site/dist/en/index.html
+      - name: llms.txt is English and does not call itself the bank's documentation
+        run: |
+          test -f site/dist/llms.txt
+          test -f site/dist/llms-full.txt
+          # The bank's own documentation is named only to say these pages are not it.
+          grep -q "not monobank's documentation" site/dist/llms.txt
+          # Cyrillic appears only in a few bank terms; a Ukrainian page would add thousands.
+          test "$(grep -c '[А-Яа-яІіЇїЄє]' site/dist/llms-full.txt)" -lt 20
       - name: The zip of the Agent Skill holds the skill
         run: |
           unzip -l site/dist/monobank-skill.zip | grep -q 'monobank/SKILL.md'

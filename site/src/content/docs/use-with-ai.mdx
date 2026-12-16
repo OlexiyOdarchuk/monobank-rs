@@ -43,7 +43,8 @@ mkdir -p .claude/skills && curl -sfL https://codeload.github.com/OlexiyOdarchuk/
 mkdir -p .agents/skills && curl -sfL https://codeload.github.com/OlexiyOdarchuk/monobank-rs/tar.gz/refs/heads/main | tar -xz --strip-components=2 -C .agents/skills monobank-rs-main/skills/monobank
 ```
 
-Потрібні лише `curl` і `tar` (обидва є в Linux, macOS і нових версіях Windows).
+Команди потребують оболонки POSIX із `curl` і `tar`: вони працюють у Linux, macOS і в Git
+Bash чи WSL на Windows. У PowerShell або `cmd` скористайтеся zip нижче.
 
 Або [завантажте zip](/monobank-rs/monobank-skill.zip), який сайт збирає з тих самих
 файлів, і розпакуйте його в `.claude/skills/` чи `.agents/skills/`. У ньому одна тека,
@@ -61,8 +62,9 @@ mkdir -p .agents/skills && curl -sfL https://codeload.github.com/OlexiyOdarchuk/
 
 Skill перевіряється в CI відносно коду. `scripts/check-skill.mjs` падає, коли метод чи тип,
 названий у skill, не існує в крейтах, і коли блок коду відрізняється від прикладу, з якого
-його взято. Skill усе одно може на день відстати, і він не замінює читання повідомлень
-компілятора.
+його взято. Ці перевірки ловлять імена, яких не існує, і код, що відрізняється від прикладів. Вони не
+можуть помітити, що правило застаріло, тож skill не замінює читання повідомлень компілятора
+й документації версії, якою ви користуєтеся.
 
 ## Для асистентів, що не завантажують skill
 
