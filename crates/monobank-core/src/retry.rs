@@ -1,9 +1,12 @@
 //! When and how long to wait before repeating a request.
 
+use std::future::Future;
 use std::time::Duration;
 
 use reqwest::StatusCode;
 use reqwest::header::{HeaderMap, RETRY_AFTER};
+
+use crate::error::{Error, Result};
 
 /// When the SDK repeats a failed request by itself.
 ///
@@ -111,6 +114,66 @@ impl RetryPolicy {
                 random_u64(),
             )),
         }
+    }
+}
+
+/// What one attempt came to.
+pub(crate) enum Attempt<T> {
+    /// Final: success, or a failure that repeating would not fix.
+    Done(Result<T>),
+    /// A temporary failure; `hint` is the wait the server asked for.
+    Retry {
+        error: Error,
+        status: Option<StatusCode>,
+        hint: Option<Duration>,
+    },
+}
+
+/// Runs `attempt` (numbered from 1) until it is done, `max_attempts` are used up, or
+/// the server asks for a longer wait than the policy allows; sleeps between attempts.
+pub(crate) async fn run_with_retries<T, F, Fut>(
+    policy: &RetryPolicy,
+    max_attempts: u32,
+    mut attempt: F,
+) -> Result<T>
+where
+    F: FnMut(u32) -> Fut,
+    Fut: Future<Output = Attempt<T>>,
+{
+    let mut number = 1;
+    loop {
+        let (error, status, hint) = match attempt(number).await {
+            Attempt::Done(result) => return result,
+            Attempt::Retry {
+                error,
+                status,
+                hint,
+            } => (error, status, hint),
+        };
+        if number >= max_attempts {
+            return Err(error);
+        }
+        let Some(wait) = policy.delay(number, hint) else {
+            return Err(error);
+        };
+        let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+        match status {
+            Some(status) => {
+                tracing::debug!(
+                    attempt = number,
+                    status = status.as_u16(),
+                    wait_ms,
+                    "retrying"
+                );
+            }
+            None => tracing::debug!(
+                attempt = number,
+                wait_ms,
+                "retrying after a transport error"
+            ),
+        }
+        tokio::time::sleep(wait).await;
+        number += 1;
     }
 }
 
@@ -309,6 +372,77 @@ mod tests {
             retry_after(&headers("retry-after", "18446744073709551615")),
             Some(Duration::from_secs(u64::MAX))
         );
+    }
+
+    /// Runs the retry loop over a fake attempt that fails `failures` times with
+    /// `hint`, and returns how long after the start each attempt began.
+    async fn attempt_times(
+        policy: RetryPolicy,
+        max_attempts: u32,
+        failures: u32,
+        hint: Option<Duration>,
+    ) -> (Result<()>, Vec<Duration>) {
+        let start = tokio::time::Instant::now();
+        let mut times = Vec::new();
+        let result = run_with_retries(&policy, max_attempts, |n| {
+            times.push(start.elapsed());
+            async move {
+                if n <= failures {
+                    Attempt::Retry {
+                        error: Error::invalid("temporary"),
+                        status: Some(StatusCode::SERVICE_UNAVAILABLE),
+                        hint,
+                    }
+                } else {
+                    Attempt::Done(Ok(()))
+                }
+            }
+        })
+        .await;
+        (result, times)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn backoff_waits_stay_within_bounds() {
+        let policy = RetryPolicy::default()
+            .base_delay(Duration::from_secs(1))
+            .max_delay(Duration::from_secs(5));
+        for _ in 0..20 {
+            let (result, times) = attempt_times(policy, 6, 10, None).await;
+            assert!(result.is_err());
+            assert_eq!(times.len(), 6);
+            let ceilings = [1, 2, 4, 5, 5].map(Duration::from_secs);
+            for (pair, ceiling) in times.windows(2).zip(ceilings) {
+                let gap = pair[1] - pair[0];
+                assert!(gap <= ceiling, "{gap:?} > {ceiling:?}");
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn server_wait_is_kept_exactly() {
+        let (result, times) =
+            attempt_times(RetryPolicy::default(), 3, 1, Some(Duration::from_secs(7))).await;
+        assert!(result.is_ok());
+        assert_eq!(times, [Duration::ZERO, Duration::from_secs(7)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn longer_server_wait_stops_at_once() {
+        let (result, times) =
+            attempt_times(RetryPolicy::default(), 3, 1, Some(Duration::from_secs(31))).await;
+        assert!(result.is_err());
+        assert_eq!(times, [Duration::ZERO]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn attempts_are_limited() {
+        let (result, times) = attempt_times(RetryPolicy::default(), 1, 5, None).await;
+        assert!(result.is_err());
+        assert_eq!(times.len(), 1);
+        let (result, times) = attempt_times(RetryPolicy::default(), 3, 2, None).await;
+        assert!(result.is_ok());
+        assert_eq!(times.len(), 3);
     }
 
     #[test]

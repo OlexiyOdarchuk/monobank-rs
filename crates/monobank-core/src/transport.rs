@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use reqwest::Url;
 use reqwest::header::{ACCEPT, HeaderName, HeaderValue, USER_AGENT as USER_AGENT_HEADER};
-use reqwest::{StatusCode, Url};
 use serde::de::DeserializeOwned;
 use tracing::Instrument;
 use tracing::field::Empty;
@@ -16,7 +16,9 @@ use crate::auth::{Authorizer, SignableRequest};
 use crate::error::{ApiError, Error, Result};
 use crate::limit::RateLimiter;
 use crate::request::{ApiRequest, ApiResponse, RetryClass};
-use crate::retry::{RetryPolicy, is_retryable_status, is_retryable_transport};
+use crate::retry::{
+    Attempt, RetryPolicy, is_retryable_status, is_retryable_transport, run_with_retries,
+};
 
 /// The `User-Agent` of every request.
 pub const USER_AGENT: &str = concat!("monobank-rs/", env!("CARGO_PKG_VERSION"));
@@ -71,14 +73,14 @@ impl Transport {
     ///
     /// # Errors
     ///
-    /// Every variant of [`Error`] but `Signature`: see [`send`](Self::send), and
-    /// [`Error::Decode`] if the body is not a `T`.
+    /// As [`execute_bytes`](Self::execute_bytes), and [`Error::Decode`] if the body is
+    /// not a `T`.
     pub async fn execute<T: DeserializeOwned>(
         &self,
         request: ApiRequest,
         auth: &dyn Authorizer,
     ) -> Result<ApiResponse<T>> {
-        let response = self.send(request, auth).await?;
+        let response = self.execute_bytes(request, auth).await?;
         let raw = response.body.trim_ascii();
         let json = if raw.is_empty() {
             b"null".as_slice()
@@ -97,19 +99,8 @@ impl Transport {
 
     /// Sends `request` and returns the body as is (PDF documents).
     ///
-    /// # Errors
-    ///
-    /// As [`send`](Self::send).
-    pub async fn execute_bytes(
-        &self,
-        request: ApiRequest,
-        auth: &dyn Authorizer,
-    ) -> Result<ApiResponse<Bytes>> {
-        self.send(request, auth).await
-    }
-
-    /// Sends `request`: waits for the rate limiter once, then tries up to the retry
-    /// policy's attempts if the request may be repeated, calling `auth` before each.
+    /// Waits for the rate limiter once, then makes up to the retry policy's attempts
+    /// if the request may be repeated, calling `auth` before each one.
     ///
     /// # Errors
     ///
@@ -117,7 +108,7 @@ impl Transport {
     ///   refuses; nothing is sent.
     /// - [`Error::Transport`] if the last attempt got no answer.
     /// - [`Error::Api`] if the last answer had a status `request` does not expect.
-    pub async fn send(
+    pub async fn execute_bytes(
         &self,
         request: ApiRequest,
         auth: &dyn Authorizer,
@@ -144,14 +135,22 @@ impl Transport {
     ) -> Result<ApiResponse<Bytes>> {
         let inner = &*self.inner;
         let target = request.target(&inner.base_url)?;
-        let mut headers = request.headers;
+        let ApiRequest {
+            method,
+            mut headers,
+            body,
+            retry,
+            expect,
+            limiter_key,
+            ..
+        } = request;
         headers
             .entry(ACCEPT)
             .or_insert(HeaderValue::from_static("application/json"));
         headers
             .entry(USER_AGENT_HEADER)
             .or_insert(HeaderValue::from_static(USER_AGENT));
-        let max_attempts = match &request.retry {
+        let max_attempts = match &retry {
             RetryClass::Never => 1,
             RetryClass::Safe => inner.retry.attempts(),
             RetryClass::Idempotent(key) => {
@@ -162,28 +161,29 @@ impl Transport {
                 inner.retry.attempts()
             }
         };
-        let body = request.body;
-
         if let Some(limiter) = &inner.limiter {
-            limiter.acquire(request.limiter_key.as_deref()).await;
+            limiter.acquire(limiter_key.as_deref()).await;
         }
 
-        let mut attempt = 1;
-        loop {
+        // Shared references only: each attempt's future copies them.
+        let (method, target, headers, body) = (&method, &target, &headers, &body);
+        run_with_retries(&inner.retry, max_attempts, |attempt| async move {
             span.record("attempt", attempt);
             let mut attempt_headers = headers.clone();
-            auth.authorize(&mut SignableRequest::new(
-                &request.method,
+            if let Err(e) = auth.authorize(&mut SignableRequest::new(
+                method,
                 &target.path,
                 target.query.as_deref(),
                 body.as_deref().unwrap_or_default(),
                 &mut attempt_headers,
-            ))?;
+            )) {
+                return Attempt::Done(Err(e));
+            }
             let mut builder = inner
                 .http
-                .request(request.method.clone(), target.url.clone())
+                .request(method.clone(), target.url.clone())
                 .headers(attempt_headers);
-            if let Some(body) = &body {
+            if let Some(body) = body {
                 builder = builder.body(body.clone());
             }
             let outcome = match builder.send().await {
@@ -194,58 +194,49 @@ impl Transport {
                 }
                 Err(e) => Err(e),
             };
-            let may_retry = attempt < max_attempts;
-
             let (status, response_headers, response_body) = match outcome {
                 Ok(parts) => parts,
                 Err(e) => {
-                    if may_retry
-                        && is_retryable_transport(&e)
-                        && let Some(wait) = inner.retry.delay(attempt, None)
-                    {
-                        retry_event(attempt, None, wait);
-                        tokio::time::sleep(wait).await;
-                        attempt += 1;
-                        continue;
-                    }
-                    return Err(Error::transport(e));
+                    let retryable = is_retryable_transport(&e);
+                    let error = Error::transport(e);
+                    return if retryable {
+                        Attempt::Retry {
+                            error,
+                            status: None,
+                            hint: None,
+                        }
+                    } else {
+                        Attempt::Done(Err(error))
+                    };
                 }
             };
             span.record("status", status.as_u16());
-            if request.expect.contains(&status) {
-                return Ok(ApiResponse {
+            if expect.contains(&status) {
+                return Attempt::Done(Ok(ApiResponse {
                     status,
                     headers: response_headers,
                     body: response_body,
-                });
+                }));
             }
             let error = ApiError::from_response(
-                request.method.clone(),
+                method.clone(),
                 &target.path,
                 status,
                 &response_headers,
                 &response_body,
             );
-            if may_retry
-                && is_retryable_status(status)
-                && !error.is_edge_block()
-                && let Some(wait) = inner.retry.delay(attempt, error.retry_after())
-            {
-                retry_event(attempt, Some(status), wait);
-                tokio::time::sleep(wait).await;
-                attempt += 1;
-                continue;
+            if is_retryable_status(status) && !error.is_edge_block() {
+                let hint = error.retry_after();
+                Attempt::Retry {
+                    error: Error::Api(error),
+                    status: Some(status),
+                    hint,
+                }
+            } else {
+                Attempt::Done(Err(Error::Api(error)))
             }
-            return Err(Error::Api(error));
-        }
-    }
-}
-
-fn retry_event(attempt: u32, status: Option<StatusCode>, wait: Duration) {
-    let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
-    match status {
-        Some(status) => tracing::debug!(attempt, status = status.as_u16(), wait_ms, "retrying"),
-        None => tracing::debug!(attempt, wait_ms, "retrying after a transport error"),
+        })
+        .await
     }
 }
 

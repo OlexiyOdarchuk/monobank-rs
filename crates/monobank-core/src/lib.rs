@@ -57,9 +57,8 @@ pub use limit::{BoxFuture, IntervalLimiter, RateLimiter};
 pub use retry::RetryPolicy;
 pub use secret::Secret;
 
-/// The HTTP client library of the SDK, for
-/// [`http_client`](TransportBuilder::http_client): your client must come from this
-/// version.
+/// The HTTP client library of the SDK. A client you pass to `http_client(...)` of a
+/// client builder must come from this version.
 pub use reqwest;
 
 #[doc(hidden)]
