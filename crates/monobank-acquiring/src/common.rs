@@ -44,6 +44,13 @@ id_type! {
 }
 
 id_type! {
+    /// The RRN (Retrieval Reference Number) of a card operation in the payment system
+    /// (`rrn`).
+    #[doc(alias = "rrn")]
+    pub struct Rrn;
+}
+
+id_type! {
     #[no_debug]
     /// A masked card number as the bank shows it (`maskedPan`, `444403******1902`).
     ///
@@ -376,6 +383,20 @@ pub(crate) fn expose_opt<S: Serializer>(
         Some(secret) => serializer.serialize_str(secret.expose_secret()),
         None => serializer.serialize_none(),
     }
+}
+
+/// A JSON object as is; anything else (`null`, a number, a list) as an empty object,
+/// for a field the bank does not document and whose shape it may change.
+pub(crate) fn object_or_empty<'de, D>(
+    deserializer: D,
+) -> Result<serde_json::Map<String, serde_json::Value>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    })
 }
 
 /// `null` read as the default value, like a missing field: the bank writes

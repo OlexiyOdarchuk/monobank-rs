@@ -49,7 +49,8 @@ pub struct MerchantPaymInfo {
     pub basket_order: Vec<BasketItem>,
     /// Your own data about the order (`metadata`), returned in the statement
     /// ([`StatementItem::metadata`](crate::merchant::StatementItem::metadata)).
-    /// Source: go-monobank-sdk, from the portal; not in the `ReDoc` spec `v2410`.
+    /// Not documented by the portal or the `ReDoc` spec `v2410`; go-monobank-sdk sends
+    /// it. The bank may ignore it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
 }
@@ -103,7 +104,8 @@ impl MerchantPaymInfo {
         self
     }
 
-    /// Adds a key and value of your own data (`metadata`).
+    /// Adds a key and value of your own data (`metadata`; not documented by the
+    /// portal, see [`metadata`](Self::metadata)).
     #[must_use]
     pub fn metadata(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.metadata.insert(key.into(), value.into());
@@ -271,7 +273,7 @@ monobank_core::string_enum! {
     pub enum DiscountMode {
         /// Percent of `sum × qty`.
         Percent = "PERCENT",
-        /// A value as is.
+        /// A value as is. The docs do not say in what unit (hryvnias or kopiyky).
         Value = "VALUE",
     }
 }

@@ -10,14 +10,12 @@ use crate::client::{Client, require_id, require_positive};
 const CANCEL: &str = "/api/merchant/pos-transaction-cancel";
 const CANCEL_STATUS: &str = "/api/merchant/pos-transaction-cancel/status";
 
-id_type! {
-    /// The RRN (Retrieval Reference Number) of a card operation (`rrn`).
-    #[doc(alias = "rrn")]
-    pub struct Rrn;
-}
+pub use crate::common::Rrn;
 
 id_type! {
-    /// The id of a POS refund (`cancelRef`).
+    /// The id of a POS refund (`cancelRef`), for [`Client::pos_cancel_status`]. The docs
+    /// do not say where it comes from: the answer of [`Client::pos_cancel`] has only
+    /// `status` and `tranId`, and whether `tranId` is the `cancelRef` is not stated.
     #[doc(alias = "cancelRef")]
     pub struct CancelRef;
 }
@@ -71,8 +69,9 @@ impl PosCancelRequest {
     }
 }
 
-/// What [`Client::pos_cancel`] returns: the refund was started, not done.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What [`Client::pos_cancel`] returns: the refund was started, not done. The portal
+/// shows no example of this answer; an empty one reads as empty fields.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PosCancelResult {
@@ -151,7 +150,9 @@ impl Client {
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the refund may have
     ///   started.
     /// - [`Error::Decode`](crate::Error::Decode),
-    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
+    ///   with a success status, so it accepted the request and the money may have
+    ///   moved; do not repeat, read the status.
     #[doc(alias = "/api/merchant/pos-transaction-cancel")]
     pub async fn pos_cancel(&self, request: &PosCancelRequest) -> Result<PosCancelResult> {
         require_id(request.rrn.as_str(), "the RRN is empty")?;
@@ -159,7 +160,11 @@ impl Client {
         let api = ApiRequest::post(CANCEL)
             .json(request)?
             .header(ACCEPT_LANGUAGE, request.language.header());
-        self.send(api).await
+        // A 200 with no body is a started refund too: the portal documents no body.
+        Ok(self
+            .send::<Option<PosCancelResult>>(api)
+            .await?
+            .unwrap_or_default())
     }
 
     /// A POS refund of this merchant, by its id, over the last days the bank keeps.

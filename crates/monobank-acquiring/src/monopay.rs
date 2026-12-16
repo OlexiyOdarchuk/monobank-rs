@@ -56,9 +56,12 @@ impl MonopayKeyImport {
         self
     }
 
-    /// When the key stops working (`expiresAt`, RFC 3339).
+    /// When the key stops working (`expiresAt`, RFC 3339 in UTC, whole seconds: a
+    /// fraction of a second is dropped).
     pub fn expires_at(mut self, at: Timestamp) -> Self {
-        self.expires_at = Some(at);
+        // `from_second` of a valid timestamp's own seconds cannot fail; keep `at` if it
+        // ever did.
+        self.expires_at = Some(Timestamp::from_second(at.as_second()).unwrap_or(at));
         self
     }
 }

@@ -99,7 +99,6 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `url` | `Url` and its `Host` (loopback check of base URLs); reqwest is built on it, so it costs nothing. |
 | `getrandom` | Randomness for UUIDs, jitter and corporate signatures (already in the tree through the crypto crates). |
 | `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). |
-| `bon` | Builders for the ~60 request types (compile-time checked required fields) instead of hundreds of hand-written setters. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
 
@@ -242,6 +241,8 @@ quotes the offending value (an IBAN, a name), so it is only behind
 Values the bank may extend (statuses, types) are enums with an `Unknown(String)` variant
 from a small `string_enum!` macro, so a new value from the bank is not a decode error.
 Response structs are `#[non_exhaustive]` so new fields are not a breaking change.
+Request types have a constructor that takes the required fields and chained setters
+for the optional ones, written by hand (no builder crate; maintainer, 2026-12-16).
 
 ### Response size
 

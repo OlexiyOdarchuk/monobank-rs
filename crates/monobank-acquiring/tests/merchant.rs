@@ -108,7 +108,10 @@ async fn statement_sends_the_period_and_decodes_the_example() {
         item.cancel_list[0].amount(),
         Money::new(4200, Currency::UAH)
     );
-    assert_eq!(item.metadata.get("order").map(String::as_str), Some("1042"));
+    assert_eq!(
+        item.metadata.get("order").and_then(|v| v.as_str()),
+        Some("1042")
+    );
     let debug = format!("{items:?}");
     assert!(!debug.contains("444403"), "{debug}");
 }
@@ -350,4 +353,35 @@ async fn wallet_payment_sends_each_source() {
             Some("https://example.com/tds/url")
         );
     }
+}
+
+#[tokio::test]
+async fn statement_reads_any_metadata_without_failing() {
+    // `metadata` is not documented: a number, a nested value or a non-object must not
+    // fail the whole statement.
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "GET",
+        "/api/merchant/statement",
+        200,
+        r#"{"list":[
+            {"invoiceId":"a","status":"success","date":"2023-01-01T12:00:00Z","amount":1,"ccy":980,
+             "metadata":{"n":1,"nested":{"k":[1,2]}}},
+            {"invoiceId":"b","status":"success","date":"2023-01-01T12:00:00Z","amount":1,"ccy":980,
+             "metadata":"text"},
+            {"invoiceId":"c","status":"success","date":"2023-01-01T12:00:00Z","amount":1,"ccy":980,
+             "metadata":null}]}"#,
+    )
+    .await;
+
+    let items = client
+        .statement(&StatementQuery::since(at(1_672_531_200)))
+        .await
+        .unwrap();
+
+    assert_eq!(items[0].metadata.get("n"), Some(&json!(1)));
+    assert_eq!(items[0].metadata.get("nested"), Some(&json!({"k": [1, 2]})));
+    assert!(items[1].metadata.is_empty());
+    assert!(items[2].metadata.is_empty());
 }

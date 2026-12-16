@@ -467,3 +467,49 @@ async fn pos_cancel_sends_the_language_and_status_decodes() {
     assert!(matches!(err, Error::InvalidRequest(_)), "{err}");
     assert!(nothing_sent(&server).await);
 }
+
+#[tokio::test]
+async fn pos_cancel_reads_an_empty_200_as_started() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "POST",
+        "/api/merchant/pos-transaction-cancel",
+        200,
+        "",
+    )
+    .await;
+
+    let started = client
+        .pos_cancel(&PosCancelRequest::new(Rrn::new("060189181768"), 100))
+        .await
+        .unwrap();
+
+    only_request(&server).await;
+    assert_eq!(started.status, "");
+    assert_eq!(started.tran_id, None);
+}
+
+#[tokio::test]
+async fn a_subscription_whose_card_failed_decodes() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "GET",
+        "/api/merchant/subscription/status",
+        200,
+        r#"{"subscriptionId":"sub-1","status":"cancelled","amount":9900,"ccy":980,"interval":"1m",
+            "walletData":{"walletId":"w","status":"failed","failureDescription":"declined"}}"#,
+    )
+    .await;
+
+    let sub = client
+        .subscription_status(&SubscriptionId::new("sub-1"))
+        .await
+        .unwrap();
+
+    let wallet = sub.wallet_data.unwrap();
+    assert_eq!(wallet.card_token, None);
+    assert_eq!(wallet.status, WalletStatus::Failed);
+    assert_eq!(wallet.failure_description.as_deref(), Some("declined"));
+}

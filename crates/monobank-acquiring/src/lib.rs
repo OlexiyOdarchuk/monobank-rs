@@ -80,7 +80,7 @@
 //! ([`invoice_status`](Client::invoice_status)) before trying again.
 //! [`send_receipt`](Client::send_receipt) is a `GET` but is sent once too, as each
 //! request e-mails the buyer. [`delete_card`](Client::delete_card) (`DELETE`) is sent
-//! once unless the retry policy says otherwise.
+//! once; after [`Error::Transport`], list the wallet to see whether the card is gone.
 //!
 //! # Private data
 //!
@@ -130,7 +130,7 @@ pub mod wallet;
 pub use client::{Client, ClientBuilder};
 pub use common::{
     CardToken, Decimal, Email, EmployeeId, Iban, InitiationKind, InvoiceId, MaskedPan,
-    ParseDecimalError, PaymentType, SaveCardData, SplitReceiverId, SubmerchantCode, WalletId,
+    ParseDecimalError, PaymentType, Rrn, SaveCardData, SplitReceiverId, SubmerchantCode, WalletId,
 };
 
 pub use monobank_core::{

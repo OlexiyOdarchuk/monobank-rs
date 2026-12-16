@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::{Client, require_id, require_positive};
 use crate::common::{
-    CardToken, Decimal, Email, EmployeeId, InitiationKind, InvoiceId, MaskedPan, PaymentType,
+    CardToken, Decimal, Email, EmployeeId, InitiationKind, InvoiceId, MaskedPan, PaymentType, Rrn,
     SaveCardData, SubmerchantCode, WalletId, null_as_default,
 };
 use crate::order::{FiscalItem, MerchantPaymInfo};
@@ -325,7 +325,7 @@ pub struct PaymentInfo {
     pub approval_code: Option<String>,
     /// The transaction id in the payment system (`rrn`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rrn: Option<String>,
+    pub rrn: Option<Rrn>,
     /// The transaction id (`tranId`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tran_id: Option<String>,
@@ -388,7 +388,7 @@ pub struct CancelOperation {
     pub approval_code: Option<String>,
     /// The transaction id in the payment system (`rrn`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rrn: Option<String>,
+    pub rrn: Option<Rrn>,
     /// Your reference of the refund (`extRef`), as given to
     /// [`CancelRequest::ext_ref`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -420,8 +420,10 @@ monobank_core::string_enum! {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct WalletData {
-    /// The card's token (`cardToken`), for [`Client::wallet_payment`].
-    pub card_token: CardToken,
+    /// The card's token (`cardToken`), for [`Client::wallet_payment`]. `None` when the
+    /// bank sends none, as it likely does when saving the card failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_token: Option<CardToken>,
     /// The wallet (`walletId`): keep this one once [`status`](Self::status) is
     /// `created`, not the one you sent.
     pub wallet_id: WalletId,
@@ -446,7 +448,8 @@ pub struct TipsInfo {
 /// `webHookUrl` at each change.
 ///
 /// `Debug` hides the card mask and the card token. `Serialize` writes the SDK's JSON
-/// form, which `Deserialize` reads back.
+/// form, which `Deserialize` reads back; it writes the card token in clear, on purpose,
+/// so you can store it to charge the card later. Treat that JSON as a credential.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -1363,7 +1366,9 @@ impl Client {
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the refund may have
     ///   been accepted.
     /// - [`Error::Decode`](crate::Error::Decode),
-    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
+    ///   with a success status, so it accepted the request and the money may have
+    ///   moved; do not repeat, read the status.
     #[doc(alias = "/api/merchant/invoice/cancel")]
     #[doc(alias = "refund")]
     pub async fn cancel_invoice(&self, request: &CancelRequest) -> Result<CancelResult> {
@@ -1394,7 +1399,9 @@ impl Client {
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the capture may have
     ///   been accepted.
     /// - [`Error::Decode`](crate::Error::Decode),
-    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
+    ///   with a success status, so it accepted the request and the money may have
+    ///   moved; do not repeat, read the status.
     #[doc(alias = "/api/merchant/invoice/finalize")]
     #[doc(alias = "capture")]
     pub async fn finalize_invoice(&self, request: &FinalizeRequest) -> Result<FinalizeResult> {
@@ -1443,14 +1450,17 @@ impl Client {
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`,
     ///   `INVALID_MERCHANT_PAYM_INFO`; 403 `FORBIDDEN`; 429 `TMR`; 500
     ///   `INTERNAL_ERROR`.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token cannot be
-    ///   sent; nothing was sent.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is 0 or
+    ///   less, or the token cannot be sent; nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the card may have
     ///   been charged.
     /// - [`Error::Decode`](crate::Error::Decode),
-    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
+    ///   with a success status, so it accepted the request and the money may have
+    ///   moved; do not repeat, read the status.
     #[doc(alias = "/api/merchant/invoice/payment-direct")]
     pub async fn payment_direct(&self, request: &DirectPaymentRequest) -> Result<PaymentResult> {
+        require_positive(request.amount.minor(), "the amount must be positive")?;
         let body = DirectPaymentBody {
             amount: request.amount.minor(),
             ccy: request.amount.currency(),
@@ -1484,14 +1494,17 @@ impl Client {
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
     ///   `NOT_FOUND`; 429 `TMR`; 500 `INTERNAL_ERROR`.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token cannot be
-    ///   sent; nothing was sent.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is 0 or
+    ///   less, or the token cannot be sent; nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the card may have
     ///   been charged.
     /// - [`Error::Decode`](crate::Error::Decode),
-    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
+    ///   with a success status, so it accepted the request and the money may have
+    ///   moved; do not repeat, read the status.
     #[doc(alias = "/api/merchant/invoice/sync-payment")]
     pub async fn sync_payment(&self, request: &SyncPaymentRequest) -> Result<Invoice> {
+        require_positive(request.amount.minor(), "the amount must be positive")?;
         let api = self.with_cms(ApiRequest::post(SYNC_PAYMENT).json(&request.body())?);
         self.send(api).await
     }

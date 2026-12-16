@@ -1,7 +1,6 @@
 //! The merchant itself: its details, the bank's key for webhooks, the statement,
 //! submerchants and employees.
 
-use std::collections::BTreeMap;
 use std::fmt;
 
 use jiff::Timestamp;
@@ -11,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::Client;
 use crate::common::{
-    EmployeeId, Iban, InvoiceId, ListBody, MaskedPan, SubmerchantCode, null_as_default,
+    EmployeeId, Iban, InvoiceId, ListBody, MaskedPan, Rrn, SubmerchantCode, null_as_default,
 };
 use crate::invoice::InvoiceStatus;
 use crate::qr::ShortQrId;
@@ -132,7 +131,7 @@ pub struct StatementRefund {
     pub approval_code: Option<String>,
     /// The transaction id in the payment system (`rrn`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rrn: Option<String>,
+    pub rrn: Option<Rrn>,
     /// The card the money went back to (`maskedPan`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub masked_pan: Option<MaskedPan>,
@@ -178,7 +177,7 @@ pub struct StatementItem {
     pub approval_code: Option<String>,
     /// The transaction id in the payment system (`rrn`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rrn: Option<String>,
+    pub rrn: Option<Rrn>,
     /// Your reference (`reference`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
@@ -193,9 +192,12 @@ pub struct StatementItem {
     pub cancel_list: Vec<StatementRefund>,
     /// Your own data given in
     /// [`MerchantPaymInfo::metadata`](crate::order::MerchantPaymInfo::metadata)
-    /// (`metadata`; go-monobank-sdk, not in the `ReDoc` spec `v2410`).
-    #[serde(default, deserialize_with = "null_as_default")]
-    pub metadata: BTreeMap<String, String>,
+    /// (`metadata`). Neither the portal nor the `ReDoc` spec `v2410` documents this
+    /// field (go-monobank-sdk reads it), so its values are kept as any JSON, and a
+    /// `metadata` that is not an object reads as empty rather than failing the
+    /// statement.
+    #[serde(default, deserialize_with = "crate::common::object_or_empty")]
+    pub metadata: serde_json::Map<String, serde_json::Value>,
 }
 
 impl StatementItem {

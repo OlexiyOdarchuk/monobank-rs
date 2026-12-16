@@ -6,7 +6,7 @@ use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{Client, require_id};
-use crate::common::{ListBody, MaskedPan};
+use crate::common::{ListBody, MaskedPan, Rrn};
 
 const TERMINALS: &str = "/api/merchant/t2p/terminal/list";
 const PAYMENT_STATUS: &str = "/api/merchant/t2p/terminal/payment/external/status";
@@ -109,7 +109,7 @@ pub struct T2pPayment {
     pub approval_code: Option<String>,
     /// The transaction id in the payment system (`rrn`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rrn: Option<String>,
+    pub rrn: Option<Rrn>,
     /// When it was made, in UTC (`dataTime`, the bank's spelling), as text: the docs
     /// write `YYYY-MM-DD HH:MM:SS`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

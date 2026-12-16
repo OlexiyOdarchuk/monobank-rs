@@ -220,8 +220,10 @@ pub struct SubscriptionSummary {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SubscriptionWalletData {
-    /// The card's token (`cardToken`).
-    pub card_token: CardToken,
+    /// The card's token (`cardToken`); `None` when the bank sends none, as it likely
+    /// does when saving the card failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_token: Option<CardToken>,
     /// The wallet (`walletId`).
     pub wallet_id: WalletId,
     /// Where saving the card is (`status`).
@@ -237,6 +239,9 @@ pub struct SubscriptionWalletData {
 /// samples have plain dates (`2026-01-01`), so the SDK does not guess a format that
 /// would fail on the other. The bank gives no "paid until" date: read
 /// [`next_charge_date`](Self::next_charge_date) right after a paid charge.
+///
+/// `Debug` hides the card token; `Serialize` writes it in clear, on purpose, so you can
+/// store it. Treat that JSON as a credential.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -544,7 +549,9 @@ impl Client {
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the subscription may
     ///   exist.
     /// - [`Error::Decode`](crate::Error::Decode),
-    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
+    ///   with a success status, so the subscription exists; do not repeat, read
+    ///   the list ([`subscriptions`](Self::subscriptions)).
     #[doc(alias = "/api/merchant/subscription/create")]
     pub async fn create_subscription(
         &self,

@@ -10,6 +10,7 @@ mod support;
 
 use std::time::Duration;
 
+use monobank_acquiring::invoice::WalletStatus;
 use monobank_acquiring::invoice::{
     CancelRequest, CancelStatus, CardData, CardNumberType, DeviceTokenData, DirectPaymentRequest,
     DisplayType, FinalizeRequest, FinalizeStatus, FiscalCheckStatus, FiscalCheckType,
@@ -20,9 +21,10 @@ use monobank_acquiring::order::{
     BasketItem, Discount, DiscountMode, DiscountType, FiscalItem, MerchantPaymInfo,
 };
 use monobank_acquiring::qr::QrId;
+use monobank_acquiring::wallet::{WalletPaymentRequest, WalletPaymentSource};
 use monobank_acquiring::{
-    Currency, Decimal, Email, Error, InitiationKind, InvoiceId, Money, PaymentType, RetryPolicy,
-    SaveCardData, SplitReceiverId, WalletId, error_code,
+    CardToken, Currency, Decimal, Email, Error, InitiationKind, InvoiceId, Money, PaymentType,
+    RetryPolicy, SaveCardData, SplitReceiverId, WalletId, error_code,
 };
 use serde_json::json;
 use support::{assert_call, body, mount, nothing_sent, only_request, query, setup, setup_with};
@@ -267,7 +269,10 @@ async fn invoice_status_decodes_refunds_a_wallet_and_new_values() {
     assert_eq!(refund.amount(), Some(uah(4200)));
     assert_eq!(refund.ext_ref.as_deref(), Some("refund-7"));
     let wallet = invoice.wallet_data.as_ref().unwrap();
-    assert_eq!(wallet.card_token.expose_secret(), "67XZtXdR4NpKU3");
+    assert_eq!(
+        wallet.card_token.as_ref().unwrap().expose_secret(),
+        "67XZtXdR4NpKU3"
+    );
     assert_eq!(invoice.tips(), Some(uah(500)));
     let debug = format!("{invoice:?}");
     assert!(!debug.contains("67XZtXdR4NpKU3"), "{debug}");
@@ -616,4 +621,109 @@ async fn api_errors_keep_the_code() {
     };
     assert_eq!(api.code(), Some(error_code::WRONG_CANCEL_AMOUNT));
     assert_eq!(api.description(), Some("already cancelled"));
+}
+
+#[tokio::test]
+async fn a_failed_card_save_without_a_token_decodes() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "GET",
+        "/api/merchant/invoice/status",
+        200,
+        r#"{"invoiceId":"i","status":"success","amount":4200,"ccy":980,
+            "walletData":{"walletId":"w","status":"failed"}}"#,
+    )
+    .await;
+
+    let invoice = client.invoice_status(&InvoiceId::new("i")).await.unwrap();
+
+    let wallet = invoice.wallet_data.unwrap();
+    assert_eq!(wallet.status, WalletStatus::Failed);
+    assert_eq!(wallet.card_token, None);
+    assert_eq!(wallet.wallet_id, WalletId::new("w"));
+}
+
+#[tokio::test]
+async fn a_refund_is_not_repeated_after_a_503() {
+    let (server, client) =
+        setup_with(|b| b.retry(RetryPolicy::default().base_delay(Duration::from_millis(1)))).await;
+    mount(
+        &server,
+        "POST",
+        "/api/merchant/invoice/cancel",
+        503,
+        r#"{"errCode":"INTERNAL_ERROR","errText":"later"}"#,
+    )
+    .await;
+
+    let err = client
+        .cancel_invoice(&CancelRequest::partial(InvoiceId::new("i"), 100))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, Error::Api(_)), "{err:?}");
+    only_request(&server).await;
+}
+
+#[tokio::test]
+async fn payments_of_zero_or_less_are_refused_before_sending() {
+    let (server, client) = setup().await;
+    for minor in [0, -1] {
+        let err = client
+            .payment_direct(&DirectPaymentRequest::new(
+                uah(minor),
+                CardData::new("4242424242424242", "0642", "123"),
+            ))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::InvalidRequest(_)), "{err}");
+        let card = SyncCardData::new("4242424242424242", CardNumberType::Fpan, "0642", "05");
+        let err = client
+            .sync_payment(&SyncPaymentRequest::new(
+                uah(minor),
+                SyncPaymentSource::Card(card),
+            ))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::InvalidRequest(_)), "{err}");
+        let err = client
+            .wallet_payment(&WalletPaymentRequest::new(
+                WalletPaymentSource::Card(CardToken::new("67XZtXdR4NpKU3")),
+                uah(minor),
+                InitiationKind::Merchant,
+            ))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::InvalidRequest(_)), "{err}");
+    }
+    assert!(nothing_sent(&server).await);
+}
+
+#[tokio::test]
+async fn a_verification_invoice_of_zero_is_sent() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "POST",
+        "/api/merchant/invoice/create",
+        200,
+        r#"{"invoiceId":"i","pageUrl":"https://pay.mbnk.biz/i"}"#,
+    )
+    .await;
+
+    client
+        .create_invoice(
+            &InvoiceRequest::new(uah(0))
+                .payment_type(PaymentType::Verification)
+                .save_card(SaveCardData::new(WalletId::new("w"))),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        body(&only_request(&server).await),
+        json!({"amount": 0, "ccy": 980, "paymentType": "verification",
+               "saveCardData": {"saveCard": true, "walletId": "w"}})
+    );
 }

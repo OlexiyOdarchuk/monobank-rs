@@ -11,7 +11,7 @@ use monobank_core::{ApiRequest, Result, Secret};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{Client, require_id};
+use crate::client::{Client, require_id, require_positive};
 use crate::common::{CardToken, InitiationKind, MaskedPan, PaymentType, WalletId};
 use crate::invoice::PaymentResult;
 use crate::order::MerchantPaymInfo;
@@ -22,7 +22,9 @@ const PAYMENT: &str = "/api/merchant/wallet/payment";
 
 /// A saved card in a wallet, from [`Client::wallet`].
 ///
-/// `Debug` hides the token and the card mask.
+/// `Debug` hides the token and the card mask. `Serialize` writes the token in clear, on
+/// purpose, so you can store it to charge the card later; treat that JSON as a
+/// credential.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -198,9 +200,9 @@ impl Client {
     /// `DELETE /api/merchant/wallet/card?cardToken=...`.
     /// [Official docs](https://monobank.ua/api-docs/acquiring/extras/tokens/delete--api--merchant--wallet--card).
     ///
-    /// Not retried by default: the SDK repeats a `DELETE` only when
-    /// [`RetryPolicy`](crate::RetryPolicy) is told to. The token goes in the query
-    /// string, which the SDK never writes to logs or errors.
+    /// Sent once; after [`Error::Transport`](crate::Error::Transport), list the wallet
+    /// ([`wallet`](Self::wallet)) to see whether the card is gone. The token goes in the
+    /// query string, which the SDK never writes to logs or errors.
     ///
     /// # Errors
     ///
@@ -231,14 +233,17 @@ impl Client {
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`, `TOKEN_NOT_FOUND`,
     ///   `EXTERNAL_ERROR` (Google Pay could not be decrypted); 403 `FORBIDDEN`; 429
     ///   `TMR`; 500 `INTERNAL_ERROR`.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token is blank;
-    ///   nothing was sent.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token is blank or
+    ///   the amount is 0 or less; nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the card may have
     ///   been charged.
     /// - [`Error::Decode`](crate::Error::Decode),
-    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
+    ///   with a success status, so it accepted the request and the money may have
+    ///   moved; do not repeat, read the status.
     #[doc(alias = "/api/merchant/wallet/payment")]
     pub async fn wallet_payment(&self, request: &WalletPaymentRequest) -> Result<PaymentResult> {
+        require_positive(request.amount.minor(), "the amount must be positive")?;
         let (mut card_token, mut g_token, mut a_token) = (None, None, None);
         match &request.source {
             WalletPaymentSource::Card(token) => {
