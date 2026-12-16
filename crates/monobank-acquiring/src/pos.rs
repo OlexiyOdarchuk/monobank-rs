@@ -1,0 +1,193 @@
+//! Refunds of payments taken on a physical POS terminal. A POS sale has no invoice, so
+//! [`Client::cancel_invoice`] cannot refund it; these calls find it by its RRN.
+
+use monobank_core::reqwest::header::{ACCEPT_LANGUAGE, HeaderValue};
+use monobank_core::{ApiRequest, Result, id_type};
+use serde::{Deserialize, Serialize};
+
+use crate::client::{Client, require_id, require_positive};
+
+const CANCEL: &str = "/api/merchant/pos-transaction-cancel";
+const CANCEL_STATUS: &str = "/api/merchant/pos-transaction-cancel/status";
+
+pub use crate::common::Rrn;
+
+id_type! {
+    /// The id of a POS refund (`cancelRef`), for [`Client::pos_cancel_status`]. The docs
+    /// do not say where it comes from: the answer of [`Client::pos_cancel`] has only
+    /// `status` and `tranId`, and whether `tranId` is the `cancelRef` is not stated.
+    #[doc(alias = "cancelRef")]
+    pub struct CancelRef;
+}
+
+/// The language of the bank's answer to a POS refund (`Accept-Language`, required).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum PosLanguage {
+    /// Ukrainian (`uk`), the default.
+    #[default]
+    Uk,
+    /// English (`en`).
+    En,
+}
+
+impl PosLanguage {
+    const fn header(self) -> HeaderValue {
+        HeaderValue::from_static(match self {
+            Self::Uk => "uk",
+            Self::En => "en",
+        })
+    }
+}
+
+/// A refund of a POS payment: what [`Client::pos_cancel`] sends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[must_use]
+#[doc(alias = "PosTransactionCancelRequest")]
+pub struct PosCancelRequest {
+    rrn: Rrn,
+    amount: i64,
+    #[serde(skip)]
+    language: PosLanguage,
+}
+
+impl PosCancelRequest {
+    /// Refunds `amount` minor units (`amount`) of the POS payment `rrn` (`rrn`). The
+    /// amount must be positive and not more than is left after earlier refunds.
+    pub fn new(rrn: Rrn, amount: i64) -> Self {
+        Self {
+            rrn,
+            amount,
+            language: PosLanguage::default(),
+        }
+    }
+
+    /// The language of the answer (`Accept-Language`; default `uk`).
+    pub fn language(mut self, language: PosLanguage) -> Self {
+        self.language = language;
+        self
+    }
+}
+
+/// What [`Client::pos_cancel`] returns: the refund was started, not done. The portal
+/// shows no example of this answer; an empty one reads as empty fields.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PosCancelResult {
+    /// The status of starting it (`status`; the sample sends `ok`).
+    #[serde(default)]
+    pub status: String,
+    /// The refund's transaction (`tranId`). The docs do not say whether it is the
+    /// `cancelRef` of [`Client::pos_cancel_status`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tran_id: Option<String>,
+}
+
+monobank_core::string_enum! {
+    /// Where a POS refund is (`status`); the docs do not say which values are final.
+    pub enum PosRefundStatus {
+        /// Created.
+        New = "new",
+        /// Being processed.
+        Processing = "processing",
+        /// Done.
+        Success = "success",
+        /// Declined.
+        Rejected = "rejected",
+        /// Reversed.
+        Reversed = "reversed",
+    }
+}
+
+/// A POS refund, from [`Client::pos_cancel_status`]. Every field is optional in the
+/// docs; the times stay text, as the docs give no sample of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PosRefund {
+    /// The refund in minor units (`amount`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<i64>,
+    /// The refund's id (`cancelRef`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_ref: Option<CancelRef>,
+    /// When it was created (`createTime`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_time: Option<String>,
+    /// When it last changed (`modifyTime`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modify_time: Option<String>,
+    /// The transaction being refunded (`originalTranId`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_tran_id: Option<String>,
+    /// The RRN of the original payment (`rrn`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rrn: Option<Rrn>,
+    /// Where it is (`status`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<PosRefundStatus>,
+}
+
+impl Client {
+    /// Starts a refund of a payment taken on a POS terminal, found by its RRN.
+    ///
+    /// `POST /api/merchant/pos-transaction-cancel`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/pos/post--api--merchant--pos-transaction-cancel).
+    ///
+    /// Sends `Accept-Language`, which the bank requires. Its outcome comes in a
+    /// `pos_refund` webhook (no schema published) or from
+    /// [`pos_cancel_status`](Self::pos_cancel_status). Not retried: the bank documents
+    /// no idempotency key, and a repeat could refund twice.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST` (a wrong field, another
+    ///   merchant's payment, more than is left, or not enough balance); 403 `FORBIDDEN`;
+    ///   404 `NOT_FOUND` (no payment with this RRN); 429 `TMR`; 500 `INTERNAL_ERROR`.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the RRN is blank or the
+    ///   amount is 0 or less; nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer; the refund may have
+    ///   started.
+    /// - [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
+    ///   with a success status, so it accepted the request and the money may have
+    ///   moved; do not repeat, read the status.
+    #[doc(alias = "/api/merchant/pos-transaction-cancel")]
+    pub async fn pos_cancel(&self, request: &PosCancelRequest) -> Result<PosCancelResult> {
+        require_id(request.rrn.as_str(), "the RRN is empty")?;
+        require_positive(request.amount, "the refund must be positive")?;
+        let api = ApiRequest::post(CANCEL)
+            .json(request)?
+            .header(ACCEPT_LANGUAGE, request.language.header());
+        // A 200 with no body is a started refund too: the portal documents no body.
+        Ok(self
+            .send::<Option<PosCancelResult>>(api)
+            .await?
+            .unwrap_or_default())
+    }
+
+    /// A POS refund of this merchant, by its id, over the last days the bank keeps.
+    ///
+    /// `GET /api/merchant/pos-transaction-cancel/status?cancelRef=...`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/pos/get--api--merchant--pos-transaction-cancel--status).
+    ///
+    /// The docs do not say where `cancelRef` comes from: the refund's answer has only
+    /// `status` and `tranId`. Retried after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
+    ///   `NOT_FOUND`; 429 `TMR`; 500 `INTERNAL_ERROR`.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `cancel` is blank;
+    ///   nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/api/merchant/pos-transaction-cancel/status")]
+    pub async fn pos_cancel_status(&self, cancel: &CancelRef) -> Result<PosRefund> {
+        require_id(cancel.as_str(), "the refund id is empty")?;
+        let api = ApiRequest::get(CANCEL_STATUS).query("cancelRef", cancel.as_str());
+        self.send(api).await
+    }
+}

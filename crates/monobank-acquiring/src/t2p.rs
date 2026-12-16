@@ -1,0 +1,194 @@
+//! Terminals in a smartphone (tap to phone, T2P): the merchant's phones that take cards,
+//! and the status of a payment one of them took.
+
+use monobank_core::{ApiRequest, Result, id_type};
+use monobank_types::{Currency, Money};
+use serde::{Deserialize, Serialize};
+
+use crate::client::{Client, require_id};
+use crate::common::{ListBody, MaskedPan, Rrn};
+
+const TERMINALS: &str = "/api/merchant/t2p/terminal/list";
+const PAYMENT_STATUS: &str = "/api/merchant/t2p/terminal/payment/external/status";
+
+id_type! {
+    /// Your id of a T2P payment (`externalPaymentId`): the `id` you put in the deeplink
+    /// that started it. Keep it: it is the only way to ask for the payment's status.
+    #[doc(alias = "externalPaymentId")]
+    pub struct ExternalPaymentId;
+}
+
+/// A terminal in a smartphone, from [`Client::t2p_terminals`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct T2pTerminal {
+    /// The terminal's code (`code`).
+    pub code: String,
+    /// Its name (`name`).
+    #[serde(default)]
+    pub name: String,
+    /// The terminal id (`terminal`).
+    #[serde(default)]
+    pub terminal: String,
+}
+
+monobank_core::string_enum! {
+    /// What a T2P operation does (`paymentType`).
+    pub enum T2pPaymentType {
+        /// A purchase.
+        Purchase = "purchase",
+        /// A refund.
+        Refund = "refund",
+        /// A reversal (the docs do not say how it differs from a refund).
+        Reverse = "reverse",
+    }
+}
+
+monobank_core::string_enum! {
+    /// Where a T2P payment is (`status`).
+    pub enum T2pStatus {
+        /// Not final yet.
+        Pending = "pending",
+        /// Paid.
+        Success = "success",
+        /// Declined; final.
+        Rejected = "rejected",
+        /// The terminal did not answer; the docs do not say whether this is final.
+        TxpDoesNotAnswer = "txp_does_not_answer",
+        /// Not completed; final.
+        TransactionNotCompleted = "transaction_not_completed",
+    }
+}
+
+/// A T2P payment, from [`Client::t2p_payment_status`]; the same body the bank posts to
+/// `callbackSuccess` and `callbackFail`.
+///
+/// The card fields (`maskedPan`, `cardMask`, `approvalCode`, `rrn`, `responseCode`,
+/// `countryCard`) come only after the bank has built the statement entry, 10 to 30
+/// seconds after `success`. On a failed payment most fields may be missing and
+/// [`error_message`](Self::error_message) says why. `Debug` hides the card mask.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct T2pPayment {
+    /// The bank (`bank`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bank: Option<String>,
+    /// The terminal that took it (`terminal`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
+    /// What it does (`paymentType`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_type: Option<T2pPaymentType>,
+    /// The amount in minor units (`amount`); see [`amount()`](Self::amount).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<i64>,
+    /// The currency as an alpha-3 code (`ccy`, `"UAH"`): unlike the rest of acquiring,
+    /// not a number. See [`currency()`](Self::currency).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ccy: Option<String>,
+    /// Where it is (`status`).
+    pub status: T2pStatus,
+    /// The bank's id of the payment (`internalPaymentId`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub internal_payment_id: Option<String>,
+    /// Your id of the payment (`externalPaymentId`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_payment_id: Option<ExternalPaymentId>,
+    /// The transaction (`transactionId`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transaction_id: Option<String>,
+    /// The masked card number (`maskedPan`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masked_pan: Option<MaskedPan>,
+    /// The card's brand, despite the name (`cardMask`; `Visa` or `visa`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_mask: Option<String>,
+    /// The authorization code (`approvalCode`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_code: Option<String>,
+    /// The transaction id in the payment system (`rrn`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rrn: Option<Rrn>,
+    /// When it was made, in UTC (`dataTime`, the bank's spelling), as text: the docs
+    /// write `YYYY-MM-DD HH:MM:SS`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_time: Option<String>,
+    /// The authorization response code (`responseCode`; `1` is success).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_code: Option<String>,
+    /// The country of the card's bank (`countryCard`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country_card: Option<String>,
+    /// Why it failed (`errorMessage`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+}
+
+impl T2pPayment {
+    /// The currency, read from its alpha-3 or numeric code.
+    #[must_use]
+    pub fn currency(&self) -> Option<Currency> {
+        self.ccy.as_deref()?.parse().ok()
+    }
+
+    /// The amount as [`Money`], when both the amount and a known currency are there.
+    #[must_use]
+    pub fn amount(&self) -> Option<Money> {
+        Some(Money::new(self.amount?, self.currency()?))
+    }
+}
+
+impl Client {
+    /// The merchant's terminals in smartphones.
+    ///
+    /// `GET /api/merchant/t2p/terminal/list`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/integrations/t2p-android/get--api--merchant--t2p--terminal--list).
+    ///
+    /// Retried after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
+    ///   `NOT_FOUND`; 429 `TMR`; 500 `INTERNAL_ERROR`.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token cannot be
+    ///   sent; nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/api/merchant/t2p/terminal/list")]
+    pub async fn t2p_terminals(&self) -> Result<Vec<T2pTerminal>> {
+        Ok(self
+            .send::<ListBody<T2pTerminal>>(ApiRequest::get(TERMINALS))
+            .await?
+            .list)
+    }
+
+    /// A T2P payment of the last 90 days, by your id of it.
+    ///
+    /// `GET /api/merchant/t2p/terminal/payment/external/status?externalPaymentId=...`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/integrations/t2p-android/get--api--merchant--t2p--terminal--payment--external--status).
+    ///
+    /// A fallback for missed callbacks. The bank asks for at most one request in 5
+    /// seconds per payment; a client [rate limiter](crate::ClientBuilder::rate_limiter)
+    /// keyed per call gets the payment id as its key. Retried after a temporary failure
+    /// (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
+    ///   `NOT_FOUND` (not in the last 90 days); 500 `INTERNAL_ERROR`.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is blank;
+    ///   nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/api/merchant/t2p/terminal/payment/external/status")]
+    pub async fn t2p_payment_status(&self, payment: &ExternalPaymentId) -> Result<T2pPayment> {
+        require_id(payment.as_str(), "the payment id is empty")?;
+        let api = ApiRequest::get(PAYMENT_STATUS)
+            .query("externalPaymentId", payment.as_str())
+            .limiter_key(payment.as_str());
+        self.send(api).await
+    }
+}

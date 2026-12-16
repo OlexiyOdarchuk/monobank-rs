@@ -1,0 +1,1659 @@
+//! Invoices and holds: create, read, refund, capture, cancel; payments with card data;
+//! receipts and fiscal checks.
+//!
+//! The usual flow: [`Client::create_invoice`] gives a payment page; the buyer pays
+//! there; the bank sends a webhook to `webHookUrl` with the body of
+//! [`Client::invoice_status`] at each change. A paid invoice is refunded with
+//! [`Client::cancel_invoice`]; a hold is captured with [`Client::finalize_invoice`]; an
+//! unpaid one is closed with [`Client::remove_invoice`].
+
+use std::time::Duration;
+
+use jiff::Timestamp;
+use monobank_core::{ApiRequest, Result, RetryClass, Secret};
+use monobank_types::{Currency, Money};
+use serde::{Deserialize, Serialize};
+
+use crate::client::{Client, require_id, require_positive};
+use crate::common::{
+    CardToken, Decimal, Email, EmployeeId, InitiationKind, InvoiceId, MaskedPan, PaymentType, Rrn,
+    SaveCardData, SubmerchantCode, WalletId, null_as_default,
+};
+use crate::order::{FiscalItem, MerchantPaymInfo};
+use crate::qr::QrId;
+use crate::redact::{PanMask, Redacted, redact_opt};
+
+const CREATE: &str = "/api/merchant/invoice/create";
+const STATUS: &str = "/api/merchant/invoice/status";
+const CANCEL: &str = "/api/merchant/invoice/cancel";
+const FINALIZE: &str = "/api/merchant/invoice/finalize";
+const REMOVE: &str = "/api/merchant/invoice/remove";
+const PAYMENT_DIRECT: &str = "/api/merchant/invoice/payment-direct";
+const SYNC_PAYMENT: &str = "/api/merchant/invoice/sync-payment";
+const RECEIPT: &str = "/api/merchant/invoice/receipt";
+const FISCAL_CHECKS: &str = "/api/merchant/invoice/fiscal-checks";
+
+monobank_core::string_enum! {
+    /// Where an invoice is in its life (`status`).
+    ///
+    /// `created` → `processing` → `success` or `failure`; a hold stops at `hold` until
+    /// it is captured or expires; a refunded payment becomes `reversed`. An invoice
+    /// nobody paid becomes `expired`, and the bank sends no webhook for that (except for
+    /// a hold that was not captured in time and an unpaid invoice that saves a card):
+    /// only [`Client::invoice_status`] shows it.
+    #[doc(alias = "status")]
+    pub enum InvoiceStatus {
+        /// Created; waiting for the buyer.
+        Created = "created",
+        /// The payment is being processed.
+        Processing = "processing",
+        /// The money is blocked on the card (a hold), waiting for
+        /// [`Client::finalize_invoice`].
+        Hold = "hold",
+        /// Paid.
+        Success = "success",
+        /// The payment failed; see [`Invoice::failure_reason`] and [`Invoice::err_code`].
+        Failure = "failure",
+        /// Paid and then refunded in full.
+        Reversed = "reversed",
+        /// Not paid in time.
+        Expired = "expired",
+    }
+}
+
+impl InvoiceStatus {
+    /// Whether the invoice can no longer change by itself: `success`, `failure`,
+    /// `reversed` or `expired`. `created`, `processing` and `hold` still change, and so
+    /// may a status this version does not know ([`Unknown`](Self::Unknown)), which is
+    /// therefore not terminal.
+    ///
+    /// A `success` can still turn into `reversed` when you refund it.
+    #[must_use]
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::Success | Self::Failure | Self::Reversed | Self::Expired
+        )
+    }
+}
+
+monobank_core::string_enum! {
+    /// How the payment page is shown (`displayType`).
+    #[doc(alias = "displayType")]
+    pub enum DisplayType {
+        /// A link for an iframe with the payment widget.
+        Iframe = "iframe",
+    }
+}
+
+/// A new invoice: what [`Client::create_invoice`] sends.
+///
+/// The amount and its currency are required; everything else is optional and set with
+/// the methods below. The currency is always sent (`ccy`), so a hryvnia amount is not
+/// taken for another currency's.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use monobank_acquiring::invoice::InvoiceRequest;
+/// use monobank_acquiring::order::MerchantPaymInfo;
+/// use monobank_acquiring::{Currency, Money};
+///
+/// let request = InvoiceRequest::new(Money::new(42_00, Currency::UAH))
+///     .merchant_paym_info(MerchantPaymInfo::new().reference("order-1042"))
+///     .redirect_url("https://shop.example/orders/1042")
+///     .webhook_url("https://shop.example/mono/webhook")
+///     .validity(Duration::from_secs(3600));
+/// # let _ = request;
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[must_use]
+#[doc(alias = "InvoiceCreateRequest")]
+pub struct InvoiceRequest {
+    amount: i64,
+    ccy: Currency,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merchant_paym_info: Option<MerchantPaymInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    redirect_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    success_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fail_url: Option<String>,
+    #[serde(rename = "webHookUrl", skip_serializing_if = "Option::is_none")]
+    webhook_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    validity: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payment_type: Option<PaymentType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    qr_id: Option<QrId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<SubmerchantCode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    save_card_data: Option<SaveCardData>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent_fee_percent: Option<Decimal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tips_employee_id: Option<EmployeeId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_type: Option<DisplayType>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    with_app_url: bool,
+}
+
+impl InvoiceRequest {
+    /// An invoice for `amount` (`amount` in minor units and `ccy`).
+    pub fn new(amount: Money) -> Self {
+        Self {
+            amount: amount.minor(),
+            ccy: amount.currency(),
+            merchant_paym_info: None,
+            redirect_url: None,
+            success_url: None,
+            fail_url: None,
+            webhook_url: None,
+            validity: None,
+            payment_type: None,
+            qr_id: None,
+            code: None,
+            save_card_data: None,
+            agent_fee_percent: None,
+            tips_employee_id: None,
+            display_type: None,
+            with_app_url: false,
+        }
+    }
+
+    /// The order behind the payment (`merchantPaymInfo`); required with a connected
+    /// cash register (ПРРО).
+    pub fn merchant_paym_info(mut self, info: MerchantPaymInfo) -> Self {
+        self.merchant_paym_info = Some(info);
+        self
+    }
+
+    /// Where the buyer's browser goes after the payment, success or not (`redirectUrl`).
+    pub fn redirect_url(mut self, url: impl Into<String>) -> Self {
+        self.redirect_url = Some(url.into());
+        self
+    }
+
+    /// Where the buyer goes after a successful payment (`successUrl`). Off by default:
+    /// monobank's support turns it on for a merchant.
+    pub fn success_url(mut self, url: impl Into<String>) -> Self {
+        self.success_url = Some(url.into());
+        self
+    }
+
+    /// Where the buyer goes after a failed payment (`failUrl`). Off by default, like
+    /// [`success_url`](Self::success_url).
+    pub fn fail_url(mut self, url: impl Into<String>) -> Self {
+        self.fail_url = Some(url.into());
+        self
+    }
+
+    /// Where the bank posts the invoice at each change of status (`webHookUrl`): the
+    /// body of [`Client::invoice_status`]. Webhooks may come out of order: the one with
+    /// the later `modifiedDate` is the current one.
+    #[doc(alias = "webHookUrl")]
+    pub fn webhook_url(mut self, url: impl Into<String>) -> Self {
+        self.webhook_url = Some(url.into());
+        self
+    }
+
+    /// How long the invoice can be paid (`validity`, whole seconds; default 24 hours,
+    /// at most 30 days: the bank cuts a longer one to 30 days).
+    pub fn validity(mut self, validity: Duration) -> Self {
+        self.validity = Some(validity.as_secs());
+        self
+    }
+
+    /// Debit (the default), hold or card verification (`paymentType`).
+    pub fn payment_type(mut self, payment_type: PaymentType) -> Self {
+        self.payment_type = Some(payment_type);
+        self
+    }
+
+    /// Puts the amount on an existing QR cash desk (`qrId`).
+    pub fn qr_id(mut self, qr: QrId) -> Self {
+        self.qr_id = Some(qr);
+        self
+    }
+
+    /// The submerchant's terminal to pay to (`code`); for the few merchants who were
+    /// told they need it.
+    pub fn submerchant(mut self, code: SubmerchantCode) -> Self {
+        self.code = Some(code);
+        self
+    }
+
+    /// Saves the card after the payment (`saveCardData`).
+    pub fn save_card(mut self, data: SaveCardData) -> Self {
+        self.save_card_data = Some(data);
+        self
+    }
+
+    /// The agent's own fee in percent (`agentFeePercent`, `1.42`).
+    pub fn agent_fee_percent(mut self, percent: Decimal) -> Self {
+        self.agent_fee_percent = Some(percent);
+        self
+    }
+
+    /// An employee who may get tips (`tipsEmployeeId`), from
+    /// [`Client::employees`]. In the `ReDoc` spec `v2410` only; the portal no longer
+    /// lists it.
+    pub fn tips_employee(mut self, employee: EmployeeId) -> Self {
+        self.tips_employee_id = Some(employee);
+        self
+    }
+
+    /// How the payment page is shown (`displayType`).
+    pub fn display_type(mut self, display: DisplayType) -> Self {
+        self.display_type = Some(display);
+        self
+    }
+
+    /// Asks for [`CreatedInvoice::app_url`] too (`withAppUrl`): a link that opens the
+    /// payment in the monobank app, for your own "pay with mono" button. Not for QR
+    /// payments or card verification.
+    pub fn with_app_url(mut self) -> Self {
+        self.with_app_url = true;
+        self
+    }
+}
+
+/// A new invoice, as [`Client::create_invoice`] returns it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "InvoiceCreateResponse")]
+pub struct CreatedInvoice {
+    /// The invoice's id (`invoiceId`).
+    pub invoice_id: InvoiceId,
+    /// The payment page to send the buyer to (`pageUrl`).
+    pub page_url: String,
+    /// A link that opens the payment in the monobank app (`appUrl`), if asked for with
+    /// [`InvoiceRequest::with_app_url`]. The docs call it a `monobank://` link;
+    /// go-monobank-sdk saw `https://mbnk.app/...` links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_url: Option<String>,
+}
+
+monobank_core::string_enum! {
+    /// The card's payment system (`paymentSystem`).
+    pub enum PaymentSystem {
+        /// Visa.
+        Visa = "visa",
+        /// Mastercard.
+        Mastercard = "mastercard",
+    }
+}
+
+monobank_core::string_enum! {
+    /// How the invoice was paid (`paymentMethod`).
+    pub enum PaymentMethod {
+        /// A card number typed in.
+        Pan = "pan",
+        /// Apple Pay.
+        Apple = "apple",
+        /// Google Pay.
+        Google = "google",
+        /// The monobank app.
+        Monobank = "monobank",
+        /// A saved card.
+        Wallet = "wallet",
+        /// Card data sent by the merchant ([`Client::payment_direct`]).
+        Direct = "direct",
+    }
+}
+
+/// The card side of a payment (`paymentInfo`), present from `processing` on.
+///
+/// The spec marks `maskedPan`, `terminal`, `paymentSystem` and `paymentMethod` as
+/// required; here they are optional, so an answer or webhook without one still decodes.
+/// Amounts are in minor units of the invoice's currency (see [`Invoice::fee`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PaymentInfo {
+    /// The masked card number (`maskedPan`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masked_pan: Option<MaskedPan>,
+    /// The authorization code (`approvalCode`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_code: Option<String>,
+    /// The transaction id in the payment system (`rrn`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rrn: Option<Rrn>,
+    /// The transaction id (`tranId`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tran_id: Option<String>,
+    /// The terminal that took the payment (`terminal`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
+    /// The bank of the card (`bank`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bank: Option<String>,
+    /// Visa or Mastercard (`paymentSystem`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_system: Option<PaymentSystem>,
+    /// How it was paid (`paymentMethod`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_method: Option<PaymentMethod>,
+    /// The acquiring fee in minor units (`fee`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fee: Option<i64>,
+    /// The country of the card's bank, ISO 3166-1 numeric (`country`, `"804"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    /// The agent's fee in minor units (`agentFee`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_fee: Option<i64>,
+}
+
+monobank_core::string_enum! {
+    /// Where a refund is (`cancelList[].status`, the status of
+    /// [`Client::cancel_invoice`]).
+    pub enum CancelStatus {
+        /// Being processed.
+        Processing = "processing",
+        /// Done.
+        Success = "success",
+        /// Failed.
+        Failure = "failure",
+    }
+}
+
+/// A refund of the invoice (`cancelList[]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "CancelListItem")]
+pub struct CancelOperation {
+    /// Where the refund is (`status`).
+    pub status: CancelStatus,
+    /// The refunded amount in minor units (`amount`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<i64>,
+    /// Its currency (`ccy`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ccy: Option<Currency>,
+    /// When the refund was asked for (`createdDate`).
+    pub created_date: Timestamp,
+    /// When it last changed (`modifiedDate`).
+    pub modified_date: Timestamp,
+    /// The authorization code (`approvalCode`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_code: Option<String>,
+    /// The transaction id in the payment system (`rrn`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rrn: Option<Rrn>,
+    /// Your reference of the refund (`extRef`), as given to
+    /// [`CancelRequest::ext_ref`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext_ref: Option<String>,
+}
+
+impl CancelOperation {
+    /// The refunded amount as [`Money`], if the bank gave both amount and currency.
+    #[must_use]
+    pub fn amount(&self) -> Option<Money> {
+        Some(Money::new(self.amount?, self.ccy?))
+    }
+}
+
+monobank_core::string_enum! {
+    /// Where saving a card is (`walletData.status`).
+    pub enum WalletStatus {
+        /// Asked for; the wallet id may still change.
+        New = "new",
+        /// Saved; the wallet id is final.
+        Created = "created",
+        /// Not saved.
+        Failed = "failed",
+    }
+}
+
+/// The saved card of an invoice that asked to save it (`walletData`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct WalletData {
+    /// The card's token (`cardToken`), for [`Client::wallet_payment`]. `None` when the
+    /// bank sends none, as it likely does when saving the card failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_token: Option<CardToken>,
+    /// The wallet (`walletId`): keep this one once [`status`](Self::status) is
+    /// `created`, not the one you sent.
+    pub wallet_id: WalletId,
+    /// Where saving the card is (`status`).
+    pub status: WalletStatus,
+}
+
+/// Tips paid with the invoice (`tipsInfo`; `ReDoc` spec `v2410` only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct TipsInfo {
+    /// Who gets the tips (`employeeId`).
+    pub employee_id: EmployeeId,
+    /// The tips paid, in minor units of the invoice's currency (`amount`); `None` if no
+    /// tips were paid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<i64>,
+}
+
+/// An invoice as [`Client::invoice_status`] returns it, and as the bank posts it to
+/// `webHookUrl` at each change.
+///
+/// `Debug` hides the card mask and the card token. `Serialize` writes the SDK's JSON
+/// form, which `Deserialize` reads back; it writes the card token in clear, on purpose,
+/// so you can store it to charge the card later. Treat that JSON as a credential.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "InvoiceStatusResponse")]
+pub struct Invoice {
+    /// The invoice's id (`invoiceId`).
+    pub invoice_id: InvoiceId,
+    /// Where the invoice is (`status`).
+    pub status: InvoiceStatus,
+    /// Why the payment failed, for people (`failureReason`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<String>,
+    /// The code of a payment error (`errCode`, such as `59`); the portal's "Помилки в
+    /// процесі оплати" page says what each means.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub err_code: Option<String>,
+    /// The amount in minor units (`amount`); see [`amount()`](Self::amount).
+    pub amount: i64,
+    /// The currency (`ccy`).
+    pub ccy: Currency,
+    /// The amount after payment and refunds, in minor units (`finalAmount`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_amount: Option<i64>,
+    /// When the invoice was created (`createdDate`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_date: Option<Timestamp>,
+    /// When it last changed (`modifiedDate`): of two webhooks, the later one is current.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_date: Option<Timestamp>,
+    /// Your reference (`reference`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// The purpose of the payment (`destination`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    /// The refunds (`cancelList`).
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub cancel_list: Vec<CancelOperation>,
+    /// The card side of the payment (`paymentInfo`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_info: Option<PaymentInfo>,
+    /// The saved card, if the invoice asked to save it (`walletData`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallet_data: Option<WalletData>,
+    /// Tips (`tipsInfo`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tips_info: Option<TipsInfo>,
+}
+
+impl Invoice {
+    /// The amount as [`Money`].
+    #[must_use]
+    pub fn amount(&self) -> Money {
+        Money::new(self.amount, self.ccy)
+    }
+
+    /// The amount after payment and refunds as [`Money`].
+    #[must_use]
+    pub fn final_amount(&self) -> Option<Money> {
+        Some(Money::new(self.final_amount?, self.ccy))
+    }
+
+    /// The acquiring fee as [`Money`].
+    #[must_use]
+    pub fn fee(&self) -> Option<Money> {
+        Some(Money::new(self.payment_info.as_ref()?.fee?, self.ccy))
+    }
+
+    /// The agent's fee as [`Money`].
+    #[must_use]
+    pub fn agent_fee(&self) -> Option<Money> {
+        Some(Money::new(self.payment_info.as_ref()?.agent_fee?, self.ccy))
+    }
+
+    /// The tips paid as [`Money`].
+    #[must_use]
+    pub fn tips(&self) -> Option<Money> {
+        Some(Money::new(self.tips_info.as_ref()?.amount?, self.ccy))
+    }
+}
+
+/// A refund: what [`Client::cancel_invoice`] sends.
+///
+/// Full or partial is chosen by the constructor, never by an amount: an amount that
+/// came out as 0 is refused, not taken for "refund all" (the bank refunds everything
+/// when the amount is missing).
+///
+/// ```
+/// use monobank_acquiring::InvoiceId;
+/// use monobank_acquiring::invoice::CancelRequest;
+///
+/// let all = CancelRequest::full(InvoiceId::new("p2_9ZgpZVsl3"));
+/// let part = CancelRequest::partial(InvoiceId::new("p2_9ZgpZVsl3"), 50_00).ext_ref("refund-7");
+/// # let _ = (all, part);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[must_use]
+#[doc(alias = "InvoiceCancelRequest")]
+pub struct CancelRequest {
+    invoice_id: InvoiceId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ext_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    amount: Option<i64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    items: Vec<FiscalItem>,
+}
+
+impl CancelRequest {
+    /// Refunds the whole payment (no `amount` is sent).
+    pub fn full(invoice: InvoiceId) -> Self {
+        Self {
+            invoice_id: invoice,
+            ext_ref: None,
+            amount: None,
+            items: Vec::new(),
+        }
+    }
+
+    /// Refunds `amount` minor units of the invoice's currency (`amount`). It must be
+    /// positive: [`Client::cancel_invoice`] refuses 0 or less without sending.
+    pub fn partial(invoice: InvoiceId, amount: i64) -> Self {
+        Self {
+            amount: Some(amount),
+            ..Self::full(invoice)
+        }
+    }
+
+    /// Your reference of the refund (`extRef`), returned in
+    /// [`CancelOperation::ext_ref`].
+    pub fn ext_ref(mut self, ext_ref: impl Into<String>) -> Self {
+        self.ext_ref = Some(ext_ref.into());
+        self
+    }
+
+    /// Adds goods to the fiscal receipt of the refund (`items`); required when the
+    /// merchant has a cash register (ПРРО) connected, and with `splitReceiverId` in a
+    /// partial refund of a split payment.
+    pub fn item(mut self, item: FiscalItem) -> Self {
+        self.items.push(item);
+        self
+    }
+}
+
+/// What [`Client::cancel_invoice`] returns: the refund was accepted, not done.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "InvoiceCancelResponse")]
+pub struct CancelResult {
+    /// Where the refund is (`status`).
+    pub status: CancelStatus,
+    /// When it was asked for (`createdDate`).
+    pub created_date: Timestamp,
+    /// When it last changed (`modifiedDate`).
+    pub modified_date: Timestamp,
+}
+
+/// Captures a hold: what [`Client::finalize_invoice`] sends.
+///
+/// The amount is required (the portal makes it so; the older `ReDoc` spec let it out to
+/// capture everything): to capture the whole hold, pass the held amount.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[must_use]
+#[doc(alias = "InvoiceFinalizeRequest")]
+pub struct FinalizeRequest {
+    invoice_id: InvoiceId,
+    amount: i64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    items: Vec<FiscalItem>,
+}
+
+impl FinalizeRequest {
+    /// Captures `amount` minor units of the hold; the rest is released. It must be
+    /// positive: [`Client::finalize_invoice`] refuses 0 or less without sending.
+    pub fn new(invoice: InvoiceId, amount: i64) -> Self {
+        Self {
+            invoice_id: invoice,
+            amount,
+            items: Vec::new(),
+        }
+    }
+
+    /// Adds goods to the fiscal receipt (`items`), for a capture of less than the
+    /// payment.
+    pub fn item(mut self, item: FiscalItem) -> Self {
+        self.items.push(item);
+        self
+    }
+}
+
+monobank_core::string_enum! {
+    /// The answer of [`Client::finalize_invoice`] (`status`).
+    pub enum FinalizeStatus {
+        /// The capture was accepted (not yet done: the invoice's status says when).
+        Success = "success",
+    }
+}
+
+/// What [`Client::finalize_invoice`] returns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[doc(alias = "InvoiceFinalizeResponse")]
+pub struct FinalizeResult {
+    /// `success`: the capture was accepted (`status`).
+    pub status: FinalizeStatus,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InvoiceIdBody<'a> {
+    invoice_id: &'a InvoiceId,
+}
+
+/// Card data typed in by the buyer, for [`Client::payment_direct`]: number, expiry
+/// (`MMYY`) and CVV.
+///
+/// Only a merchant with a PCI DSS certificate may handle it. `Debug` shows the first six
+/// and the last four digits of the number and nothing else; there is no `Serialize`: the
+/// data goes only into the request body.
+#[derive(Clone)]
+#[doc(alias = "cardData")]
+pub struct CardData {
+    pan: Secret,
+    exp: Secret,
+    cvv: Secret,
+}
+
+impl CardData {
+    /// The card number (`pan`), its expiry as `MMYY` (`exp`) and its CVV2 (`cvv`).
+    #[must_use]
+    pub fn new(pan: impl Into<Secret>, exp: impl Into<Secret>, cvv: impl Into<Secret>) -> Self {
+        Self {
+            pan: pan.into(),
+            exp: exp.into(),
+            cvv: cvv.into(),
+        }
+    }
+}
+
+impl std::fmt::Debug for CardData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CardData")
+            .field("pan", &PanMask(self.pan.expose_secret()))
+            .field("exp", &Redacted)
+            .field("cvv", &Redacted)
+            .finish()
+    }
+}
+
+/// A payment with card data: what [`Client::payment_direct`] sends.
+///
+/// `Debug` masks the card data.
+#[derive(Debug, Clone)]
+#[must_use]
+#[doc(alias = "PaymentDirectRequest")]
+pub struct DirectPaymentRequest {
+    amount: Money,
+    card: CardData,
+    merchant_paym_info: Option<MerchantPaymInfo>,
+    webhook_url: Option<String>,
+    payment_type: Option<PaymentType>,
+    save_card_data: Option<SaveCardData>,
+    redirect_url: Option<String>,
+    initiation_kind: Option<InitiationKind>,
+}
+
+impl DirectPaymentRequest {
+    /// Pays `amount` with `card`.
+    pub fn new(amount: Money, card: CardData) -> Self {
+        Self {
+            amount,
+            card,
+            merchant_paym_info: None,
+            webhook_url: None,
+            payment_type: None,
+            save_card_data: None,
+            redirect_url: None,
+            initiation_kind: None,
+        }
+    }
+
+    /// The order behind the payment (`merchantPaymInfo`).
+    pub fn merchant_paym_info(mut self, info: MerchantPaymInfo) -> Self {
+        self.merchant_paym_info = Some(info);
+        self
+    }
+
+    /// Where the bank posts the invoice at each change (`webHookUrl`).
+    pub fn webhook_url(mut self, url: impl Into<String>) -> Self {
+        self.webhook_url = Some(url.into());
+        self
+    }
+
+    /// Debit (the default) or hold (`paymentType`).
+    pub fn payment_type(mut self, payment_type: PaymentType) -> Self {
+        self.payment_type = Some(payment_type);
+        self
+    }
+
+    /// Saves the card (`saveCardData`).
+    pub fn save_card(mut self, data: SaveCardData) -> Self {
+        self.save_card_data = Some(data);
+        self
+    }
+
+    /// Where the buyer goes after 3-D Secure (`redirectUrl`); required with
+    /// [`InitiationKind::Client`].
+    pub fn redirect_url(mut self, url: impl Into<String>) -> Self {
+        self.redirect_url = Some(url.into());
+        self
+    }
+
+    /// Who starts the payment (`initiationKind`).
+    pub fn initiation_kind(mut self, kind: InitiationKind) -> Self {
+        self.initiation_kind = Some(kind);
+        self
+    }
+}
+
+/// The body of [`DirectPaymentRequest`]: the only place the card data is written out.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectPaymentBody<'a> {
+    amount: i64,
+    ccy: Currency,
+    card_data: CardDataBody<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merchant_paym_info: Option<&'a MerchantPaymInfo>,
+    #[serde(rename = "webHookUrl", skip_serializing_if = "Option::is_none")]
+    webhook_url: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payment_type: Option<&'a PaymentType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    save_card_data: Option<&'a SaveCardData>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    redirect_url: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    initiation_kind: Option<&'a InitiationKind>,
+}
+
+#[derive(Serialize)]
+struct CardDataBody<'a> {
+    #[serde(serialize_with = "crate::common::expose")]
+    pan: &'a Secret,
+    #[serde(serialize_with = "crate::common::expose")]
+    exp: &'a Secret,
+    #[serde(serialize_with = "crate::common::expose")]
+    cvv: &'a Secret,
+}
+
+monobank_core::string_enum! {
+    /// Where a payment with card data or a saved card is (`status` of
+    /// [`PaymentResult`]).
+    pub enum PaymentStatus {
+        /// Being processed; with [`PaymentResult::tds_url`], waiting for 3-D Secure.
+        Processing = "processing",
+        /// Paid.
+        Success = "success",
+        /// Failed.
+        Failure = "failure",
+    }
+}
+
+/// What [`Client::payment_direct`] and [`Client::wallet_payment`] return.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "MerchantWalletPaymentResponse")]
+pub struct PaymentResult {
+    /// The invoice of the payment (`invoiceId`).
+    pub invoice_id: InvoiceId,
+    /// A 3-D Secure page to send the buyer to (`tdsUrl`), when the bank needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tds_url: Option<String>,
+    /// Where the payment is (`status`).
+    pub status: PaymentStatus,
+    /// Why it failed (`failureReason`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<String>,
+    /// The amount in minor units (`amount`); see [`amount()`](Self::amount).
+    pub amount: i64,
+    /// The currency (`ccy`).
+    pub ccy: Currency,
+    /// When the payment was created (`createdDate`).
+    pub created_date: Timestamp,
+    /// When it last changed (`modifiedDate`).
+    pub modified_date: Timestamp,
+}
+
+impl PaymentResult {
+    /// The amount as [`Money`].
+    #[must_use]
+    pub fn amount(&self) -> Money {
+        Money::new(self.amount, self.ccy)
+    }
+}
+
+monobank_core::string_enum! {
+    /// A real card number or a token of a card in a wallet (`cardData.type`).
+    pub enum CardNumberType {
+        /// The card's own number.
+        Fpan = "FPAN",
+        /// A device token (Apple Pay, Google Pay).
+        Dpan = "DPAN",
+    }
+}
+
+/// Card data with the results of its authentication, for [`Client::sync_payment`].
+///
+/// The secret fields (number, expiry, CVV, CAVV, TAVV) are set by [`new`](Self::new)
+/// and the setters below and never shown by `Debug`, which prints only the first six
+/// and last four digits of the number.
+#[derive(Clone)]
+#[must_use]
+pub struct SyncCardData {
+    pan: Secret,
+    kind: CardNumberType,
+    exp: Secret,
+    cvv: Option<Secret>,
+    eci_indicator: String,
+    cavv: Option<Secret>,
+    tavv: Option<Secret>,
+    ds_tran_id: Option<String>,
+    t_req_id: Option<String>,
+    mit: Option<String>,
+    sst: Option<i64>,
+    tid: Option<String>,
+}
+
+impl SyncCardData {
+    /// The card number (`pan`) of `kind` (`type`), its expiry as `MMYY` (`exp`), and
+    /// the Electronic Commerce Indicator of its authentication (`eciIndicator`).
+    pub fn new(
+        pan: impl Into<Secret>,
+        kind: CardNumberType,
+        exp: impl Into<Secret>,
+        eci_indicator: impl Into<String>,
+    ) -> Self {
+        Self {
+            pan: pan.into(),
+            kind,
+            exp: exp.into(),
+            cvv: None,
+            eci_indicator: eci_indicator.into(),
+            cavv: None,
+            tavv: None,
+            ds_tran_id: None,
+            t_req_id: None,
+            mit: None,
+            sst: None,
+            tid: None,
+        }
+    }
+
+    /// The CVV2 (`cvv`).
+    pub fn cvv(mut self, cvv: impl Into<Secret>) -> Self {
+        self.cvv = Some(cvv.into());
+        self
+    }
+
+    /// The Cardholder Authentication Verification Value (`cavv`).
+    pub fn cavv(mut self, cavv: impl Into<Secret>) -> Self {
+        self.cavv = Some(cavv.into());
+        self
+    }
+
+    /// The Token Authentication Verification Value (`tavv`).
+    pub fn tavv(mut self, tavv: impl Into<Secret>) -> Self {
+        self.tavv = Some(tavv.into());
+        self
+    }
+
+    /// The 3-D Secure transaction id, XID (`dsTranId`).
+    pub fn ds_tran_id(mut self, id: impl Into<String>) -> Self {
+        self.ds_tran_id = Some(id.into());
+        self
+    }
+
+    /// The token requestor id (`tReqID`).
+    pub fn token_requestor_id(mut self, id: impl Into<String>) -> Self {
+        self.t_req_id = Some(id.into());
+        self
+    }
+
+    /// Who started it (`mit`): `1` the merchant, `2` the buyer.
+    pub fn mit(mut self, mit: impl Into<String>) -> Self {
+        self.mit = Some(mit.into());
+        self
+    }
+
+    /// The subsequent transaction indicator (`sst`).
+    pub fn sst(mut self, sst: i64) -> Self {
+        self.sst = Some(sst);
+        self
+    }
+
+    /// The trace id: the id of the first operation (`tid`).
+    pub fn tid(mut self, tid: impl Into<String>) -> Self {
+        self.tid = Some(tid.into());
+        self
+    }
+}
+
+impl std::fmt::Debug for SyncCardData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyncCardData")
+            .field("pan", &PanMask(self.pan.expose_secret()))
+            .field("type", &self.kind)
+            .field("exp", &Redacted)
+            .field("cvv", &redact_opt(self.cvv.as_ref()))
+            .field("eci_indicator", &self.eci_indicator)
+            .field("cavv", &redact_opt(self.cavv.as_ref()))
+            .field("tavv", &redact_opt(self.tavv.as_ref()))
+            .field("ds_tran_id", &self.ds_tran_id)
+            .field("t_req_id", &self.t_req_id)
+            .field("mit", &self.mit)
+            .field("sst", &self.sst)
+            .field("tid", &self.tid)
+            .finish()
+    }
+}
+
+/// Data taken out of an Apple Pay or Google Pay crypto-container (a device token, its
+/// expiry, the ECI and the cryptogram), for [`Client::sync_payment`].
+///
+/// `Debug` hides the token, the expiry and the cryptogram.
+#[derive(Clone)]
+#[must_use]
+pub struct DeviceTokenData {
+    token: Secret,
+    exp: Secret,
+    eci_indicator: String,
+    cryptogram: Option<Secret>,
+}
+
+impl DeviceTokenData {
+    /// The device token (`token`), its expiry as `MMYY` (`exp`) and the Electronic
+    /// Commerce Indicator (`eciIndicator`).
+    pub fn new(
+        token: impl Into<Secret>,
+        exp: impl Into<Secret>,
+        eci_indicator: impl Into<String>,
+    ) -> Self {
+        Self {
+            token: token.into(),
+            exp: exp.into(),
+            eci_indicator: eci_indicator.into(),
+            cryptogram: None,
+        }
+    }
+
+    /// The TAVV cryptogram (`cryptogram`).
+    pub fn cryptogram(mut self, cryptogram: impl Into<Secret>) -> Self {
+        self.cryptogram = Some(cryptogram.into());
+        self
+    }
+}
+
+impl std::fmt::Debug for DeviceTokenData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceTokenData")
+            .field("token", &Redacted)
+            .field("exp", &Redacted)
+            .field("eci_indicator", &self.eci_indicator)
+            .field("cryptogram", &redact_opt(self.cryptogram.as_ref()))
+            .finish()
+    }
+}
+
+/// What [`Client::sync_payment`] pays with: exactly one of card data, Apple Pay or
+/// Google Pay (the bank requires one of `cardData`, `applePay`, `googlePay`).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum SyncPaymentSource {
+    /// Card data (`cardData`).
+    Card(SyncCardData),
+    /// Apple Pay (`applePay`).
+    ApplePay(DeviceTokenData),
+    /// Google Pay (`googlePay`).
+    GooglePay(DeviceTokenData),
+}
+
+/// A synchronous payment: what [`Client::sync_payment`] sends.
+#[derive(Debug, Clone)]
+#[must_use]
+#[doc(alias = "InvoiceSyncPaymentRequest")]
+pub struct SyncPaymentRequest {
+    amount: Money,
+    source: SyncPaymentSource,
+    reference: Option<String>,
+    destination: Option<String>,
+}
+
+impl SyncPaymentRequest {
+    /// Pays `amount` from `source`.
+    pub fn new(amount: Money, source: SyncPaymentSource) -> Self {
+        Self {
+            amount,
+            source,
+            reference: None,
+            destination: None,
+        }
+    }
+
+    /// Your reference (`merchantPaymInfo.reference`).
+    pub fn reference(mut self, reference: impl Into<String>) -> Self {
+        self.reference = Some(reference.into());
+        self
+    }
+
+    /// The purpose of the payment (`merchantPaymInfo.destination`).
+    pub fn destination(mut self, destination: impl Into<String>) -> Self {
+        self.destination = Some(destination.into());
+        self
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncPaymentBody<'a> {
+    amount: i64,
+    ccy: Currency,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merchant_paym_info: Option<SyncPaymInfoBody<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    card_data: Option<SyncCardBody<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    apple_pay: Option<DeviceTokenBody<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    google_pay: Option<DeviceTokenBody<'a>>,
+}
+
+#[derive(Serialize)]
+struct SyncPaymInfoBody<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    destination: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncCardBody<'a> {
+    #[serde(serialize_with = "crate::common::expose")]
+    pan: &'a Secret,
+    #[serde(rename = "type")]
+    kind: &'a CardNumberType,
+    #[serde(serialize_with = "crate::common::expose")]
+    exp: &'a Secret,
+    #[serde(
+        serialize_with = "crate::common::expose_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    cvv: Option<&'a Secret>,
+    eci_indicator: &'a str,
+    #[serde(
+        serialize_with = "crate::common::expose_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    cavv: Option<&'a Secret>,
+    #[serde(
+        serialize_with = "crate::common::expose_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    tavv: Option<&'a Secret>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ds_tran_id: Option<&'a str>,
+    #[serde(rename = "tReqID", skip_serializing_if = "Option::is_none")]
+    t_req_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mit: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sst: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tid: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceTokenBody<'a> {
+    #[serde(serialize_with = "crate::common::expose")]
+    token: &'a Secret,
+    #[serde(serialize_with = "crate::common::expose")]
+    exp: &'a Secret,
+    eci_indicator: &'a str,
+    #[serde(
+        serialize_with = "crate::common::expose_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    cryptogram: Option<&'a Secret>,
+}
+
+impl<'a> From<&'a DeviceTokenData> for DeviceTokenBody<'a> {
+    fn from(data: &'a DeviceTokenData) -> Self {
+        Self {
+            token: &data.token,
+            exp: &data.exp,
+            eci_indicator: &data.eci_indicator,
+            cryptogram: data.cryptogram.as_ref(),
+        }
+    }
+}
+
+impl SyncPaymentRequest {
+    fn body(&self) -> SyncPaymentBody<'_> {
+        let (mut card_data, mut apple_pay, mut google_pay) = (None, None, None);
+        match &self.source {
+            SyncPaymentSource::Card(card) => {
+                card_data = Some(SyncCardBody {
+                    pan: &card.pan,
+                    kind: &card.kind,
+                    exp: &card.exp,
+                    cvv: card.cvv.as_ref(),
+                    eci_indicator: &card.eci_indicator,
+                    cavv: card.cavv.as_ref(),
+                    tavv: card.tavv.as_ref(),
+                    ds_tran_id: card.ds_tran_id.as_deref(),
+                    t_req_id: card.t_req_id.as_deref(),
+                    mit: card.mit.as_deref(),
+                    sst: card.sst,
+                    tid: card.tid.as_deref(),
+                });
+            }
+            SyncPaymentSource::ApplePay(data) => apple_pay = Some(data.into()),
+            SyncPaymentSource::GooglePay(data) => google_pay = Some(data.into()),
+        }
+        let merchant_paym_info = (self.reference.is_some() || self.destination.is_some())
+            .then_some(SyncPaymInfoBody {
+                reference: self.reference.as_deref(),
+                destination: self.destination.as_deref(),
+            });
+        SyncPaymentBody {
+            amount: self.amount.minor(),
+            ccy: self.amount.currency(),
+            merchant_paym_info,
+            card_data,
+            apple_pay,
+            google_pay,
+        }
+    }
+}
+
+/// A receipt of a payment: a PDF, base64-encoded (`file`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[doc(alias = "ReceiptResponse")]
+pub struct Receipt {
+    /// The PDF, base64-encoded (`file`).
+    #[serde(default)]
+    pub file: String,
+}
+
+monobank_core::string_enum! {
+    /// A sale or a return (`checks[].type`).
+    pub enum FiscalCheckType {
+        /// A sale.
+        Sale = "sale",
+        /// A return.
+        Return = "return",
+    }
+}
+
+monobank_core::string_enum! {
+    /// Where a fiscal check is (`checks[].status`).
+    pub enum FiscalCheckStatus {
+        /// Created.
+        New = "new",
+        /// Being made.
+        Process = "process",
+        /// Made.
+        Done = "done",
+        /// Failed; see [`FiscalCheck::status_description`].
+        Failed = "failed",
+    }
+}
+
+monobank_core::string_enum! {
+    /// The cash register service that made a check (`checks[].fiscalizationSource`).
+    pub enum FiscalizationSource {
+        /// Checkbox.
+        Checkbox = "checkbox",
+        /// monopay's own register.
+        Monopay = "monopay",
+        /// Вчасно.Каса (go-monobank-sdk; not in the specs).
+        VchasnoKasa = "vchasnokasa",
+    }
+}
+
+/// A fiscal check of an invoice (`checks[]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct FiscalCheck {
+    /// The check's id (`id`).
+    pub id: String,
+    /// Sale or return (`type`).
+    #[serde(rename = "type")]
+    pub kind: FiscalCheckType,
+    /// Where it is (`status`).
+    pub status: FiscalCheckStatus,
+    /// Why, for people (`statusDescription`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_description: Option<String>,
+    /// The check on the tax office's site (`taxUrl`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tax_url: Option<String>,
+    /// The check as a PDF, base64-encoded (`file`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The register service that made it (`fiscalizationSource`).
+    pub fiscalization_source: FiscalizationSource,
+}
+
+#[derive(Deserialize)]
+struct FiscalChecks {
+    #[serde(default, deserialize_with = "null_as_default")]
+    checks: Vec<FiscalCheck>,
+}
+
+impl Client {
+    /// Creates an invoice and returns its payment page.
+    ///
+    /// `POST /api/merchant/invoice/create`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--create).
+    ///
+    /// Sends `X-Cms` and `X-Cms-Version` if the client has them
+    /// ([`ClientBuilder::cms`](crate::ClientBuilder::cms)). Not retried: the bank
+    /// documents no idempotency key, and a repeat after a lost answer would make a
+    /// second invoice.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST` or `1001` (a field is
+    ///   wrong), `INVALID_MERCHANT_PAYM_INFO` (the order data is wrong); 403 `FORBIDDEN`
+    ///   (the token is wrong); 404 `NOT_FOUND` (a QR cash desk or submerchant was not
+    ///   found); 429 `TMR`; 500 `INTERNAL_ERROR`. [`error_code`](crate::error_code) has
+    ///   the codes.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token cannot be
+    ///   sent; nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer; the invoice may
+    ///   exist.
+    /// - [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): an answer the SDK
+    ///   cannot read.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank_acquiring::invoice::InvoiceRequest;
+    /// use monobank_acquiring::{Client, Currency, Money};
+    ///
+    /// # async fn run() -> monobank_acquiring::Result<()> {
+    /// let client = Client::new("token");
+    /// let invoice = client
+    ///     .create_invoice(&InvoiceRequest::new(Money::new(42_00, Currency::UAH)))
+    ///     .await?;
+    /// println!("pay at {}", invoice.page_url);
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/api/merchant/invoice/create")]
+    #[doc(alias = "create")]
+    pub async fn create_invoice(&self, request: &InvoiceRequest) -> Result<CreatedInvoice> {
+        let api = self.with_cms(ApiRequest::post(CREATE).json(request)?);
+        self.send(api).await
+    }
+
+    /// The invoice's current state: status, card, refunds, saved card.
+    ///
+    /// `GET /api/merchant/invoice/status?invoiceId=...`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/ia/get--api--merchant--invoice--status).
+    ///
+    /// The bank asks not to use it as the main way to follow an invoice: webhooks are.
+    /// Call it when a webhook was missed, and to see `expired`, which has no webhook.
+    /// Retried after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
+    ///   `NOT_FOUND` (no such invoice); 429 `TMR`; 500 `INTERNAL_ERROR`.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `invoice` is blank;
+    ///   nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/api/merchant/invoice/status")]
+    #[doc(alias = "status")]
+    pub async fn invoice_status(&self, invoice: &InvoiceId) -> Result<Invoice> {
+        require_id(invoice.as_str(), "the invoice id is empty")?;
+        let api = ApiRequest::get(STATUS).query("invoiceId", invoice.as_str());
+        self.send(api).await
+    }
+
+    /// Refunds a paid invoice, in full or in part.
+    ///
+    /// `POST /api/merchant/invoice/cancel`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--cancel).
+    ///
+    /// The answer says the refund was accepted; its outcome comes in the invoice's
+    /// [`cancel_list`](Invoice::cancel_list). Not retried: a repeat could refund twice.
+    /// After [`Error::Transport`](crate::Error::Transport), read the invoice before trying again.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 `WRONG_CANCEL_AMOUNT` (a wrong amount,
+    ///   or already refunded), `BAD_REQUEST`; 403 `FORBIDDEN`; 404 `NOT_FOUND`; 429
+    ///   `TMR`; 500 `CANCEL_NOT_AVAILABLE` (this payment cannot be refunded) or
+    ///   `INTERNAL_ERROR`.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the invoice id is
+    ///   blank, or a partial amount is 0 or less; nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer; the refund may have
+    ///   been accepted.
+    /// - [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
+    ///   with a success status, so it accepted the request and the money may have
+    ///   moved; do not repeat, read the status.
+    #[doc(alias = "/api/merchant/invoice/cancel")]
+    #[doc(alias = "refund")]
+    pub async fn cancel_invoice(&self, request: &CancelRequest) -> Result<CancelResult> {
+        require_id(request.invoice_id.as_str(), "the invoice id is empty")?;
+        if let Some(amount) = request.amount {
+            require_positive(
+                amount,
+                "a partial refund must be positive; use CancelRequest::full to refund all",
+            )?;
+        }
+        self.send(ApiRequest::post(CANCEL).json(request)?).await
+    }
+
+    /// Captures a hold, in full or in part; the rest of the blocked money is released.
+    ///
+    /// `POST /api/merchant/invoice/finalize`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--finalize).
+    ///
+    /// The answer says the capture was accepted; the invoice's status says when it is
+    /// done. Not retried: read the invoice after [`Error::Transport`](crate::Error::Transport).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
+    ///   `NOT_FOUND`; 429 `TMR`; 500 `INTERNAL_ERROR`.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the invoice id is
+    ///   blank, or the amount is 0 or less; nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer; the capture may have
+    ///   been accepted.
+    /// - [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
+    ///   with a success status, so it accepted the request and the money may have
+    ///   moved; do not repeat, read the status.
+    #[doc(alias = "/api/merchant/invoice/finalize")]
+    #[doc(alias = "capture")]
+    pub async fn finalize_invoice(&self, request: &FinalizeRequest) -> Result<FinalizeResult> {
+        require_id(request.invoice_id.as_str(), "the invoice id is empty")?;
+        require_positive(request.amount, "the amount to capture must be positive")?;
+        self.send(ApiRequest::post(FINALIZE).json(request)?).await
+    }
+
+    /// Closes an invoice that was not paid: its payment page stops working. A paid
+    /// invoice is refunded with [`cancel_invoice`](Self::cancel_invoice) instead.
+    ///
+    /// `POST /api/merchant/invoice/remove`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--remove).
+    ///
+    /// Not retried: after [`Error::Transport`](crate::Error::Transport), read the invoice.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
+    ///   `NOT_FOUND`; 429 `TMR`; 500 `INTERNAL_ERROR`.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `invoice` is blank;
+    ///   nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/api/merchant/invoice/remove")]
+    #[doc(alias = "invalidate")]
+    pub async fn remove_invoice(&self, invoice: &InvoiceId) -> Result<()> {
+        require_id(invoice.as_str(), "the invoice id is empty")?;
+        let api = ApiRequest::post(REMOVE).json(&InvoiceIdBody {
+            invoice_id: invoice,
+        })?;
+        self.send_empty(api).await
+    }
+
+    /// Creates an invoice and pays it with card data the buyer typed in on your site.
+    ///
+    /// `POST /api/merchant/invoice/payment-direct`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--payment-direct).
+    ///
+    /// Only for a merchant with a PCI DSS certificate. If the answer has a
+    /// [`tds_url`](PaymentResult::tds_url), send the buyer there for 3-D Secure. Sends
+    /// the CMS headers if the client has them. Not retried: a repeat could charge twice.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`,
+    ///   `INVALID_MERCHANT_PAYM_INFO`; 403 `FORBIDDEN`; 429 `TMR`; 500
+    ///   `INTERNAL_ERROR`.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is 0 or
+    ///   less, or the token cannot be sent; nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer; the card may have
+    ///   been charged.
+    /// - [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
+    ///   with a success status, so it accepted the request and the money may have
+    ///   moved; do not repeat, read the status.
+    #[doc(alias = "/api/merchant/invoice/payment-direct")]
+    pub async fn payment_direct(&self, request: &DirectPaymentRequest) -> Result<PaymentResult> {
+        require_positive(request.amount.minor(), "the amount must be positive")?;
+        let body = DirectPaymentBody {
+            amount: request.amount.minor(),
+            ccy: request.amount.currency(),
+            card_data: CardDataBody {
+                pan: &request.card.pan,
+                exp: &request.card.exp,
+                cvv: &request.card.cvv,
+            },
+            merchant_paym_info: request.merchant_paym_info.as_ref(),
+            webhook_url: request.webhook_url.as_deref(),
+            payment_type: request.payment_type.as_ref(),
+            save_card_data: request.save_card_data.as_ref(),
+            redirect_url: request.redirect_url.as_deref(),
+            initiation_kind: request.initiation_kind.as_ref(),
+        };
+        let api = self.with_cms(ApiRequest::post(PAYMENT_DIRECT).json(&body)?);
+        self.send(api).await
+    }
+
+    /// Pays at once with card data, or Apple Pay or Google Pay data taken out of the
+    /// crypto-container, and returns the invoice.
+    ///
+    /// `POST /api/merchant/invoice/sync-payment`.
+    /// [Official docs](https://api.monobank.ua/docs/acquiring.html#tag/Vyklyki-dlya-mercha-z-rozshyrenym-dostupom/paths/~1api~1merchant~1invoice~1sync-payment/post)
+    /// (in the `ReDoc` spec `v2410`; the portal has no page for it).
+    ///
+    /// The bank grants access through its support, to merchants with the needed
+    /// certificates. Sends the CMS headers if the client has them. Not retried.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
+    ///   `NOT_FOUND`; 429 `TMR`; 500 `INTERNAL_ERROR`.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is 0 or
+    ///   less, or the token cannot be sent; nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer; the card may have
+    ///   been charged.
+    /// - [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
+    ///   with a success status, so it accepted the request and the money may have
+    ///   moved; do not repeat, read the status.
+    #[doc(alias = "/api/merchant/invoice/sync-payment")]
+    pub async fn sync_payment(&self, request: &SyncPaymentRequest) -> Result<Invoice> {
+        require_positive(request.amount.minor(), "the amount must be positive")?;
+        let api = self.with_cms(ApiRequest::post(SYNC_PAYMENT).json(&request.body())?);
+        self.send(api).await
+    }
+
+    /// The receipt of a paid invoice, as a base64 PDF.
+    ///
+    /// `GET /api/merchant/invoice/receipt?invoiceId=...`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/ia/get--api--merchant--invoice--receipt).
+    ///
+    /// Does not work with a test token (go-monobank-sdk, from the docs). Retried after a
+    /// temporary failure (it only reads). To have the bank e-mail it to the buyer too,
+    /// use [`send_receipt`](Self::send_receipt).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
+    ///   `NOT_FOUND` (no such invoice); 429 `TMR`; 500 `INTERNAL_ERROR`.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `invoice` is blank;
+    ///   nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/api/merchant/invoice/receipt")]
+    pub async fn receipt(&self, invoice: &InvoiceId) -> Result<Receipt> {
+        require_id(invoice.as_str(), "the invoice id is empty")?;
+        let api = ApiRequest::get(RECEIPT).query("invoiceId", invoice.as_str());
+        self.send(api).await
+    }
+
+    /// The receipt of a paid invoice, which the bank also e-mails to `email`.
+    ///
+    /// `GET /api/merchant/invoice/receipt?invoiceId=...&email=...`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/ia/get--api--merchant--invoice--receipt).
+    ///
+    /// **Not retried**, although a `GET`: if the bank sent the mail and the answer was
+    /// lost, a repeat would mail the buyer again. The address goes in the query string,
+    /// which the SDK never writes to logs or errors.
+    ///
+    /// # Errors
+    ///
+    /// As [`receipt`](Self::receipt); also [`Error::InvalidRequest`](crate::Error::InvalidRequest)
+    /// for a blank `email`.
+    #[doc(alias = "/api/merchant/invoice/receipt")]
+    pub async fn send_receipt(&self, invoice: &InvoiceId, email: &Email) -> Result<Receipt> {
+        require_id(invoice.as_str(), "the invoice id is empty")?;
+        require_id(email.as_str(), "the e-mail address is empty")?;
+        let api = ApiRequest::get(RECEIPT)
+            .query("invoiceId", invoice.as_str())
+            .query("email", email.as_str())
+            // The bank mails the receipt each time it is asked.
+            .retry(RetryClass::Never);
+        self.send(api).await
+    }
+
+    /// The fiscal checks of an invoice and where each is (a sale, and a return after a
+    /// refund).
+    ///
+    /// `GET /api/merchant/invoice/fiscal-checks?invoiceId=...`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/extras/prro/get--api--merchant--invoice--fiscal-checks).
+    ///
+    /// Retried after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
+    ///   `NOT_FOUND` (no such invoice); 429 `TMR`; 500 `INTERNAL_ERROR`.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `invoice` is blank;
+    ///   nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/api/merchant/invoice/fiscal-checks")]
+    pub async fn fiscal_checks(&self, invoice: &InvoiceId) -> Result<Vec<FiscalCheck>> {
+        require_id(invoice.as_str(), "the invoice id is empty")?;
+        let api = ApiRequest::get(FISCAL_CHECKS).query("invoiceId", invoice.as_str());
+        Ok(self.send::<FiscalChecks>(api).await?.checks)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_statuses() {
+        for (status, terminal) in [
+            ("created", false),
+            ("processing", false),
+            ("hold", false),
+            ("success", true),
+            ("failure", true),
+            ("reversed", true),
+            ("expired", true),
+            ("brand_new", false),
+        ] {
+            assert_eq!(
+                InvoiceStatus::from(status).is_terminal(),
+                terminal,
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn card_data_debug_shows_only_the_mask() {
+        let card = CardData::new("4242424242424242", "0642", "123");
+        let debug = format!("{card:?}");
+        assert!(debug.contains("424242******4242"), "{debug}");
+        assert!(!debug.contains("0642") && !debug.contains("123"), "{debug}");
+        let sync = SyncCardData::new("4242424242424242", CardNumberType::Fpan, "0642", "05")
+            .cvv("123")
+            .cavv("cavv-secret")
+            .tavv("tavv-secret");
+        let debug = format!("{sync:?}");
+        assert!(
+            !debug.contains("0642") && !debug.contains("secret"),
+            "{debug}"
+        );
+        assert!(!debug.contains("4242424242424242"), "{debug}");
+        let token =
+            DeviceTokenData::new("4111111111111111", "0642", "07").cryptogram("tavv-value-9");
+        let debug = format!("{token:?}");
+        assert!(
+            !debug.contains("4111") && !debug.contains("tavv-value-9"),
+            "{debug}"
+        );
+        let request = DirectPaymentRequest::new(Money::new(1, Currency::UAH), card);
+        assert!(!format!("{request:?}").contains("4242424242424242"));
+    }
+
+    #[test]
+    fn invoice_money_accessors() {
+        let invoice: Invoice = serde_json::from_str(
+            r#"{"invoiceId":"i","status":"success","amount":4200,"ccy":980,"finalAmount":4000,
+                "paymentInfo":{"fee":42,"agentFee":7},"tipsInfo":{"employeeId":"e","amount":100},
+                "cancelList":null}"#,
+        )
+        .unwrap();
+        assert_eq!(invoice.amount(), Money::new(4200, Currency::UAH));
+        assert_eq!(
+            invoice.final_amount(),
+            Some(Money::new(4000, Currency::UAH))
+        );
+        assert_eq!(invoice.fee(), Some(Money::new(42, Currency::UAH)));
+        assert_eq!(invoice.agent_fee(), Some(Money::new(7, Currency::UAH)));
+        assert_eq!(invoice.tips(), Some(Money::new(100, Currency::UAH)));
+        assert!(invoice.cancel_list.is_empty());
+        let back: Invoice =
+            serde_json::from_str(&serde_json::to_string(&invoice).unwrap()).unwrap();
+        assert_eq!(back, invoice);
+    }
+}

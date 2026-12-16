@@ -1,0 +1,399 @@
+//! What an order is made of: the order data of a payment (`merchantPaymInfo`), its
+//! basket, discounts, and the goods of a refund or a hold capture for a fiscal receipt.
+
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+
+use crate::common::{Decimal, Email, SplitReceiverId};
+
+/// The order behind a payment (`merchantPaymInfo`): your reference, the purpose, the
+/// basket. Required when the merchant has a software cash register (ПРРО: Checkbox or
+/// monopay) connected in the web cabinet, which makes the fiscal receipt from the basket.
+///
+/// ```
+/// use monobank_acquiring::order::{BasketItem, MerchantPaymInfo};
+/// use monobank_acquiring::Decimal;
+///
+/// let info = MerchantPaymInfo::new()
+///     .reference("order-1042")
+///     .destination("Табуретки")
+///     .basket_item(BasketItem::new("Табуретка", Decimal::from(2), 21_00, "stool-1").unit("шт."));
+/// # let _ = info;
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "merchantPaymInfo")]
+#[doc(alias = "MerchantPaymInfoItem")]
+pub struct MerchantPaymInfo {
+    /// Your number of the order or receipt (`reference`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// The purpose of the payment (`destination`), shown to the buyer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    /// A note for yourself (`comment`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+    /// Where Checkbox sends the fiscal receipt (`customerEmails`), if it is connected.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub customer_emails: Vec<Email>,
+    /// Discounts or extra charges on the whole basket for the fiscal receipt
+    /// (`discounts`), if Checkbox is connected.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub discounts: Vec<Discount>,
+    /// The goods (`basketOrder`): shown on the payment page, and required for the fiscal
+    /// receipt and for split payments.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub basket_order: Vec<BasketItem>,
+    /// Your own data about the order (`metadata`), returned in the statement
+    /// ([`StatementItem::metadata`](crate::merchant::StatementItem::metadata)).
+    /// Not documented by the portal or the `ReDoc` spec `v2410`; go-monobank-sdk sends
+    /// it. The bank may ignore it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub metadata: BTreeMap<String, String>,
+}
+
+impl MerchantPaymInfo {
+    /// Empty order data; add what you have.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets your number of the order or receipt (`reference`).
+    #[must_use]
+    pub fn reference(mut self, reference: impl Into<String>) -> Self {
+        self.reference = Some(reference.into());
+        self
+    }
+
+    /// Sets the purpose of the payment (`destination`).
+    #[must_use]
+    pub fn destination(mut self, destination: impl Into<String>) -> Self {
+        self.destination = Some(destination.into());
+        self
+    }
+
+    /// Sets a note for yourself (`comment`).
+    #[must_use]
+    pub fn comment(mut self, comment: impl Into<String>) -> Self {
+        self.comment = Some(comment.into());
+        self
+    }
+
+    /// Adds an address for the fiscal receipt (`customerEmails`).
+    #[must_use]
+    pub fn customer_email(mut self, email: impl Into<Email>) -> Self {
+        self.customer_emails.push(email.into());
+        self
+    }
+
+    /// Adds a discount or extra charge on the whole basket (`discounts`).
+    #[must_use]
+    pub fn discount(mut self, discount: Discount) -> Self {
+        self.discounts.push(discount);
+        self
+    }
+
+    /// Adds a line to the basket (`basketOrder`).
+    #[must_use]
+    pub fn basket_item(mut self, item: BasketItem) -> Self {
+        self.basket_order.push(item);
+        self
+    }
+
+    /// Adds a key and value of your own data (`metadata`; not documented by the
+    /// portal, see [`metadata`](Self::metadata)).
+    #[must_use]
+    pub fn metadata(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.metadata.insert(key.into(), value.into());
+        self
+    }
+}
+
+/// A line of the basket (`basketOrder[]`).
+///
+/// `sum` is the price of one unit in minor units of the invoice's currency; the SDK
+/// does not compute `total` or check it against the invoice: give it with
+/// [`total`](Self::total) if you know it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "basketOrder")]
+pub struct BasketItem {
+    /// The name of the goods (`name`).
+    pub name: String,
+    /// How many units (`qty`); weight goods may have up to three decimals.
+    pub qty: Decimal,
+    /// The price of one unit in minor units (`sum`).
+    pub sum: i64,
+    /// The price of all units in minor units (`total`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<i64>,
+    /// A link to a picture of the goods (`icon`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// The unit (`unit`, `шт.`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// Your code of the goods (`code`), required for the fiscal receipt.
+    pub code: String,
+    /// The barcode (`barcode`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub barcode: Option<String>,
+    /// Text before the name on the receipt (`header`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    /// Text after the goods on the receipt (`footer`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub footer: Option<String>,
+    /// Tax rates chosen in Checkbox for the cash register (`tax`); monopay's register
+    /// does not use them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tax: Vec<i64>,
+    /// The УКТ ЗЕД code (`uktzed`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uktzed: Option<String>,
+    /// Discounts or extra charges on this line (`discounts`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub discounts: Vec<Discount>,
+    /// Who is paid for this line in a split payment (`splitReceiverId`; portal, not in
+    /// the `ReDoc` spec `v2410`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split_receiver_id: Option<SplitReceiverId>,
+}
+
+impl BasketItem {
+    /// A line: name, quantity, price of one unit in minor units, your code.
+    #[must_use]
+    pub fn new(name: impl Into<String>, qty: Decimal, sum: i64, code: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            qty,
+            sum,
+            total: None,
+            icon: None,
+            unit: None,
+            code: code.into(),
+            barcode: None,
+            header: None,
+            footer: None,
+            tax: Vec::new(),
+            uktzed: None,
+            discounts: Vec::new(),
+            split_receiver_id: None,
+        }
+    }
+
+    /// Sets the price of all units in minor units (`total`).
+    #[must_use]
+    pub fn total(mut self, total: i64) -> Self {
+        self.total = Some(total);
+        self
+    }
+
+    /// Sets a link to a picture (`icon`).
+    #[must_use]
+    pub fn icon(mut self, icon: impl Into<String>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    /// Sets the unit (`unit`).
+    #[must_use]
+    pub fn unit(mut self, unit: impl Into<String>) -> Self {
+        self.unit = Some(unit.into());
+        self
+    }
+
+    /// Sets the barcode (`barcode`).
+    #[must_use]
+    pub fn barcode(mut self, barcode: impl Into<String>) -> Self {
+        self.barcode = Some(barcode.into());
+        self
+    }
+
+    /// Sets text before the name on the receipt (`header`).
+    #[must_use]
+    pub fn header(mut self, header: impl Into<String>) -> Self {
+        self.header = Some(header.into());
+        self
+    }
+
+    /// Sets text after the goods on the receipt (`footer`).
+    #[must_use]
+    pub fn footer(mut self, footer: impl Into<String>) -> Self {
+        self.footer = Some(footer.into());
+        self
+    }
+
+    /// Adds a Checkbox tax rate (`tax`).
+    #[must_use]
+    pub fn tax(mut self, rate: i64) -> Self {
+        self.tax.push(rate);
+        self
+    }
+
+    /// Sets the УКТ ЗЕД code (`uktzed`).
+    #[must_use]
+    pub fn uktzed(mut self, code: impl Into<String>) -> Self {
+        self.uktzed = Some(code.into());
+        self
+    }
+
+    /// Adds a discount or extra charge on this line (`discounts`).
+    #[must_use]
+    pub fn discount(mut self, discount: Discount) -> Self {
+        self.discounts.push(discount);
+        self
+    }
+
+    /// Names who is paid for this line in a split payment (`splitReceiverId`).
+    #[must_use]
+    pub fn split_receiver(mut self, receiver: SplitReceiverId) -> Self {
+        self.split_receiver_id = Some(receiver);
+        self
+    }
+}
+
+monobank_core::string_enum! {
+    /// A discount or an extra charge (`discounts[].type`).
+    pub enum DiscountType {
+        /// A discount.
+        Discount = "DISCOUNT",
+        /// An extra charge.
+        ExtraCharge = "EXTRA_CHARGE",
+    }
+}
+
+monobank_core::string_enum! {
+    /// How the value of a discount counts (`discounts[].mode`).
+    pub enum DiscountMode {
+        /// Percent of `sum × qty`.
+        Percent = "PERCENT",
+        /// A value as is. The docs do not say in what unit (hryvnias or kopiyky).
+        Value = "VALUE",
+    }
+}
+
+/// A discount or extra charge passed to Checkbox for the fiscal receipt (`discounts[]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Discount {
+    /// Discount or extra charge (`type`).
+    #[serde(rename = "type")]
+    pub kind: DiscountType,
+    /// Percent or value (`mode`).
+    pub mode: DiscountMode,
+    /// The number (`value`).
+    pub value: Decimal,
+}
+
+impl Discount {
+    /// A discount or extra charge of `value` in `mode`.
+    #[must_use]
+    pub fn new(kind: DiscountType, mode: DiscountMode, value: Decimal) -> Self {
+        Self { kind, mode, value }
+    }
+}
+
+/// Goods on the fiscal receipt of a refund or of a hold captured for less
+/// (`items[]` of [`CancelRequest`](crate::invoice::CancelRequest) and
+/// [`FinalizeRequest`](crate::invoice::FinalizeRequest)).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "FiscalizationItem")]
+pub struct FiscalItem {
+    /// The name of the goods (`name`).
+    pub name: String,
+    /// How many units (`qty`).
+    pub qty: Decimal,
+    /// The price of one unit in minor units (`sum`).
+    pub sum: i64,
+    /// Your code of the goods (`code`).
+    pub code: String,
+    /// The barcode (`barcode`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub barcode: Option<String>,
+    /// Text before the name on the receipt (`header`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    /// Text after the goods on the receipt (`footer`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub footer: Option<String>,
+    /// Checkbox tax rates (`tax`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tax: Vec<i64>,
+    /// The УКТ ЗЕД code (`uktzed`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uktzed: Option<String>,
+    /// Who was paid for this line in a split payment (`splitReceiverId`): the portal
+    /// requires it, with name, qty, sum and code, in a partial refund of a split
+    /// payment. Not in the `ReDoc` spec `v2410`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split_receiver_id: Option<SplitReceiverId>,
+}
+
+impl FiscalItem {
+    /// Goods: name, quantity, price of one unit in minor units, your code.
+    #[must_use]
+    pub fn new(name: impl Into<String>, qty: Decimal, sum: i64, code: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            qty,
+            sum,
+            code: code.into(),
+            barcode: None,
+            header: None,
+            footer: None,
+            tax: Vec::new(),
+            uktzed: None,
+            split_receiver_id: None,
+        }
+    }
+
+    /// Sets the barcode (`barcode`).
+    #[must_use]
+    pub fn barcode(mut self, barcode: impl Into<String>) -> Self {
+        self.barcode = Some(barcode.into());
+        self
+    }
+
+    /// Sets text before the name (`header`).
+    #[must_use]
+    pub fn header(mut self, header: impl Into<String>) -> Self {
+        self.header = Some(header.into());
+        self
+    }
+
+    /// Sets text after the goods (`footer`).
+    #[must_use]
+    pub fn footer(mut self, footer: impl Into<String>) -> Self {
+        self.footer = Some(footer.into());
+        self
+    }
+
+    /// Adds a Checkbox tax rate (`tax`).
+    #[must_use]
+    pub fn tax(mut self, rate: i64) -> Self {
+        self.tax.push(rate);
+        self
+    }
+
+    /// Sets the УКТ ЗЕД code (`uktzed`).
+    #[must_use]
+    pub fn uktzed(mut self, code: impl Into<String>) -> Self {
+        self.uktzed = Some(code.into());
+        self
+    }
+
+    /// Names who was paid for this line in a split payment (`splitReceiverId`).
+    #[must_use]
+    pub fn split_receiver(mut self, receiver: SplitReceiverId) -> Self {
+        self.split_receiver_id = Some(receiver);
+        self
+    }
+}

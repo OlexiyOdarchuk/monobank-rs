@@ -1109,6 +1109,15 @@ version = "0.0.0"
 [[package]]
 name = "monobank-acquiring"
 version = "0.0.0"
+dependencies = [
+ "jiff",
+ "monobank-core",
+ "monobank-types",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wiremock",
+]
 
 [[package]]
 name = "monobank-business"
