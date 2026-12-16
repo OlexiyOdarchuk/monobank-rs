@@ -1,8 +1,7 @@
 node_modules/
 dist/
 .astro/
-# Copied from ../assets/brand and rendered by scripts/prepare.mjs before every build.
+# Copied from ../assets/brand and packed by scripts/prepare.mjs before every build.
 public/pictures/
-public/og.png
 public/monobank-skill.zip
 src/assets/brand/

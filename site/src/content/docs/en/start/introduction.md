@@ -1,8 +1,9 @@
 ---
-title: Introduction
-description: "What the SDK covers, which feature does what, and how it relates to the Go SDK."
+title: "monobank Rust SDK: what it covers"
+description: "What the monobank-rs Rust SDK covers: one crate with a feature per monobank API, shared money types, retries, rate limiting, and how it relates to the Go SDK."
 sidebar:
   order: 1
+  label: "Introduction"
 counterpart: start/introduction
 ---
 
@@ -47,7 +48,7 @@ are written.
 Start with [Choosing an API](/monobank-rs/en/start/choosing-an-api/) if you are not sure
 which of the bank's APIs you need.
 
-## What you get
+## What the SDK handles for you
 
 - **One error type** for every call, and helpers that say what to do about it:
   `is_rate_limited()`, `is_unauthorized()`, `is_edge_block()`.
@@ -63,13 +64,13 @@ which of the bank's APIs you need.
 - **Unknown values do not fail.** A status or a field the bank adds tomorrow reaches you
   as `Unknown(..)`, not as a decoding error at 3 a.m.
 
-## The API reference
+## API reference on docs.rs
 
 This site explains how to do things. The reference of every type and method is generated
 from the code, so it cannot drift from it, and it is not copied here. It lives on
 [docs.rs](https://docs.rs/monobank); offline, `cargo doc --open` builds the same.
 
-## The Go SDK
+## Go version: go-monobank-sdk
 
 The same project exists for Go: [go-monobank-sdk](https://github.com/OlexiyOdarchuk/go-monobank-sdk).
 The Rust SDK is a rewrite of it, not a port. [Rust and Go](/monobank-rs/en/rust-and-go/) says how

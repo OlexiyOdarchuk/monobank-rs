@@ -251,7 +251,15 @@ Facts that turned out different from the plan; the decisions above are otherwise
   the Rust | Go switch links to the same path on the Go site, or to its home page if there is
   no `counterpart`. The Go site must use the same slugs.
 - **`llms*.txt` carry the English pages only** (the plugin's default locale).
-- **The pictures are copied from `assets/brand/` at build time** by `site/scripts/prepare.mjs`,
-  which also renders the 1200x630 social preview with `sharp`.
+- **The pictures are copied from `assets/brand/` at build time** by `site/scripts/prepare.mjs`.
+  The link previews are two committed PNGs, `og-rust.png` (Ferris with the card) and
+  `og-go.png` (the gopher with the card), rendered by `npm run make-og` with headless
+  Chrome; the site uses `og-<sites.current>.png`. No `sharp`.
+- **Search** (maintainer, 2026-12-16): each page has its own search-minded title and
+  description, the home pages have JSON-LD, `og:locale` is `en_US`/`uk_UA`, and
+  `site/theme/route-data.ts` adds the language-dependent tags and an optional
+  `google-site-verification` from the repository variable `GOOGLE_SITE_VERIFICATION`.
+  There is no `robots.txt` (a project site cannot serve one); the sitemap is submitted in
+  Search Console. See ARCHITECTURE.md, "Search and link previews".
 - **The skill is checked by `scripts/check-skill.mjs`** and packed as `monobank-skill.zip` by
   the site build.

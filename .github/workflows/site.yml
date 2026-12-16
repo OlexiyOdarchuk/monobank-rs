@@ -60,6 +60,14 @@ jobs:
       - name: Build
         run: npm run build
         working-directory: site
+        env:
+          # Optional token that proves ownership in Google Search Console (ARCHITECTURE.md,
+          # "Search and link previews"). Unset or empty: no meta tag is written.
+          GOOGLE_SITE_VERIFICATION: ${{ vars.GOOGLE_SITE_VERIFICATION }}
+      - name: The build has the sitemap and the link-preview picture
+        run: |
+          test -f site/dist/sitemap-index.xml
+          test -f site/dist/og-rust.png
       - name: The zip of the Agent Skill holds the skill
         run: |
           unzip -l site/dist/monobank-skill.zip | grep -q 'monobank/SKILL.md'

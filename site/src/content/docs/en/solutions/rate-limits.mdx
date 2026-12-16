@@ -1,8 +1,9 @@
 ---
-title: Rate limits
-description: "The limits the bank enforces, how each was learned, and how to share one client and one limiter so you wait instead of failing."
+title: "monobank API rate limits and how to respect them"
+description: "The monobank API rate limits we know, with sources and dates, and how to share one client and one limiter so your Rust program waits instead of getting 429."
 sidebar:
   order: 2
+  label: "Rate limits"
 counterpart: solutions/rate-limits
 ---
 
@@ -57,7 +58,7 @@ Rules that matter:
   is next used; there is no background task.
 - **It never fails.** A limiter of your own can (`Error::RateLimiter`); then nothing is sent.
 
-## Share the client
+## Share one client and one limiter
 
 A client is cheap to clone and `Send + Sync + 'static`. Clones share the connection pool and
 the **limiter**. So:
@@ -81,7 +82,7 @@ merchants, say) works, and the SDK is built for it. Inside the SDK concurrency a
 where it helps: webhook handlers serve requests in parallel, and refreshes of the bank's
 key are coalesced.
 
-## Also keep what you read
+## Cache what you read
 
 The cheapest call is the one you do not make. Rates for 5 minutes, client info until you
 have a reason to read it again, the long id of a jar for ever. See

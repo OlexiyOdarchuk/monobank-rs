@@ -28,6 +28,7 @@ export default defineConfig({
       ],
       editLink: { baseUrl: 'https://github.com/OlexiyOdarchuk/monobank-rs/edit/main/site/' },
       customCss: ['./theme/tokens.css', './theme/starlight.css'],
+      routeMiddleware: './theme/route-data.ts',
       components: {
         SiteTitle: './theme/SiteTitle.astro',
         LanguageSelect: './theme/LanguageLink.astro',
@@ -54,11 +55,11 @@ export default defineConfig({
         },
       },
       head: [
-        { tag: 'meta', attrs: { property: 'og:image', content: `${here.origin}${here.base}og.png` } },
+        { tag: 'meta', attrs: { property: 'og:image', content: `${here.origin}${here.base}og-${sites.current}.png` } },
         { tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
         { tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
         { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' } },
-        { tag: 'meta', attrs: { name: 'twitter:image', content: `${here.origin}${here.base}og.png` } },
+        { tag: 'meta', attrs: { name: 'twitter:image', content: `${here.origin}${here.base}og-${sites.current}.png` } },
       ],
       sidebar: [
         {

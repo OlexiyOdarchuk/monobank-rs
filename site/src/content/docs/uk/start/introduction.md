@@ -1,8 +1,9 @@
 ---
-title: Вступ
-description: "Що охоплює SDK, який feature за що відповідає і як він пов'язаний із Go SDK."
+title: "Rust SDK для API монобанк: огляд"
+description: "Що охоплює Rust SDK для API монобанк (monobank): один крейт із feature на кожен API, типи для грошей, повторні спроби, ліміти запитів і зв'язок із Go SDK."
 sidebar:
   order: 1
+  label: "Вступ"
 counterpart: start/introduction
 ---
 
@@ -45,7 +46,7 @@ Currency, Mcc, Secret, RetryPolicy, IntervalLimiter, ...}`, а весь моду
 Якщо не знаєте, який з API банку вам потрібен, почніть зі сторінки
 [Який API обрати](/monobank-rs/uk/start/choosing-an-api/).
 
-## Що ви отримуєте
+## Що SDK бере на себе
 
 - **Один тип помилки** для кожного виклику і допоміжні методи, що підказують, що робити:
   `is_rate_limited()`, `is_unauthorized()`, `is_edge_block()`.
@@ -62,14 +63,14 @@ Currency, Mcc, Secret, RetryPolicy, IntervalLimiter, ...}`, а весь моду
 - **Невідомі значення не ламають розбір.** Статус чи поле, яке банк додасть завтра, дійде до
   вас як `Unknown(..)`, а не як помилка розбору о третій ночі.
 
-## Довідник API
+## Довідник API на docs.rs
 
 Цей сайт пояснює, як щось робити. Довідник кожного типу й методу генерується з коду, тому
 не може розійтися з ним, і тут його не скопійовано. Він лежить на
 [docs.rs](https://docs.rs/monobank); без мережі той самий довідник збере
 `cargo doc --open`.
 
-## Go SDK
+## Версія для Go: go-monobank-sdk
 
 Такий самий проєкт існує для Go: [go-monobank-sdk](https://github.com/OlexiyOdarchuk/go-monobank-sdk).
 Rust SDK — його переписування, а не портування. Як вони пов'язані, розповідає

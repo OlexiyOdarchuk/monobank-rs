@@ -26,6 +26,8 @@ export const collections = {
         'sdkSwitch.goTitle': z.string().optional(),
         'languageLink.label': z.string().optional(),
         'languageLink.title': z.string().optional(),
+        // The alt text of the link-preview picture (og:image:alt).
+        ogImageAlt: z.string().optional(),
       }),
     }),
   }),

@@ -617,11 +617,32 @@ Starlight's):
 | `astro`, `@astrojs/starlight` | The site generator and the documentation theme: sidebar, search (Pagefind, in the browser), i18n, dark mode, code blocks. |
 | `starlight-links-validator` | Fails the build on a broken internal link or anchor. |
 | `starlight-llms-txt` | Generates `llms.txt`, `llms-full.txt` and `llms-small.txt` from the pages. |
-| `sharp` | Renders the social preview PNG from the SVG at build time (and is Astro's image service). |
 
 The pictures are the SVGs of `assets/brand/` (credits in `assets/brand/CREDITS.md`, shown
-on the About page); `site/scripts/prepare.mjs` copies them and makes the PNG on every
-build, so the site holds no second copy.
+on the About page); `site/scripts/prepare.mjs` copies them on every build, so the site
+holds no second copy. The link-preview pictures `site/public/og-rust.png` and `og-go.png`
+(1200x630: the character holding the card, the name, one line) are rendered from the same
+SVGs with headless Chrome by `npm run make-og` and committed, because chats and social
+networks do not read SVG; the site picks `og-<sites.current>.png`.
+
+### Search and link previews
+
+- Every page has its own title and description (120 to 160 characters, written for what a
+  person searches: the API and the task), one `h1`, and headings that say what the section
+  covers. The sidebar keeps the short names (`sidebar.label`).
+- Starlight writes the canonical URL, the `hreflang` alternates for `en` and `uk` with
+  `x-default`, `og:title`, `og:description`, `og:site_name` and the sitemap link from `site`,
+  `locales` and the front matter; `sitemap-index.xml` is built in `dist/`. We add
+  (`site/theme/route-data.ts`) `og:locale` as `en_US`/`uk_UA` with the other as
+  `og:locale:alternate`, and `og:image:alt` and `twitter:image:alt` from the `ogImageAlt`
+  string of the i18n files. The home pages carry JSON-LD (`SoftwareSourceCode`) in their
+  front matter.
+- A project site at `/monobank-rs/` cannot serve `robots.txt` (only the domain root can),
+  so there is none. The sitemap (`https://olexiyodarchuk.github.io/monobank-rs/sitemap-index.xml`)
+  is submitted by hand in Google Search Console. To prove ownership there, set the
+  repository variable `GOOGLE_SITE_VERIFICATION` to the token Search Console gives; `site.yml`
+  passes it into the build and the pages then carry
+  `<meta name="google-site-verification">`. Unset or empty, nothing is written.
 
 ## Tooling
 

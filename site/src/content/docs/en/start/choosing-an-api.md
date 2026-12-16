@@ -1,8 +1,9 @@
 ---
-title: Choosing an API
-description: "Which of the bank's APIs fits your task, what each one needs from the bank, and which feature has it."
+title: "Which monobank API to use"
+description: "Which monobank API fits your task: public rates and jars, the personal API, acquiring, providers, corp-api, installments or Open Banking, and what each needs."
 sidebar:
   order: 3
+  label: "Choosing an API"
 counterpart: start/choosing-an-api
 ---
 
@@ -24,7 +25,7 @@ you want to do, then by what the bank gives you.
 A feature is turned on with `cargo add monobank --features <name>`; `personal` is on by
 default.
 
-## A few rules of thumb
+## Rules of thumb for choosing a monobank API
 
 - **Rates and jars need no agreement.** Start there.
 - **The personal API is for one person: you.** A token reads only the accounts of the

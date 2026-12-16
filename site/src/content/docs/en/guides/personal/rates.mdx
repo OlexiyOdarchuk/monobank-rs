@@ -1,8 +1,9 @@
 ---
-title: Currency rates and conversion
-description: "Read the bank's exchange rates, convert amounts exactly, and stay inside the bank's 5-minute update window."
+title: "monobank exchange rates API in Rust"
+description: "Read the monobank exchange rate API (/bank/currency) in Rust: cache rates for the 5-minute update window, convert amounts exactly and handle 429 or blocks."
 sidebar:
   order: 1
+  label: "Currency rates and conversion"
 counterpart: guides/personal/rates
 ---
 
@@ -27,7 +28,7 @@ currency B:
 So the rule for your program is: **ask once, keep the answer for 5 minutes, serve
 everybody from it.**
 
-## Keep the rates
+## Cache the rates
 
 The cache uses `tokio::sync::Mutex`, so turn on the `sync` feature of tokio
 (`cargo add tokio --features sync,time`).
@@ -47,7 +48,7 @@ Put one of these in your application state (an `Arc<RateCache>`), not one per re
 If a bug makes some loop ask for rates too often, the client now waits instead of
 spending your allowance. See [Rate limits](/monobank-rs/en/solutions/rate-limits/).
 
-## Read a rate
+## Read one rate
 
 <Example example="monobank/rates#fetch" />
 
@@ -55,7 +56,7 @@ spending your allowance. See [Rate limits](/monobank-rs/en/solutions/rate-limits
 They are the only floats in the SDK. Do not do arithmetic with them. Convert with
 `Rates::convert`.
 
-## Convert exactly
+## Convert amounts exactly
 
 <Example example="monobank/rates#convert" />
 
@@ -75,7 +76,7 @@ fraction of integers, and the result is **rounded once**, at the end, to the nea
 unit, halves away from zero. Rates are per major unit, so the decimals of both currencies
 count: 100 yen (no decimals) at 0.2824 is 28.24 hryvnias.
 
-## When it fails
+## Errors and what to do about each
 
 | What | You see | What to do |
 |---|---|---|

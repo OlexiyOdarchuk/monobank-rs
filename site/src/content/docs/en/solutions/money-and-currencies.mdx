@@ -1,8 +1,9 @@
 ---
-title: Money and currencies
-description: "Why amounts are whole minor units, how to read and add them without floats, and what to know about currencies and merchant categories."
+title: "Money and currencies in the monobank API"
+description: "Why monobank amounts are whole minor units, how to read, add and convert money in Rust without floats, and what to know about ISO 4217 currencies and MCC codes."
 sidebar:
   order: 3
+  label: "Money and currencies"
 counterpart: solutions/money-and-currencies
 ---
 
@@ -16,7 +17,7 @@ the rest of this part is `monobank::types`.
 
 **The rule: money is `Money`, an integer count of minor units with a currency. Never an `f64`.**
 
-## Minor units
+## Amounts are whole minor units
 
 <Example example="monobank/money#minor_units" />
 
@@ -53,7 +54,7 @@ may send one, so decoding never fails on an unfamiliar currency. Codes ISO has w
 since 2017 stay as `#[deprecated]` constants, so old statements still decode. `Currency`
 reads `"UAH"` and `"980"` alike where an API sends text (corp-api does).
 
-## Totals without surprises
+## Add and total money safely
 
 <Example example="monobank/money#totals" />
 
@@ -73,7 +74,7 @@ Which currency an amount is in depends on the field; see
 [Statements](/monobank-rs/en/guides/personal/statements/). In short: `currencyCode` is the
 operation's currency, and `amount` and `balance` are in the account's.
 
-## Merchant categories
+## Merchant categories (MCC)
 
 A statement row has an `mcc`, the code of the merchant's business. `Mcc::category()` puts it
 into a `Category` for reports ("groceries", "fuel", "restaurants") instead of hundreds of codes.
@@ -86,7 +87,7 @@ needs a wildcard arm. Single codes are matched before the ranges that contain th
 stores (5411) are `Groceries`, not `Retail`. Any number is accepted as an `Mcc`; the bank
 sends codes outside the standard.
 
-## Time
+## Time and dates
 
 Unix seconds from the bank become `jiff::Timestamp`; dates become `jiff::civil::Date`.
 Where an API speaks local time, it is `Europe/Kyiv`.

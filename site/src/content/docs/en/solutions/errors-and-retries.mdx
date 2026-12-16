@@ -1,8 +1,9 @@
 ---
-title: Errors and retries
-description: "What each error means, what the SDK already retries by itself, and what you should do about the rest."
+title: "monobank API errors and retries in Rust"
+description: "What each monobank-rs error means, what the SDK retries on its own, why a payment is never repeated, and how to handle 429, 5xx and edge blocks from the bank."
 sidebar:
   order: 1
+  label: "Errors and retries"
 counterpart: solutions/errors-and-retries
 ---
 
@@ -18,7 +19,7 @@ a response body or personal data; they hold the method, the route as the bank's 
 it (`/personal/statement/{account}/{from}/{to}`, no ids), and the status. The body is
 there for debugging only, behind `ApiError::body()`, and may hold personal data.
 
-## What each variant means
+## What each Error variant means
 
 | Variant | What happened | What to do |
 |---|---|---|
@@ -32,7 +33,7 @@ there for debugging only, behind `ApiError::body()`, and may hold personal data.
 | `RateLimiter`, `Deduper` | Your own limiter or webhook deduper failed (its store is down). | See its error. A request refused by the limiter was not sent. |
 | `PageOverflow` | A statement stream met 500 or more rows in one second. | See [Statements](/monobank-rs/en/guides/personal/statements/). |
 
-## What to ask an `ApiError`
+## Reading an `ApiError`
 
 | Method | Meaning |
 |---|---|
@@ -78,7 +79,7 @@ so those retries usually get 429 again and the call fails with the last one. Ret
 keep you inside a limit; a [rate limiter](/monobank-rs/en/solutions/rate-limits/) does.
 :::
 
-## Calls that must not be done twice
+## Payments and calls that must not be repeated
 
 For a payment or another call that changes something at the bank:
 

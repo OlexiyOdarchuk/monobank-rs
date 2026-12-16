@@ -1,8 +1,9 @@
 ---
-title: Client info and accounts
-description: "Read your name, accounts, balances and jars with a personal token, and find the account you mean."
+title: "monobank API: client info, accounts and webhook"
+description: "Read monobank client info with a personal token in Rust: accounts, balances, jars, IBANs, finding an account and setting a webhook, with limits and failures."
 sidebar:
   order: 3
+  label: "Client info and accounts"
 counterpart: guides/personal/client-info
 ---
 
@@ -15,7 +16,7 @@ A token reads only the accounts of the person who made it. It is as sensitive as
 password: keep it in the environment or a secret store, never in the source, and never in
 logs. The SDK keeps it in a `Secret`, whose `Debug` prints `***`.
 
-## Make the client
+## Create the personal client
 
 <Example example="monobank/client_info#client" />
 
@@ -65,7 +66,7 @@ Do not take `accounts[0]`: the order is the bank's. `ClientInfo` has lookups:
 - **429** (`is_rate_limited()`): called more than once in 60 seconds.
 - Anything else is in [Errors and retries](/monobank-rs/en/solutions/errors-and-retries/).
 
-## Personal data
+## Personal data in the answer
 
 Your name, ids, IBANs and card numbers are in this answer. `Debug` of `ClientInfo`,
 `Account` and the ids masks them (the name to its first letter, an IBAN to the country and
@@ -74,7 +75,7 @@ the last four characters, a card to its last four digits, a webhook URL to its o
 reads the fields and prints them. The example prints each account's kind, currency and
 balance, and nothing that identifies you. Do the same.
 
-## Getting transactions pushed to you
+## Set a webhook to get new transactions pushed to you
 
 `Client::set_webhook(url)` tells the bank to send an event for every new transaction of
 your accounts and jars to `url`. The rules of the bank, as the SDK documents them:

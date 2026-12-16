@@ -4,5 +4,6 @@
   "sdkSwitch.go": "Go",
   "sdkSwitch.goTitle": "Ця сама сторінка для Go SDK",
   "languageLink.label": "Мова",
-  "languageLink.title": "Читати цю сторінку англійською"
+  "languageLink.title": "Читати цю сторінку англійською",
+  "ogImageAlt": "monobank-rs: краб Ферріс тримає чорну платіжну картку"
 }
