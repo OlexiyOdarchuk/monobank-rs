@@ -658,6 +658,15 @@ async fn transport_errors_are_retried_only_when_safe() {
         .unwrap_err();
     assert!(matches!(err, Error::Transport(_)));
     assert_eq!(auth.0.load(Ordering::SeqCst), 1);
+
+    // A DELETE may have been applied before the connection broke.
+    let auth = CountingAuth::default();
+    let err = t
+        .execute::<ClientInfo>(ApiRequest::delete("/x"), &auth)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Transport(_)));
+    assert_eq!(auth.0.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -847,6 +856,14 @@ async fn error_body_over_64_kib_is_classified_by_its_status() {
         .respond_with(ResponseTemplate::new(503).set_body_bytes(page(300 * 1024)))
         .mount(&server)
         .await;
+    // A short JSON object followed by blanks past the limit: the cut at 64 KiB is still
+    // valid JSON, but a body that large is not read for a message.
+    let mut padded = br#"{"errorDescription":"too late"}"#.to_vec();
+    padded.resize(100 * 1024, b' ');
+    Mock::given(path("/padded"))
+        .respond_with(ResponseTemplate::new(400).set_body_raw(padded, "application/json"))
+        .mount(&server)
+        .await;
     let t = transport(&server);
 
     let err = t
@@ -857,6 +874,14 @@ async fn error_body_over_64_kib_is_classified_by_its_status() {
     assert_eq!(api.status(), StatusCode::BAD_REQUEST);
     assert!(api.body().starts_with("PRIVATE-MARKER"));
     assert!(api.body().len() <= 4 * 1024);
+    let err = t
+        .execute::<ClientInfo>(ApiRequest::get("/padded"), &NoAuth)
+        .await
+        .unwrap_err();
+    let api = err.api_error().unwrap();
+    assert_eq!(api.status(), StatusCode::BAD_REQUEST);
+    assert!(api.description().is_none());
+    assert!(api.body().starts_with(r#"{"errorDescription":"too late"}"#));
     // A raised limit is for answers that were asked for, not for error pages.
     let err = t
         .execute::<ClientInfo>(ApiRequest::get("/bad").max_body(1024 * 1024), &NoAuth)
@@ -1037,6 +1062,44 @@ async fn a_huge_announced_length_fails_before_the_body_is_read() {
         stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4294967296\r\n\r\n")
             .unwrap();
+        // No body at all. A client that waits for one hangs until its own 60 s timeout;
+        // one that goes by the announced length answers at once and hangs up.
+        stream
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        let mut buf = [0u8; 16];
+        let client_hung_up = match stream.read(&mut buf) {
+            Ok(n) => n == 0,
+            Err(e) => !matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ),
+        };
+        Seen {
+            written: 0,
+            client_hung_up,
+        }
+    });
+    let started = Instant::now();
+    let err = client_for(&url)
+        .execute_bytes(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap_err();
+    assert_too_large(&err, StatusCode::OK, 8 * 1024 * 1024);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(report(seen).await.client_hung_up);
+}
+
+#[tokio::test]
+async fn a_huge_announced_length_with_a_body_streaming_is_not_read_either() {
+    let (url, seen) = raw_server(|stream| {
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4294967296\r\n\r\n")
+            .unwrap();
         stream_forever(stream, 16 * 1024, STREAM_BUDGET)
     });
     let err = client_for(&url)
@@ -1044,8 +1107,7 @@ async fn a_huge_announced_length_fails_before_the_body_is_read() {
         .await
         .unwrap_err();
     assert_too_large(&err, StatusCode::OK, 8 * 1024 * 1024);
-    // The announced length is already past the limit: no need to read the body to find
-    // out. The server stops writing because the client hung up, not because it ran dry.
+    // The server stops writing because the client hung up, not because it ran dry.
     assert_dropped_early(&report(seen).await, 0);
 }
 

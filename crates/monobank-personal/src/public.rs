@@ -89,6 +89,8 @@ impl PublicClient {
     /// - [`Error::Transport`](crate::Error::Transport): no answer (network, TLS,
     ///   timeout).
     /// - [`Error::Decode`](crate::Error::Decode): the answer is not a rate table.
+    /// - [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the answer is past
+    ///   the size limit the SDK reads (a proxy or a wrong base URL, not the bank).
     ///
     /// # Examples
     ///
@@ -131,6 +133,8 @@ impl PublicClient {
     /// - [`Error::Transport`](crate::Error::Transport): no answer.
     /// - [`Error::Decode`](crate::Error::Decode): the answer has another shape, or its
     ///   `serverPubKey` is not base64 of a valid secp256k1 point.
+    /// - [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the answer is past
+    ///   the size limit the SDK reads (a proxy or a wrong base URL, not the bank).
     ///
     /// # Examples
     ///

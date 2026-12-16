@@ -257,10 +257,14 @@ size, and the limit also counts what a user's HTTP client decompresses.
   answer). A `Content-Length` over the limit fails at once without reading; without one
   (chunked, or a host that lies) the count decides.
 - Past 64 KiB of an error answer: the first 64 KiB are kept (of which `ApiError::body`
-  shows 4 KiB), no message is parsed from it, and the answer is classified by its
-  status as always, so a 502 behind a huge page is still retried.
-- In both cases the rest is not read, and the response is dropped: hyper closes a
-  connection whose body was not read to its end, so it does not go back to the pool.
+  shows 4 KiB), and the answer is classified by its status as always, so a 502 behind a
+  huge page is still retried. No message is parsed from a body of 64 KiB or more (the
+  transport cannot tell exactly 64 KiB from a cut one, and no bank writes one so large).
+- In both cases the rest is not read, and the response is dropped, which discards it:
+  on HTTP/1.1 hyper closes a connection whose body was not read to its end, so it does
+  not go back to the pool; on HTTP/2 the stream is reset (`RST_STREAM`) and the
+  connection stays pooled. Memory stays bounded either way: flow control limits what
+  the host can send before the reset arrives.
 
 ### Retries and rate limits
 
@@ -459,7 +463,7 @@ Rust package (service provider, config section, webhook routes) is its own issue
 | 429 | Retried with backoff if allowed; else `ApiError` with `retry_after`. |
 | Edge 403 (HTML) | `is_edge_block()`, never retried. |
 | Response not JSON / new shape | `Error::Decode` with the truncated body; unknown enum values never fail. |
-| Success body past the limit (8 MiB, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops, the connection is dropped, not retried. |
+| Success body past the limit (8 MiB, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops and the rest is discarded (HTTP/1.1 closes the connection, HTTP/2 resets the stream), not retried. |
 | Error body past 64 KiB | The first 64 KiB are kept, no message is parsed; classified by status as usual (a 5xx is still retried if allowed). |
 | DELETE answered 502, 504 or with no answer | Attempted once: `Error::Api` or `Error::Transport` is returned, and the caller checks the object. A crate may opt an endpoint into retries. |
 | Bank key rotated | Key cache refreshes once, then verifies again. |

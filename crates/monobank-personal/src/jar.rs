@@ -451,6 +451,8 @@ impl JarClient {
     /// - [`Error::InvalidRequest`]: `id` is empty, `.` or `..`; nothing was sent.
     /// - [`Error::Transport`]: no answer.
     /// - [`Error::Decode`]: the answer has another shape.
+    /// - [`Error::ResponseTooLarge`]: the answer is past the size limit the SDK reads (a
+    ///   proxy or a wrong base URL, not the bank).
     #[doc(alias = "/bank/jar/{longJarId}")]
     #[doc(alias = "/bank/jar")]
     pub async fn by_long_id(&self, id: &LongJarId) -> Result<Jar> {
@@ -482,6 +484,8 @@ impl JarClient {
     /// - [`Error::InvalidRequest`]: `id` is empty; nothing was sent.
     /// - [`Error::Transport`]: no answer.
     /// - [`Error::Decode`]: the answer has another shape.
+    /// - [`Error::ResponseTooLarge`]: the answer is past the size limit the SDK reads (a
+    ///   proxy or a wrong base URL, not the bank).
     #[doc(alias = "/api/handler")]
     #[doc(alias = "send.monobank.ua")]
     pub async fn by_short_id(&self, id: &ShortJarId) -> Result<JarPage> {

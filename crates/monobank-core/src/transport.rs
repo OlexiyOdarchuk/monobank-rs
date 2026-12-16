@@ -181,8 +181,8 @@ impl Transport {
     ///
     /// The body is read in pieces and only up to a limit: 8 MiB for an expected
     /// status unless the request sets [`max_body`](ApiRequest::max_body), 64 KiB for
-    /// any other. A body past the limit is not read to its end and the connection is
-    /// dropped.
+    /// any other. A body past the limit is not read to its end: the SDK stops and
+    /// discards the rest (HTTP/1.1 closes the connection, HTTP/2 resets the stream).
     ///
     /// # Errors
     ///
@@ -326,8 +326,10 @@ impl Transport {
                     body: read.body,
                 }));
             }
-            // An error body that was cut at the limit is not parsed (it is not JSON any
-            // more); the status classifies it, as it does for any other.
+            // An error body that was cut at the limit is not parsed for a message: it may
+            // still be valid JSON (a short object followed by blanks), so `from_response`
+            // skips every body that reaches the limit. The status classifies it, as it
+            // does for any other.
             let error = ApiError::from_response(
                 method.clone(),
                 route,
@@ -360,8 +362,8 @@ struct CappedBody {
 }
 
 /// Reads the body piece by piece and stops as soon as it is past `limit`. The response
-/// is dropped on return, and a connection with an unread body is closed, not returned
-/// to the pool.
+/// is dropped on return, which discards the rest: HTTP/1.1 closes a connection whose
+/// body was not read to its end, HTTP/2 resets the stream and keeps the connection.
 ///
 /// The limit is on what the SDK holds, so it also counts a body the HTTP client
 /// decompresses (a client the user passed in may), not only what travels.

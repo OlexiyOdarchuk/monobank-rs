@@ -195,8 +195,8 @@ impl ApiRequest {
     /// returns a document (installment PDFs) sets what it needs.
     ///
     /// Past the limit the call fails with [`Error::ResponseTooLarge`], without the
-    /// rest of the body being read, and the connection is dropped. An error answer has
-    /// its own fixed limit of 64 KiB, whatever this says.
+    /// rest of the body being read (HTTP/1.1 closes the connection, HTTP/2 resets the
+    /// stream). An error answer has its own fixed limit of 64 KiB, whatever this says.
     pub fn max_body(mut self, bytes: usize) -> Self {
         self.max_body = Some(bytes);
         self
