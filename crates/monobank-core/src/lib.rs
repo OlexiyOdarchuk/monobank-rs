@@ -22,7 +22,11 @@
 //! 3. The request is sent with the credentials, and repeated after a temporary failure
 //!    if it is safe to repeat ([`RetryPolicy`] has the rules). Credentials are computed
 //!    again for each attempt, so signatures stay fresh.
-//! 4. A status the call does not expect becomes [`Error::Api`]; a body that does not
+//! 4. The answer is read up to a limit (8 MiB, 64 KiB for an error status; a call that
+//!    returns documents raises it): past it the SDK stops reading, drops the connection
+//!    and returns [`Error::ResponseTooLarge`] for an answer that was asked for, so a proxy
+//!    or a wrong base URL cannot fill the memory.
+//! 5. A status the call does not expect becomes [`Error::Api`]; a body that does not
 //!    match becomes [`Error::Decode`].
 //!
 //! Nothing runs in the background: dropping the future of a call cancels it. Calls need

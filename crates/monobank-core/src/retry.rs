@@ -12,11 +12,14 @@ use crate::error::{Error, Result};
 ///
 /// A request is repeated only if **both** hold:
 ///
-/// 1. It cannot do the work twice: a read (`GET`, `HEAD`, `DELETE`), a call with an
+/// 1. It cannot do the work twice: a read (`GET`, `HEAD`), a call with an
 ///    [`IdempotencyKey`](crate::IdempotencyKey), or a call the API crate documents as
 ///    idempotent. A `POST` that creates something (an invoice, a payment) without a key
 ///    is never repeated: a 502 can arrive after the bank already did the work, and a
-///    second request would do it again.
+///    second request would do it again. The same goes for a `DELETE`, unless the API
+///    crate knows that repeating one is harmless: a 502 that comes after the bank
+///    deleted the object would otherwise be followed by a 404 ("already cancelled"),
+///    and the call would fail although it worked.
 /// 2. The failure is temporary: no answer at all (connect error, timeout, broken
 ///    connection), or HTTP 429, 500, 502, 503, 504. Other statuses are answers, not
 ///    accidents, and come back as [`Error::Api`](crate::Error::Api) at once. A 403 from the
