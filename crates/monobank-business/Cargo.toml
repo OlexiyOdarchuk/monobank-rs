@@ -10,7 +10,27 @@ keywords.workspace = true
 categories.workspace = true
 readme = "README.md"
 
+[features]
+default = ["rustls"]
+rustls = ["monobank-core/rustls"]
+native-tls = ["monobank-core/native-tls"]
+
 [dependencies]
+monobank-core = { workspace = true }
+monobank-types = { workspace = true, features = ["serde"] }
+serde = { workspace = true }
+# `raw_value`: balances are decimal JSON numbers, read from their text, never via f64.
+serde_json = { workspace = true, features = ["raw_value"] }
+jiff = { workspace = true }
+futures-util = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+wiremock = { workspace = true }
+proptest = { workspace = true }
+# The examples in the docs are written as users write them, through the facade. A path
+# without a version: cargo drops it when the crate is published.
+monobank = { path = "../monobank", default-features = false, features = ["business", "rustls"] }
 
 [lints]
 workspace = true

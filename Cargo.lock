@@ -1111,6 +1111,7 @@ version = "0.0.0"
 dependencies = [
  "futures-util",
  "monobank-acquiring",
+ "monobank-business",
  "monobank-core",
  "monobank-installment",
  "monobank-personal",
@@ -1140,6 +1141,18 @@ dependencies = [
 [[package]]
 name = "monobank-business"
 version = "0.0.0"
+dependencies = [
+ "futures-util",
+ "jiff",
+ "monobank",
+ "monobank-core",
+ "monobank-types",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wiremock",
+]
 
 [[package]]
 name = "monobank-core"

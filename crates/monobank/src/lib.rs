@@ -7,6 +7,7 @@
 //! | `personal` (default) | [`personal`] | Personal Open API: rates, jars, client info, statements, webhooks |
 //! | `acquiring` | [`acquiring`] | Internet acquiring: invoices, refunds, wallets, subscriptions, QR, POS, webhooks |
 //! | `installment` | [`installment`] | Покупка частинами: installment orders, QR carts, guarantee letters, signed callbacks |
+//! | `business` | [`business`] | corp-api for companies: accounts, statements, payments, salary, payslips |
 //!
 //! ```sh
 //! cargo add monobank                        # personal
@@ -122,3 +123,18 @@ pub use monobank_acquiring as acquiring;
 /// ```
 #[cfg(feature = "installment")]
 pub use monobank_installment as installment;
+
+/// corp-api for legal entities (`corp-api.monobank.ua`): accounts and balances,
+/// statements, payments, salary contacts and registries, payslips, the payment webhook.
+///
+/// ```no_run
+/// # async fn run() -> monobank::Result<()> {
+/// let client = monobank::business::Client::new("company token");
+/// for account in client.accounts().await? {
+///     println!("{:?} {} {}", account.iban, account.balance, account.currency);
+/// }
+/// # Ok(())
+/// # }
+/// ```
+#[cfg(feature = "business")]
+pub use monobank_business as business;

@@ -1,0 +1,1460 @@
+//! Salary: the contacts of the people the company pays, and salary registries (one
+//! call, or in batches of up to 1000 people).
+
+use std::fmt;
+
+use futures_util::Stream;
+use jiff::Timestamp;
+use jiff::civil::Date;
+use monobank_core::{ApiRequest, IdempotencyKey, Result, RetryClass, id_type};
+use monobank_types::{Currency, Money};
+use serde::{Deserialize, Serialize, Serializer};
+
+use crate::client::{Client, require_uuid_key};
+use crate::common::{
+    CardNumber, DocumentType, Iban, Inn, MaskedPan, Page, PersonId, invalid, is_uuid, lenient_time,
+    require_text,
+};
+use crate::pages;
+use crate::payments::check_amount;
+use crate::redact::{Initial, Redacted, initial_opt, redact_opt};
+
+const CONTACTS: &str = "/ext/v1/salary-contacts";
+const CONTACTS_SEARCH: &str = "/ext/v1/salary-contacts/search";
+const CONTACT: &str = "/ext/v1/salary-contacts/{id}";
+const CONTACTS_BATCH: &str = "/ext/v1/salary-contacts/batch";
+const REGISTRIES: &str = "/ext/v1/payments/salary/registries";
+const REGISTRY_TYPES: &str = "/ext/v1/payments/salary/registries/types";
+const REGISTRY_STATUS: &str = "/ext/v1/payments/salary/registries/{id}/status";
+const BATCH: &str = "/ext/v2/payments/salary/registries";
+const FINALIZE: &str = "/ext/v2/payments/salary/registries/finalize";
+const RECIPIENTS_SEARCH: &str = "/ext/v2/payments/salary/registries/recipients/search";
+
+/// The most recipients one batch may have (`maxItems` of the spec). A registry holds
+/// up to 100 000 in all.
+pub const MAX_BATCH_RECIPIENTS: usize = 1000;
+
+id_type! {
+    /// The id of a salary contact (`id`, a UUID).
+    #[doc(alias = "id")]
+    pub struct SalaryContactId;
+}
+
+id_type! {
+    /// The id of a salary registry (`id`, `registryId`, a UUID).
+    #[doc(alias = "registryId")]
+    pub struct SalaryRegistryId;
+}
+
+id_type! {
+    /// Your reference of a registry uploaded in batches (`registryReference`): unique
+    /// within the company, the same in every batch of one registry.
+    #[doc(alias = "registryReference")]
+    pub struct RegistryReference;
+}
+
+id_type! {
+    /// A type of salary registry (`salaryRegistryType`, `alias`), such as
+    /// `SALARY_ADVANCE`; [`Client::salary_registry_types`] lists them.
+    #[doc(alias = "salaryRegistryType")]
+    #[doc(alias = "alias")]
+    pub struct RegistryTypeAlias;
+}
+
+id_type! {
+    /// The id of one row of a salary registry (`id` of a found recipient).
+    pub struct RegistryRowId;
+}
+
+/// Refuses an id the spec types as a UUID when it is not one. Besides a clearer error
+/// than the bank's 400, it keeps a value such as `search` or `batch` from turning
+/// `/ext/v1/salary-contacts/{id}` into another endpoint.
+fn require_uuid(value: &str, what: &'static str) -> Result<()> {
+    if is_uuid(value) {
+        Ok(())
+    } else {
+        Err(invalid(what))
+    }
+}
+
+/// A salary contact: a person the company pays (`SalaryContactResponse`).
+///
+/// `Debug` shows the id and the first letter of the name only.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "SalaryContactResponse")]
+pub struct SalaryContact {
+    /// The contact's id (`id`).
+    pub id: SalaryContactId,
+    /// The person's id in the bank (`leClientID`).
+    #[serde(
+        rename = "leClientID",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub le_client_id: Option<i64>,
+    /// The full name (`fullName`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_name: Option<String>,
+    /// The tax number (`inn`), when no document is given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inn: Option<Inn>,
+    /// The document's kind (`documentType`), when there is no tax number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_type: Option<DocumentType>,
+    /// The document's number (`documentNumber`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_number: Option<String>,
+    /// The document's series (`documentSeries`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_series: Option<String>,
+    /// The account salary goes to (`iban`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iban: Option<Iban>,
+    /// The card, masked by the bank (`pan`, such as `4444****18`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pan: Option<MaskedPan>,
+}
+
+impl fmt::Debug for SalaryContact {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SalaryContact")
+            .field("id", &self.id)
+            .field("le_client_id", &redact_opt(self.le_client_id.as_ref()))
+            .field("full_name", &initial_opt(self.full_name.as_ref()))
+            .field("inn", &self.inn)
+            .field("document_type", &self.document_type)
+            .field(
+                "document_number",
+                &redact_opt(self.document_number.as_ref()),
+            )
+            .field(
+                "document_series",
+                &redact_opt(self.document_series.as_ref()),
+            )
+            .field("iban", &self.iban)
+            .field("pan", &self.pan)
+            .finish()
+    }
+}
+
+/// A page of contacts (`SalaryContactPageResponse`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "SalaryContactPageResponse")]
+pub struct SalaryContactPage {
+    /// Whether there is a next page (`hasMore`).
+    #[serde(default)]
+    pub has_more: bool,
+    /// The contacts (`contacts`).
+    #[serde(default)]
+    pub contacts: Vec<SalaryContact>,
+}
+
+/// A contact to add with [`Client::create_salary_contact`] (`SalaryContactRequest`).
+///
+/// `Debug` hides the names, the tax number or document, and the card.
+///
+/// ```
+/// use monobank::business::salary::NewSalaryContact;
+/// use monobank::business::{Iban, Inn};
+///
+/// let contact = NewSalaryContact::new("Петренко", "Петро", Inn::new("3096889974").into())
+///     .middle_name("Петрович")
+///     .iban(Iban::new("UA293220010000026000000000001"));
+/// # let _ = contact;
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+#[must_use]
+#[doc(alias = "SalaryContactRequest")]
+pub struct NewSalaryContact {
+    last_name: String,
+    first_name: String,
+    middle_name: Option<String>,
+    person: PersonId,
+    iban: Option<Iban>,
+    pan: Option<CardNumber>,
+}
+
+impl NewSalaryContact {
+    /// A person by last name (`lastName`), first name (`firstName`) and tax number or
+    /// document.
+    pub fn new(
+        last_name: impl Into<String>,
+        first_name: impl Into<String>,
+        person: PersonId,
+    ) -> Self {
+        Self {
+            last_name: last_name.into(),
+            first_name: first_name.into(),
+            middle_name: None,
+            person,
+            iban: None,
+            pan: None,
+        }
+    }
+
+    /// The patronymic (`middleName`).
+    pub fn middle_name(mut self, name: impl Into<String>) -> Self {
+        self.middle_name = Some(name.into());
+        self
+    }
+
+    /// The account to pay to (`iban`).
+    pub fn iban(mut self, iban: Iban) -> Self {
+        self.iban = Some(iban);
+        self
+    }
+
+    /// The card to pay to (`pan`).
+    pub fn pan(mut self, card: CardNumber) -> Self {
+        self.pan = Some(card);
+        self
+    }
+}
+
+impl fmt::Debug for NewSalaryContact {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NewSalaryContact")
+            .field("last_name", &Initial(&self.last_name))
+            .field("first_name", &Initial(&self.first_name))
+            .field("middle_name", &initial_opt(self.middle_name.as_ref()))
+            .field("person", &self.person)
+            .field("iban", &self.iban)
+            .field("pan", &self.pan)
+            .finish()
+    }
+}
+
+impl Serialize for NewSalaryContact {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire<'a> {
+            first_name: &'a str,
+            last_name: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            middle_name: Option<&'a str>,
+            #[serde(flatten)]
+            person: &'a PersonId,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            iban: Option<&'a Iban>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pan: Option<&'a CardNumber>,
+        }
+        Wire {
+            first_name: &self.first_name,
+            last_name: &self.last_name,
+            middle_name: self.middle_name.as_deref(),
+            person: &self.person,
+            iban: self.iban.as_ref(),
+            pan: self.pan.as_ref(),
+        }
+        .serialize(serializer)
+    }
+}
+
+/// One person in a salary registry (`SalaryRecipientModel`,
+/// `SalaryRegistryBatchRecipientModel`).
+///
+/// `Debug` hides the name, the tax number or document, and the purpose.
+///
+/// ```
+/// use monobank::business::salary::SalaryRecipient;
+/// use monobank::business::{Iban, Inn};
+/// use monobank::{Currency, Money};
+///
+/// let row = SalaryRecipient::new(
+///     Inn::new("2962300713").into(),
+///     Iban::new("UA463220010000026005233566002"),
+///     Money::new(25_000_00, Currency::UAH),
+/// )
+/// .full_name("Іваненко Іван Іванович")
+/// .additional_purpose(" за жовтень 2026");
+/// # let _ = row;
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+#[must_use]
+#[doc(alias = "SalaryRecipientModel")]
+#[doc(alias = "SalaryRegistryBatchRecipientModel")]
+pub struct SalaryRecipient {
+    person: PersonId,
+    iban: Iban,
+    amount: Money,
+    full_name: Option<String>,
+    additional_purpose: Option<String>,
+}
+
+impl SalaryRecipient {
+    /// `amount` to the account `iban` of a person known by tax number or document.
+    ///
+    /// The amount must be in hryvnias (the registry has no currency field; the spec
+    /// says kopiyky) and 1 to 10 000 000 000 kopiyky; the call refuses others before
+    /// sending.
+    pub fn new(person: PersonId, iban: Iban, amount: Money) -> Self {
+        Self {
+            person,
+            iban,
+            amount,
+            full_name: None,
+            additional_purpose: None,
+        }
+    }
+
+    /// The full name (`fullName`): required by
+    /// [`Client::create_salary_registry`], optional in batches.
+    pub fn full_name(mut self, name: impl Into<String>) -> Self {
+        self.full_name = Some(name.into());
+        self
+    }
+
+    /// Text added to the registry's payment purpose for this person
+    /// (`additionalPurpose`), as is, with no separator: start it with a space if one
+    /// is needed.
+    ///
+    /// Only registry types with
+    /// [`additional_purpose_allowed`](SalaryRegistryType::additional_purpose_allowed)
+    /// take it; otherwise the whole request is refused with 400
+    /// [`SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED`](crate::error_code::SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED).
+    /// Allowed: Latin and Cyrillic letters (ґ, є, і, ї too), digits, space, ASCII
+    /// punctuation and `№`; the whole purpose with it at most 420 characters. Text
+    /// outside that marks this person's row as an error.
+    pub fn additional_purpose(mut self, text: impl Into<String>) -> Self {
+        self.additional_purpose = Some(text.into());
+        self
+    }
+
+    fn check(&self) -> Result<()> {
+        self.person.check()?;
+        require_text(self.iban.as_str(), "a recipient's IBAN is empty")?;
+        if self.amount.currency() != Currency::UAH {
+            return Err(invalid(
+                "salary amounts are in hryvnias (kopiyky on the wire): use Currency::UAH",
+            ));
+        }
+        check_amount(self.amount.minor())
+    }
+}
+
+impl fmt::Debug for SalaryRecipient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SalaryRecipient")
+            .field("person", &self.person)
+            .field("iban", &self.iban)
+            .field("amount", &Redacted)
+            .field("full_name", &initial_opt(self.full_name.as_ref()))
+            .field(
+                "additional_purpose",
+                &redact_opt(self.additional_purpose.as_ref()),
+            )
+            .finish()
+    }
+}
+
+impl Serialize for SalaryRecipient {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            full_name: Option<&'a str>,
+            #[serde(flatten)]
+            person: &'a PersonId,
+            iban: &'a Iban,
+            amount: i64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            additional_purpose: Option<&'a str>,
+        }
+        Wire {
+            full_name: self.full_name.as_deref(),
+            person: &self.person,
+            iban: &self.iban,
+            amount: self.amount.minor(),
+            additional_purpose: self.additional_purpose.as_deref(),
+        }
+        .serialize(serializer)
+    }
+}
+
+/// A salary registry to create in one call with [`Client::create_salary_registry`]
+/// (`CreateSalaryRegistryRequest`).
+///
+/// ```
+/// use jiff::civil::date;
+/// use monobank::business::salary::{RegistryTypeAlias, SalaryRecipient, SalaryRegistryRequest};
+/// use monobank::business::{Iban, Inn};
+/// use monobank::{Currency, Money};
+///
+/// let registry = SalaryRegistryRequest::new(
+///     "Заробітна плата за серпень 2025",
+///     Iban::new("UA293220010000026000000000001"),
+///     RegistryTypeAlias::new("salary"),
+///     date(2025, 8, 1),
+///     date(2025, 8, 31),
+///     vec![
+///         SalaryRecipient::new(
+///             Inn::new("3096889974").into(),
+///             Iban::new("UA213223130000026007233566001"),
+///             Money::new(30_000_00, Currency::UAH),
+///         )
+///         .full_name("Петренко Петро Петрович"),
+///     ],
+/// );
+/// # let _ = registry;
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[must_use]
+#[doc(alias = "CreateSalaryRegistryRequest")]
+pub struct SalaryRegistryRequest {
+    registry_name: String,
+    sender_iban: Iban,
+    salary_registry_type: RegistryTypeAlias,
+    from: Date,
+    to: Date,
+    recipients: Vec<SalaryRecipient>,
+}
+
+impl SalaryRegistryRequest {
+    /// A registry named `name` (`registryName`), paid from the company's account
+    /// `sender_iban` (`senderIban`), of type `registry_type` (`salaryRegistryType`),
+    /// for the period `from` to `to` (`from`, `to`), to `recipients` (each with a
+    /// [`full_name`](SalaryRecipient::full_name)).
+    pub fn new(
+        name: impl Into<String>,
+        sender_iban: Iban,
+        registry_type: RegistryTypeAlias,
+        from: Date,
+        to: Date,
+        recipients: Vec<SalaryRecipient>,
+    ) -> Self {
+        Self {
+            registry_name: name.into(),
+            sender_iban,
+            salary_registry_type: registry_type,
+            from,
+            to,
+            recipients,
+        }
+    }
+}
+
+/// One batch of a registry uploaded in parts, for
+/// [`Client::submit_salary_registry_batch`] (`SubmitSalaryRegistryBatchRequest`).
+///
+/// Every batch of one registry repeats its reference, name, sender's IBAN, type and
+/// period exactly; the bank refuses a batch that does not and keeps none of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[must_use]
+#[doc(alias = "SubmitSalaryRegistryBatchRequest")]
+pub struct SalaryRegistryBatch {
+    registry_reference: RegistryReference,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    registry_name: Option<String>,
+    sender_iban: Iban,
+    salary_registry_type: RegistryTypeAlias,
+    from: Date,
+    to: Date,
+    recipients: Vec<SalaryRecipient>,
+}
+
+impl SalaryRegistryBatch {
+    /// A batch of 1 to [`MAX_BATCH_RECIPIENTS`] `recipients` for the registry
+    /// `reference` (`registryReference`), paid from `sender_iban` (`senderIban`), of
+    /// type `registry_type` (`salaryRegistryType`), for `from` to `to`.
+    pub fn new(
+        reference: RegistryReference,
+        sender_iban: Iban,
+        registry_type: RegistryTypeAlias,
+        from: Date,
+        to: Date,
+        recipients: Vec<SalaryRecipient>,
+    ) -> Self {
+        Self {
+            registry_reference: reference,
+            registry_name: None,
+            sender_iban,
+            salary_registry_type: registry_type,
+            from,
+            to,
+            recipients,
+        }
+    }
+
+    /// The registry's name (`registryName`), the same in every batch.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.registry_name = Some(name.into());
+        self
+    }
+}
+
+monobank_core::string_enum! {
+    /// Where a salary registry is (`status`, and `state` of a new registry).
+    pub enum RegistryStatus {
+        /// Saved.
+        Saved = "SAVED",
+        /// Being processed.
+        InProgress = "IN_PROGRESS",
+        /// Prepared.
+        Prepared = "PREPARED",
+        /// The bank asks for a change.
+        ChangeRequired = "CHANGE_REQUIRED",
+        /// Declined: see [`SalaryRegistryStatus::decline_reason`].
+        Failed = "FAILED",
+        /// Paid.
+        Succeeded = "SUCCEEDED",
+    }
+}
+
+impl RegistryStatus {
+    /// Whether the status will not change any more: [`Failed`](Self::Failed) or
+    /// [`Succeeded`](Self::Succeeded).
+    #[must_use]
+    pub fn is_final(&self) -> bool {
+        matches!(self, Self::Failed | Self::Succeeded)
+    }
+}
+
+/// The answer to [`Client::create_salary_registry`] (`SalaryRegistryCreatedResponse`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "SalaryRegistryCreatedResponse")]
+pub struct SalaryRegistryCreated {
+    /// The registry's id (`id`), for [`Client::salary_registry_status`].
+    pub id: SalaryRegistryId,
+    /// Its status (`state`, such as `SAVED`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<RegistryStatus>,
+    /// When it was created (`createTimestamp`); `None` if missing or not RFC 3339.
+    #[serde(
+        rename = "createTimestamp",
+        default,
+        with = "lenient_time",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub created_at: Option<Timestamp>,
+}
+
+/// The status of a registry (`SalaryRegistryStatusResponse`), from
+/// [`Client::salary_registry_status`].
+///
+/// `Debug` hides the decline reason: it is the bank's free text and may name a person.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "SalaryRegistryStatusResponse")]
+pub struct SalaryRegistryStatus {
+    /// Where it is (`status`).
+    pub status: RegistryStatus,
+    /// When the status last changed (`updatedAt`); `None` if missing or not RFC 3339.
+    #[serde(
+        default,
+        with = "lenient_time",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub updated_at: Option<Timestamp>,
+    /// Why it was declined (`declineReason`), only with
+    /// [`RegistryStatus::Failed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decline_reason: Option<String>,
+}
+
+impl fmt::Debug for SalaryRegistryStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SalaryRegistryStatus")
+            .field("status", &self.status)
+            .field("updated_at", &self.updated_at)
+            .field("decline_reason", &redact_opt(self.decline_reason.as_ref()))
+            .finish()
+    }
+}
+
+/// A type of salary registry (`SalaryRegistryTypeResponse`), from
+/// [`Client::salary_registry_types`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "SalaryRegistryTypeResponse")]
+pub struct SalaryRegistryType {
+    /// The value to send as the registry's type (`alias`).
+    pub alias: RegistryTypeAlias,
+    /// What it is (`description`, such as "Аванс по зарплаті").
+    #[serde(default)]
+    pub description: String,
+    /// Whether recipients of this type may have an
+    /// [`additional_purpose`](SalaryRecipient::additional_purpose)
+    /// (`additionalPurposeAllowed`); the bank leaves the field out when they may not.
+    #[serde(default)]
+    pub additional_purpose_allowed: bool,
+}
+
+monobank_core::string_enum! {
+    /// Where a registry uploaded in batches is (`state`).
+    pub enum BatchRegistryState {
+        /// Batches are still coming or being processed.
+        ApiLoading = "API_LOADING",
+        /// Finalized: every batch is processed.
+        Added = "ADDED",
+    }
+}
+
+/// The answer to [`Client::submit_salary_registry_batch`]
+/// (`SalaryRegistryBatchAcceptedResponse`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "SalaryRegistryBatchAcceptedResponse")]
+pub struct SalaryRegistryBatchAccepted {
+    /// The registry's id (`id`).
+    pub id: SalaryRegistryId,
+    /// Your reference (`registryReference`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_reference: Option<RegistryReference>,
+    /// Where the registry is (`state`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<BatchRegistryState>,
+    /// When it was created (`createTimestamp`); `None` if missing or not RFC 3339.
+    #[serde(
+        rename = "createTimestamp",
+        default,
+        with = "lenient_time",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub created_at: Option<Timestamp>,
+}
+
+/// Which registry [`Client::search_salary_registry_recipients`] searches: by the
+/// bank's id or by your reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegistryLookup {
+    /// By the bank's id (`registryId`), from a batch upload's answer.
+    Id(SalaryRegistryId),
+    /// By your reference (`registryReference`) of a batch upload.
+    Reference(RegistryReference),
+}
+
+impl From<SalaryRegistryId> for RegistryLookup {
+    fn from(id: SalaryRegistryId) -> Self {
+        Self::Id(id)
+    }
+}
+
+impl From<RegistryReference> for RegistryLookup {
+    fn from(reference: RegistryReference) -> Self {
+        Self::Reference(reference)
+    }
+}
+
+/// What [`Client::search_salary_registry_recipients`] looks for
+/// (`SearchSalaryRegistryRecipientRequest`): a person in a registry.
+///
+/// ```
+/// use monobank::business::salary::{RecipientSearch, RegistryReference};
+/// use monobank::business::{Document, DocumentType};
+///
+/// let search = RecipientSearch::new(
+///     RegistryReference::new("salary-2026-09-acme-001").into(),
+///     Document::new(DocumentType::OldPassport, "123456").series("АБ").into(),
+/// );
+/// # let _ = search;
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+#[doc(alias = "SearchSalaryRegistryRecipientRequest")]
+pub struct RecipientSearch {
+    registry: RegistryLookup,
+    person: PersonId,
+}
+
+impl RecipientSearch {
+    /// `person` in `registry`.
+    pub fn new(registry: RegistryLookup, person: PersonId) -> Self {
+        Self { registry, person }
+    }
+}
+
+impl Serialize for RecipientSearch {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            registry_id: Option<&'a SalaryRegistryId>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            registry_reference: Option<&'a RegistryReference>,
+            #[serde(flatten)]
+            person: &'a PersonId,
+        }
+        let (registry_id, registry_reference) = match &self.registry {
+            RegistryLookup::Id(id) => (Some(id), None),
+            RegistryLookup::Reference(reference) => (None, Some(reference)),
+        };
+        Wire {
+            registry_id,
+            registry_reference,
+            person: &self.person,
+        }
+        .serialize(serializer)
+    }
+}
+
+monobank_core::string_enum! {
+    /// Where a registry is in the bank's processing (`registryState`).
+    pub enum RegistryProcessingState {
+        /// Being processed: payments are still going.
+        InProgress = "IN_PROGRESS",
+        /// Done: each payment is `DONE`, `REVERSED` or `FAILED`; a `DONE` one may still
+        /// become `REVERSED` if the recipient's bank returns the money.
+        Done = "DONE",
+        /// The bank did not move the registry's money to the transit account: nothing
+        /// was paid, every recipient is `FAILED`.
+        Rejected = "REJECTED",
+    }
+}
+
+monobank_core::string_enum! {
+    /// The payment to one recipient (`status`).
+    pub enum RecipientPaymentStatus {
+        /// Being processed.
+        InProgress = "IN_PROGRESS",
+        /// Paid.
+        Done = "DONE",
+        /// Paid, then returned by the recipient's bank.
+        Reversed = "REVERSED",
+        /// Not paid, or the row has validation errors (see
+        /// [`RegistryRecipient::errors`]).
+        Failed = "FAILED",
+    }
+}
+
+/// A validation error of a registry row (`SalaryRegistryRecipientError`).
+///
+/// `Debug` hides the text: the bank may quote the row's data in it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[doc(alias = "SalaryRegistryRecipientError")]
+pub struct RecipientError {
+    /// The error's text (`description`).
+    #[serde(default)]
+    pub description: String,
+}
+
+impl fmt::Debug for RecipientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RecipientError")
+            .field("description", &Redacted)
+            .finish()
+    }
+}
+
+/// One row of a registry found by [`Client::search_salary_registry_recipients`]
+/// (`SalaryRegistryRecipient`).
+///
+/// `Debug` hides the name, the tax number, the document and the amount.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "SalaryRegistryRecipient")]
+pub struct RegistryRecipient {
+    /// The row's id (`id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<RegistryRowId>,
+    /// The full name, if given (`fullName`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_name: Option<String>,
+    /// The tax number, if given (`inn`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inn: Option<Inn>,
+    /// The document's kind, if given (`documentType`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_type: Option<DocumentType>,
+    /// The document's number (`documentNumber`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_number: Option<String>,
+    /// The document's series (`documentSeries`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_series: Option<String>,
+    /// The account, if given (`iban`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iban: Option<Iban>,
+    /// The amount in kopiyky (`amount`); see [`amount()`](Self::amount).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<i64>,
+    /// The payment's status (`status`).
+    pub status: RecipientPaymentStatus,
+    /// The receipt number for check.gov.ua (`receiptId`), only for `DONE` and
+    /// `REVERSED`, and even then may be missing for a while.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_id: Option<String>,
+    /// The row's validation errors (`errors`), only with
+    /// [`RecipientPaymentStatus::Failed`].
+    #[serde(default)]
+    pub errors: Vec<RecipientError>,
+}
+
+impl RegistryRecipient {
+    /// The amount as [`Money`] in hryvnias.
+    #[must_use]
+    pub fn amount(&self) -> Option<Money> {
+        Some(Money::new(self.amount?, Currency::UAH))
+    }
+}
+
+impl fmt::Debug for RegistryRecipient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RegistryRecipient")
+            .field("id", &self.id)
+            .field("full_name", &initial_opt(self.full_name.as_ref()))
+            .field("inn", &self.inn)
+            .field("document_type", &self.document_type)
+            .field(
+                "document_number",
+                &redact_opt(self.document_number.as_ref()),
+            )
+            .field(
+                "document_series",
+                &redact_opt(self.document_series.as_ref()),
+            )
+            .field("iban", &self.iban)
+            .field("amount", &redact_opt(self.amount.as_ref()))
+            .field("status", &self.status)
+            .field("receipt_id", &self.receipt_id)
+            .field("errors", &self.errors)
+            .finish()
+    }
+}
+
+/// The answer of [`Client::search_salary_registry_recipients`]
+/// (`SalaryRegistryRecipientSearchResponse`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "SalaryRegistryRecipientSearchResponse")]
+pub struct RecipientSearchResult {
+    /// The registry's id (`registryId`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_id: Option<SalaryRegistryId>,
+    /// Your reference, for a registry uploaded in batches (`registryReference`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_reference: Option<RegistryReference>,
+    /// Where the registry is (`registryState`).
+    pub registry_state: RegistryProcessingState,
+    /// The rows found, in the registry's order (`recipients`): one person may be in a
+    /// registry more than once, say with two accounts.
+    #[serde(default)]
+    pub recipients: Vec<RegistryRecipient>,
+}
+
+impl Client {
+    /// A page of the company's salary contacts.
+    ///
+    /// `GET /ext/v1/salary-contacts?limit=..&offset=..`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/get-salary-contacts).
+    ///
+    /// Retried after a temporary failure (it only reads). For every contact use
+    /// [`salary_contacts_stream`](Self::salary_contacts_stream).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the page's limit is
+    ///   not 1 to 500; nothing was sent.
+    /// - [`Error::Api`](crate::Error::Api): 400, 403 (a wrong token), 404, 406, 429 (the
+    ///   company's limit is spent), as the spec lists them.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/ext/v1/salary-contacts")]
+    #[doc(alias = "get-salary-contacts")]
+    pub async fn salary_contacts(&self, page: Page) -> Result<SalaryContactPage> {
+        page.check()?;
+        let request = ApiRequest::get(CONTACTS)
+            .query("limit", page.limit.to_string())
+            .query("offset", page.offset.to_string());
+        self.send(request).await
+    }
+
+    /// Every salary contact, 500 per call, one at a time.
+    ///
+    /// Calls [`salary_contacts`](Self::salary_contacts) with growing offsets until the
+    /// bank says there are no more (`hasMore: false`) or sends an empty page. The list
+    /// is read by offset: a contact added or deleted while the stream runs can shift
+    /// the rest, so one may be skipped or come twice. Nothing is fetched until the
+    /// stream is polled; dropping it stops it.
+    ///
+    /// # Errors
+    ///
+    /// An error of any call is the stream's last item.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use futures_util::TryStreamExt;
+    ///
+    /// # async fn run() -> monobank::Result<()> {
+    /// let client = monobank::business::Client::new("token");
+    /// let contacts: Vec<_> = client.salary_contacts_stream().try_collect().await?;
+    /// println!("{} contacts", contacts.len());
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/ext/v1/salary-contacts")]
+    pub fn salary_contacts_stream(
+        &self,
+    ) -> impl Stream<Item = Result<SalaryContact>> + Send + 'static {
+        let client = self.clone();
+        pages::contact_rows(Page::MAX_LIMIT, move |page| {
+            let client = client.clone();
+            async move { client.salary_contacts(page).await }
+        })
+    }
+
+    /// A page of the salary contacts that match `query`: a tax number, a document's
+    /// series and number, a full name, a full or partial card number, or an IBAN.
+    ///
+    /// `GET /ext/v1/salary-contacts/search?query=..&limit=..&offset=..`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/search-salary-contacts).
+    ///
+    /// The query travels in the URL but never reaches errors or logs. Retried after a
+    /// temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `query` is shorter
+    ///   than 3 characters (`minLength` of the spec), or the page's limit is not 1 to
+    ///   500; nothing was sent.
+    /// - As [`salary_contacts`](Self::salary_contacts).
+    #[doc(alias = "/ext/v1/salary-contacts/search")]
+    #[doc(alias = "search-salary-contacts")]
+    pub async fn search_salary_contacts(
+        &self,
+        query: &str,
+        page: Page,
+    ) -> Result<SalaryContactPage> {
+        if query.trim().chars().count() < 3 {
+            return Err(invalid("a contact search needs at least 3 characters"));
+        }
+        page.check()?;
+        let request = ApiRequest::get(CONTACTS_SEARCH)
+            .query("query", query)
+            .query("limit", page.limit.to_string())
+            .query("offset", page.offset.to_string());
+        self.send(request).await
+    }
+
+    /// Every salary contact that matches `query`, 500 per call, one at a time; see
+    /// [`search_salary_contacts`](Self::search_salary_contacts) and
+    /// [`salary_contacts_stream`](Self::salary_contacts_stream).
+    ///
+    /// # Errors
+    ///
+    /// An error of any call is the stream's last item.
+    #[doc(alias = "/ext/v1/salary-contacts/search")]
+    pub fn search_salary_contacts_stream(
+        &self,
+        query: &str,
+    ) -> impl Stream<Item = Result<SalaryContact>> + Send + 'static {
+        let client = self.clone();
+        let query = query.to_owned();
+        pages::contact_rows(Page::MAX_LIMIT, move |page| {
+            let client = client.clone();
+            let query = query.clone();
+            async move { client.search_salary_contacts(&query, page).await }
+        })
+    }
+
+    /// One salary contact by id.
+    ///
+    /// `GET /ext/v1/salary-contacts/{id}`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/get-salary-contact-by-id).
+    ///
+    /// Retried after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `id` is not a UUID;
+    ///   nothing was sent.
+    /// - [`Error::Api`](crate::Error::Api): 404 for an unknown id; otherwise as
+    ///   [`salary_contacts`](Self::salary_contacts).
+    #[doc(alias = "/ext/v1/salary-contacts/{id}")]
+    #[doc(alias = "get-salary-contact-by-id")]
+    pub async fn salary_contact(&self, id: &SalaryContactId) -> Result<SalaryContact> {
+        require_uuid(id.as_str(), "a salary contact id is a UUID")?;
+        self.send(ApiRequest::get(CONTACT).param("id", id.as_str()))
+            .await
+    }
+
+    /// Adds a salary contact.
+    ///
+    /// `POST /ext/v1/salary-contacts`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/create-salary-contact).
+    ///
+    /// The bank answers `{}`, not the new contact: find it with
+    /// [`search_salary_contacts`](Self::search_salary_contacts). Sent once, never
+    /// repeated: the spec has no idempotency key here, and a repeat could add the
+    /// contact twice. After [`Error::Transport`](crate::Error::Transport) search before
+    /// you add it again.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the tax number or
+    ///   document number is empty; nothing was sent.
+    /// - [`Error::Api`](crate::Error::Api): 400 for data the bank refuses; otherwise as
+    ///   [`salary_contacts`](Self::salary_contacts).
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the contact may
+    ///   have been added.
+    #[doc(alias = "/ext/v1/salary-contacts")]
+    #[doc(alias = "create-salary-contact")]
+    pub async fn create_salary_contact(&self, contact: &NewSalaryContact) -> Result<()> {
+        contact.person.check()?;
+        self.send_empty(ApiRequest::post(CONTACTS).json(contact)?)
+            .await
+    }
+
+    /// Deletes a salary contact.
+    ///
+    /// `DELETE /ext/v1/salary-contacts/{id}`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/delete-salary-contact-by-id).
+    ///
+    /// Sent once: had the bank deleted it and a proxy answered 502, a repeat would get
+    /// 404 for a delete that worked. After [`Error::Transport`](crate::Error::Transport)
+    /// or a 5xx, read the contact to see whether it is gone.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `id` is not a UUID;
+    ///   nothing was sent.
+    /// - [`Error::Api`](crate::Error::Api): 404 for an unknown id; otherwise as
+    ///   [`salary_contacts`](Self::salary_contacts).
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/ext/v1/salary-contacts/{id}")]
+    #[doc(alias = "delete-salary-contact-by-id")]
+    pub async fn delete_salary_contact(&self, id: &SalaryContactId) -> Result<()> {
+        require_uuid(id.as_str(), "a salary contact id is a UUID")?;
+        self.send_empty(ApiRequest::delete(CONTACT).param("id", id.as_str()))
+            .await
+    }
+
+    /// Deletes several salary contacts in one call.
+    ///
+    /// `DELETE /ext/v1/salary-contacts/batch` with `{"ids": [...]}`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/delete-salary-contacts-batch).
+    ///
+    /// Sent once, as [`delete_salary_contact`](Self::delete_salary_contact).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `ids` is empty or has
+    ///   an id that is not a UUID; nothing was sent.
+    /// - As [`delete_salary_contact`](Self::delete_salary_contact).
+    #[doc(alias = "/ext/v1/salary-contacts/batch")]
+    #[doc(alias = "delete-salary-contacts-batch")]
+    pub async fn delete_salary_contacts(&self, ids: &[SalaryContactId]) -> Result<()> {
+        if ids.is_empty() {
+            return Err(invalid("no salary contact ids to delete"));
+        }
+        for id in ids {
+            require_uuid(id.as_str(), "a salary contact id is a UUID")?;
+        }
+        #[derive(Serialize)]
+        struct Body<'a> {
+            ids: &'a [SalaryContactId],
+        }
+        self.send_empty(ApiRequest::delete(CONTACTS_BATCH).json(&Body { ids })?)
+            .await
+    }
+
+    /// Creates a salary registry in one call.
+    ///
+    /// `POST /ext/v1/payments/salary/registries` with `Idempotency-Key`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-registry/operation/create-salary-registries).
+    ///
+    /// `key` must be a UUID ([`IdempotencyKey::new`]; the spec types it `format:
+    /// uuid`). A repeat with the same key does not create a second registry, so the
+    /// SDK repeats the call itself after a network error or a 5xx. After
+    /// [`Error::Transport`](crate::Error::Transport),
+    /// [`Error::Decode`](crate::Error::Decode) or
+    /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge) the bank may have the
+    /// registry: call again **with the same key**. A new key makes a second registry.
+    ///
+    /// For more than a thousand people use
+    /// [`submit_salary_registry_batch`](Self::submit_salary_registry_batch).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `key` is not a UUID,
+    ///   there are no recipients, a recipient has no full name, an empty tax number or
+    ///   document number, an amount not in hryvnias or not 1 to 10 000 000 000 kopiyky,
+    ///   or `to` is before `from`; nothing was sent.
+    /// - [`Error::Api`](crate::Error::Api): 400 for a registry the bank refuses, among
+    ///   them [`SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED`](crate::error_code::SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED);
+    ///   403, 404, 406, 429 as the spec lists them.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode) (an answer without the registry's id,
+    ///   an empty body included),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): see above.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use jiff::civil::date;
+    /// use monobank::business::salary::{RegistryTypeAlias, SalaryRecipient, SalaryRegistryRequest};
+    /// use monobank::business::{Client, Iban, Inn};
+    /// use monobank::{Currency, IdempotencyKey, Money};
+    ///
+    /// # async fn run() -> monobank::Result<()> {
+    /// let client = Client::new("token");
+    /// let registry = SalaryRegistryRequest::new(
+    ///     "Заробітна плата за серпень 2025",
+    ///     Iban::new("UA293220010000026000000000001"),
+    ///     RegistryTypeAlias::new("salary"),
+    ///     date(2025, 8, 1),
+    ///     date(2025, 8, 31),
+    ///     vec![SalaryRecipient::new(
+    ///         Inn::new("3096889974").into(),
+    ///         Iban::new("UA213223130000026007233566001"),
+    ///         Money::new(30_000_00, Currency::UAH),
+    ///     )
+    ///     .full_name("Петренко Петро Петрович")],
+    /// );
+    /// let key = IdempotencyKey::new()?; // keep it until you know the outcome
+    /// let created = client.create_salary_registry(&registry, &key).await?;
+    /// let status = client.salary_registry_status(&created.id).await?;
+    /// println!("{}", status.status);
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/ext/v1/payments/salary/registries")]
+    #[doc(alias = "create-salary-registries")]
+    pub async fn create_salary_registry(
+        &self,
+        registry: &SalaryRegistryRequest,
+        key: &IdempotencyKey,
+    ) -> Result<SalaryRegistryCreated> {
+        require_uuid_key(key)?;
+        require_text(registry.sender_iban.as_str(), "the sender's IBAN is empty")?;
+        if registry.to < registry.from {
+            return Err(invalid("the registry's period ends before it starts"));
+        }
+        if registry.recipients.is_empty() {
+            return Err(invalid("a salary registry needs at least one recipient"));
+        }
+        for recipient in &registry.recipients {
+            recipient.check()?;
+            if recipient
+                .full_name
+                .as_deref()
+                .is_none_or(|name| name.trim().is_empty())
+            {
+                return Err(invalid(
+                    "every recipient of a salary registry made in one call needs a full name",
+                ));
+            }
+        }
+        let request = ApiRequest::post(REGISTRIES)
+            .json(registry)?
+            .idempotency_key(key.clone());
+        self.send(request).await
+    }
+
+    /// The types of salary registry the company may create.
+    ///
+    /// `GET /ext/v1/payments/salary/registries/types`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-registry/operation/get-salary-registries-types).
+    ///
+    /// Retried after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400, 403, 406, 429 as the spec lists them.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token cannot be
+    ///   sent; nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/ext/v1/payments/salary/registries/types")]
+    #[doc(alias = "get-salary-registries-types")]
+    pub async fn salary_registry_types(&self) -> Result<Vec<SalaryRegistryType>> {
+        self.send(ApiRequest::get(REGISTRY_TYPES)).await
+    }
+
+    /// The status of a salary registry.
+    ///
+    /// `GET /ext/v1/payments/salary/registries/{id}/status`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-registry/operation/get-salary-registries-status).
+    ///
+    /// Poll until [`RegistryStatus::is_final`]. Retried after a temporary failure (it
+    /// only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `id` is not a UUID;
+    ///   nothing was sent.
+    /// - [`Error::Api`](crate::Error::Api): 404 for an unknown registry; 400, 403, 406,
+    ///   429 as the spec lists them.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/ext/v1/payments/salary/registries/{id}/status")]
+    #[doc(alias = "get-salary-registries-status")]
+    pub async fn salary_registry_status(
+        &self,
+        id: &SalaryRegistryId,
+    ) -> Result<SalaryRegistryStatus> {
+        require_uuid(id.as_str(), "a salary registry id is a UUID")?;
+        self.send(ApiRequest::get(REGISTRY_STATUS).param("id", id.as_str()))
+            .await
+    }
+
+    /// Uploads a batch of up to 1000 people into a salary registry.
+    ///
+    /// `POST /ext/v2/payments/salary/registries` with `Idempotency-Key`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-registry/operation/submit-salary-registry-batch).
+    ///
+    /// The first batch with a new reference creates the registry
+    /// ([`BatchRegistryState::ApiLoading`]); later batches with the same reference add
+    /// to it, and must repeat its name, sender's IBAN, type and period. A registry
+    /// holds up to 100 000 people. When every batch is sent, call
+    /// [`finalize_salary_registry`](Self::finalize_salary_registry).
+    ///
+    /// `key` must be a UUID, one per batch: a repeat of the batch with the same key
+    /// does not add it twice, so the SDK repeats the call itself after a network
+    /// error or a 5xx. After [`Error::Transport`](crate::Error::Transport),
+    /// [`Error::Decode`](crate::Error::Decode) or
+    /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge) send the batch again
+    /// **with the same key**.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `key` is not a UUID,
+    ///   the batch has no recipients or more than 1000, the reference is empty, a
+    ///   recipient has an empty tax number or document number or an amount not in
+    ///   hryvnias or not 1 to 10 000 000 000 kopiyky, or `to` is before `from`;
+    ///   nothing was sent.
+    /// - [`Error::Api`](crate::Error::Api): 400 when the batch's details differ from
+    ///   the first batch's, or
+    ///   [`SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED`](crate::error_code::SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED)
+    ///   (the batch is not kept); 403, 404, 406, 429 as the spec lists them.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): see above.
+    #[doc(alias = "/ext/v2/payments/salary/registries")]
+    #[doc(alias = "submit-salary-registry-batch")]
+    pub async fn submit_salary_registry_batch(
+        &self,
+        batch: &SalaryRegistryBatch,
+        key: &IdempotencyKey,
+    ) -> Result<SalaryRegistryBatchAccepted> {
+        require_uuid_key(key)?;
+        require_text(
+            batch.registry_reference.as_str(),
+            "the registry reference is empty",
+        )?;
+        require_text(batch.sender_iban.as_str(), "the sender's IBAN is empty")?;
+        if batch.to < batch.from {
+            return Err(invalid("the registry's period ends before it starts"));
+        }
+        if !(1..=MAX_BATCH_RECIPIENTS).contains(&batch.recipients.len()) {
+            return Err(invalid("a salary batch has 1 to 1000 recipients"));
+        }
+        for recipient in &batch.recipients {
+            recipient.check()?;
+        }
+        let request = ApiRequest::post(BATCH)
+            .json(batch)?
+            .idempotency_key(key.clone());
+        self.send(request).await
+    }
+
+    /// Finalizes a registry uploaded in batches. If every batch is processed, it
+    /// becomes [`BatchRegistryState::Added`] at once; otherwise it stays
+    /// [`BatchRegistryState::ApiLoading`] until they are.
+    ///
+    /// `POST /ext/v2/payments/salary/registries/finalize` with
+    /// `{"registryReference": ...}`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-registry/operation/finalize-salary-registry-batch).
+    ///
+    /// Sent once: the spec has no idempotency key here and does not say what a repeat
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `reference` is
+    ///   empty; nothing was sent.
+    /// - [`Error::Api`](crate::Error::Api): 400, 403 as the spec lists them.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the registry may
+    ///   have been finalized.
+    #[doc(alias = "/ext/v2/payments/salary/registries/finalize")]
+    #[doc(alias = "finalize-salary-registry-batch")]
+    pub async fn finalize_salary_registry(&self, reference: &RegistryReference) -> Result<()> {
+        require_text(reference.as_str(), "the registry reference is empty")?;
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Body<'a> {
+            registry_reference: &'a RegistryReference,
+        }
+        let request = ApiRequest::post(FINALIZE).json(&Body {
+            registry_reference: reference,
+        })?;
+        self.send_empty(request).await
+    }
+
+    /// Finds a person in a registry the bank has taken for processing, with the
+    /// status of their payment.
+    ///
+    /// `POST /ext/v2/payments/salary/registries/recipients/search`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-registry/operation/search-salary-registry-recipients).
+    ///
+    /// Works for registries in `IN_PROGRESS`, `DONE` or `REJECTED`. Rows stored with
+    /// validation errors are found too, unless the tax number or document itself was
+    /// invalid (or both were given): such a row is stored without them and cannot be
+    /// found. Deleted rows are not returned. A `POST` that only reads: retried after a
+    /// temporary failure.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the registry id or
+    ///   reference, the tax number or the document number is empty; nothing was sent.
+    /// - [`Error::Api`](crate::Error::Api), with these
+    ///   [`code`](crate::ApiError::code)s ([`error_code`](crate::error_code)):
+    ///   - 400 [`VALIDATION_ERROR`](crate::error_code::VALIDATION_ERROR): the registry
+    ///     id is not a UUID, the tax number is not 10 digits, or the document type is
+    ///     unknown;
+    ///   - 404 [`REGISTRY_NOT_FOUND`](crate::error_code::REGISTRY_NOT_FOUND): no such
+    ///     registry, another company's, or deleted;
+    ///   - 404 [`RECIPIENT_NOT_FOUND`](crate::error_code::RECIPIENT_NOT_FOUND): nobody
+    ///     with this tax number or document in it;
+    ///   - 409 [`REGISTRY_NOT_PROCESSED`](crate::error_code::REGISTRY_NOT_PROCESSED):
+    ///     the registry is not with the bank yet (loading, being edited, waiting for a
+    ///     signature);
+    ///   - 403, 406, 429 as the spec lists them.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank::business::salary::{RecipientSearch, RegistryReference};
+    /// use monobank::business::{Client, Inn};
+    ///
+    /// # async fn run() -> monobank::Result<()> {
+    /// let client = Client::new("token");
+    /// let search = RecipientSearch::new(
+    ///     RegistryReference::new("salary-2026-09-acme-001").into(),
+    ///     Inn::new("3096889974").into(),
+    /// );
+    /// let found = client.search_salary_registry_recipients(&search).await?;
+    /// for row in &found.recipients {
+    ///     println!("{} {:?}", row.status, row.receipt_id);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/ext/v2/payments/salary/registries/recipients/search")]
+    #[doc(alias = "search-salary-registry-recipients")]
+    pub async fn search_salary_registry_recipients(
+        &self,
+        search: &RecipientSearch,
+    ) -> Result<RecipientSearchResult> {
+        match &search.registry {
+            RegistryLookup::Id(id) => require_text(id.as_str(), "the registry id is empty")?,
+            RegistryLookup::Reference(reference) => {
+                require_text(reference.as_str(), "the registry reference is empty")?;
+            }
+        }
+        search.person.check()?;
+        // It only reads: a repeat finds the same rows.
+        let request = ApiRequest::post(RECIPIENTS_SEARCH)
+            .json(search)?
+            .retry(RetryClass::Safe);
+        self.send(request).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::civil::date;
+
+    use super::*;
+
+    fn recipient() -> SalaryRecipient {
+        SalaryRecipient::new(
+            Inn::new("3096889974").into(),
+            Iban::new("UA213223130000026007233566001"),
+            Money::new(1_100_000, Currency::UAH),
+        )
+    }
+
+    #[test]
+    fn recipients_are_checked() {
+        assert!(recipient().check().is_ok());
+        let usd = SalaryRecipient::new(
+            Inn::new("3096889974").into(),
+            Iban::new("UA21"),
+            Money::new(100, Currency::USD),
+        );
+        assert!(usd.check().is_err());
+        let zero = SalaryRecipient::new(
+            Inn::new("3096889974").into(),
+            Iban::new("UA21"),
+            Money::new(0, Currency::UAH),
+        );
+        assert!(zero.check().is_err());
+        let blank = SalaryRecipient::new(
+            Inn::new("").into(),
+            Iban::new("UA21"),
+            Money::new(1, Currency::UAH),
+        );
+        assert!(blank.check().is_err());
+    }
+
+    #[test]
+    fn debug_hides_personal_data() {
+        let contact = NewSalaryContact::new("Петренко", "Петро", Inn::new("3096889974").into())
+            .middle_name("Петрович")
+            .pan(CardNumber::new("4149499324892051"));
+        let row = recipient()
+            .full_name("Петренко Петро Петрович")
+            .additional_purpose(" за жовтень");
+        let registry = SalaryRegistryRequest::new(
+            "Зарплата",
+            Iban::new("UA293220010000026000000000001"),
+            RegistryTypeAlias::new("salary"),
+            date(2025, 8, 1),
+            date(2025, 8, 31),
+            vec![row.clone()],
+        );
+        let status = SalaryRegistryStatus {
+            status: RegistryStatus::Failed,
+            updated_at: None,
+            decline_reason: Some("Петренко: рахунок закрито".to_owned()),
+        };
+        let debug = format!("{contact:?} {row:?} {registry:?} {status:?}");
+        for secret in [
+            "Петренко",
+            "Петро ",
+            "3096889974",
+            "4149499324892051",
+            "1100000",
+            "за жовтень",
+            "закрито",
+        ] {
+            assert!(!debug.contains(secret), "{secret} in {debug}");
+        }
+    }
+
+    #[test]
+    fn status_is_final() {
+        assert!(RegistryStatus::Failed.is_final());
+        assert!(RegistryStatus::Succeeded.is_final());
+        assert!(!RegistryStatus::Saved.is_final());
+        assert!(!RegistryStatus::from("FAIL").is_final());
+    }
+}
