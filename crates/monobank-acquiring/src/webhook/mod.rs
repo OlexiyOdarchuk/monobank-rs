@@ -67,12 +67,19 @@
 //!     headers: HeaderMap,
 //!     body: Bytes,
 //! ) -> Result<StatusCode, WebhookError> {
-//!     receiver
-//!         .handle(&headers, &body, |invoice| async move {
-//!             println!("{} is {}", invoice.invoice_id, invoice.status);
-//!             Ok::<_, std::convert::Infallible>(())
-//!         })
-//!         .await?;
+//!     // A task of its own: it finishes even if the bank hangs up and axum drops this
+//!     // handler. (A panic in it answers 500 here, but unlike `into_router` does not
+//!     // forget the state.)
+//!     tokio::spawn(async move {
+//!         receiver
+//!             .handle(&headers, &body, |invoice| async move {
+//!                 println!("{} is {}", invoice.invoice_id, invoice.status);
+//!                 Ok::<_, std::convert::Infallible>(())
+//!             })
+//!             .await
+//!     })
+//!     .await
+//!     .map_err(WebhookError::handler)??;
 //!     Ok(StatusCode::OK)
 //! }
 //!
@@ -108,15 +115,23 @@
 //!     receiver: Inject<Receiver>,
 //!     request: Request,
 //! ) -> Result<StatusCode, WebhookError> {
-//!     let body = request.content().unwrap_or_default();
-//!     receiver
-//!         .handle(request.headers(), &body, |invoice| async move {
-//!             if invoice.status == InvoiceStatus::Success {
-//!                 tracing::info!(amount = invoice.amount, "monobank: invoice paid");
-//!             }
-//!             Ok::<_, std::convert::Infallible>(())
-//!         })
-//!         .await?;
+//!     let receiver = Receiver::clone(&receiver);
+//!     let headers = request.headers().clone();
+//!     let body = request.content().unwrap_or_default().to_vec();
+//!     // A task of its own: it finishes even if the bank hangs up and the request is
+//!     // dropped.
+//!     tokio::spawn(async move {
+//!         receiver
+//!             .handle(&headers, &body, |invoice| async move {
+//!                 if invoice.status == InvoiceStatus::Success {
+//!                     tracing::info!(amount = invoice.amount, "monobank: invoice paid");
+//!                 }
+//!                 Ok::<_, std::convert::Infallible>(())
+//!             })
+//!             .await
+//!     })
+//!     .await
+//!     .map_err(WebhookError::handler)??;
 //!     Ok(StatusCode::OK)
 //! }
 //! ```
@@ -124,7 +139,8 @@
 //! # Other frameworks, and your own receiver
 //!
 //! Give [`Receiver::handle`] or [`Receiver::receive`] the headers and the body bytes,
-//! and answer 200 on `Ok` and [`WebhookError::status`] on `Err`. The pieces are public
+//! in a task of their own (`tokio::spawn`), and answer 200 on `Ok` and
+//! [`WebhookError::status`] on `Err`. The pieces are public
 //! too: [`WebhookKey`] reads the bank's key, [`verify`] checks a signature, [`parse`]
 //! reads the invoice; the deduper and the errors are re-exported here, and the key
 //! cache is in [`monobank_core::webhook`].

@@ -139,6 +139,7 @@ async fn an_unsigned_post_never_reaches_the_bank() {
 #[cfg(feature = "axum")]
 mod router {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use monobank_acquiring::invoice::InvoiceStatus;
 
@@ -212,5 +213,97 @@ mod router {
 
         let put = http.put(&url).send().await.unwrap();
         assert_eq!(put.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    /// A router whose handler sleeps `ms` and then counts, panicking on its first run
+    /// for a `failure`.
+    async fn slow_router(
+        ms: u64,
+        started: &Arc<AtomicUsize>,
+        finished: &Arc<AtomicUsize>,
+    ) -> (MockServer, axum::Router) {
+        let (server, receiver) = bank(&bank_key()).await;
+        let started = Arc::clone(started);
+        let finished = Arc::clone(finished);
+        let router = receiver.into_router(move |invoice: Invoice| {
+            let started = Arc::clone(&started);
+            let finished = Arc::clone(&finished);
+            async move {
+                let first = started.fetch_add(1, Ordering::SeqCst) == 0;
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                assert!(
+                    !(first && invoice.status == InvoiceStatus::Failure),
+                    "handler panics on its first run"
+                );
+                finished.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, std::convert::Infallible>(())
+            }
+        });
+        (server, router)
+    }
+
+    #[tokio::test]
+    async fn a_bank_that_hangs_up_does_not_lose_the_state() {
+        // The client gives up after 200 ms while the handler still runs (800 ms). The
+        // handler must finish, so the redelivery is rightly a duplicate.
+        let started = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let (_server, router) = slow_router(800, &started, &finished).await;
+        let url = serve(router).await;
+        let paid = body("success");
+        let impatient = monobank_acquiring::reqwest::Client::builder()
+            .timeout(Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let sent = impatient
+            .post(&url)
+            .headers(signed(&bank_key(), &paid))
+            .body(paid.clone())
+            .send()
+            .await;
+        assert!(sent.is_err(), "the client gave up first");
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            finished.load(Ordering::SeqCst),
+            1,
+            "the handler ran to the end"
+        );
+
+        let again = monobank_acquiring::reqwest::Client::new()
+            .post(&url)
+            .headers(signed(&bank_key(), &paid))
+            .body(paid)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(again.status(), StatusCode::OK);
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            1,
+            "a duplicate does not run"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_panicking_handler_answers_500_and_the_redelivery_runs_it_again() {
+        let started = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let (_server, router) = slow_router(0, &started, &finished).await;
+        let url = serve(router).await;
+        let failed = body("failure");
+        let http = monobank_acquiring::reqwest::Client::new();
+        let deliver = || {
+            http.post(&url)
+                .headers(signed(&bank_key(), &failed))
+                .body(failed.clone())
+                .send()
+        };
+        let first = deliver().await.unwrap();
+        assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let second = deliver().await.unwrap();
+        assert_eq!(second.status(), StatusCode::OK);
+        assert_eq!(started.load(Ordering::SeqCst), 2);
+        assert_eq!(finished.load(Ordering::SeqCst), 1);
     }
 }

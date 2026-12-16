@@ -617,7 +617,9 @@ Rust package (service provider, config section, webhook routes) is its own issue
   dropped such states); no `modifiedDate`, no key (always new). `max_age` also refuses
   an invoice without `modifiedDate`, logs each refusal as `warn` (age only), and is
   documented as losing late genuine webhooks. The `axum` feature adds
-  `into_router(handler)`: GET 200, POST `handle`, body limit on the router.
+  `into_router(handler)`: GET 200, POST `handle` in `tokio::spawn` (as personal, so a
+  hang-up after the claim does not lose the state; a panicking handler answers 500 and
+  the state is forgotten), body limit on the router.
   `poll_invoice(id, PollOptions)`: a deadline from the call (at most 30 days), reads
   through the client (limiter and retries count against it), a read still running at
   the deadline is dropped and the result is `PollOutcome::TimedOut(last)`, never an

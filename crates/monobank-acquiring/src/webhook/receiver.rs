@@ -52,6 +52,13 @@ struct StampedKey {
 ///   duplicate and the state is lost.
 /// - With the `axum` feature, `into_router` gives a ready axum router.
 ///
+/// **Run `handle` and `receive` in a task of their own** (`tokio::spawn`, then await
+/// the handle), as `into_router` does. When the bank stops waiting for the answer,
+/// most frameworks drop the request's future. If that happens after the state was
+/// recorded by the deduper and before your processing finished, nothing forgets it:
+/// the redelivery is a duplicate and the state is lost. A spawned task runs to the end
+/// whatever happens to the request.
+///
 /// Answer the bank with 200 when they succeed (a duplicate too), and with
 /// [`WebhookError::status`] when they fail. A GET to the same URL is answered 200 by
 /// `into_router`; the acquiring docs describe no such request, so it is only for
@@ -272,13 +279,18 @@ impl Receiver {
     ///
     /// # async fn store(_: &Invoice) -> Result<(), std::io::Error> { Ok(()) }
     /// async fn on_post(
-    ///     receiver: &Receiver,
-    ///     headers: &HeaderMap,
-    ///     body: &[u8],
+    ///     receiver: Receiver,
+    ///     headers: HeaderMap,
+    ///     body: Vec<u8>,
     /// ) -> Result<(), WebhookError> {
-    ///     receiver
-    ///         .handle(headers, body, |invoice| async move { store(&invoice).await })
-    ///         .await
+    ///     // A task of its own: it runs to the end even if this request is cancelled.
+    ///     tokio::spawn(async move {
+    ///         receiver
+    ///             .handle(&headers, &body, |invoice| async move { store(&invoice).await })
+    ///             .await
+    ///     })
+    ///     .await
+    ///     .map_err(WebhookError::handler)?
     /// }
     /// ```
     pub async fn handle<F, Fut, E>(
@@ -304,6 +316,11 @@ impl Receiver {
     /// [`forget`](Self::forget) with it before answering with an error**, or the bank's
     /// redelivery comes back as a duplicate and the state is lost.
     /// [`handle`](Self::handle) does that for you.
+    ///
+    /// The same holds if the future of your processing is dropped after this call (the
+    /// bank stopped waiting and the framework cancelled the request): nothing forgets
+    /// the state. Run `receive` and the processing in a task of their own
+    /// (`tokio::spawn`).
     ///
     /// # Errors
     ///
@@ -553,6 +570,9 @@ impl ReceiverBuilder {
 
 #[cfg(feature = "axum")]
 mod with_axum {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use axum::Router;
     use axum::body::Bytes;
     use axum::extract::DefaultBodyLimit;
@@ -561,6 +581,7 @@ mod with_axum {
 
     use super::Receiver;
     use crate::invoice::Invoice;
+    use crate::webhook::{WebhookError, parse};
 
     impl Receiver {
         /// A ready [`axum::Router`] for the webhook URL: GET answers 200, POST runs
@@ -572,7 +593,14 @@ mod with_axum {
         /// with 413 while they are read. A handler error answers 500 and the state is
         /// forgotten, so the bank delivers it again; other failures answer
         /// [`WebhookError::status`](crate::webhook::WebhookError::status) with a short
-        /// fixed text. Other methods get 405.
+        /// fixed text. Other methods get 405. `nest("/monobank/acquiring", ..)` answers
+        /// `/monobank/acquiring` but not `/monobank/acquiring/`, so give `webHookUrl`
+        /// without the trailing slash.
+        ///
+        /// Each POST runs in a task of its own (`tokio::spawn`), so the handler finishes
+        /// even when the bank stops waiting and axum drops the request; the state is not
+        /// lost to a disconnect. If the handler panics, the answer is 500 and the state
+        /// is forgotten, so the redelivery runs it again.
         ///
         /// Needs the `axum` feature.
         ///
@@ -603,10 +631,36 @@ mod with_axum {
                 let receiver = self.clone();
                 let handler = handler.clone();
                 async move {
-                    receiver
-                        .handle(&headers, &body, handler)
-                        .await
-                        .map(|()| StatusCode::OK)
+                    // Set when the handler is called, which is after the state was
+                    // verified and claimed: only then is there anything to forget.
+                    let called = Arc::new(AtomicBool::new(false));
+                    let flag = Arc::clone(&called);
+                    let task = {
+                        let receiver = receiver.clone();
+                        let body = body.clone();
+                        tokio::spawn(async move {
+                            let handler = move |invoice| {
+                                // Relaxed: the join below orders it before the load.
+                                flag.store(true, Ordering::Relaxed);
+                                handler(invoice)
+                            };
+                            receiver.handle(&headers, &body, handler).await
+                        })
+                    };
+                    match task.await {
+                        Ok(result) => result.map(|()| StatusCode::OK),
+                        Err(join_error) => {
+                            // The handler panicked: forget the state, as `handle` does
+                            // for an error. The answer is 500 either way; a deduper that
+                            // cannot forget leaves the redelivery taken for a duplicate.
+                            if called.load(Ordering::Relaxed)
+                                && let Ok(invoice) = parse(&body)
+                            {
+                                let _ = receiver.forget(&invoice).await;
+                            }
+                            Err(WebhookError::handler(join_error))
+                        }
+                    }
                 }
             };
             Router::new()

@@ -97,19 +97,24 @@
 //! // Made once, when the app starts; cheap to clone into each request.
 //! let receiver = Receiver::new(Client::new("merchant token"));
 //!
-//! // In the handler of POST webHookUrl, with the body as it came:
-//! async fn on_webhook(receiver: &Receiver, headers: &HeaderMap, body: &[u8]) -> u16 {
-//!     let result = receiver
-//!         .handle(headers, body, |invoice| async move {
-//!             match invoice.status {
-//!                 InvoiceStatus::Success => mark_paid(&invoice.invoice_id).await,
-//!                 _ => Ok(()),
-//!             }
-//!         })
-//!         .await;
+//! // In the handler of POST webHookUrl, with the body as it came, in a task of its own
+//! // so it finishes even if the bank hangs up:
+//! async fn on_webhook(receiver: Receiver, headers: HeaderMap, body: Vec<u8>) -> u16 {
+//!     let result = tokio::spawn(async move {
+//!         receiver
+//!             .handle(&headers, &body, |invoice| async move {
+//!                 match invoice.status {
+//!                     InvoiceStatus::Success => mark_paid(&invoice.invoice_id).await,
+//!                     _ => Ok(()),
+//!                 }
+//!             })
+//!             .await
+//!     })
+//!     .await;
 //!     match result {
-//!         Ok(()) => 200,
-//!         Err(error) => error.status().as_u16(), // 401, 503, ...: the bank tries again
+//!         Ok(Ok(())) => 200,
+//!         Ok(Err(error)) => error.status().as_u16(), // 401, 503, ...: the bank tries again
+//!         Err(_panicked) => 500,
 //!     }
 //! }
 //! # let _ = receiver;
