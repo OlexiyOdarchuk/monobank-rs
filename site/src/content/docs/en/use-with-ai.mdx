@@ -1,0 +1,98 @@
+---
+title: Use with AI
+description: "Give your AI assistant the rules for monobank integrations: an Agent Skill, a snippet for AGENTS.md, and llms.txt."
+sidebar:
+  order: 1
+counterpart: use-with-ai
+---
+
+Many integrations are now written with an assistant (Claude Code, Codex, Cursor, Copilot).
+An assistant that guesses from memory writes outdated or wrong code: floats for money, no
+signature check on a webhook, the token in the logs, a loop that calls the bank every
+second. This SDK ships what an assistant needs, in the forms assistants already read.
+
+## The Agent Skill
+
+The repository has a skill in the open
+[Agent Skills](https://agentskills.io) format: a folder with a `SKILL.md` and
+`references/`. Claude Code and other assistants that read the format load `SKILL.md` when
+your task touches monobank, and read the references when they need details.
+
+It holds:
+
+- which crate for which task, and the entry point of each;
+- the rules that are easy to get wrong: money in minor units and never `f64`, every
+  webhook verified, no tokens or personal data in logs, the bank's limits, retries and
+  idempotency;
+- references, one per area (personal API, webhooks, errors and limits, money), with
+  working examples. The examples are the same files the guides use, and CI compiles them.
+
+### Install it
+
+Run it in the root of your project. For Claude Code, the skill goes to `.claude/skills/`:
+
+```sh
+mkdir -p .claude/skills && curl -sfL https://codeload.github.com/OlexiyOdarchuk/monobank-rs/tar.gz/refs/heads/main | tar -xz --strip-components=2 -C .claude/skills monobank-rs-main/skills/monobank
+```
+
+For other assistants that read `.agents/skills/`, change the folder in two places:
+`.agents/skills`. It needs only `curl` and `tar` (both ship with Linux, macOS and recent
+Windows).
+
+Or [download the zip](/monobank-rs/monobank-skill.zip), which the site builds from the same
+files, and unpack it into `.claude/skills/` or `.agents/skills/`. It holds one folder,
+`monobank/`.
+
+### Keep it current
+
+The command installs the skill from the `main` branch, so it matches the code on `main`. Once
+the library has releases, use the tag of the version you depend on, so the skill and the
+library agree: replace `refs/heads/main` with `refs/tags/v0.1.0` and `monobank-rs-main`
+with `monobank-rs-0.1.0`. To update, delete `.claude/skills/monobank` and run the command
+again, so a file that was removed upstream does not stay.
+
+### Check what it says
+
+The skill is checked in CI against the code. `scripts/check-skill.mjs` fails when a method or
+type named in the skill does not exist in the crates, and when a code block differs from the
+example it was taken from. The skill can still be out of date for a day, and it is not a
+substitute for reading the compiler's output.
+
+## For assistants that do not load skills
+
+Put five lines in your project's `AGENTS.md` (or `CLAUDE.md`, or the rules file of your
+tool):
+
+```md
+## monobank
+This project calls the monobank APIs through monobank-rs (crates `monobank-*`).
+Read https://olexiyodarchuk.github.io/monobank-rs/llms.txt (or .claude/skills/monobank/SKILL.md) before writing code against it.
+Money is `Money` (integer minor units), never `f64`. Verify every webhook. Never log tokens or personal data.
+Respect the bank's limits (personal API: one call per 60 s): use the SDK's rate limiter and retry policy, not your own loops.
+Do not guess names: look them up in the docs or the source.
+```
+
+## For assistants that read the web
+
+This site publishes its English pages as plain text, for assistants and tools that fetch a
+page into their context:
+
+| File | What it is |
+|---|---|
+| [`llms.txt`](/monobank-rs/llms.txt) | A short map of the documentation |
+| [`llms-small.txt`](/monobank-rs/llms-small.txt) | A compact version, with the less important content removed |
+| [`llms-full.txt`](/monobank-rs/llms-full.txt) | Every page |
+
+They are built from the same pages you read here, so they cannot drift from them. The
+reference of every type and method is generated from the code (`cargo doc`, and docs.rs once
+the crates are published); assistants should read that for names and signatures.
+
+## A few habits that help
+
+- **Never paste a real token into a chat.** Put it in the environment (`MONO_TOKEN`) and let
+  the program read it.
+- **Ask for the example, not a rewrite.** The examples in `crates/*/examples/` compile. Ask the
+  assistant to start from the one closest to your task.
+- **Run the checks.** `cargo clippy` and the tests catch an invented method at once; a wrong
+  limit or a missing signature check they do not catch, so read the part of the code that
+  touches money and webhooks yourself.

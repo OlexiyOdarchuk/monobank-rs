@@ -1,6 +1,6 @@
 ---
 title: Introduction
-description: What the SDK covers today, which crate does what, and how it relates to the Go SDK.
+description: "What the SDK covers today, which crate does what, and how it relates to the Go SDK."
 sidebar:
   order: 1
 counterpart: start/introduction

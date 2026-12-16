@@ -1,6 +1,6 @@
 ---
 title: Choosing an API
-description: Which of the bank's APIs fits your task, what each one needs from the bank, and which crate has it.
+description: "Which of the bank's APIs fits your task, what each one needs from the bank, and which crate has it."
 sidebar:
   order: 3
 counterpart: start/choosing-an-api

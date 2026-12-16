@@ -91,7 +91,12 @@ export default defineConfig({
         starlightLinksValidator({
           errorOnInconsistentLocale: true,
           // Generated files, not pages.
-          exclude: [`${here.base}llms.txt`, `${here.base}llms-full.txt`, `${here.base}llms-small.txt`],
+          exclude: [
+            `${here.base}llms.txt`,
+            `${here.base}llms-full.txt`,
+            `${here.base}llms-small.txt`,
+            `${here.base}monobank-skill.zip`,
+          ],
         }),
         starlightLlmsTxt({
           projectName: 'monobank-rs',
