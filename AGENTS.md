@@ -29,7 +29,9 @@ is wrong), and write Rust the Rust way. Never translate Go line by line.
 | `crates/monobank-installment` | Покупка частинами. |
 | `crates/monobank-openbanking` | Open Banking over mTLS. |
 | `crates/monobank-testkit` | Test support (mock server helpers, signers, builders). |
-| `crates/monobank` | Facade: re-exports the others behind features. |
+| `crates/monobank` | Facade: re-exports the others behind features. Also holds `examples/`, the code of the guides. |
+| `site/` | The documentation site (Starlight; en and uk). `npm ci && npm run build` inside it. |
+| `skills/monobank` | The Agent Skill. `node scripts/check-skill.mjs` checks it against the crates. |
 | `scripts/spec-drift.py` | Downloads monobank's specs into `specs/` (git-ignored) and checks their hashes. |
 
 ## Before you write code
@@ -94,6 +96,14 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
+```
+
+If you changed the site, an example or the skill (`site/`, `crates/monobank/examples/`,
+`skills/`), also run these (Node 22; `site/.nvmrc`):
+
+```sh
+(cd site && npm ci && npm run build)   # builds both languages and checks every internal link
+node scripts/check-skill.mjs           # the skill names only what exists in the crates
 ```
 
 If you could not run a check, say which one in your report. Never say a check passed that

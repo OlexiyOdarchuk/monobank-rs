@@ -5,6 +5,9 @@
 Неофіційний async SDK на Rust для всіх публічних API [monobank](https://monobank.ua). Не
 повʼязаний з monobank / Universal Bank і не схвалений ними.
 
+Документація: <https://olexiyodarchuk.github.io/monobank-rs/> (посібники з робочим кодом,
+справжні ліміти банку, Agent Skill і `llms.txt` для ШІ-асистентів), англійською та українською.
+
 > **Стан: у розробці.** На crates.io ще нічого не опубліковано. Задум описано в
 > [ARCHITECTURE.md](ARCHITECTURE.md), план у [plans/roadmap.md](plans/roadmap.md).
 

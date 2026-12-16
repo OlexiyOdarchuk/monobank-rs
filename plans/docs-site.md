@@ -95,7 +95,7 @@ page fed by a jar, a shop checkout, a budget app syncing statements.
 Every code block longer than a few lines on the site is a file in the repository that CI
 compiles and, where it needs no bank, runs:
 
-- Rust: files under `examples/` (and the facade crate's doctests); the site pulls named
+- Rust: files under `crates/monobank/examples/` (and the facade crate's doctests); the site pulls named
   regions out of them at build time (`// region: name` … `// endregion`). A page cannot
   show code that does not build.
 - Go: `Example*` functions and files under `examples/`, pulled in the same way.
@@ -227,3 +227,31 @@ Go: the same steps, with the theme copied from the Rust site after step 1.
 - Guides as part of each crate's acceptance criteria (step 3), or as separate issues.
 - #15 changed as in step 4.
 - Address: the default `github.io` paths, or a custom domain later.
+
+## What changed while building step 1 (2026-12-16)
+
+Facts that turned out different from the plan; the decisions above are otherwise as written.
+
+- **Examples live in `crates/monobank/examples/`**, written against the facade as users
+  write them (`use monobank::personal::...`), with `[[example]] required-features` entries
+  so a build without the feature skips them. Cargo compiles them with the existing CI jobs.
+- **Deployment is off until 0.1.0** (maintainer, 2026-12-16). `site.yml` builds and checks
+  on pull requests and on pushes to `main`; its `deploy` job runs only when the repository
+  variable `DEPLOY_SITE` is `true`. Turn on deployment at 0.1.0: set the variable and set
+  Pages' source to "GitHub Actions".
+- **Pages are written as for 0.1.0** (maintainer, 2026-12-16): installation is
+  `cargo add monobank`, and there is no "not yet published" wording anywhere.
+- **No remark plugin.** Astro 7 renders Markdown with its own processor, which does not
+  take remark plugins without an extra package, so a page includes code with the
+  `<Example example="crate/file#region" />` component (`site/src/components/Example.astro`,
+  `site/lib/regions.mjs`). Pages that include code are `.mdx`.
+- **Links in content are absolute with the base** (`/monobank-rs/en/...`), because the link
+  validator checks them against the built pages (`errorOnInconsistentLocale`).
+- **`counterpart`**: a page names its Go twin in front matter (`counterpart: guides/personal/rates`);
+  the Rust | Go switch links to the same path on the Go site, or to its home page if there is
+  no `counterpart`. The Go site must use the same slugs.
+- **`llms*.txt` carry the English pages only** (the plugin's default locale).
+- **The pictures are copied from `assets/brand/` at build time** by `site/scripts/prepare.mjs`,
+  which also renders the 1200x630 social preview with `sharp`.
+- **The skill is checked by `scripts/check-skill.mjs`** and packed as `monobank-skill.zip` by
+  the site build.

@@ -20,7 +20,7 @@ cargo add tokio --features macros,rt-multi-thread
 
 The SDK is async and needs a tokio runtime with time and I/O enabled, which
 `#[tokio::main]` gives. TLS is rustls by default; the `native-tls` feature uses the
-system's library instead. rustls here uses aws-lc, which builds C code: you need a C compiler, and on some platforms CMake too.
+system's library instead. rustls builds C code (aws-lc), so you need a C compiler and CMake.
 
 ## 2. A first call, without a token
 

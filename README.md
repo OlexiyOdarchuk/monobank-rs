@@ -5,6 +5,9 @@
 Unofficial async Rust SDK for every public [monobank](https://monobank.ua) API. Not
 affiliated with or endorsed by monobank / Universal Bank.
 
+Documentation: <https://olexiyodarchuk.github.io/monobank-rs/> (guides with working code, the
+bank's real limits, an Agent Skill and `llms.txt` for AI assistants), in English and Ukrainian.
+
 > **Status: in development.** Nothing is published on crates.io yet. The design is in
 > [ARCHITECTURE.md](ARCHITECTURE.md), the plan in [plans/roadmap.md](plans/roadmap.md).
 
