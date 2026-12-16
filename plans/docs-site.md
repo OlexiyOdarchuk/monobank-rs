@@ -111,6 +111,34 @@ compiles and, where it needs no bank, runs:
   (starlight-llms-txt), so assistants read the guides as text. Replaces the hand-written
   `llms.txt` in #15.
 
+## For AI assistants
+
+Many people will write their monobank integration with an assistant (Claude Code, Codex,
+Cursor, Copilot). An assistant that guesses from memory writes outdated or wrong code
+(floats for money, no signature check, the token in logs). Both SDKs ship what an
+assistant needs, in the forms assistants already read, all generated from or checked
+against the same sources as the site:
+
+- **An Agent Skill**: `skills/monobank/SKILL.md` in each repository (the open Agent
+  Skills format: a folder with `SKILL.md` and its front matter, read by Claude Code,
+  Codex and others). It holds the rules that matter (money in minor units, verify every
+  webhook, never log tokens, limits per endpoint, which crate or package for which task)
+  and points to `references/` files, one per API, with the essential calls and complete
+  examples. Short enough to load whole; the references load when needed.
+- **Install in one line**, shown on the site's "Use with AI" page and in the README:
+  a command that copies the skill folder into the project (`.claude/skills/monobank/`
+  or `.agents/skills/monobank/`), and a link to download it as a zip. The skill's
+  version matches the library's; the page says how to update it.
+- **llms.txt** on the site (above), for assistants that read the web.
+- **A snippet for the user's `AGENTS.md`**: five lines pointing the assistant at the
+  skill and at the site, for tools that do not load skills.
+- Kept honest: the skill's examples are extracted from the same compiled `examples/`
+  as the site, and a check fails when the skill names a method that does not exist.
+
+Go ships the same skill for its own API (same rules, Go examples), so a project in
+either language gets the same guidance. Later, if wanted: a small MCP server that
+answers "how do I …" from the docs; not now.
+
 ## Technology
 
 - **Starlight** (Astro): static pages with next to no JavaScript, built-in full-text
@@ -153,12 +181,14 @@ English and Ukrainian from the start, through Starlight's i18n:
 
 ## Icon and look
 
-One composition for both, with a story: the Rust crab and the Go gopher (each under its
-own licence: Ferris CC0; the Go gopher CC BY 3.0 by Renée French, credited on the site)
-with a black payment card that says "mono". The word is set in our own type, not the
-bank's logotype; no monobank logo, cat or other trademark artwork, because the SDK is
-unofficial. Concepts are drawn locally for the maintainer to choose; the chosen one gives
-the favicon, the header logo and the social preview image for both sites.
+Existing characters, not redrawn: Ferris from rustacean.net (CC0) and gophers from
+MariaLetta/free-gophers-pack (CC0, after the Go gopher by Renée French, credited on the
+site). Each holds a black payment card that says "mono": Ferris grips it with its own
+claws turned up; the gophers hold it where the pack's drawings hold a banknote or a
+parcel. Our own additions are only the card, a signal and motion lines. The word is set
+in our own type, not the bank's logotype; no monobank logo, cat or other trademark
+artwork, because the SDK is unofficial. The chosen composition gives the favicon (a
+simplified crop), the header logo and the social preview image for both sites.
 
 ## What happens to `plans/`
 
@@ -182,7 +212,7 @@ normative page, because others implement it.
 ## Order (Rust)
 
 1. Site skeleton: Starlight, i18n en/uk, theme, Pages deployment, link check,
-   llms.txt, Introduction, Quick start, Choosing an API, the personal guides for what is
+   llms.txt, the Agent Skill with its install page, Introduction, Quick start, Choosing an API, the personal guides for what is
    merged (rates, jars, statements, client info), Errors and retries, Rate limits, Money.
 2. Endpoint map generator (Rust side), then the Go side joins.
 3. A guide page becomes part of each later crate issue's acceptance criteria: a crate
