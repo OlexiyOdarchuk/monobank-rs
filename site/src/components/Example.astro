@@ -1,0 +1,30 @@
+---
+// Shows code taken from an example that CI compiles:
+//
+//     <Example example="monobank-personal/rates#convert" />
+//
+// `example` is `<crate>/<file>#<region>`: the file is crates/<crate>/examples/<file>.rs
+// and the region is marked in it with `// region: name` ... `// endregion` (see
+// lib/regions.mjs). Without `#region` the whole file is shown. A reference that does
+// not resolve fails the build, so a page can only show code that exists, and CI
+// compiles the files themselves.
+import { Code } from '@astrojs/starlight/components';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { extract, parseReference } from '../../lib/regions.mjs';
+
+interface Props {
+  example: string;
+  /** Overrides the file name shown above the code. */
+  title?: string;
+}
+
+const { example, title } = Astro.props;
+const ref = parseReference(example);
+// The build runs in site/, whose parent is the repository root. (import.meta.url points
+// into the build output, not here.)
+const text = readFileSync(resolve(process.cwd(), '..', ref.path), 'utf8');
+const code = extract(text, ref.region, ref.path);
+---
+
+<Code code={code} lang="rust" title={title ?? `${ref.file}.rs`} />

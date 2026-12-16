@@ -1,0 +1,53 @@
+---
+// A link to the same page in the other language. Replaces Starlight's language menu:
+// with two languages a menu is one click too many.
+import config from 'virtual:starlight/user-config';
+
+const route = Astro.locals.starlightRoute;
+const locale = route.locale ?? Object.keys(config.locales ?? {})[0];
+const otherLocale = Object.keys(config.locales ?? {}).find((code) => code !== locale);
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+const prefix = `${base}${locale}/`;
+const path = Astro.url.pathname;
+// The same page when the path starts with the locale; the other language's home page
+// on pages outside the language folders (404).
+const href = path.startsWith(prefix)
+  ? `${base}${otherLocale}/${path.slice(prefix.length)}`
+  : `${base}${otherLocale}/`;
+const target = otherLocale ? config.locales?.[otherLocale] : undefined;
+---
+
+{
+  target && (
+    <a
+      class="language-link"
+      href={href}
+      lang={target.lang}
+      hreflang={target.lang}
+      title={Astro.locals.t('languageLink.title')}
+    >
+      {target.label}
+    </a>
+  )
+}
+
+<style>
+  .language-link {
+    padding: 0.35rem 0.1rem;
+    color: var(--mono-text);
+    font-size: 0.875rem;
+    font-weight: 500;
+    text-decoration: underline;
+    text-decoration-color: var(--mono-hairline);
+    text-underline-offset: 0.3em;
+    text-decoration-thickness: 2px;
+  }
+  .language-link:hover {
+    color: var(--mono-text-strong);
+    text-decoration-color: var(--mono-accent);
+  }
+  .language-link:focus-visible {
+    outline: 2px solid var(--mono-accent-text);
+    outline-offset: 2px;
+  }
+</style>

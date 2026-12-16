@@ -1,0 +1,8 @@
+{
+  "sdkSwitch.label": "SDK language",
+  "sdkSwitch.rust": "Rust",
+  "sdkSwitch.go": "Go",
+  "sdkSwitch.goTitle": "The same page for the Go SDK",
+  "languageLink.label": "Language",
+  "languageLink.title": "Read this page in Ukrainian"
+}

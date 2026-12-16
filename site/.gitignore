@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.astro/
+# Copied from ../assets/brand and rendered by scripts/prepare.mjs before every build.
+public/pictures/
+public/og.png
+src/assets/brand/

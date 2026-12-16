@@ -28,7 +28,7 @@ futures-util = { workspace = true }
 tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
 wiremock = { workspace = true }
 proptest = { workspace = true }
 
