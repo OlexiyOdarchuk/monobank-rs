@@ -31,9 +31,11 @@
 //!   happens after the event was recorded and before your processing finished, the
 //!   redelivery is taken for a duplicate and the event is lost. The examples below do
 //!   this; `Receiver::into_router` does it for you.
-//! - A request that names a made-up key id in `X-Key-Id` is answered 503, not 401
-//!   (it could be the bank right after it changed its key), so scanners and forged
-//!   requests show up as 5xx in monitoring.
+//! - A request that names an unknown key id in `X-Key-Id` makes the receiver fetch the
+//!   bank's key again, at most once per 30 s. Only the current key is accepted: after
+//!   a fetch, a key id that is not the bank's is 401. Inside the throttle, or when the
+//!   fetch failed, it is 503 (it could be the bank right after it changed its key), so
+//!   scanners and forged requests also show up as 5xx in monitoring.
 //!
 //! # axum
 //!

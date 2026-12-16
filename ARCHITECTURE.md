@@ -493,9 +493,12 @@ Rust package (service provider, config section, webhook routes) is its own issue
   with an empty part). Order: body limit (413), `X-Sign` present and well-formed
   (401, before any key fetch), the key named by `X-Key-Id` through `KeyCache` (waited
   for at most 3 s, `key_timeout`; then 503), the signature (401), the body (400), the
-  deduper. A signature that fails while `X-Key-Id` names a key other than the one held
-  (the refresh was throttled or failed) is 503, not 401, so the bank's redelivery a
-  minute later is verified with the new key (go-monobank-sdk answers 401). The key
+  deduper. Only the bank's current key is accepted, with no grace period for a retired
+  one (maintainer, 2026-12-16). A signature that fails while `X-Key-Id` names a key
+  other than the one held is 401 if a fetch finished during the delivery (the held key
+  is what the bank serves now; told by a new `Arc` from the cache), and 503 if none
+  could (throttled, failed or timed out), so the bank's redelivery a minute later is
+  verified with the new key (go-monobank-sdk answers 401 in both cases). The key
   client is the receiver's own `PublicClient` (default `https://api.monobank.ua`,
   replaceable only explicitly with `key_client`), never derived from the client the
   webhook is set with, so a relay (plans/webhook-relay.md) cannot supply the key. The
@@ -540,8 +543,8 @@ Rust package (service provider, config section, webhook routes) is its own issue
 | Success body past the limit (8 MiB, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops and the rest is discarded (HTTP/1.1 closes the connection, HTTP/2 resets the stream), not retried. |
 | Error body past 64 KiB | The first 64 KiB are kept, no message is parsed; classified by status as usual (a 5xx is still retried if allowed). |
 | DELETE answered 502, 504 or with no answer | Attempted once: `Error::Api` or `Error::Transport` is returned, and the caller checks the object. A crate may opt an endpoint into retries. |
-| Bank key rotated | Key cache refreshes once, then verifies again; inside the 30 s throttle a webhook naming the new key gets 503 and is verified on redelivery. |
-| Forged webhook flood | Verification fails; key refresh throttled to one per 30 s. |
+| Bank key rotated | Key cache refreshes once, then verifies again; inside the 30 s throttle a webhook naming the new key gets 503 and is verified on redelivery. A webhook signed with the retired key gets 401 once a fetch shows the bank's current key (no grace period). |
+| Forged webhook flood | Verification fails (401); key refresh throttled to one per 30 s, and forged requests naming unknown key ids inside the throttle get 503. |
 | Key fetch fails | The old key stays (`warn` event); with no key yet, 503 and the bank redelivers. |
 | Own deduper's store down | `Error::Deduper`; the receiver answers 503 and the bank redelivers. |
 | Caller drops the future | Request cancelled; no background work left behind. |

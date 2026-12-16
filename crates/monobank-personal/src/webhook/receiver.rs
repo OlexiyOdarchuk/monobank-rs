@@ -68,7 +68,7 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// | The body is at most [`max_body_bytes`](ReceiverBuilder::max_body_bytes) | [`WebhookError::TooLarge`] | 413 |
 /// | `X-Sign` is there and is a signature | [`WebhookError::Signature`] | 401 |
 /// | The bank's key, fetched with `GET /bank/sync` the first time and again when `X-Key-Id` names another key | [`WebhookError::KeyUnavailable`] | 503 |
-/// | The signature matches the body | [`WebhookError::Signature`] | 401 |
+/// | The signature matches the body; a mismatch while `X-Key-Id` names a key that could not be fetched yet is 503 (below) | [`WebhookError::Signature`] | 401 |
 /// | The body is an event | [`WebhookError::InvalidBody`] | 400 |
 /// | The event was not seen before ([`Deduper`]) | [`WebhookError::Deduper`] | 503 |
 /// | Your handler (in `handle`) | [`WebhookError::Handler`] | 500 |
@@ -77,12 +77,22 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// the key at most once per 30 s ([`min_key_refresh_interval`](ReceiverBuilder::min_key_refresh_interval)),
 /// one fetch at a time, and the fetch is not cancelled when the request that started
 /// it goes away (core's [`KeyCache`]): a stranger can neither make it call the bank
-/// often nor keep it from fetching. A delivery that names a key the receiver could not
-/// get in that time is answered 503, not 401, so the bank tries again a minute later,
-/// when the receiver can fetch. So does a forged request that names a made-up key id:
-/// scanners and strangers show up as 503 in your monitoring, not only as 401. A delivery waits for the key at most
-/// [`key_timeout`](ReceiverBuilder::key_timeout) (3 s), then gets 503; the fetch goes
-/// on for the next one.
+/// often nor keep it from fetching.
+///
+/// Only the bank's current key is accepted (no grace period for a retired one). When
+/// `X-Key-Id` names a key other than the one held, the receiver fetches the key again:
+///
+/// - if a fetch finished during the delivery, the held key is what the bank serves
+///   now, and a signature it does not verify is 401 (a forgery, or an event signed with
+///   a key the bank has retired);
+/// - if no fetch could run (inside the 30 s throttle, the fetch failed, or it took
+///   longer than [`key_timeout`](ReceiverBuilder::key_timeout)), the named key may be
+///   the bank's new one: 503, so the bank tries again a minute later, when the receiver
+///   can fetch. So requests naming made-up key ids, sent faster than one per 30 s,
+///   show up as 503 in your monitoring, not only as 401.
+///
+/// A delivery waits for the key at most [`key_timeout`](ReceiverBuilder::key_timeout)
+/// (3 s), then gets 503; the fetch goes on for the next one.
 ///
 /// The key is always fetched with the receiver's own [`PublicClient`]
 /// (`https://api.monobank.ua` unless you give another with
@@ -358,13 +368,14 @@ impl Receiver {
         let x_sign = header(headers, "x-sign")?.ok_or(SignatureError::Missing)?;
         let x_sign = XSign::parse(x_sign)?;
         let key_id = header(headers, "x-key-id")?;
-        let key = self.key(key_id).await?;
+        let (key, fresh) = self.key(key_id).await?;
         if let Err(error) = x_sign.verify(&VerifyingKey::from(&key.key().public_key), body) {
-            // The webhook names a key the receiver does not hold and could not fetch
-            // now (throttled or failed). It may be the bank's after a rotation: 503
-            // makes the bank deliver it again after the throttle, where 401 would only
-            // count towards switching the webhook off.
-            if key_id.is_some_and(|id| key.id() != Some(id)) {
+            // Only the bank's current key is accepted (maintainer, 2026-12-16). If a
+            // fetch finished during this delivery, the held key is the current one and
+            // a webhook naming another is 401, whether forged or signed with a retired
+            // key. If no fetch could run (throttled, failed), the named key may be the
+            // bank's new one: 503, so the redelivery is checked after the throttle.
+            if !fresh && key_id.is_some_and(|id| key.id() != Some(id)) {
                 return Err(KeyUnavailable::new().into());
             }
             return Err(error.into());
@@ -375,12 +386,17 @@ impl Receiver {
         Ok(parse(body)?)
     }
 
-    /// The key named `key_id`, or the cached one; waits at most `key_timeout`.
+    /// The key named `key_id`, or the cached one; waits at most `key_timeout`. The
+    /// flag says whether a fetch finished during this call (by this delivery or another
+    /// one it waited for): then the key is what the bank serves now.
     async fn key(
         &self,
         key_id: Option<&str>,
-    ) -> std::result::Result<Arc<BankKey<ServerKey>>, WebhookError> {
+    ) -> std::result::Result<(Arc<BankKey<ServerKey>>, bool), WebhookError> {
         let keys = &self.inner.keys;
+        // Every successful fetch makes a new `Arc`: a different one afterwards means a
+        // fetch finished in between.
+        let before = keys.cached();
         let wait = async {
             match key_id {
                 Some(id) => keys.refresh_if(id).await,
@@ -390,7 +406,11 @@ impl Receiver {
         // A fetch this delivery stops waiting for stays in the cache, and the next
         // delivery carries it on.
         match tokio::time::timeout(self.inner.key_timeout, wait).await {
-            Ok(key) => Ok(key?),
+            Ok(key) => {
+                let key = key?;
+                let fresh = before.is_none_or(|before| !Arc::ptr_eq(&before, &key));
+                Ok((key, fresh))
+            }
             Err(_elapsed) => Err(KeyUnavailable::new().into()),
         }
     }

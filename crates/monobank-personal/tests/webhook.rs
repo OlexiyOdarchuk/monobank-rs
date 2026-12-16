@@ -345,6 +345,76 @@ async fn a_new_key_id_inside_the_throttle_is_503_not_401() {
 }
 
 #[tokio::test]
+async fn a_key_id_the_bank_does_not_serve_after_a_fresh_fetch_is_401() {
+    // Only the current key is accepted. The bank serves key one; an event names key
+    // two (retired, or made up). The fetch runs during the delivery and brings key
+    // one again, so the named key is not the bank's: 401.
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .min_key_refresh_interval(Duration::ZERO)
+        .build()
+        .unwrap();
+    // The first delivery ever: the fetch is fresh too.
+    let retired = body_with("tx-retired", -100);
+    let error = receiver
+        .receive(&signed(&key_two(), ID_TWO, &retired), retired.as_bytes())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, WebhookError::Signature(SignatureError::Mismatch)),
+        "{error:?}"
+    );
+    assert_eq!(sync_calls(&server).await, 1);
+    // With a key held: the delivery fetches again and still gets key one.
+    let error = receiver
+        .receive(&signed(&key_two(), ID_TWO, &retired), retired.as_bytes())
+        .await
+        .unwrap_err();
+    assert_eq!(status(&error), StatusCode::UNAUTHORIZED);
+    assert_eq!(sync_calls(&server).await, 2);
+}
+
+#[tokio::test]
+async fn a_new_key_id_when_the_fetch_fails_is_503() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(sync_answer(&key_one(), ID_ONE))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .min_key_refresh_interval(Duration::ZERO)
+        .build()
+        .unwrap();
+    let first = body_with("tx-1", -100);
+    receiver
+        .receive(&signed(&key_one(), ID_ONE, &first), first.as_bytes())
+        .await
+        .unwrap()
+        .into_new()
+        .expect("new");
+    // The fetch for key two fails: the receiver cannot tell, so 503.
+    let second = body_with("tx-2", -200);
+    let error = receiver
+        .receive(&signed(&key_two(), ID_TWO, &second), second.as_bytes())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, WebhookError::KeyUnavailable(_)),
+        "{error:?}"
+    );
+    assert_eq!(sync_calls(&server).await, 2);
+}
+
+#[tokio::test]
 async fn no_key_at_all_is_503() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

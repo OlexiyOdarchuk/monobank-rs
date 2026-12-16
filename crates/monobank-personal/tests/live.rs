@@ -111,10 +111,9 @@ async fn live_client_info_and_statement() {
 async fn live_webhook_receiver_fetches_the_bank_key() {
     // A real event of the bank, captured for go-monobank-sdk's tests, signed with key
     // 2626ff34... . The bank served another key on 2026-12-16, so the receiver fetches
-    // the current key, finds that the event names another one, and answers 503 (not
-    // 401: it could be a rotation it has not caught up with). While the bank still
-    // served that key, the event verified. Reads the key only; never touches the
-    // webhook.
+    // the current key during this delivery, finds that the event names another one,
+    // and answers 401: only the current key is accepted. While the bank still served
+    // that key, the event verified. Reads the key only; never touches the webhook.
     const OLD_KEY_ID: &str = "2626ff34473bb66260b930af946fa9641a06bcd4";
     const BODY: &str = r#"{"type":"StatementItem","data":{"account":"GdIXP9tJybhRwW4yl457iw","statementItem":{"id":"XfHmJ0KH0p1jVAw58w","time":1778612175,"description":"Поповнення «Донатики🥰»","mcc":4829,"originalMcc":4829,"amount":-20000,"operationAmount":-20000,"currencyCode":980,"commissionRate":0,"cashbackAmount":0,"balance":62360,"hold":true,"receiptId":"ACAB-X504-7TP3-143T"}}}"#;
     let mut headers = monobank_personal::webhook::HeaderMap::new();
@@ -132,6 +131,6 @@ async fn live_webhook_receiver_fetches_the_bank_key() {
         assert!(!result.unwrap().is_duplicate());
     } else {
         let error = result.unwrap_err();
-        assert_eq!(error.status(), 503, "{error:?}");
+        assert_eq!(error.status(), 401, "{error:?}");
     }
 }
