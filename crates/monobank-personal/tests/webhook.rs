@@ -1,0 +1,887 @@
+//! The webhook receiver against a fake `/bank/sync`: what it accepts, what it answers,
+//! when it fetches the key.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "helpers outside #[test] functions: clippy.toml allows them only inside"
+)]
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use http::{HeaderMap, HeaderValue, StatusCode};
+use k256::ecdsa::signature::Signer as _;
+use k256::ecdsa::{Signature, SigningKey};
+use monobank_personal::webhook::{
+    Deduper, Delivery, MemoryDeduper, Receiver, SignatureError, WebhookError, WebhookEvent,
+};
+use monobank_personal::{BoxFuture, Error, PublicClient, RetryPolicy};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+/// The spec's example of `StatementItem` in the envelope the spec describes. The
+/// first two signatures below were made over it by go-monobank-sdk (see
+/// `src/webhook/verify.rs`).
+const BODY: &str = r#"{"type":"StatementItem","data":{"account":"kKGVoZuHWzqVoZuH","statementItem":{"id":"ZuHWzqkKGVo=","time":1554466347,"description":"Покупка щастя","mcc":7997,"originalMcc":7997,"hold":false,"amount":-95000,"operationAmount":-95000,"currencyCode":980,"commissionRate":0,"cashbackAmount":19000,"balance":10050000,"comment":"За каву","receiptId":"XXXX-XXXX-XXXX-XXXX"}}}"#;
+/// go-monobank-sdk's raw `r||s` signature of [`BODY`] with [`key_one`], high `s`.
+const GO_SIGN_HIGH_S: &str =
+    "xvBVyi14cpa6nmf6iL9hMAh6NA7BscWZZDfXiJSIRoKWVQkhxrBgYM01aZvxyQh1htCH74gtzCYyJ0IrmA6n9g==";
+/// go-monobank-sdk's DER signature of [`BODY`] with [`key_one`].
+const GO_SIGN_DER: &str = "MEQCICbnclv50+h/CMOtLSgXhYsCbX0VcY/o+CaM4lKMgFQjAiAA9cAh/Ia3tq+BtPu7zBNspV5YLt5l1eYkzNzEAPrArw==";
+
+const ID_ONE: &str = "2626ff34473bb66260b930af946fa9641a06bcd4";
+const ID_TWO: &str = "aaaaff34473bb66260b930af946fa9641a06bcd4";
+
+/// The key go-monobank-sdk's vectors were made with: the bytes 1..=32.
+fn key_one() -> SigningKey {
+    SigningKey::from_slice(&(1..=32).collect::<Vec<u8>>()).unwrap()
+}
+
+/// The bank's next key, after a rotation.
+fn key_two() -> SigningKey {
+    SigningKey::from_slice(&(101..=132).collect::<Vec<u8>>()).unwrap()
+}
+
+/// `X-Sign` as the bank sends it: base64 of raw `r||s`.
+fn sign(key: &SigningKey, body: &str) -> String {
+    let signature: Signature = key.sign(body.as_bytes());
+    STANDARD.encode(signature.to_bytes())
+}
+
+fn sync_answer(key: &SigningKey, id: &str) -> ResponseTemplate {
+    let point = key.verifying_key().to_sec1_point(false);
+    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        "serverKeyId": id,
+        "serverPubKey": STANDARD.encode(point.as_bytes()),
+        "serverTimeMsec": 1_755_509_467_397_i64,
+    }))
+}
+
+/// A fake bank whose `/bank/sync` serves `key` as `id`.
+async fn bank(key: &SigningKey, id: &str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(sync_answer(key, id))
+        .mount(&server)
+        .await;
+    server
+}
+
+fn key_client(server: &MockServer) -> PublicClient {
+    PublicClient::builder()
+        .base_url(server.uri())
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap()
+}
+
+fn receiver(server: &MockServer) -> Receiver {
+    Receiver::builder()
+        .key_client(key_client(server))
+        .build()
+        .unwrap()
+}
+
+fn headers(x_sign: &str, key_id: &str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-sign", HeaderValue::from_str(x_sign).unwrap());
+    headers.insert("x-key-id", HeaderValue::from_str(key_id).unwrap());
+    headers.insert("content-type", HeaderValue::from_static("application/json"));
+    headers
+}
+
+fn signed(key: &SigningKey, id: &str, body: &str) -> HeaderMap {
+    headers(&sign(key, body), id)
+}
+
+async fn sync_calls(server: &MockServer) -> usize {
+    server.received_requests().await.unwrap().len()
+}
+
+/// A body of [`BODY`]'s shape with another transaction id and amount.
+fn body_with(id: &str, amount: i64) -> String {
+    BODY.replace("ZuHWzqkKGVo=", id)
+        .replace("-95000", &amount.to_string())
+}
+
+fn status(error: &WebhookError) -> StatusCode {
+    error.status()
+}
+
+#[tokio::test]
+async fn a_signed_event_is_new_once_and_the_key_is_fetched_as_the_spec_says() {
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = receiver(&server);
+    assert!(
+        receiver.cached_key().is_none(),
+        "no I/O before the first event"
+    );
+
+    let delivery = receiver
+        .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
+        .await
+        .unwrap();
+    let Delivery::New(WebhookEvent::StatementItem(event)) = delivery else {
+        panic!("{delivery:?}");
+    };
+    assert_eq!(event.account.as_str(), "kKGVoZuHWzqVoZuH");
+    assert_eq!(event.statement_item.id.as_str(), "ZuHWzqkKGVo=");
+    assert_eq!(event.statement_item.amount, -95_000);
+    assert_eq!(receiver.cached_key().unwrap().key_id.as_str(), ID_ONE);
+
+    // `GET /bank/sync`: no token, no query, no body.
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request.method.as_str(), "GET");
+    assert_eq!(request.url.path(), "/bank/sync");
+    assert_eq!(request.url.query(), None);
+    assert!(request.headers.get("x-token").is_none());
+    assert!(request.body.is_empty());
+
+    // The bank's redelivery (after 60 s) of the same event.
+    let again = receiver
+        .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
+        .await
+        .unwrap();
+    assert!(again.is_duplicate());
+    assert_eq!(sync_calls(&server).await, 1, "the key is kept");
+}
+
+#[tokio::test]
+async fn the_go_sdk_signatures_are_accepted() {
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = receiver(&server);
+    for sign in [GO_SIGN_HIGH_S, GO_SIGN_DER] {
+        // Each signature is of the same event: forget it first, so each check sees it
+        // as new.
+        receiver
+            .forget(&monobank_personal::webhook::parse(BODY.as_bytes()).unwrap())
+            .await
+            .unwrap();
+        let delivery = receiver
+            .receive(&headers(sign, ID_ONE), BODY.as_bytes())
+            .await
+            .unwrap();
+        assert!(!delivery.is_duplicate(), "{sign}");
+    }
+}
+
+#[tokio::test]
+async fn forged_requests_are_401() {
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = receiver(&server);
+
+    // A changed body.
+    let changed = body_with("ZuHWzqkKGVo=", 95_000);
+    let error = receiver
+        .receive(&signed(&key_one(), ID_ONE, BODY), changed.as_bytes())
+        .await
+        .unwrap_err();
+    assert_eq!(status(&error), StatusCode::UNAUTHORIZED);
+    assert!(matches!(
+        error,
+        WebhookError::Signature(SignatureError::Mismatch)
+    ));
+
+    // Signed by another key, naming the bank's key id.
+    let error = receiver
+        .receive(&signed(&key_two(), ID_ONE, BODY), BODY.as_bytes())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        WebhookError::Signature(SignatureError::Mismatch)
+    ));
+    assert_eq!(sync_calls(&server).await, 1);
+}
+
+#[tokio::test]
+async fn unsigned_or_malformed_requests_are_401_without_fetching_the_key() {
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = receiver(&server);
+
+    let error = receiver
+        .receive(&HeaderMap::new(), BODY.as_bytes())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        WebhookError::Signature(SignatureError::Missing)
+    ));
+    let error = receiver
+        .receive(&headers("", ID_ONE), BODY.as_bytes())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        WebhookError::Signature(SignatureError::Missing)
+    ));
+    for bad in ["not base64!", "AAAA", &STANDARD.encode([7_u8; 63])] {
+        let error = receiver
+            .receive(&headers(bad, ID_ONE), BODY.as_bytes())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, WebhookError::Signature(SignatureError::Malformed)),
+            "{bad}: {error:?}"
+        );
+        assert_eq!(status(&error), StatusCode::UNAUTHORIZED);
+    }
+    // A key id that is not text.
+    let mut binary = signed(&key_one(), ID_ONE, BODY);
+    binary.insert("x-key-id", HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap());
+    let error = receiver
+        .receive(&binary, BODY.as_bytes())
+        .await
+        .unwrap_err();
+    assert_eq!(status(&error), StatusCode::UNAUTHORIZED);
+
+    assert_eq!(sync_calls(&server).await, 0);
+}
+
+#[tokio::test]
+async fn a_rotated_key_is_fetched_once_and_then_used() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(sync_answer(&key_one(), ID_ONE))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(sync_answer(&key_two(), ID_TWO))
+        .mount(&server)
+        .await;
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .min_key_refresh_interval(Duration::ZERO)
+        .build()
+        .unwrap();
+
+    let first = body_with("tx-1", -100);
+    receiver
+        .receive(&signed(&key_one(), ID_ONE, &first), first.as_bytes())
+        .await
+        .unwrap()
+        .into_new()
+        .expect("new");
+
+    // The bank rotated its key: the event names the new id.
+    let second = body_with("tx-2", -200);
+    let delivery = receiver
+        .receive(&signed(&key_two(), ID_TWO, &second), second.as_bytes())
+        .await
+        .unwrap();
+    assert!(!delivery.is_duplicate());
+    assert_eq!(receiver.cached_key().unwrap().key_id.as_str(), ID_TWO);
+    assert_eq!(sync_calls(&server).await, 2);
+
+    // The next one with the new key costs no fetch.
+    let third = body_with("tx-3", -300);
+    receiver
+        .receive(&signed(&key_two(), ID_TWO, &third), third.as_bytes())
+        .await
+        .unwrap()
+        .into_new()
+        .expect("new");
+    assert_eq!(sync_calls(&server).await, 2);
+}
+
+#[tokio::test]
+async fn a_new_key_id_inside_the_throttle_is_503_not_401() {
+    // The bank rotates its key 10 s after the receiver fetched the old one: the
+    // refresh is throttled (30 s), so the event cannot be verified yet. 503 makes the
+    // bank deliver it again in a minute; 401 would count towards switching the
+    // webhook off.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(sync_answer(&key_one(), ID_ONE))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(sync_answer(&key_two(), ID_TWO))
+        .mount(&server)
+        .await;
+    let receiver = receiver(&server);
+
+    let first = body_with("tx-1", -100);
+    receiver
+        .receive(&signed(&key_one(), ID_ONE, &first), first.as_bytes())
+        .await
+        .unwrap()
+        .into_new()
+        .expect("new");
+    let second = body_with("tx-2", -200);
+    let error = receiver
+        .receive(&signed(&key_two(), ID_TWO, &second), second.as_bytes())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, WebhookError::KeyUnavailable(_)),
+        "{error:?}"
+    );
+    assert_eq!(status(&error), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(sync_calls(&server).await, 1, "throttled: no second fetch");
+
+    // An event signed with the key the receiver holds still verifies, whatever key id
+    // a header names: the signature is what counts.
+    let third = body_with("tx-3", -300);
+    receiver
+        .receive(&signed(&key_one(), ID_TWO, &third), third.as_bytes())
+        .await
+        .unwrap()
+        .into_new()
+        .expect("new");
+}
+
+#[tokio::test]
+async fn a_key_id_the_bank_does_not_serve_after_a_fresh_fetch_is_401() {
+    // Only the current key is accepted. The bank serves key one; an event names key
+    // two (retired, or made up). The fetch runs during the delivery and brings key
+    // one again, so the named key is not the bank's: 401.
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .min_key_refresh_interval(Duration::ZERO)
+        .build()
+        .unwrap();
+    // The first delivery ever: the fetch is fresh too.
+    let retired = body_with("tx-retired", -100);
+    let error = receiver
+        .receive(&signed(&key_two(), ID_TWO, &retired), retired.as_bytes())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, WebhookError::Signature(SignatureError::Mismatch)),
+        "{error:?}"
+    );
+    assert_eq!(sync_calls(&server).await, 1);
+    // With a key held: the delivery fetches again and still gets key one.
+    let error = receiver
+        .receive(&signed(&key_two(), ID_TWO, &retired), retired.as_bytes())
+        .await
+        .unwrap_err();
+    assert_eq!(status(&error), StatusCode::UNAUTHORIZED);
+    assert_eq!(sync_calls(&server).await, 2);
+}
+
+#[tokio::test]
+async fn a_new_key_id_when_the_fetch_fails_is_503() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(sync_answer(&key_one(), ID_ONE))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .min_key_refresh_interval(Duration::ZERO)
+        .build()
+        .unwrap();
+    let first = body_with("tx-1", -100);
+    receiver
+        .receive(&signed(&key_one(), ID_ONE, &first), first.as_bytes())
+        .await
+        .unwrap()
+        .into_new()
+        .expect("new");
+    // The fetch for key two fails: the receiver cannot tell, so 503.
+    let second = body_with("tx-2", -200);
+    let error = receiver
+        .receive(&signed(&key_two(), ID_TWO, &second), second.as_bytes())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, WebhookError::KeyUnavailable(_)),
+        "{error:?}"
+    );
+    assert_eq!(sync_calls(&server).await, 2);
+}
+
+#[tokio::test]
+async fn no_key_at_all_is_503() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let receiver = receiver(&server);
+    let error = receiver
+        .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, WebhookError::KeyUnavailable(_)),
+        "{error:?}"
+    );
+    assert_eq!(status(&error), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn a_slow_key_fetch_is_503_and_the_next_delivery_gets_its_result() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(sync_answer(&key_one(), ID_ONE).set_delay(Duration::from_millis(400)))
+        .mount(&server)
+        .await;
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .key_timeout(Duration::from_millis(50))
+        .build()
+        .unwrap();
+
+    let error = receiver
+        .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, WebhookError::KeyUnavailable(_)),
+        "{error:?}"
+    );
+
+    // The bank's redelivery (here: soon after the answer arrived) carries the same
+    // fetch on instead of starting another.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let delivery = tokio::time::timeout(
+        Duration::from_secs(5),
+        Receiver::receive(
+            &receiver,
+            &signed(&key_one(), ID_ONE, BODY),
+            BODY.as_bytes(),
+        ),
+    )
+    .await
+    .unwrap();
+    // The first attempt failed before the deduper, so this is new.
+    assert!(!delivery.unwrap().is_duplicate());
+    assert_eq!(sync_calls(&server).await, 1);
+}
+
+#[tokio::test]
+async fn a_refresh_started_by_a_dropped_forged_request_does_not_break_genuine_deliveries() {
+    // The bank rotates its key. A stranger posts a forged event naming a random key
+    // id, which starts a refresh, and hangs up while it runs. Genuine deliveries,
+    // with the old key and with the new one, must not suffer for it: no 401, no
+    // second fetch, and the fetch is not lost with the stranger's request.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(sync_answer(&key_one(), ID_ONE))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(sync_answer(&key_two(), ID_TWO).set_delay(Duration::from_millis(300)))
+        .mount(&server)
+        .await;
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .min_key_refresh_interval(Duration::ZERO)
+        .build()
+        .unwrap();
+    let first = body_with("tx-1", -100);
+    receiver
+        .receive(&signed(&key_one(), ID_ONE, &first), first.as_bytes())
+        .await
+        .unwrap()
+        .into_new()
+        .expect("new");
+
+    let attacker = SigningKey::from_slice(&[9_u8; 32]).unwrap();
+    let forged = body_with("tx-forged", 1_000_000);
+    let started = tokio::time::timeout(
+        Duration::from_millis(50),
+        receiver.receive(
+            &signed(&attacker, "attacker-key-id", &forged),
+            forged.as_bytes(),
+        ),
+    )
+    .await;
+    assert!(started.is_err(), "the stranger hung up during the fetch");
+    assert_eq!(sync_calls(&server).await, 2, "the refresh had started");
+
+    // A genuine event with the key the receiver holds does not wait for the fetch.
+    let old = body_with("tx-2", -200);
+    let delivery = tokio::time::timeout(
+        Duration::from_millis(100),
+        receiver.receive(&signed(&key_one(), ID_ONE, &old), old.as_bytes()),
+    )
+    .await
+    .expect("not held up by the stranger's fetch")
+    .unwrap();
+    assert!(!delivery.is_duplicate());
+
+    // A genuine event with the new key carries the stranger's fetch on and gets the
+    // new key from it.
+    let new = body_with("tx-3", -300);
+    let delivery = receiver
+        .receive(&signed(&key_two(), ID_TWO, &new), new.as_bytes())
+        .await
+        .unwrap();
+    assert!(!delivery.is_duplicate());
+    assert_eq!(
+        sync_calls(&server).await,
+        2,
+        "no fetch beyond the stranger's"
+    );
+    assert_eq!(receiver.cached_key().unwrap().key_id.as_str(), ID_TWO);
+}
+
+#[tokio::test]
+async fn an_oversized_body_is_413_before_anything_else() {
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .max_body_bytes(BODY.len() - 1)
+        .build()
+        .unwrap();
+    let error = receiver
+        .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WebhookError::TooLarge { .. }), "{error:?}");
+    assert_eq!(status(&error), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(sync_calls(&server).await, 0);
+}
+
+#[tokio::test]
+async fn a_signed_body_that_is_not_an_event_is_400_and_an_unknown_type_is_kept() {
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = receiver(&server);
+    for body in [
+        "not json",
+        r#"{"type":"StatementItem","data":{}}"#,
+        r#"{"data":{}}"#,
+    ] {
+        let error = receiver
+            .receive(&signed(&key_one(), ID_ONE, body), body.as_bytes())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, WebhookError::InvalidBody(_)), "{error:?}");
+        assert_eq!(status(&error), StatusCode::BAD_REQUEST);
+    }
+
+    let body = r#"{"type":"CardBlocked","data":{"x":1}}"#;
+    let delivery = receiver
+        .receive(&signed(&key_one(), ID_ONE, body), body.as_bytes())
+        .await
+        .unwrap();
+    let Delivery::New(WebhookEvent::Unknown(event)) = delivery else {
+        panic!("{delivery:?}");
+    };
+    assert_eq!(event.event_type(), "CardBlocked");
+}
+
+#[tokio::test]
+async fn handle_forgets_a_failed_event_so_the_redelivery_runs_again() {
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = receiver(&server);
+    let headers = signed(&key_one(), ID_ONE, BODY);
+    let runs = AtomicUsize::new(0);
+
+    let error = receiver
+        .handle(&headers, BODY.as_bytes(), |_| async {
+            runs.fetch_add(1, Ordering::SeqCst);
+            Err("database down")
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(status(&error), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let runs = &runs;
+    for _ in 0..2 {
+        receiver
+            .handle(&headers, BODY.as_bytes(), |event| async move {
+                assert_eq!(event.event_type(), "StatementItem");
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .await
+            .unwrap();
+    }
+    // Failed, processed, then a duplicate that did not run.
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn receive_then_forget_lets_the_redelivery_through() {
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = receiver(&server);
+    let headers = signed(&key_one(), ID_ONE, BODY);
+    let Delivery::New(event) = receiver.receive(&headers, BODY.as_bytes()).await.unwrap() else {
+        panic!("new");
+    };
+    receiver.forget(&event).await.unwrap();
+    assert!(
+        !receiver
+            .receive(&headers, BODY.as_bytes())
+            .await
+            .unwrap()
+            .is_duplicate()
+    );
+}
+
+/// A deduper whose store is down.
+struct Down;
+
+impl Deduper for Down {
+    fn first_seen<'a>(&'a self, _: &'a str) -> BoxFuture<'a, monobank_personal::Result<bool>> {
+        Box::pin(async { Err(Error::Deduper("store down".into())) })
+    }
+
+    fn forget<'a>(&'a self, _: &'a str) -> BoxFuture<'a, monobank_personal::Result<()>> {
+        Box::pin(async { Err(Error::Deduper("store down".into())) })
+    }
+}
+
+#[tokio::test]
+async fn the_deduper_is_pluggable_and_shared_by_clones() {
+    let server = bank(&key_one(), ID_ONE).await;
+    let down = Receiver::builder()
+        .key_client(key_client(&server))
+        .deduper(Down)
+        .build()
+        .unwrap();
+    let error = down
+        .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
+        .await
+        .unwrap_err();
+    assert_eq!(status(&error), StatusCode::SERVICE_UNAVAILABLE);
+
+    let seen = Arc::new(MemoryDeduper::new());
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .deduper(Arc::clone(&seen))
+        .build()
+        .unwrap();
+    let clone = receiver.clone();
+    receiver
+        .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
+        .await
+        .unwrap()
+        .into_new()
+        .expect("new");
+    assert!(
+        clone
+            .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
+            .await
+            .unwrap()
+            .is_duplicate()
+    );
+    assert_eq!(seen.len(), 1);
+}
+
+#[test]
+fn the_key_comes_from_the_bank_by_default_and_debug_shows_nothing_private() {
+    let shown = format!("{:?}", Receiver::new());
+    assert!(shown.contains("https://api.monobank.ua"), "{shown}");
+    let shown = format!("{:?}", Receiver::builder());
+    assert!(shown.contains("max_body_bytes"), "{shown}");
+}
+
+#[test]
+fn the_receiver_fits_any_framework() {
+    fn check<T: Clone + Send + Sync + 'static>() {}
+    check::<Receiver>();
+    fn error<T: std::error::Error + Send + Sync + 'static>() {}
+    error::<WebhookError>();
+}
+
+#[cfg(feature = "axum")]
+mod router {
+    use super::*;
+
+    /// Serves `router` under `/monobank/webhook` on a local port.
+    async fn serve(router: axum::Router) -> String {
+        let app = axum::Router::new().nest("/monobank/webhook", router);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{address}/monobank/webhook")
+    }
+
+    fn http() -> monobank_personal::reqwest::Client {
+        monobank_personal::reqwest::Client::new()
+    }
+
+    #[tokio::test]
+    async fn the_router_answers_the_bank() {
+        let server = bank(&key_one(), ID_ONE).await;
+        let amounts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&amounts);
+        let router = Receiver::builder()
+            .key_client(key_client(&server))
+            .max_body_bytes(4096)
+            .build()
+            .unwrap()
+            .into_router(move |event: WebhookEvent| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    let event = event.as_statement_item().unwrap();
+                    if event.statement_item.amount == -666 {
+                        return Err("handler failed");
+                    }
+                    seen.lock().unwrap().push(event.statement_item.amount);
+                    Ok(())
+                }
+            });
+        let url = serve(router).await;
+        let client = http();
+
+        // The bank's check of the URL: an unsigned GET, answered 200 without a key.
+        let ping = client.get(&url).send().await.unwrap();
+        assert_eq!(ping.status(), StatusCode::OK);
+        assert_eq!(sync_calls(&server).await, 0);
+
+        let post =
+            |body: String, headers: HeaderMap| client.post(&url).headers(headers).body(body).send();
+        let ok = post(BODY.to_owned(), signed(&key_one(), ID_ONE, BODY))
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let duplicate = post(BODY.to_owned(), signed(&key_one(), ID_ONE, BODY))
+            .await
+            .unwrap();
+        assert_eq!(duplicate.status(), StatusCode::OK);
+        assert_eq!(*amounts.lock().unwrap(), vec![-95_000]);
+
+        let forged = post(body_with("x", 1), signed(&key_one(), ID_ONE, BODY))
+            .await
+            .unwrap();
+        assert_eq!(forged.status(), StatusCode::UNAUTHORIZED);
+
+        let failing = body_with("tx-fail", -666);
+        let failed = post(failing.clone(), signed(&key_one(), ID_ONE, &failing))
+            .await
+            .unwrap();
+        assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let huge = " ".repeat(5000);
+        let too_large = post(huge.clone(), signed(&key_one(), ID_ONE, &huge))
+            .await
+            .unwrap();
+        assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        // Refused by the router's limit while reading, not by the receiver after it
+        // (whose answer is "body too large").
+        let text = too_large.text().await.unwrap();
+        assert!(text.contains("length limit"), "{text}");
+
+        let put = client.put(&url).send().await.unwrap();
+        assert_eq!(put.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    /// A router whose handler sleeps `ms` and then counts, panicking on amount -666.
+    fn slow_router(
+        server: &MockServer,
+        ms: u64,
+        started: &Arc<AtomicUsize>,
+        finished: &Arc<AtomicUsize>,
+    ) -> axum::Router {
+        let started = Arc::clone(started);
+        let finished = Arc::clone(finished);
+        Receiver::builder()
+            .key_client(key_client(server))
+            .build()
+            .unwrap()
+            .into_router(move |event: WebhookEvent| {
+                let started = Arc::clone(&started);
+                let finished = Arc::clone(&finished);
+                async move {
+                    let first = started.fetch_add(1, Ordering::SeqCst) == 0;
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                    let amount = event.as_statement_item().unwrap().statement_item.amount;
+                    assert!(
+                        !(first && amount == -666),
+                        "handler panics on its first run"
+                    );
+                    finished.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, std::convert::Infallible>(())
+                }
+            })
+    }
+
+    #[tokio::test]
+    async fn a_bank_that_hangs_up_does_not_lose_the_event() {
+        // The bank gives up after 5 s (here 200 ms) while the handler still runs
+        // (800 ms). The handler must finish, so the redelivery is rightly a
+        // duplicate; without the router's own task it was cancelled after the claim
+        // and the event was lost.
+        let server = bank(&key_one(), ID_ONE).await;
+        let started = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let url = serve(slow_router(&server, 800, &started, &finished)).await;
+        let impatient = monobank_personal::reqwest::Client::builder()
+            .timeout(Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let sent = impatient
+            .post(&url)
+            .headers(signed(&key_one(), ID_ONE, BODY))
+            .body(BODY)
+            .send()
+            .await;
+        assert!(sent.is_err(), "the client gave up first");
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            finished.load(Ordering::SeqCst),
+            1,
+            "the handler ran to the end"
+        );
+
+        let again = http()
+            .post(&url)
+            .headers(signed(&key_one(), ID_ONE, BODY))
+            .body(BODY)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(again.status(), StatusCode::OK);
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            1,
+            "a duplicate does not run"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_panicking_handler_answers_500_and_the_redelivery_runs_it_again() {
+        let server = bank(&key_one(), ID_ONE).await;
+        let started = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let url = serve(slow_router(&server, 0, &started, &finished)).await;
+        let body = body_with("tx-panic", -666);
+        let deliver = || {
+            http()
+                .post(&url)
+                .headers(signed(&key_one(), ID_ONE, &body))
+                .body(body.clone())
+                .send()
+        };
+        let first = deliver().await.unwrap();
+        assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let second = deliver().await.unwrap();
+        assert_eq!(second.status(), StatusCode::OK);
+        assert_eq!(started.load(Ordering::SeqCst), 2);
+        assert_eq!(finished.load(Ordering::SeqCst), 1);
+    }
+}

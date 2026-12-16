@@ -1,6 +1,6 @@
 //! The monobank API for individuals: the public endpoints that need no token (exchange
 //! rates, the bank's public key, jars) and the personal API with a token (accounts,
-//! statements, setting the webhook). The webhook receiver is not implemented yet.
+//! statements, setting the webhook) with the receiver of its webhook events.
 //!
 //! An unofficial SDK; most programs use it through the `monobank` crate. The official
 //! documentation of the API is at <https://api.monobank.ua/docs/index.html>.
@@ -16,6 +16,7 @@
 //! | A statement of up to 31 days, one call | [`Client`] | [`statement`](Client::statement) |
 //! | A statement over any period | [`Client`] | [`statement_stream`](Client::statement_stream) |
 //! | Where the bank sends events | [`Client`] | [`set_webhook`](Client::set_webhook) |
+//! | Receiving the events (a POST per transaction) | [`webhook::Receiver`] | [`handle`](webhook::Receiver::handle), `into_router` (feature `axum`) |
 //!
 //! [`PublicClient`] and [`jar::JarClient`] need no token or account at monobank.
 //! [`Client`] needs a personal token from <https://api.monobank.ua/>; it reads only the
@@ -132,6 +133,8 @@
 //! - `rustls` (default): TLS through rustls.
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
 //!   drop rustls.
+//! - `axum`: `webhook::Receiver::into_router`, and `WebhookError` implements
+//!   `axum::response::IntoResponse`.
 
 mod client;
 mod client_info;
@@ -142,6 +145,7 @@ mod rates;
 mod redact;
 mod server_key;
 mod statement;
+pub mod webhook;
 
 pub use client::{Client, ClientBuilder, DEFAULT_STATEMENT_PACING};
 pub use client_info::{

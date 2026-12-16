@@ -190,8 +190,8 @@ impl<T> Delivery<T> {
 
 /// The key that tells deliveries of one webhook from those of another.
 ///
-/// The webhook events of the API crates implement it (personal: the statement item
-/// id; acquiring: `invoiceId` with `modifiedDate`); it is what their receivers give the
+/// The webhook events of the API crates implement it (personal: `account|id` of the
+/// transaction; acquiring: `invoiceId` with `modifiedDate`); it is what their receivers give the
 /// [`Deduper`], and what their `forget(&event)` (built on [`forget`]) removes.
 pub trait DedupKey {
     /// The key, or `None` if the event carries no id: such an event is always new and
