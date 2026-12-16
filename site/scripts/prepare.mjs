@@ -10,18 +10,18 @@
 import { copyFile, mkdir, readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sites } from '../theme/sites.mjs';
 import { buildLlms } from './build-llms.mjs';
 import { buildSkillZip } from './build-skill-zip.mjs';
 
 const site = join(dirname(fileURLToPath(import.meta.url)), '..');
 const brand = join(site, '..', 'assets', 'brand');
-// Pictures the site uses. Others in assets/brand (the Go ones) belong to the Go site.
+// Pictures the site uses: this SDK's courier (logo and favicon), its character with the
+// card (home page) and the shared passing picture. The other site's are not copied.
 const used = [
-  'rust-courier.svg',
-  'ferris-holds-card.svg',
-  'passing-rust.svg',
+  `${sites.current}-courier.svg`,
+  sites.current === 'rust' ? 'ferris-holds-card.svg' : 'gopher-holds-card.svg',
   'passing-air.svg',
-  'gopher-holds-card.svg',
 ];
 
 for (const target of [join(site, 'public', 'pictures'), join(site, 'src', 'assets', 'brand')]) {

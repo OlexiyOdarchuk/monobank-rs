@@ -6,7 +6,7 @@ description: "Write correct Rust code for the monobank (Ukraine) APIs with the u
 # monobank-rs
 
 An unofficial async Rust SDK for the monobank APIs. Not made by monobank. Docs:
-<https://olexiyodarchuk.github.io/monobank-rs/> (`llms.txt` there has every page as text).
+<https://monobank.ishawyha.dev/rust/en/> (<https://monobank.ishawyha.dev/rust/llms.txt> has every page as text).
 The API reference of each item is `cargo doc` / docs.rs. **Do not guess names: look them up.**
 
 Add **one** crate, `monobank`; each API is a module behind a feature:
