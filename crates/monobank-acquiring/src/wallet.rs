@@ -1,0 +1,272 @@
+//! Saved cards (tokenization): list a buyer's cards, delete one, charge one; and
+//! payments with an Apple Pay or Google Pay token.
+//!
+//! A card is saved by an invoice or payment with
+//! [`SaveCardData`](crate::SaveCardData); its token then comes in
+//! [`WalletData`](crate::invoice::WalletData).
+
+use std::fmt;
+
+use monobank_core::{ApiRequest, Result, Secret};
+use monobank_types::{Currency, Money};
+use serde::{Deserialize, Serialize};
+
+use crate::client::{Client, require_id};
+use crate::common::{CardToken, InitiationKind, MaskedPan, PaymentType, WalletId};
+use crate::invoice::PaymentResult;
+use crate::order::MerchantPaymInfo;
+
+const WALLET: &str = "/api/merchant/wallet";
+const CARD: &str = "/api/merchant/wallet/card";
+const PAYMENT: &str = "/api/merchant/wallet/payment";
+
+/// A saved card in a wallet, from [`Client::wallet`].
+///
+/// `Debug` hides the token and the card mask.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "WalletItem")]
+pub struct WalletCard {
+    /// The card's token (`cardToken`).
+    pub card_token: CardToken,
+    /// The masked card number (`maskedPan`).
+    pub masked_pan: MaskedPan,
+    /// The country of the card's bank, ISO 3166-1 numeric (`country`, `"804"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WalletBody {
+    #[serde(default, deserialize_with = "crate::common::null_as_default")]
+    wallet: Vec<WalletCard>,
+}
+
+/// What [`Client::wallet_payment`] charges: a saved card, or a token from Apple Pay or
+/// Google Pay.
+///
+/// `Debug` hides all three.
+#[derive(Clone)]
+#[non_exhaustive]
+pub enum WalletPaymentSource {
+    /// A saved card (`cardToken`).
+    Card(CardToken),
+    /// The payment token Google Pay returned (`gToken`), as the JSON text Google gave
+    /// (`paymentData.paymentMethodData.tokenizationData.token`). The bank does not
+    /// accept Google's test tokens: it answers `EXTERNAL_ERROR`.
+    GooglePay(Secret),
+    /// The encrypted payment data Apple Pay returned (`aToken`), as JSON text.
+    ApplePay(Secret),
+}
+
+impl fmt::Debug for WalletPaymentSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Card(_) => "Card(***)",
+            Self::GooglePay(_) => "GooglePay(***)",
+            Self::ApplePay(_) => "ApplePay(***)",
+        })
+    }
+}
+
+/// A charge of a saved card or of an Apple Pay or Google Pay token: what
+/// [`Client::wallet_payment`] sends.
+///
+/// ```
+/// use monobank_acquiring::wallet::{WalletPaymentRequest, WalletPaymentSource};
+/// use monobank_acquiring::{CardToken, Currency, InitiationKind, Money};
+///
+/// let request = WalletPaymentRequest::new(
+///     WalletPaymentSource::Card(CardToken::new("67XZtXdR4NpKU3")),
+///     Money::new(99_00, Currency::UAH),
+///     InitiationKind::Merchant,
+/// )
+/// .webhook_url("https://shop.example/mono/webhook");
+/// # let _ = request;
+/// ```
+#[derive(Debug, Clone)]
+#[must_use]
+#[doc(alias = "MerchantWalletPaymentRequest")]
+pub struct WalletPaymentRequest {
+    source: WalletPaymentSource,
+    amount: Money,
+    initiation_kind: InitiationKind,
+    merchant_paym_info: Option<MerchantPaymInfo>,
+    redirect_url: Option<String>,
+    webhook_url: Option<String>,
+    payment_type: Option<PaymentType>,
+}
+
+impl WalletPaymentRequest {
+    /// Charges `amount` (`amount`, `ccy`) from `source`, started by `kind`
+    /// (`initiationKind`).
+    pub fn new(source: WalletPaymentSource, amount: Money, kind: InitiationKind) -> Self {
+        Self {
+            source,
+            amount,
+            initiation_kind: kind,
+            merchant_paym_info: None,
+            redirect_url: None,
+            webhook_url: None,
+            payment_type: None,
+        }
+    }
+
+    /// The order behind the payment (`merchantPaymInfo`).
+    pub fn merchant_paym_info(mut self, info: MerchantPaymInfo) -> Self {
+        self.merchant_paym_info = Some(info);
+        self
+    }
+
+    /// Where the buyer goes after 3-D Secure (`redirectUrl`).
+    pub fn redirect_url(mut self, url: impl Into<String>) -> Self {
+        self.redirect_url = Some(url.into());
+        self
+    }
+
+    /// Where the bank posts the invoice at each change (`webHookUrl`).
+    pub fn webhook_url(mut self, url: impl Into<String>) -> Self {
+        self.webhook_url = Some(url.into());
+        self
+    }
+
+    /// Debit (the default) or hold (`paymentType`).
+    pub fn payment_type(mut self, payment_type: PaymentType) -> Self {
+        self.payment_type = Some(payment_type);
+        self
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WalletPaymentBody<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    card_token: Option<&'a CardToken>,
+    #[serde(
+        rename = "gToken",
+        serialize_with = "crate::common::expose_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    g_token: Option<&'a Secret>,
+    #[serde(
+        rename = "aToken",
+        serialize_with = "crate::common::expose_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    a_token: Option<&'a Secret>,
+    amount: i64,
+    ccy: Currency,
+    initiation_kind: &'a InitiationKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merchant_paym_info: Option<&'a MerchantPaymInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    redirect_url: Option<&'a str>,
+    #[serde(rename = "webHookUrl", skip_serializing_if = "Option::is_none")]
+    webhook_url: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payment_type: Option<&'a PaymentType>,
+}
+
+impl Client {
+    /// The saved cards in a buyer's wallet.
+    ///
+    /// `GET /api/merchant/wallet?walletId=...`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/extras/tokens/get--api--merchant--wallet).
+    ///
+    /// Retried after a temporary failure (it only reads). The wallet id goes in the
+    /// query string, which the SDK never writes to logs or errors.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 429
+    ///   `TMR`; 500 `INTERNAL_ERROR`.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `wallet` is blank;
+    ///   nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/api/merchant/wallet")]
+    pub async fn wallet(&self, wallet: &WalletId) -> Result<Vec<WalletCard>> {
+        require_id(wallet.as_str(), "the wallet id is empty")?;
+        let api = ApiRequest::get(WALLET).query("walletId", wallet.as_str());
+        Ok(self.send::<WalletBody>(api).await?.wallet)
+    }
+
+    /// Deletes a saved card.
+    ///
+    /// `DELETE /api/merchant/wallet/card?cardToken=...`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/extras/tokens/delete--api--merchant--wallet--card).
+    ///
+    /// Not retried by default: the SDK repeats a `DELETE` only when
+    /// [`RetryPolicy`](crate::RetryPolicy) is told to. The token goes in the query
+    /// string, which the SDK never writes to logs or errors.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST` (the token is wrong or
+    ///   unknown); 403 `FORBIDDEN`; 429 `TMR`; 500 `INTERNAL_ERROR`.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `card` is blank;
+    ///   nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/api/merchant/wallet/card")]
+    pub async fn delete_card(&self, card: &CardToken) -> Result<()> {
+        require_id(card.expose_secret(), "the card token is empty")?;
+        let api = ApiRequest::delete(CARD).query("cardToken", card.expose_secret());
+        self.send_empty(api).await
+    }
+
+    /// Charges a saved card, or an Apple Pay or Google Pay token.
+    ///
+    /// `POST /api/merchant/wallet/payment`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/extras/tokens/post--api--merchant--wallet--payment).
+    ///
+    /// If the answer has a [`tds_url`](PaymentResult::tds_url), send the buyer there.
+    /// Sends the CMS headers if the client has them. Not retried: a repeat could charge
+    /// twice. After [`Error::Transport`], read the invoice before trying again.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`, `TOKEN_NOT_FOUND`,
+    ///   `EXTERNAL_ERROR` (Google Pay could not be decrypted); 403 `FORBIDDEN`; 429
+    ///   `TMR`; 500 `INTERNAL_ERROR`.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token is blank;
+    ///   nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer; the card may have
+    ///   been charged.
+    /// - [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/api/merchant/wallet/payment")]
+    pub async fn wallet_payment(&self, request: &WalletPaymentRequest) -> Result<PaymentResult> {
+        let (mut card_token, mut g_token, mut a_token) = (None, None, None);
+        match &request.source {
+            WalletPaymentSource::Card(token) => {
+                require_id(token.expose_secret(), "the card token is empty")?;
+                card_token = Some(token);
+            }
+            WalletPaymentSource::GooglePay(token) => {
+                require_id(token.expose_secret(), "the Google Pay token is empty")?;
+                g_token = Some(token);
+            }
+            WalletPaymentSource::ApplePay(token) => {
+                require_id(token.expose_secret(), "the Apple Pay token is empty")?;
+                a_token = Some(token);
+            }
+        }
+        let body = WalletPaymentBody {
+            card_token,
+            g_token,
+            a_token,
+            amount: request.amount.minor(),
+            ccy: request.amount.currency(),
+            initiation_kind: &request.initiation_kind,
+            merchant_paym_info: request.merchant_paym_info.as_ref(),
+            redirect_url: request.redirect_url.as_deref(),
+            webhook_url: request.webhook_url.as_deref(),
+            payment_type: request.payment_type.as_ref(),
+        };
+        let api = self.with_cms(ApiRequest::post(PAYMENT).json(&body)?);
+        self.send(api).await
+    }
+}

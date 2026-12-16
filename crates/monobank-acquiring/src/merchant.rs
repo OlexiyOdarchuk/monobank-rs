@@ -1,0 +1,398 @@
+//! The merchant itself: its details, the bank's key for webhooks, the statement,
+//! submerchants and employees.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use jiff::Timestamp;
+use monobank_core::{ApiRequest, InvalidRequest, Result, id_type};
+use monobank_types::{Currency, Money};
+use serde::{Deserialize, Serialize};
+
+use crate::client::Client;
+use crate::common::{
+    EmployeeId, Iban, InvoiceId, ListBody, MaskedPan, SubmerchantCode, null_as_default,
+};
+use crate::invoice::InvoiceStatus;
+use crate::qr::ShortQrId;
+use crate::redact::{Redacted, redact_opt};
+
+const DETAILS: &str = "/api/merchant/details";
+const PUBKEY: &str = "/api/merchant/pubkey";
+const STATEMENT: &str = "/api/merchant/statement";
+const SUBMERCHANTS: &str = "/api/merchant/submerchant/list";
+const EMPLOYEES: &str = "/api/merchant/employee/list";
+
+id_type! {
+    /// The merchant's id in acquiring (`merchantId`).
+    #[doc(alias = "merchantId")]
+    pub struct MerchantId;
+}
+
+/// The merchant a token belongs to, from [`Client::merchant_details`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "MerchantDetailsResponse")]
+pub struct MerchantDetails {
+    /// The merchant's id (`merchantId`).
+    pub merchant_id: MerchantId,
+    /// The merchant's name (`merchantName`).
+    pub merchant_name: String,
+    /// The company's ЄДРПОУ code (`edrpou`). A company's code is public; a sole
+    /// trader's would be personal data, but a merchant of acquiring is a business.
+    #[serde(default)]
+    pub edrpou: String,
+}
+
+/// The bank's public key that signs acquiring webhooks (`X-Sign`), from
+/// [`Client::pubkey`].
+///
+/// `key` is the base64 of a PEM document with an ECDSA (P-256) public key, as the bank
+/// sends it. Checking webhook signatures with it is the job of the webhook support
+/// (issue #11), not of this call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[doc(alias = "MerchantPubKeyResponse")]
+pub struct MerchantPubKey {
+    /// The key: base64 of a PEM document (`key`).
+    pub key: String,
+}
+
+/// Which part of the statement [`Client::statement`] reads.
+///
+/// ```
+/// use jiff::{Timestamp, ToSpan};
+/// use monobank_acquiring::merchant::StatementQuery;
+///
+/// let now = Timestamp::now();
+/// let week = StatementQuery::since(now - 168.hours()).to(now);
+/// # let _ = week;
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub struct StatementQuery {
+    from: Timestamp,
+    to: Option<Timestamp>,
+    code: Option<SubmerchantCode>,
+}
+
+impl StatementQuery {
+    /// Operations from `from` on (`from`, sent as whole Unix seconds). It must be after
+    /// 1970-01-01T00:00:00Z: [`Client::statement`] refuses an earlier one without
+    /// sending, as the bank would read a zero `from` as "no start".
+    pub fn since(from: Timestamp) -> Self {
+        Self {
+            from,
+            to: None,
+            code: None,
+        }
+    }
+
+    /// Operations up to `to` (`to`, whole Unix seconds); not before `from`.
+    pub fn to(mut self, to: Timestamp) -> Self {
+        self.to = Some(to);
+        self
+    }
+
+    /// Only the operations of this submerchant's terminal (`code`).
+    pub fn submerchant(mut self, code: SubmerchantCode) -> Self {
+        self.code = Some(code);
+        self
+    }
+}
+
+monobank_core::string_enum! {
+    /// How a statement operation was paid (`paymentScheme`).
+    pub enum PaymentScheme {
+        /// Paid in full.
+        Full = "full",
+        /// Buy now, pay in 30 days.
+        BnplLater30 = "bnpl_later_30",
+        /// Pay in 4 parts.
+        BnplParts4 = "bnpl_parts_4",
+    }
+}
+
+/// A refund in the statement (`cancelList[]` of a [`StatementItem`]).
+///
+/// `Debug` hides the card mask.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct StatementRefund {
+    /// The refunded amount in minor units (`amount`).
+    pub amount: i64,
+    /// Its currency (`ccy`).
+    pub ccy: Currency,
+    /// When it was made (`date`).
+    pub date: Timestamp,
+    /// The authorization code (`approvalCode`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_code: Option<String>,
+    /// The transaction id in the payment system (`rrn`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rrn: Option<String>,
+    /// The card the money went back to (`maskedPan`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masked_pan: Option<MaskedPan>,
+}
+
+impl StatementRefund {
+    /// The refunded amount as [`Money`].
+    #[must_use]
+    pub fn amount(&self) -> Money {
+        Money::new(self.amount, self.ccy)
+    }
+}
+
+/// An operation of the statement, from [`Client::statement`].
+///
+/// `Debug` hides the card mask.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "MerchantStatementItem")]
+pub struct StatementItem {
+    /// The invoice that was paid (`invoiceId`).
+    pub invoice_id: InvoiceId,
+    /// Where it is (`status`: `hold`, `processing`, `success`, `failure`).
+    pub status: InvoiceStatus,
+    /// The card that paid (`maskedPan`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masked_pan: Option<MaskedPan>,
+    /// When the operation was made (`date`).
+    pub date: Timestamp,
+    /// How it was paid (`paymentScheme`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_scheme: Option<PaymentScheme>,
+    /// The amount in minor units (`amount`); see [`amount()`](Self::amount).
+    pub amount: i64,
+    /// What the merchant gets after settlement, in minor units (`profitAmount`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profit_amount: Option<i64>,
+    /// The currency (`ccy`).
+    pub ccy: Currency,
+    /// The authorization code (`approvalCode`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_code: Option<String>,
+    /// The transaction id in the payment system (`rrn`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rrn: Option<String>,
+    /// Your reference (`reference`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// The QR cash desk that took it (`shortQrId`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_qr_id: Option<ShortQrId>,
+    /// The purpose of the payment (`destination`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    /// The refunds (`cancelList`).
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub cancel_list: Vec<StatementRefund>,
+    /// Your own data given in
+    /// [`MerchantPaymInfo::metadata`](crate::order::MerchantPaymInfo::metadata)
+    /// (`metadata`; go-monobank-sdk, not in the `ReDoc` spec `v2410`).
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub metadata: BTreeMap<String, String>,
+}
+
+impl StatementItem {
+    /// The amount as [`Money`].
+    #[must_use]
+    pub fn amount(&self) -> Money {
+        Money::new(self.amount, self.ccy)
+    }
+
+    /// What the merchant gets after settlement as [`Money`].
+    #[must_use]
+    pub fn profit_amount(&self) -> Option<Money> {
+        Some(Money::new(self.profit_amount?, self.ccy))
+    }
+}
+
+/// A submerchant's terminal, from [`Client::submerchants`].
+///
+/// `Debug` hides the owner's name, tax code and IBAN: a submerchant may be a person.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Submerchant {
+    /// The terminal's code (`code`), for [`InvoiceRequest::submerchant`](crate::invoice::InvoiceRequest::submerchant).
+    pub code: SubmerchantCode,
+    /// The owner's ЄДРПОУ or tax number (`edrpou`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edrpou: Option<String>,
+    /// The owner's IBAN (`iban`).
+    pub iban: Iban,
+    /// The owner's name (`owner`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+}
+
+impl fmt::Debug for Submerchant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Submerchant")
+            .field("code", &self.code)
+            .field("edrpou", &redact_opt(self.edrpou.as_ref()))
+            .field("iban", &self.iban)
+            .field("owner", &redact_opt(self.owner.as_ref()))
+            .finish()
+    }
+}
+
+/// An employee who can get tips, from [`Client::employees`].
+///
+/// `Debug` hides the name.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct Employee {
+    /// The employee's id in acquiring (`id`), for
+    /// [`InvoiceRequest::tips_employee`](crate::invoice::InvoiceRequest::tips_employee).
+    pub id: EmployeeId,
+    /// The name the merchant gave the bank (`name`).
+    pub name: String,
+    /// The employee's id in your system (`extRef`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext_ref: Option<String>,
+}
+
+impl fmt::Debug for Employee {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Employee")
+            .field("id", &self.id)
+            .field("name", &Redacted)
+            .field("ext_ref", &self.ext_ref)
+            .finish()
+    }
+}
+
+impl Client {
+    /// The merchant this token belongs to. A cheap way to check a token.
+    ///
+    /// `GET /api/merchant/details`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/ia/get--api--merchant--details).
+    ///
+    /// Retried after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 403 `FORBIDDEN` (the token is wrong); 429
+    ///   `TMR`; 500 `INTERNAL_ERROR`.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token cannot be
+    ///   sent; nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/api/merchant/details")]
+    pub async fn merchant_details(&self) -> Result<MerchantDetails> {
+        self.send(ApiRequest::get(DETAILS)).await
+    }
+
+    /// The bank's public key that signs webhooks (`X-Sign`).
+    ///
+    /// `GET /api/merchant/pubkey`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/dev/webhooks/get--api--merchant--pubkey).
+    ///
+    /// The key changes rarely: keep it, and fetch it again when a signature does not
+    /// verify. Retried after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// As [`merchant_details`](Self::merchant_details).
+    #[doc(alias = "/api/merchant/pubkey")]
+    pub async fn pubkey(&self) -> Result<MerchantPubKey> {
+        self.send(ApiRequest::get(PUBKEY)).await
+    }
+
+    /// The merchant's operations over a period, newest first.
+    ///
+    /// `GET /api/merchant/statement?from=...&to=...&code=...`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/extras/statement/get--api--merchant--statement).
+    ///
+    /// Retried after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST` (a wrong period); 403
+    ///   `FORBIDDEN`; 429 `TMR`; 500 `INTERNAL_ERROR`.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `from` is not after
+    ///   1970-01-01T00:00:00Z, or `to` is before `from`; nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use jiff::{Timestamp, ToSpan};
+    /// use monobank_acquiring::Client;
+    /// use monobank_acquiring::merchant::StatementQuery;
+    ///
+    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    /// let client = Client::new("token");
+    /// let since = Timestamp::now() - 24.hours();
+    /// for item in client.statement(&StatementQuery::since(since)).await? {
+    ///     println!("{} {} {}", item.date, item.invoice_id, item.amount());
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/api/merchant/statement")]
+    pub async fn statement(&self, query: &StatementQuery) -> Result<Vec<StatementItem>> {
+        let from = query.from.as_second();
+        if from <= 0 {
+            return Err(
+                InvalidRequest::new("the statement must start after 1970-01-01T00:00:00Z").into(),
+            );
+        }
+        let to = query.to.map(Timestamp::as_second);
+        if to.is_some_and(|to| to < from) {
+            return Err(InvalidRequest::new("the statement ends before it starts").into());
+        }
+        let api = ApiRequest::get(STATEMENT)
+            .query("from", from.to_string())
+            .query_opt("to", to.map(|to| to.to_string()))
+            .query_opt("code", query.code.as_ref().map(SubmerchantCode::as_str));
+        Ok(self.send::<ListBody<StatementItem>>(api).await?.list)
+    }
+
+    /// The submerchants' terminals, for the few merchants who must name one when they
+    /// create an invoice.
+    ///
+    /// `GET /api/merchant/submerchant/list`.
+    /// [Official docs](https://monobank.ua/api-docs/acquiring/integrations/marketplace-and-agents/get--api--merchant--submerchant--list).
+    ///
+    /// Retried after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// As [`merchant_details`](Self::merchant_details).
+    #[doc(alias = "/api/merchant/submerchant/list")]
+    pub async fn submerchants(&self) -> Result<Vec<Submerchant>> {
+        Ok(self
+            .send::<ListBody<Submerchant>>(ApiRequest::get(SUBMERCHANTS))
+            .await?
+            .list)
+    }
+
+    /// The employees who can get tips.
+    ///
+    /// `GET /api/merchant/employee/list`.
+    /// [Official docs](https://api.monobank.ua/docs/acquiring.html) (the `ReDoc` spec
+    /// `v2410`; the portal no longer lists it).
+    ///
+    /// Retried after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// As [`merchant_details`](Self::merchant_details).
+    #[doc(alias = "/api/merchant/employee/list")]
+    pub async fn employees(&self) -> Result<Vec<Employee>> {
+        Ok(self
+            .send::<ListBody<Employee>>(ApiRequest::get(EMPLOYEES))
+            .await?
+            .list)
+    }
+}
