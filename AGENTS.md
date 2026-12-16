@@ -107,5 +107,6 @@ you did not run. Say "CI is green" only after every job of every workflow has pa
 
 Issues labelled `good first issue` and `help wanted`; the order of the work is in
 [plans/roadmap.md](plans/roadmap.md). An issue is taken when it has an assignee or an open
-pull request that says `Fixes #N`. Issues with `needs decision` wait for the maintainer;
+pull request that says `Fixes #N`. Never start an issue labelled `blocked`: it builds on
+issues that are not merged yet ("Blocked by" on the issue). Issues with `needs decision` wait for the maintainer;
 `feedback wanted` collects votes before anyone starts.

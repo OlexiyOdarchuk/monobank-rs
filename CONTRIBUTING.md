@@ -47,7 +47,10 @@ agent's review adds to your own check; it does not replace it.
 
 ## Taking an issue
 
-Pick one without an assignee and without an open pull request that says `Fixes #N`.
+Pick one without an assignee, without an open pull request that says `Fixes #N`, and
+without the `blocked` label. `blocked` means the issue builds on others that are not done
+yet (they are listed under "Blocked by" on the issue): code written before them does not
+fit and cannot be merged. The label goes away by itself when they close.
 `good first issue` and `help wanted` are good starts; [plans/roadmap.md](plans/roadmap.md)
 shows the order. Comment on the issue that you take it and roughly how long you need; a
 maintainer assigns it. Issues labelled `needs decision` wait for the maintainer: propose
