@@ -12,7 +12,8 @@ receiver (#7) and the first step of its webhook relay (#55: static targets, the 
 option); the whole of `monobank-corporate` (#8); the `/api/merchant` endpoints
 and models of `monobank-acquiring` (#10), its webhook receiver, polling, basket and
 reconciliation (#11); the whole of `monobank-installment` (#12); the corp-api calls of
-`monobank-business` (#9); the whole of `monobank-openbanking` (#13).
+`monobank-business` (#9); the whole of `monobank-openbanking` (#13); the provider,
+config and client singletons of `monobank-laravel` (#85).
 
 ## What this is
 
@@ -68,6 +69,9 @@ monobank                facade: re-exports the crates below behind features
 ├── monobank-installment Покупка частинами, HMAC, callbacks
 ├── monobank-openbanking PSD2 over mTLS
 └── monobank-testkit    test support: mock server helpers, webhook signers, fixtures
+
+monobank-laravel        Laravel for Rust package: provider, config, client singletons
+                        (→ the facade; its own version line, see below)
 ```
 
 Rules:
@@ -87,7 +91,15 @@ Rules:
   The facade is wired from the start (2026-12-16): a crate's own pull request adds its
   feature and re-export to `crates/monobank/` (and its `rustls`/`native-tls`/`axum`
   passthrough with `?`), so the docs and examples always use `monobank`.
-- All crates share one version and are released together (workspace version).
+- All crates share one version and are released together (workspace version), except
+  `monobank-laravel` (maintainer, 2026-12-17; `plans/laravel.md`). It sits on top of
+  the facade, with the facade's API features forwarded, so `Inject<monobank::x::Client>`
+  in an app is the type it registers. Its version follows `laravel-rust`'s minor (0.4.x
+  for `laravel-rust` 0.4), because each 0.x minor of the framework may break the traits
+  its types implement; it is published by the same release run, right after the facade.
+  It is not a facade feature while `laravel-rust` is 0.x: a `cargo update` that moved
+  the feature to the next framework minor would break apps on the previous one. Its
+  `rust-version` is the framework's (1.99), so the `msrv` CI job leaves it out.
 - `monobank-testkit` is a dev-dependency of the API crates and a public crate for users.
 
 ## Dependencies
@@ -112,6 +124,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `url` | `Url` and its `Host` (loopback check of base URLs); reqwest is built on it, so it costs nothing. |
 | `getrandom` | Randomness for UUIDs, jitter and webhook claim tokens (`ClaimToken::random`) (already in the tree through the crypto crates). Corporate signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the corporate key's SEC1 structure, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
+| `laravel-rust` 0.4 (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
 | `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). A dev-dependency of `monobank-personal` and of the facade, whose `jar_payments` example serves the webhook with it. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
@@ -481,8 +494,16 @@ Rules that make this so:
   tasks: spawned on the runtime the receiver is called from, bounded, and stopped by
   `shutdown(timeout)` (see the relay under "Per-API notes").
 
-The facade's guide shows each of these with a complete example (#15); a ready Laravel for
-Rust package (service provider, config section, webhook routes) is its own issue.
+The facade's guide shows each of these with a complete example (#15). `monobank-laravel`
+is the ready Laravel for Rust package (`plans/laravel.md`): a `MonobankServiceProvider`
+(every API a feature, none on by default: maintainer, 2026-12-17)
+that reads a `#[derive(Section)]` config from `MONOBANK_*` variables (one per
+credential, no fallback between them; secrets parse into `Secret` through its
+infallible `FromStr`), registers each API's client as a singleton only when all its
+variables are set, maps `monobank::Error` to 502, and fails the app's boot (no network)
+on a blank credential, half of the installment pair, or `MONOBANK_ACQUIRING_TOKEN`
+equal to `MONOBANK_PERSONAL_TOKEN` (a test token in the production slot), naming the
+variables. Webhook routes and events are #86.
 
 ### Security rules
 

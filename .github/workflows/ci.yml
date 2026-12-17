@@ -56,6 +56,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace --all-features --locked
+        if: runner.os == 'Linux'
+      # monobank-laravel only on Linux: it adds the whole framework to the build and has
+      # no code of its own that differs between systems.
+      - run: cargo test --workspace --exclude monobank-laravel --all-features --locked
+        if: runner.os != 'Linux'
       # Open Banking's client certificate over real TLS with the default features
       # (rustls), as most users build it.
       - run: cargo test -p monobank-openbanking --locked
@@ -93,6 +98,8 @@ jobs:
 
   msrv:
     # The rust-version of Cargo.toml must stay true: build with exactly that Rust.
+    # monobank-laravel is left out: it has its own rust-version, 1.99, the one laravel-rust
+    # 0.4 needs, and the stable jobs above build it.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -104,4 +111,4 @@ jobs:
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo check --workspace --all-features --locked
+      - run: cargo check --workspace --exclude monobank-laravel --all-features --locked

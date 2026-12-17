@@ -1,0 +1,43 @@
+[package]
+name = "monobank-laravel"
+description = "Laravel for Rust package for the monobank SDK: clients from .env, error statuses, startup checks."
+# Its own version line, not the workspace's: the minor follows laravel-rust's, so
+# monobank-laravel 0.4.x works with laravel-rust 0.4 (plans/laravel.md, "Packaging").
+# Each new laravel-rust 0.x minor may break the traits our types implement, so it is a
+# new minor here too.
+version = "0.4.0"
+edition.workspace = true
+# The exact number laravel-rust 0.4.0 declares. The workspace's `msrv` job leaves this
+# crate out (`--exclude monobank-laravel`).
+rust-version = "1.99"
+license.workspace = true
+repository.workspace = true
+keywords = ["monobank", "laravel", "bank", "sdk", "ukraine"]
+categories = ["api-bindings", "finance", "web-programming::http-server"]
+readme = "README.md"
+
+[features]
+# No API by default (maintainer, 2026-12-17): the app lists the ones it uses, and gets
+# their clients and webhook routes and nothing else.
+default = ["rustls"]
+# One feature per API, passed to the facade, so `Inject<monobank::acquiring::Client>`
+# in the app is the type the provider registers.
+personal = ["monobank/personal"]
+acquiring = ["monobank/acquiring"]
+installment = ["monobank/installment"]
+business = ["monobank/business"]
+rustls = ["monobank/rustls"]
+native-tls = ["monobank/native-tls"]
+
+[dependencies]
+monobank = { workspace = true }
+# No default features: they would force Inertia and MiniJinja on every app that adds
+# this package (laravel-rust's docs/packages.md).
+laravel-rust = { version = "0.4", default-features = false }
+tracing = { workspace = true }
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints]
+workspace = true
