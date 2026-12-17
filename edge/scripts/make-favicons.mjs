@@ -1,15 +1,14 @@
 // Renders the hub's raster icons from assets/brand/passing-air-favicon.svg with headless
 // Chrome, and copies the SVG itself:
 //
-//   hub/favicon.svg           the SVG favicon (the same file as in assets/brand; it switches
-//                             to the white card and white effects by the browser's scheme)
+//   hub/favicon.svg           the SVG favicon (the same file as in assets/brand): the black
+//                             card in every browser theme, nothing in it reads the scheme
 //   hub/favicon-32.png        32x32 on a rounded plate in the page's paper colour
 //   hub/favicon.ico           16, 32 and 48 px, PNG inside, the same
 //   hub/apple-touch-icon.png  180x180 on a full square of the paper colour (iOS rounds it)
 //
-// The raster files cannot follow the scheme, and the light picture (a black card, black
-// outlines on the gopher) would vanish on a dark tab strip, so they carry the paper plate;
-// the SVG, which does follow the scheme, has none.
+// The raster files carry a paper plate: the light picture (a black card, black outlines on
+// the gopher) would vanish on a dark tab strip. The SVG has none.
 //
 // Run it by hand after scripts/brand-bare.mjs changes the favicon, then commit the files:
 // the tests only check their sizes and that favicon.svg is the file in assets/brand.

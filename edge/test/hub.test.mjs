@@ -518,15 +518,16 @@ describe('the hub favicon', () => {
   const png = (file) => readFileSync(join(hub, file));
   const size = (buffer) => [buffer.readUInt32BE(16), buffer.readUInt32BE(20)];
 
-  test('favicon.svg is the file generated into assets/brand (scripts/brand-bare.mjs, edge/scripts/make-favicons.mjs)', () => {
+  test('favicon.svg is the file generated into assets/brand (scripts/brand-bare.mjs, edge/scripts/make-favicons.mjs), a square, with the black card', () => {
     const svg = readFileSync(join(hub, 'favicon.svg'), 'utf8');
     assert.equal(svg, readFileSync(join(brand, 'passing-air-favicon.svg'), 'utf8'));
     const [, , width, height] = /viewBox="(-?[\d.]+) (-?[\d.]+) ([\d.]+) ([\d.]+)"/.exec(svg).slice(1).map(Number);
     assert.equal(width, height, 'a square');
-    // The dark scheme: a white card and white effects, set from the same values as the page.
-    assert.match(svg, /@media \(prefers-color-scheme: dark\)\{:root\{--card-bg:#F7F5F0;--card-fg:#141619;[^}]*--ink-lines:#FFFFFF;--shadow:#FFFFFF4D\}\}/);
-    // The light defaults are the picture's own: a black card on paper-coloured pages.
-    assert.match(svg, /fill:var\(--card-bg,#141619\)/);
+    // The black card in every browser theme (maintainer, 2026-12-17): colours fixed, no
+    // variables, nothing that reads the scheme.
+    assert.doesNotMatch(svg, /prefers-color-scheme|<style|var\(/);
+    assert.ok(svg.includes('style="fill:#141619;stroke:#3A4048"'), 'the black card');
+    assert.ok(svg.includes('style="stroke:#1E2329"'), 'the dark lines of the light picture');
     // It is the passing picture: both characters and the card in one file.
     assert.ok(svg.includes('mono</text>'));
     assert.ok(svg.includes('fill:rgb(247,76,0)') || svg.includes('#F74C00'), 'Ferris');

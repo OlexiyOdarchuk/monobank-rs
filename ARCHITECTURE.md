@@ -947,8 +947,8 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   `<html>` holds the resolved theme, so a choice made on the hub also applies under `/rust/`
   and the other way round. Without script the page follows the system theme. The favicons
   tell the three places apart (maintainer, 2026-12-17): the hub shows the passing picture
-  (Ferris, the card, the gopher; `assets/brand/passing-air-favicon.svg`, white card and white
-  effects when the browser is dark), the Rust site Ferris, the Go site the gopher.
+  (Ferris, the card, the gopher; `assets/brand/passing-air-favicon.svg`, the black card in
+  every browser theme), the Rust site Ferris, the Go site the gopher.
 - The switch `GO_SITE_LIVE` (a variable in `edge/wrangler.toml`, `"false"` until the Go
   site is published) decides whether `/go/` is proxied or redirects to the Go repository's
   README, and whether robots.txt and llms.txt name the Go site.

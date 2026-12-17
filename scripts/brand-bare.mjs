@@ -77,15 +77,12 @@ export function fixed(svg, theme) {
 // gopher), 1760 units wide from x=110, which drops the empty margins and the tip of Ferris's
 // left claw, so that at 32px both faces and the card are still there (the whole 2050-wide
 // picture shrinks them by a sixth). At 16px it is a pair of colours with the card between.
-// One file serves both schemes: the light defaults are the picture's own, and a media query
-// inside the SVG sets the dark values (a white card and white effects). Browsers apply it
-// to an SVG favicon by the browser's own scheme.
+// The favicon keeps the black card in every browser theme (maintainer, 2026-12-17): it is
+// the light picture with the colours fixed, and nothing inside it reads the scheme.
 export const faviconBox = '110 -490 1760 1760';
 
 export function favicon(variable) {
-  const dark = Object.entries(themes.dark).map(([name, value]) => `--${name}:${value}`).join(';');
-  const cut = replaceAll(variable, /viewBox="[^"]*"/, `viewBox="${faviconBox}"`, 'passing-air-bare.svg', 'frame');
-  return replaceAll(cut, /^(<svg[^>]*>)/, (_, head) => `${head}<style>@media (prefers-color-scheme: dark){:root{${dark}}}</style>`, 'passing-air-bare.svg', 'root element');
+  return replaceAll(fixed(variable, 'light'), /viewBox="[^"]*"/, `viewBox="${faviconBox}"`, 'passing-air-bare.svg', 'frame');
 }
 
 export function outputs() {

@@ -15,7 +15,7 @@ The `*-bare` files (`rust-courier`, `go-courier`, `passing-air`) are the same dr
 | `ferris-holds-card.svg`, `gopher-holds-card.svg` | The characters without motion lines, for pages |
 | `passing-rust.svg`, `passing-go.svg` | The pass with the card still with Ferris, and already with the gopher (not used by the sites at present) |
 | `passing-air.svg` | The "Rust and Go" page on both sites and its social preview |
-| `passing-air-favicon.svg` | The hub's favicon (`monobank.ishawyha.dev`): `passing-air-bare` cut square, with a dark scheme inside. Written by `scripts/brand-bare.mjs`; the PNG and ICO versions come from `edge/scripts/make-favicons.mjs` |
+| `passing-air-favicon.svg` | The hub's favicon (`monobank.ishawyha.dev`): `passing-air-bare` cut square, the black card in every browser theme. Written by `scripts/brand-bare.mjs`; the PNG and ICO versions come from `edge/scripts/make-favicons.mjs` |
 
 ## Fonts
 
