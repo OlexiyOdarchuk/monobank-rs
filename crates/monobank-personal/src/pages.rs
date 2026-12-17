@@ -21,8 +21,9 @@ use tokio::time::Instant;
 
 use crate::statement::{StatementItem, StatementItemId};
 
-/// The longest window one call may ask for: 31 days and 1 hour (the spec).
-pub(crate) const MAX_WINDOW_SECONDS: i64 = 2_682_000;
+/// The longest window one call may ask for: 31 days and 1 hour (the spec). Public
+/// (hidden) for `monobank-corporate`, whose statement endpoint is the same.
+pub const MAX_WINDOW_SECONDS: i64 = 2_682_000;
 
 /// The longest window the stream asks for: 31 days, an hour under the spec's maximum,
 /// which nobody has confirmed the bank accepts.
@@ -37,7 +38,10 @@ pub(crate) const ROUTE: &str = "/personal/statement/{account}/{from}/{to}";
 
 /// The rows of `[from, to]` (Unix seconds, inclusive; `to = None` is the time of the
 /// first poll), fetched with `fetch(from, to)` and spaced by `pacing`.
-pub(crate) fn statement_rows<F, Fut>(
+///
+/// Public (hidden) for `monobank-corporate`: its statement endpoint is the same one
+/// with another authorization, so it walks a range the same way.
+pub fn statement_rows<F, Fut>(
     from: i64,
     to: Option<i64>,
     pacing: Duration,

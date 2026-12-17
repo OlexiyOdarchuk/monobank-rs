@@ -166,6 +166,12 @@ pub use monobank_core::{
 };
 pub use monobank_types::{Currency, Mcc, Money};
 
+/// What `monobank-corporate` shares with this crate; not part of the API.
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::pages::{MAX_WINDOW_SECONDS, statement_rows};
+}
+
 /// The HTTP client library of the SDK. A client you pass to `http_client(...)` of a
 /// client builder must come from this version.
 pub use monobank_core::reqwest;

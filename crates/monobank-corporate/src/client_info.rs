@@ -1,0 +1,265 @@
+//! What `GET /personal/client-info` returns to a company: the client, their accounts
+//! and jars, as far as the access allows.
+
+use std::fmt;
+
+use monobank_personal::{
+    AccountId, AccountType, CashbackType, ClientId, Iban, Jar, MaskedPan, SendId, Tin,
+};
+use monobank_types::{Currency, Money};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::permission::Permissions;
+use crate::redact::Initial;
+
+/// The client of an access, as [`Client::client_info`](crate::Client::client_info)
+/// returns it (`UserInfo`).
+///
+/// Not the personal API's `ClientInfo`: here what is present depends on the
+/// permissions the client gave, so balances, the client's id and the adult flag are
+/// optional. The ids, the jars and the statement rows are `monobank-personal`'s.
+///
+/// `Debug` shows the first letter of the name and masks ids, IBANs and card numbers.
+/// `Serialize` writes the SDK's JSON form (the bank's names).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "UserInfo")]
+pub struct ClientInfo {
+    /// The client's id (`clientId`), also their id on `send.monobank.ua`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<ClientId>,
+    /// The client's name (`name`): last and first name with [`Permission::Name`],
+    /// a shortened name without it. Personal data.
+    ///
+    /// [`Permission::Name`]: crate::Permission::Name
+    #[serde(default)]
+    pub name: String,
+    /// The permissions the client gave (`permissions`).
+    #[serde(default)]
+    pub permissions: Permissions,
+    /// Whether the client is 18 or older (`isAdult`): only with
+    /// [`Permission::IsAdult`](crate::Permission::IsAdult). `None` says nothing about
+    /// the age; `Some(false)` means under 18 or the birth date is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_adult: Option<bool>,
+    /// The client's accounts (`accounts`; with `s`, `f`, `S` or `F`). Only open ones.
+    #[serde(default)]
+    pub accounts: Vec<Account>,
+    /// The client's jars (`jars`; with `j`, only those of the request's `sendIds`).
+    #[serde(default)]
+    pub jars: Vec<Jar>,
+    /// The clients whose sole proprietor accounts this client keeps as an accountant
+    /// (`managedClients`; with `m`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub managed_clients: Vec<ManagedClient>,
+}
+
+impl ClientInfo {
+    /// The account with this id.
+    #[must_use]
+    pub fn account(&self, id: &AccountId) -> Option<&Account> {
+        self.accounts.iter().find(|account| account.id == *id)
+    }
+}
+
+impl fmt::Debug for ClientInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientInfo")
+            .field("client_id", &self.client_id)
+            .field("name", &Initial(&self.name))
+            .field("permissions", &self.permissions)
+            .field("is_adult", &self.is_adult)
+            .field("accounts", &self.accounts)
+            .field("jars", &self.jars)
+            .field("managed_clients", &self.managed_clients)
+            .finish()
+    }
+}
+
+/// An account of the client (an item of `accounts`), or of a managed client.
+///
+/// [`balance`](Self::balance) and [`credit_limit`](Self::credit_limit) come only with
+/// [`Permission::PersonalAccounts`](crate::Permission::PersonalAccounts) or
+/// [`Permission::SoleProprietorAccounts`](crate::Permission::SoleProprietorAccounts);
+/// with the list permissions (`S`, `F`) they are `None`, not 0. `Debug` masks the id,
+/// the IBAN and the card numbers.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct Account {
+    /// The account's id (`id`): the `{account}` of a statement.
+    pub id: AccountId,
+    /// The id of the account's payment page (`sendId`); `None` when topping it up is
+    /// not available.
+    #[serde(
+        default,
+        deserialize_with = "empty_as_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub send_id: Option<SendId>,
+    /// The balance in minor units (`balance`), if the access shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<i64>,
+    /// The credit limit in minor units (`creditLimit`), if the access shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit_limit: Option<i64>,
+    /// The kind of account (`type`).
+    #[serde(rename = "type")]
+    pub account_type: AccountType,
+    /// The currency of the account (`currencyCode`).
+    pub currency_code: Currency,
+    /// What cashback is paid in (`cashbackType`; personal accounts with `s`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cashback_type: Option<CashbackType>,
+    /// The masked numbers of the account's cards (`maskedPan`; empty for sole
+    /// proprietor accounts).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masked_pan: Vec<MaskedPan>,
+    /// The account's IBAN (`iban`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iban: Option<Iban>,
+}
+
+impl Account {
+    /// The balance as [`Money`], if the access shows it.
+    #[must_use]
+    pub fn balance(&self) -> Option<Money> {
+        self.balance
+            .map(|balance| Money::new(balance, self.currency_code))
+    }
+
+    /// The credit limit as [`Money`], if the access shows it.
+    #[must_use]
+    pub fn credit_limit(&self) -> Option<Money> {
+        self.credit_limit
+            .map(|limit| Money::new(limit, self.currency_code))
+    }
+}
+
+impl fmt::Debug for Account {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Account")
+            .field("id", &self.id)
+            .field("send_id", &self.send_id)
+            .field("balance", &self.balance)
+            .field("credit_limit", &self.credit_limit)
+            .field("account_type", &self.account_type)
+            .field("currency_code", &self.currency_code)
+            .field("cashback_type", &self.cashback_type)
+            .field("masked_pan", &self.masked_pan)
+            .field("iban", &self.iban)
+            .finish()
+    }
+}
+
+/// A client whose sole proprietor accounts this client keeps as an accountant (an item
+/// of `managedClients`). `Debug` shows the first letter of the name and hides the
+/// taxpayer number.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "ManagedClientInfo")]
+pub struct ManagedClient {
+    /// The client's id (`clientId`).
+    pub client_id: ClientId,
+    /// The client's taxpayer number (`tin`, РНОКПП).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tin: Option<Tin>,
+    /// The client's name (`name`).
+    #[serde(default)]
+    pub name: String,
+    /// Their sole proprietor accounts (`accounts`).
+    #[serde(default)]
+    pub accounts: Vec<Account>,
+}
+
+impl fmt::Debug for ManagedClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ManagedClient")
+            .field("client_id", &self.client_id)
+            .field("tin", &self.tin)
+            .field("name", &Initial(&self.name))
+            .field("accounts", &self.accounts)
+            .finish()
+    }
+}
+
+/// An id that may come empty (`sendId` when topping up is not available).
+fn empty_as_none<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<SendId>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?
+        .filter(|id| !id.is_empty())
+        .map(SendId::new))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::permission::Permission;
+
+    /// The spec's `UserInfo` example, with its `Account`, `JarInfo` and
+    /// `ManagedClientInfo` examples (`specs/corporate.json`, `v261113`).
+    pub(crate) const SPEC_EXAMPLE: &str = r#"{
+        "accounts": [{"balance": 10000000, "cashbackType": "UAH", "creditLimit": 10000000,
+            "currencyCode": 980, "iban": "UA733220010000026201234567890",
+            "id": "kKGVoZuHWzqVoZuH", "maskedPan": ["537541******1234"],
+            "sendId": "uHWzqVoZuH", "type": "black"}],
+        "clientId": "3MSaMMtczs",
+        "isAdult": true,
+        "jars": [{"balance": 1000000, "currencyCode": 980, "description": "Щоб скоріше перемогти",
+            "goal": 10000000, "id": "kKGVoZuHWzqVoZuH", "sendId": "jar/9FbwRMoYJt",
+            "title": "На тепловізор"}],
+        "managedClients": [{"accounts": [{"balance": 10000000, "creditLimit": 0,
+            "currencyCode": 980, "iban": "UA733220010000026201234567890",
+            "id": "kKGVoZuHWzqVoZuH", "maskedPan": ["537541******1234"], "type": "fop"}],
+            "clientId": "3MSaMMtczs", "name": "Мазепа Іван", "tin": "1234567890"}],
+        "name": "Мазепа Іван",
+        "permissions": "psf",
+        "webHookUrl": ""
+    }"#;
+
+    #[test]
+    fn decodes_the_spec_example() {
+        let info: ClientInfo = serde_json::from_str(SPEC_EXAMPLE).unwrap();
+        assert_eq!(info.client_id, Some(ClientId::new("3MSaMMtczs")));
+        assert_eq!(info.is_adult, Some(true));
+        assert!(
+            info.permissions
+                .contains(Permission::SoleProprietorAccounts)
+        );
+        let account = info.account(&AccountId::new("kKGVoZuHWzqVoZuH")).unwrap();
+        assert_eq!(
+            account.balance(),
+            Some(Money::new(10_000_000, Currency::UAH))
+        );
+        assert_eq!(account.send_id, Some(SendId::new("uHWzqVoZuH")));
+        assert_eq!(info.jars.len(), 1);
+        assert_eq!(info.managed_clients[0].accounts[0].credit_limit, Some(0));
+        let debug = format!("{info:?}");
+        for hidden in [
+            "Мазепа",
+            "UA733220010000026201234567890",
+            "1234567890",
+            "537541",
+        ] {
+            assert!(!debug.contains(hidden), "{hidden}: {debug}");
+        }
+    }
+
+    #[test]
+    fn list_permissions_give_no_balance_not_zero() {
+        // With `S` or `F` only (go-audit C10: go-monobank-sdk shows 0).
+        let info: ClientInfo = serde_json::from_str(
+            r#"{"permissions":"S","webHookUrl":"","accounts":[{"currencyCode":980,
+            "iban":"UA733220010000026201234567890","id":"a","maskedPan":[],"sendId":"",
+            "type":"white"}]}"#,
+        )
+        .unwrap();
+        let account = &info.accounts[0];
+        assert_eq!(account.balance(), None);
+        assert_eq!(account.credit_limit(), None);
+        assert_eq!(account.send_id, None);
+        assert_eq!(info.client_id, None);
+        assert_eq!(info.is_adult, None);
+    }
+}

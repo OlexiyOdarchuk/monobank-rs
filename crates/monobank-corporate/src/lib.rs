@@ -1,4 +1,161 @@
-//! monobank Open API for providers (corporate, ECDSA-signed requests) and monoKEP document signing.
+//! monobank's API for providers: companies that read monobank clients' accounts and
+//! statements with the clients' consent, and ask them to sign documents with monoКЕП.
 //!
-//! Not implemented yet: see the issues of this crate in
-//! <https://github.com/OlexiyOdarchuk/monobank-rs/issues> and `ARCHITECTURE.md`.
+//! An unofficial SDK; most programs use it through the `monobank` crate (feature
+//! `corporate`). The official documentation is at
+//! <https://api.monobank.ua/docs/corporate.html> (spec `v261113`). To read only your own
+//! accounts you need none of this: use the personal API with a personal token
+//! (`monobank-personal`).
+//!
+//! # What is here
+//!
+//! Everything goes through one [`Client`] made from the company's [`CorporateKey`].
+//!
+//! | Task | Calls |
+//! |---|---|
+//! | Apply for access to the API | [`register`](Client::register), [`registration_status`](Client::registration_status), [`cancel_registration`](Client::cancel_registration) |
+//! | The company | [`settings`](Client::settings), [`update`](Client::update), [`rename`](Client::rename), [`cancel_rename`](Client::cancel_rename) |
+//! | Ask a client for access | [`request_access`](Client::request_access), [`access_status`](Client::access_status), [`revoke_grant`](Client::revoke_grant) |
+//! | A client's data | [`client_info`](Client::client_info), [`statement`](Client::statement), [`statement_stream`](Client::statement_stream) |
+//! | New transactions of all clients | [`set_webhook`](Client::set_webhook), [`delete_webhook`](Client::delete_webhook), [`webhook::Receiver`] |
+//! | Documents signed with monoКЕП | [`create_signature`](Client::create_signature), [`signature_status`](Client::signature_status), [`cancel_signature`](Client::cancel_signature), [`signature::parse_callback`] |
+//! | Exchange rates, the bank's key (no signature) | [`PublicClient`] (`GET /bank/currency`, `GET /bank/sync`) |
+//!
+//! # The key
+//!
+//! The company makes a secp256k1 key pair itself and keeps the private key; the bank
+//! gets only the public one (the spec):
+//!
+//! ```text
+//! openssl ecparam -name secp256k1 -genkey -noout -out private.pem
+//! ```
+//!
+//! [`CorporateKey::from_pem_file`] loads it (SEC1 or PKCS#8) and checks it.
+//! [`CorporateKey::key_id`] is the `X-Key-Id` of every call: hex SHA-1 of the public
+//! point, which the bank shows once the application is approved. There is no test
+//! environment: develop with a personal token, or with a key of its own for tests on
+//! the production API.
+//!
+//! Every request is signed: `X-Time` (Unix seconds), and `X-Sign`, base64 of a DER
+//! ECDSA signature of SHA-256 over `X-Time` + `X-Request-Id` (calls for a client's
+//! data) or `X-Permissions` ([`request_access`](Client::request_access)) + the path
+//! without host or query, with no separators. A repeated request is signed anew. The
+//! bank refuses an `X-Time` more than 10 minutes from its clock.
+//!
+//! # Getting access to a client
+//!
+//! ```no_run
+//! use monobank_corporate::{
+//!     AccessDenied, AccessRequest, AuthStatus, Client, CorporateKey, Permission,
+//! };
+//!
+//! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+//! let client = Client::new(CorporateKey::from_pem_file("private.pem")?);
+//!
+//! // 1. Ask; show `accept_url` as a QR code or open it on the client's phone.
+//! let access = client
+//!     .request_access(
+//!         &AccessRequest::new()
+//!             .permissions([Permission::Name, Permission::PersonalAccounts])
+//!             .callback("https://example.com/monobank/access"),
+//!     )
+//!     .await?;
+//! println!("{}", access.accept_url);
+//!
+//! // 2. Wait until the client confirms (or the callback arrives), keeping the id.
+//! loop {
+//!     match client.access_status(&access.request_id).await {
+//!         Ok(AuthStatus::Pending) => tokio::time::sleep(std::time::Duration::from_secs(5)).await,
+//!         Ok(_) => break,
+//!         Err(error) if AccessDenied::of(&error).is_some() => return Ok(()), // declined
+//!         Err(error) => return Err(error.into()),
+//!     }
+//! }
+//!
+//! // 3. Read the data, for 90 days.
+//! let info = client.client_info(&access.request_id).await?;
+//! for account in &info.accounts {
+//!     println!("{:?} {:?}", account.account_type, account.balance());
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! A client can revoke the access at any time; the bank sends no notice of that, and
+//! the next call fails with 401 `X-Request-Id rejected`. [`AccessDenied::of`] reads
+//! these answers.
+//!
+//! # When the bank refuses the key
+//!
+//! An HTTP 403 means the bank refuses the key; [`KeyRefused::of`] says why. A key whose
+//! application shows `Approved` can still be refused: monobank staff said in the API
+//! developer chat (December 2026) that since 2026-12-05 providers who had not signed
+//! the bank's new agreement get `403 Unknown 'X-Key-Id'` or `Key is not active:
+//! agreement is not signed` ([`KeyRefused::AgreementNotSigned`]), and their webhooks
+//! stop. Signing the agreement in the cabinet at <https://api.monobank.ua/> (as a sole
+//! proprietor or a company registered in Ukraine) makes the same key work again.
+//!
+//! # Limits and repeats
+//!
+//! The spec documents no rate limit for this API, only 429 for too many requests from
+//! one IP; give the client a [`RateLimiter`] if you need one. The calls that only read
+//! (settings, access status, client info, statements, registration status, signature
+//! status) are repeated after a temporary failure per the client's [`RetryPolicy`];
+//! the others are sent once, because a failure can come after the bank did the work.
+//!
+//! # Private data
+//!
+//! The key's `Debug` shows only its id, and the `X-Sign` header is marked sensitive.
+//! Names, IBANs, card numbers, taxpayer numbers, phones, e-mails and signatures are
+//! hidden or masked in `Debug`. Errors never carry a body or a header value.
+//!
+//! # Features
+//!
+//! - `rustls` (default): TLS through rustls.
+//! - `native-tls`: TLS through the platform's library. Turn off the default features to
+//!   drop rustls.
+//! - `axum`: `webhook::Receiver::into_router`, and `WebhookError` implements
+//!   `axum::response::IntoResponse`.
+
+mod access;
+mod auth;
+mod check;
+mod client;
+mod client_info;
+mod company;
+mod errors;
+mod key;
+mod permission;
+mod redact;
+pub mod signature;
+pub mod webhook;
+
+pub use access::{
+    AccessRequest, AccessRequestCreated, AuthStatus, Grant, ProlongStatus, RequestId,
+};
+pub use client::{Client, ClientBuilder};
+pub use client_info::{Account, ClientInfo, ManagedClient};
+pub use company::{
+    CompanyInfo, CompanyUpdate, GrantRevoked, MAX_REGISTRATION_LOGO_BYTES, MAX_UPDATE_LOGO_BYTES,
+    PermissionRequest, PermissionRequestStatus, Registration, RegistrationState,
+    RegistrationStatus, RenameRequest, RenameStatus, Settings,
+};
+pub use errors::{AccessDenied, KeyRefused};
+pub use key::{CorporateKey, KeyError, KeyId};
+pub use permission::{Permission, Permissions};
+
+pub use jiff::Timestamp;
+pub use monobank_core::{
+    ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, PageOverflow,
+    RateLimitContext, RateLimiter, ResponseTooLarge, Result, RetryPolicy,
+};
+pub use monobank_personal::{
+    AccountId, AccountType, CashbackType, ClientId, Iban, Jar, JarId, MaskedPan, PublicClient,
+    PublicClientBuilder, Rate, Rates, SendId, ServerKey, ServerKeyId, StatementItem,
+    StatementItemId, Tin,
+};
+pub use monobank_types::{Currency, Mcc, Money};
+
+/// The HTTP client library of the SDK. A client you pass to `http_client(...)` of a
+/// client builder must come from this version.
+pub use monobank_core::reqwest;
