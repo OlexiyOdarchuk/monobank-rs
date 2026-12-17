@@ -1,0 +1,302 @@
+//! The client certificate over real TLS: a local server that requires a client
+//! certificate from a test CA. Everything (CA, server and client certificates) is made
+//! here, valid for a few days; nothing is committed.
+//!
+//! It runs with whichever TLS backend the features choose (with both, native-tls), so
+//! CI checks the identity on Linux, macOS and Windows.
+
+#![cfg(any(feature = "rustls", feature = "native-tls"))]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "helpers outside #[test] functions: clippy.toml allows these only inside them"
+)]
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use jiff::{Timestamp, ToSpan, tz::TimeZone};
+use monobank_openbanking::consent::ConsentStatus;
+use monobank_openbanking::{Client, ConsentId, Environment, Error, RetryPolicy, reqwest};
+use rcgen::{
+    BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa,
+    KeyPair, KeyUsagePurpose, SignatureAlgorithm,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use tokio_rustls::rustls::server::WebPkiClientVerifier;
+use tokio_rustls::rustls::{RootCertStore, ServerConfig, crypto::aws_lc_rs};
+
+/// Windows' native TLS imports only RSA keys from PKCS#8; everywhere else EC is
+/// quicker to make.
+fn algorithm() -> &'static SignatureAlgorithm {
+    if cfg!(all(windows, feature = "native-tls")) {
+        &rcgen::PKCS_RSA_SHA256
+    } else {
+        &rcgen::PKCS_ECDSA_P256_SHA256
+    }
+}
+
+/// Valid from yesterday for a week: macOS refuses server certificates valid for longer
+/// than its limits.
+fn params(name: &str) -> CertificateParams {
+    let mut params = CertificateParams::default();
+    params.distinguished_name.push(DnType::CommonName, name);
+    let date = |days: i64| {
+        let day = TimeZone::UTC
+            .to_datetime(Timestamp::now())
+            .date()
+            .checked_add(days.days())
+            .unwrap();
+        rcgen::date_time_ymd(
+            i32::from(day.year()),
+            u8::try_from(day.month()).unwrap(),
+            u8::try_from(day.day()).unwrap(),
+        )
+    };
+    params.not_before = date(-1);
+    params.not_after = date(7);
+    params
+}
+
+struct Ca {
+    issuer: CertifiedIssuer<'static, KeyPair>,
+}
+
+impl Ca {
+    fn new(name: &str) -> Self {
+        let mut params = params(name);
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let key = KeyPair::generate_for(algorithm()).unwrap();
+        Self {
+            issuer: CertifiedIssuer::self_signed(params, key).unwrap(),
+        }
+    }
+
+    fn pem(&self) -> String {
+        self.issuer.pem()
+    }
+
+    /// A leaf certificate and its key (PKCS#8 PEM).
+    fn issue(&self, mut params: CertificateParams, usage: ExtendedKeyUsagePurpose) -> Leaf {
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![usage];
+        let key = KeyPair::generate_for(algorithm()).unwrap();
+        let certificate = params.signed_by(&key, &self.issuer).unwrap();
+        Leaf {
+            der: certificate.der().clone(),
+            pem: certificate.pem(),
+            key_pem: key.serialize_pem(),
+            key_der: key.serialize_der(),
+        }
+    }
+}
+
+struct Leaf {
+    der: CertificateDer<'static>,
+    pem: String,
+    key_pem: String,
+    key_der: Vec<u8>,
+}
+
+/// What the server saw: the client certificate of each finished handshake.
+type Seen = Arc<Mutex<Vec<CertificateDer<'static>>>>;
+
+/// A TLS server on `localhost` that requires a client certificate from `client_ca` and
+/// answers every request with a valid consent status. Returns its port.
+async fn server(ca: &Ca, client_ca: &Ca) -> (u16, Seen) {
+    let mut params = params("localhost");
+    params.subject_alt_names = vec![
+        rcgen::SanType::DnsName("localhost".try_into().unwrap()),
+        rcgen::SanType::IpAddress([127, 0, 0, 1].into()),
+    ];
+    let leaf = ca.issue(params, ExtendedKeyUsagePurpose::ServerAuth);
+    let provider = Arc::new(aws_lc_rs::default_provider());
+    let mut roots = RootCertStore::empty();
+    roots.add(client_ca.issuer.der().clone()).unwrap();
+    let verifier =
+        WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
+            .build()
+            .unwrap();
+    let config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(
+            vec![leaf.der, ca.issuer.der().clone()],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf.key_der)),
+        )
+        .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(config));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Seen::default();
+    let record = Arc::clone(&seen);
+    tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
+            let acceptor = acceptor.clone();
+            let record = Arc::clone(&record);
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                if let Some(first) = tls
+                    .get_ref()
+                    .1
+                    .peer_certificates()
+                    .and_then(|chain| chain.first())
+                {
+                    record
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(first.clone().into_owned());
+                }
+                let mut request: Vec<u8> = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match tls.read(&mut buffer).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => request.extend(buffer.iter().take(n)),
+                    }
+                }
+                let body = r#"{"consentStatus":"valid"}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = tls.write_all(response.as_bytes()).await;
+                let _ = tls.shutdown().await;
+            });
+        }
+    });
+    (port, seen)
+}
+
+fn base_url(port: u16) -> String {
+    format!("https://localhost:{port}")
+}
+
+async fn ask(client: &Client) -> monobank_openbanking::Result<ConsentStatus> {
+    client.consent_status(&ConsentId::new("c")).await
+}
+
+#[tokio::test]
+async fn the_certificate_is_presented() {
+    let ca = Ca::new("monobank-sdk test CA");
+    let client_leaf = ca.issue(
+        params("monobank-sdk test TPP"),
+        ExtendedKeyUsagePurpose::ClientAuth,
+    );
+    let (port, seen) = server(&ca, &ca).await;
+
+    let client = Client::builder(Environment::Stage)
+        .base_url(base_url(port))
+        .identity(
+            format!("{}{}", client_leaf.pem, ca.pem()),
+            client_leaf.key_pem,
+        )
+        .root_certificate(ca.pem())
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    // Debug names the certificate by its fingerprint, never the key.
+    let debug = format!("{client:?}");
+    assert!(!debug.contains("PRIVATE KEY"), "{debug}");
+
+    assert_eq!(ask(&client).await.unwrap(), ConsentStatus::Valid);
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen, [client_leaf.der]);
+}
+
+#[tokio::test]
+async fn no_certificate_or_a_foreign_one_fails_the_handshake() {
+    let ca = Ca::new("monobank-sdk test CA");
+    let (port, seen) = server(&ca, &ca).await;
+
+    // A client that trusts the server but has no certificate of its own.
+    let http = reqwest::Client::builder()
+        .add_root_certificate(reqwest::Certificate::from_pem(ca.pem().as_bytes()).unwrap())
+        .build()
+        .unwrap();
+    let bare = Client::builder(Environment::Stage)
+        .http_client(http)
+        .base_url(base_url(port))
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let err = ask(&bare).await.unwrap_err();
+    assert!(matches!(err, Error::Transport(_)), "{err:?}");
+
+    // A certificate from a CA the server does not know.
+    let other = Ca::new("someone else's CA");
+    let leaf = other.issue(params("intruder"), ExtendedKeyUsagePurpose::ClientAuth);
+    let foreign = Client::builder(Environment::Stage)
+        .base_url(base_url(port))
+        .identity(leaf.pem, leaf.key_pem)
+        .root_certificate(ca.pem())
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let err = ask(&foreign).await.unwrap_err();
+    assert!(matches!(err, Error::Transport(_)), "{err:?}");
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_server_must_be_trusted() {
+    let ca = Ca::new("monobank-sdk test CA");
+    let leaf = ca.issue(
+        params("monobank-sdk test TPP"),
+        ExtendedKeyUsagePurpose::ClientAuth,
+    );
+    let (port, _) = server(&ca, &ca).await;
+    // Without the test CA among the roots, the server is a stranger.
+    let client = Client::builder(Environment::Stage)
+        .base_url(base_url(port))
+        .identity(leaf.pem, leaf.key_pem)
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let err = ask(&client).await.unwrap_err();
+    assert!(matches!(err, Error::Transport(_)), "{err:?}");
+}
+
+#[test]
+fn identities_are_checked_when_the_client_is_built() {
+    let ca = Ca::new("monobank-sdk test CA");
+    let leaf = ca.issue(
+        params("monobank-sdk test TPP"),
+        ExtendedKeyUsagePurpose::ClientAuth,
+    );
+    let build = |cert: &str, key: &str| {
+        Client::builder(Environment::Stage)
+            .identity(cert.to_owned(), key.to_owned())
+            .build()
+    };
+    assert!(build(&leaf.pem, &leaf.key_pem).is_ok());
+    for (cert, key) in [
+        ("", leaf.key_pem.as_str()),
+        (leaf.pem.as_str(), ""),
+        (leaf.key_pem.as_str(), leaf.pem.as_str()),
+        (
+            leaf.pem.as_str(),
+            "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n",
+        ),
+    ] {
+        let err = build(cert, key).unwrap_err();
+        assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
+        // The error never quotes the key.
+        assert!(!err.to_string().contains("PRIVATE KEY-----\n"), "{err}");
+    }
+    let err = Client::builder(Environment::Stage)
+        .identity(leaf.pem, leaf.key_pem)
+        .root_certificate("not a certificate")
+        .build()
+        .unwrap_err();
+    assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
+}

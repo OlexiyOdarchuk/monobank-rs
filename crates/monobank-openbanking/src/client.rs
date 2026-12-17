@@ -405,6 +405,19 @@ mod tests {
         assert!(!format!("{err} {err:?}").contains("SECRET-KEY-TEXT"));
     }
 
+    #[cfg(not(any(feature = "rustls", feature = "native-tls")))]
+    #[test]
+    fn without_a_tls_backend_build_says_so() {
+        let err = Client::builder(Environment::Stage)
+            .identity(
+                "-----BEGIN CERTIFICATE-----\nAAEC\n-----END CERTIFICATE-----",
+                "-----BEGIN PRIVATE KEY-----\nAAEC\n-----END PRIVATE KEY-----",
+            )
+            .build()
+            .unwrap_err();
+        assert!(err.to_string().contains("rustls or native-tls"), "{err}");
+    }
+
     #[test]
     fn debug_shows_no_key_and_no_address() {
         let builder = Client::builder(Environment::Stage).identity(
