@@ -21,7 +21,7 @@ use monobank_core::{Error, InvalidRequest, Result, SignatureError};
 use super::event::{StatementEvent, WebhookEvent, parse};
 use super::relay::{
     Accounts, DEFAULT_MAX_EVENT_AGE, Filter, Registration, Relay, Rule, Sender, Source, Target,
-    TargetUrl,
+    TargetUrl, event_time,
 };
 use super::verify::XSign;
 use crate::client_info::AccountId;
@@ -669,9 +669,7 @@ impl Receiver {
         if !self.inner.relay.has_targets() {
             return Ok(());
         }
-        let time = serde_json::from_slice::<serde_json::Value>(body)
-            .ok()
-            .and_then(|body| body.get("data").and_then(time_in));
+        let time = event_time(body).and_then(|seconds| Timestamp::from_second(seconds).ok());
         if self.is_older_than_allowed(time) {
             tracing::warn!(
                 "monobank: a webhook event older than max_event_age was ignored (a replay, \

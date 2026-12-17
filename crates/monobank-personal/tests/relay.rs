@@ -935,6 +935,43 @@ async fn only_the_owners_accounts_and_listed_ones_are_relayed() {
 }
 
 #[tokio::test]
+async fn an_event_without_a_readable_account_reads_no_client_info() {
+    let bank = bank_with_client_info().await;
+    let target = target(200).await;
+    let client = monobank_personal::Client::builder("token")
+        .base_url(bank.uri())
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let receiver = Receiver::builder()
+        .key_client(key_client(&bank))
+        .source(Source::Bank(client))
+        .relay_to(target.uri(), Filter::default())
+        .build()
+        .unwrap();
+    let with_account =
+        |account: &str| body("a1", -100).replace(r#""account":"kKGVoZuHWzqVoZuH""#, account);
+    // Missing, a number, `null`, a number serde_json cannot hold: the SDK cannot parse
+    // these, and the relay has no account to look up.
+    for account in [
+        r#""x":1"#,
+        r#""account":42"#,
+        r#""account":null"#,
+        r#""account":1e400"#,
+    ] {
+        let body = with_account(account);
+        let err = receiver
+            .handle(&signed(&body), body.as_bytes(), ok)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST, "{account}");
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(client_info_calls(&bank).await, 0);
+    assert!(posts(&target).await.is_empty());
+}
+
+#[tokio::test]
 async fn relay_targets_need_an_account_set_or_any_account() {
     let bank = bank().await;
     let target = target(200).await;

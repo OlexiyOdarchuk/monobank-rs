@@ -964,7 +964,7 @@ fn an_unparsed_event_is_recorded_by_the_digest_of_its_body() {
     let key = Relayed::Unparsed(b"{}").dedup_key().unwrap();
     assert_eq!(
         key,
-        "relay|body|44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+        "relay-body|44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
     );
 }
 

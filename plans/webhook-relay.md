@@ -203,7 +203,9 @@ Rules both implementations follow:
     into its own types (a required field missing or `null`, a fractional amount).
   - Values: `account` a string; `amount` a JSON integer that fits `i64` (`-95000.5`,
     `-0`, `1e2` and `"100"` are not); `currencyCode` and `mcc` JSON integers from 0 to
-    65535 (a filter's own codes stop at 999 and 9999); `hold` `true` or `false`.
+    65535 (a filter's own codes stop at 999 and 9999); `hold` `true` or `false`. A
+    number a reader cannot hold (`1e400`, an integer of 400 digits) makes only its own
+    key missing, wherever it is, never the whole body.
     `currencyCode` matches only as a number: `"980"` and `"UAH"` match no
     `currencyCodes`.
   - A repeated `data` or `statementItem` makes every key under it missing. A `type`
@@ -405,13 +407,13 @@ of others the owner follows; those never appear in client-info.
 - The account is `data.account` read as filters read it ("Filters"): an event with no
   readable account (missing, repeated, not a string, empty) is relayed only with the
   opt-out.
+- Static targets with neither a bank source, a list nor the opt-out are a build error.
 
 An event the implementation cannot parse is relayed all the same, by its body
-("Filters"), after the same signature, age and hop checks; the local handler's answer
-to the bank (Rust: `400`) is as without a relay, and the relay's record (Rust:
-`relay|body|<SHA-256 of the body>`) keeps the bank's redeliveries from being relayed
-again.
-- Static targets with neither a bank source, a list nor the opt-out are a build error.
+("Filters"), after the same signature, age and hop checks (its time read as leniently
+as the filters' keys); the local handler's answer to the bank (Rust: `400`) is as
+without a relay, and the relay's record (Rust: `relay-body|<SHA-256 of the body>`)
+keeps the bank's redeliveries from being relayed again.
 
 ### Targets that keep failing
 

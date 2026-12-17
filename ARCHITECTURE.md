@@ -778,7 +778,8 @@ route" error means unmounted.
   a failure there releases the claim. Filters read the bank's body (`relay/raw.rs`:
   only the keys of relay/1, a key missing, mistyped or repeated fails only the filters
   that test it), not the typed event, so a signed body the typed parse refuses is
-  relayed too, before the receiver's 400, with the record key `relay|body|<SHA-256>`. Forwarding is byte-exact: the bank's body,
+  relayed too, before the receiver's 400, with the record key `relay-body|<SHA-256>`.
+  Forwarding is byte-exact: the bank's body,
   `X-Sign` and `X-Key-Id`, plus `X-Mono-Relay-Hops` (incoming + 1; malformed or 4 and
   up: processed, not relayed), `Content-Type: application/json` and `User-Agent:
   monobank-relay/<version>`; reqwest adds `Accept: */*`. Its own reqwest client: no

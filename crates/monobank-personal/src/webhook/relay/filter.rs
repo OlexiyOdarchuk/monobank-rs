@@ -290,11 +290,11 @@ impl Filter {
     /// Whether `event` passes the filter. An event of a `type` other than
     /// `StatementItem` passes only the empty filter.
     ///
-    /// This reads the event as the SDK parsed it. A relay decides on the body as the
-    /// bank sent it, which differs only where the SDK reads more than the protocol
-    /// names: there a `currencyCode` sent as text (`"980"`) matches no
-    /// [`currency_codes`](Self::currency_codes), and an event the SDK cannot parse
-    /// at all still reaches the filters that do not test the broken key.
+    /// This reads the event as the SDK parsed it, so a `currencyCode` the bank sent as
+    /// text (`"980"`) counts here as the code 980. A relay decides on the body as the
+    /// bank sent it instead: there such a `currencyCode` matches no
+    /// [`currency_codes`](Self::currency_codes), and an event the SDK cannot parse at
+    /// all still reaches the filters that do not test the broken key.
     #[must_use]
     pub fn matches(&self, event: &WebhookEvent) -> bool {
         self.matches_raw(&RawEvent::from_event(event))

@@ -30,7 +30,7 @@ A `Filter` has the fields of the protocol: `accounts`, `direction`, `minAmount` 
 A filter reads the event's body as the bank sent it. When a field is missing, of another
 JSON type (`currencyCode` as text, a fractional amount, `null`) or repeated, the event
 fails only the filters that test that field. The empty filter and filters on other fields
-still get it, even when the SDK cannot parse it. Your closure does not get such an event,
+still get it, even when the SDK cannot parse it. Your handler does not get such an event,
 and the bank gets 400, as without a relay. A `relay_to_with` function sees only events the
 SDK parsed.
 
@@ -48,7 +48,7 @@ with you, jars of others you follow. The relay passes on only:
 - the ids you list with `relay_accounts` (a shared card, someone else's jar).
 
 Events of any other account, and of event types the SDK does not know yet, still get 200
-and reach your closure (unless `accounts` leaves them out, below); they are just not
+and reach your handler (unless `accounts` leaves them out, below); they are just not
 relayed. `relay_any_account()` relays them
 all. Without a bank source, a list or `relay_any_account()`, `build()` refuses the
 targets.
@@ -67,16 +67,16 @@ receivers built from one token each read client-info on their own.
 
 The two account rules are separate. The relay's rule (`relay_accounts`, a bank source,
 `relay_any_account`) decides what is passed on to the targets. `accounts` decides which
-events reach your own closure; the example hands it one jar. An event `accounts` leaves out
+events reach your own handler; the example hands it one jar. An event `accounts` leaves out
 is answered `200` and never takes a place in the deduper, and it is still relayed when the
-relay's rule lets it through. Without `accounts` your closure gets every account's events.
+relay's rule lets it through. Without `accounts` your handler gets every account's events.
 
 ## Handle the webhook as before
 
 <Example example="monobank/webhook_relay#handle" />
 
 For each new event the receiver queues a delivery for every target whose filter matches,
-then runs your closure. The bank's answer never waits for the targets.
+then runs your handler. The bank's answer never waits for the targets.
 
 What a target gets is the bank's request **as it came**: the body byte for byte, with the
 bank's `X-Sign` and `X-Key-Id`. The target checks the signature with the bank's own key,
@@ -92,11 +92,11 @@ target unchanged, and the relay cannot forge or change an event. It adds
 | Network error, timeout (5 s), `408`, `429`, `5xx` | Tried again 60 s after, then 600 s after that, then dropped for that target. |
 | Any other answer, including a redirect | Dropped for that target, not followed. |
 | More than 4 deliveries to one target at once | The rest wait; at most 1024 wait, then the oldest is dropped. |
-| Your closure fails | The bank delivers again and the closure runs again; the event is **not** sent to the targets a second time. |
+| Your handler fails | The bank delivers again and the handler runs again; the event is **not** sent to the targets a second time. |
 | An event older than 24 h comes in (a replay) | Answered 200, not processed, not relayed (`max_event_age`). |
 | A request that fails the bank's signature | Never relayed. |
 | The bank delivers an event again after it was relayed | Not relayed again while the relay's record remembers it (`relay_record`; the in-memory one forgets on a restart). |
-| An event of an account that is not yours or listed | Processed by your closure, not relayed. |
+| An event of an account that is not yours or listed | Processed by your handler, not relayed. |
 
 Proxies from the environment (`HTTP_PROXY`, `HTTPS_PROXY`) are never used. Dropped
 deliveries are logged with the host only, never the path, which is often the target's

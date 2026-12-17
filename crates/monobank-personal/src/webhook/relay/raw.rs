@@ -10,16 +10,18 @@
 //! Only `type`, `data`, `account`, `statementItem`, `amount`, `currencyCode`, `mcc` and
 //! `hold` are read. Each is missing for the filter when it is absent, of another JSON
 //! type, out of range, or appears more than once in its object (keys compared after
-//! unescaping): then only the filters that test it fail to match. Every other key, and
-//! everything else in the body, is skipped unread.
+//! unescaping): then only the filters that test it fail to match.
+//!
+//! Each object is split into its members as raw text first, and each member is read on
+//! its own: a value `serde_json` cannot hold as a number (`1e400`, an integer of 400
+//! digits) makes only its own key missing, never the whole body unreadable.
 
 use std::borrow::Cow;
 use std::fmt;
-use std::marker::PhantomData;
 
-use serde::Deserialize;
-use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 use crate::webhook::{StatementEvent, WebhookEvent};
 
@@ -50,35 +52,34 @@ impl RawEvent<'static> {
     /// Reads the keys from a webhook body. A body that is not JSON, or not an object,
     /// gives an event of no type: it matches only the empty filter.
     pub(crate) fn from_body(body: &[u8]) -> Self {
-        let Ok(Object::Map(envelope)) = serde_json::from_slice::<Object<Envelope>>(body) else {
+        let Some([kind, data]) = body_members(body, ["type", "data"]) else {
             return Self::default();
         };
-        let statement_item =
-            matches!(envelope.kind.once(), Some(Value::String(kind)) if kind == STATEMENT_ITEM);
+        let statement_item = kind
+            .and_then(read::<String>)
+            .is_some_and(|kind| kind == STATEMENT_ITEM);
         if !statement_item {
             return Self::default();
         }
-        let Some(Object::Map(data)) = envelope.data.once() else {
-            return Self {
-                statement_item,
-                ..Self::default()
-            };
-        };
-        let account = match data.account.once() {
-            Some(Value::String(account)) => Some(Cow::Owned(account)),
-            _ => None,
-        };
-        let item = match data.statement_item.once() {
-            Some(Object::Map(item)) => item,
-            _ => Item::default(),
-        };
+        let [account, item] = data
+            .and_then(|data| members(data, ["account", "statementItem"]))
+            .unwrap_or_default();
+        let [amount, currency_code, mcc, hold] = item
+            .and_then(|item| members(item, ["amount", "currencyCode", "mcc", "hold"]))
+            .unwrap_or_default();
         Self {
             statement_item,
-            account,
-            amount: item.amount.once().as_ref().and_then(Value::as_i64),
-            currency_code: item.currency_code.once().as_ref().and_then(small),
-            mcc: item.mcc.once().as_ref().and_then(small),
-            hold: item.hold.once().as_ref().and_then(Value::as_bool),
+            account: account.and_then(read::<String>).map(Cow::Owned),
+            amount: amount
+                .and_then(read::<Value>)
+                .as_ref()
+                .and_then(Value::as_i64),
+            currency_code: currency_code
+                .and_then(read::<Value>)
+                .as_ref()
+                .and_then(small),
+            mcc: mcc.and_then(read::<Value>).as_ref().and_then(small),
+            hold: hold.and_then(read::<bool>),
         }
     }
 }
@@ -106,165 +107,128 @@ impl<'a> RawEvent<'a> {
     }
 }
 
+/// The time an event carries, in Unix seconds, read as leniently as the filters'
+/// keys: `data.statementItem.time`, else `data.time`, each a JSON integer. For the
+/// age check of an event the SDK cannot parse.
+pub(crate) fn event_time(body: &[u8]) -> Option<i64> {
+    let [data] = body_members(body, ["data"])?;
+    let [item, time] = members(data?, ["statementItem", "time"])?;
+    let integer = |raw: &RawValue| read::<Value>(raw).as_ref().and_then(Value::as_i64);
+    item.and_then(|item| members(item, ["time"]))
+        .and_then(|[time]| time.and_then(integer))
+        .or_else(|| time.and_then(integer))
+}
+
 /// A non-negative JSON integer that fits `u16`.
 fn small(value: &Value) -> Option<u16> {
     u16::try_from(value.as_u64()?).ok()
 }
 
+/// One member's raw text read as `T`; `None` when it is not one.
+fn read<T: serde::de::DeserializeOwned>(raw: &RawValue) -> Option<T> {
+    serde_json::from_str(raw.get()).ok()
+}
+
+/// [`members`] of a whole body, which must be JSON with nothing after the value.
+fn body_members<'a, const N: usize>(
+    body: &'a [u8],
+    keys: [&str; N],
+) -> Option<[Option<&'a RawValue>; N]> {
+    let mut deserializer = serde_json::Deserializer::from_slice(body);
+    let found = Members(keys).deserialize(&mut deserializer).ok()?;
+    deserializer.end().ok()?;
+    found
+}
+
+/// The members `keys` of the JSON object `raw`, each as raw text: `None` for a key that
+/// is absent or appears more than once (compared after unescaping). `None` overall when
+/// `raw` is not an object.
+fn members<'a, const N: usize>(
+    raw: &'a RawValue,
+    keys: [&str; N],
+) -> Option<[Option<&'a RawValue>; N]> {
+    let mut deserializer = serde_json::Deserializer::from_str(raw.get());
+    Members(keys).deserialize(&mut deserializer).ok()?
+}
+
 /// One key of an object: absent, there once, or repeated.
-#[derive(Default)]
+#[derive(Clone, Copy)]
 enum Slot<T> {
-    #[default]
     Absent,
     Once(T),
     Repeated,
 }
 
-impl<T> Slot<T> {
-    fn put(&mut self, value: T) {
-        *self = match self {
-            Self::Absent => Self::Once(value),
-            Self::Once(_) | Self::Repeated => Self::Repeated,
-        };
-    }
+/// Reads an object's members as raw text, keeping those named; any other value gives
+/// `None`. Raw text is only scanned, so a number `serde_json` cannot hold does not fail
+/// the object.
+struct Members<'k, const N: usize>([&'k str; N]);
 
-    fn once(self) -> Option<T> {
-        match self {
-            Self::Once(value) => Some(value),
-            Self::Absent | Self::Repeated => None,
-        }
+impl<'de, const N: usize> DeserializeSeed<'de> for Members<'_, N> {
+    type Value = Option<[Option<&'de RawValue>; N]>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
     }
 }
 
-/// The keys read from one object; every other key is skipped.
-trait Keys: Default {
-    fn read<'de, A: MapAccess<'de>>(&mut self, key: &str, map: &mut A) -> Result<(), A::Error>;
-}
-
-/// The top level: `type` and `data`.
-#[derive(Default)]
-struct Envelope {
-    kind: Slot<Value>,
-    data: Slot<Object<Data>>,
-}
-
-impl Keys for Envelope {
-    fn read<'de, A: MapAccess<'de>>(&mut self, key: &str, map: &mut A) -> Result<(), A::Error> {
-        match key {
-            "type" => self.kind.put(map.next_value()?),
-            "data" => self.data.put(map.next_value()?),
-            _ => {
-                map.next_value::<IgnoredAny>()?;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// `data`: `account` and `statementItem`.
-#[derive(Default)]
-struct Data {
-    account: Slot<Value>,
-    statement_item: Slot<Object<Item>>,
-}
-
-impl Keys for Data {
-    fn read<'de, A: MapAccess<'de>>(&mut self, key: &str, map: &mut A) -> Result<(), A::Error> {
-        match key {
-            "account" => self.account.put(map.next_value()?),
-            "statementItem" => self.statement_item.put(map.next_value()?),
-            _ => {
-                map.next_value::<IgnoredAny>()?;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// `statementItem`: the four keys filters test.
-#[derive(Default)]
-struct Item {
-    amount: Slot<Value>,
-    currency_code: Slot<Value>,
-    mcc: Slot<Value>,
-    hold: Slot<Value>,
-}
-
-impl Keys for Item {
-    fn read<'de, A: MapAccess<'de>>(&mut self, key: &str, map: &mut A) -> Result<(), A::Error> {
-        let slot = match key {
-            "amount" => &mut self.amount,
-            "currencyCode" => &mut self.currency_code,
-            "mcc" => &mut self.mcc,
-            "hold" => &mut self.hold,
-            _ => {
-                map.next_value::<IgnoredAny>()?;
-                return Ok(());
-            }
-        };
-        slot.put(map.next_value()?);
-        Ok(())
-    }
-}
-
-/// An object read for its keys `T`, or any other JSON value (skipped), so a value of
-/// the wrong type makes only its own keys missing, not the whole body unreadable.
-enum Object<T> {
-    Map(T),
-    Other,
-}
-
-impl<'de, T: Keys> Deserialize<'de> for Object<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(ObjectVisitor(PhantomData))
-    }
-}
-
-struct ObjectVisitor<T>(PhantomData<T>);
-
-impl<'de, T: Keys> Visitor<'de> for ObjectVisitor<T> {
-    type Value = Object<T>;
+impl<'de, const N: usize> Visitor<'de> for Members<'_, N> {
+    type Value = Option<[Option<&'de RawValue>; N]>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a JSON value")
     }
 
     fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
-        Ok(Object::Other)
+        Ok(None)
     }
 
     fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
-        Ok(Object::Other)
+        Ok(None)
     }
 
     fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
-        Ok(Object::Other)
+        Ok(None)
     }
 
     fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
-        Ok(Object::Other)
+        Ok(None)
     }
 
     fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
-        Ok(Object::Other)
+        Ok(None)
     }
 
     fn visit_unit<E>(self) -> Result<Self::Value, E> {
-        Ok(Object::Other)
+        Ok(None)
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        while seq.next_element::<IgnoredAny>()?.is_some() {}
-        Ok(Object::Other)
+        while seq.next_element::<&RawValue>()?.is_some() {}
+        Ok(None)
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut keys = T::default();
+        let mut slots = [Slot::Absent; N];
         // Unescaped, so `"\u0068old"` is a repeat of `hold`.
-        while let Some(key) = map.next_key::<String>()? {
-            keys.read(&key, &mut map)?;
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            let value = map.next_value::<&'de RawValue>()?;
+            if let Some(slot) = self
+                .0
+                .iter()
+                .position(|name| *name == key)
+                .and_then(|at| slots.get_mut(at))
+            {
+                *slot = match slot {
+                    Slot::Absent => Slot::Once(value),
+                    Slot::Once(_) | Slot::Repeated => Slot::Repeated,
+                };
+            }
         }
-        Ok(Object::Map(keys))
+        Ok(Some(slots.map(|slot| match slot {
+            Slot::Once(value) => Some(value),
+            Slot::Absent | Slot::Repeated => None,
+        })))
     }
 }
 
@@ -336,6 +300,79 @@ mod tests {
         assert_eq!(e.amount, Some(i64::MIN));
         let e = read(r#"{"type":"StatementItem","data":{"account":980}}"#);
         assert_eq!(e.account, None);
+    }
+
+    #[test]
+    fn a_number_serde_json_cannot_hold_makes_only_its_own_key_missing() {
+        let digits = "9".repeat(400);
+        for huge in ["1e400", "-1e400", digits.as_str()] {
+            // In a key filters read: that key only.
+            let e = item(&format!(
+                r#""amount":{huge},"currencyCode":980,"mcc":5411,"hold":false"#
+            ));
+            assert_eq!(
+                (
+                    e.account.as_deref(),
+                    e.amount,
+                    e.currency_code,
+                    e.mcc,
+                    e.hold
+                ),
+                (Some("a"), None, Some(980), Some(5411), Some(false)),
+                "{huge}"
+            );
+            let e = item(&format!(r#""mcc":{huge},"hold":true"#));
+            assert_eq!((e.mcc, e.hold), (None, Some(true)), "{huge}");
+            let e = read(&format!(
+                r#"{{"type":"StatementItem","data":{{"account":{huge},"statementItem":{{"mcc":1}}}}}}"#
+            ));
+            assert_eq!(
+                (e.statement_item, e.account, e.mcc),
+                (true, None, Some(1)),
+                "{huge}"
+            );
+            let e = read(&format!(
+                r#"{{"type":"StatementItem","data":{{"account":"a","statementItem":{huge}}}}}"#
+            ));
+            assert_eq!(
+                (e.statement_item, e.account.as_deref(), e.mcc),
+                (true, Some("a"), None),
+                "{huge}"
+            );
+            // Anywhere else: nothing.
+            let e = item(&format!(r#""balance":{huge},"mcc":1,"extra":[{huge}]"#));
+            assert_eq!(
+                (e.account.as_deref(), e.mcc),
+                (Some("a"), Some(1)),
+                "{huge}"
+            );
+            let e = read(&format!(
+                r#"{{"type":"StatementItem","x":{huge},"data":{{"account":"a","y":{{"z":{huge}}}}}}}"#
+            ));
+            assert_eq!(e.account.as_deref(), Some("a"), "{huge}");
+        }
+    }
+
+    #[test]
+    fn the_time_is_read_as_leniently_as_the_keys() {
+        let at = |body: &str| event_time(body.as_bytes());
+        assert_eq!(
+            at(
+                r#"{"type":"StatementItem","data":{"account":1e400,"statementItem":{"amount":1e400,"time":1554466347}}}"#
+            ),
+            Some(1_554_466_347)
+        );
+        assert_eq!(
+            at(r#"{"type":"X","data":{"statementItem":{"time":1e400},"time":5}}"#),
+            Some(5)
+        );
+        assert_eq!(at(r#"{"type":"X","data":{"time":7}}"#), Some(7));
+        assert_eq!(
+            at(r#"{"data":{"statementItem":{"time":1,"time":1}}}"#),
+            None
+        );
+        assert_eq!(at(r#"{"data":{"statementItem":{"time":"1"}}}"#), None);
+        assert_eq!(at("not json"), None);
     }
 
     #[test]

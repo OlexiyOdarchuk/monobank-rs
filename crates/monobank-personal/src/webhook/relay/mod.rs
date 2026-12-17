@@ -189,6 +189,7 @@ pub use filter::{Direction, Filter, FilterError};
 
 pub(crate) use self::deliver::Sender;
 use self::raw::RawEvent;
+pub(crate) use self::raw::event_time;
 use super::{StatementEvent, WebhookEvent};
 use crate::client::Client;
 
@@ -735,7 +736,7 @@ impl Relay {
 
 /// The relay's record key of an event: the receiver's dedup key prefixed with
 /// `relay|`, so one store can hold both. An event the SDK could not parse has no
-/// dedup key: `relay|body|<hex SHA-256 of the body>`, so the bank's redeliveries of
+/// dedup key: `relay-body|<hex SHA-256 of the body>`, so the bank's redeliveries of
 /// it (the receiver answers it 400) are not relayed again.
 enum Relayed<'a> {
     Event(&'a WebhookEvent),
@@ -749,7 +750,7 @@ impl DedupKey for Relayed<'_> {
                 .dedup_key()
                 .map(|key| Cow::Owned(format!("relay|{key}"))),
             Self::Unparsed(body) => Some(Cow::Owned(format!(
-                "relay|body|{}",
+                "relay-body|{}",
                 super::event::hex(&Sha256::digest(body))
             ))),
         }
