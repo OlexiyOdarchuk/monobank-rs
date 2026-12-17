@@ -151,6 +151,22 @@ match client.by_long_id(&long_id).await {
 }
 ```
 
+## Payments into a jar (order code in the comment)
+
+For fundraising, such as tickets to a charity event; goods and services need acquiring. The
+whole pattern, with tests, is `crates/monobank/examples/jar_payments.rs`.
+
+- Per order, a random code of 8 characters from `abcdefghijkmnpqrstuvwxyz23456789`, lowercase:
+  the jar's page lowercases the whole link. Never a counting order number.
+- The link: `ShortJarId::pay_link().amount(price).comment(code).to_url()?` (UAH only; the page
+  ignores an amount outside 10 to 29 999 UAH; `to_url` refuses a comment over 160 UTF-16 units).
+- Top-ups come from the signed webhook (`webhook::Receiver`) or from `Client::statement` with
+  `AccountId::from(jar.id)` (one call per 60 s). Find the jar in `ClientInfo::jars` by `send_id`.
+- The payer can edit the amount and the comment: check the account, `amount > 0`, the code in
+  `StatementItem::comment` ignoring case, and the amount against the price. Count each
+  `StatementItem::id` once and mark the order paid in the same atomic step. Late, partial and
+  second payments go to a person; never drop them.
+
 ## Client info
 
 One call per 60 s: keep the answer. Pick accounts by what you know (`accounts_by_currency`,

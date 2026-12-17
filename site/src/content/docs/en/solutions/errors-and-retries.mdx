@@ -1,6 +1,6 @@
 ---
 title: "monobank API errors and retries in Rust"
-description: "What each monobank-rs error means, what the SDK retries on its own, why a payment is never repeated, and how to handle 429, 5xx and edge blocks from the bank."
+description: "What each monobank-rs error means, what the SDK retries on its own, why a payment is never repeated, and how to handle 429, 5xx and IP blocks from the bank."
 sidebar:
   order: 1
   label: "Errors and retries"
@@ -13,6 +13,10 @@ Every call of every API returns one error type, `Error`, so one `match` handles 
 It is `#[non_exhaustive]`: new variants can come, so keep a wildcard arm. It is
 `Send + Sync + 'static` and goes into `anyhow` and the error types of web frameworks as
 it is.
+
+This is how to decide what to do next (from [`examples/errors.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/errors.rs)):
+
+<Example example="monobank/errors#next_step" />
 
 **Logging an error is safe.** Its `Display` and `Debug` never hold a token, a query string,
 a response body or personal data; they hold the method, the route as the bank's docs write
@@ -31,7 +35,7 @@ there for debugging only, behind `ApiError::body()`, and may hold personal data.
 | `InsecureUrl` | A base URL (or webhook URL) is plain `http` to a host that is not this machine. | Use `https`. |
 | `Signature` | A webhook did not carry a valid signature. | Answer with an error and do not act on the content. |
 | `RateLimiter`, `Deduper` | Your own limiter or webhook deduper failed (its store is down). | See its error. A request refused by the limiter was not sent. |
-| `PageOverflow` | A statement stream met 500 or more rows in one second. | See [Statements](/rust/en/guides/personal/statements/). |
+| `PageOverflow` | A statement stream met 500 or more rows in one second. | See [Statements for a period](/rust/en/guides/personal/statements/). |
 
 ## Reading an `ApiError`
 
@@ -46,8 +50,6 @@ there for debugging only, behind `ApiError::body()`, and may hold personal data.
 | `is_edge_block()` | A 403 with an HTML page: the bank's edge (AWS) blocked your IP address, typically for about a day, after too many requests. Stop calling from this address. The SDK never retries it, because every new request can make the block longer. |
 | `retry_after()` | How long the bank asked you to wait. |
 | `trace_id()` | Покупка частинами sends one; give it to the bank's support. |
-
-<Example example="monobank/errors#next_step" />
 
 ## What the SDK retries
 

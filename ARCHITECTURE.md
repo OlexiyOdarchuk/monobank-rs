@@ -900,7 +900,13 @@ Starlight's):
 
 The pictures are the SVGs of `assets/brand/` (credits in `assets/brand/CREDITS.md`, shown
 on the About page); `site/scripts/prepare.mjs` copies them on every build, so the site
-holds no second copy. The link-preview pictures (1200x630) are rendered from the same SVGs
+holds no second copy. The pages use the `*-bare-light.svg` and `*-bare-dark.svg` variants,
+with no plate behind the characters: a black card on the light theme, a white one on the
+dark theme (the header logo through Starlight's `logo: { light, dark }`, the home page
+through the hero's `image: { light, dark }`, other pages through
+`site/src/components/Picture.astro`). The favicon is written by the same script from
+`<sdk>-courier-bare.svg`: cut to a square around the character so it reads at 16 px, with
+a `prefers-color-scheme: dark` rule that makes the card white. The link-preview pictures (1200x630) are rendered from the same SVGs
 with headless Chrome by `npm run make-og` and committed, because chats and social networks do
 not read SVG: `site/public/og-rust.png` and `og-go.png` (the courier with its signal and
 motion lines, the name, one line; the site picks `og-<sites.current>.png`) and
