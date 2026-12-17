@@ -56,22 +56,42 @@
 //! }
 //! ```
 //!
+//! # Webhooks
+//!
+//! [`webhooks`] mounts the bank's webhook routes, outside the `web` and `api` groups, and
+//! turns each new, signed delivery into an event: [`PersonalWebhook`],
+//! [`AcquiringWebhook`] or [`InstallmentCallback`]. The app handles them in a
+//! `#[listener]`; see [`webhook`] for the routes, the answers and the startup checks.
+//!
 //! # Features
 //!
 //! | Feature | Gives |
 //! |---|---|
-//! | `personal` | `monobank::personal::Client` |
-//! | `acquiring` | `monobank::acquiring::Client` |
+//! | `personal` | `monobank::personal::Client`, the personal webhook route |
+//! | `acquiring` | `monobank::acquiring::Client`, the acquiring webhook route |
 //! | `business` | `monobank::business::Client` |
-//! | `installment` | `monobank::installment::Client` |
+//! | `installment` | `monobank::installment::Client`, the installment callback route |
 //! | `rustls` (the only default), `native-tls` | The TLS backend of the clients, as in `monobank` |
 //!
 //! The types are the `monobank` crate's, re-exported here as [`monobank`]: an app may
 //! depend on `monobank` itself too, as long as both resolve to the same version.
 
 mod config;
+mod events;
+#[cfg(feature = "installment")]
+mod installment;
 mod provider;
+pub mod webhook;
 
 pub use config::MonobankConfig;
+#[cfg(feature = "acquiring")]
+pub use events::AcquiringWebhook;
+#[cfg(feature = "installment")]
+pub use events::InstallmentCallback;
+#[cfg(feature = "personal")]
+pub use events::PersonalWebhook;
+#[cfg(feature = "installment")]
+pub use installment::InstallmentReceiver;
 pub use monobank;
 pub use provider::{BANK_ERROR_STATUS, MonobankServiceProvider};
+pub use webhook::routes as webhooks;

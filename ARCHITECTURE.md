@@ -12,7 +12,8 @@ receiver (#7); the whole of `monobank-corporate` (#8); the `/api/merchant` endpo
 and models of `monobank-acquiring` (#10), its webhook receiver, polling, basket and
 reconciliation (#11); the whole of `monobank-installment` (#12); the corp-api calls of
 `monobank-business` (#9); the whole of `monobank-openbanking` (#13); the provider,
-config and client singletons of `monobank-laravel` (#85).
+config and client singletons of `monobank-laravel` (#85), its webhook routes and events
+(#86).
 
 ## What this is
 
@@ -69,7 +70,8 @@ monobank                facade: re-exports the crates below behind features
 ├── monobank-openbanking PSD2 over mTLS
 └── monobank-testkit    test support: mock server helpers, webhook signers, fixtures
 
-monobank-laravel        Laravel for Rust package: provider, config, client singletons
+monobank-laravel        Laravel for Rust package: provider, config, client singletons,
+                        webhook routes and events
                         (→ the facade; its own version line, see below)
 ```
 
@@ -493,7 +495,14 @@ infallible `FromStr`), registers each API's client as a singleton only when all 
 variables are set, maps `monobank::Error` to 502, and fails the app's boot (no network)
 on a blank credential, half of the installment pair, or `MONOBANK_ACQUIRING_TOKEN`
 equal to `MONOBANK_PERSONAL_TOKEN` (a test token in the production slot), naming the
-variables. Webhook routes and events are #86.
+variables. `monobank_laravel::webhooks` mounts the personal, acquiring and installment
+webhook routes outside the `web` and `api` groups (`web`'s CSRF check would answer the
+bank 403). Each handler gives the raw body to the API's receiver and, for a new
+delivery, dispatches `PersonalWebhook`, `AcquiringWebhook` or `InstallmentCallback`
+inside `laravel::task::spawn`, so a bank that hangs up does not cut the listeners off. A
+listener's error or panic answers 500 and releases the delivery for the redelivery. Boot
+fails for a mounted route without its receiver's variables or without a listener for its
+event (the deliveries would be confirmed and lost).
 
 ### Security rules
 

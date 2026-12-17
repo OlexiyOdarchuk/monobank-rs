@@ -62,11 +62,22 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
   at startup.
 - Tokens are held as `Secret`, so `Debug` shows `***`.
 
-Features, one per API, none on by default: `personal`, `acquiring`, `business`,
+## Webhooks
+
+`monobank_laravel::webhooks` mounts the bank's webhook routes outside the `web` and
+`api` groups (in `web`, the CSRF check would answer the bank 403):
+
+```rust
+.with_routing(|routing, _| {
+    routing.routes(monobank_laravel::webhooks);
+})
+```
+
+| Features, one per API, none on by default: `personal`, `acquiring`, `business`,
 `installment`; TLS `rustls` (default) or `native-tls`. Needs Rust 1.99, as `laravel-rust` 0.4 does.
 
 The package's version follows `laravel-rust`'s minor: `monobank-laravel` 0.4.x works with
-`laravel-rust` 0.4. Webhook routes and events come with [#86](https://github.com/OlexiyOdarchuk/monobank-rs/issues/86).
+`laravel-rust` 0.4.
 
 Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial Rust
 SDK for the monobank APIs.

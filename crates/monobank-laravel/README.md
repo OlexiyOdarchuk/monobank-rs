@@ -62,12 +62,23 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
   Під час запуску пакет не звертається до банку.
 - Токени зберігаються як `Secret`, тож `Debug` показує `***`.
 
-Feature, по одній на API, жодна не ввімкнена за замовчуванням: `personal`, `acquiring`,
+## Вебхуки
+
+`monobank_laravel::webhooks` додає маршрути вебхуків банку поза групами `web` і `api`
+(у групі `web` перевірка CSRF відповіла б банку 403):
+
+```rust
+.with_routing(|routing, _| {
+    routing.routes(monobank_laravel::webhooks);
+})
+```
+
+| Feature, по одній на API, жодна не ввімкнена за замовчуванням: `personal`, `acquiring`,
 `business`, `installment`; TLS `rustls` (за замовчуванням) або `native-tls`. Потрібен Rust 1.99, як і для
 `laravel-rust` 0.4.
 
 Версія пакета йде за мінорною версією `laravel-rust`: `monobank-laravel` 0.4.x працює з
-`laravel-rust` 0.4. Маршрути вебхуків і події додає [#86](https://github.com/OlexiyOdarchuk/monobank-rs/issues/86).
+`laravel-rust` 0.4.
 
 Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust
 SDK для API monobank.

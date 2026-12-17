@@ -1,0 +1,121 @@
+//! The events the webhook routes dispatch, one type per API.
+//!
+//! A route dispatches its event after the delivery's signature checked out and the
+//! deduper claimed it, so a listener sees each event once. When a listener fails, the
+//! claim is released and the bank is answered 500: its redelivery runs the listeners
+//! again. The bank waits 5 s for the answer, so slow work belongs in a queued listener
+//! (`#[listener(queued)]`) where the event allows it.
+
+#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+use laravel::event::Event;
+#[cfg(any(feature = "acquiring", feature = "installment"))]
+use laravel::queue::Queueable;
+
+/// A verified event of the personal API's webhook, from
+/// [`webhook::personal`](crate::webhook::personal).
+///
+/// ```no_run
+/// use laravel::event::{Event, listener};
+/// use monobank::personal::webhook::WebhookEvent;
+/// use monobank_laravel::PersonalWebhook;
+///
+/// #[listener]
+/// pub async fn transaction(event: Event<PersonalWebhook>) -> laravel::Result<()> {
+///     if let WebhookEvent::StatementItem(item) = &event.event {
+///         println!("{} kopiyky", item.statement_item.amount);
+///     }
+///     Ok(())
+/// }
+/// ```
+///
+/// Not [`Queueable`](laravel::queue::Queueable): the SDK's `WebhookEvent` has no
+/// serde form yet. A listener that has slow work queues a job of its own with the
+/// fields it needs.
+#[cfg(feature = "personal")]
+#[derive(Debug, Clone, Event)]
+#[non_exhaustive]
+pub struct PersonalWebhook {
+    /// The event as the bank sent it.
+    pub event: monobank::personal::webhook::WebhookEvent,
+}
+
+#[cfg(feature = "personal")]
+impl PersonalWebhook {
+    /// Wraps an event, for tests of your listeners.
+    #[must_use]
+    pub fn new(event: monobank::personal::webhook::WebhookEvent) -> Self {
+        Self { event }
+    }
+}
+
+/// A verified acquiring webhook, the invoice as it is now, from
+/// [`webhook::acquiring`](crate::webhook::acquiring).
+///
+/// The bank may deliver the states of one invoice out of order; compare
+/// `invoice.modified_date` with what you stored before acting on one.
+///
+/// ```no_run
+/// use laravel::event::{Event, listener};
+/// use monobank::acquiring::invoice::InvoiceStatus;
+/// use monobank_laravel::AcquiringWebhook;
+///
+/// // Queued: the bank gets its answer as soon as the job is on the queue.
+/// #[listener(queued)]
+/// pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
+///     if event.invoice.status == InvoiceStatus::Success {
+///         // Mark the order paid.
+///     }
+///     Ok(())
+/// }
+/// ```
+#[cfg(feature = "acquiring")]
+#[derive(Debug, Clone, Event, Queueable)]
+#[non_exhaustive]
+pub struct AcquiringWebhook {
+    /// The invoice the bank sent.
+    pub invoice: monobank::acquiring::invoice::Invoice,
+}
+
+#[cfg(feature = "acquiring")]
+impl AcquiringWebhook {
+    /// Wraps an invoice, for tests of your listeners.
+    #[must_use]
+    pub fn new(invoice: monobank::acquiring::invoice::Invoice) -> Self {
+        Self { invoice }
+    }
+}
+
+/// A verified callback of Покупка частинами, the order's state, from
+/// [`webhook::installment`](crate::webhook::installment).
+///
+/// The signature covers only the body, so a captured callback can be posted again: take
+/// it as a hint, and act on what `order_state` or `confirm_order` answer.
+///
+/// ```no_run
+/// use laravel::event::{Event, listener};
+/// use monobank_laravel::InstallmentCallback;
+///
+/// #[listener(queued)]
+/// pub async fn accepted(event: Event<InstallmentCallback>) -> laravel::Result<()> {
+///     if event.state.is_waiting_for_store_confirm() {
+///         // Ask the bank for the order's state, then confirm it.
+///     }
+///     Ok(())
+/// }
+/// ```
+#[cfg(feature = "installment")]
+#[derive(Debug, Clone, Event, Queueable)]
+#[non_exhaustive]
+pub struct InstallmentCallback {
+    /// The order's state the bank sent.
+    pub state: monobank::installment::OrderStateInfo,
+}
+
+#[cfg(feature = "installment")]
+impl InstallmentCallback {
+    /// Wraps a state, for tests of your listeners.
+    #[must_use]
+    pub fn new(state: monobank::installment::OrderStateInfo) -> Self {
+        Self { state }
+    }
+}

@@ -88,19 +88,19 @@ impl ServiceProvider for MonobankServiceProvider {
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
-        let Some(config) = app.config().get::<MonobankConfig>() else {
-            return Ok(());
-        };
-        // Not an error: one `.env` may serve builds with different features.
-        for (variable, feature) in config.unused() {
-            tracing::warn!(
-                variable,
-                feature,
-                "{variable} is set, but monobank-laravel is built without its `{feature}` \
-                 feature, so no client uses it"
-            );
+        if let Some(config) = app.config().get::<MonobankConfig>() {
+            // Not an error: one `.env` may serve builds with different features.
+            for (variable, feature) in config.unused() {
+                tracing::warn!(
+                    variable,
+                    feature,
+                    "{variable} is set, but monobank-laravel is built without its \
+                     `{feature}` feature, so no client uses it"
+                );
+            }
+            config.check().map_err(laravel::Error::msg)?;
         }
-        config.check().map_err(laravel::Error::msg)
+        check_webhooks(app).await
     }
 }
 
@@ -113,6 +113,10 @@ impl ServiceProvider for MonobankServiceProvider {
 fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
     // The config is final before `register`, so the values are copied into the
     // factories now and a factory has no lookup that could fail.
+    // Needs no token: the bank's key comes from its public `/bank/sync`.
+    #[cfg(feature = "personal")]
+    app.singleton(|_: Container| ready(Ok(monobank::personal::webhook::Receiver::new())));
+
     #[cfg(feature = "personal")]
     if let Some(token) = usable_secret(config.personal_token.as_ref()) {
         app.singleton(move |_: Container| {
@@ -124,6 +128,14 @@ fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
     if let Some(token) = usable_secret(config.acquiring_token.as_ref()) {
         app.singleton(move |_: Container| {
             ready(Ok(monobank::acquiring::Client::new(token.clone())))
+        });
+        // Built from the client the container holds, so an app that replaces the
+        // client fetches the key with its replacement too.
+        app.singleton(|app: Container| async move {
+            let client = app.resolve::<monobank::acquiring::Client>().await?;
+            Ok(monobank::acquiring::webhook::Receiver::new(
+                monobank::acquiring::Client::clone(&client),
+            ))
         });
     }
 
@@ -148,6 +160,12 @@ fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
                 secret.clone(),
             )))
         });
+        app.singleton(|app: Container| async move {
+            let client = app.resolve::<monobank::installment::Client>().await?;
+            Ok(crate::InstallmentReceiver::new(
+                monobank::installment::Client::clone(&client),
+            ))
+        });
     }
 }
 
@@ -162,4 +180,79 @@ fn usable_secret(secret: Option<&monobank::Secret>) -> Option<monobank::Secret> 
     secret
         .filter(|secret| usable(Some(secret.expose_secret())))
         .cloned()
+}
+
+/// For each mounted webhook route: its receiver can be built, and its event has a
+/// listener. A route counts as mounted when its handler has a route, at any path.
+#[cfg_attr(
+    not(any(feature = "personal", feature = "acquiring", feature = "installment")),
+    expect(clippy::unused_async, reason = "awaits only with an API's routes")
+)]
+async fn check_webhooks(app: &Container) -> laravel::Result<()> {
+    #[cfg(feature = "personal")]
+    if mounted(crate::webhook::personal) {
+        receiver::<monobank::personal::webhook::Receiver>(app, "personal", "").await?;
+        listener::<crate::PersonalWebhook>()?;
+    }
+    #[cfg(feature = "acquiring")]
+    if mounted(crate::webhook::acquiring) {
+        receiver::<monobank::acquiring::webhook::Receiver>(
+            app,
+            "acquiring",
+            "MONOBANK_ACQUIRING_TOKEN is not set",
+        )
+        .await?;
+        listener::<crate::AcquiringWebhook>()?;
+    }
+    #[cfg(feature = "installment")]
+    if mounted(crate::webhook::installment) {
+        receiver::<crate::InstallmentReceiver>(
+            app,
+            "installment",
+            "MONOBANK_INSTALLMENT_STORE_ID and MONOBANK_INSTALLMENT_SECRET are not set",
+        )
+        .await?;
+        listener::<crate::InstallmentCallback>()?;
+    }
+    let _ = app;
+    Ok(())
+}
+
+#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+fn mounted<H, T>(handler: H) -> bool
+where
+    H: laravel::routing::RouteHandler<T>,
+{
+    laravel::url::route(handler, ()).is_ok()
+}
+
+#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+async fn receiver<R: Send + Sync + 'static>(
+    app: &Container,
+    api: &str,
+    missing: &str,
+) -> laravel::Result<()> {
+    match app.resolve::<R>().await {
+        Ok(_) => Ok(()),
+        Err(error) if missing.is_empty() => Err(laravel::Error::msg(format!(
+            "the {api} webhook route is mounted, but its receiver cannot be built: {error}"
+        ))),
+        Err(error) => Err(laravel::Error::msg(format!(
+            "{missing}, which the mounted {api} webhook route needs ({error})"
+        ))),
+    }
+}
+
+/// Without a listener the deliveries would be answered 200 and recorded as done, and
+/// the events lost.
+#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+fn listener<E: Send + Sync + 'static>() -> laravel::Result<()> {
+    if laravel::event::has_listeners::<E>() {
+        return Ok(());
+    }
+    Err(laravel::Error::msg(format!(
+        "{} has no listener, so its webhook deliveries would be confirmed and lost: add a \
+         #[listener] for it, or do not mount its route",
+        std::any::type_name::<E>()
+    )))
 }
