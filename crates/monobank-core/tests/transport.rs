@@ -626,14 +626,24 @@ async fn failing_limiter_stops_the_call() {
     assert_eq!(requests(&server).await, 0);
 }
 
+/// A loopback port that refuses every connection for as long as the returned socket is
+/// alive: bound, so no other test (or process) can be given it, and never listening, so
+/// the OS answers a connect with a reset.
+///
+/// Binding a listener and dropping it instead frees the port again, and a test running
+/// beside this one (a `raw_server`, a wiremock server) may bind it before the client
+/// connects. The client then reaches that server, and both tests fail by counting or
+/// reading each other's connections.
+fn refused_port() -> (tokio::net::TcpSocket, u16) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    (socket, port)
+}
+
 #[tokio::test]
 async fn transport_errors_are_retried_only_when_safe() {
-    // A port nothing listens on: bind, note the port, close.
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let (_reserved, port) = refused_port();
     let t = Transport::builder("https://api.monobank.ua")
         .base_url(format!("http://127.0.0.1:{port}"))
         .retry(fast_retries())
