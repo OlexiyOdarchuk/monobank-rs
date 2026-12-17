@@ -1,7 +1,7 @@
 # Test mode for acquiring
 
-Status: draft for the maintainer, 2026-12-17 (asked for the same day: "test mode for
-acquiring right in the SDK"). Rust: `monobank-acquiring`, `monobank-testkit`, the
+Status: approved by the maintainer, 2026-12-17 (asked for the same day: "test mode for
+acquiring right in the SDK"; decisions at the end). Rust: `monobank-acquiring`, `monobank-testkit`, the
 Laravel package (`plans/laravel.md`, #80). Go: the same names and meaning in
 go-monobank-sdk.
 
@@ -121,7 +121,8 @@ For each guard, wiremock expects zero requests and the error names the opt-out; 
 opt-out the request goes out. A request is byte for byte the same in both modes. `Debug`
 shows the mode and no token. Laravel: each variable alone, both set, the equality check
 (message without values). Go mirrors the same table. A live `#[ignore]` test on a test
-token runs `merchant_details` and one invoice, and never touches split.
+token (`MONO_ACQUIRING_TEST_TOKEN`) runs `merchant_details` and one invoice, and never
+touches split.
 
 ## Effort and issues
 
@@ -135,19 +136,17 @@ token runs `merchant_details` and one invoice, and never touches split.
 6. Later: a live check by the maintainer of the unverified items above; only then decide
    whether a `verify` call is worth having.
 
-## Open questions
+## Decisions (maintainer, 2026-12-17)
 
-1. **Refuse or warn on split with a test token?** Recommend refuse, with the opt-out.
-2. **One test variable or a mode flag** (`MONOBANK_ACQUIRING_TEST_TOKEN` against
-   `MONOBANK_ACQUIRING_TOKEN` plus `MONOBANK_ACQUIRING_MODE`)? Recommend the separate
-   variable: the mode cannot drift away from the token.
-3. **The Laravel check against `MONOBANK_PERSONAL_TOKEN`:** refuse to start, or only warn?
-   Recommend refuse; it is the case where a shop gives goods away.
-4. **Guard `split_receiver` (get-by-id) too,** though only `list` and split invoices are
-   reported? Recommend yes; one wasted guard costs less than a stuck token.
-5. **Live tests:** rename `MONO_ACQUIRING_TOKEN` to `MONO_ACQUIRING_TEST_TOKEN` in the
-   Rust and Go live tests, and keep an opt-in variable for anything that refunds (Go's
-   `MONO_ALLOW_REFUND`)? Recommend yes to both.
-6. **A `verify` call later** (for example, a personal `client-info` should succeed only for
-   a test token)? Recommend no until item 6 of the issues is done; it reads personal data
-   and is rate-limited to once a minute.
+1. On a test client, split calls are refused before sending: `split_receivers`,
+   `split_receiver` (get-by-id, though only the list call and split invoices are
+   reported), and `create_invoice` with any split line. The opt-out is
+   `allow_split_on_test_token()`.
+2. Laravel: a separate `MONOBANK_ACQUIRING_TEST_TOKEN`, not a mode flag. If both
+   `MONOBANK_ACQUIRING_TOKEN` and `MONOBANK_ACQUIRING_TEST_TOKEN` are set, the app refuses
+   to start.
+3. If `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`, the app refuses to start.
+4. Live tests in Rust and Go read a test-token variable (`MONO_ACQUIRING_TEST_TOKEN`) and
+   build the client in `Mode::Test`. Anything that refunds also needs an opt-in variable
+   with an exact value, as Go's `MONO_ALLOW_REFUND` does.
+5. No `verify` call until the live check of the unverified items (issue 6) is done.
