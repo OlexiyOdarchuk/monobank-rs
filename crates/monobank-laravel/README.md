@@ -7,8 +7,10 @@ monobank для [Laravel for Rust](https://laravel.com/rust/docs) (`laravel-rust
 
 ```toml
 [dependencies]
-monobank-laravel = { version = "0.4", features = ["acquiring"] }
+monobank-laravel = { version = "0.4", features = ["personal", "acquiring"] }
 ```
+
+Жоден API не ввімкнено за замовчуванням: перелічіть ті, якими користується застосунок.
 
 ```rust
 // src/app.rs
@@ -48,16 +50,20 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
 - Клієнт з'являється, лише коли задано всі його змінні; інакше запит, що його просить,
   отримує 500 від Laravel. Будь-який клієнт можна замінити своїм `app.singleton` у
   `with_services`.
-- Помилка банку (`monobank::Error`), що дійшла до `?`, дає відповідь 502. Інший статус
-  задається в `with_errors`.
+- Помилка банку (`monobank::Error`), що дійшла до `?`, дає відповідь 502. Так і для
+  відмов самого SDK до надсилання (`Error::InvalidRequest`), хоч це помилки застосунку;
+  щоб відповісти на них інакше, розберіть помилку в обробнику. Інший статус задається в
+  `with_errors`.
+- Змінна, задана без feature свого API, не зупиняє запуск: у журнал іде попередження з
+  назвою змінної й feature.
 - Застосунок не запускається, якщо змінна задана, але порожня (самі пробіли), задано
   лише одну з пари Покупки частинами або `MONOBANK_ACQUIRING_TOKEN` дорівнює
   `MONOBANK_PERSONAL_TOKEN`. Повідомлення називає змінну й ніколи її значення.
   Під час запуску пакет не звертається до банку.
 - Токени зберігаються як `Secret`, тож `Debug` показує `***`.
 
-Feature: `personal` (за замовчуванням), `acquiring`, `business`, `installment`; TLS
-`rustls` (за замовчуванням) або `native-tls`. Потрібен Rust 1.99, як і для
+Feature, по одній на API, жодна не ввімкнена за замовчуванням: `personal`, `acquiring`,
+`business`, `installment`; TLS `rustls` (за замовчуванням) або `native-tls`. Потрібен Rust 1.99, як і для
 `laravel-rust` 0.4.
 
 Версія пакета йде за мінорною версією `laravel-rust`: `monobank-laravel` 0.4.x працює з

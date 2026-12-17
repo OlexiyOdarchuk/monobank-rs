@@ -20,9 +20,12 @@ use crate::config::usable;
 ))]
 use std::future::ready;
 
-/// The HTTP status of a [`monobank::Error`] that reaches a handler's `?`: the bank, or the
-/// way to it, failed, so the app answers as a gateway would. The app sets another in
-/// `with_errors`, which runs after every provider.
+/// The HTTP status of every [`monobank::Error`] that reaches a handler's `?`: the bank, or
+/// the way to it, failed, so the app answers as a gateway would. Every variant gets it,
+/// including the SDK's own refusals before sending (`Error::InvalidRequest`), which are
+/// the app's mistakes rather than the bank's; match the error in the handler to answer
+/// those differently. The app sets another status in `with_errors`, which runs after
+/// every provider.
 pub const BANK_ERROR_STATUS: u16 = 502;
 
 /// Adds monobank to a Laravel for Rust app: the [`MonobankConfig`] section read from
@@ -60,7 +63,8 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// The app does not start (its `boot` fails, with no call to the bank) when a variable of
 /// a compiled-in API is set but blank, only one of the installment pair is set, or
 /// `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`. The message names the
-/// variable and never its value.
+/// variable and never its value. A variable set while its API's feature is off is not an
+/// error: the boot logs a warning that names the variable and the feature.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MonobankServiceProvider;
 
@@ -84,10 +88,19 @@ impl ServiceProvider for MonobankServiceProvider {
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
-        match app.config().get::<MonobankConfig>() {
-            Some(config) => config.check().map_err(laravel::Error::msg),
-            None => Ok(()),
+        let Some(config) = app.config().get::<MonobankConfig>() else {
+            return Ok(());
+        };
+        // Not an error: one `.env` may serve builds with different features.
+        for (variable, feature) in config.unused() {
+            tracing::warn!(
+                variable,
+                feature,
+                "{variable} is set, but monobank-laravel is built without its `{feature}` \
+                 feature, so no client uses it"
+            );
         }
+        config.check().map_err(laravel::Error::msg)
     }
 }
 

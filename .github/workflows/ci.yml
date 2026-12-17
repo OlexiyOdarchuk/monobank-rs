@@ -56,6 +56,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace --all-features --locked
+        if: runner.os == 'Linux'
+      # monobank-laravel only on Linux: it adds the whole framework to the build and has
+      # no code of its own that differs between systems.
+      - run: cargo test --workspace --exclude monobank-laravel --all-features --locked
+        if: runner.os != 'Linux'
       # Open Banking's client certificate over real TLS with the default features
       # (rustls), as most users build it.
       - run: cargo test -p monobank-openbanking --locked

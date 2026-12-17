@@ -40,8 +40,9 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
 
   No variable falls back to another. The acquiring test token (from api.monobank.ua) is
   the personal API token, but the package never reuses `MONOBANK_PERSONAL_TOKEN` for
-  acquiring: to test acquiring, a developer puts that value into
-  `MONOBANK_ACQUIRING_TOKEN` explicitly. The guide says so. Tokens are held as
+  acquiring, and the app refuses to start when `MONOBANK_ACQUIRING_TOKEN` equals it
+  (`plans/acquiring-test-mode.md`, decision 3). The test token gets its own
+  `MONOBANK_ACQUIRING_TEST_TOKEN` with the acquiring test mode (decision 2, #94). Tokens are held as
   `Secret`, so `Debug` stays masked; this needs `impl FromStr for Secret` in
   `monobank-core` (`Section` parses through `FromStr`).
 - **Clients and receivers** as `app.singleton`s, each only when all its variables are set.
@@ -86,6 +87,9 @@ above are fixed now so the later code does not rename anything.
   default-features = false }` and on the facade `monobank` with its features forwarded
   (`acquiring = ["monobank/acquiring"]`), so `Inject<monobank::acquiring::Client>` is
   the same type in the app.
+- **Features: every API opt-in** (maintainer, 2026-12-17). `default = ["rustls"]` only;
+  the app lists its APIs (`features = ["acquiring"]`), and gets their clients and webhook
+  routes and nothing else.
 - **Version.** Its own line that follows `laravel-rust`'s minor: `monobank-laravel`
   0.4.x works with `laravel-rust` 0.4. Every 0.x minor of the framework may break (0.2.0,
   0.3.0 and 0.4.0 all did, within 17 days), and our public types implement its

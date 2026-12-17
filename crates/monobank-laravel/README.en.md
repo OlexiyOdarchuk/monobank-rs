@@ -7,8 +7,10 @@ service provider gives the app its monobank clients, configured from `.env`.
 
 ```toml
 [dependencies]
-monobank-laravel = { version = "0.4", features = ["acquiring"] }
+monobank-laravel = { version = "0.4", features = ["personal", "acquiring"] }
 ```
+
+No API is on by default: list the ones the app uses.
 
 ```rust
 // src/app.rs
@@ -48,15 +50,20 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
 - A client is there only when all its variables are set; otherwise a request that asks
   for it gets Laravel's 500. Replace any client with your own `app.singleton` in
   `with_services`.
-- A bank error (`monobank::Error`) that reaches `?` answers 502. Set another status in
+- A bank error (`monobank::Error`) that reaches `?` answers 502. So do the SDK's own
+  refusals before sending (`Error::InvalidRequest`), though they are the app's mistakes;
+  match the error in the handler to answer those differently. Set another status in
   `with_errors`.
+- A variable set without its API's feature does not stop the start: the boot logs a
+  warning that names the variable and the feature.
 - The app does not start when a variable is set but blank (only spaces), only one of the
-  installment pair is set, or `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`. The message names the variable, never its value. The
-  package makes no call to the bank at startup.
+  installment pair is set, or `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`.
+  The message names the variable, never its value. The package makes no call to the bank
+  at startup.
 - Tokens are held as `Secret`, so `Debug` shows `***`.
 
-Features: `personal` (default), `acquiring`, `business`, `installment`; TLS `rustls`
-(default) or `native-tls`. Needs Rust 1.99, as `laravel-rust` 0.4 does.
+Features, one per API, none on by default: `personal`, `acquiring`, `business`,
+`installment`; TLS `rustls` (default) or `native-tls`. Needs Rust 1.99, as `laravel-rust` 0.4 does.
 
 The package's version follows `laravel-rust`'s minor: `monobank-laravel` 0.4.x works with
 `laravel-rust` 0.4. Webhook routes and events come with [#86](https://github.com/OlexiyOdarchuk/monobank-rs/issues/86).

@@ -486,6 +486,7 @@ Rules that make this so:
 
 The facade's guide shows each of these with a complete example (#15). `monobank-laravel`
 is the ready Laravel for Rust package (`plans/laravel.md`): a `MonobankServiceProvider`
+(every API a feature, none on by default: maintainer, 2026-12-17)
 that reads a `#[derive(Section)]` config from `MONOBANK_*` variables (one per
 credential, no fallback between them; secrets parse into `Secret` through its
 infallible `FromStr`), registers each API's client as a singleton only when all its

@@ -149,6 +149,48 @@ impl MonobankConfig {
         }
         Ok(())
     }
+
+    /// The variables that are set while the feature that reads them is off, with that
+    /// feature: the app may expect a client that is not there.
+    pub(crate) fn unused(&self) -> Vec<(&'static str, &'static str)> {
+        let installment = cfg!(feature = "installment");
+        [
+            (
+                cfg!(feature = "personal"),
+                PERSONAL_TOKEN,
+                "personal",
+                self.personal_token.is_some(),
+            ),
+            (
+                cfg!(feature = "acquiring"),
+                ACQUIRING_TOKEN,
+                "acquiring",
+                self.acquiring_token.is_some(),
+            ),
+            (
+                cfg!(feature = "business"),
+                BUSINESS_TOKEN,
+                "business",
+                self.business_token.is_some(),
+            ),
+            (
+                installment,
+                INSTALLMENT_STORE_ID,
+                "installment",
+                self.installment_store_id.is_some(),
+            ),
+            (
+                installment,
+                INSTALLMENT_SECRET,
+                "installment",
+                self.installment_secret.is_some(),
+            ),
+        ]
+        .into_iter()
+        .filter(|(compiled_in, _, _, set)| *set && !compiled_in)
+        .map(|(_, name, feature, _)| (name, feature))
+        .collect()
+    }
 }
 
 #[cfg(test)]
@@ -259,5 +301,32 @@ mod tests {
     fn nothing_set_is_fine() {
         let config = MonobankConfig::from_env(&Env::default());
         assert!(config.check().is_ok());
+        assert!(config.unused().is_empty());
+    }
+
+    #[test]
+    fn a_variable_without_its_feature_is_listed() {
+        let env = Env::from_iter([
+            (PERSONAL_TOKEN, "p"),
+            (ACQUIRING_TOKEN, "a"),
+            (BUSINESS_TOKEN, "b"),
+            (INSTALLMENT_STORE_ID, "s"),
+            (INSTALLMENT_SECRET, "x"),
+        ]);
+        let mut expected = Vec::new();
+        if !cfg!(feature = "personal") {
+            expected.push((PERSONAL_TOKEN, "personal"));
+        }
+        if !cfg!(feature = "acquiring") {
+            expected.push((ACQUIRING_TOKEN, "acquiring"));
+        }
+        if !cfg!(feature = "business") {
+            expected.push((BUSINESS_TOKEN, "business"));
+        }
+        if !cfg!(feature = "installment") {
+            expected.push((INSTALLMENT_STORE_ID, "installment"));
+            expected.push((INSTALLMENT_SECRET, "installment"));
+        }
+        assert_eq!(MonobankConfig::from_env(&env).unused(), expected);
     }
 }

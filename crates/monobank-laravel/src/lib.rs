@@ -8,8 +8,10 @@
 //!
 //! ```toml
 //! [dependencies]
-//! monobank-laravel = { version = "0.4", features = ["acquiring"] }
+//! monobank-laravel = { version = "0.4", features = ["personal", "acquiring"] }
 //! ```
+//!
+//! No API is on by default: list the ones the app uses (see [Features](#features)).
 //!
 //! Register the provider in `src/app.rs`:
 //!
@@ -58,11 +60,11 @@
 //!
 //! | Feature | Gives |
 //! |---|---|
-//! | `personal` (default) | `monobank::personal::Client` |
+//! | `personal` | `monobank::personal::Client` |
 //! | `acquiring` | `monobank::acquiring::Client` |
 //! | `business` | `monobank::business::Client` |
 //! | `installment` | `monobank::installment::Client` |
-//! | `rustls` (default), `native-tls` | The TLS backend of the clients, as in `monobank` |
+//! | `rustls` (the only default), `native-tls` | The TLS backend of the clients, as in `monobank` |
 //!
 //! The types are the `monobank` crate's, re-exported here as [`monobank`]: an app may
 //! depend on `monobank` itself too, as long as both resolve to the same version.
