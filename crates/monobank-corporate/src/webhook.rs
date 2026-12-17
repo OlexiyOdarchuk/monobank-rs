@@ -23,7 +23,10 @@
 //!   and the webhook is never switched off. Delivery is not guaranteed: fetch the
 //!   statements now and then.
 //! - The same transaction can come more than once (retries, several accesses of one
-//!   client); the receiver's deduper drops repeats by `account|id`.
+//!   client); the receiver's deduper drops repeats.
+//! - Run the receiver in a task of its own, as below: the bank hangs up after 5 s and
+//!   frameworks then drop the request's future. See `monobank-personal`'s webhook
+//!   docs for why, and for 503 answers while the same event is being processed.
 //!
 //! ```no_run
 //! use monobank_corporate::webhook::{HeaderMap, Receiver, WebhookError, WebhookEvent};
@@ -52,8 +55,5 @@
 //! }
 //! ```
 
-pub use monobank_personal::webhook::{
-    DEFAULT_KEY_TIMEOUT, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL, Deduper, Delivery,
-    HeaderMap, InvalidBody, KeyUnavailable, MemoryDeduper, Receiver, ReceiverBuilder,
-    SignatureError, StatementEvent, UnknownEvent, WebhookError, WebhookEvent, parse, verify,
-};
+// The same receiver, so everything of personal's webhook module, and nothing else.
+pub use monobank_personal::webhook::*;
