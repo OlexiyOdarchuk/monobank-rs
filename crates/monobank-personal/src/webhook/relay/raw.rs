@@ -15,11 +15,18 @@
 //! Each object is split into its members as raw text first, and each member is read on
 //! its own: a value `serde_json` cannot hold as a number (`1e400`, an integer of 400
 //! digits) makes only its own key missing, never the whole body unreadable.
+//!
+//! A body is unreadable only when it breaks the syntax of RFC 8259 (maintainer,
+//! 2026-12-17). What the filters do not read is not checked: a lone surrogate
+//! (`"\ud800"`) or invalid UTF-8 in a value or a key they skip, or a skipped value
+//! nested deeper than `serde_json`'s limit of 128. In a key they read, such a string is
+//! that key missing.
 
 use std::borrow::Cow;
 use std::fmt;
 
-use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::Deserialize as _;
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use serde_json::value::RawValue;
 
@@ -52,7 +59,10 @@ impl RawEvent<'static> {
     /// Reads the keys from a webhook body. A body that is not JSON, or not an object,
     /// gives an event of no type: it matches only the empty filter.
     pub(crate) fn from_body(body: &[u8]) -> Self {
-        let Some([kind, data]) = body_members(body, ["type", "data"]) else {
+        let Some(text) = body_text(body) else {
+            return Self::default();
+        };
+        let Some([kind, data]) = body_members(&text, ["type", "data"]) else {
             return Self::default();
         };
         let statement_item = kind
@@ -111,7 +121,8 @@ impl<'a> RawEvent<'a> {
 /// keys: `data.statementItem.time`, else `data.time`, each a JSON integer. For the
 /// age check of an event the SDK cannot parse.
 pub(crate) fn event_time(body: &[u8]) -> Option<i64> {
-    let [data] = body_members(body, ["data"])?;
+    let text = body_text(body)?;
+    let [data] = body_members(&text, ["data"])?;
     let [item, time] = members(data?, ["statementItem", "time"])?;
     let integer = |raw: &RawValue| read::<Value>(raw).as_ref().and_then(Value::as_i64);
     item.and_then(|item| members(item, ["time"]))
@@ -129,15 +140,44 @@ fn read<T: serde::de::DeserializeOwned>(raw: &RawValue) -> Option<T> {
     serde_json::from_str(raw.get()).ok()
 }
 
-/// [`members`] of a whole body, which must be JSON with nothing after the value.
+/// [`members`] of a whole body (as [`body_text`] gives it), which must be JSON with
+/// nothing after the value.
 fn body_members<'a, const N: usize>(
-    body: &'a [u8],
+    body: &'a str,
     keys: [&str; N],
 ) -> Option<[Option<&'a RawValue>; N]> {
-    let mut deserializer = serde_json::Deserializer::from_slice(body);
+    let mut deserializer = serde_json::Deserializer::from_str(body);
     let found = Members(keys).deserialize(&mut deserializer).ok()?;
     deserializer.end().ok()?;
     found
+}
+
+/// Stands for a run of bytes that are not UTF-8: a lone surrogate between two NULs,
+/// so it can never pair with an escape next to it, and the string holding it never
+/// reads as text.
+const NOT_UTF8: &str = r"\u0000\ud800\u0000";
+
+/// The body as text. Bytes that are not UTF-8 can only be inside strings of a body
+/// whose syntax is sound (outside them the grammar is ASCII), so each run of them is
+/// replaced by [`NOT_UTF8`]: the structure stays as it was, a skipped string with them
+/// changes nothing, and a read one is missing. `None` when the syntax is broken.
+fn body_text(body: &[u8]) -> Option<Cow<'_, str>> {
+    if let Ok(text) = std::str::from_utf8(body) {
+        return Some(Cow::Borrowed(text));
+    }
+    // Syntax only: skipping checks neither UTF-8, nor the code points of escapes,
+    // nor the depth.
+    let mut deserializer = serde_json::Deserializer::from_slice(body);
+    IgnoredAny::deserialize(&mut deserializer).ok()?;
+    deserializer.end().ok()?;
+    let mut text = String::with_capacity(body.len());
+    for chunk in body.utf8_chunks() {
+        text.push_str(chunk.valid());
+        if !chunk.invalid().is_empty() {
+            text.push_str(NOT_UTF8);
+        }
+    }
+    Some(Cow::Owned(text))
 }
 
 /// The members `keys` of the JSON object `raw`, each as raw text: `None` for a key that
@@ -210,15 +250,9 @@ impl<'de, const N: usize> Visitor<'de> for Members<'_, N> {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let mut slots = [Slot::Absent; N];
-        // Unescaped, so `"\u0068old"` is a repeat of `hold`.
-        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+        while let Some(known) = map.next_key_seed(Key(&self.0))? {
             let value = map.next_value::<&'de RawValue>()?;
-            if let Some(slot) = self
-                .0
-                .iter()
-                .position(|name| *name == key)
-                .and_then(|at| slots.get_mut(at))
-            {
+            if let Some(slot) = known.and_then(|at| slots.get_mut(at)) {
                 *slot = match slot {
                     Slot::Absent => Slot::Once(value),
                     Slot::Once(_) | Slot::Repeated => Slot::Repeated,
@@ -229,6 +263,35 @@ impl<'de, const N: usize> Visitor<'de> for Members<'_, N> {
             Slot::Once(value) => Some(value),
             Slot::Absent | Slot::Repeated => None,
         })))
+    }
+}
+
+/// Which of `keys` a member's key is, if any. Read as bytes, which `serde_json`
+/// unescapes without checking the code points, so `"\u0068old"` is `hold` and a
+/// key with a lone surrogate is simply none of them, not an error.
+struct Key<'a, 'k, const N: usize>(&'a [&'k str; N]);
+
+impl<'de, const N: usize> DeserializeSeed<'de> for Key<'_, '_, N> {
+    type Value = Option<usize>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_bytes(self)
+    }
+}
+
+impl<const N: usize> Visitor<'_> for Key<'_, '_, N> {
+    type Value = Option<usize>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an object key")
+    }
+
+    fn visit_bytes<E>(self, key: &[u8]) -> Result<Self::Value, E> {
+        Ok(self.0.iter().position(|name| name.as_bytes() == key))
+    }
+
+    fn visit_str<E>(self, key: &str) -> Result<Self::Value, E> {
+        Ok(self.0.iter().position(|name| *name == key))
     }
 }
 
@@ -373,6 +436,102 @@ mod tests {
         );
         assert_eq!(at(r#"{"data":{"statementItem":{"time":"1"}}}"#), None);
         assert_eq!(at("not json"), None);
+    }
+
+    /// The body of [`item`] with `fields` in `statementItem`, as bytes.
+    fn item_bytes(fields: &[u8]) -> Vec<u8> {
+        let mut body =
+            br#"{"type":"StatementItem","data":{"account":"a","statementItem":{"#.to_vec();
+        body.extend_from_slice(fields);
+        body.extend_from_slice(br#","amount":-1,"mcc":5411,"hold":true}}}"#);
+        body
+    }
+
+    /// Whether the keys around `fields` were all read.
+    fn all_read(body: &[u8]) -> bool {
+        let e = RawEvent::from_body(body);
+        e.statement_item
+            && e.account.as_deref() == Some("a")
+            && (e.amount, e.mcc, e.hold) == (Some(-1), Some(5411), Some(true))
+    }
+
+    #[test]
+    fn content_the_filters_skip_is_not_checked() {
+        let deep_array = format!(r#""x":{}1{}"#, "[".repeat(1000), "]".repeat(1000));
+        let deep_object = format!(r#""x":{}1{}"#, r#"{"a":"#.repeat(1000), "}".repeat(1000));
+        let cases: Vec<Vec<u8>> = vec![
+            // A lone surrogate in a skipped value, leading or trailing.
+            br#""description":"\ud800""#.to_vec(),
+            br#""description":"a\udc00b","comment":"\ud800\ud800""#.to_vec(),
+            // ... and in a skipped key.
+            br#""\ud800":1"#.to_vec(),
+            br#""hold\udc00":false"#.to_vec(),
+            // Deep nesting in a skipped value.
+            deep_array.into_bytes(),
+            deep_object.into_bytes(),
+            // Bytes that are not UTF-8 in a skipped value, and in a skipped key.
+            b"\"description\":\"\xff\xfe caf\xe9\"".to_vec(),
+            b"\"\xff\":1".to_vec(),
+        ];
+        for fields in cases {
+            let body = item_bytes(&fields);
+            assert!(all_read(&body), "{}", String::from_utf8_lossy(&body));
+        }
+        // Outside `statementItem` too.
+        let body = br#"{"\ud800":"\udfff","type":"StatementItem","data":{"x":"\ud800","account":"a","statementItem":{"amount":-1,"mcc":5411,"hold":true}}}"#.to_vec();
+        assert!(all_read(&body));
+        let mut body = br#"{"x":""#.to_vec();
+        body.extend_from_slice(b"\xff");
+        body.extend_from_slice(br#"","type":"StatementItem","data":{"account":"a","statementItem":{"amount":-1,"mcc":5411,"hold":true}}}"#);
+        assert!(all_read(&body));
+    }
+
+    #[test]
+    fn a_read_key_with_a_lone_surrogate_or_bytes_that_are_not_utf8_is_missing() {
+        for account in [
+            b"\"\\ud800\"".to_vec(),
+            b"\"a\\udc00\"".to_vec(),
+            b"\"\xff\"".to_vec(),
+            // Next to a trailing surrogate, the bytes still do not make a pair.
+            b"\"\xff\\udc00\"".to_vec(),
+            b"\"\\ud800\xff\"".to_vec(),
+        ] {
+            let mut body = br#"{"type":"StatementItem","data":{"account":"#.to_vec();
+            body.extend_from_slice(&account);
+            body.extend_from_slice(br#","statementItem":{"mcc":1}}}"#);
+            let e = RawEvent::from_body(&body);
+            assert_eq!(
+                (e.statement_item, e.account, e.mcc),
+                (true, None, Some(1)),
+                "{}",
+                String::from_utf8_lossy(&body)
+            );
+        }
+        // In `type`: an event of no type.
+        let body = b"{\"type\":\"StatementItem\xff\",\"data\":{\"account\":\"a\"}}";
+        assert_eq!(RawEvent::from_body(body), RawEvent::default());
+    }
+
+    #[test]
+    fn broken_syntax_still_makes_the_body_unreadable() {
+        for body in [
+            // Not UTF-8 outside a string.
+            b"{\"type\":\"StatementItem\",\xff\"data\":{\"account\":\"a\"}}".to_vec(),
+            // An escape the grammar does not have.
+            br#"{"type":"StatementItem","x":"\x","data":{"account":"a"}}"#.to_vec(),
+            br#"{"type":"StatementItem","x":"\u12","data":{"account":"a"}}"#.to_vec(),
+            // A control character in a string.
+            b"{\"type\":\"StatementItem\",\"x\":\"\x01\",\"data\":{\"account\":\"a\"}}".to_vec(),
+            b"{\"type\":\"StatementItem\",\"x\":\"\x01\xff\",\"data\":{\"account\":\"a\"}}"
+                .to_vec(),
+        ] {
+            assert_eq!(
+                RawEvent::from_body(&body),
+                RawEvent::default(),
+                "{}",
+                String::from_utf8_lossy(&body)
+            );
+        }
     }
 
     #[test]

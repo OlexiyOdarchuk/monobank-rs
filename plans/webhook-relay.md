@@ -211,6 +211,15 @@ Rules both implementations follow:
   - A repeated `data` or `statementItem` makes every key under it missing. A `type`
     that is missing, repeated or not the string `StatementItem`, and a body that is not
     a JSON object, match only the empty filter.
+  - Decided by the maintainer, 2026-12-17: for events, "not JSON" means the syntax of
+    RFC 8259 only. Content the filters do not read is not checked, so none of these
+    makes a body unreadable: a lone surrogate (`"\ud800"`) or an invalid UTF-8 byte
+    in a skipped value or a skipped key, or a skipped value nested however deep. In a
+    key filters read (`type`, `account`), such a string makes that key missing. Escapes
+    the grammar does not have (`"\x"`), control characters in strings and bytes
+    that are not UTF-8 outside strings are syntax errors: the body matches only the
+    empty filter. Filters themselves keep the strict rules above (a lone surrogate in a
+    filter is `BAD_FILTER`).
 - An event whose `type` is not `StatementItem` goes only to targets whose scope and
   filter are both empty.
 - Filtering selects events; it never changes them. The forwarded body is always the
@@ -527,7 +536,8 @@ bodies, tokens, keys, key names or client addresses.
   repeated key (also inside a nested object) and a lone surrogate → `BAD_FILTER`.
   Events with a key missing, of the wrong type or repeated fail only the filters that
   test it (a fractional `amount`, `mcc: null`, `currencyCode: "980"`, a repeated
-  `mcc`).
+  `mcc`, `1e400`); a lone surrogate or invalid UTF-8 in a skipped value or key, and a
+  deeply nested skipped value, leave the keys filters read readable.
 - Credentials: each kind, the key grammar (including `_` in the secret), another account
   `403`, bank down `503`, caches and limits, keys stored only as digests, nothing private
   in logs (capturing logger).
