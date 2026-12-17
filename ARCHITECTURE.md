@@ -645,23 +645,35 @@ Rust package (service provider, config section, webhook routes) is its own issue
   at most 1024 waiting (oldest dropped). The task is spawned with
   `Handle::try_current()` by the first event for the target, and again when its
   `JoinHandle` is finished (its runtime went away); without a runtime the receiver
-  returns `WebhookError::Handler` (500), never panics. `Relay::shutdown(timeout)` sets
-  a flag (the receiver then answers `ShuttingDown`, 503), wakes the tasks, waits for
-  them until the deadline, aborts the rest and counts what was left as dropped.
+  returns `WebhookError::Handler` (500), never panics. `Relay::shutdown(timeout)` (one
+  at a time, behind a `tokio::sync::Mutex`) sets the deadline and a flag (the receiver
+  then answers `ShuttingDown`, 503), takes the write side of a `tokio::sync::RwLock`
+  whose read side each delivery holds from its stop check to its last enqueue (so no
+  event lands in a queue nobody drains), wakes the tasks, waits for them until the
+  deadline (a task ends early when what is left is due after it), aborts the rest and
+  counts what was left as dropped. The record is replay protection, not
+  at-least-once delivery: an event is recorded once queued and the queue is in
+  memory, so a crash before the targets got it loses it for them (a persistent record
+  keeps the redelivery from being relayed).
   `Relay::targets()` reports host, queued, in flight, delivered, dropped. The record
   of relayed events is a core `Deduper` (default a `MemoryDeduper`; may share the
   receiver's store) claimed with the event's dedup key prefixed `relay|` and confirmed
   once queued, so a redelivery after a failed handler (`handle`, or `receive` +
   `release`) is processed but not relayed again. With targets or a relay source, an
   event whose `statementItem.time` is older than `max_event_age` (24 h) is answered
-  200 and neither processed nor relayed (`receive` gives `Duplicate`). Static targets
+  200 and neither processed nor relayed (`receive` gives `Delivery::Stale` with the
+  event; a type the SDK does not know yet is checked by `data.statementItem.time` or
+  `data.time` if it has one). Static targets
   are trusted: `https`, `http` to loopback, or any `http` with
   `allow_insecure_relay_targets`; no user info or fragment; `Debug` shows only the
-  origin. `Filter` follows the note's table: JSON read from a `serde_json::Value`
-  (unknown field, `null`, wrong type, out of range, unknown category, `mcc` range with
-  `from > to`: `FilterError`, `BAD_FILTER`, whose message names the field and never a
-  value; duplicate keys: the last wins, as JSON parsers do); a list with no values
-  matches nothing (the protocol's OR of none); `is_disjoint` for the scope check of
+  origin. `Filter` follows the note's table and rules
+  (unknown field, `null`, wrong type, out of range, an amount above `i64::MAX`,
+  unknown category, a list with no values, `mcc` range with `from > to`, `minAmount >
+  maxAmount`, a key repeated in any object: `FilterError`, `BAD_FILTER`, whose message
+  names the field and never a value). Text is read through a `Deserialize` that
+  builds the `serde_json::Value` and refuses a repeated key (serde_json keeps the
+  last); `from_value` cannot see repeats and says so. Filters built in code are
+  checked by the same `check` when the receiver is built; `is_disjoint` for the scope check of
   #56. The bank's key always comes from the receiver's `key_client`, whatever the
   source; a test checks the relay API is never asked for `/bank/sync`.
 - **corporate**: key from PEM, SEC1 (`EC PRIVATE KEY`) or PKCS#8 (`PRIVATE KEY`),

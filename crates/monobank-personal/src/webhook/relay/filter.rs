@@ -4,8 +4,9 @@ use std::borrow::Cow;
 use std::fmt;
 
 use monobank_types::{Category, Currency, Mcc};
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::client_info::AccountId;
 use crate::webhook::{StatementEvent, WebhookEvent};
@@ -39,6 +40,9 @@ const CATEGORIES: [Category; 20] = [
 const MAX_CURRENCY_CODE: u16 = 999;
 /// The largest merchant category code a filter accepts: four digits.
 const MAX_MCC: u16 = 9999;
+/// The largest `minAmount` and `maxAmount`: an amount is a signed 64-bit integer in
+/// the bank's events and in go-monobank-sdk.
+const MAX_AMOUNT: u64 = i64::MAX.unsigned_abs();
 
 /// Whether money came in or went out: the `direction` of a [`Filter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -121,8 +125,11 @@ impl Serialize for MccEntry {
 /// | [`categories`](Self::categories) | `categories` | the [`Category`] of the item's `mcc`, by name (`"Groceries"`, case-sensitive) |
 /// | [`hold`](Self::hold) | `hold` | the item's `hold` |
 ///
-/// An event whose `type` is not `StatementItem` matches only the empty filter. A list
-/// set to no values at all matches nothing.
+/// An event whose `type` is not `StatementItem` matches only the empty filter.
+///
+/// The protocol refuses (`BAD_FILTER`) a list with no values, `minAmount` above
+/// `maxAmount`, and amounts above `i64::MAX`; a filter built in code with them is
+/// refused when the receiver is built.
 ///
 /// Filtering selects events, it never changes them: a target gets the bank's body as
 /// it came.
@@ -224,8 +231,8 @@ impl Filter {
         self
     }
 
-    /// Adds single merchant category codes to the `mcc` list. Codes above 9999 are
-    /// refused when the receiver is built.
+    /// Adds single merchant category codes to the `mcc` list. Codes above 9999, or no
+    /// codes at all with no range added, are refused when the receiver is built.
     #[must_use]
     pub fn mcc_codes<I>(mut self, codes: I) -> Self
     where
@@ -349,10 +356,11 @@ impl Filter {
     }
 
     /// Reads a filter from JSON, as a relay's HTTP API receives it, with the protocol's
-    /// rules: an unknown field, a value of the wrong type or out of range, an
-    /// unknown category name, or an `mcc` range whose `from` is above its `to` is an
-    /// error ([`FilterError`], `BAD_FILTER`), so a typo never widens what a program
-    /// gets. `null` is a wrong value too, not "unset": leave the field out.
+    /// rules: an unknown field, a key that appears twice in any object, a value of the
+    /// wrong type or out of range, a list with no values, an unknown category name,
+    /// an `mcc` range whose `from` is above its `to`, or `minAmount` above `maxAmount`
+    /// is an error ([`FilterError`], `BAD_FILTER`), so a typo never widens what a
+    /// program gets. `null` is a wrong value too, not "unset": leave the field out.
     ///
     /// ```
     /// use monobank_personal::webhook::relay::Filter;
@@ -369,12 +377,23 @@ impl Filter {
     ///
     /// [`FilterError`] as above, and for text that is not JSON or not an object.
     pub fn from_json(json: &[u8]) -> Result<Self, FilterError> {
-        let value: Value = serde_json::from_slice(json)
-            .map_err(|_| FilterError::new("the filter is not valid JSON"))?;
-        Self::from_value(&value)
+        let value = serde_json::from_slice::<Strict>(json).map_err(|error| {
+            // The only data error `Strict` makes is a repeated key; the rest are
+            // syntax and end-of-input errors.
+            if error.is_data() {
+                FilterError::new(DUPLICATE_KEY)
+            } else {
+                FilterError::new("the filter is not valid JSON")
+            }
+        })?;
+        Self::from_value(&value.0)
     }
 
-    /// Reads a filter from a JSON value, with the rules of [`from_json`](Self::from_json).
+    /// Reads a filter from a JSON value, with the rules of [`from_json`](Self::from_json)
+    /// but one: a [`Value`] keeps one of each repeated key, so the repeat the protocol
+    /// refuses cannot be seen here. Read the text with [`from_json`](Self::from_json),
+    /// or deserialize a `Filter` directly (which checks for repeats), when it comes
+    /// from outside.
     ///
     /// # Errors
     ///
@@ -440,8 +459,38 @@ impl Filter {
         Ok(())
     }
 
-    /// The ranges the protocol sets on values that code can build out of range.
+    /// The rules of the protocol that code can break through the builders: ranges, and
+    /// lists with no values.
     pub(crate) fn check(&self) -> Result<(), FilterError> {
+        let empty = [
+            ("accounts", self.accounts.as_ref().map(Vec::len)),
+            ("currencyCodes", self.currency_codes.as_ref().map(Vec::len)),
+            ("mcc", self.mcc.as_ref().map(Vec::len)),
+            ("categories", self.categories.as_ref().map(Vec::len)),
+        ]
+        .into_iter()
+        .find(|(_, len)| *len == Some(0));
+        if let Some((name, _)) = empty {
+            return Err(FilterError::field(
+                name,
+                "a list of at least one value (leave the field out to match all)",
+            ));
+        }
+        for (name, amount) in [
+            ("minAmount", self.min_amount),
+            ("maxAmount", self.max_amount),
+        ] {
+            if amount.is_some_and(|amount| amount > MAX_AMOUNT) {
+                return Err(FilterError::field(name, AMOUNT_EXPECTED));
+            }
+        }
+        if let (Some(min), Some(max)) = (self.min_amount, self.max_amount)
+            && min > max
+        {
+            return Err(FilterError::new(
+                "the filter field `minAmount` is above `maxAmount`",
+            ));
+        }
         if let Some(codes) = &self.currency_codes
             && codes.iter().any(|&code| code > MAX_CURRENCY_CODE)
         {
@@ -466,6 +515,8 @@ impl Filter {
 }
 
 const MCC_EXPECTED: &str = "a list of codes from 0 to 9999 and [from, to] ranges";
+const AMOUNT_EXPECTED: &str = "an integer from 0 to 9223372036854775807";
+const DUPLICATE_KEY: &str = "the filter has a key more than once";
 
 /// A list whose every item `item` reads, or the field's error.
 fn list<T>(
@@ -498,7 +549,85 @@ fn small(value: &Value, max: u16) -> Option<u16> {
 fn amount(name: &str, value: &Value) -> Result<u64, FilterError> {
     value
         .as_u64()
-        .ok_or_else(|| FilterError::field(name, "an integer of 0 or more"))
+        .filter(|&amount| amount <= MAX_AMOUNT)
+        .ok_or_else(|| FilterError::field(name, AMOUNT_EXPECTED))
+}
+
+/// A JSON value read with a check that no object in it has a key twice: `serde_json`
+/// keeps the last one, and the protocol refuses the filter instead, so two readers
+/// can never pick different values.
+struct Strict(Value);
+
+impl<'de> Deserialize<'de> for Strict {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(StrictVisitor).map(Strict)
+    }
+}
+
+struct StrictVisitor;
+
+impl<'de> Visitor<'de> for StrictVisitor {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+        Ok(Value::Bool(v))
+    }
+
+    fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+
+    fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+
+    fn visit_f64<E>(self, v: f64) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+        Ok(Value::String(v.to_owned()))
+    }
+
+    fn visit_string<E>(self, v: String) -> Result<Value, E> {
+        Ok(Value::String(v))
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_none<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        Strict::deserialize(deserializer).map(|value| value.0)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut values = Vec::new();
+        while let Some(Strict(value)) = seq.next_element()? {
+            values.push(value);
+        }
+        Ok(Value::Array(values))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut fields = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if fields.contains_key(&key) {
+                return Err(de::Error::custom(DUPLICATE_KEY));
+            }
+            let Strict(value) = map.next_value()?;
+            fields.insert(key, value);
+        }
+        Ok(Value::Object(fields))
+    }
 }
 
 impl Serialize for Filter {
@@ -540,11 +669,11 @@ impl Serialize for Filter {
     }
 }
 
-/// With the rules of [`Filter::from_json`].
+/// With the rules of [`Filter::from_json`], a key repeated in any object included.
 impl<'de> Deserialize<'de> for Filter {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        Self::from_value(&value).map_err(serde::de::Error::custom)
+        let Strict(value) = Strict::deserialize(deserializer)?;
+        Self::from_value(&value).map_err(de::Error::custom)
     }
 }
 

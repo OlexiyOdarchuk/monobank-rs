@@ -402,7 +402,7 @@ async fn shutdown_waits_for_queued_deliveries_up_to_the_timeout() {
         .unwrap_err();
     assert!(matches!(err, WebhookError::ShuttingDown), "{err:?}");
 
-    // A retry due after the timeout is dropped when the timeout runs out.
+    // A retry due after the timeout is dropped, and shutdown does not wait for it.
     let script = Script::new(Outcome::Retry(Failure::Timeout));
     let relay = relay_with(&script);
     relay
@@ -412,7 +412,7 @@ async fn shutdown_waits_for_queued_deliveries_up_to_the_timeout() {
     settle(Duration::from_secs(1)).await;
     let start = Instant::now();
     relay.shutdown(Duration::from_secs(10)).await;
-    assert_eq!(Instant::now() - start, Duration::from_secs(10));
+    assert!(Instant::now() - start < Duration::from_secs(1));
     let status = &relay.targets()[0];
     assert_eq!((status.dropped, status.queued, status.in_flight), (1, 0, 0));
     assert_eq!(script.attempts(), 1);
@@ -548,7 +548,6 @@ fn each_field_matches_as_the_protocol_says() {
     }
     let no = [
         Filter::default().accounts(["other"]),
-        Filter::default().accounts(Vec::<String>::new()),
         Filter::default().direction(Direction::Credit),
         Filter::default().min_amount(95_001),
         Filter::default().max_amount(94_999),
@@ -677,6 +676,20 @@ fn bad_filters_are_refused_with_bad_filter() {
         br#"{"categories":["Food"]}"#,
         br#"{"hold":"false"}"#,
         br#"{"hold":0}"#,
+        // Decided by the maintainer, 2026-12-17.
+        br#"{"accounts":[]}"#,
+        br#"{"currencyCodes":[]}"#,
+        br#"{"mcc":[]}"#,
+        br#"{"categories":[]}"#,
+        br#"{"minAmount":101,"maxAmount":100}"#,
+        br#"{"minAmount":9223372036854775808}"#,
+        br#"{"maxAmount":18446744073709551615}"#,
+        br#"{"maxAmount":18446744073709551616}"#,
+        br#"{"hold":true,"hold":true}"#,
+        br#"{"hold":true,"hold":false}"#,
+        br#"{"mcc":[5411],"mcc":[[5811,5814]]}"#,
+        br#"{"mcc":[{"from":1,"from":2}]}"#,
+        br#"{"mcc":[[{"a":1,"a":1}, 5814]]}"#,
     ];
     for json in bad {
         let err = Filter::from_json(json).unwrap_err();
@@ -691,8 +704,29 @@ fn bad_filters_are_refused_with_bad_filter() {
     let err = Filter::from_json(br#"{"accounts":"UA213223130000026007233566001"}"#).unwrap_err();
     assert!(err.to_string().contains("accounts"), "{err}");
     assert!(!err.to_string().contains("UA21"), "{err}");
-    // serde reads with the same rules.
+    // serde reads with the same rules, repeated keys included.
     assert!(serde_json::from_str::<Filter>(r#"{"directon":"credit"}"#).is_err());
+    assert!(serde_json::from_str::<Filter>(r#"{"hold":true,"hold":false}"#).is_err());
+    assert!(serde_json::from_str::<Filter>(r#"{"mcc":[{"a":1,"a":1}]}"#).is_err());
+    assert!(serde_json::from_str::<Filter>(r#"{"accounts":[]}"#).is_err());
+    // A repeat is named as such, also nested; broken JSON is not.
+    for json in [
+        r#"{"hold":true,"hold":true}"#,
+        r#"{"mcc":[[5811,5814]],"x":{"y":1,"y":2}}"#,
+    ] {
+        let err = Filter::from_json(json.as_bytes()).unwrap_err();
+        assert!(err.to_string().contains("more than once"), "{json}: {err}");
+    }
+    let err = Filter::from_json(br#"{"hold":true"#).unwrap_err();
+    assert!(err.to_string().contains("not valid JSON"), "{err}");
+    // The edges that are allowed.
+    for json in [
+        r#"{"minAmount":100,"maxAmount":100}"#,
+        r#"{"maxAmount":9223372036854775807}"#,
+        r#"{"mcc":[[5811,5811]]}"#,
+    ] {
+        assert!(Filter::from_json(json.as_bytes()).is_ok(), "{json}");
+    }
 }
 
 #[test]
@@ -713,6 +747,33 @@ fn code_built_filters_out_of_range_are_caught() {
     assert!(
         Filter::default()
             .mcc_range(5811u16, 5814u16)
+            .check()
+            .is_ok()
+    );
+    // Decided by the maintainer, 2026-12-17: the same rules as JSON.
+    let none: [&str; 0] = [];
+    assert!(Filter::default().accounts(none).check().is_err());
+    assert!(Filter::default().currency_codes([]).check().is_err());
+    assert!(
+        Filter::default()
+            .mcc_codes(Vec::<u16>::new())
+            .check()
+            .is_err()
+    );
+    assert!(Filter::default().categories([]).check().is_err());
+    assert!(
+        Filter::default()
+            .min_amount(101)
+            .max_amount(100)
+            .check()
+            .is_err()
+    );
+    assert!(Filter::default().min_amount(1 << 63).check().is_err());
+    assert!(Filter::default().max_amount(u64::MAX).check().is_err());
+    assert!(
+        Filter::default()
+            .min_amount(100)
+            .max_amount(i64::MAX.unsigned_abs())
             .check()
             .is_ok()
     );
@@ -789,7 +850,7 @@ fn debug_hides_the_accounts() {
 fn any_filter() -> impl Strategy<Value = Filter> {
     let accounts = prop::option::of(prop::collection::vec(
         prop::sample::select(vec!["a", "b", "c"]),
-        0..3,
+        1..3,
     ));
     let direction = prop::option::of(prop::sample::select(vec![
         Direction::Credit,
@@ -798,15 +859,15 @@ fn any_filter() -> impl Strategy<Value = Filter> {
     let amounts = (prop::option::of(0u64..2000), prop::option::of(0u64..2000));
     let currencies = prop::option::of(prop::collection::vec(
         prop::sample::select(vec![980u16, 840, 978]),
-        0..3,
+        1..3,
     ));
     let mcc = prop::option::of(prop::collection::vec(
         (5400u16..5420, 0u16..5, any::<bool>()),
-        0..3,
+        1..3,
     ));
     let categories = prop::option::of(prop::collection::vec(
         prop::sample::select(filter::all_categories().to_vec()),
-        0..3,
+        1..3,
     ));
     let hold = prop::option::of(any::<bool>());
     (
@@ -821,6 +882,11 @@ fn any_filter() -> impl Strategy<Value = Filter> {
                 if let Some(direction) = direction {
                     f = f.direction(direction);
                 }
+                // `minAmount` above `maxAmount` is a bad filter: keep them in order.
+                let (min, max) = match (min, max) {
+                    (Some(a), Some(b)) => (Some(a.min(b)), Some(a.max(b))),
+                    other => other,
+                };
                 if let Some(min) = min {
                     f = f.min_amount(min);
                 }
@@ -831,8 +897,6 @@ fn any_filter() -> impl Strategy<Value = Filter> {
                     f = f.currency_codes(currencies.into_iter().map(Currency::new));
                 }
                 if let Some(mcc) = mcc {
-                    // An empty list stays an empty list (it matches nothing).
-                    f = f.mcc_codes(Vec::<u16>::new());
                     for (from, width, single) in mcc {
                         f = if single {
                             f.mcc_codes([from])
@@ -883,6 +947,7 @@ proptest! {
     fn amounts_are_inclusive_bounds_of_the_absolute_amount(
         min in 0u64..3000, max in 0u64..3000, e in any_event()
     ) {
+        prop_assume!(min <= max);
         let amount = statement(&e).statement_item.amount.unsigned_abs();
         let filter = Filter::default().min_amount(min).max_amount(max);
         prop_assert_eq!(filter.matches(&e), min <= amount && amount <= max);
@@ -905,5 +970,203 @@ proptest! {
         prop_assume!(!known.contains(&name.as_str()));
         let json = serde_json::json!({ name: true });
         prop_assert_eq!(Filter::from_value(&json).unwrap_err().code(), "BAD_FILTER");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_attempt_delays_its_retries_from_its_end() {
+    // Each attempt takes 5 s (the whole timeout) and fails: the next one starts 60 s
+    // and then 600 s after the previous one ended.
+    let calls = Arc::new(StdMutex::new(Vec::new()));
+    let sender = {
+        let calls = Arc::clone(&calls);
+        Sender::Fake(Arc::new(move |_url, _forward| {
+            let calls = Arc::clone(&calls);
+            Box::pin(async move {
+                calls.lock().unwrap().push(Instant::now());
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Outcome::Retry(Failure::Timeout)
+            })
+        }))
+    };
+    let relay = Relay::new(
+        vec![target("https://t.example/a", Filter::default())],
+        Some(sender),
+        Arc::new(MemoryDeduper::new()),
+    );
+    let start = Instant::now();
+    relay
+        .relay(&signed_headers(), b"{}", &event("tx1"), LEASE)
+        .await
+        .unwrap();
+    settle(Duration::from_secs(2_000)).await;
+    let starts: Vec<u64> = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|t| (*t - start).as_secs())
+        .collect();
+    assert_eq!(starts, [0, 65, 670]);
+    assert_eq!(relay.targets()[0].dropped, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_shutdown_waits_for_the_first_and_drops_nothing() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let sender = {
+        let calls = Arc::clone(&calls);
+        Sender::Fake(Arc::new(move |_url, _forward| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                Outcome::Delivered
+            })
+        }))
+    };
+    let relay = Relay::new(
+        vec![target("https://t.example/a", Filter::default())],
+        Some(sender),
+        Arc::new(MemoryDeduper::new()),
+    );
+    for n in 0..8 {
+        relay
+            .relay(&signed_headers(), b"{}", &event(&format!("tx{n}")), LEASE)
+            .await
+            .unwrap();
+    }
+    tokio::join!(
+        relay.shutdown(Duration::from_secs(5)),
+        relay.shutdown(Duration::from_secs(5)),
+    );
+    let status = &relay.targets()[0];
+    assert_eq!(
+        (
+            status.delivered,
+            status.dropped,
+            status.queued,
+            status.in_flight
+        ),
+        (8, 0, 0, 0)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 8);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_delivery_past_the_stop_check_is_queued_before_shutdown_takes_the_queues() {
+    // The record's claim takes 200 ms; shutdown starts 50 ms in. The event must be
+    // delivered by the time shutdown returns, by one task.
+    let script = Script::new(Outcome::Delivered);
+    let relay = Arc::new(Relay::new(
+        vec![target("https://t.example/a", Filter::default())],
+        Some(script.sender()),
+        Arc::new(SlowRecord(MemoryDeduper::new())),
+    ));
+    let relaying = {
+        let relay = Arc::clone(&relay);
+        tokio::spawn(async move {
+            relay
+                .relay(&signed_headers(), b"{}", &event("tx1"), LEASE)
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    relay.shutdown(Duration::from_secs(5)).await;
+    let status = &relay.targets()[0];
+    match relaying.await.unwrap() {
+        Ok(()) => assert_eq!((status.delivered, status.dropped), (1, 0)),
+        Err(err) => {
+            assert!(matches!(err, WebhookError::ShuttingDown), "{err:?}");
+            assert_eq!(status.delivered + status.dropped, 0);
+        }
+    }
+    assert_eq!(script.most.load(Ordering::SeqCst), 1);
+    // After shutdown, nothing more gets in.
+    let err = relay
+        .relay(&signed_headers(), b"{}", &event("tx2"), LEASE)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, WebhookError::ShuttingDown), "{err:?}");
+}
+
+/// A record whose claim takes 200 ms.
+struct SlowRecord(MemoryDeduper);
+
+impl Deduper for SlowRecord {
+    fn claim<'a>(
+        &'a self,
+        key: &'a str,
+        lease: Duration,
+    ) -> monobank_core::BoxFuture<'a, Result<monobank_core::webhook::Claim>> {
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            self.0.claim(key, lease).await
+        })
+    }
+
+    fn confirm<'a>(&'a self, key: &'a str) -> monobank_core::BoxFuture<'a, Result<()>> {
+        self.0.confirm(key)
+    }
+
+    fn release<'a>(
+        &'a self,
+        key: &'a str,
+        token: &'a monobank_core::webhook::ClaimToken,
+    ) -> monobank_core::BoxFuture<'a, Result<()>> {
+        self.0.release(key, token)
+    }
+}
+
+/// The plan's filter table, read straight from the filter's JSON, for comparison
+/// with `Filter::matches`.
+fn reference_matches(filter: &serde_json::Value, e: &StatementEvent) -> bool {
+    let item = &e.statement_item;
+    let amount = item.amount;
+    let abs = amount.unsigned_abs();
+    filter
+        .as_object()
+        .unwrap()
+        .iter()
+        .all(|(field, value)| match field.as_str() {
+            "accounts" => value
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a.as_str() == Some(e.account.as_str())),
+            "direction" => match value.as_str().unwrap() {
+                "credit" => amount > 0,
+                "debit" => amount < 0,
+                other => panic!("{other}"),
+            },
+            "minAmount" => abs >= value.as_u64().unwrap(),
+            "maxAmount" => abs <= value.as_u64().unwrap(),
+            "currencyCodes" => value
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c.as_u64() == Some(u64::from(item.currency_code.numeric()))),
+            "mcc" => value.as_array().unwrap().iter().any(|entry| {
+                let code = u64::from(item.mcc.code());
+                match entry {
+                    serde_json::Value::Array(pair) => {
+                        pair[0].as_u64().unwrap() <= code && code <= pair[1].as_u64().unwrap()
+                    }
+                    single => single.as_u64() == Some(code),
+                }
+            }),
+            "categories" => value
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c.as_str() == Some(item.mcc.category().as_str())),
+            "hold" => value.as_bool() == Some(item.hold),
+            other => panic!("{other}"),
+        })
+}
+
+proptest! {
+    #[test]
+    fn matches_agrees_with_the_plans_table(filter in any_filter(), e in any_event()) {
+        let json = serde_json::to_value(&filter).unwrap();
+        prop_assert_eq!(filter.matches(&e), reference_matches(&json, statement(&e)));
     }
 }

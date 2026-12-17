@@ -95,12 +95,21 @@
 //!   with `relay|`, in a [`Deduper`]
 //!   ([`relay_record`](super::ReceiverBuilder::relay_record); a
 //!   [`MemoryDeduper`](super::MemoryDeduper) unless you give one).
-//! - With relay targets, or registered with a relay, the receiver ignores events whose
-//!   `statementItem.time` is older than [`max_event_age`](super::ReceiverBuilder::max_event_age)
-//!   (24 h): answered 200, not processed, not relayed. So someone who captured a signed
-//!   event cannot replay it after the deduper has forgotten it. Keep your deduper's and
-//!   the relay record's confirmed keys at least that long; the in-memory ones are
-//!   bounded by count, not time, so in production give persistent ones.
+//! - With relay targets, or registered with a relay, the receiver ignores events older
+//!   than [`max_event_age`](super::ReceiverBuilder::max_event_age) (24 h) by the time
+//!   they carry: answered 200, not processed, not relayed. So someone who captured a
+//!   signed event cannot replay it after the deduper has forgotten it. Keep your
+//!   deduper's and the relay record's confirmed keys at least that long; the in-memory
+//!   ones are bounded by count, not time, and forget everything on a restart.
+//! - The record is replay protection, not a delivery guarantee. An event is recorded
+//!   once it is queued, and the queue is in memory. If the process stops after that
+//!   but before the targets got the event, they may never get it: the bank delivers
+//!   again only if your receiver had not answered 200 yet, and then a persistent
+//!   record makes that redelivery skip the targets, while an in-memory one has
+//!   forgotten the event and relays it again. Neither gives at-least-once delivery to
+//!   targets across a crash; a persistent record keeps duplicates and replays out at
+//!   the cost of that loss. On a planned stop call [`Relay::shutdown`], which drains
+//!   the queue.
 //! - `X-Mono-Relay-Hops` counts the relays an event went through: absent is 0, and a
 //!   relay sends the value it got plus 1. A malformed value, or one of
 //!   [`MAX_HOPS`] (4) or more, means the event is processed here and not relayed, so
@@ -278,7 +287,7 @@ pub(crate) struct Forward {
 }
 
 /// A delivery of one event to one target.
-struct Job {
+pub(crate) struct Job {
     forward: Arc<Forward>,
     /// Attempts made so far.
     attempts: u8,
@@ -372,9 +381,45 @@ pub struct Relay {
     targets: Vec<Arc<Target>>,
     /// `None` only without targets.
     sender: Option<Sender>,
-    /// Set once by `shutdown`; read on every delivery and by the target tasks.
-    stopping: Arc<AtomicBool>,
+    /// Set by `shutdown`; read on every delivery and by the target tasks.
+    stop: Arc<Stop>,
+    /// Read from the stop check of a delivery to its last `enqueue`; written by
+    /// `shutdown` once the flag is set, so it knows every delivery that got past the
+    /// check is queued before it takes the target tasks.
+    gate: tokio::sync::RwLock<()>,
+    /// One `shutdown` at a time: a second one waits for the first, instead of
+    /// counting the queue the first is still draining as lost.
+    shutting_down: tokio::sync::Mutex<()>,
     record: Arc<dyn Deduper>,
+}
+
+/// The shutdown state the target tasks read.
+#[derive(Default)]
+pub(crate) struct Stop {
+    flag: AtomicBool,
+    /// When the running `shutdown` stops waiting; set before the flag.
+    deadline: Mutex<Option<Instant>>,
+}
+
+impl Stop {
+    fn is_set(&self) -> bool {
+        // SeqCst: a plain flag; the deadline it guards is behind its own lock, and the
+        // target tasks are woken through `Notify` after it is set.
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    /// Whether a target task may end with `waiting` left: the relay is stopping and
+    /// none of them is due before `shutdown` stops waiting (those are dropped then).
+    pub(crate) fn lets_end(&self, waiting: &VecDeque<Job>) -> bool {
+        if !self.is_set() {
+            return false;
+        }
+        let deadline = *self.deadline.lock().unwrap_or_else(PoisonError::into_inner);
+        match deadline {
+            Some(deadline) => waiting.iter().all(|job| job.not_before > deadline),
+            None => waiting.is_empty(),
+        }
+    }
 }
 
 impl fmt::Debug for Relay {
@@ -395,7 +440,9 @@ impl Relay {
         Self {
             targets: targets.into_iter().map(Arc::new).collect(),
             sender,
-            stopping: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(Stop::default()),
+            gate: tokio::sync::RwLock::new(()),
+            shutting_down: tokio::sync::Mutex::new(()),
             record,
         }
     }
@@ -409,9 +456,7 @@ impl Relay {
     /// every delivery 503.
     #[must_use]
     pub fn is_shutting_down(&self) -> bool {
-        // SeqCst: a plain flag, and the target tasks are also woken through `Notify`
-        // after it is set; nothing else is published through it.
-        self.stopping.load(Ordering::SeqCst)
+        self.stop.is_set()
     }
 
     /// How each target is doing, in the order the targets were added.
@@ -439,12 +484,26 @@ impl Relay {
     /// [`TargetStatus::dropped`], with a `warn` event per target). Retries due after
     /// the timeout are not hurried: they are dropped too.
     ///
-    /// Call it when your app stops, before the tokio runtime goes away. Calling it
-    /// again only waits again. A receiver without relay targets stops accepting
-    /// events too.
+    /// A delivery the receiver is relaying while `shutdown` starts is either queued
+    /// before `shutdown` takes the queues (and gets the timeout like the rest) or
+    /// answered 503. It returns early when everything is sent, or when all that is
+    /// left are retries due after the timeout.
+    ///
+    /// Call it when your app stops, before the tokio runtime goes away. A second call
+    /// waits for the first one to end, then finds nothing left to wait for. A receiver
+    /// without relay targets stops accepting events too.
     pub async fn shutdown(&self, timeout: Duration) {
-        self.stopping.store(true, Ordering::SeqCst);
+        let _one_at_a_time = self.shutting_down.lock().await;
         let deadline = Instant::now() + timeout;
+        *self
+            .stop
+            .deadline
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(deadline);
+        self.stop.flag.store(true, Ordering::SeqCst);
+        // Every delivery that passed the stop check before the flag was set holds the
+        // gate until its events are queued; once the gate is ours, all of them are.
+        drop(self.gate.write().await);
         let workers: Vec<_> = self
             .targets
             .iter()
@@ -512,6 +571,9 @@ impl Relay {
             return Ok(());
         };
         let runtime = Handle::try_current().map_err(|_| WebhookError::handler(NoRuntime))?;
+        // Held to the last `enqueue`: `shutdown` waits for it before it takes the target
+        // tasks, so an event never lands in a queue nobody drains.
+        let gate = self.gate.read().await;
         if self.is_shutting_down() {
             return Err(WebhookError::ShuttingDown);
         }
@@ -531,6 +593,7 @@ impl Relay {
         for target in targets {
             self.enqueue(target, &forward, &runtime);
         }
+        drop(gate);
         record.confirm().await;
         Ok(())
     }
@@ -551,7 +614,7 @@ impl Relay {
             state.worker = Some(runtime.spawn(deliver::run(
                 Arc::clone(target),
                 sender.clone(),
-                Arc::clone(&self.stopping),
+                Arc::clone(&self.stop),
             )));
         }
         drop(state);

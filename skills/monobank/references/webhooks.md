@@ -26,7 +26,7 @@ Rules, whichever framework you use:
 - `monobank::webhook` has the pieces a receiver is built from, for every API: `KeyCache` (the
   bank's key, refreshed when it rotates), `Deduper` with `MemoryDeduper` and `DedupKey` (redelivered
   events), `check_body_size` with `DEFAULT_MAX_BODY_BYTES`, `handle_with` (runs your handler and
-  forgets the event if it fails), `Delivery` and `WebhookError` (which knows the status to answer
+  releases the event if it fails, so the redelivery is processed), `Delivery` and `WebhookError` (which knows the status to answer
   with; with the `axum` feature a handler can return it as is).
 - The personal API has a ready receiver: `monobank::personal::webhook::Receiver` checks the
   signature, the body size and redelivery, and gives you a `WebhookEvent`; with the `axum` feature

@@ -3,7 +3,6 @@
 use std::fmt;
 use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
@@ -15,7 +14,7 @@ use tokio::time::Instant;
 
 use super::{
     DELIVERY_TIMEOUT, Forward, HOPS_HEADER, Job, MAX_IN_FLIGHT, RELAY_USER_AGENT, RETRY_DELAYS,
-    Target, TargetUrl,
+    Stop, Target, TargetUrl,
 };
 
 /// How much of a target's answer is read before it is dropped.
@@ -146,8 +145,9 @@ async fn attempt(sender: Sender, target: Arc<Target>, mut job: Job) -> (Job, Out
 }
 
 /// The task of one target: starts due jobs, at most [`MAX_IN_FLIGHT`] at a time, and
-/// schedules retries. Ends when the relay is stopping and nothing is left.
-pub(crate) async fn run(target: Arc<Target>, sender: Sender, stopping: Arc<AtomicBool>) {
+/// schedules retries. Ends when the relay is stopping and nothing is left that is due
+/// before `shutdown` stops waiting.
+pub(crate) async fn run(target: Arc<Target>, sender: Sender, stop: Arc<Stop>) {
     let mut in_flight = FuturesUnordered::new();
     loop {
         let now = Instant::now();
@@ -163,8 +163,7 @@ pub(crate) async fn run(target: Arc<Target>, sender: Sender, stopping: Arc<Atomi
                 in_flight.push(attempt(sender.clone(), Arc::clone(&target), job));
             }
             state.in_flight = in_flight.len();
-            // SeqCst: see `Relay::is_shutting_down`.
-            if in_flight.is_empty() && state.waiting.is_empty() && stopping.load(Ordering::SeqCst) {
+            if in_flight.is_empty() && stop.lets_end(&state.waiting) {
                 return;
             }
             if in_flight.len() < MAX_IN_FLIGHT {

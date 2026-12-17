@@ -20,8 +20,10 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 use k256::ecdsa::signature::Signer as _;
 use k256::ecdsa::{Signature, SigningKey};
 use monobank_personal::webhook::relay::{Direction, Filter, Source, TargetStatus};
-use monobank_personal::webhook::{Delivery, Receiver, WebhookError, WebhookEvent};
-use monobank_personal::{Error, PublicClient, RetryPolicy, Timestamp};
+use monobank_personal::webhook::{
+    Claim, ClaimToken, Deduper, Delivery, MemoryDeduper, Receiver, WebhookError, WebhookEvent,
+};
+use monobank_personal::{BoxFuture, Error, PublicClient, RetryPolicy, Timestamp};
 use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -346,7 +348,7 @@ async fn an_old_event_is_answered_200_and_neither_processed_nor_relayed() {
             .receive(&signed(&old), old.as_bytes())
             .await
             .unwrap()
-            .is_duplicate()
+            .is_stale()
     );
     assert_eq!(runs.load(Ordering::SeqCst), 0);
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -362,20 +364,112 @@ async fn an_old_event_is_answered_200_and_neither_processed_nor_relayed() {
             .receive(&signed(&old), old.as_bytes())
             .await
             .unwrap()
-            .is_duplicate()
+            .is_stale()
     );
     let strict = Receiver::builder()
         .key_client(key_client(&bank))
         .max_event_age(Duration::from_secs(3600))
         .build()
         .unwrap();
+    let Delivery::Stale(stale) = strict.receive(&signed(&old), old.as_bytes()).await.unwrap()
+    else {
+        panic!("stale");
+    };
+    assert_eq!(
+        stale.as_statement_item().unwrap().statement_item.amount,
+        -100
+    );
+
+    // A type the SDK does not know yet is checked by the time it carries, if any.
+    let unknown_old =
+        format!(r#"{{"type":"AccountUpdate","data":{{"id":"u1","time":{day_and_a_bit}}}}}"#);
     assert!(
         strict
-            .receive(&signed(&old), old.as_bytes())
+            .receive(&signed(&unknown_old), unknown_old.as_bytes())
             .await
             .unwrap()
-            .is_duplicate()
+            .is_stale()
     );
+    let unknown_fresh = r#"{"type":"AccountUpdate","data":{"id":"u2"}}"#;
+    assert!(matches!(
+        strict
+            .receive(&signed(unknown_fresh), unknown_fresh.as_bytes())
+            .await
+            .unwrap(),
+        Delivery::New(_)
+    ));
+}
+
+/// A relay record whose claim takes 200 ms, to put `shutdown` in the middle of a
+/// delivery.
+struct SlowRecord(MemoryDeduper);
+
+impl Deduper for SlowRecord {
+    fn claim<'a>(
+        &'a self,
+        key: &'a str,
+        lease: Duration,
+    ) -> BoxFuture<'a, monobank_personal::Result<Claim>> {
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            self.0.claim(key, lease).await
+        })
+    }
+
+    fn confirm<'a>(&'a self, key: &'a str) -> BoxFuture<'a, monobank_personal::Result<()>> {
+        self.0.confirm(key)
+    }
+
+    fn release<'a>(
+        &'a self,
+        key: &'a str,
+        token: &'a ClaimToken,
+    ) -> BoxFuture<'a, monobank_personal::Result<()>> {
+        self.0.release(key, token)
+    }
+}
+
+#[tokio::test]
+async fn shutdown_in_the_middle_of_a_delivery_loses_nothing_silently() {
+    let bank = bank().await;
+    let target = target(200).await;
+    let receiver = Receiver::builder()
+        .key_client(key_client(&bank))
+        .relay_to(target.uri(), Filter::default())
+        .relay_record(SlowRecord(MemoryDeduper::new()))
+        .build()
+        .unwrap();
+    let body = body("tx1", -100);
+    let handling = {
+        let receiver = receiver.clone();
+        let body = body.clone();
+        tokio::spawn(async move { receiver.handle(&signed(&body), body.as_bytes(), ok).await })
+    };
+    // Let the delivery fetch the key and reach the record's claim.
+    for _ in 0..200 {
+        if !posts(&bank).await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    receiver.relay().shutdown(Duration::from_secs(5)).await;
+    let status = receiver.relay().targets().remove(0);
+    match handling.await.unwrap() {
+        // Queued before shutdown took the queues: delivered by the time it returned.
+        Ok(()) => {
+            assert_eq!((status.delivered, status.dropped), (1, 0));
+            assert_eq!(posts(&target).await.len(), 1);
+        }
+        // Refused: the bank delivers again later.
+        Err(err) => {
+            assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(status.delivered + status.dropped, 0);
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(posts(&target).await.len() <= 1);
+    assert_eq!(receiver.relay().targets()[0].in_flight, 0);
 }
 
 #[tokio::test]

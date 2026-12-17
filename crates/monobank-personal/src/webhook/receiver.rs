@@ -94,7 +94,7 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// With relay targets or a relay [`source`](ReceiverBuilder::source), an event older
 /// than [`max_event_age`](ReceiverBuilder::max_event_age) (24 h) is answered 200
 /// without being processed or relayed (`handle` returns `Ok`, `receive`
-/// [`Delivery::Duplicate`]). See [`relay`](super::relay) for passing events on to other
+/// [`Delivery::Stale`] with the event, not claimed). See [`relay`](super::relay) for passing events on to other
 /// programs.
 ///
 /// The key: anyone can POST to the URL and name any key id, so the receiver fetches
@@ -345,7 +345,7 @@ impl Receiver {
         Fut: Future<Output = std::result::Result<(), E>>,
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
     {
-        let Some(event) = self.accepted_event(headers, body).await? else {
+        let Accepted::Fresh(event) = self.accepted_event(headers, body).await? else {
             return Ok(());
         };
         let Delivery::New(pending) = claim(&*self.inner.dedup, event, self.inner.lease).await?
@@ -361,8 +361,11 @@ impl Receiver {
     ///
     /// [`Delivery::New`] holds a verified event as a [`Pending`]: the deduper has
     /// claimed it for the [lease](ReceiverBuilder::dedup_lease).
-    /// [`Delivery::Duplicate`] is a redelivery of one already processed. Answer both
-    /// with 200. Then:
+    /// [`Delivery::Duplicate`] is a redelivery of one already processed.
+    /// [`Delivery::Stale`] holds an event older than
+    /// [`max_event_age`](ReceiverBuilder::max_event_age) (only with an age check, which
+    /// relaying turns on): it was not claimed and must not be processed as new. Answer
+    /// all three with 200. Then:
     ///
     /// - when your processing of the event succeeded, call
     ///   [`pending.confirm()`](Pending::confirm), so later deliveries are duplicates;
@@ -408,9 +411,10 @@ impl Receiver {
         &self,
         headers: &HeaderMap,
         body: &[u8],
-    ) -> std::result::Result<Delivery<Pending<WebhookEvent>>, WebhookError> {
-        let Some(event) = self.accepted_event(headers, body).await? else {
-            return Ok(Delivery::Duplicate);
+    ) -> std::result::Result<Delivery<Pending<WebhookEvent>, WebhookEvent>, WebhookError> {
+        let event = match self.accepted_event(headers, body).await? {
+            Accepted::Fresh(event) => event,
+            Accepted::Stale(event) => return Ok(Delivery::Stale(event)),
         };
         match claim(Arc::clone(&self.inner.dedup), event, self.inner.lease).await? {
             Delivery::New(pending) => Ok(Delivery::New(
@@ -456,7 +460,10 @@ impl Receiver {
     }
 
     /// Registers `url` with a relay, asking only for the events that pass `filter`:
-    /// [`register`](Self::register) with the protocol's `"filter"` field. The relay
+    /// [`register`](Self::register) with the protocol's `"filter"` field. The filter is
+    /// always sent, so `register_filtered(url, &Filter::default())` sends `"filter": {}`
+    /// and asks for every event the key's scope allows, replacing a narrower filter the
+    /// relay held, while [`register`](Self::register) leaves out the field and keeps it. The relay
     /// narrows it further by the scope of the key; a filter outside that scope is
     /// refused (`403 OUT_OF_SCOPE`). Registering the same URL again without a filter
     /// keeps the filter it has.
@@ -464,8 +471,8 @@ impl Receiver {
     /// # Errors
     ///
     /// As [`register`](Self::register), and [`Error::InvalidRequest`] when the source
-    /// is the bank, which filters nothing, or the filter is out of the protocol's
-    /// ranges.
+    /// is the bank, which filters nothing, or the filter breaks the protocol's rules
+    /// (a value out of range, a list with no values, `minAmount` above `maxAmount`).
     #[doc(alias = "/personal/webhook")]
     pub async fn register_filtered(&self, url: &str, filter: &Filter) -> Result<()> {
         let registration = self.registration()?;
@@ -476,7 +483,7 @@ impl Receiver {
         }
         filter
             .check()
-            .map_err(|_| invalid("the relay filter is out of the protocol's ranges"))?;
+            .map_err(|_| invalid("the relay filter breaks the protocol's rules (BAD_FILTER): a value out of range, a list with no values, or minAmount above maxAmount"))?;
         registration
             .client
             .set_webhook_filtered(url, Some(filter))
@@ -490,12 +497,12 @@ impl Receiver {
     }
 
     /// Everything before the deduper: shutdown, size, signature, parsing, and the age
-    /// check. `None`: an event too old, answered 200 and not processed.
+    /// check.
     async fn accepted_event(
         &self,
         headers: &HeaderMap,
         body: &[u8],
-    ) -> std::result::Result<Option<WebhookEvent>, WebhookError> {
+    ) -> std::result::Result<Accepted, WebhookError> {
         if self.inner.relay.is_shutting_down() {
             return Err(WebhookError::ShuttingDown);
         }
@@ -505,17 +512,34 @@ impl Receiver {
                 "monobank: a webhook event older than max_event_age was ignored (a replay, \
                  or a delivery that took that long)"
             );
-            return Ok(None);
+            return Ok(Accepted::Stale(event));
         }
-        Ok(Some(event))
+        Ok(Accepted::Fresh(event))
     }
 
+    /// Whether the event is older than `max_event_age`, by the time it carries: a
+    /// transaction's `statementItem.time`; for a type the SDK does not know yet,
+    /// `data.statementItem.time` or `data.time` in Unix seconds, if there is one. An
+    /// event without a time cannot be checked; its dedup key still filters replays
+    /// for as long as the deduper remembers it.
     fn is_too_old(&self, event: &WebhookEvent) -> bool {
-        let (Some(max_age), WebhookEvent::StatementItem(event)) = (self.inner.max_event_age, event)
-        else {
+        let Some(max_age) = self.inner.max_event_age else {
             return false;
         };
-        let age = Timestamp::now().duration_since(event.statement_item.time);
+        let time = match event {
+            WebhookEvent::StatementItem(event) => Some(event.statement_item.time),
+            WebhookEvent::Unknown(event) => {
+                let data = event.data();
+                data.pointer("/statementItem/time")
+                    .or_else(|| data.get("time"))
+                    .and_then(serde_json::Value::as_i64)
+                    .and_then(|seconds| Timestamp::from_second(seconds).ok())
+            }
+        };
+        let Some(time) = time else {
+            return false;
+        };
+        let age = Timestamp::now().duration_since(time);
         SignedDuration::try_from(max_age).is_ok_and(|max_age| age > max_age)
     }
 
@@ -604,6 +628,13 @@ impl Receiver {
             Err(_elapsed) => Err(KeyUnavailable::new().into()),
         }
     }
+}
+
+/// A verified event, by the age check.
+enum Accepted {
+    Fresh(WebhookEvent),
+    /// Older than `max_event_age`: answered 200, neither processed nor relayed.
+    Stale(WebhookEvent),
 }
 
 /// The relay record a receiver keeps unless given one.
@@ -789,13 +820,20 @@ impl ReceiverBuilder {
     /// The keys are the receiver's dedup keys prefixed with `relay|`, so this may be
     /// the same store as the [`deduper`](Self::deduper). Keep its confirmed keys at
     /// least [`max_event_age`](Self::max_event_age) (Redis `SET key done EX 86400`).
+    ///
+    /// A persistent record protects targets from duplicates and replays across
+    /// restarts; it does not make delivery to them survive a crash. The queue is in
+    /// memory, and an event is recorded once queued: if the process dies before the
+    /// targets got it, the bank's redelivery (if any) is not relayed again. See
+    /// [`relay`](super::relay), "Events relayed once".
     pub fn relay_record(mut self, record: impl Deduper + 'static) -> Self {
         self.relay_record = Some(Arc::new(record));
         self
     }
 
-    /// Ignores events whose `statementItem.time` is older than this: answered 200, not
-    /// processed, not relayed. Default: [`DEFAULT_MAX_EVENT_AGE`] (24 h) when the
+    /// Ignores events older than this, by `statementItem.time` (for a type the SDK does
+    /// not know yet, `data.statementItem.time` or `data.time` if it has one): answered
+    /// 200, not processed, not relayed; `receive` gives them as [`Delivery::Stale`]. Default: [`DEFAULT_MAX_EVENT_AGE`] (24 h) when the
     /// receiver has relay targets or a relay [`source`](Self::source), otherwise no
     /// check. Setting it turns the check on in any case.
     ///
@@ -833,7 +871,8 @@ impl ReceiverBuilder {
     ///   claim is made after the key, which can take up to `key_timeout`, and must end
     ///   before the bank's redelivery 60 s after the first delivery.
     /// - a relay target's URL is not valid (see [`relay_to`](Self::relay_to)), or its
-    ///   filter is out of the protocol's ranges;
+    ///   filter breaks the protocol's rules (a value out of range, a list with no values,
+    ///   `minAmount` above `maxAmount`);
     /// - a [`Source::Relay`] whose `api_url` is not a valid base URL.
     ///
     /// [`Error::InsecureUrl`](monobank_core::Error::InsecureUrl) for a target or relay
@@ -854,7 +893,7 @@ impl ReceiverBuilder {
         for (url, rule) in std::mem::take(&mut self.targets) {
             if let Rule::Filter(filter) = &rule {
                 filter.check().map_err(|_| {
-                    invalid("a relay target's filter is out of the protocol's ranges")
+                    invalid("a relay target's filter breaks the protocol's rules (BAD_FILTER): a value out of range, a list with no values, or minAmount above maxAmount")
                 })?;
             }
             targets.push(Target::new(
