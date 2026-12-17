@@ -471,13 +471,14 @@ Rust package (service provider, config section, webhook routes) is its own issue
   the comment, and from the page (observed 2026-12-17, its script and a headless
   browser): it lowercases the whole address (`window.location.href.toLowerCase()`)
   before it reads a parameter by name, turns `+` into a space and calls
-  `decodeURIComponent`. So a capital in the comment reaches the payer's form as a
-  lowercase letter (`K7QF3M9T` becomes `k7qf3m9t`), while a letter written as `%4B`
-  keeps its case through the lowercasing (`%4b` decodes to `K`). Hence **every byte of
-  the comment's UTF-8 is written as `%XX`**, letters and digits too (a space is `%20`,
-  not `+`), by hand, no dependency; the docs and the example use lowercase codes from
-  an alphabet without lookalikes (`abcdefghijkmnpqrstuvwxyz23456789`) and match without
-  regard to case. The page ignores an amount outside 10 to 29 999 UAH (the field stays
+  `decodeURIComponent`. So a capital written bare in the comment would reach the
+  payer's form lowercase (`K7QF3M9T` becomes `k7qf3m9t`), while a letter written as
+  `%4B` keeps its case through the lowercasing (`%4b` decodes to `K`; checked in a
+  headless browser). Hence **every byte of the comment's UTF-8 is written as `%XX`**,
+  letters and digits too (a space is `%20`, not `+`), by hand, no dependency, and
+  capitals survive. The docs and the example still use lowercase codes from an
+  alphabet without lookalikes (`abcdefghijkmnpqrstuvwxyz23456789`, easy to retype) and
+  match without regard to case, because the payer may retype the code. The page ignores an amount outside 10 to 29 999 UAH (the field stays
   empty; the page data names it `config.minAmount`/`config.maxAmount`, 1000 and
   2999900 kopiyky); the link does not check that. The comment field has
   `maxlength="160"` (its HTML, 2026-12-17) and a longer value may be cut silently, so

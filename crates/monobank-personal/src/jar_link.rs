@@ -67,8 +67,8 @@ const INVISIBLE: [char; 5] = [
 /// use monobank_personal::webhook::StatementEvent;
 /// use monobank_personal::{AccountId, Currency, Money};
 ///
-/// /// An order as your store keeps it. The code is lowercase: see "The page lowercases
-/// /// the comment" below.
+/// /// An order as your store keeps it. The code is lowercase and has no lookalikes, to be
+/// /// easy to retype (see "Matching a payment to an order").
 /// struct Order {
 ///     code: String,
 ///     price: Money,
@@ -88,7 +88,7 @@ const INVISIBLE: [char; 5] = [
 ///
 /// fn judge(event: &StatementEvent, jar_account: &AccountId, order: &Order) -> Verdict {
 ///     let item = &event.statement_item;
-///     // The payer may retype the code in any case and add a name; the page lowercases.
+///     // The payer may retype the code in any case, and add a name.
 ///     let named = item
 ///         .comment
 ///         .as_deref()
@@ -214,15 +214,16 @@ const INVISIBLE: [char; 5] = [
 /// Also plan for the payer who deletes the code (the order stays unpaid: give them a
 /// way to show a receipt) and who pays twice.
 ///
-/// # The page lowercases the comment
+/// # The page lowercases the address
 ///
 /// The page lowercases the whole address (`window.location.href.toLowerCase()`, seen on
-/// 2026-12-17) before it reads `a` and `t`. A comment written as `K7QF3M9T` reaches the
-/// payer's form as `k7qf3m9t`, and a match that cares about case then never finds the
-/// code. Use lowercase codes, and match without regard to case, as above. A letter that
-/// is written as `%4B` keeps its case through the lowercasing and is read as `K`, which
-/// is why the comment is percent-encoded in full (see "Encoding"), but the payer's form
-/// shows lowercase in any case: a capital in the comment is not kept.
+/// 2026-12-17) before it reads `a` and `t`. A comment written bare, as `K7QF3M9T`, would
+/// reach the payer's form as `k7qf3m9t`. That is why every byte of the comment is
+/// percent-encoded (see "Encoding"): a letter written as `%4B` keeps its case through
+/// the lowercasing and is read as `K`, so the form shows the comment as you wrote it,
+/// capitals included (checked in a browser on 2026-12-17). The payer can still retype
+/// the code in any case, so match without regard to case, and use lowercase codes
+/// from an alphabet without lookalikes, which are the easiest to retype.
 ///
 /// # Limits
 ///
@@ -245,7 +246,8 @@ const INVISIBLE: [char; 5] = [
 /// The amount is written as `250` or `250.50` from kopiyky, in integer maths, never
 /// through a float. **Every byte of the comment's UTF-8 is written as `%XX`**, letters
 /// and digits too (a space is `%20`, not `+`): the page lowercases the address, and a
-/// percent-encoded letter keeps its case, while a bare one would not. It also means that
+/// percent-encoded letter keeps its case, while a bare one would not (see "The page
+/// lowercases the address"). It also means that
 /// `&`, `#`, `+` and `%` in the comment cannot end it early or change its meaning.
 /// Cyrillic and emoji are written the same way.
 #[derive(Clone, PartialEq, Eq)]
@@ -293,7 +295,8 @@ impl JarPayLink {
     /// characters (the page's field is one line) and at most 160 UTF-16 units;
     /// [`to_url`](Self::to_url) checks it. An empty comment is an error, not "no
     /// comment": it would be the order code that went missing. Leave `comment` out to
-    /// send none. The page shows the comment in lowercase (see [`JarPayLink`]).
+    /// send none. The payer's form shows the comment as written, capitals included (see
+    /// [`JarPayLink`]).
     pub fn comment(mut self, comment: impl Into<String>) -> Self {
         self.comment = Some(comment.into());
         self
