@@ -1,11 +1,25 @@
 # Embedded (ESP32, embassy) and blocking mode
 
-Status: draft for the maintainer, 2026-12-17. Both are in scope for 1.0.0 (maintainer,
-2026-12-17). This note replaces the design sketches of #17 (blocking) and #67 (embedded)
-and changes one decision of ARCHITECTURE.md: "Blocking API. Async only, on tokio" leaves
-"Out of scope". Why: the same refactor that a device needs (request building and parsing
+Status: decided by the maintainer on 2026-12-17 (list below); the relay pull endpoint
+(section 9) waits for the maintainer's answer. Both parts are in scope for 1.0.0. This
+note replaces the design sketches of #17 (blocking) and #67 (embedded); both are closed
+when the issues of section 7 are opened. ARCHITECTURE.md no longer lists "Blocking API" as
+out of scope. Why: the same refactor that a device needs (request building and parsing
 without I/O) makes a blocking client a thin layer, so it stops being "a copy of every
 call to maintain".
+
+Decided (maintainer, 2026-12-17):
+
+- A pure calls layer plus the `endpoints!` macro list (section 2); the `calls` layer is
+  public in 1.0.
+- A separate crate `monobank-embassy` on its own 0.x version line, released together
+  with `monobank` 1.0.
+- Blocking on ureq 3 behind a `blocking` feature, with a new default feature `tokio` for
+  the async client.
+- The SDK ships the device TLS connector (embedded-tls, both Amazon anchors, a 32-byte
+  RNG seed).
+- Device scope: every API whose calls build `no_std`, plus polling; tokens on devices
+  allowed under the rules of section 1.
 
 Facts below were checked on 2026-12-17 (crates.io, the bank's hosts, spikes in a
 throwaway folder). Spike results are marked "spike".
@@ -23,7 +37,7 @@ throwaway folder). Spike results are marked "spike".
 | Verify webhook signatures | Yes | Personal events are **secp256k1** (`k256`), not P-256; acquiring is P-256 (`p256`). Both build `no_std` (spike). Useful once events reach the device (relay pull, 1.x). |
 | Acquiring invoice status, create invoice | Yes | A vending machine shows a QR and polls `invoice/status`. Token risk below. |
 | Installment order state | Possible | Same pattern as acquiring; not a priority. |
-| Corporate, corp-api, Open Banking | Not promised | Provider keys, salary registries and QWAC certificates do not belong on a device. |
+| Corporate, corp-api, Open Banking | Yes, through `calls` | In scope (maintainer, 2026-12-17): their calls build `no_std` and CI checks it. The docs warn that a provider's signing key or a corp-api token on a device carries the same risk as a personal token, or worse. Open Banking needs mTLS with the QWAC: the user's connector must present the client certificate; the SDK's connector does not in 1.0. |
 
 **Memory.** A statement row is 300 to 500 bytes of JSON; a full answer of 500 rows is
 about 200 KB (spike: 201 891 bytes for 500 rows like the spec's example). An ESP32-C3 has
@@ -199,8 +213,8 @@ features = ["personal", "blocking", "rustls"]` builds with no tokio and no reqwe
   dependency. Spike: `embassy-time`, `embedded-io-async` and `httparse` build for riscv32imc on
   Rust 1.88.
 - Not a facade feature: embassy, embedded-io and esp crates are 0.x and change often, so
-  `monobank-embassy` keeps its own 0.x version and does not bind the 1.0 facade (open
-  question 2).
+  `monobank-embassy` keeps its own 0.x version and does not bind the 1.0 facade (decided
+  2026-12-17).
 - MSRV: unchanged (1.88) for every published crate. The firmware example needs Rust 1.100
   (esp-hal 1.3.0, esp-rtos 0.5, esp-alloc 0.12 and esp-radio 1.0.0-rc.0 declare it) and is
   not published.
@@ -223,7 +237,7 @@ features = ["personal", "blocking", "rustls"]` builds with no tokio and no reqwe
 | Offline over 31 days | One statement call covers 31 days. The personal pager's pure state machine is written to take rows one at a time, so it can walk the gap on a device; if that proves hard, device backfill moves to 1.x. |
 | No time yet | Calls work; certificate dates are not checked until a time is known (section 1). |
 | 429 after a reboot inside 60 s | `Retry-After` is honoured, else the next poll waits 60 s. |
-| Webhooks behind NAT | The bank cannot reach the device, and the relay (`plans/webhook-relay.md`) only pushes, so it cannot either. 1.0: the device polls. 1.x: a pull endpoint on the relay (`GET /relay/v1/events` with a cursor and a long wait), events still signed by the bank and verified on the device. That is a change to `relay/1` and needs the maintainer. A relay is a server, so it helps people who already run one; for "no server at all", polling is the answer. |
+| Webhooks behind NAT | The bank cannot reach the device, and the relay (`plans/webhook-relay.md`) only pushes, so it cannot either. Without a server the device polls. With a relay, the device pulls its events (section 9), still signed by the bank and verified on the device. |
 
 ## 7. Order of work
 
@@ -241,27 +255,88 @@ Each issue touches its own files, so agents can work in parallel inside a step.
 4. After 3: **facade features, example firmware, CI jobs** (M); **site pages uk/en
    "On a device" and "Blocking", ARCHITECTURE, skill** (M).
 
+5. Relay pull endpoint, if approved (section 9): one issue after #56, in its own file.
+
 Could slip to 1.x without blocking 1.0: blocking webhook receivers; the business blocking
-stream; xtensa on every pull request; device backfill over 31 days; relay pull mode;
-an mbedtls-rs connector; device support for business, corporate and Open Banking.
+stream; xtensa on every pull request; device backfill over 31 days; a persistent
+mailbox store; an mbedtls-rs connector; mTLS in the device connector.
 
 ## 8. Open questions
 
-1. **Sans-IO with the `endpoints!` macro** instead of `maybe-async`, `bisync` or a
-   runtime-owning wrapper. Recommendation: yes; it is the only option that reaches a
-   device.
-2. **`monobank-embassy` on its own 0.x version**, against "all crates share one version".
-   Recommendation: yes; its public API carries embassy and embedded-io types that break
-   every few months, and 1.0 should not.
-3. **`calls` public in 1.0** (bring your own HTTP client: ESP-IDF `std`, WASM, other
-   runtimes). Recommendation: yes, with `#[non_exhaustive]` types read through methods.
-4. **ureq 3 for blocking.** Recommendation: yes, not reqwest's blocking client.
-5. **Device scope in 1.0**: public calls, jars, personal API with row streaming,
-   acquiring, installment; events by polling; webhooks on the device not planned; relay
-   pull mode in 1.x. Recommendation: yes.
-6. **Ship the TLS connector** (embedded-tls, both Amazon anchors, 256-bit seed) instead of
-   leaving TLS to each user. Recommendation: yes; it is the part users get wrong, and the
-   anchors can be updated in a patch release.
-7. **Tokens on devices**: allowed and documented (encrypted NVS, flash encryption,
-   secure boot), never in examples' source. Recommendation: yes.
-8. **Close #17 and #67** in favour of the issues of section 7. Recommendation: yes.
+Questions 1 to 8 of the first draft were answered on 2026-12-17 (the list at the top).
+Open:
+
+1. **Relay pull endpoint in 1.0** (section 9). Recommendation: yes, as an additive
+   `relay/1` feature, right after #56.
+2. **Mailbox store**: in memory with an epoch in the cursor (1.0), or a persistent store
+   too. Recommendation: memory in 1.0; a store trait in 1.x if anyone runs a relay that
+   restarts often.
+
+## 9. Pulling events from the relay
+
+Asked by the maintainer on 2026-12-17: is it a large protocol change? It is not. It is one
+new endpoint under `/relay/v1`, and no existing endpoint, field or rule changes. It
+depends on the relay's HTTP API (#56, keys and serving), which is not built yet in Rust,
+and go-monobank-sdk has no relay at all yet.
+
+**Endpoint.** `GET /relay/v1/events/next?after=<cursor>&wait=<0..25>`, header `X-Token`
+with a relay key.
+
+- `200`: one event, exactly as the bank sent it: the body byte for byte as the answer's
+  body, the bank's `X-Sign` and `X-Key-Id` as headers, plus `X-Mono-Relay-Cursor`. The
+  device verifies it with the same code as a pushed webhook, with no JSON wrapping or
+  base64 to undo, and holds one event (1 to 2 KB) at a time.
+- `204` with `X-Mono-Relay-Cursor` when nothing came within `wait` seconds (long poll).
+  25 s stays under the idle timeouts of common proxies and load balancers.
+- Ack is the cursor: asking with `after=n` drops every event up to `n` from the mailbox.
+  The device stores `n` only after it processed the event, so delivery is at least once,
+  and the device drops repeats by `account|id`, as the receiver does.
+- Cursor: `<epoch>.<seq>`. The epoch changes when the relay starts. If the device sends
+  another epoch, the relay answers from the start of its mailbox and the cursor tells
+  the device that events may have been lost; the device then makes one statement call to
+  catch up. So no store is needed for correctness.
+- Errors from the existing table: `401`, `403`, `429`, `503 SHUTTING_DOWN`; `409
+  PULL_IN_PROGRESS` (new code) when the same key already has a waiting pull, so two
+  copies of one device do not split the events between them.
+
+**Who.** Only relay keys. The mailbox gets what the key's scope lets through (scope AND
+nothing else in 1.0; a filter per mailbox can come later). The account token and the
+admin secret cannot pull: they already have the bank or the relay's own handler.
+
+**Where events wait.** A mailbox is a target without a URL. In PR #77 the relay keeps
+`targets: Vec<Arc<Target>>`, each with a `Rule` and a queue (`VecDeque<Job>`, at most
+1024); `Relay::relay` claims the event in the relay record, builds one `Forward` (body,
+`X-Sign`, `X-Key-Id`) and queues it for each target whose rule wants it. A mailbox fits
+that loop: the same `Rule::wants`, the same `Arc<Forward>`, the same bound and the same
+"drop the oldest, count it" rule, plus a sequence number and a `Notify` that wakes a
+waiting pull. No worker task, no retries (the device asks again). It lives in memory,
+like the push queue: a restart loses queued events, which the epoch makes visible. A
+mailbox is created on its key's first pull and removed when the key is revoked or has not
+pulled for 24 h (the rule for failing targets). At most one mailbox per key, so the
+existing bound of 256 keys bounds them.
+
+**Is it `relay/1`.** Yes, additive. `GET /relay/v1/info` gains `"features": ["pull"]`;
+a client reads `features` and treats a missing one as "no pull". A relay without the
+feature answers the new path with `404 NOT_FOUND`, as it answers `/bank/*` today. Keys,
+targets, filters and the bank-compatible endpoints do not change. The plan's rule "new
+filter fields come with a protocol version bump" is not touched, since no filter field is
+added. `PULL_IN_PROGRESS` is a new `errCode`; clients treat unknown codes by status, as
+they do now.
+
+**What Go implements.** The same endpoint, mailbox, cursor format, epoch, `info`
+features and `409`, with a channel in place of `Notify`, plus a test in the
+cross-language suite: a Go relay and a Rust device client, and the other way round. Go
+needs relay steps 1 and 2 first.
+
+**Size (agent days, honest guesses).**
+
+| Part | Rust | Go |
+|---|---|---|
+| Mailbox, endpoint, long poll, cursor, `info`, tests (paused clock), docs uk/en | 1.5 to 2 | 1.5 to 2 |
+| Device side in `monobank-embassy`: pull loop, verification, cursor in flash, example | 1 (part of the embassy work) | none |
+| Prerequisite: relay HTTP API with keys and serving | #56, about 4 to 6, not started | relay steps 1 and 2, about 6 to 9, not started |
+
+**Fits 1.0?** Yes, if #56 is in 1.0: the pull endpoint adds about two agent days in
+`relay/mailbox.rs`, after #56 and in parallel with the embassy work, plus one Opus review.
+It does not delay 1.0 on its own; #56 is the long pole. If #56 slips, pull slips with it
+and devices poll.
