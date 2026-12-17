@@ -8,9 +8,10 @@ needs the maintainer first.
 Status: approved by the maintainer on 2026-12-16. Implemented: the transport of
 `monobank-core` (#3), its webhook building blocks (#4); the public endpoints and jars
 of `monobank-personal` (#5), its personal API and statement stream (#6), its webhook
-receiver (#7); the `/api/merchant` endpoints and models of `monobank-acquiring` (#10),
-its webhook receiver, polling, basket and reconciliation (#11); the whole of
-`monobank-installment` (#12); the corp-api calls of `monobank-business` (#9).
+receiver (#7); the whole of `monobank-corporate` (#8); the `/api/merchant` endpoints
+and models of `monobank-acquiring` (#10), its webhook receiver, polling, basket and
+reconciliation (#11); the whole of `monobank-installment` (#12); the corp-api calls of
+`monobank-business` (#9).
 
 ## What this is
 
@@ -68,8 +69,10 @@ Rules:
 
 - Dependencies point down only: API crates depend on `monobank-core` and
   `monobank-types`, never on each other, with one exception: `monobank-corporate` uses
-  the account/statement models of `monobank-personal` (the same endpoints with another
-  auth). No cycles, no shared "utils" crate.
+  the ids, jars and statement rows of `monobank-personal` and its statement stream (the
+  same endpoints with another auth; the stream through the hidden
+  `monobank_personal::__private`). Its client info is its own type: balances depend on
+  the permissions and there is `isAdult`. No cycles, no shared "utils" crate.
 - `monobank-types` has no I/O and no async; `serde` is an optional feature there (on in
   every API crate). Everything else needs serde anyway.
 - The facade has a feature per API (`personal`, `corporate`, `business`, `acquiring`,
@@ -102,7 +105,8 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature), installment HMAC with constant-time compare. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. |
 | `url` | `Url` and its `Host` (loopback check of base URLs); reqwest is built on it, so it costs nothing. |
-| `getrandom` | Randomness for UUIDs, jitter, corporate signatures and webhook claim tokens (`ClaimToken::random`) (already in the tree through the crypto crates). |
+| `getrandom` | Randomness for UUIDs, jitter and webhook claim tokens (`ClaimToken::random`) (already in the tree through the crypto crates). Corporate signatures need none: they are deterministic (RFC 6979). |
+| `sec1` | Reads the corporate key's SEC1 structure, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
@@ -592,10 +596,29 @@ Rust package (service provider, config section, webhook routes) is its own issue
   leave its claim until the lease runs out. A panicking handler answers 500 and the
   claim is released by its token. The docs tell users of `handle` and `receive` in
   their own handlers to spawn too.
-- **corporate**: key from SEC1 PEM (`EC PRIVATE KEY`, secp256k1); `X-Key-Id` =
-  hex(SHA-1(uncompressed public point)); signature = base64(DER ECDSA(SHA-256(...))).
-  Auth pending is HTTP 401 "Request is unauthorized yet": modelled as
-  `AuthStatus::Pending`, not an error. Five new endpoints of `v261113`.
+- **corporate**: key from PEM, SEC1 (`EC PRIVATE KEY`) or PKCS#8 (`PRIVATE KEY`),
+  secp256k1 only (a P-256 key is refused, go-monobank-sdk loads it silently); its
+  `Debug` shows only the key id. `X-Key-Id` = hex(SHA-1(uncompressed public point));
+  `X-Sign` = base64(DER ECDSA(SHA-256(`X-Time` + `X-Request-Id` or `X-Permissions` +
+  path))), the path as sent (percent-encoded), never the query; pinned with vectors
+  signed and verified by go-monobank-sdk. Signatures are deterministic (RFC 6979).
+  The registration calls go without `X-Key-Id` and carry `pubkey` (base64 of the
+  public key's PEM text), as the spec says. `FAILED` from registration is an error.
+  Auth pending is HTTP 401 `X-Request-Id unauthorized` (the spec) or `Request is
+  unauthorized yet` (go-monobank-sdk): `AuthStatus::Pending`, not an error; every
+  other 401 is one, read with `AccessDenied::of`. `KeyRefused::of` reads 403s,
+  including `Key is not active: agreement is not signed`, which monobank staff
+  described in the API developer chat (December 2026): since 2026-12-05 a key of a
+  provider who has not signed the new agreement is refused although its application
+  shows `Approved`, and signing it revives the key. Reads (settings, access status,
+  client info, statements, registration status, signature status) are `Safe`;
+  everything that changes something is `Never`. The statement stream is personal's,
+  with no pacing by default (no documented limit). The company webhook is personal's
+  receiver re-exported (same body and signature; the bank's test when it is set is a
+  POST without a body). The monoКЕП callback is parsed only: monobank staff said in
+  the developer chat on 2026-12-14 that it carries no `X-Key-Id`/`X-Sign` (the spec
+  `v261113` says it does), so it is unauthenticated and the docs say to confirm with
+  `GET /personal/signature/status`. Five new endpoints of `v261113`.
 - **business**: all 27 calls of spec `1.0.2`. Idempotency (maintainer, 2026-12-17): an
   `IdempotencyKey` is required only on the three operations whose spec declares
   `idempotency-key`: `POST /ext/v1/payment/prepare` (any 3 to 256 characters),
