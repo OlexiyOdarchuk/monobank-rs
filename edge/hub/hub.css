@@ -1,9 +1,14 @@
 /*
- * The hub at monobank.ishawyha.dev: the page that leads to the Rust and the Go site.
- * Colours and fonts are those of the sites (site/theme/tokens.css): warm paper, the ink of
- * the pictures, Ferris orange for Rust, the gopher's blue for Go. The text colours of the
- * accents are the readable variants tokens.css derives, written out here as plain hex.
- * Every text colour keeps at least 4.5:1 on the background it sits on.
+ * The hub at monobank.ishawyha.dev: one screen that leads to the Rust and the Go site.
+ *
+ * Tokens are the docs' (site/theme/tokens.css and starlight.css): warm paper and the
+ * card's black, the system type stack, Ferris orange for Rust and the gopher's blue for
+ * Go. The readable text variants of the two accents are written out as hex; every text
+ * colour keeps at least 4.5:1 on what it sits on, in both themes.
+ *
+ * The composition: the picture of the pass spans the page, and each SDK's card stands
+ * under its own character (Ferris on the left, the gopher on the right), so the picture
+ * is the header of the two choices.
  */
 
 :root {
@@ -11,7 +16,7 @@
 
   --rust: #f74c00;
   --go: #61e0ee;
-  --plate: #fbf9f5;
+  --card: #141619;
 
   --bg: #fbf9f5;
   --bg-raised: #f4f1ea;
@@ -21,10 +26,23 @@
   --text-soft: #545a62;
   --rust-text: #ad411e;
   --go-text: #006e7c;
-  --focus: #14171b;
+  --chip-bg: #141619;
+  --chip-text: #f4f1ea;
+  --chip-soft: #a2a6ac;
+  --chip-border: #141619;
+  --ink-lines: #1e2329;
+  /* The mono card in the picture: black on paper, white on the dark page (the bank
+     issues both). */
+  --card-face: #141619;
+  --card-edge: #3a4048;
+  --card-ink: #ffffff;
+  --lift: 0 18px 40px -24px rgb(20 22 25 / 0.45);
 
   --font: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', 'Helvetica Neue', Arial, sans-serif;
   --font-mono: ui-monospace, 'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+
+  --page: 70rem;
+  --gutter: clamp(1.25rem, 4vw, 2.5rem);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -37,7 +55,14 @@
     --text-soft: #a2a6ac;
     --rust-text: #ff7e57;
     --go-text: #61e0ee;
-    --focus: #f4f1ea;
+    --chip-bg: #101215;
+    --chip-border: #2b2f35;
+    /* The flight path is drawn in ink for paper; on the dark page it would vanish. */
+    --ink-lines: #6d737a;
+    --card-face: #f7f5f0;
+    --card-edge: #d3d0c8;
+    --card-ink: #141619;
+    --lift: 0 18px 40px -24px rgb(0 0 0 / 0.8);
   }
 }
 
@@ -54,6 +79,10 @@ html {
 
 body {
   margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
   background: var(--bg);
   color: var(--text);
   font-family: var(--font);
@@ -69,61 +98,180 @@ a {
 }
 
 :focus-visible {
-  outline: 2px solid var(--focus);
+  outline: 2px solid var(--text-strong);
   outline-offset: 3px;
-  border-radius: 0.25rem;
 }
 
 ::selection {
   background: color-mix(in srgb, var(--rust) 28%, transparent);
 }
 
-.page {
-  max-width: 62rem;
+.wrap {
+  width: 100%;
+  max-width: calc(var(--page) + 2 * var(--gutter));
   margin: 0 auto;
-  padding: 1rem 1.25rem 2.5rem;
+  padding: 0 var(--gutter);
 }
 
-/* --- Top line: where you are, and the other language ------------------------------ */
+/* --- Header: the mark, the language, GitHub --------------------------------------- */
 
-.top {
+.bar {
   display: flex;
-  justify-content: space-between;
   align-items: center;
+  justify-content: space-between;
   gap: 1rem;
-  min-height: 2.75rem;
-  font-size: 0.9375rem;
+  min-height: 4.25rem;
+  border-bottom: 1px solid var(--hairline);
 }
 
-.top .where {
-  font-family: var(--font-mono);
-  font-size: 0.875rem;
+.mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 2.75rem;
+  color: var(--text-strong);
+  font-size: 1.0625rem;
+  font-weight: 750;
+  letter-spacing: -0.015em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+/* Ferris and the gopher, as on the two sites' headers. */
+.couriers {
+  display: inline-flex;
+  align-items: center;
+}
+
+.couriers img {
+  display: block;
+  width: auto;
+  height: 1.75rem;
+}
+
+.couriers img + img {
+  margin-left: 0.125rem;
+}
+
+/* The icons' ink motion lines vanish on the dark header: a light plate, as the docs do. */
+@media (prefers-color-scheme: dark) {
+  .couriers {
+    padding: 0.125rem 0.25rem;
+    border-radius: 0.5rem;
+    background: #fbf9f5;
+  }
+}
+
+.tools {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+/* The language switch: the same pill as the docs' Rust | Go switch. */
+.langs {
+  display: inline-flex;
+  padding: 3px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--bg-raised);
+  font-size: 0.8125rem;
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: 0.02em;
+}
+
+.langs > * {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  padding: 0 0.8rem;
+  border-radius: 999px;
+  color: var(--text-soft);
+  text-decoration: none;
+}
+
+/* A thumb-sized target around the small segment. */
+.langs a::after {
+  content: '';
+  position: absolute;
+  inset: -6px -2px;
+}
+
+.langs [aria-current] {
+  background: var(--text-strong);
+  color: var(--bg);
+}
+
+.langs a:hover {
+  color: var(--text-strong);
+}
+
+.github {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  margin-right: -0.6rem;
+  border-radius: 999px;
   color: var(--text-soft);
 }
 
-.top .lang {
-  padding: 0.5rem 0.75rem;
-  margin-right: -0.75rem;
-  color: var(--text);
-  text-decoration: underline;
-  text-decoration-color: var(--hairline);
-  text-underline-offset: 0.25em;
-}
-
-.top .lang:hover {
+.github:hover {
   color: var(--text-strong);
-  text-decoration-color: currentColor;
 }
 
-/* --- The picture ------------------------------------------------------------------ */
+.github svg {
+  width: 1.375rem;
+  height: 1.375rem;
+  fill: currentColor;
+}
 
-/* The pictures are drawn in dark ink, so they always sit on paper; in the dark theme the
-   paper becomes a plate. */
+/* --- Heading ----------------------------------------------------------------------- */
+
+main {
+  flex: 1;
+}
+
+.head {
+  max-width: 66rem;
+  margin: clamp(1.75rem, 4vh, 3rem) auto 0;
+  text-align: center;
+}
+
+h1 {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: clamp(2.125rem, 1.2rem + 2.8vw, 3.5rem);
+  font-weight: 800;
+  line-height: 1.04;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+
+.lead {
+  max-width: 36rem;
+  margin: 1rem auto 0;
+  color: var(--text-soft);
+  font-size: clamp(1.0625rem, 1rem + 0.35vw, 1.1875rem);
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+/* --- The picture and the two choices under it ------------------------------------ */
+
+.stage {
+  max-width: 66rem;
+  margin: clamp(0.5rem, 2vh, 1.5rem) auto 0;
+}
+
 .art {
-  margin: 1rem 0 0;
-  padding: clamp(0.5rem, 2vw, 1.25rem) clamp(0.5rem, 3vw, 2rem);
-  background: var(--plate);
-  border-radius: 1.25rem;
+  max-width: 54rem;
+  margin: 0 auto;
+  /* Ferris's claw touches the picture's left edge: keep a little air on that side. */
+  padding-left: 1.5%;
 }
 
 .art svg {
@@ -132,68 +280,54 @@ a {
   height: auto;
 }
 
-@media (prefers-color-scheme: light) {
-  .art {
-    padding-left: 0;
-    padding-right: 0;
-  }
+.art path[stroke='#1E2329'] {
+  stroke: var(--ink-lines);
 }
 
-/* --- Heading ---------------------------------------------------------------------- */
-
-.intro {
-  margin: clamp(1.25rem, 4vw, 2.25rem) 0 0;
-  max-width: 44rem;
+.art rect[fill='#141619'] {
+  fill: var(--card-face);
+  stroke: var(--card-edge);
 }
 
-h1 {
-  margin: 0;
-  color: var(--text-strong);
-  font-size: clamp(2rem, 1.4rem + 3vw, 3.25rem);
-  font-weight: 800;
-  line-height: 1.08;
-  letter-spacing: -0.025em;
-  text-wrap: balance;
+.art text {
+  fill: var(--card-ink);
 }
 
-.lead {
-  margin: 0.9rem 0 0;
-  font-size: clamp(1.0625rem, 1rem + 0.4vw, 1.1875rem);
-  color: var(--text);
-  text-wrap: pretty;
+.art path[stroke='#fff'] {
+  stroke: var(--card-ink);
 }
-
-/* --- The two choices -------------------------------------------------------------- */
 
 .choices {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
-  margin: 2rem 0 0;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 
-@media (min-width: 44rem) {
+@media (min-width: 46rem) {
   .choices {
-    grid-template-columns: 1fr 1fr;
-    gap: 1.25rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: clamp(1.25rem, 3vw, 2.5rem);
+    /* Tuck the cards up under the characters' feet. */
+    margin-top: -1.25rem;
   }
 }
 
 .choice {
   --accent: var(--rust);
   --accent-text: var(--rust-text);
+  position: relative;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   height: 100%;
-  padding: 1.25rem 1.25rem 1.1rem;
+  padding: 1.25rem 1.375rem 1.125rem;
   border: 1px solid var(--hairline);
-  border-top: 0.375rem solid var(--accent);
-  border-radius: 0.875rem;
+  border-radius: 1rem;
   background: var(--bg-raised);
-  text-decoration: none;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition: transform 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
 }
 
 .choice.go {
@@ -201,29 +335,34 @@ h1 {
   --accent-text: var(--go-text);
 }
 
-.choice:hover {
+.choice:hover,
+.choice:focus-within {
   border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 7%, var(--bg-raised));
+  box-shadow: var(--lift);
+  transform: translateY(-3px);
 }
 
 .choice h2 {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
   margin: 0;
-  color: var(--text-strong);
-  font-size: clamp(1.375rem, 1.2rem + 0.8vw, 1.625rem);
-  font-weight: 750;
-  line-height: 1.2;
-  letter-spacing: -0.015em;
+  line-height: 1.1;
 }
 
-.choice h2 .lang-name {
+.choice .language {
   color: var(--accent-text);
+  font-size: clamp(1.75rem, 1.4rem + 1.2vw, 2.25rem);
+  font-weight: 800;
+  letter-spacing: -0.03em;
 }
 
-.choice h2 .pkg {
+.choice .package {
+  color: var(--text-strong);
   font-family: var(--font-mono);
-  font-size: 0.86em;
-  font-weight: 650;
-  letter-spacing: -0.01em;
+  font-size: 1rem;
+  font-weight: 600;
 }
 
 .choice p {
@@ -231,39 +370,126 @@ h1 {
   color: var(--text);
 }
 
-.choice .go-to {
+.choice p code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+
+/* The install line: a dark chip like the docs' code blocks. */
+.install {
+  margin: 0 0 1rem;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--chip-border);
+  border-radius: 0.5rem;
+  background: var(--chip-bg);
+  color: var(--chip-text);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.install code {
+  font: inherit;
+  /* A long command breaks only where the page allows it (<wbr> after a slash). */
+  overflow-wrap: break-word;
+}
+
+.install .nowrap {
+  white-space: nowrap;
+}
+
+.install code::before {
+  content: '$ ';
+  color: var(--chip-soft);
+  user-select: none;
+}
+
+/* Open the docs (the card's link) and copy the command, on one line. */
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
   margin-top: auto;
+}
+
+/* The whole card is the link: the link's box is stretched over it. */
+.choice .open {
   color: var(--accent-text);
   font-weight: 650;
+  text-decoration: none;
 }
 
-.choice .go-to::after {
-  content: ' →';
+.choice .open::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
 }
 
-.choice:hover .go-to {
+.choice .open:focus-visible {
+  outline: none;
+}
+
+.choice .open:focus-visible::after {
+  outline: 2px solid var(--text-strong);
+  outline-offset: 3px;
+}
+
+.choice:hover .open {
   text-decoration: underline;
-  text-underline-offset: 0.2em;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.25em;
+}
+
+/* Above the stretched link, so it copies instead of opening the docs. */
+.copy {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  min-height: 2.75rem;
+  margin: -0.5rem -0.5rem -0.5rem 0;
+  padding: 0 0.75rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--text-soft);
+  font: 600 0.875rem/1 var(--font);
+  cursor: pointer;
+}
+
+.copy:hover {
+  background: var(--bg);
+  color: var(--text-strong);
+}
+
+.copy:focus-visible {
+  outline: 2px solid var(--text-strong);
+  outline-offset: 0;
 }
 
 /* --- Footer ----------------------------------------------------------------------- */
 
 footer {
-  margin-top: 3rem;
-  padding-top: 1.25rem;
+  margin-top: clamp(2.5rem, 6vh, 4rem);
   border-top: 1px solid var(--hairline);
   color: var(--text-soft);
   font-size: 0.875rem;
-  line-height: 1.6;
+  line-height: 1.55;
+}
+
+footer .wrap {
+  padding-top: 1.125rem;
+  padding-bottom: 1.5rem;
 }
 
 footer p {
-  margin: 0 0 0.5rem;
+  margin: 0;
 }
 
-footer .unofficial {
-  color: var(--text);
-  font-weight: 600;
+footer .credits {
+  margin-top: 0.375rem;
+  font-size: 0.8125rem;
 }
 
 footer a {
@@ -275,8 +501,75 @@ footer a:hover {
   color: var(--text-strong);
 }
 
+/* --- Small screens ---------------------------------------------------------------- */
+
+@media (max-width: 30rem) {
+  /* The header holds the icons, the language switch and GitHub; the name is still read
+     aloud. The docs do the same on a phone. */
+  .mark-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .head {
+    text-align: left;
+  }
+
+  .lead {
+    margin-left: 0;
+  }
+
+  .stage {
+    margin-top: 1rem;
+  }
+
+  /* Short labels ("Docs", "Copy") so that both actions keep one line each. */
+  .choice .long {
+    display: none;
+  }
+
+  .choice .short {
+    display: inline;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .choice {
     transition: none;
   }
+
+  .choice:hover,
+  .choice:focus-within {
+    transform: none;
+  }
+}
+
+.short {
+  display: none;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* The 404 page: the heading and two lines of links, nothing else. */
+.missing {
+  margin-top: clamp(3rem, 12vh, 7rem);
+}
+
+.missing a {
+  color: var(--text-strong);
+  text-underline-offset: 0.2em;
 }

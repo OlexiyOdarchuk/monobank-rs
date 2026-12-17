@@ -65,7 +65,6 @@ const SECURITY_HEADERS = {
   'referrer-policy': 'strict-origin-when-cross-origin',
   'permissions-policy': [
     'accelerometer=()',
-    'browsing-topics=()',
     'camera=()',
     'display-capture=()',
     'geolocation=()',

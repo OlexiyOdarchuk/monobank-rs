@@ -8,10 +8,10 @@ import { fileURLToPath } from 'node:url';
 
 const edge = join(dirname(fileURLToPath(import.meta.url)), '..');
 const hub = join(edge, 'hub');
-const svg = readFileSync(join(edge, '..', 'assets', 'brand', 'passing-go.svg'), 'utf8').trim();
+const svg = readFileSync(join(edge, '..', 'assets', 'brand', 'passing-air.svg'), 'utf8').trim();
 
 const pages = [
-  { file: 'index.html', lang: 'uk', url: 'https://monobank.ishawyha.dev/', og: 'og-pair-uk.png', docs: '', unofficial: 'Неофіційні проєкти, не пов’язані з monobank.' },
+  { file: 'index.html', lang: 'uk', url: 'https://monobank.ishawyha.dev/', og: 'og-pair-uk.png', docs: '', unofficial: 'Неофіційні SDK, не пов’язані з monobank.' },
   { file: 'en/index.html', lang: 'en', url: 'https://monobank.ishawyha.dev/en/', og: 'og-pair-en.png', docs: 'en/', unofficial: 'Unofficial, not affiliated with monobank.' },
 ];
 
@@ -25,7 +25,7 @@ for (const p of pages) {
     const html = readFileSync(join(hub, p.file), 'utf8');
 
     test('holds the approved picture, unchanged (node scripts/inline-art.mjs)', () => {
-      assert.ok(html.includes(svg), 'assets/brand/passing-go.svg is not pasted as it is');
+      assert.ok(html.includes(svg), 'assets/brand/passing-air.svg is not pasted as it is');
     });
 
     test('language, canonical and hreflang', () => {
@@ -62,9 +62,11 @@ for (const p of pages) {
 
     test('links to both sites and says it is unofficial', () => {
       // Each language opens the sites in the same language: Ukrainian at their root,
-      // English under en/.
-      assert.ok(html.includes(`<a class="choice rust" href="/rust/${p.docs}">`));
-      assert.ok(html.includes(`<a class="choice go" href="/go/${p.docs}">`));
+      // English under en/. The link is stretched over its whole card.
+      assert.ok(html.includes(`<a class="open" href="/rust/${p.docs}">`));
+      assert.ok(html.includes(`<a class="open" href="/go/${p.docs}">`));
+      assert.ok(html.includes('<code>cargo add monobank</code>'));
+      assert.ok(html.includes('<code>go get github.com/<wbr>OlexiyOdarchuk/<wbr><span class="nowrap">go-monobank-sdk/v2</span></code>'));
       assert.ok(html.includes(p.unofficial));
     });
 
@@ -74,6 +76,14 @@ for (const p of pages) {
         if (path === '/' || path.startsWith('/rust/') || path.startsWith('/go/') || path === '/en/') continue;
         assert.ok(existsSync(join(hub, path)), path);
       }
+    });
+
+    test('the language switch names this page as current and links the other', () => {
+      const nav = attr(html, /<nav class="langs"[^>]*>([\s\S]*?)<\/nav>/);
+      const other = p.lang === 'uk' ? { href: '/en/', lang: 'en' } : { href: '/', lang: 'uk' };
+      assert.match(nav, /<span aria-current="page"/);
+      assert.ok(nav.includes(`<a href="${other.href}" hreflang="${other.lang}"`));
+      assert.ok(nav.indexOf('УКР') < nav.indexOf('EN'), 'УКР comes first on both pages');
     });
 
     test('loads nothing from other hosts', () => {
