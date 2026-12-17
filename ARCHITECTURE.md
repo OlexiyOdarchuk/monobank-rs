@@ -169,6 +169,7 @@ its breaking release would be ours too. So the public API names only crates that
 | `futures-core` 0.3 | `Stream` of the paginators | 0.x, but the ecosystem's stream trait, unchanged since 2019; there is no 1.x to use instead. |
 | `axum` 0.8 | `Router`, `IntoResponse`, only with the `axum` feature | Opt-in; the feature is what the user asks for. |
 | `k256` 0.14 | `PublicKey` of the personal webhook key and the corporate signing key | 0.x and public today; whether to hide it before 1.0 is open. |
+| `laravel-rust` 0.4 (`laravel`) | `monobank-laravel` only: `ServiceProvider`, `Inject`, `Router`, `Config` | It is a package for laravel-rust, and its own version line follows laravel-rust's minor, so a laravel-rust break is a new minor of `monobank-laravel`, not of the SDK. It names no reqwest type. |
 
 reqwest is 0.x, so it is not public: `Error::Transport` holds `TransportError` (opaque,
 `#[non_exhaustive]`, with `is_timeout`, `is_connect`, `is_request`, `is_body`; reqwest's

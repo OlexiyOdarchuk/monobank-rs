@@ -40,6 +40,11 @@ ALLOWED = {
     "k256",
 }
 
+# Crates one of our crates may name on top of ALLOWED. monobank-laravel is a package for
+# laravel-rust (`laravel`): its traits and types are its API, and its version follows
+# laravel-rust's minor (crates/monobank-laravel/Cargo.toml).
+ALLOWED_IN = {"monobank-laravel": {"laravel"}}
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # Paths the public API must name: if the walk finds none of them, the JSON format has
@@ -156,7 +161,9 @@ def main():
             print(f"{crate}: {', '.join(names)}")
         bad = sorted(
             (name, what) for name, what in found
-            if name is not None and name not in ALLOWED and not name.startswith("monobank"))
+            if name is not None
+            and name not in ALLOWED | ALLOWED_IN.get(crate, set())
+            and not name.startswith("monobank"))
         if bad:
             failed = True
             print(f"{crate}: the public API names crates outside the allowed list:")
