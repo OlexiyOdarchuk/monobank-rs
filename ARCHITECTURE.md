@@ -942,6 +942,29 @@ route" error means unmounted.
   it takes for proxies or VPS, so there the receiver's key fetch fails and webhooks
   get 503; no webhook for `expired`, and after the 2026-11-25 key change the bank's
   repeated deliveries were signed with the new key.
+  Test mode (`plans/acquiring-test-mode.md`, #105): `Client::builder(token).mode(Mode::Test)`
+  declares that the token is a test token (from api.monobank.ua); `client.mode()` reads it
+  back, `Mode::Production` is the default. The SDK cannot see the difference (nothing in
+  the API marks a test merchant, and it does not guess from the token's length), so
+  nothing on the wire changes: the same request goes out byte for byte in both modes. The
+  mode is kept visible: `Debug` of the client and the builder shows `mode`, and every
+  call runs in a `monobank.acquiring` span with a `mode` field (production or test),
+  the parent of the transport's `monobank.request` span, so `monobank-core` needed no
+  change. Never the token. A test client refuses with `Error::InvalidRequest`, before
+  any other check and before sending, `split_receivers`, `split_receiver`, and
+  `create_invoice`, `payment_direct` and `wallet_payment` when a line of
+  `basketOrder` has a `split_receiver` (a blank id counts: it would be sent), unless
+  the builder says `allow_split_on_test_token()` (any order of the two calls), and
+  `receipt` and `send_receipt`, with no opt-out. The guards live in
+  `monobank-acquiring/src/mode.rs`; the texts (what was refused and why, then
+  `To test this: ...` and the guide link with `#split-payments` or `#receipts`) are the
+  plan's. `sync_payment` is not guarded: its request has no basket, so it cannot name a
+  split receiver (go-monobank-sdk's `SyncPayment` takes a `MerchantPaymInfo` and is
+  guarded). `cancel_invoice` and `finalize_invoice` with split `items` are not guarded
+  either: they act on an invoice that exists already. A production client has no
+  guards. Live tests (`tests/live.rs`) read `MONO_ACQUIRING_TEST_TOKEN` and build a test
+  client; `live_receipt` is the one that reads `MONO_ACQUIRING_TOKEN`, takes a real
+  payment of 1 UAH and refunds it, and needs `MONO_ALLOW_REFUND=yes-refund-real-money`.
   An amount never means "all" by being 0: a full refund is `CancelRequest::full`, and a
   partial refund, a hold capture, a POS refund or a subscription refund of 0 or less is
   refused before sending. `GET invoice/receipt` with `email` is never repeated (each
@@ -1021,8 +1044,11 @@ route" error means unmounted.
 - Cross-language vectors: the Go SDK (available locally) produces signatures, key ids,
   HMACs and decoded examples; the Rust tests pin them.
 - Webhook receivers: valid, forged, rotated key, duplicate, oversized, stale.
-- Live tests behind `#[ignore]` and env vars (`MONO_TOKEN`, `MONO_ACQUIRING_TOKEN`;
-  Open Banking: `MONO_OB_CERT`, `MONO_OB_KEY`, `MONO_OB_PSU_IP`),
+- Live tests behind `#[ignore]` and env vars (`MONO_TOKEN`; acquiring:
+  `MONO_ACQUIRING_TEST_TOKEN`, a test token, with the client in `Mode::Test`, and
+  `MONO_ACQUIRING_TOKEN` only for `live_receipt`, which also needs the opt-in
+  `MONO_ALLOW_REFUND=yes-refund-real-money` because it takes a real payment and refunds
+  it; Open Banking: `MONO_OB_CERT`, `MONO_OB_KEY`, `MONO_OB_PSU_IP`),
   run by hand; never in CI, never committed.
 - Fuzz targets for webhook parsing/verification (later issue).
 

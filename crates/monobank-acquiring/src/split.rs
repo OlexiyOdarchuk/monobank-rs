@@ -97,17 +97,23 @@ impl Client {
     /// Only for a merchant whose split scheme is set up. Retried after a temporary
     /// failure (it only reads).
     ///
+    /// A client in [`Mode::Test`](crate::Mode::Test) refuses this call, as one call can
+    /// switch split mode on for a test token for good; see [`Mode`](crate::Mode).
+    ///
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 429
     ///   `TMR`; 500 `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token cannot be
-    ///   sent; nothing was sent.
+    ///   sent, or the client is in test mode and did not opt out with
+    ///   [`allow_split_on_test_token`](crate::ClientBuilder::allow_split_on_test_token);
+    ///   nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/split-receiver/list")]
     pub async fn split_receivers(&self) -> Result<Vec<SplitReceiver>> {
+        self.guard_split("split_receivers")?;
         Ok(self
             .send::<ListBody<SplitReceiver>>(ApiRequest::get(LIST))
             .await?
@@ -121,17 +127,24 @@ impl Client {
     ///
     /// Retried after a temporary failure (it only reads).
     ///
+    /// A client in [`Mode::Test`](crate::Mode::Test) refuses this call too, although
+    /// only the list call and split invoices are reported to switch split mode on; see
+    /// [`Mode`](crate::Mode).
+    ///
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
     ///   `NOT_FOUND`; 429 `TMR`; 500 `INTERNAL_ERROR`.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `receiver` is blank;
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `receiver` is blank,
+    ///   or the client is in test mode and did not opt out with
+    ///   [`allow_split_on_test_token`](crate::ClientBuilder::allow_split_on_test_token);
     ///   nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/split-receiver/get-by-id")]
     pub async fn split_receiver(&self, receiver: &SplitReceiverId) -> Result<SplitReceiverDetails> {
+        self.guard_split("split_receiver")?;
         require_id(receiver.as_str(), "the split receiver id is empty")?;
         let api = ApiRequest::get(BY_ID).query("splitReceiverId", receiver.as_str());
         self.send(api).await

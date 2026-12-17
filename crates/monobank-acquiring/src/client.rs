@@ -8,6 +8,9 @@ use monobank_core::{
     ApiRequest, Error, InvalidRequest, Result, Secret, TokenAuth, Transport, TransportBuilder,
 };
 use serde::de::DeserializeOwned;
+use tracing::Instrument;
+
+use crate::mode::Mode;
 
 /// Where the acquiring API lives (`servers` of the spec).
 pub(crate) const API_BASE_URL: &str = "https://api.monobank.ua";
@@ -25,7 +28,9 @@ const X_CMS_VERSION: HeaderName = HeaderName::from_static("x-cms-version");
 /// Split payments on the test token cannot be switched off: once split mode is on,
 /// every later invoice needs `basketOrder`, and making a new test token does not reset
 /// it (reported by several developers in monobank's developer chat; noted
-/// 2026-12-17). Try split payments on a test token you can spare.
+/// 2026-12-17). The SDK cannot tell a test token from a production one, so you declare
+/// it: `Client::builder(token).mode(Mode::Test)` makes a client that refuses the split
+/// calls and the receipt calls before sending them (see [`Mode`]).
 ///
 /// `new` never fails and does no I/O; `builder` changes the defaults (see
 /// [`ClientBuilder`]). Cheap to clone: clones share the connection pool and the rate
@@ -53,6 +58,9 @@ struct Inner {
     transport: Transport,
     auth: TokenAuth,
     cms: Option<(HeaderValue, Option<HeaderValue>)>,
+    mode: Mode,
+    /// Whether a test client may send the split calls it would otherwise refuse.
+    split_on_test_token: bool,
 }
 
 impl fmt::Debug for Client {
@@ -62,6 +70,8 @@ impl fmt::Debug for Client {
             .field("transport", &self.inner.transport)
             .field("auth", &self.inner.auth)
             .field("cms", &self.inner.cms.is_some())
+            .field("mode", &self.inner.mode)
+            .field("split_on_test_token", &self.inner.split_on_test_token)
             .finish()
     }
 }
@@ -80,6 +90,8 @@ impl Client {
                 transport: Transport::new(API_BASE_URL),
                 auth: TokenAuth::new(token.into()),
                 cms: None,
+                mode: Mode::Production,
+                split_on_test_token: false,
             }),
         }
     }
@@ -103,21 +115,51 @@ impl Client {
             transport: Transport::builder(API_BASE_URL),
             token: token.into(),
             cms: None,
+            mode: Mode::Production,
+            split_on_test_token: false,
         }
     }
 
     /// Sends `request` and decodes the answer.
     pub(crate) async fn send<T: DeserializeOwned>(&self, request: ApiRequest) -> Result<T> {
         let inner = &*self.inner;
-        Ok(inner.transport.execute(request, &inner.auth).await?.body)
+        let call = inner.transport.execute(request, &inner.auth);
+        Ok(call.instrument(self.span()).await?.body)
     }
 
     /// Sends `request` and ignores the body of a success: the calls whose answer the
     /// spec documents as empty.
     pub(crate) async fn send_empty(&self, request: ApiRequest) -> Result<()> {
         let inner = &*self.inner;
-        inner.transport.execute_bytes(request, &inner.auth).await?;
+        let call = inner.transport.execute_bytes(request, &inner.auth);
+        call.instrument(self.span()).await?;
         Ok(())
+    }
+
+    /// The span of one call, parent of the transport's `monobank.request`: it carries
+    /// the mode, so a log line of a test call says so. Nothing else, and never the token.
+    fn span(&self) -> tracing::Span {
+        tracing::info_span!("monobank.acquiring", mode = %self.inner.mode)
+    }
+
+    /// The mode the client was built with; [`Mode::Production`] unless
+    /// [`ClientBuilder::mode`] said otherwise. See [`Mode`] for what a test client
+    /// refuses.
+    ///
+    /// ```
+    /// use monobank_acquiring::{Client, Mode};
+    ///
+    /// assert_eq!(Client::new("token").mode(), Mode::Production);
+    /// ```
+    #[must_use]
+    pub fn mode(&self) -> Mode {
+        self.inner.mode
+    }
+
+    /// Whether a test client may send the split calls: it opted out with
+    /// [`ClientBuilder::allow_split_on_test_token`].
+    pub(crate) fn splits_allowed(&self) -> bool {
+        self.inner.split_on_test_token
     }
 
     /// Adds `X-Cms` and `X-Cms-Version`, if the client has them, to a call whose spec
@@ -143,6 +185,8 @@ pub struct ClientBuilder {
     transport: TransportBuilder,
     token: Secret,
     cms: Option<(String, String)>,
+    mode: Mode,
+    split_on_test_token: bool,
 }
 
 impl ClientBuilder {
@@ -159,6 +203,47 @@ impl ClientBuilder {
     #[doc(alias = "X-Cms-Version")]
     pub fn cms(mut self, name: impl Into<String>, version: impl Into<String>) -> Self {
         self.cms = Some((name.into(), version.into()));
+        self
+    }
+
+    /// Declares what kind of token this is: [`Mode::Test`] for a test token from
+    /// <https://api.monobank.ua/>. The default is [`Mode::Production`].
+    ///
+    /// Nothing changes on the wire: the bank tells a test payment from a real one by the
+    /// token alone, and the SDK cannot check your declaration. A test client refuses, before
+    /// sending, the split calls and the receipt calls, with
+    /// [`Error::InvalidRequest`]; see [`Mode`] for the list and the reasons. A
+    /// production token declared `Test` still moves real money.
+    ///
+    /// ```
+    /// use monobank_acquiring::{Client, Mode};
+    ///
+    /// # fn run() -> monobank_acquiring::Result<()> {
+    /// let client = Client::builder("test token").mode(Mode::Test).build()?;
+    /// assert_eq!(client.mode(), Mode::Test);
+    /// # Ok(())
+    /// # }
+    /// # run().unwrap();
+    /// ```
+    pub fn mode(mut self, mode: Mode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Lets a [`Mode::Test`] client send the split calls it refuses otherwise
+    /// ([`split_receivers`](Client::split_receivers),
+    /// [`split_receiver`](Client::split_receiver), and an invoice or payment whose basket
+    /// has a split receiver).
+    ///
+    /// Split mode cannot be switched off on a test token: after one split invoice, or one
+    /// call of `split-receiver/list`, every later invoice needs `basketOrder`, and a new
+    /// test token does not reset it (reported in monobank's developer chat; the bank
+    /// documents nothing). Use this only with a test token you can spare. It does not
+    /// allow [`receipt`](Client::receipt) or [`send_receipt`](Client::send_receipt), and
+    /// it changes nothing on a [`Mode::Production`] client, which refuses nothing.
+    /// The order of the builder calls does not matter.
+    pub fn allow_split_on_test_token(mut self) -> Self {
+        self.split_on_test_token = true;
         self
     }
 
@@ -183,6 +268,8 @@ impl ClientBuilder {
                 transport: self.transport.build()?,
                 auth: TokenAuth::new(self.token),
                 cms,
+                mode: self.mode,
+                split_on_test_token: self.split_on_test_token,
             }),
         })
     }

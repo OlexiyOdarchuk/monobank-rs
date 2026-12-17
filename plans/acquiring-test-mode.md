@@ -154,7 +154,8 @@ each with steps a reader can run:
   a signed `success` to the app's own receiver.
 - **Split payments** (`#split-payments`): why the guard exists. With the bank: a second
   test token you can spare, `.allow_split_on_test_token()`, and a short program to run
-  with `MONO_ACQUIRING_TEST_TOKEN=... cargo run --example acquiring_split_live`. Without
+  with `MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --example acquiring_split_live`
+  (the example is the facade's, and needs its `acquiring` feature). Without
   the bank: a testkit test that mounts `split-receiver/list` and an invoice with split
   lines, then sends a signed webhook, run with `cargo test`.
 - **Receipts** (`#receipts`): a testkit mock of `GET /api/merchant/invoice/receipt`; or
@@ -223,3 +224,24 @@ touches split.
 6. A refused call explains how to test it anyway and links the testing guide, with the
    wording in "Error messages"; the guide has matching sections with runnable steps in
    Ukrainian and English.
+
+## As built in Rust (#105, 2026-12-17)
+
+What the code does where this note left room, or where it differs:
+
+- `Mode` is in `monobank-acquiring/src/mode.rs` with the guards. `Debug` of the client and
+  the builder prints `mode: Test` (the derived form); each call runs in a
+  `monobank.acquiring` span with `mode = test` or `production`, the parent of the
+  transport's `monobank.request` span (so `monobank-core` did not change).
+- The guards run first, before any check of the arguments. A blank split receiver id on a
+  basket line counts as a split line (it would be sent).
+- `sync_payment` is not guarded in Rust: `SyncPaymentRequest` has no basket, so it cannot
+  carry a split receiver. go-monobank-sdk's `SyncPayment` takes a `MerchantPaymInfo` and is
+  guarded there. `cancel_invoice` and `finalize_invoice` with split `items` are not guarded
+  in either SDK: they act on an invoice that exists.
+- Live tests: `live_merchant_details_and_pubkey`, `live_invoice_create_status_remove` and
+  `live_lists` read `MONO_ACQUIRING_TEST_TOKEN` (the invoice has a basket without a split
+  line); `live_receipt` reads `MONO_ACQUIRING_TOKEN` and `MONO_ALLOW_REFUND`. Run the
+  first three with `-- --ignored --skip live_receipt`. `live_receipt` writes the payment
+  page to the stderr handle, which the test harness does not hold back, so it needs no
+  `--nocapture` (Go's needs `-v`).

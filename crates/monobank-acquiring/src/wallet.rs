@@ -246,13 +246,19 @@ impl Client {
     /// Sends the CMS headers if the client has them. Not retried: a repeat could charge
     /// twice. After [`Error::Transport`](crate::Error::Transport), read the invoice before trying again.
     ///
+    /// A client in [`Mode::Test`](crate::Mode::Test) refuses this call when a line of
+    /// the basket has a split receiver, unless it opted out with
+    /// [`allow_split_on_test_token`](crate::ClientBuilder::allow_split_on_test_token);
+    /// see [`Mode`](crate::Mode).
+    ///
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`, `TOKEN_NOT_FOUND`,
     ///   `EXTERNAL_ERROR` (Google Pay could not be decrypted); 403 `FORBIDDEN`; 429
     ///   `TMR`; 500 `INTERNAL_ERROR`.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token is blank or
-    ///   the amount is 0 or less; nothing was sent.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token is blank,
+    ///   the amount is 0 or less, or the client is in test mode and the basket has a
+    ///   split receiver; nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the card may have
     ///   been charged.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -261,6 +267,7 @@ impl Client {
     ///   moved; do not repeat, read the status.
     #[doc(alias = "/api/merchant/wallet/payment")]
     pub async fn wallet_payment(&self, request: &WalletPaymentRequest) -> Result<PaymentResult> {
+        self.guard_split_lines("wallet_payment", request.merchant_paym_info.as_ref())?;
         require_positive(request.amount.minor(), "the amount must be positive")?;
         let (mut card_token, mut g_token, mut a_token) = (None, None, None);
         match &request.source {

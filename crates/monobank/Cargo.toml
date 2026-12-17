@@ -85,6 +85,10 @@ name = "webhook_relay"
 required-features = ["personal"]
 
 [[example]]
+name = "acquiring_split_live"
+required-features = ["acquiring"]
+
+[[example]]
 name = "money"
 
 [package.metadata.docs.rs]
