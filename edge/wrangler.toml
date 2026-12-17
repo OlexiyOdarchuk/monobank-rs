@@ -8,7 +8,12 @@ compatibility_date = "2026-10-01"
 # documentation has one address.
 workers_dev = false
 preview_urls = false
-routes = [{ pattern = "monobank.ishawyha.dev", custom_domain = true }]
+# mono.ishawyha.dev is a short alias: the Worker answers every request there with a 301
+# to the same path on monobank.ishawyha.dev.
+routes = [
+  { pattern = "monobank.ishawyha.dev", custom_domain = true },
+  { pattern = "mono.ishawyha.dev", custom_domain = true },
+]
 
 # The hub (the page at / and /en/). The Worker runs first on every request so that every
 # response, the hub's included, gets the same security headers; it hands the hub's paths

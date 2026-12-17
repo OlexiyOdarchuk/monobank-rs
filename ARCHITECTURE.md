@@ -730,6 +730,9 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
 - The switch `GO_SITE_LIVE` (a variable in `edge/wrangler.toml`, `"false"` until the Go
   site is published) decides whether `/go/` is proxied or redirects to the Go repository's
   README, and whether robots.txt and llms.txt name the Go site.
+- `mono.ishawyha.dev` (maintainer, 2026-12-17) is a second custom domain of the same
+  Worker: every request there, whatever the method, gets a 301 to the same path and query on
+  `monobank.ishawyha.dev`, so nothing is served twice.
 - The maintainer deploys the Worker by hand from `edge/` with wrangler. CI runs only its
   tests (`.github/workflows/edge.yml`); no Cloudflare token or other secret is in either
   repository. Deploy, the Go switch and rollback: `edge/README.md`.

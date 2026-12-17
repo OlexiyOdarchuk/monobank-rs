@@ -13,6 +13,10 @@ every request to `https://monobank.ishawyha.dev`:
 | `/llms.txt` | A short index pointing at `/rust/llms.txt` (and `/go/llms.txt` when live). |
 | `/favicon.ico` | From `hub/`. |
 
+`mono.ishawyha.dev` is a short alias (2026-12-17): the same Worker answers every request
+there, whatever the method, with a 301 to the same path and query on
+`https://monobank.ishawyha.dev`. Nothing is served on the alias itself.
+
 Every response gets the same security headers (HSTS, `nosniff`, `Referrer-Policy`,
 `Permissions-Policy`, `X-Frame-Options: DENY` and a CSP that Starlight and Pagefind work
 under: inline scripts and styles, `'wasm-unsafe-eval'` for the search, everything else
@@ -54,9 +58,9 @@ wrangler deploy --dry-run    # checks the config, uploads nothing
 wrangler deploy
 ```
 
-On the first deploy wrangler attaches the custom domain: Cloudflare creates the DNS
-record for `monobank.ishawyha.dev` and its certificate. It refuses if a DNS record for
-that name already exists; delete that record first. `workers_dev` and preview URLs are off,
+On the first deploy wrangler attaches the two custom domains: Cloudflare creates the DNS
+records for `monobank.ishawyha.dev` and `mono.ishawyha.dev` and their certificates. It
+refuses if a DNS record for either name already exists; delete that record first. `workers_dev` and preview URLs are off,
 so the Worker has no other address.
 
 The Rust site must be published to GitHub Pages first (repository variable `DEPLOY_SITE`,

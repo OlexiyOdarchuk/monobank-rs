@@ -386,3 +386,34 @@ describe('addresses', () => {
     assert.match(robots, /Sitemap: https:\/\/monobank\.ishawyha\.dev\//);
   });
 });
+
+describe('the alias mono.ishawyha.dev', () => {
+  test('301 to the same path and query on monobank.ishawyha.dev', async () => {
+    for (const path of ['/', '/rust/x?y', '/rust/uk/guides/personal/rates/?q=1&lang=uk', '/en/', '/go/', '/robots.txt', '/llms.txt', '/favicon.ico']) {
+      const res = await worker.fetch(new Request(`https://mono.ishawyha.dev${path}`), env());
+      assert.equal(res.status, 301, path);
+      assert.equal(res.headers.get('location'), `https://monobank.ishawyha.dev${path}`, path);
+    }
+    assert.equal(calls.length, 0, 'nothing is fetched for the alias');
+  });
+
+  test('the method does not matter', async () => {
+    for (const method of ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS']) {
+      const res = await worker.fetch(new Request('https://mono.ishawyha.dev/rust/?a=1', { method }), env());
+      assert.equal(res.status, 301, method);
+      assert.equal(res.headers.get('location'), 'https://monobank.ishawyha.dev/rust/?a=1', method);
+    }
+  });
+
+  test('over http too, and with the security headers', async () => {
+    const res = await worker.fetch(new Request('http://mono.ishawyha.dev/go/en/'), env());
+    assert.equal(res.status, 301);
+    assert.equal(res.headers.get('location'), 'https://monobank.ishawyha.dev/go/en/');
+    assert.equal(res.headers.get('strict-transport-security'), 'max-age=31536000');
+  });
+
+  test('the alias does not leak into the real host\'s own redirects', async () => {
+    const res = await get('/rust');
+    assert.equal(res.headers.get('location'), `${HOST}/rust/`);
+  });
+});

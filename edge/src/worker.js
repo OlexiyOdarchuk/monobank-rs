@@ -5,6 +5,7 @@
 //               is "true"; until then a redirect to the Go repository's README
 //   /robots.txt, /llms.txt   written here, because only the root of a host can serve them
 //   everything else          the hub, static files from ./hub (Workers static assets)
+//   mono.ishawyha.dev/...    301 to the same path and query on monobank.ishawyha.dev
 //
 // Every response gets the same security headers. Plain JavaScript with no dependencies,
 // so `wrangler deploy` uploads this file as it is. Deployed by hand (edge/README.md).
@@ -15,6 +16,12 @@ const SECTIONS = {
 };
 
 const GO_README = 'https://github.com/OlexiyOdarchuk/go-monobank-sdk#readme';
+
+// Short names of the host (maintainer, 2026-12-17). Every request on one is sent, with its
+// path and query, to the real host: nothing is served twice, so search engines see one site.
+const ALIASES = {
+  'mono.ishawyha.dev': 'https://monobank.ishawyha.dev',
+};
 
 // Request headers that may go upstream. An allowlist, so cookies, Authorization and
 // whatever else a browser or a bot sends for this host never reach GitHub.
@@ -102,6 +109,10 @@ async function route(request, env) {
   // The host is served over HTTPS only (HSTS), so addresses written into redirects,
   // robots.txt and llms.txt are https whatever scheme reached the Worker.
   const origin = `https://${url.host}`;
+
+  // Before the method check: a POST to the alias gets the same answer as a GET.
+  const alias = ALIASES[url.hostname];
+  if (alias) return redirect(`${alias}${path}${url.search}`, 301);
 
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response('Method not allowed\n', {
