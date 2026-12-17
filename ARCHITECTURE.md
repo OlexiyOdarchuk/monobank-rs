@@ -617,12 +617,12 @@ Rust package (service provider, config section, webhook routes) is its own issue
   replaceable only explicitly with `key_client`), never derived from the client the
   webhook is set with, so a relay (plans/webhook-relay.md) cannot supply the key. The
   receiver only borrows the headers and body, so after verification they are still the
-  bank's exact bytes, `X-Sign` and `X-Key-Id`, for a relay to forward. `build()` returns
-  `Result` although nothing can fail yet, so the relay's checked options fit later. The
+  bank's exact bytes, `X-Sign` and `X-Key-Id`, for a relay to forward. The
   `axum` feature adds `into_router(handler)`: GET 200, POST `handle`, body limit set on
   the router. Every POST it answers with an error is logged with its kind only (`debug`
   for signature, body, in progress and shutting down; `warn` for key, deduper and
-  handler) and passed to the optional `ReceiverBuilder::on_rejected` hook. Each POST runs `handle` in `tokio::spawn`: when the bank hangs up after
+  handler) and passed once to the optional `ReceiverBuilder::on_rejected` hook (a panic in
+  it is caught with `catch_unwind` and logged; the answer stays as it was). Each POST runs `handle` in `tokio::spawn`: when the bank hangs up after
   5 s, axum drops the request future, and a handler dropped after the claim would
   leave its claim until the lease runs out. A panicking handler answers 500 and the
   claim is released by its token. The docs tell users of `handle` and `receive` in
@@ -683,8 +683,11 @@ Rust package (service provider, config section, webhook routes) is its own issue
   checked by the same `check` when the receiver is built; `is_disjoint` for the scope check of
   #56. Only the owner's accounts are relayed (maintainer, 2026-12-17): the account
   and jar ids of client-info, read with the `Source::Bank` client when an event names an
-  unknown account and the 60 s limit allows (one read at a time, 3 s at most; an error or a
-  throttled read means not relayed), plus `relay_accounts`; `relay_any_account` turns
+  unknown account and the 60 s limit allows (one read at a time, until 3 s after the
+  delivery arrived; an error or a throttled read means not relayed, still 200; the reads
+  share the token's client-info limit with the app; ids a read that started after their
+  event did not list are remembered as not the owner's, at most 1024), plus
+  `relay_accounts`; `relay_any_account` turns
   it off. Other accounts' events, and event types without an account, are processed and
   answered 200 but not relayed (`debug`, no ids); targets with neither a bank source, a
   list nor the opt-out do not build. `Source`'s `Debug` shows only the origin of a

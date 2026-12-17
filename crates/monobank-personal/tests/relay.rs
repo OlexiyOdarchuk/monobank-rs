@@ -34,10 +34,10 @@ fn key_one() -> SigningKey {
     SigningKey::from_slice(&(1..=32).collect::<Vec<u8>>()).unwrap()
 }
 
-/// A transaction of now, as the bank writes it: one line, its own spacing.
 /// The account of the events below: the relayed one.
 const ACCOUNT: &str = "kKGVoZuHWzqVoZuH";
 
+/// A transaction of now, as the bank writes it: one line, its own spacing.
 fn body(id: &str, amount: i64) -> String {
     body_at(id, amount, Timestamp::now().as_second())
 }

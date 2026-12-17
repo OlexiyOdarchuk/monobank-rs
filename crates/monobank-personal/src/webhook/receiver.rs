@@ -365,14 +365,17 @@ impl Receiver {
         Fut: Future<Output = std::result::Result<(), E>>,
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
     {
-        let Accepted::Fresh(event) = self.accepted_event(headers, body).await? else {
+        let arrived = Instant::now();
+        let Accepted::Fresh(event) = self.accepted_event(headers, body, arrived).await? else {
             return Ok(());
         };
         let Delivery::New(pending) = claim(&*self.inner.dedup, event, self.inner.lease).await?
         else {
             return Ok(());
         };
-        let pending = self.relay_or_release(headers, body, pending).await?;
+        let pending = self
+            .relay_or_release(headers, body, pending, arrived)
+            .await?;
         pending.handle(handler).await
     }
 
@@ -434,13 +437,15 @@ impl Receiver {
         headers: &HeaderMap,
         body: &[u8],
     ) -> std::result::Result<Delivery<Pending<WebhookEvent>, WebhookEvent>, WebhookError> {
-        let event = match self.accepted_event(headers, body).await? {
+        let arrived = Instant::now();
+        let event = match self.accepted_event(headers, body, arrived).await? {
             Accepted::Fresh(event) => event,
             Accepted::Stale(event) => return Ok(Delivery::Stale(event)),
         };
         match claim(Arc::clone(&self.inner.dedup), event, self.inner.lease).await? {
             Delivery::New(pending) => Ok(Delivery::New(
-                self.relay_or_release(headers, body, pending).await?,
+                self.relay_or_release(headers, body, pending, arrived)
+                    .await?,
             )),
             Delivery::Duplicate => Ok(Delivery::Duplicate),
         }
@@ -519,16 +524,17 @@ impl Receiver {
     }
 
     /// Everything before the deduper: shutdown, size, signature, parsing, and the age
-    /// check.
+    /// check. `arrived`: when the delivery came in.
     async fn accepted_event(
         &self,
         headers: &HeaderMap,
         body: &[u8],
+        arrived: Instant,
     ) -> std::result::Result<Accepted, WebhookError> {
         if self.inner.relay.is_shutting_down() {
             return Err(WebhookError::ShuttingDown);
         }
-        let event = self.verified_event(headers, body).await?;
+        let event = self.verified_event(headers, body, arrived).await?;
         if self.is_too_old(&event) {
             tracing::warn!(
                 "monobank: a webhook event older than max_event_age was ignored (a replay, \
@@ -572,11 +578,12 @@ impl Receiver {
         headers: &HeaderMap,
         body: &[u8],
         pending: Pending<WebhookEvent, D>,
+        arrived: Instant,
     ) -> std::result::Result<Pending<WebhookEvent, D>, WebhookError> {
         let relayed = self
             .inner
             .relay
-            .relay(headers, body, pending.event(), self.inner.lease)
+            .relay(headers, body, pending.event(), self.inner.lease, arrived)
             .await;
         match relayed {
             Ok(()) => Ok(pending),
@@ -598,13 +605,13 @@ impl Receiver {
         &self,
         headers: &HeaderMap,
         body: &[u8],
+        arrived: Instant,
     ) -> std::result::Result<WebhookEvent, WebhookError> {
         check_body_size(body, self.inner.max_body)?;
         // Before the key: a request that cannot verify must not cause a fetch.
         let x_sign = header(headers, "x-sign")?.ok_or(SignatureError::Missing)?;
         let x_sign = XSign::parse(x_sign)?;
         let key_id = header(headers, "x-key-id")?;
-        let arrived = Instant::now();
         let key = self.key(key_id).await?;
         if let Err(error) = x_sign.verify(&VerifyingKey::from(&key.key().key.public_key), body) {
             // Only the bank's current key is accepted (maintainer, 2026-12-16). A key
@@ -884,7 +891,11 @@ impl ReceiverBuilder {
     /// can cause, `warn` otherwise), naming the kind only, never the body, URL or ids.
     /// The error's `Display` carries none of them either.
     ///
-    /// The hook runs in the request's task; keep it quick and do not panic in it.
+    /// Called once per rejected request. Not called for axum's own 413 (a body over
+    /// [`max_body_bytes`](Self::max_body_bytes), refused before the receiver sees it),
+    /// nor for a panic outside your handler. The hook runs in the request's task: keep
+    /// it quick. A panic in it is caught and logged, and the answer stays as it was
+    /// (401 stays 401, not 500).
     #[cfg(feature = "axum")]
     pub fn on_rejected<F>(mut self, hook: F) -> Self
     where
@@ -1011,6 +1022,8 @@ impl ReceiverBuilder {
 
 #[cfg(feature = "axum")]
 mod with_axum {
+    use std::panic::AssertUnwindSafe;
+
     use axum::Router;
     use axum::body::Bytes;
     use axum::extract::DefaultBodyLimit;
@@ -1121,7 +1134,17 @@ mod with_axum {
                         if let Err(error) = &result {
                             rejected(error);
                             if let Some(hook) = &receiver.inner.on_rejected {
-                                hook(error);
+                                // A panicking hook must not change the answer: 401 stays
+                                // 401. AssertUnwindSafe: the hook only sees `error`, and
+                                // nothing of ours is used after a panic in it.
+                                let ran =
+                                    std::panic::catch_unwind(AssertUnwindSafe(|| hook(error)));
+                                if ran.is_err() {
+                                    tracing::warn!(
+                                        "monobank webhook: the on_rejected hook panicked; \
+                                         the answer is unchanged"
+                                    );
+                                }
                             }
                         }
                         result

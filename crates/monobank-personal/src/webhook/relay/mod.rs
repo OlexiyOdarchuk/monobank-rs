@@ -72,9 +72,21 @@
 //! [`relay_any_account`](super::ReceiverBuilder::relay_any_account) relays all of them.
 //! A receiver with targets and none of the three does not build.
 //!
-//! When the list cannot be read (client-info fails, or was read under a minute ago and
-//! the account is new), the event is not relayed. The first events of a brand-new
-//! account or jar can be missed that way; list ids you know with `relay_accounts`.
+//! When the list cannot be read, the event is not relayed, and it is still answered 200
+//! (an error answer could make the bank switch the webhook off), so the bank never
+//! delivers it again. Reads share the token's limit of one client-info call a minute:
+//! if your app read client-info less than a minute ago, the relay's read gets 429, the
+//! list stays empty, and for up to a minute **no** event is relayed, the owner's
+//! included. Later, a read under a minute after the last one is skipped, so the first
+//! events of a brand-new account or jar can be missed the same way. When no event may
+//! be missed, list the owner's ids with `relay_accounts` too: listed ids need no read.
+//! Give the source a [`Client`](crate::Client) of its own, not a clone that shares a
+//! rate limiter with your app: a read the relay stops waiting for (3 s after the
+//! delivery arrived) still holds the limiter's slot and delays your app's next call.
+//!
+//! An id a read did not list is remembered as someone else's (up to 1024 of them), so
+//! events of a shared card or a followed jar do not cause a read a minute. Several
+//! receivers built from one token each read client-info on their own.
 //!
 //! # Delivery
 //!
@@ -600,6 +612,7 @@ impl Relay {
         body: &[u8],
         event: &WebhookEvent,
         lease: Duration,
+        arrived: Instant,
     ) -> std::result::Result<(), WebhookError> {
         if self.targets.is_empty() {
             return Ok(());
@@ -623,7 +636,7 @@ impl Relay {
         let Some(x_sign) = headers.get("x-sign").cloned() else {
             return Ok(());
         };
-        if !self.accounts.allow(event).await {
+        if !self.accounts.allow(event, arrived).await {
             tracing::debug!(
                 "monobank relay: an event of an account outside the relayed accounts was \
                  processed but not relayed"

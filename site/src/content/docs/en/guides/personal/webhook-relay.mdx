@@ -43,9 +43,17 @@ with you, jars of others you follow. The relay passes on only:
 Events of any other account, and of event types the SDK does not know yet, still reach
 your closure and get 200; they are just not relayed. `relay_any_account()` relays them
 all. Without a bank source, a list or `relay_any_account()`, `build()` refuses the
-targets. When the list cannot be read (client-info fails, or was read under a minute ago
-and the account is new), the event is not relayed, so the first events of a brand-new
-jar can be missed: list ids you know.
+targets.
+
+The reads share your token's limit of one client-info call a minute. If your app read
+client-info less than a minute ago, the relay's read fails, and for up to a minute no
+event is relayed, yours included. Each such event is still answered 200 (an error could
+make the bank switch the webhook off), so it is never delivered again. A brand-new jar can
+be missed the same way. When no event may be missed, list your own ids with
+`relay_accounts` too: listed ids need no read. Give the source a `Client` of its own, not
+a clone that shares a rate limiter with your app. An id a read did not list is
+remembered as someone else's, so a shared card does not cause a read a minute. Several
+receivers built from one token each read client-info on their own.
 
 ## Handle the webhook as before
 

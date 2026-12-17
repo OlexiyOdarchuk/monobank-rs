@@ -132,7 +132,13 @@ async fn a_failing_target_is_tried_at_60_and_600_seconds_then_dropped() {
     );
     let start = Instant::now();
     relay
-        .relay(&signed_headers(), b"{}", &event("tx1"), LEASE)
+        .relay(
+            &signed_headers(),
+            b"{}",
+            &event("tx1"),
+            LEASE,
+            Instant::now(),
+        )
         .await
         .unwrap();
 
@@ -172,7 +178,13 @@ async fn answers_that_are_not_retried_are_tried_once() {
             &script,
         );
         relay
-            .relay(&signed_headers(), b"{}", &event("tx1"), LEASE)
+            .relay(
+                &signed_headers(),
+                b"{}",
+                &event("tx1"),
+                LEASE,
+                Instant::now(),
+            )
             .await
             .unwrap();
         settle(Duration::from_secs(2_000)).await;
@@ -208,7 +220,13 @@ async fn at_most_four_deliveries_are_in_flight_per_target() {
     );
     for n in 0..10 {
         relay
-            .relay(&signed_headers(), b"{}", &event(&format!("tx{n}")), LEASE)
+            .relay(
+                &signed_headers(),
+                b"{}",
+                &event(&format!("tx{n}")),
+                LEASE,
+                Instant::now(),
+            )
             .await
             .unwrap();
     }
@@ -285,7 +303,13 @@ async fn hops_go_up_by_one_and_stop_at_the_limit() {
         }
         let before = script.hops.lock().unwrap().len();
         relay
-            .relay(&headers, b"{}", &event(&format!("tx{n}")), LEASE)
+            .relay(
+                &headers,
+                b"{}",
+                &event(&format!("tx{n}")),
+                LEASE,
+                Instant::now(),
+            )
             .await
             .unwrap();
         settle(Duration::from_secs(1)).await;
@@ -327,7 +351,7 @@ async fn each_target_gets_what_its_filter_lets_through() {
     ];
     for event in &events {
         relay
-            .relay(&signed_headers(), b"{}", event, LEASE)
+            .relay(&signed_headers(), b"{}", event, LEASE, Instant::now())
             .await
             .unwrap();
     }
@@ -347,7 +371,13 @@ async fn an_event_is_queued_once_whatever_the_redeliveries() {
     );
     for _ in 0..3 {
         relay
-            .relay(&signed_headers(), b"{}", &event("tx1"), LEASE)
+            .relay(
+                &signed_headers(),
+                b"{}",
+                &event("tx1"),
+                LEASE,
+                Instant::now(),
+            )
             .await
             .unwrap();
     }
@@ -373,7 +403,13 @@ async fn an_event_no_target_wants_is_not_recorded() {
         Arc::<MemoryDeduper>::clone(&record),
     );
     relay
-        .relay(&signed_headers(), b"{}", &event("tx1"), LEASE)
+        .relay(
+            &signed_headers(),
+            b"{}",
+            &event("tx1"),
+            LEASE,
+            Instant::now(),
+        )
         .await
         .unwrap();
     assert!(record.is_empty());
@@ -388,7 +424,13 @@ async fn shutdown_waits_for_queued_deliveries_up_to_the_timeout() {
         &script,
     );
     relay
-        .relay(&signed_headers(), b"{}", &event("tx1"), LEASE)
+        .relay(
+            &signed_headers(),
+            b"{}",
+            &event("tx1"),
+            LEASE,
+            Instant::now(),
+        )
         .await
         .unwrap();
     let start = Instant::now();
@@ -397,7 +439,13 @@ async fn shutdown_waits_for_queued_deliveries_up_to_the_timeout() {
     assert_eq!(relay.targets()[0].delivered, 1);
     assert!(relay.is_shutting_down());
     let err = relay
-        .relay(&signed_headers(), b"{}", &event("tx2"), LEASE)
+        .relay(
+            &signed_headers(),
+            b"{}",
+            &event("tx2"),
+            LEASE,
+            Instant::now(),
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, WebhookError::ShuttingDown), "{err:?}");
@@ -406,7 +454,13 @@ async fn shutdown_waits_for_queued_deliveries_up_to_the_timeout() {
     let script = Script::new(Outcome::Retry(Failure::Timeout));
     let relay = relay_with(&script);
     relay
-        .relay(&signed_headers(), b"{}", &event("tx1"), LEASE)
+        .relay(
+            &signed_headers(),
+            b"{}",
+            &event("tx1"),
+            LEASE,
+            Instant::now(),
+        )
         .await
         .unwrap();
     settle(Duration::from_secs(1)).await;
@@ -455,7 +509,13 @@ fn a_task_whose_runtime_went_away_is_started_again() {
     let first = runtime();
     first.block_on(async {
         relay
-            .relay(&signed_headers(), b"{}", &event("tx1"), LEASE)
+            .relay(
+                &signed_headers(),
+                b"{}",
+                &event("tx1"),
+                LEASE,
+                Instant::now(),
+            )
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -464,7 +524,13 @@ fn a_task_whose_runtime_went_away_is_started_again() {
 
     runtime().block_on(async {
         relay
-            .relay(&signed_headers(), b"{}", &event("tx2"), LEASE)
+            .relay(
+                &signed_headers(),
+                b"{}",
+                &event("tx2"),
+                LEASE,
+                Instant::now(),
+            )
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -479,7 +545,7 @@ fn without_a_runtime_relaying_is_an_error_not_a_panic() {
     let relay = relay_with(&script);
     let headers = signed_headers();
     let event = event("tx1");
-    let mut call = pin!(relay.relay(&headers, b"{}", &event, LEASE));
+    let mut call = pin!(relay.relay(&headers, b"{}", &event, LEASE, Instant::now()));
     let Poll::Ready(result) = call.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
         panic!("it fails before waiting for anything");
     };
@@ -1028,7 +1094,13 @@ async fn a_slow_attempt_delays_its_retries_from_its_end() {
     );
     let start = Instant::now();
     relay
-        .relay(&signed_headers(), b"{}", &event("tx1"), LEASE)
+        .relay(
+            &signed_headers(),
+            b"{}",
+            &event("tx1"),
+            LEASE,
+            Instant::now(),
+        )
         .await
         .unwrap();
     settle(Duration::from_secs(2_000)).await;
@@ -1062,7 +1134,13 @@ async fn a_second_shutdown_waits_for_the_first_and_drops_nothing() {
     );
     for n in 0..8 {
         relay
-            .relay(&signed_headers(), b"{}", &event(&format!("tx{n}")), LEASE)
+            .relay(
+                &signed_headers(),
+                b"{}",
+                &event(&format!("tx{n}")),
+                LEASE,
+                Instant::now(),
+            )
             .await
             .unwrap();
     }
@@ -1098,7 +1176,13 @@ async fn a_delivery_past_the_stop_check_is_queued_before_shutdown_takes_the_queu
         let relay = Arc::clone(&relay);
         tokio::spawn(async move {
             relay
-                .relay(&signed_headers(), b"{}", &event("tx1"), LEASE)
+                .relay(
+                    &signed_headers(),
+                    b"{}",
+                    &event("tx1"),
+                    LEASE,
+                    Instant::now(),
+                )
                 .await
         })
     };
@@ -1118,7 +1202,13 @@ async fn a_delivery_past_the_stop_check_is_queued_before_shutdown_takes_the_queu
     }
     // After shutdown, nothing more gets in.
     let err = relay
-        .relay(&signed_headers(), b"{}", &event("tx2"), LEASE)
+        .relay(
+            &signed_headers(),
+            b"{}",
+            &event("tx2"),
+            LEASE,
+            Instant::now(),
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, WebhookError::ShuttingDown), "{err:?}");
@@ -1150,7 +1240,13 @@ async fn deliveries_racing_shutdown_on_many_threads_are_sent_or_refused() {
                         tokio::task::yield_now().await;
                     }
                     relay
-                        .relay(&signed_headers(), b"{}", &event(&format!("tx{n}")), LEASE)
+                        .relay(
+                            &signed_headers(),
+                            b"{}",
+                            &event(&format!("tx{n}")),
+                            LEASE,
+                            Instant::now(),
+                        )
                         .await
                 })
             })
@@ -1237,7 +1333,13 @@ async fn a_hung_record_does_not_hold_shutdown_past_its_timeout() {
         let relay = Arc::clone(&relay);
         tokio::spawn(async move {
             relay
-                .relay(&signed_headers(), b"{}", &event("tx1"), LEASE)
+                .relay(
+                    &signed_headers(),
+                    b"{}",
+                    &event("tx1"),
+                    LEASE,
+                    Instant::now(),
+                )
                 .await
         })
     };
