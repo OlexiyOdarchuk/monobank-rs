@@ -25,11 +25,26 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
 pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::Result<()> { .. }
 ```
 
-- **Config.** A `#[derive(Section)]` struct, every field optional: `MONOBANK_TOKEN`,
-  `MONOBANK_ACQUIRING_TOKEN`, `MONOBANK_BUSINESS_TOKEN`, `MONOBANK_INSTALLMENT_STORE_ID`
-  and `MONOBANK_INSTALLMENT_SECRET`. Fields hold `Secret`, so `Debug` stays masked; this
-  needs `impl FromStr for Secret` in `monobank-core` (`Section` parses through `FromStr`).
-- **Clients and receivers** as `app.singleton`s, only for the APIs whose config is set.
+- **Config** (names decided by the maintainer, 2026-12-17). A `#[derive(Section)]`
+  struct, every field optional, prefix `MONOBANK_`, one variable per API and credential,
+  so one app can use acquiring and the personal API (jars) side by side:
+
+  | API | Variables | Client built with |
+  |---|---|---|
+  | personal | `MONOBANK_PERSONAL_TOKEN` | `personal::Client::new(token)` (`X-Token`) |
+  | acquiring | `MONOBANK_ACQUIRING_TOKEN` | `acquiring::Client::new(token)` |
+  | business (corp-api) | `MONOBANK_BUSINESS_TOKEN` | `business::Client::new(token)` (`X-Token`) |
+  | installment | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `installment::Client::new(store_id, secret)` |
+  | corporate | `MONOBANK_CORPORATE_KEY_FILE` (PEM path) | `CorporateKey::from_pem_file`; no key id variable, `key_id()` computes it from the key, so a second variable could only disagree |
+  | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE` (QWAC PEM paths) | reserved: the crate is not written yet |
+
+  No variable falls back to another. The acquiring test token (from api.monobank.ua) is
+  the personal API token, but the package never reuses `MONOBANK_PERSONAL_TOKEN` for
+  acquiring: to test acquiring, a developer puts that value into
+  `MONOBANK_ACQUIRING_TOKEN` explicitly. The guide says so. Tokens are held as
+  `Secret`, so `Debug` stays masked; this needs `impl FromStr for Secret` in
+  `monobank-core` (`Section` parses through `FromStr`).
+- **Clients and receivers** as `app.singleton`s, each only when all its variables are set.
   The app can replace any of them in `with_services` (tests do, see 4).
 - **Webhook routes**, one line in `app.rs` as above: `POST /webhooks/monobank/personal`
   (plus `GET`, which the bank calls before it accepts the URL), `/acquiring`,
@@ -49,8 +64,9 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   answer within the bank's 5 s; the guide recommends it for slow work.
 - **Errors in controllers.** `errors.status::<monobank::Error>(502)`: a bank failure is
   an upstream failure, not the app's own 500. The app overrides it in `with_errors`.
-- **Boot checks**, no network calls. The app does not start when a mounted route has no
-  config, when no listener takes its event (the events would be confirmed and lost;
+- **Boot checks**, no network calls. The app does not start when a mounted route needs
+  a client whose variables are missing (the error names the variable, for example
+  `MONOBANK_ACQUIRING_TOKEN is not set`), when no listener takes its event (the events would be confirmed and lost;
   `event::has_listeners` exists, whether it works inside `boot` is still to check), or
   when a token is empty.
 - **Command** `monobank:webhook [url]`: calls `set_webhook` for personal; without `url`
@@ -59,8 +75,9 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   guide). Later a deduper on Laravel's cache locks, which already have leases and
   owner tokens: lock first, then check the done key under the lock.
 
-Not in the provider for 1.0: corporate (key files) and Open Banking (mTLS certificates).
-Apps register those clients with `app.singleton` themselves, as ARCHITECTURE.md shows.
+Corporate and Open Banking may come after 1.0 (see 5); until then apps register those
+clients with `app.singleton` themselves, as ARCHITECTURE.md shows. Their variable names
+above are fixed now so the later code does not rename anything.
 
 ## 2. Packaging
 
@@ -99,7 +116,7 @@ A separate module like `otelmonobank`: directory `laravelmonobank/`, path
 needs it; the main module stays on 1.26, so the new module is not in `go.work` and has
 its own CI job with Go 1.27 and `GOWORK=off`). It exports
 `Register(*laravel.Registrar) error`, listed by the app in `bootstrap.Options.Packages`,
-and does the same as the Rust provider: config from the same `MONOBANK_*` names,
+and does the same as the Rust provider: config from the same `MONOBANK_*` variables (no fallback between them),
 clients, `route.Handle("POST /webhooks/monobank/...", handler)` outside CSRF, boot
 checks. Bank errors have a `StatusCode` field, not the `StatusCode() int` method Laravel
 Go looks for, so the package maps them itself. Tags `laravelmonobank/v0.Y.Z`, `Y`
@@ -150,10 +167,7 @@ minor during the work costs a port of a few hours; the small surface above keeps
    semver.
 2. **Version line.** Recommendation: follow `laravel-rust`'s minor (0.4.x). Other ways:
    an own 0.x line with a compatibility table, or lockstep 1.x (see 2).
-3. **Env names.** Recommendation: `MONOBANK_*`, since a Laravel `.env` holds many
-   services and Laravel's own examples use full names (`STRIPE_KEY`). Our examples and
-   live tests use `MONO_*`; they stay, as they are for SDK development.
-4. **Routes by one line or by the provider itself?** Recommendation: the explicit line.
+3. **Routes by one line or by the provider itself?** Recommendation: the explicit line.
    Laravel registers providers explicitly so the startup stays visible; a provider that
    opens public URLs because a token is set would surprise.
-5. **Deduper in 1.0.** Recommendation: memory in 1.0, the cache-lock deduper in 1.x.
+4. **Deduper in 1.0.** Recommendation: memory in 1.0, the cache-lock deduper in 1.x.
