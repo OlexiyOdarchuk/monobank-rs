@@ -34,3 +34,18 @@ for (const button of document.querySelectorAll('.copy')) {
     }, 2000);
   });
 }
+
+// The theme switch (the select is shown by hub.css once theme.js has run). It shows the
+// saved choice and saves a new one; theme.js applies it and keeps it where the docs read it.
+const theme = document.querySelector('#theme');
+if (theme && window.monoTheme) {
+  const show = () => {
+    theme.value = window.monoTheme.get();
+  };
+  show();
+  theme.addEventListener('change', () => window.monoTheme.set(theme.value));
+  // The choice was changed in another tab, or this page came back from the docs (the
+  // browser kept it in memory) after a change there.
+  addEventListener('storage', show);
+  addEventListener('pageshow', show);
+}

@@ -11,7 +11,7 @@ every request to `https://monobank.ishawyha.dev`:
 | `/rust`, `/go` | 301 to the same path with a slash. |
 | `/robots.txt` | Allow all, plus the sitemap of each live site. |
 | `/llms.txt` | A short index pointing at `/rust/llms.txt` (and `/go/llms.txt` when live). |
-| `/favicon.ico` | From `hub/`. |
+| `/favicon.ico`, `/favicon.svg`, `/favicon-32.png`, `/apple-touch-icon.png` | From `hub/`: the passing picture. Each docs site has its own favicon (Ferris on `/rust/`, the gopher on `/go/`). |
 
 `mono.ishawyha.dev` is a short alias (2026-12-17): the same Worker answers every request
 there, whatever the method, with a 301 to the same path and query on
@@ -37,8 +37,11 @@ redirect). Error answers of the Worker itself (502, 405, 404) are `no-store`. `/
 |---|---|
 | `src/worker.js` | The Worker. Plain JavaScript, no build step, no dependencies. |
 | `wrangler.toml` | Name, custom domain, static assets (`hub/`), and the variables below. |
-| `hub/` | The hub: two HTML pages, a 404 page, one CSS file, the copy-button script, the courier icons (`*-bare-light.svg`, `*-bare-dark.svg`, copies from `assets/brand`), link previews. |
+| `hub/` | The hub: two HTML pages, a 404 page, one CSS file, `theme.js` (the theme, applied before the first paint) and `hub.js` (the theme select and the copy buttons), the courier icons (`*-bare-light.svg`, `*-bare-dark.svg`, copies from `assets/brand`), the fonts in `hub/fonts/` (copies from `assets/fonts`, which has their licences), link previews. |
 | `hub/og-pair-uk.png`, `og-pair-en.png` | Link previews, copied from the site's `site/public/` (rendered there by `npm run make-og`). |
+| `hub/theme.js` | Sets `data-theme` on `<html>` before the first paint from the saved choice (`localStorage` key `starlight-theme`: `light`, `dark`, or an empty string for Auto, the same as the docs) or the system theme. Auto follows the system as it changes. The select in the header (hidden until this script has run) saves the choice through it. |
+| `hub/favicon.svg`, `favicon-32.png`, `favicon.ico`, `apple-touch-icon.png` | The favicon: the passing picture (Ferris, the card and the gopher) cut square. `favicon.svg` is `assets/brand/passing-air-favicon.svg` (written by `scripts/brand-bare.mjs`) and follows the browser's colour scheme: a black card in light, a white card and white effects in dark. The raster files are on a paper-coloured plate, because they cannot follow the scheme. |
+| `scripts/make-favicons.mjs` | Renders the raster icons with headless Chrome and copies the SVG: `node scripts/make-favicons.mjs` from `edge/`, after the picture changes, then commit the files. |
 | `scripts/inline-art.mjs` | Pastes `assets/brand/passing-air-bare.svg` into both hub pages. Run it after that picture changes (first `node scripts/brand-bare.mjs` from the repository root, which writes the bare files from the originals). |
 | `test/` | `node --test`: the routing, headers and root files (`worker.test.mjs`), and the hub pages (`hub.test.mjs`). |
 

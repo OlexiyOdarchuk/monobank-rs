@@ -907,6 +907,14 @@ motion lines, the name, one line; the site picks `og-<sites.current>.png`) and
 `og-pair-uk.png` and `og-pair-en.png` for the "Rust and Go" page (`ogImage: pair` in its front
 matter), the same on both sites.
 
+Type (maintainer, 2026-12-17): Fixel by MacPaw for headings (Fixel Display) and text
+(Fixel Text), IBM Plex Mono for code. Fixel was drawn in Ukraine for Ukrainian and Latin,
+which suits an SDK for a Ukrainian bank, and it has character without being a trend font;
+Plex Mono has Cyrillic and tells 0 from O and 1, l and I apart, which matters for ids,
+order codes and tokens. Both are SIL OFL 1.1 and self-hosted from `assets/fonts/` (sources,
+versions and licence texts in its README); no page loads a font from another host. Only the
+hub uses them today; the two docs sites are still to take the same files at build time.
+
 `llms.txt` and its siblings are English whatever the default language is, so they are built
 by `site/scripts/build-llms.mjs` from the English page sources, not by the
 `starlight-llms-txt` plugin, which takes the default language's pages. The script understands
@@ -932,6 +940,15 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   under. Caching: `/_astro/` a year, pages five minutes, the rest as GitHub Pages says;
   upstream requests carry no query, `Range` or conditional headers, so the edge caches whole
   responses only and a random query cannot bypass it.
+- The hub has a theme switch (Auto, Light, Dark) like the docs'. `edge/hub/theme.js`, a
+  blocking script of the page's own origin, applies it before the first paint, so the CSP
+  stays as it is. The choice is kept in `localStorage` under Starlight's key
+  `starlight-theme` (`light`, `dark`, or an empty string for Auto) and `data-theme` on
+  `<html>` holds the resolved theme, so a choice made on the hub also applies under `/rust/`
+  and the other way round. Without script the page follows the system theme. The favicons
+  tell the three places apart (maintainer, 2026-12-17): the hub shows the passing picture
+  (Ferris, the card, the gopher; `assets/brand/passing-air-favicon.svg`, white card and white
+  effects when the browser is dark), the Rust site Ferris, the Go site the gopher.
 - The switch `GO_SITE_LIVE` (a variable in `edge/wrangler.toml`, `"false"` until the Go
   site is published) decides whether `/go/` is proxied or redirects to the Go repository's
   README, and whether robots.txt and llms.txt name the Go site.
