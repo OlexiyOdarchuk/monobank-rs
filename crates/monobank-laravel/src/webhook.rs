@@ -48,7 +48,9 @@
 //! [`monobank::Secret`], so `Debug` does not show it. A request with another last
 //! segment gets 404, the same answer for every wrong segment. The app does not start when a route is
 //! mounted and its variable is missing or not of that form, and the message names the
-//! variable, never the value. The secret is a [`monobank::Secret`] in
+//! variable, never the value. A variable that is set but not of that form stops the
+//! start even when its route is not mounted, as a blank token does (maintainer,
+//! 2026-12-17). The secret is a [`monobank::Secret`] in
 //! [`MonobankConfig`](crate::MonobankConfig), and the route is mounted as
 //! `.../{secret}`, so `route:list` shows the parameter, not the value. To change the
 //! address, set a new secret and point the bank at the new path (`set_webhook` again;

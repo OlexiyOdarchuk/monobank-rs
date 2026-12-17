@@ -117,7 +117,8 @@ mono.set_webhook(&laravel::url::to(path.expose_secret()))
 
 - Another last segment gets 404, the same answer for every wrong segment.
 - The app does not start when a route is mounted and its variable is missing or not of
-  that form. The message names the variable, never the value. The secret is held as
+  that form, and also when a variable is set but not of that form, mounted or not (as
+  for a blank token). The message names the variable, never the value. The secret is held as
   `Secret`, and `route:list` shows `{secret}`, not the value.
 - laravel-rust 0.4 records the request's path, the secret included, in every log line
   written during the request (`request.path`, in text and JSON): also in the error

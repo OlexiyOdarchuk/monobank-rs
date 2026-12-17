@@ -161,7 +161,8 @@ impl MonobankConfig {
         }
 
         // Checked when set even if the route is not mounted, as a blank token is: the value
-        // is wrong either way. A missing one is checked only for a mounted route (boot).
+        // is wrong either way (maintainer, 2026-12-17; go-monobank-sdk does the same). A
+        // missing one is checked only for a mounted route (boot).
         let path_secrets = [
             (
                 cfg!(feature = "personal"),

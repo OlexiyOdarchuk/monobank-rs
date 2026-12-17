@@ -70,7 +70,8 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   sync listeners' logs), in the `debug` access line and in OTel's `url.path`, as any
   proxy does; the docs name these places. Boot fails
   when the variable is set but not of that form, or missing while the route is mounted,
-  naming the variable. `webhook::personal_path(&secret)` and `acquiring_path` give the
+  naming the variable. A malformed one stops the start even when its route is not
+  mounted, as a blank token does (maintainer, 2026-12-17; Go does the same). `webhook::personal_path(&secret)` and `acquiring_path` give the
   full path, as a `Secret`, for `set_webhook` and `webHookUrl`. Installment keeps
   `/webhooks/monobank/installment`: its callback is signed with the store's own secret.
   A handler the app mounts at a path of its own is at the address the app chose: no
