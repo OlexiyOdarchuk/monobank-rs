@@ -41,9 +41,13 @@ Spec drift found on 2026-12-16 against the Go SDK's last check (2026-11-16):
   changed (the file hash changed), so `monobank-business` is checked field by field.
 - personal, acquiring, installment, open banking: unchanged.
 
+Planned for 1.0.0 (maintainer, 2026-12-17), not built yet: a blocking client (ureq 3,
+feature `blocking`) and a device front-end for ESP32 with embassy (`monobank-embassy`),
+both on a public layer of calls that build requests and parse answers without I/O.
+Design: `plans/embedded-and-blocking.md`.
+
 ### Out of scope (each has an issue for votes and pull requests)
 
-- Blocking API. Async only, on tokio. Issue: "blocking wrapper".
 - actix-web integration for webhooks. Issue: "actix-web handlers".
 - Request/response hooks and a separate OpenTelemetry crate: replaced by `tracing`
   spans (OpenTelemetry through `tracing-opentelemetry`) and by passing your own
