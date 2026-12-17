@@ -257,6 +257,73 @@ async fn unsigned_or_malformed_requests_are_401_without_fetching_the_key() {
     assert_eq!(sync_calls(&server).await, 0);
 }
 
+/// The bank tests a corporate webhook's URL with a POST that has no body and no
+/// signature (spec `v261113`). Answer 200 for it, with nothing else done.
+#[tokio::test]
+async fn an_empty_post_is_the_banks_test_and_is_answered_200_with_nothing_done() {
+    let server = bank(&key_one(), ID_ONE).await;
+    let dedup = Arc::new(MemoryDeduper::new());
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .deduper(Arc::clone(&dedup))
+        .build()
+        .unwrap();
+    let runs = AtomicUsize::new(0);
+
+    // Without headers, as the bank sends it, and with ones a client might add.
+    for headers in [
+        HeaderMap::new(),
+        headers("", ID_ONE),
+        signed(&key_one(), ID_ONE, ""),
+    ] {
+        receiver
+            .handle(&headers, b"", |_| async {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .await
+            .unwrap();
+        let delivery = receiver.receive(&headers, b"").await.unwrap();
+        assert!(delivery.is_duplicate(), "{delivery:?}");
+        assert!(delivery.into_new().is_none());
+    }
+
+    assert_eq!(runs.load(Ordering::SeqCst), 0, "the handler did not run");
+    assert_eq!(dedup.len(), 0, "nothing was claimed");
+    assert!(receiver.cached_key().is_none());
+    assert_eq!(sync_calls(&server).await, 0, "a test costs no key fetch");
+
+    // Only a body of no bytes is the test: a body of anything else must be signed.
+    for body in [" ", "\n", "{}", "null"] {
+        let error = receiver
+            .receive(&HeaderMap::new(), body.as_bytes())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, WebhookError::Signature(SignatureError::Missing)),
+            "{body:?}: {error:?}"
+        );
+        assert_eq!(status(&error), StatusCode::UNAUTHORIZED);
+    }
+
+    // A real event is unaffected.
+    let delivery = receiver
+        .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
+        .await
+        .unwrap();
+    assert!(delivery.into_new().is_some());
+}
+
+/// A receiver that is shutting down answers 503 to everything, the test included.
+#[tokio::test]
+async fn a_receiver_that_is_shutting_down_answers_the_test_post_503() {
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = receiver(&server);
+    receiver.relay().shutdown(Duration::from_secs(5)).await;
+    let error = receiver.receive(&HeaderMap::new(), b"").await.unwrap_err();
+    assert!(matches!(error, WebhookError::ShuttingDown), "{error:?}");
+}
+
 #[tokio::test]
 async fn a_rotated_key_is_fetched_once_and_then_used() {
     let server = MockServer::start().await;
@@ -1222,6 +1289,44 @@ mod router {
             *rejected.lock().unwrap(),
             vec![StatusCode::UNAUTHORIZED, StatusCode::INTERNAL_SERVER_ERROR]
         );
+    }
+
+    #[tokio::test]
+    async fn the_router_answers_the_banks_empty_test_post_200_without_the_handler() {
+        let server = bank(&key_one(), ID_ONE).await;
+        let handled = Arc::new(AtomicUsize::new(0));
+        let runs = Arc::clone(&handled);
+        let rejected = Arc::new(AtomicUsize::new(0));
+        let seen_rejected = Arc::clone(&rejected);
+        let router = Receiver::builder()
+            .key_client(key_client(&server))
+            .on_rejected(move |_| {
+                seen_rejected.fetch_add(1, Ordering::SeqCst);
+            })
+            .build()
+            .unwrap()
+            .into_router(move |_: WebhookEvent| {
+                let runs = Arc::clone(&runs);
+                async move {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, std::convert::Infallible>(())
+                }
+            });
+        let url = serve(router).await;
+        let answer = http().post(&url).send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        assert_eq!(handled.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            rejected.load(Ordering::SeqCst),
+            0,
+            "not a rejected delivery"
+        );
+        assert_eq!(sync_calls(&server).await, 0);
+
+        // A body that is not empty and not signed is still refused.
+        let unsigned = http().post(&url).body("{}").send().await.unwrap();
+        assert_eq!(unsigned.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(rejected.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

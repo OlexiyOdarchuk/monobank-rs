@@ -73,6 +73,14 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// and nothing else: the bank sends one, unsigned, to check the URL when the webhook
 /// is set (observed on 2026-12-16), and the spec requires 200.
 ///
+/// A **POST with no body** is the bank's test of a corporate webhook's URL (spec
+/// `v261113`; the personal webhook is tested with the GET above). The receiver answers
+/// it 200 without a signature, the key, the deduper, the relay or your handler
+/// (`handle` returns `Ok`; `receive` returns [`Delivery::Duplicate`], which also
+/// means "nothing to process, answer 200"). No event has an empty body, so nothing a
+/// forger could send is let through by this, and it is not logged as a rejection
+/// (`on_rejected` does not see it).
+///
 /// What the bank does, as observed on 2026-12-16 (issue #7; the spec `v250818`
 /// documents no signature on events): every event is signed, `X-Key-Id` names the key
 /// of `GET /bank/sync`, and `X-Sign` is base64 of a raw `r||s` ECDSA signature over
@@ -87,6 +95,7 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// | Step | Fails with | Status |
 /// |---|---|---|
 /// | The receiver is not shut down ([`Relay::shutdown`]) | [`WebhookError::ShuttingDown`] | 503 |
+/// | The body is not empty; an empty one is the bank's test POST and ends here, answered 200 without the steps below | none | 200 |
 /// | The body is at most [`max_body_bytes`](ReceiverBuilder::max_body_bytes) | [`WebhookError::TooLarge`] | 413 |
 /// | `X-Sign` is there and is a signature | [`WebhookError::Signature`] | 401 |
 /// | The bank's key, fetched with `GET /bank/sync` the first time and again when `X-Key-Id` names another key | [`WebhookError::KeyUnavailable`] | 503 |
@@ -324,13 +333,14 @@ impl Receiver {
     /// `Ok` for a new event your handler processed (the event is then confirmed) and
     /// for a redelivery of one already processed (the handler does not run): answer
     /// both with 200. So does an event that [`accounts`](ReceiverBuilder::accounts)
-    /// leaves out: the handler does not run for it. If the handler fails, the event is
-    /// released and the result is
-    /// [`WebhookError::Handler`] (500), so the bank's redelivery runs the handler
-    /// again. A delivery that comes while another delivery of the event is being
-    /// handled gets [`WebhookError::InProgress`] (503). The handler runs inside the
-    /// request, within the bank's 5 s: put long work on a queue, and keep it well
-    /// inside the [lease](ReceiverBuilder::dedup_lease).
+    /// leaves out: the handler does not run for it. An empty `body`, the bank's test
+    /// of a corporate webhook's URL, is `Ok` too, without the handler. If the handler
+    /// fails, the event is released and the result is [`WebhookError::Handler`] (500),
+    /// so the bank's redelivery runs the handler again. A delivery that comes while
+    /// another delivery of the event is being handled gets
+    /// [`WebhookError::InProgress`] (503). The handler runs inside the request, within
+    /// the bank's 5 s: put long work on a queue, and keep it well inside the
+    /// [lease](ReceiverBuilder::dedup_lease).
     ///
     /// **If the returned future is dropped after the event was claimed** (the bank hung
     /// up after 5 s and the framework cancelled the request), the handler stops
@@ -384,7 +394,7 @@ impl Receiver {
         let arrived = Instant::now();
         let event = match self.accepted_event(headers, body, arrived).await? {
             Accepted::Fresh(event) => event,
-            Accepted::Stale(_) => return Ok(()),
+            Accepted::Stale(_) | Accepted::Test => return Ok(()),
             Accepted::OtherAccount(event) => {
                 self.relay_other_account(headers, body, &event, arrived)
                     .await?;
@@ -407,7 +417,9 @@ impl Receiver {
     ///
     /// [`Delivery::New`] holds a verified event as a [`Pending`]: the deduper has
     /// claimed it for the [lease](ReceiverBuilder::dedup_lease).
-    /// [`Delivery::Duplicate`] is a redelivery of one already processed.
+    /// [`Delivery::Duplicate`] is a redelivery of one already processed; it is also
+    /// what an empty `body` gives, the bank's test POST of a corporate webhook's URL,
+    /// which has no event (and so no signature, and costs no key fetch).
     /// [`Delivery::Stale`] holds an event older than
     /// [`max_event_age`](ReceiverBuilder::max_event_age) (only with an age check, which
     /// relaying turns on): it was not claimed and must not be processed as new.
@@ -470,6 +482,9 @@ impl Receiver {
         let event = match self.accepted_event(headers, body, arrived).await? {
             Accepted::Fresh(event) => event,
             Accepted::Stale(event) => return Ok(Delivery::Stale(event)),
+            // Nothing to claim, process or confirm, and 200 to answer, which is what
+            // `Duplicate` asks of the caller (see `receive`).
+            Accepted::Test => return Ok(Delivery::Duplicate),
             Accepted::OtherAccount(event) => {
                 self.relay_other_account(headers, body, &event, arrived)
                     .await?;
@@ -557,8 +572,9 @@ impl Receiver {
         })
     }
 
-    /// Everything before the deduper: shutdown, size, signature, parsing, the age check
-    /// and the account check. `arrived`: when the delivery came in.
+    /// Everything before the deduper: shutdown, the bank's empty test POST, size,
+    /// signature, parsing, the age check and the account check. `arrived`: when the
+    /// delivery came in.
     async fn accepted_event(
         &self,
         headers: &HeaderMap,
@@ -567,6 +583,17 @@ impl Receiver {
     ) -> std::result::Result<Accepted, WebhookError> {
         if self.inner.relay.is_shutting_down() {
             return Err(WebhookError::ShuttingDown);
+        }
+        // The bank checks a new corporate webhook URL with a POST that has no body and
+        // no signature (spec `v261113`, 5 s). No event can be empty, so this is no
+        // forgery either: it is answered 200 before the signature and the key (a test
+        // costs no fetch), and never reaches the deduper, the relay or the handler.
+        if body.is_empty() {
+            tracing::debug!(
+                "monobank: a webhook POST without a body (the bank's test of a new URL) was \
+                 answered 200 without the handler"
+            );
+            return Ok(Accepted::Test);
         }
         let event = self.verified_event(headers, body, arrived).await?;
         if self.is_too_old(&event) {
@@ -796,6 +823,9 @@ struct StampedKey {
 
 /// A verified event, by the age and account checks.
 enum Accepted {
+    /// A POST with an empty body, which the bank sends to test a new webhook URL:
+    /// answered 200, no event.
+    Test,
     Fresh(WebhookEvent),
     /// Older than `max_event_age`: answered 200, neither processed nor relayed.
     Stale(WebhookEvent),
@@ -1304,7 +1334,9 @@ mod with_axum {
 
     impl Receiver {
         /// A ready [`axum::Router`] for the webhook URL: GET answers 200 (the bank's
-        /// check of the URL), POST runs [`handle`](Self::handle) with `handler`.
+        /// check of the URL), POST runs [`handle`](Self::handle) with `handler`. A POST
+        /// without a body (the bank's test of a corporate webhook's URL) is answered 200
+        /// without the handler.
         ///
         /// The route is `/`: mount it where the webhook URL points with
         /// [`Router::nest`], at a path with a secret segment (see

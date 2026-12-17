@@ -2,7 +2,9 @@
 //!
 //! 1. Make a [`Receiver`] when the app starts and serve it at an `https` URL: it
 //!    answers the bank's GET with 200 (you do that in your framework, or
-//!    `Receiver::into_router` does, with the `axum` feature) and checks every POST.
+//!    `Receiver::into_router` does, with the `axum` feature) and checks every POST. A
+//!    POST without a body, which is how the bank tests a corporate webhook's URL, it
+//!    answers 200 and does nothing else.
 //! 2. Point the webhook there with [`Client::set_webhook`](crate::Client::set_webhook)
 //!    (`POST /personal/webhook`, [official
 //!    docs](https://api.monobank.ua/docs/index.html#tag/Kliyentski-personalni-dani/paths/~1personal~1webhook/post)).
@@ -199,7 +201,9 @@
 //! Give [`Receiver::handle`] (recommended: one call) or [`Receiver::receive`] (then
 //! confirm or release the [`Pending`] event) the headers and the body bytes in a task
 //! of their own, answer 200 on `Ok` and [`WebhookError::status`] on `Err`, and
-//! answer GET with 200.
+//! answer GET with 200. Do not check for an empty body yourself: both calls answer the
+//! bank's test POST, which has none, with `Ok` (`handle`) or [`Delivery::Duplicate`]
+//! (`receive`), without the handler.
 //! The pieces are public too: [`verify`] checks a signature, [`parse`] reads an event;
 //! the deduper and the errors are re-exported here, and the key cache is in
 //! [`monobank_core::webhook`].

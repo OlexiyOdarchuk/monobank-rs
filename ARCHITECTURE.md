@@ -558,7 +558,17 @@ then answers 503/500 as it does for any event (as in Go), the one exception to t
 A variant of `Delivery`, not only a hook, because `receive` must say what it got; a third type parameter defaulting to `Infallible`, so
 acquiring's `Delivery<Pending<Invoice>, Invoice>` and every `match` on it are unchanged.
 monoКЕП callbacks (corporate) come through `parse_callback`, carry no account and are not
-filtered. Docs and examples serve the webhook at `/webhooks/monobank/personal/<secret>`
+filtered.
+
+A POST with an empty body is the bank's test of a new corporate webhook URL (spec
+`v261113`; the personal webhook is tested with a GET), unsigned, with 5 s. The receiver
+answers it 200 before the signature, the key fetch, the deduper, the relay and the
+handler (after the shutdown check, so a receiver shutting down still answers 503): `handle`
+returns `Ok`, and `receive` returns `Delivery::Duplicate`, no new variant (a variant would
+change every exhaustive `match` of acquiring's `Delivery` too). An empty body is never an
+event, so this lets through nothing that the signature check would stop; only a body of
+exactly zero bytes counts. It is logged at debug with no data, and `on_rejected` is not
+called. Docs and examples serve the webhook at `/webhooks/monobank/personal/<secret>`
 (`MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`) and `/webhooks/monobank/acquiring/<secret>`
 (`MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`), the names of the Laravel packages; the secret
 is at least 32 characters of `A-Z a-z 0-9 - _`, in the path, not the query.
@@ -863,7 +873,14 @@ route" error means unmounted.
   everything that changes something is `Never`. The statement stream is personal's,
   with no pacing by default (no documented limit). The company webhook is personal's
   receiver re-exported (same body and signature; the bank's test when it is set is a
-  POST without a body). The monoКЕП callback is parsed only: monobank staff said in
+  POST without a body, which the receiver answers 200, see "Webhooks"). The company's
+  own calls (`settings`, `set_webhook`, `delete_webhook`) send no `X-Request-Id`: the
+  spec lists only `X-Key-Id`, `X-Time` and `X-Sign` for them, and `X-Sign` covers
+  `X-Time` and the path (its error examples still name `X-Request-Id` among the
+  missing headers, copied from the client calls; the tests assert the header is
+  absent). `delete_webhook` sends `{"webHookUrl": ""}`, which the spec documents as
+  removal (`v261113`); `set_webhook` keeps refusing a URL that is not `https`.
+  `AccountType` has the eleven values of the spec's `Account.type`. The monoКЕП callback is parsed only: monobank staff said in
   the developer chat on 2026-12-14 that it carries no `X-Key-Id`/`X-Sign` (the spec
   `v261113` says it does), so it is unauthenticated and the docs say to confirm with
   `GET /personal/signature/status`. Five new endpoints of `v261113`.
