@@ -11,7 +11,6 @@
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { themes } from '../../scripts/brand-bare.mjs';
 import { sites } from '../theme/sites.mjs';
 import { buildLlms } from './build-llms.mjs';
 import { buildSkillZip } from './build-skill-zip.mjs';
@@ -33,15 +32,12 @@ await mkdir(assets, { recursive: true });
 for (const name of used) await copyFile(join(brand, name), join(assets, name));
 
 // The favicon: the courier without its motion lines, cut to a square around the
-// character and the card so that it reads at 16 px, with the card white when the
-// browser is dark. The drawing is the bare file's, unchanged.
+// character and the card so that it reads at 16 px. The card stays black in every
+// browser theme: a tab icon is one mark, it does not follow the page's theme.
+// The drawing is the bare file's, unchanged.
 const favicon = (await readFile(join(brand, `${sites.current}-courier-bare.svg`), 'utf8'))
-  .replace(/^(<svg[^>]*?)viewBox="[^"]*"/, '$1viewBox="90 -305 1080 1080"')
-  .replace(/^(<svg[^>]*>)/, (head) => {
-    const dark = Object.entries(themes.dark).map(([name, value]) => `--${name}:${value}`).join(';');
-    return `${head}<style>@media (prefers-color-scheme: dark){svg{${dark}}}</style>`;
-  });
-if (!favicon.includes('viewBox="90 -305') || !favicon.includes('prefers-color-scheme')) {
+  .replace(/^(<svg[^>]*?)viewBox="[^"]*"/, '$1viewBox="90 -305 1080 1080"');
+if (!favicon.includes('viewBox="90 -305')) {
   throw new Error(`${sites.current}-courier-bare.svg changed its root element; update the favicon in scripts/prepare.mjs`);
 }
 const pictures = join(site, 'public', 'pictures');

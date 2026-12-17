@@ -248,15 +248,13 @@ site-search button[data-open-modal] {
   border-color: var(--mono-hairline);
 }
 
-/* Code blocks are the "card" of the page: black in both themes. */
+/* Code blocks are the "card" of the page: black in both themes. Corner radius comes from
+   Expressive Code's `borderRadius` (astro.config.mjs), which rounds only the outer corners
+   of a frame; rounding `pre` here as well cut notches under a window's title bar. */
 .expressive-code {
   margin-block: 1.5rem;
 }
 
-.expressive-code .frame.is-terminal pre,
-.expressive-code .frame pre {
-  border-radius: 0.5rem;
-}
 
 /* A picture on the page, with no plate: each theme shows its own variant (Picture.astro).
    The theme selector outweighs any rule below that sets `display` on an image. */

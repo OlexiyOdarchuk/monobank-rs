@@ -49,6 +49,11 @@ export default defineConfig({
           codeLineHeight: '1.65',
           frames: {
             editorTabBarBackground: 'var(--mono-code-bg)',
+            // A terminal is the same black as other code, its title bar split off by a hairline.
+            terminalTitlebarBackground: 'var(--mono-code-bg)',
+            terminalBackground: 'var(--mono-code-bg)',
+            // A fixed light line: the code is black in both page themes, so one value works for both.
+            terminalTitlebarBorderBottomColor: 'rgb(255 255 255 / 0.1)',
             editorActiveTabBackground: 'var(--mono-code-bg)',
             editorActiveTabBorderColor: 'var(--mono-code-border)',
             editorActiveTabIndicatorTopColor: 'var(--mono-chip)',
