@@ -377,3 +377,12 @@ describe('caching', () => {
     assert.notEqual(res.headers.get('cache-control'), 'public, max-age=31536000, immutable');
   });
 });
+
+describe('addresses', () => {
+  test('are https even when the Worker is reached over http', async () => {
+    const res = await worker.fetch(new Request('http://monobank.ishawyha.dev/rust'), env());
+    assert.equal(res.headers.get('location'), `${HOST}/rust/`);
+    const robots = await (await worker.fetch(new Request('http://monobank.ishawyha.dev/robots.txt'), env())).text();
+    assert.match(robots, /Sitemap: https:\/\/monobank\.ishawyha\.dev\//);
+  });
+});

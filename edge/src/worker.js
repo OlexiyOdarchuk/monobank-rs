@@ -34,6 +34,7 @@ const NOISE_HEADERS = [
   'x-cache-hits',
   'x-fastly-request-id',
   'x-github-request-id',
+  'x-powered-by',
   'x-origin-cache',
   'x-proxy-cache',
   'x-served-by',
@@ -99,6 +100,9 @@ export default {
 async function route(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
+  // The host is served over HTTPS only (HSTS), so addresses written into redirects,
+  // robots.txt and llms.txt are https whatever scheme reached the Worker.
+  const origin = `https://${url.host}`;
 
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response('Method not allowed\n', {
@@ -109,18 +113,18 @@ async function route(request, env) {
 
   for (const name of Object.keys(SECTIONS)) {
     if (path === `/${name}`) {
-      return redirect(`${url.origin}/${name}/${url.search}`, 301);
+      return redirect(`${origin}/${name}/${url.search}`, 301);
     }
     if (path.startsWith(`/${name}/`)) {
       if (name === 'go' && !goLive(env)) {
         return redirect(GO_README, 302, 'no-store');
       }
-      return proxy(request, env, name, path.slice(name.length + 2), url);
+      return proxy(request, env, name, path.slice(name.length + 2), url, origin);
     }
   }
 
-  if (path === '/robots.txt') return text(robots(url.origin, env), 200, request);
-  if (path === '/llms.txt') return text(llms(url.origin, env), 200, request);
+  if (path === '/robots.txt') return text(robots(origin, env), 200, request);
+  if (path === '/llms.txt') return text(llms(origin, env), 200, request);
 
   if (!env.ASSETS) return new Response('Not found\n', { status: 404 });
   return env.ASSETS.fetch(request);
@@ -137,7 +141,7 @@ function upstreamBase(env, name) {
   return new URL(base);
 }
 
-async function proxy(request, env, name, rest, url) {
+async function proxy(request, env, name, rest, url, origin) {
   const base = upstreamBase(env, name);
   // Joined as strings and checked, never resolved with new URL(rest, base): a rest of
   // "/evil.example/x" would otherwise leave the upstream host.
@@ -164,7 +168,7 @@ async function proxy(request, env, name, rest, url) {
 
   const location = upstream.headers.get('location');
   if (location !== null) {
-    response.headers.set('location', rewriteLocation(location, target, url.origin, env));
+    response.headers.set('location', rewriteLocation(location, target, origin, env));
   }
 
   if (upstream.status === 200 && policy.browser) {
