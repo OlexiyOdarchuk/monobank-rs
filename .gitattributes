@@ -1,0 +1,7 @@
+# GitHub's language bar should show what the SDK is written in. The documentation
+# site, the Worker in front of it, the helper scripts and the Agent Skill are not
+# part of the SDK, so linguist leaves them out of the statistics.
+site/** linguist-detectable=false
+edge/** linguist-detectable=false
+scripts/** linguist-detectable=false
+skills/** linguist-detectable=false
