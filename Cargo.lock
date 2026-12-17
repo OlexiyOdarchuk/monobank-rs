@@ -1113,6 +1113,7 @@ dependencies = [
  "monobank-acquiring",
  "monobank-business",
  "monobank-core",
+ "monobank-corporate",
  "monobank-installment",
  "monobank-personal",
  "monobank-types",
