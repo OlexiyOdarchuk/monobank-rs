@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use monobank_acquiring::webhook::{HeaderMap, Receiver};
+use monobank_acquiring::webhook::{Delivery, HeaderMap, Receiver};
 use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{Signature, SigningKey};
 use p256::pkcs8::{EncodePublicKey as _, LineEnding};
@@ -94,7 +94,7 @@ async fn rejections_are_logged_by_variant_and_status_only() {
     let (server, client) = setup().await;
     let answer = format!(r#"{{"key":"{}"}}"#, STANDARD.encode(pem));
     support::mount(&server, "GET", "/api/merchant/pubkey", 200, &answer).await;
-    let receiver = Receiver::new(client);
+    let receiver = Receiver::new(client.clone());
     let ok = |_| async { Ok::<_, std::convert::Infallible>(()) };
 
     let paid = r#"{"invoiceId":"ID-SECRET","status":"success","amount":1,"ccy":980,
@@ -117,19 +117,46 @@ async fn rejections_are_logged_by_variant_and_status_only() {
         })
         .await;
     assert_eq!(error.unwrap_err().status().as_u16(), 500);
+    // 413.
+    let small = Receiver::builder(client)
+        .max_body_bytes(16)
+        .build()
+        .unwrap();
+    let error = small
+        .handle(&signed(&signer, paid), paid.as_bytes(), ok)
+        .await;
+    assert_eq!(error.unwrap_err().status().as_u16(), 413);
+    // 503: the key cannot be fetched (the bank has no key endpoint here).
+    let (_keyless, keyless_client) = setup().await;
+    let keyless = Receiver::new(keyless_client);
+    let error = keyless
+        .handle(&signed(&signer, paid), paid.as_bytes(), ok)
+        .await;
+    assert_eq!(error.unwrap_err().status().as_u16(), 503);
+    // 503: another delivery holds the state.
+    let headers = signed(&signer, paid);
+    let Delivery::New(pending) = receiver.receive(&headers, paid.as_bytes()).await.unwrap() else {
+        panic!("a first delivery is new");
+    };
+    let error = receiver.receive(&headers, paid.as_bytes()).await;
+    assert_eq!(error.unwrap_err().status().as_u16(), 503);
+    pending.release().await.unwrap();
 
     let lines = capture.lines.lock().unwrap().clone();
     let rejected: Vec<&String> = lines
         .iter()
         .filter(|line| line.contains("was rejected"))
         .collect();
-    assert_eq!(rejected.len(), 3, "{lines:#?}");
+    assert_eq!(rejected.len(), 6, "{lines:#?}");
     let debug = Level::DEBUG.to_string();
     let warn = Level::WARN.to_string();
     for (line, level, variant, status) in [
         (rejected[0], &debug, "Signature", 401),
         (rejected[1], &warn, "InvalidBody", 400),
         (rejected[2], &warn, "Handler", 500),
+        (rejected[3], &debug, "TooLarge", 413),
+        (rejected[4], &debug, "KeyUnavailable", 503),
+        (rejected[5], &debug, "InProgress", 503),
     ] {
         assert!(line.starts_with(&format!("{level}:")), "{line}");
         assert!(line.contains(&format!("variant=\"{variant}\"")), "{line}");

@@ -251,4 +251,44 @@ mod tests {
         }
         assert!(debug.contains("\"phone\": ***"), "{debug}");
     }
+
+    #[test]
+    fn receipts_goods_and_refund_references_are_hidden() {
+        use crate::InvoiceId;
+        use crate::common::Decimal;
+        use crate::invoice::{CancelOperation, CancelRequest, Receipt};
+        use crate::merchant::Employee;
+        use crate::order::{BasketItem, FiscalItem};
+
+        let receipt: Receipt = serde_json::from_str(r#"{"file":"Іваненко"}"#).unwrap();
+        assert_eq!(format!("{receipt:?}"), "Receipt { file: <16 bytes> }");
+
+        let basket = BasketItem::new("Табуретка", Decimal::from(1), 1, "stool")
+            .header("for Петро")
+            .footer("call me");
+        let fiscal = FiscalItem::new("Табуретка", Decimal::from(1), 1, "stool")
+            .header("for Петро")
+            .footer("call me");
+        let refund = CancelRequest::full(InvoiceId::new("p2_x"))
+            .ext_ref("Іваненко refund")
+            .item(fiscal.clone());
+        let operation: CancelOperation = serde_json::from_str(
+            r#"{"status":"success","createdDate":"2026-12-16T10:00:00Z",
+            "modifiedDate":"2026-12-16T10:00:00Z","extRef":"Іваненко refund"}"#,
+        )
+        .unwrap();
+        let employee: Employee =
+            serde_json::from_str(r#"{"id":"e1","name":"Петро","extRef":"Іваненко"}"#).unwrap();
+        for debug in [
+            format!("{basket:?}"),
+            format!("{fiscal:?}"),
+            format!("{refund:?}"),
+            format!("{operation:?}"),
+            format!("{employee:?}"),
+        ] {
+            for text in HIDDEN {
+                assert!(!debug.contains(text), "{text} in {debug}");
+            }
+        }
+    }
 }

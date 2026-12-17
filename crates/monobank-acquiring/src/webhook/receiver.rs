@@ -1,6 +1,7 @@
 //! The receiver: key, signature, body, freshness, redeliveries, in one call.
 
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -471,7 +472,16 @@ impl Receiver {
             ),
         }
         if let Some(hook) = &self.inner.on_rejected {
-            hook(error);
+            // A panicking hook must not change the answer: uncaught, it would turn a
+            // 401 into a dropped connection, and in `into_router` come back as a
+            // handler failure that calls the hook a second time.
+            if catch_unwind(AssertUnwindSafe(|| hook(error))).is_err() {
+                tracing::warn!(
+                    variant = variant(error),
+                    status,
+                    "monobank: the on_rejected hook panicked; the answer is unchanged"
+                );
+            }
         }
     }
 
@@ -664,6 +674,10 @@ impl ReceiverBuilder {
     ///
     /// Set the same limit in your framework, so a larger body is refused while it is
     /// read rather than after; `Receiver::into_router` (feature `axum`) does.
+    ///
+    /// A body over the limit is logged at `debug` only (anyone can send one), so a
+    /// limit set too small shows up only through
+    /// [`on_rejected`](Self::on_rejected) or `debug` logs.
     pub fn max_body_bytes(mut self, max: usize) -> Self {
         self.max_body = max;
         self
@@ -728,8 +742,9 @@ impl ReceiverBuilder {
     /// cannot fetch. Its `Display` is safe to log as long as your handler's and your
     /// deduper's errors are; the body is never in it.
     ///
-    /// The hook runs inside the request, on the task that handles it: keep it quick,
-    /// and do not panic or block in it.
+    /// The hook runs inside the request, on the task that handles it, once per
+    /// failure: keep it quick and do not block in it. A panic in it is caught and
+    /// logged as a `warn` (without its message), and the answer stays what it was.
     ///
     /// ```
     /// use std::sync::Arc;
@@ -821,7 +836,9 @@ mod with_axum {
         ///
         /// Every failure (a body over the limit included) is logged with its variant
         /// and status, and given to
-        /// [`on_rejected`](super::ReceiverBuilder::on_rejected) if set.
+        /// [`on_rejected`](super::ReceiverBuilder::on_rejected) if set. Other failures
+        /// to read the body, such as a client that disconnects halfway, are answered
+        /// as axum answers them and not reported.
         ///
         /// Needs the `axum` feature.
         ///

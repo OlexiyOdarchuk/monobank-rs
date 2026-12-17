@@ -84,6 +84,11 @@ pub fn parse(body: &[u8]) -> Result<Invoice, InvalidBody> {
 /// invoice without `modifiedDate` that did not come through `parse`, such as one from
 /// [`Client::invoice_status`](crate::Client::invoice_status) or from your own JSON, has
 /// no key: it is always new and is never recorded.
+///
+/// That a redelivery repeats the body byte for byte is an assumption: the bank does not
+/// document it. A redelivery written in other bytes (other field order, spacing) gets
+/// another key and is processed again, so a handler must tolerate a repeated state, as
+/// it must for a deduper that lost its records.
 impl DedupKey for Invoice {
     fn dedup_key(&self) -> Option<Cow<'_, str>> {
         let id = self.invoice_id.as_str();

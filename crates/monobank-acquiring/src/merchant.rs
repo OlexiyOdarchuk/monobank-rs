@@ -271,7 +271,7 @@ impl fmt::Debug for Submerchant {
 
 /// An employee who can get tips, from [`Client::employees`].
 ///
-/// `Debug` hides the name.
+/// `Debug` hides the name and the free text of `extRef`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -291,7 +291,7 @@ impl fmt::Debug for Employee {
         f.debug_struct("Employee")
             .field("id", &self.id)
             .field("name", &Redacted)
-            .field("ext_ref", &self.ext_ref)
+            .field("ext_ref", &redact_opt(self.ext_ref.as_ref()))
             .finish()
     }
 }

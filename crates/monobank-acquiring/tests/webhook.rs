@@ -142,6 +142,8 @@ mod router {
     use std::time::Duration;
 
     use monobank_acquiring::invoice::InvoiceStatus;
+    use monobank_acquiring::webhook::{Claim, ClaimToken, Deduper};
+    use monobank_acquiring::{BoxFuture, Result};
 
     use super::*;
     use monobank_acquiring::reqwest::StatusCode;
@@ -337,5 +339,84 @@ mod router {
         assert_eq!(second.status(), StatusCode::OK);
         assert_eq!(started.load(Ordering::SeqCst), 2);
         assert_eq!(finished.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_panicking_hook_keeps_the_answer_and_runs_once() {
+        // An unsigned POST is refused before the key: no key endpoint needed.
+        let (_server, client) = setup().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls = Arc::clone(&calls);
+        let router = Receiver::builder(client)
+            .on_rejected(move |_: &WebhookError| {
+                hook_calls.fetch_add(1, Ordering::SeqCst);
+                panic!("the hook failed");
+            })
+            .build()
+            .unwrap()
+            .into_router(|_: Invoice| async { Ok::<_, std::convert::Infallible>(()) });
+        let url = serve(router).await;
+        let unsigned = monobank_acquiring::reqwest::Client::new()
+            .post(&url)
+            .body(body("success"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unsigned.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// A deduper that panics when it is asked to claim: a panic in `handle` outside
+    /// the handler's own task.
+    struct PanickingDeduper;
+
+    impl Deduper for PanickingDeduper {
+        #[allow(clippy::panic, reason = "the panic is what this test deduper is for")]
+        fn claim<'a>(&'a self, _: &'a str, _: Duration) -> BoxFuture<'a, Result<Claim>> {
+            panic!("the store is broken")
+        }
+
+        fn confirm<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn release<'a>(&'a self, _: &'a str, _: &'a ClaimToken) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panic_outside_the_handler_answers_500_and_is_reported_once() {
+        let signer = bank_key();
+        let (server, client) = setup().await;
+        let answer = format!(r#"{{"key":"{}"}}"#, key_field(&signer));
+        support::mount(&server, "GET", "/api/merchant/pubkey", 200, &answer).await;
+        let rejected = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hook = Arc::clone(&rejected);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let handler_runs = Arc::clone(&runs);
+        let router = Receiver::builder(client)
+            .deduper(PanickingDeduper)
+            .on_rejected(move |error: &WebhookError| {
+                hook.lock().unwrap().push(error.status().as_u16());
+            })
+            .build()
+            .unwrap()
+            .into_router(move |_: Invoice| {
+                handler_runs.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, std::convert::Infallible>(()) }
+            });
+        let url = serve(router).await;
+        let paid = body("success");
+        let answer = monobank_acquiring::reqwest::Client::new()
+            .post(&url)
+            .headers(signed(&signer, &paid))
+            .body(paid)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(*rejected.lock().unwrap(), vec![500]);
     }
 }

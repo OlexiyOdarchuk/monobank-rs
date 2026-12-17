@@ -393,7 +393,9 @@ monobank_core::string_enum! {
 }
 
 /// A refund of the invoice (`cancelList[]`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Debug` hides the free text of `extRef`, as of `reference`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "CancelListItem")]
@@ -420,6 +422,21 @@ pub struct CancelOperation {
     /// [`CancelRequest::ext_ref`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ext_ref: Option<String>,
+}
+
+impl std::fmt::Debug for CancelOperation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CancelOperation")
+            .field("status", &self.status)
+            .field("amount", &self.amount)
+            .field("ccy", &self.ccy)
+            .field("created_date", &self.created_date)
+            .field("modified_date", &self.modified_date)
+            .field("approval_code", &self.approval_code)
+            .field("rrn", &self.rrn)
+            .field("ext_ref", &redact_opt(self.ext_ref.as_ref()))
+            .finish()
+    }
 }
 
 impl CancelOperation {
@@ -602,7 +619,9 @@ impl Invoice {
 /// let part = CancelRequest::partial(InvoiceId::new("p2_9ZgpZVsl3"), 50_00).ext_ref("refund-7");
 /// # let _ = (all, part);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+///
+/// `Debug` hides the free text of `extRef`, and of the goods' `header` and `footer`.
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[must_use]
 #[doc(alias = "InvoiceCancelRequest")]
@@ -614,6 +633,17 @@ pub struct CancelRequest {
     amount: Option<i64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     items: Vec<FiscalItem>,
+}
+
+impl std::fmt::Debug for CancelRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CancelRequest")
+            .field("invoice_id", &self.invoice_id)
+            .field("ext_ref", &redact_opt(self.ext_ref.as_ref()))
+            .field("amount", &self.amount)
+            .field("items", &self.items)
+            .finish()
+    }
 }
 
 impl CancelRequest {
@@ -1301,13 +1331,23 @@ impl SyncPaymentRequest {
 }
 
 /// A receipt of a payment: a PDF, base64-encoded (`file`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Debug` shows the size of the PDF, not the PDF: it lists what the buyer bought.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "ReceiptResponse")]
 pub struct Receipt {
     /// The PDF, base64-encoded (`file`).
     #[serde(default)]
     pub file: String,
+}
+
+impl std::fmt::Debug for Receipt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Receipt")
+            .field("file", &Len(self.file.len()))
+            .finish()
+    }
 }
 
 monobank_core::string_enum! {

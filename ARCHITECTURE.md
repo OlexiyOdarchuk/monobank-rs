@@ -721,7 +721,9 @@ Rust package (service provider, config section, webhook routes) is its own issue
   dropped such states). Without `modifiedDate` the key is `invoiceId|sha256:` plus the
   hex SHA-256 of the verified body, made by `parse` and kept in a field of `Invoice`
   that is not serialized and not compared: a redelivery repeats the body, another state
-  changes it; an invoice read any other way has no such key (always new). An invoice
+  changes it; an invoice read any other way has no such key (always new). That a
+  redelivery is byte-identical is an assumption the bank does not document: one written
+  in other bytes is processed again, so handlers must tolerate a repeat. An invoice
   older than `max_age` (by `modifiedDate`) is answered 200, not recorded by the deduper, and
   comes out of `receive` as `Delivery::Stale` for the app to reconcile or ignore
   (`handle` does not run its handler for it); one without `modifiedDate` is let
@@ -734,9 +736,11 @@ Rust package (service provider, config section, webhook routes) is its own issue
   and status only: `debug` for 401, 413 and the 503s of the key and of a claim in
   progress (anyone can cause them), `warn` for 400, a failed deduper and a failed
   handler; then it goes to the optional `on_rejected(|&WebhookError| ..)` hook of the
-  builder, for metrics and alerts.
-  `Debug` of requests and responses shows a URL as its origin (`UrlOrigin`), and hides
-  `reference`, `destination`, `comment` and the values of `metadata`.
+  builder, for metrics and alerts. A panic in the hook is caught and logged (no
+  payload), so the answer stays and the hook runs once per failure.
+  `Debug` of requests and responses shows a URL as its origin (`UrlOrigin`), hides
+  `reference`, `destination`, `comment`, `extRef`, the goods' `header` and `footer` and
+  the values of `metadata`, and shows a receipt's PDF as its size.
   `poll_invoice(id, PollOptions)`: a deadline from the call (at most 30 days), reads
   through the client (limiter and retries count against it), a read still running at
   the deadline is dropped and the result is `PollOutcome::TimedOut(last)`, never an

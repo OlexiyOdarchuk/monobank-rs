@@ -141,7 +141,9 @@ impl MerchantPaymInfo {
 /// `sum` is the price of one unit in minor units of the invoice's currency; the SDK
 /// does not compute `total` or check it against the invoice: give it with
 /// [`total`](Self::total) if you know it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+///
+/// `Debug` hides the free text of `header` and `footer`.
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "basketOrder")]
@@ -186,6 +188,27 @@ pub struct BasketItem {
     /// the `ReDoc` spec `v2410`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub split_receiver_id: Option<SplitReceiverId>,
+}
+
+impl fmt::Debug for BasketItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BasketItem")
+            .field("name", &self.name)
+            .field("qty", &self.qty)
+            .field("sum", &self.sum)
+            .field("total", &self.total)
+            .field("icon", &self.icon)
+            .field("unit", &self.unit)
+            .field("code", &self.code)
+            .field("barcode", &self.barcode)
+            .field("header", &redact_opt(self.header.as_ref()))
+            .field("footer", &redact_opt(self.footer.as_ref()))
+            .field("tax", &self.tax)
+            .field("uktzed", &self.uktzed)
+            .field("discounts", &self.discounts)
+            .field("split_receiver_id", &self.split_receiver_id)
+            .finish()
+    }
 }
 
 impl BasketItem {
@@ -325,7 +348,9 @@ impl Discount {
 /// Goods on the fiscal receipt of a refund or of a hold captured for less
 /// (`items[]` of [`CancelRequest`](crate::invoice::CancelRequest) and
 /// [`FinalizeRequest`](crate::invoice::FinalizeRequest)).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+///
+/// `Debug` hides the free text of `header` and `footer`.
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "FiscalizationItem")]
@@ -358,6 +383,23 @@ pub struct FiscalItem {
     /// payment. Not in the `ReDoc` spec `v2410`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub split_receiver_id: Option<SplitReceiverId>,
+}
+
+impl fmt::Debug for FiscalItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FiscalItem")
+            .field("name", &self.name)
+            .field("qty", &self.qty)
+            .field("sum", &self.sum)
+            .field("code", &self.code)
+            .field("barcode", &self.barcode)
+            .field("header", &redact_opt(self.header.as_ref()))
+            .field("footer", &redact_opt(self.footer.as_ref()))
+            .field("tax", &self.tax)
+            .field("uktzed", &self.uktzed)
+            .field("split_receiver_id", &self.split_receiver_id)
+            .finish()
+    }
 }
 
 impl FiscalItem {
