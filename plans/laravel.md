@@ -36,7 +36,7 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   | business (corp-api) | `MONOBANK_BUSINESS_TOKEN` | `business::Client::new(token)` (`X-Token`) |
   | installment | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `installment::Client::new(store_id, secret)` |
   | corporate | `MONOBANK_CORPORATE_KEY_FILE` (PEM path) | `CorporateKey::from_pem_file`; no key id variable, `key_id()` computes it from the key, so a second variable could only disagree |
-  | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE` (QWAC PEM paths) | reserved: the crate is not written yet |
+  | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE` (QWAC chain PEM, leaf first), `MONOBANK_OPENBANKING_KEY_FILE` (the leaf's unencrypted key), `MONOBANK_OPENBANKING_ENVIRONMENT` (`production` by default, or `stage`), optional `MONOBANK_OPENBANKING_ROOT_CERT_FILE` (a private CA of a test host; production needs none) | `openbanking::Client::builder(environment).identity(cert, key)`, `.root_certificate(..)` when set (#75). No token: the bank knows the app by its certificate. The test-certificate desk (`CertificateDesk`) takes no credentials and is a one-off step, so it gets no variable |
 
   No variable falls back to another. The acquiring test token (from api.monobank.ua) is
   the personal API token, but the package never reuses `MONOBANK_PERSONAL_TOKEN` for
