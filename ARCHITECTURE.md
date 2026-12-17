@@ -502,6 +502,37 @@ Rust package (service provider, config section, webhook routes) is its own issue
   Jar calls give the jar's id as the limiter key. `/bank/jar` answered 429 `TMR` once
   on 2026-12-16, after two other `/bank/jar` calls about 12 minutes earlier (one for
   another id); its real limit is not measured yet.
+  Jar pay link (`jar::JarPayLink`, made by `ShortJarId::pay_link()`; no call to the
+  bank): `https://send.monobank.ua/jar/<id>?a=<amount>&t=<comment>`, the amount in
+  hryvnias as `250` or `250.50` (from kopiyky, no float). `a` and `t` are not in any
+  bank document: they are known from a production service that puts an order code in
+  the comment, and from the page (observed 2026-12-17, its script and a headless
+  browser): it lowercases the whole address (`window.location.href.toLowerCase()`)
+  before it reads a parameter by name, turns `+` into a space and calls
+  `decodeURIComponent`. So a capital written bare in the comment would reach the
+  payer's form lowercase (`K7QF3M9T` becomes `k7qf3m9t`), while a letter written as
+  `%4B` keeps its case through the lowercasing (`%4b` decodes to `K`; checked in a
+  headless browser). Hence **every byte of the comment's UTF-8 is written as `%XX`**,
+  letters and digits too (a space is `%20`, not `+`), by hand, no dependency, and
+  capitals survive. The docs and the example still use lowercase codes from an
+  alphabet without lookalikes (`abcdefghijkmnpqrstuvwxyz23456789`, easy to retype) and
+  match without regard to case, because the payer may retype the code. The page ignores an amount outside 10 to 29 999 UAH (the field stays
+  empty; the page data names it `config.minAmount`/`config.maxAmount`, 1000 and
+  2999900 kopiyky); the link does not check that. The comment field has
+  `maxlength="160"` (its HTML, 2026-12-17) and a longer value may be cut silently, so
+  `to_url()` refuses more than 160 UTF-16 units (`str::encode_utf16().count()`, counted
+  before encoding; relaxing it later breaks no caller). `to_url()` returns
+  `InvalidRequest` (never a link with the bad part left out) for an amount that is not
+  UAH or not above zero, a comment that is blank (whitespace, or only zero-width
+  characters: the order code that went missing), has a control character (a text field
+  drops line breaks) or is too long, and an id that is not letters and digits (the rule
+  of `from_link`, so a link leads back to its id). `Debug` hides the comment. The docs
+  tell the reader what a server must check for each transaction: that the event is
+  signed (taken from the `Receiver`, never from a body only parsed), the jar, money in,
+  the amount, the code, that the order is still open; late, partial or
+  changed-price payments go to a person; the confirmation is one atomic step of the
+  store, deduplicated by `statementItem.id`. Jars are for fundraising: goods and
+  services go through acquiring.
   Personal API (`Client`, X-Token): the statement call's limiter key is the account
   id. The spec does not say whether its 1-per-60-s limit counts per account or per
   token; on 2026-12-16 four statement calls for four accounts, right after

@@ -36,6 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Exchange rates | `PublicClient` | `rates()`, then `Rates::convert` |
 | The bank's public key | `PublicClient` | `server_key()` |
 | A jar's balance and goal | `jar::JarClient` | `by_long_id()`, `by_short_id()` |
+| A jar link with the amount and a comment filled in | `jar::JarPayLink` | `ShortJarId::pay_link()`, then `to_url()` |
 | Your accounts and jars (token) | `Client` | `client_info()` |
 | A statement, up to 31 days (token) | `Client` | `statement()` |
 | A statement over any period (token) | `Client` | `statement_stream()` |
