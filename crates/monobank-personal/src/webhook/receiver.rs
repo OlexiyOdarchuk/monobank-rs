@@ -11,12 +11,16 @@ use monobank_core::webhook::{
     Delivery, KeyCache, KeyUnavailable, MemoryDeduper, Pending, WebhookError, check_body_size,
     check_lease, claim, handle_with,
 };
-use monobank_core::{Result, SignatureError};
+use monobank_core::{InvalidRequest, Result, SignatureError};
 
 use super::event::{WebhookEvent, parse};
 use super::verify::XSign;
 use crate::public::PublicClient;
 use crate::server_key::ServerKey;
+
+/// The bank's first redelivery of a webhook that got no 200: 60 s after the first
+/// delivery (the spec). A claim must end before it.
+const BANK_REDELIVERY: Duration = Duration::from_secs(60);
 
 /// How long a delivery waits for the bank's key unless told otherwise: 3 s.
 ///
@@ -350,9 +354,9 @@ impl Receiver {
     ///         pending.release().await?;
     ///         return Err(WebhookError::handler(error));
     ///     }
-    ///     // Saved: answer 200 even if the deduper cannot record it right now (an
-    ///     // error would make the bank deliver it again).
-    ///     let _ = pending.confirm().await;
+    ///     // Saved: answer 200. A deduper that cannot record it now is logged, and
+    ///     // there is nothing else to do (see `Pending::confirm`).
+    ///     pending.confirm().await;
     ///     Ok(())
     /// }
     /// ```
@@ -495,8 +499,11 @@ impl ReceiverBuilder {
     /// ([`WebhookError::InProgress`]). When processing ends, the event is confirmed or
     /// released; if it never ends (a crash, a dropped request), the lease runs out and
     /// the next delivery is processed. Keep it longer than your handler takes. It must
-    /// be shorter than the bank's first redelivery (60 s), or a claim left by a crash
-    /// makes that redelivery fail too; under 1 s, a store's expiry (Redis `PX`) cannot
+    /// end before the bank's first redelivery, 60 s after the first delivery, or a
+    /// claim left by a crash makes that redelivery fail too: since the claim is made
+    /// after the key, which can take up to [`key_timeout`](Self::key_timeout),
+    /// `build` also refuses a lease plus key timeout of 60 s or more (the defaults,
+    /// 30 s + 3 s, are well inside). Under 1 s, a store's expiry (Redis `PX`) cannot
     /// hold it.
     #[doc(alias = "lease")]
     pub fn dedup_lease(mut self, lease: Duration) -> Self {
@@ -539,7 +546,8 @@ impl ReceiverBuilder {
 
     /// How long a delivery waits for the key to be fetched before it is answered 503.
     /// Default: [`DEFAULT_KEY_TIMEOUT`] (3 s). The fetch itself goes on for the next
-    /// delivery.
+    /// delivery. Together with [`dedup_lease`](Self::dedup_lease) it must stay under
+    /// 60 s (checked by [`build`](Self::build)).
     pub fn key_timeout(mut self, timeout: Duration) -> Self {
         self.key_timeout = timeout;
         self
@@ -549,22 +557,29 @@ impl ReceiverBuilder {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`](monobank_core::Error::InvalidRequest) if
-    /// [`dedup_lease`](Self::dedup_lease) is outside 1 to 59 s; the message names the
-    /// range and why.
+    /// [`Error::InvalidRequest`](monobank_core::Error::InvalidRequest), with a message
+    /// that names the limit and why:
+    ///
+    /// - [`dedup_lease`](Self::dedup_lease) is outside 1 to 59 s;
+    /// - `dedup_lease` plus [`key_timeout`](Self::key_timeout) is 60 s or more. The
+    ///   claim is made after the key, which can take up to `key_timeout`, and must end
+    ///   before the bank's redelivery 60 s after the first delivery.
     pub fn build(self) -> Result<Receiver> {
         check_lease(self.lease)?;
+        if self.lease.saturating_add(self.key_timeout) >= BANK_REDELIVERY {
+            return Err(InvalidRequest::new(
+                "the webhook dedup lease plus the key timeout must be under 60 seconds: \
+                 the claim is made after the key is fetched and must end before the \
+                 bank's redelivery 60 s after the first delivery",
+            )
+            .into());
+        }
         Ok(Receiver::from_builder(self))
     }
 }
 
 #[cfg(feature = "axum")]
 mod with_axum {
-    use std::fmt;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-    use std::pin::Pin;
-    use std::task::{Context, Poll};
-
     use axum::Router;
     use axum::body::Bytes;
     use axum::extract::DefaultBodyLimit;
@@ -575,41 +590,6 @@ mod with_axum {
     use crate::webhook::{WebhookError, WebhookEvent};
 
     type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
-
-    /// The handler panicked: a handler error, so `handle` releases the event.
-    #[derive(Debug)]
-    struct Panicked;
-
-    impl fmt::Display for Panicked {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("the webhook handler panicked")
-        }
-    }
-
-    impl std::error::Error for Panicked {}
-
-    /// Turns a panic while polling the handler's future into [`Panicked`]. The future
-    /// is never polled again after it panicked: `handle` stops at the error.
-    struct CatchPanic<F>(Pin<Box<F>>);
-
-    impl<F, E> Future for CatchPanic<F>
-    where
-        F: Future<Output = Result<(), E>>,
-        E: Into<BoxError>,
-    {
-        type Output = Result<(), BoxError>;
-
-        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-            let inner = self.0.as_mut();
-            // The future is dropped right after a panic, never used again, so state it
-            // left half-changed cannot be observed.
-            match catch_unwind(AssertUnwindSafe(move || inner.poll(cx))) {
-                Ok(Poll::Pending) => Poll::Pending,
-                Ok(Poll::Ready(result)) => Poll::Ready(result.map_err(Into::into)),
-                Err(_payload) => Poll::Ready(Err(Box::new(Panicked))),
-            }
-        }
-    }
 
     impl Receiver {
         /// A ready [`axum::Router`] for the webhook URL: GET answers 200 (the bank's
@@ -660,15 +640,22 @@ mod with_axum {
                 async move {
                     // A task of its own: axum dropping the request does not stop it.
                     let task = tokio::spawn(async move {
-                        // A panic is a handler error, so `handle` releases the claim
-                        // by its token, as for any failure.
-                        let handler = move |event| CatchPanic(Box::pin(handler(event)));
+                        // The handler runs in a task of its own too, from the call that
+                        // makes its future: a panic there or while it runs comes back
+                        // as a `JoinError`, a handler error, so `handle` releases the
+                        // claim by its token, as for any failure.
+                        let handler = move |event| async move {
+                            match tokio::spawn(async move { handler(event).await }).await {
+                                Ok(result) => result.map_err(Into::into),
+                                Err(join_error) => Err(BoxError::from(join_error)),
+                            }
+                        };
                         receiver.handle(&headers, &body, handler).await
                     });
                     match task.await {
                         Ok(result) => result.map(|()| StatusCode::OK),
                         // Only a panic outside the handler gets here (the handler's own
-                        // is caught above); the claim then runs out with its lease.
+                        // comes back above); the claim then runs out with its lease.
                         Err(join_error) => Err(WebhookError::handler(join_error)),
                     }
                 }

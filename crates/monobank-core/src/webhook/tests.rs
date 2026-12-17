@@ -558,7 +558,7 @@ async fn a_handler_that_outlives_its_lease_does_not_release_the_next_claim() {
         claim(&*dedup, Event(Some("tx1")), LEASE).await,
         Err(WebhookError::InProgress)
     ));
-    pending.confirm().await.unwrap();
+    pending.confirm().await;
     assert!(
         claim(&*dedup, Event(Some("tx1")), LEASE)
             .await
@@ -645,7 +645,7 @@ async fn claim_then_confirm_or_release_by_the_caller() {
         .into_new()
         .unwrap();
     // ...and when it succeeds.
-    pending.confirm().await.unwrap();
+    pending.confirm().await;
     assert!(
         claim(&dedup, Event(Some("tx1")), LEASE)
             .await
@@ -677,27 +677,32 @@ async fn claim_then_confirm_or_release_by_the_caller() {
     // Without a key: always new, nothing recorded, nothing to confirm or release.
     for _ in 0..2 {
         let keyless = claim(&dedup, Event(None), LEASE).await.unwrap();
-        keyless.into_new().unwrap().confirm().await.unwrap();
+        keyless.into_new().unwrap().confirm().await;
     }
     let keyless = claim(&dedup, Event(None), LEASE).await.unwrap();
     keyless.into_new().unwrap().release().await.unwrap();
     assert_eq!(dedup.len(), 2);
 
-    // A store that fails on confirm and release.
+    // A store that fails on confirm and release: confirm only logs (the claim then
+    // holds until its lease runs out), release reports it.
     let broken = ClaimsOnly(MemoryDeduper::new());
-    for confirm in [true, false] {
-        let pending = claim(&broken, Event(Some(if confirm { "a" } else { "b" })), LEASE)
-            .await
-            .unwrap()
-            .into_new()
-            .unwrap();
-        let err = if confirm {
-            pending.confirm().await.unwrap_err()
-        } else {
-            pending.release().await.unwrap_err()
-        };
-        assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
-    }
+    let confirmed = claim(&broken, Event(Some("a")), LEASE)
+        .await
+        .unwrap()
+        .into_new()
+        .unwrap();
+    confirmed.confirm().await;
+    assert!(matches!(
+        claim(&broken, Event(Some("a")), LEASE).await,
+        Err(WebhookError::InProgress)
+    ));
+    let released = claim(&broken, Event(Some("b")), LEASE)
+        .await
+        .unwrap()
+        .into_new()
+        .unwrap();
+    let err = released.release().await.unwrap_err();
+    assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]
@@ -710,7 +715,7 @@ async fn an_empty_key_is_no_key() {
             .into_new()
             .unwrap();
         if confirm {
-            pending.confirm().await.unwrap();
+            pending.confirm().await;
         } else {
             pending.release().await.unwrap();
         }

@@ -24,14 +24,14 @@
 //! [`status`](WebhookError::status) is the answer (with the `axum` feature it is an
 //! `IntoResponse`). It is `Clone + Send + Sync + 'static`.
 //!
-//! Two things to know before writing your own handler:
+//! Three things to know before writing your own handler:
 //!
 //! - **Run the receiver in a task of its own** (`tokio::spawn`, then await it). The
 //!   bank hangs up after 5 s and frameworks then drop the request's future, which
 //!   stops your processing halfway. The event is not lost (its claim in the deduper
 //!   runs out after the [lease](ReceiverBuilder::dedup_lease) and the bank's
-//!   redelivery is processed), but a task of its own lets the processing finish. The examples below do this; `Receiver::into_router`
-//!   does it for you.
+//!   redelivery is processed), but a task of its own lets the processing finish.
+//!   The examples below do this; `Receiver::into_router` does it for you.
 //! - A delivery of an event that another delivery is processing right now is answered
 //!   503 ([`WebhookError::InProgress`]), so the bank tries again later, when the first
 //!   one has finished.

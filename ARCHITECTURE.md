@@ -100,7 +100,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature), installment HMAC with constant-time compare. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. |
 | `url` | `Url` and its `Host` (loopback check of base URLs); reqwest is built on it, so it costs nothing. |
-| `getrandom` | Randomness for UUIDs, jitter and corporate signatures (already in the tree through the crypto crates). |
+| `getrandom` | Randomness for UUIDs, jitter, corporate signatures and webhook claim tokens (`ClaimToken::random`) (already in the tree through the crypto crates). |
 | `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
@@ -366,11 +366,14 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   shared by instances uses `ClaimToken::random()` (128 bits from the OS, made by the
   implementor's `claim`, since only it knows whether a counter is unique) and keeps it
   as the key's value while in progress (Redis `SET key <token> NX PX lease`, release by
-  a compare-and-delete Lua script, confirm `SET key done PX window`; SQL `DELETE ...
-  WHERE key = ? AND token = ?`). The lease is the receiver's (`DEFAULT_LEASE` 30 s,
-  `dedup_lease` on the builder), within `MIN_LEASE`..=`MAX_LEASE` (1 to 59 s, checked
-  by `check_lease` in `build()`): under 1 s a store's expiry cannot hold it, at 60 s or
-  more a claim left by a crash still blocks the bank's redelivery 60 s later. The dedup
+  a compare-and-delete Lua script, confirm `SET key done PX window`; SQL: delete
+  expired rows of the key, `INSERT ... ON CONFLICT DO NOTHING`, release by `DELETE ...
+  WHERE key = ? AND token = ?`, plus a cleanup of expired rows). The lease is the
+  receiver's (`DEFAULT_LEASE` 30 s, `dedup_lease` on the builder), within
+  `MIN_LEASE`..=`MAX_LEASE` (1 to 59 s, checked by `check_lease` in `build()`): under
+  1 s a store's expiry cannot hold it, at 60 s or more a claim left by a crash still
+  blocks the bank's redelivery 60 s later. Since the claim is made after the key fetch,
+  `build()` also refuses `lease + key_timeout >= 60 s` (maintainer, 2026-12-17). The dedup
   window is the deduper's: `MemoryDeduper` is bounded by count (default 10 000 keys,
   about 100 to 130 bytes plus the key each, oldest claim evicted first, leases measured
   on tokio's clock, expired ones found on access, no background task); a persistent one
@@ -390,11 +393,12 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   API crate's event (no key: always new, never recorded); `claim(dedup, event, lease)`
   (ends `receive`) returns `Delivery<Pending<T, D>>`, where `Pending` (`#[must_use]`)
   owns the event, the key, the token and the deduper: `event()`, `into_event()`,
-  `confirm(self)`, `release(self)`; dropped, its claim runs out with the lease (no
-  async work in `Drop`). `handle_with(&dedup, event, lease, handler)` ends `handle`:
-  claim, run, `confirm` on success, `release` by token on error; a failed confirm is
-  still `Ok` with a `warn`, because an error answer would make the bank deliver again
-  and, after the lease, process the event twice. An empty key counts as no key.
+  `confirm(self)` (returns `()`), `release(self) -> Result`; dropped, its claim runs out
+  with the lease (no async work in `Drop`). `handle_with(&dedup, event, lease,
+  handler)` ends `handle`: claim, run, `confirm` on success, `release` by token on
+  error. A failed confirm only logs a `warn` (no key, no body), in `Pending::confirm`
+  and in `handle_with` alike, because an error answer would make the bank deliver
+  again and, after the lease, process the event twice (maintainer, 2026-12-17). An empty key counts as no key.
 
 Each API crate adds `verify(key, body, x_sign)`, `parse(body)` and a `Receiver` that
 combines them. Its main way in is the closure form (maintainer, 2026-12-16):
@@ -411,8 +415,9 @@ HTTP status to answer; 503 for an unavailable key, an event in progress or a fai
 deduper (maintainer, 2026-12-16). With the `axum` feature,
 `receiver.into_router(handler)` gives a ready `axum::Router`; it runs each POST in a
 `tokio::spawn` task, so a bank that hangs up does not stop the handler halfway, and
-turns a panic in the handler into a handler error, so the claim is released by its
-token like any failure.
+runs the handler (the call that makes its future, and the future) in a spawned task of
+its own, so a panic comes back as a `JoinError`, a handler error, and the claim is
+released by its token like any failure.
 
 ### Fitting into applications and frameworks
 
@@ -541,9 +546,9 @@ Rust package (service provider, config section, webhook routes) is its own issue
   `axum` feature adds `into_router(handler)`: GET 200, POST `handle`, body limit set on
   the router. Each POST runs `handle` in `tokio::spawn`: when the bank hangs up after
   5 s, axum drops the request future, and a handler dropped after the claim would
-  leave the event recorded and the redelivery taken for a duplicate. A panicking
-  handler answers 500 and the event is forgotten. The docs tell users of `handle` and
-  `receive` in their own handlers to spawn too.
+  leave its claim until the lease runs out. A panicking handler answers 500 and the
+  claim is released by its token. The docs tell users of `handle` and `receive` in
+  their own handlers to spawn too.
 - **corporate**: key from SEC1 PEM (`EC PRIVATE KEY`, secp256k1); `X-Key-Id` =
   hex(SHA-1(uncompressed public point)); signature = base64(DER ECDSA(SHA-256(...))).
   Auth pending is HTTP 401 "Request is unauthorized yet": modelled as

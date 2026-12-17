@@ -157,7 +157,7 @@ async fn a_signed_event_is_new_once_and_the_key_is_fetched_as_the_spec_says() {
     assert_eq!(status(&error), StatusCode::SERVICE_UNAVAILABLE);
 
     // Processed: the bank's redelivery (after 60 s) of the same event is a duplicate.
-    pending.confirm().await.unwrap();
+    pending.confirm().await;
     let again = receiver
         .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
         .await
@@ -649,7 +649,7 @@ async fn receive_then_release_lets_the_redelivery_through_and_confirm_does_not()
     let Delivery::New(pending) = receiver.receive(&headers, BODY.as_bytes()).await.unwrap() else {
         panic!("new again after the release");
     };
-    pending.confirm().await.unwrap();
+    pending.confirm().await;
     assert!(
         receiver
             .receive(&headers, BODY.as_bytes())
@@ -713,10 +713,39 @@ fn a_lease_outside_1_to_59_seconds_is_refused() {
     for lease in [
         Duration::from_secs(1),
         Duration::from_secs(30),
-        Duration::from_secs(59),
+        Duration::from_secs(56) + Duration::from_millis(999),
     ] {
         assert!(Receiver::builder().dedup_lease(lease).build().is_ok());
     }
+}
+
+#[test]
+fn the_lease_and_the_key_timeout_must_end_before_the_redelivery() {
+    // The claim is made after the key (up to `key_timeout`): both together must be
+    // under the bank's 60 s.
+    for (lease, timeout) in [(57, 3), (59, 1), (30, 30)] {
+        let error = Receiver::builder()
+            .dedup_lease(Duration::from_secs(lease))
+            .key_timeout(Duration::from_secs(timeout))
+            .build()
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::InvalidRequest(_)),
+            "{lease}+{timeout}"
+        );
+        let text = error.to_string();
+        assert!(text.contains("under 60 seconds"), "{text}");
+        assert!(text.contains("redelivery"), "{text}");
+    }
+    assert!(
+        Receiver::builder()
+            .dedup_lease(Duration::from_secs(59))
+            .key_timeout(Duration::from_millis(999))
+            .build()
+            .is_ok()
+    );
+    // The defaults are inside.
+    assert!(Receiver::builder().build().is_ok());
 }
 
 /// A deduper whose store is down.
@@ -771,7 +800,7 @@ async fn the_deduper_is_pluggable_and_shared_by_clones() {
         .unwrap()
         .into_new()
         .expect("new");
-    pending.confirm().await.unwrap();
+    pending.confirm().await;
     assert!(
         clone
             .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
@@ -983,60 +1012,65 @@ mod router {
 
     #[tokio::test]
     async fn a_handler_that_panics_after_its_lease_does_not_free_the_next_claim() {
-        // A's handler panics after its 1 s lease ran out; meanwhile B claimed the
-        // event. A's release (by its token) must leave B's claim: C, inside B's lease,
-        // gets 503 and does not run the handler a third time.
-        let server = bank(&key_one(), ID_ONE).await;
-        let started = Arc::new(AtomicUsize::new(0));
-        let runs = Arc::clone(&started);
-        let router = Receiver::builder()
-            .key_client(key_client(&server))
-            .dedup_lease(Duration::from_secs(1))
-            .build()
-            .unwrap()
-            .into_router(move |_event: WebhookEvent| {
-                let run = runs.fetch_add(1, Ordering::SeqCst);
-                async move {
-                    if run == 0 {
-                        tokio::time::sleep(Duration::from_millis(1_200)).await;
-                        panic!("A fails after its lease");
+        // Real time: bounded, so a regression fails instead of hanging.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            // A's handler panics after its 1 s lease ran out; meanwhile B claimed the
+            // event. A's release (by its token) must leave B's claim: C, inside B's lease,
+            // gets 503 and does not run the handler a third time.
+            let server = bank(&key_one(), ID_ONE).await;
+            let started = Arc::new(AtomicUsize::new(0));
+            let runs = Arc::clone(&started);
+            let router = Receiver::builder()
+                .key_client(key_client(&server))
+                .dedup_lease(Duration::from_secs(1))
+                .build()
+                .unwrap()
+                .into_router(move |_event: WebhookEvent| {
+                    let run = runs.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        if run == 0 {
+                            tokio::time::sleep(Duration::from_millis(1_200)).await;
+                            panic!("A fails after its lease");
+                        }
+                        tokio::time::sleep(Duration::from_millis(800)).await;
+                        Ok::<_, std::convert::Infallible>(())
                     }
-                    tokio::time::sleep(Duration::from_millis(800)).await;
-                    Ok::<_, std::convert::Infallible>(())
-                }
-            });
-        let url = serve(router).await;
-        let deliver = || {
-            http()
-                .post(&url)
-                .headers(signed(&key_one(), ID_ONE, BODY))
-                .body(BODY)
-                .send()
-        };
+                });
+            let url = serve(router).await;
+            let deliver = || {
+                http()
+                    .post(&url)
+                    .headers(signed(&key_one(), ID_ONE, BODY))
+                    .body(BODY)
+                    .send()
+            };
 
-        let a = tokio::spawn(deliver());
-        while started.load(Ordering::SeqCst) == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        tokio::time::sleep(Duration::from_millis(1_050)).await;
-        let b = tokio::spawn(deliver());
-        while started.load(Ordering::SeqCst) < 2 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(
-            a.await.unwrap().unwrap().status(),
-            StatusCode::INTERNAL_SERVER_ERROR
-        );
-        let c = deliver().await.unwrap();
-        assert_eq!(
-            c.status(),
-            StatusCode::SERVICE_UNAVAILABLE,
-            "B still holds it"
-        );
-        assert_eq!(b.await.unwrap().unwrap().status(), StatusCode::OK);
-        let d = deliver().await.unwrap();
-        assert_eq!(d.status(), StatusCode::OK);
-        assert_eq!(started.load(Ordering::SeqCst), 2);
+            let a = tokio::spawn(deliver());
+            while started.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(1_050)).await;
+            let b = tokio::spawn(deliver());
+            while started.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(
+                a.await.unwrap().unwrap().status(),
+                StatusCode::INTERNAL_SERVER_ERROR
+            );
+            let c = deliver().await.unwrap();
+            assert_eq!(
+                c.status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "B still holds it"
+            );
+            assert_eq!(b.await.unwrap().unwrap().status(), StatusCode::OK);
+            let d = deliver().await.unwrap();
+            assert_eq!(d.status(), StatusCode::OK);
+            assert_eq!(started.load(Ordering::SeqCst), 2);
+        })
+        .await
+        .expect("finished in time");
     }
 
     #[tokio::test]
@@ -1059,5 +1093,38 @@ mod router {
         assert_eq!(second.status(), StatusCode::OK);
         assert_eq!(started.load(Ordering::SeqCst), 2);
         assert_eq!(finished.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_handler_that_panics_before_returning_its_future_is_released() {
+        // The panic is in the call that makes the future, not while it runs.
+        let server = bank(&key_one(), ID_ONE).await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let router = Receiver::builder()
+            .key_client(key_client(&server))
+            .build()
+            .unwrap()
+            .into_router(move |_event: WebhookEvent| {
+                assert!(
+                    counted.fetch_add(1, Ordering::SeqCst) > 0,
+                    "panics on its first call"
+                );
+                async { Ok::<_, std::convert::Infallible>(()) }
+            });
+        let url = serve(router).await;
+        let deliver = || {
+            http()
+                .post(&url)
+                .headers(signed(&key_one(), ID_ONE, BODY))
+                .body(BODY)
+                .send()
+        };
+        let first = deliver().await.unwrap();
+        assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        // Released, not left to its lease: the redelivery runs at once.
+        let second = deliver().await.unwrap();
+        assert_eq!(second.status(), StatusCode::OK);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

@@ -192,11 +192,31 @@ pub enum Claim {
 /// webhook relay. The value of a key in progress is its token, made with
 /// [`ClaimToken::random`] (a counter is not unique across instances):
 ///
-/// | Step | Redis | SQL (`key` unique, `token`, `state`, `expires_at`) |
-/// |---|---|---|
-/// | `claim` | `SET key <token> NX PX <lease ms>`; if not set, `GET key`: `done` is [`Claim::Done`], anything else [`Claim::InProgress`] | in one transaction: delete the row if it is in progress and `expires_at` has passed; `INSERT` with the token, `state = 'in-progress'`, `expires_at = now + lease`; on a unique violation read `state` |
-/// | `confirm` | `SET key done PX <window ms>` | upsert `state = 'done'`, `expires_at = now + window` |
-/// | `release` | a Lua script: `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end` | `DELETE ... WHERE key = ? AND token = ? AND state = 'in-progress'` |
+/// With Redis:
+///
+/// - `claim`: `SET key <token> NX PX <lease ms>`. If it was not set, `GET key`: `done`
+///   is [`Claim::Done`], anything else (another token, or nothing because the record
+///   expired just now) is [`Claim::InProgress`].
+/// - `confirm`: `SET key done PX <window ms>`.
+/// - `release`: a compare-and-delete script, so another claim's token is never
+///   deleted: `if redis.call('GET', KEYS[1]) == ARGV[1] then return
+///   redis.call('DEL', KEYS[1]) end`.
+///
+/// With SQL, a table with `key` (unique), `token`, `state` and `expires_at`:
+///
+/// - `claim`: first `DELETE ... WHERE key = ? AND expires_at < now()`, whatever the
+///   state, so an expired claim is free and an expired done row does not stay
+///   forever. Then `INSERT ... VALUES (key, token, 'in-progress', now + lease) ON
+///   CONFLICT (key) DO NOTHING` (a plain `INSERT` that hits the unique key aborts the
+///   transaction in PostgreSQL). If a row was inserted, [`Claim::Claimed`]. If not,
+///   read the row: `done` is [`Claim::Done`]; in progress, or gone again, is
+///   [`Claim::InProgress`].
+/// - `confirm`: upsert `state = 'done'`, `expires_at = now + window`.
+/// - `release`: `DELETE ... WHERE key = ? AND token = ? AND state = 'in-progress'`.
+///
+/// Done keys that are never asked about again are removed only by a later `claim` of
+/// the same key, so also delete expired rows from time to time (a scheduled
+/// `DELETE ... WHERE expires_at < now()`), or let the store expire them (Redis does).
 ///
 /// If the store fails, return [`Error::Deduper`](crate::Error::Deduper): a failed
 /// `claim` is answered 503 and the bank delivers the webhook again later.
@@ -343,15 +363,19 @@ impl<T: Deduper + ?Sized> Deduper for &T {
 /// The capacity bounds the memory: about 100 to 130 bytes per entry plus the key
 /// (stored once, shared by the map and the eviction order), so 1 to 2 MB at the
 /// default 10 000 entries with keys of a few dozen bytes. Keys in progress and done
-/// keys count alike, and age is counted from the claim. The bank redelivers within minutes, so it needs to hold the webhooks of the
-/// last quarter of an hour or so; the default, 10 000, is plenty for most accounts. It
-/// keeps no time bound: a done key stays until 10 000 newer ones push it out. The
-/// empty key is never recorded: an event without an id cannot be told apart from
-/// another one, so it is always claimed.
+/// keys count alike, and age is counted from the claim.
 ///
-/// Claim tokens are a counter. Leases are measured with tokio's clock (`tokio::time::Instant`), so a test with
-/// `#[tokio::test(start_paused = true)]` and `tokio::time::advance` can run them out
-/// without waiting. Expired leases are found when the key is asked about: nothing runs
+/// The bank redelivers for about 11 minutes (after 60 and 600 s), so a key must stay
+/// that long: the capacity divided by about 660 s is the rate of new events it keeps
+/// up with, about 15 per second at the default 10 000. Above that, a redelivery can
+/// come after its key was pushed out and is processed again. It keeps no time bound: a
+/// done key stays until newer ones push it out. The empty key is never recorded: an
+/// event without an id cannot be told apart from another one, so it is always
+/// claimed.
+///
+/// Claim tokens are a counter. Leases are measured with tokio's clock
+/// (`tokio::time::Instant`), so a test with `#[tokio::test(start_paused = true)]` and
+/// `tokio::time::advance` can run them out without waiting. Expired leases are found when the key is asked about: nothing runs
 /// in the background.
 ///
 /// Safe for concurrent use; share it with an [`Arc`] or give it to a receiver.

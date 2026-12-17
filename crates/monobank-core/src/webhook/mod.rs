@@ -275,7 +275,7 @@ fn key_of<T: DedupKey>(event: &T) -> Option<Cow<'_, str>> {
 ///     return Ok(()); // processed before: answer 200
 /// };
 /// match save(pending.event()).await {
-///     Ok(()) => pending.confirm().await?,
+///     Ok(()) => pending.confirm().await, // nothing to handle: see `confirm`
 ///     Err(error) => {
 ///         pending.release().await?;
 ///         return Err(WebhookError::handler(error));
@@ -307,18 +307,16 @@ impl<T, D: Deduper> Pending<T, D> {
     }
 
     /// Marks the event processed: the bank's later deliveries of it are
-    /// [`Delivery::Duplicate`].
+    /// [`Delivery::Duplicate`]. Then answer 200.
     ///
-    /// # Errors
-    ///
-    /// [`WebhookError::Deduper`] if the deduper's store fails. The event was
-    /// processed, so answer 200 all the same: an error answer would make the bank
-    /// deliver again, and once the lease ran out that delivery would process the event
-    /// a second time. With 200 the bank does not deliver again.
-    pub async fn confirm(self) -> Result<(), WebhookError> {
-        match &self.claim {
-            Some((key, _)) => self.dedup.confirm(key).await.map_err(WebhookError::Deduper),
-            None => Ok(()),
+    /// It returns nothing because there is nothing to do about a failure. If the
+    /// deduper's store fails, a `warn` event is logged (without the key or the body)
+    /// and the claim holds until its lease runs out. Answering 200 is still right: the
+    /// event was processed, and an error answer would make the bank deliver it again,
+    /// which after the lease would process it a second time.
+    pub async fn confirm(self) {
+        if let Some((key, _)) = &self.claim {
+            confirm_or_warn(&self.dedup, key).await;
         }
     }
 
@@ -364,7 +362,9 @@ impl<T: fmt::Debug, D> fmt::Debug for Pending<T, D> {
 ///
 /// `lease` should be within [`MIN_LEASE`]..=[`MAX_LEASE`] (1 to 59 s; receivers check
 /// it with [`check_lease`] when they are built): longer than the handler takes,
-/// shorter than the bank's first redelivery (60 s).
+/// shorter than the bank's first redelivery (60 s). The claim must end before that
+/// redelivery, so a receiver that waits for the bank's key first also keeps the lease
+/// plus that wait under 60 s.
 ///
 /// # Errors
 ///
@@ -452,13 +452,7 @@ where
     };
     match result {
         Ok(()) => {
-            if let Err(error) = dedup.confirm(&key).await {
-                tracing::warn!(
-                    %error,
-                    "monobank: the webhook was processed but could not be confirmed; \
-                     a redelivery after the lease runs out will be processed again"
-                );
-            }
+            confirm_or_warn(dedup, &key).await;
             Ok(())
         }
         Err(error) => {
@@ -471,6 +465,18 @@ where
             }
             Err(WebhookError::handler(error))
         }
+    }
+}
+
+/// Confirms `key`; a failure is only logged, see [`Pending::confirm`].
+async fn confirm_or_warn<D: Deduper + ?Sized>(dedup: &D, key: &str) {
+    if let Err(error) = dedup.confirm(key).await {
+        // The error is the deduper's own; the key (transaction ids) is not logged.
+        tracing::warn!(
+            %error,
+            "monobank: the webhook was processed but could not be confirmed; \
+             a redelivery after the lease runs out will be processed again"
+        );
     }
 }
 
