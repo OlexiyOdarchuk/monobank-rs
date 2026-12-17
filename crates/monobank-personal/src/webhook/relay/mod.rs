@@ -80,7 +80,7 @@
 //! included. Later, a read under a minute after the last one is skipped, so the first
 //! events of a brand-new account or jar can be missed the same way. When no event may
 //! be missed, list the owner's ids with `relay_accounts` too: listed ids need no read.
-//! Give the source a [`Client`](crate::Client) of its own, not a clone that shares a
+//! Give the source a [`Client`] of its own, not a clone that shares a
 //! rate limiter with your app: a read the relay stops waiting for (3 s after the
 //! delivery arrived) still holds the limiter's slot and delays your app's next call.
 //!
