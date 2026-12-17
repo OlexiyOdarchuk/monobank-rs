@@ -11,12 +11,14 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
 use monobank_laravel::{MonobankConfig, MonobankServiceProvider};
 
-const VARIABLES: [&str; 5] = [
+const VARIABLES: [&str; 7] = [
     "MONOBANK_PERSONAL_TOKEN",
     "MONOBANK_ACQUIRING_TOKEN",
     "MONOBANK_BUSINESS_TOKEN",
     "MONOBANK_INSTALLMENT_STORE_ID",
     "MONOBANK_INSTALLMENT_SECRET",
+    "MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET",
+    "MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET",
 ];
 
 /// A test app with the provider. Every `MONOBANK_*` variable starts unset (`null` reads
@@ -144,6 +146,22 @@ async fn the_personal_token_in_the_acquiring_slot_stops_the_start() {
         "{error}"
     );
     assert!(!error.contains("the-same-token"), "{error}");
+}
+
+/// Checked when set, whether or not the route is mounted, as a blank token is.
+#[cfg(feature = "acquiring")]
+#[laravel::test]
+async fn a_wrong_path_secret_stops_the_start_without_the_route() {
+    let error = boot_error(configure().with_env(
+        "MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET",
+        "too-short-path-secret",
+    ))
+    .await;
+    assert!(
+        error.contains("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET must be at least 32"),
+        "{error}"
+    );
+    assert!(!error.contains("too-short-path-secret"), "{error}");
 }
 
 #[cfg(feature = "personal")]

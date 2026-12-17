@@ -75,12 +75,61 @@ the `web` and `api` groups (in `web`, the CSRF check would answer the bank 403):
 
 | Feature | Function | Route | Event |
 |---|---|---|---|
-| `personal` | `personal_routes` | `GET`, `POST /webhooks/monobank/personal` | `PersonalWebhook` |
-| `acquiring` | `acquiring_routes` | `POST /webhooks/monobank/acquiring` | `AcquiringWebhook` |
+| `personal` | `personal_routes` | `GET`, `POST /webhooks/monobank/personal/<secret>` | `PersonalWebhook` |
+| `acquiring` | `acquiring_routes` | `POST /webhooks/monobank/acquiring/<secret>` | `AcquiringWebhook` |
 | `installment` | `installment_routes` | `POST /webhooks/monobank/installment` | `InstallmentCallback` |
 
-`monobank_laravel::webhooks` mounts the routes of every API feature that is on. The
-API's receiver checks each delivery: signature, size (up to 1 MiB, enforced on the route
+`monobank_laravel::webhooks` mounts the routes of every API feature that is on.
+
+The personal and acquiring routes end in a secret segment, so the webhook's address is
+one outsiders cannot guess. Make one per route, at least 32 characters of
+`A-Z a-z 0-9 - _`:
+
+```sh
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
+```
+
+and put them into `.env`:
+
+```sh
+MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET=...
+MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET=...
+```
+
+Then give the bank the full address: `webhook::personal_path(secret)` for `set_webhook`
+(the bank's `GET` check uses the same address), `webhook::acquiring_path(secret)` as
+the `webHookUrl` of each invoice:
+
+```rust
+use laravel::OrAbort;
+use monobank_laravel::{MonobankConfig, webhook};
+
+let config = laravel::config();
+let secret = config
+    .get::<MonobankConfig>()
+    .and_then(|monobank| monobank.personal_webhook_path_secret.as_ref())
+    .or_abort(500)?;
+mono.set_webhook(&laravel::url::to(&webhook::personal_path(secret)))
+    .await?;
+```
+
+- Another last segment gets 404, as an unknown path does.
+- The app does not start when a route is mounted and its variable is missing or not of
+  that form. The message names the variable, never the value. The secret is held as
+  `Secret`, and `route:list` shows `{secret}`, not the value.
+- Laravel's request log and traces, and any proxy in front of the app, record the
+  path, so they hold the address: keep them as protected as `.env`.
+- To change the address, set a new secret and point the bank at it: `set_webhook`
+  again, and new invoices get the new `webHookUrl`. Invoices made before still send to
+  the old address, which then gets 404.
+- A handler mounted at a path of your own
+  (`route.post("/pay/mono/...", webhook::acquiring).middleware(webhook::body_limit())`)
+  is at the address you chose, and no secret is checked there: give that path a random
+  last segment too.
+- The installment route stays `/webhooks/monobank/installment`: the bank signs its
+  callback with the store's own secret.
+
+The API's receiver checks each delivery: signature, size (up to 1 MiB, enforced on the route
 before the body is read), repeats. A new event goes to the app's listeners:
 
 ```rust
@@ -91,12 +140,15 @@ use monobank_laravel::AcquiringWebhook;
 #[listener(queued)]
 pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
     if event.invoice.status == InvoiceStatus::Success {
-        // Mark the order paid.
+        // Find the order by `invoice_id`, check the amount and currency, then mark it
+        // paid.
     }
     Ok(())
 }
 ```
 
+- Before acting on an acquiring webhook, match its `invoiceId`, amount, currency and
+  `reference` to an invoice your app created.
 - The bank gets 200 (handled, or a repeat), 401 (no signature, or not the bank's), 400,
   413, 503, and 500 when a listener returned an error or panicked. On a 500 the bank
   sends the event again and all listeners run again, including those that had already

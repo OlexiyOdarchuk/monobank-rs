@@ -51,12 +51,29 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   them in `with_services` (tests do, see 4).
 - **Webhook routes**, one line in `app.rs`: a function per API (`acquiring_routes`
   and the rest; `webhooks` mounts every enabled API's), each route with a 1 MiB
-  `LimitBody`: `POST /webhooks/monobank/personal`
-  (plus `GET`, which the bank calls before it accepts the URL), `/acquiring`,
-  `/installment`. They go in `routing.routes(..)`, the group-less route file, not in
+  `LimitBody`: `POST /webhooks/monobank/personal/<secret>`
+  (plus `GET`, which the bank calls before it accepts the URL),
+  `/acquiring/<secret>`, `/installment`. They go in `routing.routes(..)`, the group-less route file, not in
   `api`: no session, no CSRF, and none of the app's own `api` middleware (Laravel's
   middleware guide adds a bearer-token check to `api` as its example, which would
   answer the bank 401). This is where Laravel's routing guide puts webhooks too.
+- **Path secret** (maintainer, 2026-12-17, #107; the same names in go-monobank-sdk).
+  The personal and acquiring routes end in a secret segment, so the address is one
+  outsiders cannot guess: `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET` and
+  `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`, at least 32 characters of
+  `A-Z a-z 0-9 - _`, held as `Secret`. There is no second way to set the address. The
+  route is mounted as `.../{secret}` with a route middleware that compares the segment
+  (every byte) and answers 404, the router's answer to an unknown path, before the body
+  is read; so `route:list` and the route pattern in logs show `{secret}`. Laravel's
+  request log and span still record the request's path, as any proxy does. Boot fails
+  when the variable is set but not of that form, or missing while the route is mounted,
+  naming the variable. `webhook::personal_path(&secret)` and `acquiring_path` give the
+  full path for `set_webhook` and `webHookUrl`. Installment keeps
+  `/webhooks/monobank/installment`: its callback is signed with the store's own secret.
+  A handler the app mounts at a path of its own is at the address the app chose: no
+  secret is checked there, and the docs recommend a random segment. The mount functions
+  use their own handlers (`personal_at_secret_path`), so the boot check tells the two
+  apart through `url::route`.
 - **Handler.** `request.content().or_abort(400)?` (the body as sent; `None` only for
   multipart), `receiver.handle(..)` run in `laravel::task::spawn` (not `tokio::spawn`,
   which loses the app context that `event::dispatch` needs), so a bank that hangs up
@@ -75,7 +92,7 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   `event::has_listeners` exists, whether it works inside `boot` is still to check), or
   when a token is empty.
 - **Command** `monobank:webhook [url]`: calls `set_webhook` for personal; without `url`
-  it builds the URL from `APP_URL` and the mounted path.
+  it builds the URL from `APP_URL` and `webhook::personal_path` (with the secret).
 - **Deduper.** In 1.0 the receivers' `MemoryDeduper` (lost on restart; said in the
   guide). Later a deduper on Laravel's cache locks, which already have leases and
   owner tokens: lock first, then check the done key under the lock.

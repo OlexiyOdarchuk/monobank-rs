@@ -578,7 +578,15 @@ equal to `MONOBANK_PERSONAL_TOKEN` (a test token in the production slot), naming
 variables. `webhook::personal_routes`, `acquiring_routes` and `installment_routes` (or
 `monobank_laravel::webhooks`, every enabled API's) mount the webhook routes outside the
 `web` and `api` groups (`web`'s CSRF check would answer the bank 403), with a 1 MiB
-`LimitBody` on each route so nothing reads more before the signature check. The
+`LimitBody` on each route so nothing reads more before the signature check. The personal
+and acquiring routes end in a secret segment (`/webhooks/monobank/personal/<secret>`,
+`/webhooks/monobank/acquiring/<secret>`, from `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET` and
+`MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`, at least 32 characters of `A-Z a-z 0-9 - _`),
+so the address is one outsiders cannot guess: mounted as a `{secret}` parameter that a
+route middleware compares, answering 404 as for an unknown path, so route listings show
+no value; boot fails, naming the variable, when it is missing for a mounted route or not
+of that form. A handler the app mounts at its own path has the address the app chose.
+Installment's route has no secret segment (the store's secret signs the callback). The
 receivers are singletons whenever their feature is on, built from the client in the
 container, so an app's own client serves the routes too. Each handler gives the raw body to the API's receiver and, for a new
 delivery, dispatches `PersonalWebhook`, `AcquiringWebhook` or `InstallmentCallback`

@@ -53,8 +53,9 @@ impl PersonalWebhook {
 /// A verified acquiring webhook, the invoice as it is now, from
 /// [`webhook::acquiring`](crate::webhook::acquiring).
 ///
-/// The bank may deliver the states of one invoice out of order; compare
-/// `invoice.modified_date` with what you stored before acting on one.
+/// Before acting on a webhook, match its `invoiceId`, amount, currency and `reference`
+/// to an invoice your app created. The bank may deliver the states of one invoice out of
+/// order; compare `invoice.modified_date` with what you stored before acting on one.
 ///
 /// ```no_run
 /// use laravel::event::{Event, listener};
@@ -65,7 +66,8 @@ impl PersonalWebhook {
 /// #[listener(queued)]
 /// pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
 ///     if event.invoice.status == InvoiceStatus::Success {
-///         // Mark the order paid.
+///         // Find the order by `invoice_id`, check the amount and currency, then mark it
+///         // paid.
 ///     }
 ///     Ok(())
 /// }

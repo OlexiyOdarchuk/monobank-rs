@@ -60,9 +60,19 @@
 //!
 //! `webhook::acquiring_routes` and its siblings (one per API) mount the bank's webhook
 //! routes, outside the `web` and `api` groups; [`webhooks`] mounts those of every API
-//! feature that is on. Each new, signed delivery becomes an event: [`PersonalWebhook`],
+//! feature that is on. The personal and acquiring routes end in a secret segment, so
+//! their address is one outsiders cannot guess:
+//!
+//! ```sh
+//! # at least 32 characters of A-Z a-z 0-9 - _
+//! MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET=...
+//! MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET=...
+//! ```
+//!
+//! Each new, signed delivery becomes an event: [`PersonalWebhook`],
 //! [`AcquiringWebhook`] or [`InstallmentCallback`]. The app handles them in a
-//! `#[listener]`; see [`webhook`] for the routes, the answers and the startup checks.
+//! `#[listener]`; see [`webhook`] for the routes, the path secret, the answers and the
+//! startup checks.
 //!
 //! # Features
 //!

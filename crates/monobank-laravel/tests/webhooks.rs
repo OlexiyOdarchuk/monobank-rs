@@ -22,20 +22,36 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use monobank::RetryPolicy;
-use monobank_laravel::webhook::{ACQUIRING_PATH, INSTALLMENT_PATH, PERSONAL_PATH};
+use monobank_laravel::webhook::{ACQUIRING_PATH_PREFIX, INSTALLMENT_PATH, PERSONAL_PATH_PREFIX};
 use monobank_laravel::{
     AcquiringWebhook, InstallmentCallback, MonobankServiceProvider, PersonalWebhook,
 };
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const VARIABLES: [&str; 5] = [
+const VARIABLES: [&str; 7] = [
     "MONOBANK_PERSONAL_TOKEN",
     "MONOBANK_ACQUIRING_TOKEN",
     "MONOBANK_BUSINESS_TOKEN",
     "MONOBANK_INSTALLMENT_STORE_ID",
     "MONOBANK_INSTALLMENT_SECRET",
+    "MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET",
+    "MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET",
 ];
+
+/// The path secrets of the test app, and the addresses they give.
+const PERSONAL_SECRET: &str = "personal-path-secret_0123456789abcdef";
+const ACQUIRING_SECRET: &str = "acquiring-path-secret_0123456789abcdef";
+/// Valid in form, but not the app's.
+const OTHER_SECRET: &str = "another-path-secret_0123456789abcdefgh";
+
+fn personal_path() -> String {
+    monobank_laravel::webhook::personal_path(&monobank::Secret::from(PERSONAL_SECRET))
+}
+
+fn acquiring_path() -> String {
+    monobank_laravel::webhook::acquiring_path(&monobank::Secret::from(ACQUIRING_SECRET))
+}
 
 /// The spec's example of a personal `StatementItem` event.
 const PERSONAL_BODY: &str = r#"{"type":"StatementItem","data":{"account":"kKGVoZuHWzqVoZuH","statementItem":{"id":"ZuHWzqkKGVo=","time":1554466347,"description":"Покупка щастя","mcc":7997,"originalMcc":7997,"hold":false,"amount":-95000,"operationAmount":-95000,"currencyCode":980,"commissionRate":0,"cashbackAmount":19000,"balance":10050000,"comment":"За каву","receiptId":"XXXX-XXXX-XXXX-XXXX"}}}"#;
@@ -131,8 +147,8 @@ impl Runs {
     }
 }
 
-/// The base app: the provider, every `MONOBANK_*` unset but the acquiring token and the
-/// installment sandbox store, and the receivers' keys from `bank`.
+/// The base app: the provider, every `MONOBANK_*` unset but the acquiring token, the
+/// installment sandbox store and the path secrets, and the receivers' keys from `bank`.
 fn base(bank: &MockServer) -> ApplicationBuilder {
     base_with(bank, true)
 }
@@ -148,6 +164,8 @@ fn base_with(bank: &MockServer, own_acquiring_client: bool) -> ApplicationBuilde
             ("MONOBANK_ACQUIRING_TOKEN", "acquiring-token"),
             ("MONOBANK_INSTALLMENT_STORE_ID", STORE_ID),
             ("MONOBANK_INSTALLMENT_SECRET", STORE_SECRET),
+            ("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET", PERSONAL_SECRET),
+            ("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET", ACQUIRING_SECRET),
         ])
         .with_providers(|providers| {
             providers.add(MonobankServiceProvider);
@@ -214,8 +232,17 @@ fn app(bank: &MockServer, runs: &Arc<Runs>) -> Application {
 }
 
 async fn post_personal(app: &Application, x_sign: Option<&str>, body: &str) -> TestResponse {
+    post_personal_at(app, &personal_path(), x_sign, body).await
+}
+
+async fn post_personal_at(
+    app: &Application,
+    path: &str,
+    x_sign: Option<&str>,
+    body: &str,
+) -> TestResponse {
     let mut request = app
-        .post(PERSONAL_PATH)
+        .post(path)
         .header("sec-fetch-site", "cross-site")
         .header("content-type", "application/json")
         .header("x-key-id", PERSONAL_KEY_ID);
@@ -231,7 +258,11 @@ async fn signed_personal(app: &Application) -> TestResponse {
 }
 
 async fn signed_acquiring(app: &Application) -> TestResponse {
-    app.post(ACQUIRING_PATH)
+    signed_acquiring_at(app, &acquiring_path()).await
+}
+
+async fn signed_acquiring_at(app: &Application, path: &str) -> TestResponse {
+    app.post(path)
         .header("sec-fetch-site", "cross-site")
         .header("content-type", "application/json")
         .header("x-sign", acquiring_sign(&acquiring_key(), ACQUIRING_BODY))
@@ -318,7 +349,7 @@ async fn the_banks_get_on_the_personal_route_is_200() {
     let runs = Runs::failing_first(0);
     let app = app(&bank, &runs);
 
-    app.get(PERSONAL_PATH)
+    app.get(personal_path())
         .header("sec-fetch-site", "cross-site")
         .await
         .assert_status(200);
@@ -365,7 +396,7 @@ async fn a_signed_acquiring_webhook_runs_the_listener_once() {
     signed_acquiring(&app).await.assert_status(200);
     assert_eq!(runs.count(), 1);
 
-    app.post(ACQUIRING_PATH)
+    app.post(acquiring_path())
         .header("sec-fetch-site", "cross-site")
         .body(ACQUIRING_BODY)
         .await
@@ -380,7 +411,7 @@ async fn an_acquiring_webhook_signed_with_another_key_is_401() {
     let app = app(&bank, &runs);
 
     let other_key = p256::ecdsa::SigningKey::from_slice(&(101..=132).collect::<Vec<u8>>()).unwrap();
-    app.post(ACQUIRING_PATH)
+    app.post(acquiring_path())
         .header("sec-fetch-site", "cross-site")
         .header("content-type", "application/json")
         .header("x-sign", acquiring_sign(&other_key, ACQUIRING_BODY))
@@ -438,8 +469,8 @@ async fn a_handler_at_two_paths_or_with_a_parameter_still_needs_a_listener() {
     let twice = base(&bank)
         .with_routing(|routing, _| {
             routing.routes(|route| {
-                monobank_laravel::webhook::acquiring_routes(route);
                 route.post("/shop/mono", monobank_laravel::webhook::acquiring);
+                route.post("/store/mono", monobank_laravel::webhook::acquiring);
             });
         })
         .create()
@@ -610,4 +641,220 @@ async fn an_acquiring_webhook_reaches_a_queued_listener() {
 
     signed_acquiring(&app).await.assert_status(200);
     assert_eq!(QUEUED_RUNS.load(Ordering::SeqCst), 1);
+}
+
+/// Another last segment is an unknown path: 404 before the body is read, the signature
+/// checked or a listener run, whatever the method and body.
+#[laravel::test]
+async fn a_wrong_path_secret_is_404() {
+    let bank = bank().await;
+    let runs = Runs::failing_first(0);
+    let app = app(&bank, &runs);
+
+    let x_sign = personal_sign(&personal_key(), PERSONAL_BODY);
+    for path in [
+        format!("{PERSONAL_PATH_PREFIX}/{OTHER_SECRET}"),
+        format!("{PERSONAL_PATH_PREFIX}/{ACQUIRING_SECRET}"),
+        format!("{PERSONAL_PATH_PREFIX}/{}", &PERSONAL_SECRET[1..]),
+        format!("{PERSONAL_PATH_PREFIX}/{PERSONAL_SECRET}x"),
+    ] {
+        post_personal_at(&app, &path, Some(&x_sign), PERSONAL_BODY)
+            .await
+            .assert_status(404);
+        // Not JSON: the 404 comes before Laravel would parse the body.
+        post_personal_at(&app, &path, Some(&x_sign), "{not json")
+            .await
+            .assert_status(404);
+        app.get(&path)
+            .header("sec-fetch-site", "cross-site")
+            .await
+            .assert_status(404);
+    }
+    for path in [
+        format!("{ACQUIRING_PATH_PREFIX}/{OTHER_SECRET}"),
+        format!("{ACQUIRING_PATH_PREFIX}/{PERSONAL_SECRET}"),
+    ] {
+        signed_acquiring_at(&app, &path).await.assert_status(404);
+    }
+    // The prefix alone was the address before the secret; it is unknown now.
+    post_personal_at(&app, PERSONAL_PATH_PREFIX, Some(&x_sign), PERSONAL_BODY)
+        .await
+        .assert_status(404);
+    signed_acquiring_at(&app, ACQUIRING_PATH_PREFIX)
+        .await
+        .assert_status(404);
+    assert_eq!(runs.count(), 0);
+
+    // The right address still works.
+    signed_personal(&app).await.assert_status(200);
+    signed_acquiring(&app).await.assert_status(200);
+    assert_eq!(runs.count(), 2);
+}
+
+/// The answer to a wrong secret is the router's own: the same as for a path no route
+/// has.
+#[laravel::test]
+async fn a_wrong_path_secret_answers_as_an_unknown_path() {
+    let bank = bank().await;
+    let runs = Runs::failing_first(0);
+    let app = app(&bank, &runs);
+
+    let unknown = app
+        .post("/no/such/path")
+        .header("sec-fetch-site", "cross-site")
+        .header("accept", "application/json")
+        .body(ACQUIRING_BODY)
+        .await;
+    let wrong = app
+        .post(format!("{ACQUIRING_PATH_PREFIX}/{OTHER_SECRET}"))
+        .header("sec-fetch-site", "cross-site")
+        .header("accept", "application/json")
+        .body(ACQUIRING_BODY)
+        .await;
+    unknown.assert_status(404);
+    wrong.assert_status(404);
+    assert_eq!(wrong.text(), unknown.text());
+}
+
+#[laravel::test]
+async fn the_route_list_shows_no_path_secret() {
+    let bank = bank().await;
+    let runs = Runs::failing_first(0);
+    let app = app(&bank, &runs);
+
+    let mut uris = Vec::new();
+    for route in app.routes().iter() {
+        let shown = format!(
+            "{} {} {} {}",
+            route.methods.join(","),
+            route.uri,
+            route.handler,
+            route.middleware.join(",")
+        );
+        assert!(!shown.contains(PERSONAL_SECRET), "{shown}");
+        assert!(!shown.contains(ACQUIRING_SECRET), "{shown}");
+        uris.push(route.uri.clone());
+    }
+    for uri in [
+        "/webhooks/monobank/personal/{secret}",
+        "/webhooks/monobank/acquiring/{secret}",
+        "/webhooks/monobank/installment",
+    ] {
+        assert!(uris.iter().any(|shown| shown == uri), "{uris:?}");
+    }
+}
+
+async fn path_secret_error(api: &str, value: &str) -> String {
+    let bank = bank().await;
+    let (variable, mount): (_, fn(&mut Router)) = if api == "personal" {
+        (
+            "MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET",
+            monobank_laravel::webhook::personal_routes,
+        )
+    } else {
+        (
+            "MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET",
+            monobank_laravel::webhook::acquiring_routes,
+        )
+    };
+    let error = base(&bank)
+        .with_env(variable, value)
+        .with_routing(move |routing, _| {
+            routing.routes(mount);
+        })
+        .with_events(|events, _| {
+            events.listen(async |_: Event<PersonalWebhook>| {});
+            events.listen(async |_: Event<AcquiringWebhook>| {});
+        })
+        .create()
+        .boot()
+        .await
+        .expect_err("booting should fail");
+    format!("{error:#}")
+}
+
+#[laravel::test]
+async fn a_mounted_route_without_a_valid_path_secret_stops_the_start() {
+    for api in ["personal", "acquiring"] {
+        let variable = format!("MONOBANK_{}_WEBHOOK_PATH_SECRET", api.to_uppercase());
+
+        let error = path_secret_error(api, "null").await;
+        assert!(
+            error.contains(&format!(
+                "{variable} is not set, which the mounted {api} webhook route needs"
+            )),
+            "{error}"
+        );
+
+        let short = "short-path-secret-0123456789abc";
+        let forbidden = "path-secret/with-a-slash-0123456789abcdef";
+        let not_ascii = "path-secret-with-ї-0123456789abcdefghijk";
+        let with_space = "path secret with a space 0123456789abc";
+        for value in [short, forbidden, not_ascii, with_space] {
+            let error = path_secret_error(api, value).await;
+            assert!(
+                error.contains(&format!("{variable} must be at least 32 characters")),
+                "{error}"
+            );
+            assert!(!error.contains(value), "{error}");
+        }
+    }
+}
+
+/// A handler at a path of the app's own needs no path secret: the app chose that
+/// address.
+#[laravel::test]
+async fn a_path_of_the_apps_own_needs_no_path_secret() {
+    let bank = bank().await;
+    let runs = Runs::failing_first(0);
+    let listener = Arc::clone(&runs);
+    let app = base(&bank)
+        .with_envs([
+            ("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET", "null"),
+            ("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET", "null"),
+        ])
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route
+                    .post("/shop/mono", monobank_laravel::webhook::acquiring)
+                    .middleware(monobank_laravel::webhook::body_limit());
+            });
+        })
+        .with_events(move |events, _| {
+            events.listen(move |_: Event<AcquiringWebhook>| ready(listener.run()));
+        })
+        .create();
+    app.boot().await.unwrap();
+
+    signed_acquiring_at(&app, "/shop/mono")
+        .await
+        .assert_status(200);
+    assert_eq!(runs.count(), 1);
+}
+
+/// The installment route keeps its path and needs no path secret.
+#[laravel::test]
+async fn the_installment_route_needs_no_path_secret() {
+    let bank = bank().await;
+    let runs = Runs::failing_first(0);
+    let listener = Arc::clone(&runs);
+    let app = base(&bank)
+        .with_envs([
+            ("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET", "null"),
+            ("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET", "null"),
+        ])
+        .with_routing(|routing, _| {
+            routing.routes(monobank_laravel::webhook::installment_routes);
+        })
+        .with_events(move |events, _| {
+            events.listen(move |_: Event<InstallmentCallback>| ready(listener.run()));
+        })
+        .create();
+    app.boot().await.unwrap();
+
+    assert_eq!(INSTALLMENT_PATH, "/webhooks/monobank/installment");
+    installment_with(&app, INSTALLMENT_SIGNATURE)
+        .await
+        .assert_status(200);
+    assert_eq!(runs.count(), 1);
 }
