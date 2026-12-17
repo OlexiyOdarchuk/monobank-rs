@@ -26,15 +26,32 @@ use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio_rustls::rustls::server::WebPkiClientVerifier;
-use tokio_rustls::rustls::{RootCertStore, ServerConfig, crypto::aws_lc_rs};
+use tokio_rustls::rustls::{
+    RootCertStore, ServerConfig, SupportedProtocolVersion, crypto::aws_lc_rs, version,
+};
 
-/// Windows' native TLS imports only RSA keys from PKCS#8; everywhere else EC is
-/// quicker to make.
+/// The platform TLS of macOS and Windows imports only RSA keys from PKCS#8 PEM;
+/// everywhere else EC is quicker to make.
 fn algorithm() -> &'static SignatureAlgorithm {
-    if cfg!(all(windows, feature = "native-tls")) {
+    if cfg!(all(
+        feature = "native-tls",
+        any(windows, target_os = "macos")
+    )) {
         &rcgen::PKCS_RSA_SHA256
     } else {
         &rcgen::PKCS_ECDSA_P256_SHA256
+    }
+}
+
+/// Schannel (native-tls on Windows) cannot sign a TLS 1.3 handshake with a key imported
+/// from PEM ("The credentials supplied to the package were not recognized"), so the
+/// server there speaks TLS 1.2, as the crate docs say.
+fn versions() -> &'static [&'static SupportedProtocolVersion] {
+    static TLS12_ONLY: [&SupportedProtocolVersion; 1] = [&version::TLS12];
+    if cfg!(all(feature = "native-tls", windows)) {
+        &TLS12_ONLY
+    } else {
+        tokio_rustls::rustls::DEFAULT_VERSIONS
     }
 }
 
@@ -121,7 +138,7 @@ async fn server(ca: &Ca, client_ca: &Ca) -> (u16, Seen) {
             .build()
             .unwrap();
     let config = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(versions())
         .unwrap()
         .with_client_cert_verifier(verifier)
         .with_single_cert(
