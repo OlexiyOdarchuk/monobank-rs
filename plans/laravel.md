@@ -93,10 +93,13 @@ above are fixed now so the later code does not rename anything.
   monobank 2.0 at every Laravel minor. It is published by the same release run, right
   after the facade. A weekly job (like spec-drift) opens an issue when a new
   `laravel-rust` minor appears, linking its `docs/upgrade.md`.
-- **Facade feature.** Not in 1.0, see open question 1. `monobank = { features =
+- **Separate crate, no facade feature** (maintainer, 2026-12-17). The app adds
+  `monobank-laravel = "0.4"`. While `laravel-rust` is 0.x, a `monobank = { features =
   ["laravel"] }` would put a 0.x framework into monobank's 1.x promise: a `cargo update`
   that moves the feature to `laravel-rust` 0.5 breaks an app still on 0.4 (two
-  `ServiceProvider` traits).
+  `ServiceProvider` traits). Once `laravel-rust` reaches 1.0, the facade can get a
+  `laravel` feature that re-exports `monobank-laravel`; adding a feature and a re-export
+  breaks nobody, and apps that depend on `monobank-laravel` directly keep working.
 - **CI.** Checked on 2026-12-17 in a copy of the workspace with the crate added: the
   lockfile only gained packages (no shared version moved), `cargo deny` licences and
   sources pass, and `cargo +1.88 check --workspace --all-features` fails as expected
@@ -161,13 +164,9 @@ minor during the work costs a port of a few hours; the small surface above keeps
 
 ## 6. Open questions
 
-1. **Facade `laravel` feature?** Recommendation: not while `laravel-rust` is 0.x; the
-   app adds `monobank-laravel = "0.4"` instead, which is also one line. Add the feature
-   once Laravel reaches 1.0. The other way: add it now and document it as outside
-   semver.
-2. **Version line.** Recommendation: follow `laravel-rust`'s minor (0.4.x). Other ways:
-   an own 0.x line with a compatibility table, or lockstep 1.x (see 2).
-3. **Routes by one line or by the provider itself?** Recommendation: the explicit line.
+1. **Version line.** Recommendation: follow `laravel-rust`'s minor (0.4.x). Other ways:
+   an own 0.x line with a compatibility table, or lockstep 1.x (see section 2).
+2. **Routes by one line or by the provider itself?** Recommendation: the explicit line.
    Laravel registers providers explicitly so the startup stays visible; a provider that
    opens public URLs because a token is set would surprise.
-4. **Deduper in 1.0.** Recommendation: memory in 1.0, the cache-lock deduper in 1.x.
+3. **Deduper in 1.0.** Recommendation: memory in 1.0, the cache-lock deduper in 1.x.
