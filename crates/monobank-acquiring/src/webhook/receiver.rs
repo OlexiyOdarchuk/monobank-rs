@@ -103,7 +103,16 @@ struct StampedKey {
 ///   be the bank's after a change of key, and the bank's next attempt is checked with
 ///   the new key. A forged request that started a refresh just before the bank changed
 ///   its key therefore delays genuine webhooks by at most one interval; it cannot make
-///   them fail as forged.
+///   them fail as forged. The bank's attempts are signed anew: when it changed its key
+///   on 2026-11-25, its repeated deliveries came signed with the new key (monobank's
+///   developer chat), so only the current key is needed.
+///
+/// The key is fetched from the host the receiver runs on, with the merchant's token.
+/// From addresses the bank takes for a proxy, a VPS or a script platform it answers
+/// `GET /api/merchant/pubkey` with HTTP 400 `VPN_BLOCKED` (Apps Script, Cloudflare
+/// Workers and Hetzner were reported in the developer chat; noted 2026-12-17). There
+/// the receiver cannot get the key, and every webhook is answered 503: run it on a host
+/// the bank accepts, or check a fetch from it before you rely on it.
 ///
 /// Redeliveries are recognised by the state of the invoice (see
 /// [`DedupKey for Invoice`](Invoice#impl-DedupKey-for-Invoice)) with a [`MemoryDeduper`]

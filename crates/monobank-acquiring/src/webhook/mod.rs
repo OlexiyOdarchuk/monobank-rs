@@ -18,7 +18,12 @@
 //!   [`modified_date`](crate::invoice::Invoice::modified_date).
 //! - **No webhook comes when an invoice expires**: only
 //!   [`Client::poll_invoice`](crate::Client::poll_invoice) and
-//!   [`Client::invoice_status`](crate::Client::invoice_status) show `expired`.
+//!   [`Client::invoice_status`](crate::Client::invoice_status) show `expired`. The
+//!   spec says so ("окрім статусу `expired`"), and developers in monobank's developer
+//!   chat confirmed it (noted 2026-12-17).
+//! - An invoice made in EUR or USD comes in UAH: its amounts and fee are the
+//!   hryvnias the bank settled, and `paymentInfo.fee` is `null` in the `created`
+//!   webhook (developer chat; noted 2026-12-17).
 //! - A delivery the bank gave up on is not sent again: reconcile with the statement
 //!   ([`reconcile`](crate::reconcile)).
 //!

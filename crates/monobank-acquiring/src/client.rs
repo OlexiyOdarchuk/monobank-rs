@@ -18,9 +18,14 @@ const X_CMS_VERSION: HeaderName = HeaderName::from_static("x-cms-version");
 /// A client for the acquiring API (`/api/merchant/*`) of one merchant.
 ///
 /// Every call sends the merchant's token as `X-Token`. Take it from the business
-/// cabinet at <https://web.monobank.ua/>; a test token, which makes invoices that take
-/// no real money, is at <https://api.monobank.ua/>. It is not the token of the personal
-/// API or of corp-api.
+/// cabinet at <https://web.monobank.ua/>; it is not the token of the personal API or of
+/// corp-api. A test token, which makes invoices that take no real money, is at
+/// <https://api.monobank.ua/>; that one is also the token of the personal API.
+///
+/// Split payments on the test token cannot be switched off: once split mode is on,
+/// every later invoice needs `basketOrder`, and making a new test token does not reset
+/// it (reported by several developers in monobank's developer chat; noted
+/// 2026-12-17). Try split payments on a test token you can spare.
 ///
 /// `new` never fails and does no I/O; `builder` changes the defaults (see
 /// [`ClientBuilder`]). Cheap to clone: clones share the connection pool and the rate

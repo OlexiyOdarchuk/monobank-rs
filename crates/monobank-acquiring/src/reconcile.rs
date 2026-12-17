@@ -137,6 +137,10 @@ pub enum MismatchKind {
 /// If the statement has several operations of one invoice (a failed attempt and then a
 /// paid one), the latest by `date` is compared and the others are ignored.
 ///
+/// The bank settles invoices made in EUR or USD in UAH (see
+/// [`Client::create_invoice`](crate::Client::create_invoice)): record what the bank
+/// reports for them, or they show up as amount mismatches.
+///
 /// ```
 /// use std::collections::HashMap;
 ///

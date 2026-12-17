@@ -637,6 +637,12 @@ Rust package (service provider, config section, webhook routes) is its own issue
   discount is present. `reconcile` compares amount with currency, status (`reversed`
   matches a fully refunded `success`) and the summed `cancelList`, using the latest
   row by `date` when an invoice has several.
+  Observed in monobank's developer chat (noted 2026-12-17) and written in the crate
+  docs: EUR and USD invoices are settled, reported and refunded in UAH; split mode on
+  a test token cannot be switched off; the bank answers 400 `VPN_BLOCKED` from hosts
+  it takes for proxies or VPS, so there the receiver's key fetch fails and webhooks
+  get 503; no webhook for `expired`, and after the 2026-11-25 key change the bank's
+  repeated deliveries were signed with the new key.
   An amount never means "all" by being 0: a full refund is `CancelRequest::full`, and a
   partial refund, a hold capture, a POS refund or a subscription refund of 0 or less is
   refused before sending. `GET invoice/receipt` with `email` is never repeated (each

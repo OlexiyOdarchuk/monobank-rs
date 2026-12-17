@@ -469,7 +469,8 @@ pub struct Invoice {
     pub err_code: Option<String>,
     /// The amount in minor units (`amount`); see [`amount()`](Self::amount).
     pub amount: i64,
-    /// The currency (`ccy`).
+    /// The currency (`ccy`). For an invoice made in EUR or USD the amounts here are
+    /// in UAH, as the bank settles it (see [`Client::create_invoice`]).
     pub ccy: Currency,
     /// The amount after payment and refunds, in minor units (`finalAmount`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1306,6 +1307,17 @@ impl Client {
     /// documents no idempotency key, and a repeat after a lost answer would make a
     /// second invoice.
     ///
+    /// An invoice in EUR or USD (`ccy`) is settled in hryvnias: the bank's staff called
+    /// the foreign currency a "simulation", and the amounts in the status, in the
+    /// webhooks and the fee are in UAH; the fee is `null` in the `created` webhook
+    /// (reported in monobank's developer chat; noted 2026-12-17). Keep the amount you
+    /// asked for on your side.
+    ///
+    /// From some hosts the bank answers HTTP 400 `VPN_BLOCKED`: addresses it takes for
+    /// a proxy, a VPS or a script platform (Apps Script, Cloudflare Workers, Hetzner
+    /// were reported in the developer chat; noted 2026-12-17). Call it from a host the
+    /// bank accepts.
+    ///
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST` or `1001` (a field is
@@ -1376,6 +1388,11 @@ impl Client {
     ///
     /// The answer says the refund was accepted; its outcome comes in the invoice's
     /// [`cancel_list`](Invoice::cancel_list). Not retried: a repeat could refund twice.
+    ///
+    /// A payment in EUR or USD is refunded in UAH, as it was settled (see
+    /// [`create_invoice`](Self::create_invoice)). Refunding a EUR payment made with
+    /// [`wallet_payment`](Self::wallet_payment) (`wallet/payment`) with a basket was
+    /// reported to fail (monobank's developer chat; noted 2026-12-17).
     /// After [`Error::Transport`](crate::Error::Transport), read the invoice before trying again.
     ///
     /// # Errors
