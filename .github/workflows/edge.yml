@@ -6,9 +6,9 @@ name: Edge
 on:
   push:
     branches: [main]
-    paths: ["edge/**", ".github/workflows/edge.yml"]
+    paths: ["edge/**", "assets/brand/**", "scripts/brand-bare.mjs", "site/public/og-pair-*.png", ".github/workflows/edge.yml"]
   pull_request:
-    paths: ["edge/**", ".github/workflows/edge.yml"]
+    paths: ["edge/**", "assets/brand/**", "scripts/brand-bare.mjs", "site/public/og-pair-*.png", ".github/workflows/edge.yml"]
   workflow_dispatch:
 
 permissions:

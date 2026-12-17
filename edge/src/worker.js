@@ -19,19 +19,23 @@ const GO_README = 'https://github.com/OlexiyOdarchuk/go-monobank-sdk#readme';
 
 // Short names of the host (maintainer, 2026-12-17). Every request on one is sent, with its
 // path and query, to the real host: nothing is served twice, so search engines see one site.
-const ALIASES = {
-  'mono.ishawyha.dev': 'https://monobank.ishawyha.dev',
-};
+const ALIASES = new Map([['mono.ishawyha.dev', 'https://monobank.ishawyha.dev']]);
 
 // Request headers that may go upstream. An allowlist, so cookies, Authorization and
-// whatever else a browser or a bot sends for this host never reach GitHub.
-const FORWARDED_REQUEST_HEADERS = [
-  'accept',
-  'accept-language',
-  'if-modified-since',
-  'if-none-match',
-  'range',
-];
+// whatever else a browser or a bot sends for this host never reach GitHub. Range and the
+// conditional headers stay out too: the edge fetches and stores only whole responses.
+const FORWARDED_REQUEST_HEADERS = ['accept', 'accept-language'];
+
+// Redirect codes GitHub Pages may answer with; kept as long as the page they belong to.
+const REDIRECTS = [301, 302, 307, 308];
+
+// Hub paths with a canonical form, answered with a permanent redirect here (the assets
+// binding would answer 307).
+const CANONICAL = new Map([
+  ['/index.html', '/'],
+  ['/en', '/en/'],
+  ['/en/index.html', '/en/'],
+]);
 
 // Response headers of GitHub Pages and its CDN that tell visitors nothing useful.
 const NOISE_HEADERS = [
@@ -57,7 +61,7 @@ const CSP = [
   "img-src 'self' data:",
   "font-src 'self'",
   "connect-src 'self'",
-  "worker-src 'self' blob:",
+  "worker-src 'self'",
   "manifest-src 'self'",
   "object-src 'none'",
   "base-uri 'self'",
@@ -97,7 +101,7 @@ export default {
     try {
       response = await route(request, env ?? {});
     } catch {
-      response = text('The documentation is unreachable right now. Try again in a minute.\n', 502, request);
+      response = text('The documentation is unreachable right now. Try again in a minute.\n', 502, request, 'no-store');
     }
     return secure(response);
   },
@@ -111,13 +115,13 @@ async function route(request, env) {
   const origin = `https://${url.host}`;
 
   // Before the method check: a POST to the alias gets the same answer as a GET.
-  const alias = ALIASES[url.hostname];
+  const alias = ALIASES.get(url.hostname);
   if (alias) return redirect(`${alias}${path}${url.search}`, 301);
 
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response('Method not allowed\n', {
       status: 405,
-      headers: { allow: 'GET, HEAD', 'content-type': 'text/plain; charset=utf-8' },
+      headers: { allow: 'GET, HEAD', 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
     });
   }
 
@@ -133,10 +137,13 @@ async function route(request, env) {
     }
   }
 
-  if (path === '/robots.txt') return text(robots(origin, env), 200, request);
-  if (path === '/llms.txt') return text(llms(origin, env), 200, request);
+  if (path === '/robots.txt') return text(robots(origin, env), 200, request, 'public, max-age=300');
+  if (path === '/llms.txt') return text(llms(origin, env), 200, request, 'public, max-age=300');
 
-  if (!env.ASSETS) return new Response('Not found\n', { status: 404 });
+  const canonical = CANONICAL.get(path);
+  if (canonical) return redirect(`${origin}${canonical}${url.search}`, 301);
+
+  if (!env.ASSETS) return notFound();
   return env.ASSETS.fetch(request);
 }
 
@@ -154,10 +161,12 @@ function upstreamBase(env, name) {
 async function proxy(request, env, name, rest, url, origin) {
   const base = upstreamBase(env, name);
   // Joined as strings and checked, never resolved with new URL(rest, base): a rest of
-  // "/evil.example/x" would otherwise leave the upstream host.
-  const target = new URL(base.href + rest + url.search);
+  // "/evil.example/x" would otherwise leave the upstream host. The query stays behind:
+  // the sites are static, and a query in the upstream address would give every random
+  // query its own cache entry. It is put back onto a redirect below.
+  const target = new URL(base.href + rest);
   if (target.origin !== base.origin || !target.pathname.startsWith(base.pathname)) {
-    return new Response('Not found\n', { status: 404 });
+    return notFound();
   }
 
   const headers = new Headers();
@@ -178,13 +187,20 @@ async function proxy(request, env, name, rest, url, origin) {
 
   const location = upstream.headers.get('location');
   if (location !== null) {
-    response.headers.set('location', rewriteLocation(location, target, origin, env));
+    let rewritten = rewriteLocation(location, target, origin, env);
+    // The visitor's query goes back onto a redirect within this host (/rust/en?a=1 ->
+    // /rust/en/?a=1), unless the redirect brings a query of its own.
+    if (url.search && rewritten.startsWith(`${origin}/`) && !new URL(rewritten).search) {
+      const at = rewritten.indexOf('#');
+      rewritten = at === -1 ? rewritten + url.search : rewritten.slice(0, at) + url.search + rewritten.slice(at);
+    }
+    response.headers.set('location', rewritten);
   }
 
   if (upstream.status === 200 && policy.browser) {
     response.headers.set('cache-control', policy.browser);
     response.headers.delete('expires');
-  } else if (upstream.status === 200 && isHtml(upstream.headers.get('content-type'))) {
+  } else if ((upstream.status === 200 || upstream.status === 304) && (policy.page || isHtml(upstream.headers.get('content-type')))) {
     response.headers.set('cache-control', `public, max-age=${HTML_TTL}`);
     response.headers.delete('expires');
   }
@@ -197,18 +213,23 @@ async function proxy(request, env, name, rest, url, origin) {
 function cachePolicy(rest) {
   if (rest.startsWith('_astro/')) {
     return {
-      cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': YEAR, 404: 60, '500-599': 0 } },
+      cf: { cacheEverything: true, cacheTtlByStatus: { 200: YEAR, 404: 60, '500-599': 0 } },
       browser: `public, max-age=${YEAR}, immutable`,
+      page: false,
     };
   }
   if (looksLikePage(rest)) {
     return {
-      cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': HTML_TTL, '300-399': HTML_TTL, 404: 60, '500-599': 0 } },
+      cf: {
+        cacheEverything: true,
+        cacheTtlByStatus: { 200: HTML_TTL, ...Object.fromEntries(REDIRECTS.map((code) => [code, HTML_TTL])), 404: 60, '500-599': 0 },
+      },
       browser: null,
+      page: true,
     };
   }
   // Everything else follows the Cache-Control GitHub Pages sends.
-  return { cf: { cacheEverything: true }, browser: null };
+  return { cf: { cacheEverything: true }, browser: null, page: false };
 }
 
 function looksLikePage(rest) {
@@ -273,10 +294,17 @@ ${docs.join('\n')}
 `;
 }
 
-function text(body, status, request) {
+function text(body, status, request, cacheControl) {
   return new Response(request.method === 'HEAD' ? null : body, {
     status,
-    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=300' },
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': cacheControl },
+  });
+}
+
+function notFound() {
+  return new Response('Not found\n', {
+    status: 404,
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
   });
 }
 

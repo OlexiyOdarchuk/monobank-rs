@@ -726,7 +726,9 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   from Workers static assets, and writes `/robots.txt` and `/llms.txt`, which only the root
   of a host can serve. Every response carries HSTS, `nosniff`, `Referrer-Policy`,
   `Permissions-Policy`, `X-Frame-Options: DENY` and a CSP that Starlight and Pagefind work
-  under. Caching: `/_astro/` a year, pages five minutes, the rest as GitHub Pages says.
+  under. Caching: `/_astro/` a year, pages five minutes, the rest as GitHub Pages says;
+  upstream requests carry no query, `Range` or conditional headers, so the edge caches whole
+  responses only and a random query cannot bypass it.
 - The switch `GO_SITE_LIVE` (a variable in `edge/wrangler.toml`, `"false"` until the Go
   site is published) decides whether `/go/` is proxied or redirects to the Go repository's
   README, and whether robots.txt and llms.txt name the Go site.

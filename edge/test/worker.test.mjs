@@ -121,9 +121,36 @@ describe('path mapping', () => {
 });
 
 describe('query string', () => {
-  test('is kept', async () => {
-    await get('/rust/search/?q=rates&lang=uk');
-    assert.equal(calls[0].url, `${RUST}search/?q=rates&lang=uk`);
+  test('never goes upstream, so a random query cannot bypass the cache', async () => {
+    for (const path of ['/rust/search/?q=rates&lang=uk', '/rust/_astro/a.js?v=1', '/rust/?utm_source=x']) {
+      await get(path);
+    }
+    assert.deepEqual(calls.map((c) => c.url), [`${RUST}search/`, `${RUST}_astro/a.js`, RUST]);
+    for (const c of calls) assert.ok(!c.url.includes('?'), c.url);
+  });
+
+  test('/rust?a=1 keeps it in the redirect', async () => {
+    const res = await get('/rust?a=1');
+    assert.equal(res.headers.get('location'), `${HOST}/rust/?a=1`);
+  });
+
+  test('an upstream redirect gets the visitor\'s query back', async () => {
+    reply = () => new Response(null, { status: 301, headers: { location: '/monobank-rs/en/' } });
+    const res = await get('/rust/en?a=1&b=2');
+    assert.equal(calls[0].url, `${RUST}en`);
+    assert.equal(res.headers.get('location'), `${HOST}/rust/en/?a=1&b=2`);
+  });
+
+  test('before a fragment, and not over a query the redirect brings', async () => {
+    reply = () => new Response(null, { status: 302, headers: { location: '/monobank-rs/en/#top' } });
+    assert.equal((await get('/rust/en?a=1')).headers.get('location'), `${HOST}/rust/en/?a=1#top`);
+    reply = () => new Response(null, { status: 302, headers: { location: '/monobank-rs/en/?own=1' } });
+    assert.equal((await get('/rust/en?a=1')).headers.get('location'), `${HOST}/rust/en/?own=1`);
+  });
+
+  test('not onto a redirect to another host', async () => {
+    reply = () => new Response(null, { status: 302, headers: { location: 'https://github.com/OlexiyOdarchuk/monobank-rs' } });
+    assert.equal((await get('/rust/repo?a=1')).headers.get('location'), 'https://github.com/OlexiyOdarchuk/monobank-rs');
   });
 });
 
@@ -231,7 +258,6 @@ describe('request headers', () => {
         authorization: 'Bearer secret',
         'x-forwarded-for': '203.0.113.7',
         'accept-language': 'uk',
-        'if-none-match': '"abc"',
       },
     });
     const sent = new Headers(calls[0].init.headers);
@@ -239,7 +265,16 @@ describe('request headers', () => {
     assert.equal(sent.get('authorization'), null);
     assert.equal(sent.get('x-forwarded-for'), null);
     assert.equal(sent.get('accept-language'), 'uk');
-    assert.equal(sent.get('if-none-match'), '"abc"');
+  });
+
+  test('Range and conditional headers stay at the edge: only whole responses are fetched', async () => {
+    await get('/rust/og-rust.png', {
+      headers: { range: 'bytes=0-99', 'if-none-match': '"abc"', 'if-modified-since': 'Wed, 16 Dec 2026 10:00:00 GMT' },
+    });
+    const sent = new Headers(calls[0].init.headers);
+    assert.equal(sent.get('range'), null);
+    assert.equal(sent.get('if-none-match'), null);
+    assert.equal(sent.get('if-modified-since'), null);
   });
 
   test('an upstream Set-Cookie does not reach the visitor', async () => {
@@ -353,13 +388,13 @@ describe('caching', () => {
     reply = () => new Response('body{}', { headers: { 'content-type': 'text/css', 'cache-control': 'max-age=600' } });
     const res = await get('/rust/_astro/index.Bx3k9.css');
     assert.equal(calls[0].init.cf.cacheEverything, true);
-    assert.equal(calls[0].init.cf.cacheTtlByStatus['200-299'], 31536000);
+    assert.deepEqual(calls[0].init.cf.cacheTtlByStatus, { 200: 31536000, 404: 60, '500-599': 0 });
     assert.equal(res.headers.get('cache-control'), 'public, max-age=31536000, immutable');
   });
 
   test('pages: five minutes', async () => {
     const res = await get('/rust/uk/');
-    assert.equal(calls[0].init.cf.cacheTtlByStatus['200-299'], 300);
+    assert.deepEqual(calls[0].init.cf.cacheTtlByStatus, { 200: 300, 301: 300, 302: 300, 307: 300, 308: 300, 404: 60, '500-599': 0 });
     assert.equal(res.headers.get('cache-control'), 'public, max-age=300');
   });
 
@@ -415,5 +450,38 @@ describe('the alias mono.ishawyha.dev', () => {
   test('the alias does not leak into the real host\'s own redirects', async () => {
     const res = await get('/rust');
     assert.equal(res.headers.get('location'), `${HOST}/rust/`);
+  });
+});
+
+describe('errors and the hub\'s canonical paths', () => {
+  test('the 502 page is never cached', async () => {
+    globalThis.fetch = async () => {
+      throw new TypeError('network');
+    };
+    const res = await get('/rust/');
+    assert.equal(res.status, 502);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+  });
+
+  test('405 is never cached; robots.txt and llms.txt are, for 5 minutes', async () => {
+    assert.equal((await get('/rust/', { method: 'POST' })).headers.get('cache-control'), 'no-store');
+    assert.equal((await get('/robots.txt')).headers.get('cache-control'), 'public, max-age=300');
+    assert.equal((await get('/llms.txt')).headers.get('cache-control'), 'public, max-age=300');
+  });
+
+  test('a 304 of a page gets the 5-minute rule too', async () => {
+    reply = () => new Response(null, { status: 304, headers: { 'cache-control': 'max-age=600' } });
+    const res = await get('/rust/uk/');
+    assert.equal(res.headers.get('cache-control'), 'public, max-age=300');
+  });
+
+  test('/en, /index.html and /en/index.html redirect 301 to the canonical address', async () => {
+    const e = env();
+    for (const [from, to] of [['/en', '/en/'], ['/index.html', '/'], ['/en/index.html', '/en/'], ['/en?x=1', '/en/?x=1']]) {
+      const res = await worker.fetch(new Request(`${HOST}${from}`), e);
+      assert.equal(res.status, 301, from);
+      assert.equal(res.headers.get('location'), `${HOST}${to}`, from);
+    }
+    assert.deepEqual(e.ASSETS.seen, []);
   });
 });

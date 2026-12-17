@@ -1,11 +1,14 @@
 // The copy buttons next to the install lines. Without JavaScript the buttons stay hidden
-// and the command can still be selected by hand.
+// and the command can still be selected by hand. The result is announced once, by the
+// card's status region; the button's accessible name stays the same, only its visible
+// label (aria-hidden) changes.
 for (const button of document.querySelectorAll('.copy')) {
   const card = button.closest('.choice');
   const code = card?.querySelector('.install code');
   const status = card?.querySelector('[role="status"]');
-  if (!code) continue;
-  const idle = button.innerHTML;
+  const label = button.querySelector('.label');
+  if (!code || !label) continue;
+  const idle = label.innerHTML;
   let timer;
   button.hidden = false;
   button.addEventListener('click', async () => {
@@ -22,11 +25,11 @@ for (const button of document.querySelectorAll('.copy')) {
       selection?.addRange(range);
       message = button.dataset.selected;
     }
-    button.textContent = message;
+    label.textContent = message;
     if (status) status.textContent = message;
     clearTimeout(timer);
     timer = setTimeout(() => {
-      button.innerHTML = idle;
+      label.innerHTML = idle;
       if (status) status.textContent = '';
     }, 2000);
   });

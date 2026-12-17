@@ -24,8 +24,12 @@ under: inline scripts and styles, `'wasm-unsafe-eval'` for the search, everythin
 other request header outside a short allowlist stay at the edge; a redirect from GitHub
 Pages is rewritten onto this host, so a visitor never lands on github.io.
 
-Caching: hashed files under `/_astro/` are kept a year (immutable); pages five minutes;
-everything else as GitHub Pages says (`max-age=600`).
+Caching: hashed files under `/_astro/` are kept a year (immutable); pages and their
+redirects five minutes; everything else as GitHub Pages says (`max-age=600`). The edge
+fetches only whole responses: the query string, `Range` and the conditional headers are not
+sent upstream, so a random query cannot bypass the cache (the query is put back onto a
+redirect). Error answers of the Worker itself (502, 405, 404) are `no-store`. `/en`,
+`/index.html` and `/en/index.html` get a 301 to their canonical address.
 
 ## Files
 
@@ -33,9 +37,9 @@ everything else as GitHub Pages says (`max-age=600`).
 |---|---|
 | `src/worker.js` | The Worker. Plain JavaScript, no build step, no dependencies. |
 | `wrangler.toml` | Name, custom domain, static assets (`hub/`), and the variables below. |
-| `hub/` | The hub: two HTML pages, one CSS file, the copy-button script, icons, link previews. |
+| `hub/` | The hub: two HTML pages, a 404 page, one CSS file, the copy-button script, the courier icons (`*-bare-light.svg`, `*-bare-dark.svg`, copies from `assets/brand`), link previews. |
 | `hub/og-pair-uk.png`, `og-pair-en.png` | Link previews, copied from the site's `site/public/` (rendered there by `npm run make-og`). |
-| `scripts/inline-art.mjs` | Pastes `assets/brand/passing-air.svg` into both hub pages. Run it after that picture changes. |
+| `scripts/inline-art.mjs` | Pastes `assets/brand/passing-air-bare.svg` into both hub pages. Run it after that picture changes (first `node scripts/brand-bare.mjs` from the repository root, which writes the bare files from the originals). |
 | `test/` | `node --test`: the routing, headers and root files (`worker.test.mjs`), and the hub pages (`hub.test.mjs`). |
 
 ## Variables (`[vars]` in `wrangler.toml`)

@@ -355,8 +355,11 @@ h1 {
   font-size: 0.9em;
 }
 
-/* The install line: a dark chip like the docs' code blocks. */
+/* The install line: a dark chip like the docs' code blocks. Above the card's stretched
+   link, so the command can be selected; a click on the rest of the card opens the docs. */
 .install {
+  position: relative;
+  z-index: 1;
   margin: 0 0 1rem;
   padding: 0.625rem 0.875rem;
   border: 1px solid var(--chip-border);

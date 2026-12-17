@@ -86,6 +86,17 @@ for (const p of pages) {
       assert.ok(nav.indexOf('УКР') < nav.indexOf('EN'), 'УКР comes first on both pages');
     });
 
+    test('screen readers hear the languages\' names and two different copy buttons', () => {
+      const nav = attr(html, /<nav class="langs"[^>]*>([\s\S]*?)<\/nav>/);
+      assert.ok(nav.includes('<span class="visually-hidden">Українська</span>'));
+      assert.ok(nav.includes('<span class="visually-hidden">English</span>'));
+      const names = [...html.matchAll(/<button class="copy"[\s\S]*?<span class="visually-hidden">([^<]+)<\/span><\/button>/g)].map((m) => m[1]);
+      assert.equal(names.length, 2);
+      assert.notEqual(names[0], names[1]);
+      assert.ok(names[0].endsWith('monobank-rs') && names[1].endsWith('go-monobank-sdk'), names.join(' | '));
+      assert.equal((html.match(/role="status"/g) ?? []).length, 2, 'one live region per card');
+    });
+
     test('loads nothing from other hosts', () => {
       assert.doesNotMatch(html, /<link[^>]+rel="(?:stylesheet|icon|preload|modulepreload)"[^>]+href="(?:https?:)?\/\//);
       assert.doesNotMatch(html, /<(?:script|img|iframe)[^>]+src="(?:https?:)?\/\//);
@@ -104,6 +115,12 @@ describe('pictures', () => {
   test('the hub\'s header icons are the same files as in assets/brand', () => {
     for (const file of ['rust-courier-bare-light.svg', 'rust-courier-bare-dark.svg', 'go-courier-bare-light.svg', 'go-courier-bare-dark.svg']) {
       assert.equal(readFileSync(join(hub, file), 'utf8'), readFileSync(join(edge, '..', 'assets', 'brand', file), 'utf8'), file);
+    }
+  });
+
+  test('the link previews are the site\'s own (site/public/og-pair-*.png)', () => {
+    for (const file of ['og-pair-uk.png', 'og-pair-en.png']) {
+      assert.ok(readFileSync(join(hub, file)).equals(readFileSync(join(edge, '..', 'site', 'public', file))), file);
     }
   });
 
