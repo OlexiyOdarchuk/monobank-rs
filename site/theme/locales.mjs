@@ -6,6 +6,9 @@ export const locales = {
   en: { label: 'English', lang: 'en' },
 };
 
+/** The short names on the language switch, as on the hub page: «УКР | EN». */
+export const shortLabels = { uk: 'УКР', en: 'EN' };
+
 /** Starlight's name for the locale served at the root of the site. */
 export const defaultLocale = 'root';
 

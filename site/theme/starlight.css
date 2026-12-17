@@ -99,14 +99,14 @@ site-search button[data-open-modal] {
 
 /* --- Sidebar --------------------------------------------------------------------- */
 
-/* Group headings: small caps-style labels, quieter than the links below them. */
+/* Group headings: sentence case, a step stronger than the links below them, no tracking. */
 .sidebar-content .top-level > li > details > summary .large,
 .sidebar-content .top-level > li > a.large {
-  font-size: 0.72rem;
-  font-weight: 650;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
-  color: var(--mono-text-soft);
+  font-size: 0.875rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--mono-text-strong);
 }
 
 .sidebar-content a {
@@ -133,8 +133,8 @@ site-search button[data-open-modal] {
 /* The name is plain strong text; the accent is kept for what you can act on. */
 .header .title-wrapper .site-title {
   color: var(--mono-text-strong);
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  font-weight: 600;
+  letter-spacing: 0;
 }
 
 /* On a phone the header holds the logo, the switch, search and the menu: the name shrinks to
@@ -152,32 +152,35 @@ site-search button[data-open-modal] {
 
 /* --- Page content ---------------------------------------------------------------- */
 
+/* Hierarchy from size and colour, not weight: titles 500, section headings 600. Tracking is
+   tightened only on display sizes (40px and up). */
+
 .content-panel {
   border-top: 0;
 }
 
 .sl-container h1,
 .sl-markdown-content h1 {
-  letter-spacing: -0.025em;
-  font-weight: 700;
+  letter-spacing: 0;
+  font-weight: 500;
   color: var(--mono-text-strong);
 }
 
 #_top {
-  font-size: clamp(2rem, 4vw, 2.6rem);
-  line-height: 1.12;
+  font-size: clamp(1.75rem, 3.6vw, 2.25rem);
+  line-height: 1.15;
 }
 
 .sl-markdown-content :is(h2, h3, h4) {
   color: var(--mono-text-strong);
-  letter-spacing: -0.015em;
-  font-weight: 650;
+  letter-spacing: 0;
+  font-weight: 600;
 }
 
 .sl-markdown-content h2 {
-  font-size: 1.65rem;
-  margin-top: 2.6rem;
-  padding-top: 1.1rem;
+  font-size: 1.625rem;
+  margin-top: 2.5rem;
+  padding-top: 1rem;
   border-top: 1px solid var(--mono-hairline);
 }
 
@@ -211,11 +214,13 @@ site-search button[data-open-modal] {
   display: table;
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.95rem;
+  font-size: 0.9375rem;
+  /* Limits, amounts and sizes line up in a column. */
+  font-variant-numeric: tabular-nums;
 }
 
 .sl-markdown-content :is(th, td) {
-  padding: 0.6rem 0.8rem;
+  padding: 0.5rem 0.75rem;
   border: 0;
   border-bottom: 1px solid var(--mono-hairline);
   text-align: start;
@@ -225,10 +230,8 @@ site-search button[data-open-modal] {
 .sl-markdown-content thead th {
   border-bottom: 2px solid var(--mono-text-faint);
   color: var(--mono-text-strong);
-  font-size: 0.8rem;
-  font-weight: 650;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-size: 0.875rem;
+  font-weight: 600;
   background: transparent;
 }
 
@@ -247,7 +250,7 @@ site-search button[data-open-modal] {
 
 /* Code blocks are the "card" of the page: black in both themes. */
 .expressive-code {
-  margin-block: 1.4rem;
+  margin-block: 1.5rem;
 }
 
 .expressive-code .frame.is-terminal pre,
@@ -275,9 +278,9 @@ site-search button[data-open-modal] {
 }
 
 .mono-figure figcaption {
-  margin-top: 0.6rem;
+  margin-top: 0.5rem;
   color: var(--mono-text-soft);
-  font-size: 0.85rem;
+  font-size: 0.875rem;
 }
 
 /* A link card is one target: its title reads as a title, not as an underlined link. */
@@ -286,17 +289,17 @@ site-search button[data-open-modal] {
   text-decoration: none;
 }
 
-/* Aside titles read as small labels. */
+/* Aside titles: sentence case, a little smaller than the text. */
 .starlight-aside {
   border-inline-start-width: 3px;
   border-radius: 0 0.5rem 0.5rem 0;
 }
 
 .starlight-aside__title {
-  font-size: 0.8rem;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 /* --- Home page ------------------------------------------------------------------- */
@@ -307,10 +310,10 @@ site-search button[data-open-modal] {
 }
 
 [data-has-hero] .hero h1 {
-  font-size: clamp(2.4rem, 6vw, 3.75rem);
-  line-height: 1.04;
-  letter-spacing: -0.035em;
-  font-weight: 750;
+  font-size: clamp(2.25rem, 6vw, 3.75rem);
+  line-height: 1.06;
+  letter-spacing: -0.02em;
+  font-weight: 500;
 }
 
 [data-has-hero] .hero .tagline {
@@ -327,9 +330,9 @@ site-search button[data-open-modal] {
 
 .sl-link-button {
   border-radius: 0.5rem;
-  border-width: 1.5px;
-  font-weight: 650;
-  padding: 0.7rem 1.35rem;
+  border-width: 1px;
+  font-weight: 500;
+  padding: 0.75rem 1.25rem;
 }
 
 .sl-link-button.primary {
@@ -354,7 +357,7 @@ site-search button[data-open-modal] {
 }
 
 .card {
-  border-radius: 0.6rem;
+  border-radius: 0.75rem;
   border-color: var(--mono-hairline);
   background: var(--mono-bg-raised);
 }

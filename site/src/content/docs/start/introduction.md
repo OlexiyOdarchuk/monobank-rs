@@ -7,7 +7,7 @@ sidebar:
 counterpart: start/introduction
 ---
 
-monobank-rs — це асинхронний Rust SDK для публічних API [monobank](https://monobank.ua).
+monobank-rs є асинхронним Rust SDK для публічних API [monobank](https://monobank.ua).
 SDK **неофіційний**: банк його не створював і не схвалював.
 
 З API банку легко почати, а от у продакшні вилазять подробиці. Виписка за раз віддає не
@@ -19,7 +19,7 @@ SDK **неофіційний**: банк його не створював і н�
 
 ## Встановлення
 
-Один крейт, `monobank`. Кожен API банку в ньому — окремий модуль, що вмикається власною фічею:
+Один крейт, `monobank`. Кожен API банку в ньому має окремий модуль, що вмикається власною фічею:
 
 ```sh
 cargo add monobank                        # персональний API: курси, банки, рахунки, виписки
@@ -30,8 +30,8 @@ cargo add monobank --features acquiring   # те саме й еквайринг
 |---|---|---|
 | `personal` (типово) | `monobank::personal` | Публічні запити без токена (курси, ключ банку, банки) і персональний API з токеном (рахунки, виписки, вебхук). |
 | `acquiring` | `monobank::acquiring` | Еквайринг: рахунки на оплату, холди, повернення, квитанції, збережені картки, підписки тощо. |
-| `business`, `installment` | `monobank::business`, `monobank::installment` | corp-api для юросіб, «Покупка частинами». |
-| `corporate`, `openbanking` (заплановано) | `monobank::corporate`, `monobank::openbanking` | API для провайдерів, Open Banking. Ще не готові. |
+| `corporate`, `business`, `installment` | `monobank::corporate`, `monobank::business`, `monobank::installment` | API для провайдерів, corp-api для юросіб, «Покупка частинами». |
+| `openbanking` (заплановано) | `monobank::openbanking` | Open Banking. Ще не готовий. |
 | `rustls` (типово), `native-tls` | | TLS-бібліотека HTTP-клієнта. |
 | `axum` | | Готовий обробник вебхуків для axum. |
 

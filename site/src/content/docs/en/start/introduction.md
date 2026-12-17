@@ -31,8 +31,8 @@ cargo add monobank --features acquiring   # the same and acquiring
 |---|---|---|
 | `personal` (default) | `monobank::personal` | Public endpoints without a token (rates, the bank's key, jars) and the personal API with a token (accounts, statements, setting the webhook). |
 | `acquiring` | `monobank::acquiring` | Acquiring: invoices, holds, refunds, receipts, saved cards, subscriptions and more. |
-| `business`, `installment` | `monobank::business`, `monobank::installment` | corp-api for legal entities, Покупка частинами. |
-| `corporate`, `openbanking` (planned) | `monobank::corporate`, `monobank::openbanking` | The providers API, Open Banking. Not ready yet. |
+| `corporate`, `business`, `installment` | `monobank::corporate`, `monobank::business`, `monobank::installment` | The providers API, corp-api for legal entities, Покупка частинами. |
+| `openbanking` (planned) | `monobank::openbanking` | Open Banking. Not ready yet. |
 | `rustls` (default), `native-tls` | | The TLS library of the HTTP client. |
 | `axum` | | A ready webhook router for axum. |
 

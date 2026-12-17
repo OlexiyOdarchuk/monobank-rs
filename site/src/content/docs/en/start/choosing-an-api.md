@@ -18,7 +18,7 @@ your task first, then check what you need to get from the bank for it.
 | Read your own accounts, balance and statements | `personal`: `Client` in `monobank::personal` | A personal token from <https://api.monobank.ua/> |
 | Get your new transactions pushed to your own server | `personal`: `Client::set_webhook` | The same token and an `https` address reachable from the internet |
 | Take card payments in a shop or on a website: invoices, refunds, holds, receipts | `acquiring`: `monobank::acquiring` | An acquiring contract and a merchant token (a test token is in the merchant portal) |
-| A service that works with the accounts of many monobank clients, with their consent | `corporate` (planned): `monobank::corporate` | Registration with the bank and your own signing key |
+| A service that works with the accounts of many monobank clients, with their consent | `corporate`: `monobank::corporate` | Registration with the bank and your own signing key |
 | A company's business account: payments, statements, payroll | `business`: `monobank::business` | A corp-api token |
 | Instalments with Покупка частинами | `installment`: `monobank::installment` | A store id and its secret |
 | A PSD2 service as a licensed third party | `openbanking` (planned): `monobank::openbanking` | A qualified certificate (QWAC) and mTLS |
@@ -30,7 +30,7 @@ Turn a feature on with `cargo add monobank --features <name>`; `personal` is on 
 - **Rates and jars need no contract with the bank.** They are an easy place to start.
 - **The personal API is for the token's owner only.** A token sees only the accounts of
   the person who made it. A service that works with other people's accounts uses the
-  providers API (feature `corporate`, planned), which needs a contract with the bank.
+  providers API (feature `corporate`), which needs a contract with the bank.
 - **Selling goods or services? You need acquiring.** The personal API shows what came in
   to a card, but it does not create invoices and cannot refund. Jars are for fundraising;
   for tickets to a charity event they are enough, see

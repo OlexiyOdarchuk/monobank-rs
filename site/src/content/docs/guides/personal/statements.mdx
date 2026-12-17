@@ -45,7 +45,7 @@ MONO_TOKEN=... cargo run -p monobank --example statements
 <Example example="monobank/statements#client" />
 
 З `Client::builder(token).rate_limiter(IntervalLimiter::per_key(60 s))` клієнт чекає своєї
-черги, а не падає з 429. Ключ лімітера для виписки — це ідентифікатор рахунку, тож кожен
+черги, а не падає з 429. Ключем лімітера для виписки є ідентифікатор рахунку, тож кожен
 рахунок має свою хвилину.
 
 <Example example="monobank/statements#account" />
