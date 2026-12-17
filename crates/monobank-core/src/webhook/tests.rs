@@ -331,6 +331,8 @@ fn blocks_are_send_sync_static() {
     check::<KeyCache<[u8; 65]>>();
     check::<MemoryDeduper>();
     check::<Claim>();
+    check::<Pending<String>>();
+    check::<ClaimToken>();
     check::<Arc<dyn Deduper>>();
     check::<WebhookError>();
     check::<KeyUnavailable>();
@@ -345,6 +347,7 @@ fn into_response_has_the_status() {
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
+#[derive(Debug)]
 struct Event(Option<&'static str>);
 
 impl DedupKey for Event {
@@ -367,7 +370,11 @@ impl Deduper for Broken {
         Box::pin(async { Err(Error::Deduper("store down".into())) })
     }
 
-    fn release<'a>(&'a self, _: &'a str) -> crate::BoxFuture<'a, crate::Result<()>> {
+    fn release<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a ClaimToken,
+    ) -> crate::BoxFuture<'a, crate::Result<()>> {
         Box::pin(async { Err(Error::Deduper("store down".into())) })
     }
 }
@@ -385,11 +392,15 @@ impl Deduper for ClaimsOnly {
     }
 
     fn confirm<'a>(&'a self, key: &'a str) -> crate::BoxFuture<'a, crate::Result<()>> {
-        Broken.confirm(key)
+        Box::pin(async move { Broken.confirm(key).await })
     }
 
-    fn release<'a>(&'a self, key: &'a str) -> crate::BoxFuture<'a, crate::Result<()>> {
-        Broken.release(key)
+    fn release<'a>(
+        &'a self,
+        key: &'a str,
+        token: &'a ClaimToken,
+    ) -> crate::BoxFuture<'a, crate::Result<()>> {
+        Box::pin(async move { Broken.release(key, token).await })
     }
 }
 
@@ -534,19 +545,20 @@ async fn a_handler_that_outlives_its_lease_does_not_release_the_next_claim() {
     tokio::time::advance(LEASE).await;
 
     // The redelivery after the lease claims the key...
-    let event = claim(&*dedup, Event(Some("tx1")), LEASE)
+    let pending = claim(&*dedup, Event(Some("tx1")), LEASE)
         .await
         .unwrap()
         .into_new()
         .unwrap();
-    // ...and the slow handler failing now leaves that claim alone.
+    // ...and the slow handler failing now releases only its own claim (by its token),
+    // which leaves the redelivery's alone.
     finish.send(()).unwrap();
     assert!(slow.await.unwrap().is_err());
     assert!(matches!(
         claim(&*dedup, Event(Some("tx1")), LEASE).await,
         Err(WebhookError::InProgress)
     ));
-    confirm(&*dedup, &event).await.unwrap();
+    pending.confirm().await.unwrap();
     assert!(
         claim(&*dedup, Event(Some("tx1")), LEASE)
             .await
@@ -614,56 +626,76 @@ async fn confirm_or_release_failing_keeps_the_handlers_result() {
 #[tokio::test(start_paused = true)]
 async fn claim_then_confirm_or_release_by_the_caller() {
     let dedup = MemoryDeduper::new();
-    let event = claim(&dedup, Event(Some("tx1")), LEASE)
+    let pending = claim(&dedup, Event(Some("tx1")), LEASE)
         .await
         .unwrap()
         .into_new()
         .unwrap();
+    assert_eq!(pending.event().0, Some("tx1"));
+    assert!(format!("{pending:?}").starts_with("Pending"));
     assert!(matches!(
         claim(&dedup, Event(Some("tx1")), LEASE).await,
         Err(WebhookError::InProgress)
     ));
     // What `receive`'s caller does when its processing fails...
-    release(&dedup, &event).await.unwrap();
-    let event = claim(&dedup, Event(Some("tx1")), LEASE)
+    pending.release().await.unwrap();
+    let pending = claim(&dedup, Event(Some("tx1")), LEASE)
         .await
         .unwrap()
         .into_new()
         .unwrap();
     // ...and when it succeeds.
-    confirm(&dedup, &event).await.unwrap();
+    pending.confirm().await.unwrap();
     assert!(
         claim(&dedup, Event(Some("tx1")), LEASE)
             .await
             .unwrap()
             .is_duplicate()
     );
-    // A release after the confirm (a second, failed delivery) does not undo it.
-    release(&dedup, &event).await.unwrap();
+
+    // A pending event that is dropped, or turned into its event, holds the claim
+    // until the lease runs out.
+    let event = claim(&dedup, Event(Some("tx2")), LEASE)
+        .await
+        .unwrap()
+        .into_new()
+        .unwrap()
+        .into_event();
+    assert_eq!(event.0, Some("tx2"));
+    assert!(matches!(
+        claim(&dedup, Event(Some("tx2")), LEASE).await,
+        Err(WebhookError::InProgress)
+    ));
+    tokio::time::advance(LEASE).await;
     assert!(
-        claim(&dedup, Event(Some("tx1")), LEASE)
+        !claim(&dedup, Event(Some("tx2")), LEASE)
             .await
             .unwrap()
             .is_duplicate()
     );
 
     // Without a key: always new, nothing recorded, nothing to confirm or release.
+    for _ in 0..2 {
+        let keyless = claim(&dedup, Event(None), LEASE).await.unwrap();
+        keyless.into_new().unwrap().confirm().await.unwrap();
+    }
     let keyless = claim(&dedup, Event(None), LEASE).await.unwrap();
-    assert!(!keyless.is_duplicate());
-    confirm(&dedup, &Event(None)).await.unwrap();
-    release(&dedup, &Event(None)).await.unwrap();
-    assert!(
-        !claim(&dedup, Event(None), LEASE)
+    keyless.into_new().unwrap().release().await.unwrap();
+    assert_eq!(dedup.len(), 2);
+
+    // A store that fails on confirm and release.
+    let broken = ClaimsOnly(MemoryDeduper::new());
+    for confirm in [true, false] {
+        let pending = claim(&broken, Event(Some(if confirm { "a" } else { "b" })), LEASE)
             .await
             .unwrap()
-            .is_duplicate()
-    );
-    assert_eq!(dedup.len(), 1);
-
-    for err in [
-        confirm(&Broken, &event).await.unwrap_err(),
-        release(&Broken, &event).await.unwrap_err(),
-    ] {
+            .into_new()
+            .unwrap();
+        let err = if confirm {
+            pending.confirm().await.unwrap_err()
+        } else {
+            pending.release().await.unwrap_err()
+        };
         assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 }
@@ -671,16 +703,18 @@ async fn claim_then_confirm_or_release_by_the_caller() {
 #[tokio::test]
 async fn an_empty_key_is_no_key() {
     let dedup = MemoryDeduper::new();
-    for _ in 0..2 {
-        assert!(
-            !claim(&dedup, Event(Some("")), LEASE)
-                .await
-                .unwrap()
-                .is_duplicate()
-        );
+    for confirm in [true, false] {
+        let pending = claim(&dedup, Event(Some("")), LEASE)
+            .await
+            .unwrap()
+            .into_new()
+            .unwrap();
+        if confirm {
+            pending.confirm().await.unwrap();
+        } else {
+            pending.release().await.unwrap();
+        }
     }
-    confirm(&dedup, &Event(Some(""))).await.unwrap();
-    release(&dedup, &Event(Some(""))).await.unwrap();
     assert!(dedup.is_empty());
 }
 
@@ -694,8 +728,8 @@ fn in_progress_answers_503_with_a_fixed_text() {
 
 mod interleavings {
     //! Deliveries of one webhook, interleaved in any order with the clock: each claims,
-    //! then succeeds (confirm), fails (release, as `handle_with` does: only inside its
-    //! lease) or never finishes (a dropped future, a crash).
+    //! then succeeds (confirm), fails (release with its token, whenever that is, also
+    //! after its lease ran out) or never finishes (a dropped future, a crash).
 
     use proptest::prelude::*;
 
@@ -717,6 +751,14 @@ mod interleavings {
     }
 
     const DELIVERIES: usize = 4;
+
+    fn kind(claim: &Claim) -> &'static str {
+        match claim {
+            Claim::Claimed(_) => "claimed",
+            Claim::InProgress => "in progress",
+            Claim::Done => "done",
+        }
+    }
     const LEASE_SECS: u64 = 30;
 
     fn step() -> impl Strategy<Value = Step> {
@@ -739,6 +781,7 @@ mod interleavings {
             let lease = Duration::from_secs(LEASE_SECS);
             let dedup = MemoryDeduper::with_capacity(8);
             let mut deliveries = [Delivery::NotYet; DELIVERIES];
+            let mut tokens: [Option<ClaimToken>; DELIVERIES] = Default::default();
             let mut confirmed = false;
             let mut now = 0_u64;
             let holds = |d: &Delivery, now: u64| {
@@ -760,14 +803,15 @@ mod interleavings {
                             .any(|(j, d)| j != i && holds(d, now));
                         let found = dedup.claim("tx", lease).await.unwrap();
                         let expected = if confirmed {
-                            Claim::Done
+                            "done"
                         } else if others_hold {
-                            Claim::InProgress
+                            "in progress"
                         } else {
-                            Claim::Claimed
+                            "claimed"
                         };
-                        prop_assert_eq!(found, expected, "{:?} at {}s", deliveries, now);
-                        deliveries[i] = if found == Claim::Claimed {
+                        prop_assert_eq!(kind(&found), expected, "{:?} at {}s", deliveries, now);
+                        deliveries[i] = if let Claim::Claimed(token) = found {
+                            tokens[i] = Some(token);
                             Delivery::Holding { since: now }
                         } else {
                             Delivery::Over
@@ -781,10 +825,8 @@ mod interleavings {
                         }
                     }
                     Step::Fail(i) => {
-                        if let Delivery::Holding { since } = deliveries[i] {
-                            if now - since < LEASE_SECS {
-                                dedup.release("tx").await.unwrap();
-                            }
+                        if let (Delivery::Holding { .. }, Some(token)) = (deliveries[i], &tokens[i]) {
+                            dedup.release("tx", token).await.unwrap();
                             deliveries[i] = Delivery::Over;
                         }
                     }
@@ -794,8 +836,8 @@ mod interleavings {
             // unless one of them was.
             tokio::time::advance(lease).await;
             let last = dedup.claim("tx", lease).await.unwrap();
-            let expected = if confirmed { Claim::Done } else { Claim::Claimed };
-            prop_assert_eq!(last, expected);
+            let expected = if confirmed { "done" } else { "claimed" };
+            prop_assert_eq!(kind(&last), expected);
             Ok(())
         })
     }

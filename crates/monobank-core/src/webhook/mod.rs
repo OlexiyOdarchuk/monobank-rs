@@ -16,7 +16,8 @@
 //!    verify, [`WebhookError::KeyUnavailable`] if there is no key to verify with.
 //! 3. Parses the body: [`WebhookError::InvalidBody`].
 //! 4. Claims the event's [`DedupKey`] in the [`Deduper`] for a lease (default
-//!    [`DEFAULT_LEASE`], 30 s): [`Delivery::Duplicate`] if the event was processed
+//!    [`DEFAULT_LEASE`], 30 s; from [`MIN_LEASE`] to [`MAX_LEASE`], 1 to 59 s):
+//!    [`Delivery::Duplicate`] if the event was processed
 //!    already, [`WebhookError::InProgress`] (503) if another delivery of it is being
 //!    processed now.
 //! 5. Runs your handler with the new event, then **confirms** the key if the handler
@@ -30,15 +31,16 @@
 //!
 //! Receivers have two ways in, and the difference is step 5:
 //!
-//! - **`handle(&headers, &body, |event| async { .. })`, the main one** (built on
-//!   [`handle_with`]): the receiver runs your closure, confirms the key when it
-//!   succeeds, and when it fails releases the key and answers
-//!   [`WebhookError::Handler`] (HTTP 500), so the bank's redelivery is processed.
+//! - **Recommended: `handle(&headers, &body, |event| async { .. })`**, one call (built
+//!   on [`handle_with`]); with axum, `into_router(handler)`. The receiver runs your
+//!   closure, confirms the key when it succeeds, and when it fails releases the key
+//!   and answers [`WebhookError::Handler`] (HTTP 500), so the bank's redelivery is
+//!   processed. You never see the claim.
 //! - **`receive(&headers, &body)`**, for full control (built on [`claim`]): it returns
-//!   [`Delivery::New`] with the event and you process it yourself. Then call the
-//!   receiver's `confirm(&event)` when your processing succeeded, or `release(&event)`
-//!   when it failed. Without either, the claim holds until its lease runs out: a
-//!   redelivery is answered 503 until then and processed after it.
+//!   [`Delivery::New`] with a [`Pending`] event, which you process yourself and then
+//!   [`confirm`](Pending::confirm) or [`release`](Pending::release). A `Pending` you
+//!   drop is safe: its claim holds until the lease runs out (a redelivery is answered
+//!   503 until then and processed after it).
 //!
 //! [`WebhookError::status`] is the HTTP status to answer with; with the `axum` feature
 //! a handler can return the error as is.
@@ -130,12 +132,14 @@ mod keys;
 
 use std::borrow::Cow;
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use http::StatusCode;
-use tokio::time::Instant;
 
-pub use dedup::{Claim, DEFAULT_LEASE, Deduper, MemoryDeduper};
+pub use dedup::{
+    Claim, ClaimToken, DEFAULT_LEASE, Deduper, MAX_LEASE, MIN_LEASE, MemoryDeduper, check_lease,
+};
 pub use keys::{BankKey, DEFAULT_MIN_REFRESH_INTERVAL, KeyCache, KeyUnavailable};
 
 use crate::error::{Error, SignatureError};
@@ -180,11 +184,10 @@ pub fn check_body_size(body: &[u8], max: usize) -> Result<(), WebhookError> {
 /// that another delivery is processing right now is neither: it is
 /// [`WebhookError::InProgress`], answered 503.)
 ///
-/// A `New` event is claimed in the [`Deduper`] for the receiver's lease. When you have
-/// processed it, call the receiver's `confirm(&event)`; if processing failed, call
-/// `release(&event)` before you answer with an error, so the bank's redelivery is
-/// processed. Without either, the claim holds until the lease runs out. The receivers'
-/// closure form (`handle`, see [`handle_with`]) does both for you.
+/// From a receiver's `receive`, `New` holds a [`Pending`]: the event with its claim,
+/// to [`confirm`](Pending::confirm) or [`release`](Pending::release) when you have
+/// processed it. The receivers' closure form (`handle`, see [`handle_with`]) does that
+/// for you.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub enum Delivery<T> {
@@ -215,7 +218,7 @@ impl<T> Delivery<T> {
 ///
 /// The webhook events of the API crates implement it (personal: `account|id` of the
 /// transaction; acquiring: `invoiceId` with `modifiedDate`); it is what their receivers
-/// [`claim`], [`confirm`] and [`release`] in the [`Deduper`].
+/// [`claim`] in the [`Deduper`], and then confirm or release ([`Pending`]).
 pub trait DedupKey {
     /// The key, or `None` if the event carries no id: such an event is always new and
     /// is never recorded. Return `None` when the id is empty, never a key built from
@@ -229,99 +232,195 @@ fn key_of<T: DedupKey>(event: &T) -> Option<Cow<'_, str>> {
     event.dedup_key().filter(|key| !key.is_empty())
 }
 
-/// Claims `event` in `dedup` for `lease`: [`Delivery::New`] with the event if it was
-/// free, [`Delivery::Duplicate`] if it was processed already. An event without a key is
-/// always new and is never recorded.
+/// A new webhook event with its claim in the [`Deduper`]: what a receiver's `receive`
+/// returns in [`Delivery::New`].
 ///
-/// What a receiver's `receive` ends with. The caller owns the next step: [`confirm`]
-/// the event when its processing succeeded, [`release`] it when it failed. Without
-/// either, the claim holds until `lease` runs out, and then the next delivery is
-/// processed. [`handle_with`] does all of it.
+/// Read the event with [`event`](Self::event), process it, then:
+///
+/// - [`confirm`](Self::confirm) when processing succeeded: the bank's later deliveries
+///   are [`Delivery::Duplicate`];
+/// - [`release`](Self::release) when it failed, before answering with an error: the
+///   bank's redelivery is processed.
+///
+/// Dropping it without either is safe: the claim holds until its lease runs out, so
+/// deliveries until then are answered 503 and the one after is processed again. No
+/// release runs on drop (it would need the deduper's I/O).
+///
+/// The claim's token stays inside: a release frees only this claim, never a later
+/// one made by a redelivery after the lease ran out. An event without a dedup key was
+/// never recorded, and both calls do nothing.
+///
+/// ```
+/// use std::borrow::Cow;
+/// use std::sync::Arc;
+///
+/// use monobank_core::webhook::{
+///     DEFAULT_LEASE, DedupKey, Deduper, Delivery, MemoryDeduper, WebhookError, claim,
+/// };
+///
+/// struct Payment(&'static str);
+///
+/// impl DedupKey for Payment {
+///     fn dedup_key(&self) -> Option<Cow<'_, str>> {
+///         Some(Cow::Borrowed(self.0))
+///     }
+/// }
+///
+/// # async fn save(_: &Payment) -> Result<(), std::io::Error> { Ok(()) }
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() -> Result<(), WebhookError> {
+/// let dedup: Arc<dyn Deduper> = Arc::new(MemoryDeduper::new());
+/// let Delivery::New(pending) = claim(Arc::clone(&dedup), Payment("p1"), DEFAULT_LEASE).await?
+/// else {
+///     return Ok(()); // processed before: answer 200
+/// };
+/// match save(pending.event()).await {
+///     Ok(()) => pending.confirm().await?,
+///     Err(error) => {
+///         pending.release().await?;
+///         return Err(WebhookError::handler(error));
+///     }
+/// }
+/// let again = claim(dedup, Payment("p1"), DEFAULT_LEASE).await?;
+/// assert!(again.is_duplicate());
+/// # Ok(())
+/// # }
+/// ```
+#[must_use = "confirm or release it when processed; dropped, its claim holds until the lease runs out"]
+pub struct Pending<T, D = Arc<dyn Deduper>> {
+    event: T,
+    /// The key and the token of the claim; `None` for an event without a key.
+    claim: Option<(String, ClaimToken)>,
+    dedup: D,
+}
+
+impl<T, D: Deduper> Pending<T, D> {
+    /// The event.
+    pub fn event(&self) -> &T {
+        &self.event
+    }
+
+    /// The event, giving up the claim: it can no longer be confirmed or released, and
+    /// holds until its lease runs out.
+    pub fn into_event(self) -> T {
+        self.event
+    }
+
+    /// Marks the event processed: the bank's later deliveries of it are
+    /// [`Delivery::Duplicate`].
+    ///
+    /// # Errors
+    ///
+    /// [`WebhookError::Deduper`] if the deduper's store fails. The event was
+    /// processed, so answer 200 all the same: an error answer would make the bank
+    /// deliver again, and once the lease ran out that delivery would process the event
+    /// a second time. With 200 the bank does not deliver again.
+    pub async fn confirm(self) -> Result<(), WebhookError> {
+        match &self.claim {
+            Some((key, _)) => self.dedup.confirm(key).await.map_err(WebhookError::Deduper),
+            None => Ok(()),
+        }
+    }
+
+    /// Frees the event's claim, so the bank's redelivery is processed: call it when
+    /// processing failed, before answering with an error. Frees only this claim: if
+    /// the lease ran out and a redelivery claimed the event since, or another delivery
+    /// confirmed it, nothing changes.
+    ///
+    /// # Errors
+    ///
+    /// [`WebhookError::Deduper`] if the deduper's store fails; the claim then holds
+    /// until its lease runs out, and the redelivery after that is processed.
+    pub async fn release(self) -> Result<(), WebhookError> {
+        match &self.claim {
+            Some((key, token)) => self
+                .dedup
+                .release(key, token)
+                .await
+                .map_err(WebhookError::Deduper),
+            None => Ok(()),
+        }
+    }
+}
+
+impl<T: fmt::Debug, D> fmt::Debug for Pending<T, D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The event's own `Debug` masks what it must; the key repeats its ids.
+        f.debug_struct("Pending")
+            .field("event", &self.event)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Claims `event` in `dedup` for `lease`: [`Delivery::New`] with a [`Pending`] event if
+/// it was free, [`Delivery::Duplicate`] if it was processed already. An event without
+/// a key is always new and is never recorded.
+///
+/// What a receiver's `receive` ends with; `dedup` is usually the receiver's
+/// `Arc<dyn Deduper>`, cloned (a `&MemoryDeduper` works too). The caller owns the
+/// next step: [`Pending::confirm`] when processing succeeded, [`Pending::release`]
+/// when it failed. Without either, the claim holds until `lease` runs out, and then
+/// the next delivery is processed. [`handle_with`] does all of it.
+///
+/// `lease` should be within [`MIN_LEASE`]..=[`MAX_LEASE`] (1 to 59 s; receivers check
+/// it with [`check_lease`] when they are built): longer than the handler takes,
+/// shorter than the bank's first redelivery (60 s).
 ///
 /// # Errors
 ///
 /// - [`WebhookError::InProgress`] (503) if another delivery holds the event and its
 ///   lease has not run out.
 /// - [`WebhookError::Deduper`] (503) if the deduper fails.
-pub async fn claim<T, D>(dedup: &D, event: T, lease: Duration) -> Result<Delivery<T>, WebhookError>
+pub async fn claim<T, D>(
+    dedup: D,
+    event: T,
+    lease: Duration,
+) -> Result<Delivery<Pending<T, D>>, WebhookError>
 where
     T: DedupKey,
-    D: Deduper + ?Sized,
+    D: Deduper,
 {
-    let found = match key_of(&event) {
-        Some(key) => dedup
-            .claim(&key, lease)
-            .await
-            .map_err(WebhookError::Deduper)?,
-        None => Claim::Claimed,
+    let Some(key) = key_of(&event).map(Cow::into_owned) else {
+        return Ok(Delivery::New(Pending {
+            event,
+            claim: None,
+            dedup,
+        }));
     };
-    match found {
-        Claim::Claimed => Ok(Delivery::New(event)),
+    match dedup
+        .claim(&key, lease)
+        .await
+        .map_err(WebhookError::Deduper)?
+    {
+        Claim::Claimed(token) => Ok(Delivery::New(Pending {
+            event,
+            claim: Some((key, token)),
+            dedup,
+        })),
         Claim::Done => Ok(Delivery::Duplicate),
         Claim::InProgress => Err(WebhookError::InProgress),
     }
 }
 
-/// Marks `event` done in `dedup`: its later deliveries are [`Delivery::Duplicate`].
-/// Call it when processing a [`Delivery::New`] succeeded; a receiver's
-/// `confirm(&event)` does. An event without a key was never recorded: nothing to do.
-///
-/// # Errors
-///
-/// [`WebhookError::Deduper`] if the deduper fails. The event was processed, so answer
-/// 200 all the same; the claim then holds until its lease runs out, and a redelivery
-/// after that (if the bank sends one) is processed again.
-pub async fn confirm<T, D>(dedup: &D, event: &T) -> Result<(), WebhookError>
-where
-    T: DedupKey,
-    D: Deduper + ?Sized,
-{
-    match key_of(event) {
-        Some(key) => dedup.confirm(&key).await.map_err(WebhookError::Deduper),
-        None => Ok(()),
-    }
-}
-
-/// Frees `event` in `dedup`, so its next delivery is processed: the counterpart of
-/// [`claim`], for when processing a [`Delivery::New`] failed. A receiver's
-/// `release(&event)` calls it. An event without a key was never recorded: nothing to
-/// do. A confirmed event stays confirmed.
-///
-/// Call it while the claim's lease holds. After the lease ran out, the event may
-/// already be claimed by a redelivery, and releasing it would free that claim: then
-/// skip the call, the key is free anyway. [`handle_with`] does so.
-///
-/// # Errors
-///
-/// [`WebhookError::Deduper`] if the deduper fails; the claim then holds until its
-/// lease runs out, and the redelivery after that is processed.
-pub async fn release<T, D>(dedup: &D, event: &T) -> Result<(), WebhookError>
-where
-    T: DedupKey,
-    D: Deduper + ?Sized,
-{
-    match key_of(event) {
-        Some(key) => dedup.release(&key).await.map_err(WebhookError::Deduper),
-        None => Ok(()),
-    }
-}
-
 /// Runs `handler` on `event` once per webhook: claims the event's key in `dedup` for
 /// `lease`, runs the handler if the event is new, then confirms the key if the handler
-/// succeeded or releases it if it failed, so the bank's redelivery is processed again.
+/// succeeded or releases its claim if it failed, so the bank's redelivery is processed
+/// again.
 ///
 /// What a receiver's `handle` (the closure form) ends with. A duplicate returns `Ok`
-/// without running the handler: answer it with 200 like a processed event.
+/// without running the handler: answer it with 200 like a processed event. `lease`
+/// as in [`claim`] (1 to 59 s).
 ///
 /// If this future is dropped while the handler runs, nothing is confirmed or released:
 /// the claim holds until `lease` runs out, and the next delivery after that runs the
-/// handler again. A handler that fails after its lease ran out does not release the
-/// key (a redelivery may hold it by then, and it is free anyway).
+/// handler again. The release frees only this call's claim (by its token), so a
+/// handler that fails after its lease ran out cannot free a redelivery's claim.
 ///
 /// If confirming fails (the deduper's store is down), a `warn` event is logged (without
-/// the key) and the result is still `Ok`: the event was processed. If releasing fails,
-/// a `warn` event is logged and the result is still [`WebhookError::Handler`]; the
-/// redelivery is processed once the lease runs out.
+/// the key) and the result is still `Ok`: the event was processed, and an error answer
+/// would make the bank deliver it again, which after the lease would process it a
+/// second time. If releasing fails, a `warn` event is logged and the result is still
+/// [`WebhookError::Handler`]; the redelivery is processed once the lease runs out.
 ///
 /// # Errors
 ///
@@ -343,29 +442,17 @@ where
     Fut: Future<Output = Result<(), E>>,
     E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
 {
-    // Owned: the event moves into the handler, the key is needed after it.
-    let key = key_of(&event).map(Cow::into_owned);
-    // Taken before the claim, so this clock is never behind the deduper's: while it
-    // says the lease holds, no other delivery can have claimed the key.
-    let claimed_at = Instant::now();
-    if let Some(key) = &key {
-        match dedup
-            .claim(key, lease)
-            .await
-            .map_err(WebhookError::Deduper)?
-        {
-            Claim::Claimed => {}
-            Claim::Done => return Ok(()),
-            Claim::InProgress => return Err(WebhookError::InProgress),
-        }
-    }
+    let Delivery::New(pending) = claim(dedup, event, lease).await? else {
+        return Ok(());
+    };
+    let Pending { event, claim, .. } = pending;
     let result = handler(event).await;
-    let Some(key) = &key else {
+    let Some((key, token)) = claim else {
         return result.map_err(WebhookError::handler);
     };
     match result {
         Ok(()) => {
-            if let Err(error) = dedup.confirm(key).await {
+            if let Err(error) = dedup.confirm(&key).await {
                 tracing::warn!(
                     %error,
                     "monobank: the webhook was processed but could not be confirmed; \
@@ -375,12 +462,10 @@ where
             Ok(())
         }
         Err(error) => {
-            if claimed_at.elapsed() < lease
-                && let Err(release_error) = dedup.release(key).await
-            {
+            if let Err(release_error) = dedup.release(&key, &token).await {
                 tracing::warn!(
                     error = %release_error,
-                    "monobank: the webhook handler failed and its key could not be \
+                    "monobank: the webhook handler failed and its claim could not be \
                      released; the redelivery will be processed once the lease runs out"
                 );
             }
@@ -447,8 +532,11 @@ pub enum WebhookError {
     #[error(transparent)]
     Deduper(Error),
 
-    /// Your handler of the event failed. The receiver has released the webhook in the
-    /// deduper, so the bank's next delivery is processed.
+    /// Your handler of the event failed. The receivers' closure form (`handle`,
+    /// [`handle_with`]) has released the event's claim (or logged a `warn` if the
+    /// deduper could not), so the bank's next delivery is processed. Made by you with
+    /// [`handler`](Self::handler), it means what you made it mean: with `receive`,
+    /// release the [`Pending`] yourself.
     #[error("the webhook handler failed")]
     Handler(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
 }

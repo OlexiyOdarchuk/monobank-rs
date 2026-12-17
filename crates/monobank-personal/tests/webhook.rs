@@ -17,7 +17,8 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 use k256::ecdsa::signature::Signer as _;
 use k256::ecdsa::{Signature, SigningKey};
 use monobank_personal::webhook::{
-    Claim, Deduper, Delivery, MemoryDeduper, Receiver, SignatureError, WebhookError, WebhookEvent,
+    Claim, ClaimToken, Deduper, Delivery, MemoryDeduper, Receiver, SignatureError, WebhookError,
+    WebhookEvent,
 };
 use monobank_personal::{BoxFuture, Error, PublicClient, RetryPolicy};
 use wiremock::matchers::{method, path};
@@ -126,8 +127,11 @@ async fn a_signed_event_is_new_once_and_the_key_is_fetched_as_the_spec_says() {
         .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
         .await
         .unwrap();
-    let Delivery::New(WebhookEvent::StatementItem(event)) = delivery else {
+    let Delivery::New(pending) = delivery else {
         panic!("{delivery:?}");
+    };
+    let WebhookEvent::StatementItem(event) = pending.event() else {
+        panic!("{pending:?}");
     };
     assert_eq!(event.account.as_str(), "kKGVoZuHWzqVoZuH");
     assert_eq!(event.statement_item.id.as_str(), "ZuHWzqkKGVo=");
@@ -153,8 +157,7 @@ async fn a_signed_event_is_new_once_and_the_key_is_fetched_as_the_spec_says() {
     assert_eq!(status(&error), StatusCode::SERVICE_UNAVAILABLE);
 
     // Processed: the bank's redelivery (after 60 s) of the same event is a duplicate.
-    let event = monobank_personal::webhook::parse(BODY.as_bytes()).unwrap();
-    receiver.confirm(&event).await.unwrap();
+    pending.confirm().await.unwrap();
     let again = receiver
         .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
         .await
@@ -168,17 +171,16 @@ async fn the_go_sdk_signatures_are_accepted() {
     let server = bank(&key_one(), ID_ONE).await;
     let receiver = receiver(&server);
     for sign in [GO_SIGN_HIGH_S, GO_SIGN_DER] {
-        // Each signature is of the same event: release it first, so each check sees it
-        // as new.
-        receiver
-            .release(&monobank_personal::webhook::parse(BODY.as_bytes()).unwrap())
-            .await
-            .unwrap();
         let delivery = receiver
             .receive(&headers(sign, ID_ONE), BODY.as_bytes())
             .await
             .unwrap();
-        assert!(!delivery.is_duplicate(), "{sign}");
+        // Each signature is of the same event: release it, so the next check sees it
+        // as new.
+        let Delivery::New(pending) = delivery else {
+            panic!("{sign}: {delivery:?}");
+        };
+        pending.release().await.unwrap();
     }
 }
 
@@ -276,7 +278,7 @@ async fn a_rotated_key_is_fetched_once_and_then_used() {
         .unwrap();
 
     let first = body_with("tx-1", -100);
-    receiver
+    let _claimed = receiver
         .receive(&signed(&key_one(), ID_ONE, &first), first.as_bytes())
         .await
         .unwrap()
@@ -295,7 +297,7 @@ async fn a_rotated_key_is_fetched_once_and_then_used() {
 
     // The next one with the new key costs no fetch.
     let third = body_with("tx-3", -300);
-    receiver
+    let _claimed = receiver
         .receive(&signed(&key_two(), ID_TWO, &third), third.as_bytes())
         .await
         .unwrap()
@@ -325,7 +327,7 @@ async fn a_new_key_id_inside_the_throttle_is_503_not_401() {
     let receiver = receiver(&server);
 
     let first = body_with("tx-1", -100);
-    receiver
+    let _claimed = receiver
         .receive(&signed(&key_one(), ID_ONE, &first), first.as_bytes())
         .await
         .unwrap()
@@ -346,7 +348,7 @@ async fn a_new_key_id_inside_the_throttle_is_503_not_401() {
     // An event signed with the key the receiver holds still verifies, whatever key id
     // a header names: the signature is what counts.
     let third = body_with("tx-3", -300);
-    receiver
+    let _claimed = receiver
         .receive(&signed(&key_one(), ID_TWO, &third), third.as_bytes())
         .await
         .unwrap()
@@ -405,7 +407,7 @@ async fn a_new_key_id_when_the_fetch_fails_is_503() {
         .build()
         .unwrap();
     let first = body_with("tx-1", -100);
-    receiver
+    let _claimed = receiver
         .receive(&signed(&key_one(), ID_ONE, &first), first.as_bytes())
         .await
         .unwrap()
@@ -509,7 +511,7 @@ async fn a_refresh_started_by_a_dropped_forged_request_does_not_break_genuine_de
         .build()
         .unwrap();
     let first = body_with("tx-1", -100);
-    receiver
+    let _claimed = receiver
         .receive(&signed(&key_one(), ID_ONE, &first), first.as_bytes())
         .await
         .unwrap()
@@ -595,8 +597,11 @@ async fn a_signed_body_that_is_not_an_event_is_400_and_an_unknown_type_is_kept()
         .receive(&signed(&key_one(), ID_ONE, body), body.as_bytes())
         .await
         .unwrap();
-    let Delivery::New(WebhookEvent::Unknown(event)) = delivery else {
+    let Delivery::New(pending) = delivery else {
         panic!("{delivery:?}");
+    };
+    let WebhookEvent::Unknown(event) = pending.event() else {
+        panic!("{pending:?}");
     };
     assert_eq!(event.event_type(), "CardBlocked");
 }
@@ -637,14 +642,14 @@ async fn receive_then_release_lets_the_redelivery_through_and_confirm_does_not()
     let server = bank(&key_one(), ID_ONE).await;
     let receiver = receiver(&server);
     let headers = signed(&key_one(), ID_ONE, BODY);
-    let Delivery::New(event) = receiver.receive(&headers, BODY.as_bytes()).await.unwrap() else {
+    let Delivery::New(pending) = receiver.receive(&headers, BODY.as_bytes()).await.unwrap() else {
         panic!("new");
     };
-    receiver.release(&event).await.unwrap();
-    let Delivery::New(event) = receiver.receive(&headers, BODY.as_bytes()).await.unwrap() else {
+    pending.release().await.unwrap();
+    let Delivery::New(pending) = receiver.receive(&headers, BODY.as_bytes()).await.unwrap() else {
         panic!("new again after the release");
     };
-    receiver.confirm(&event).await.unwrap();
+    pending.confirm().await.unwrap();
     assert!(
         receiver
             .receive(&headers, BODY.as_bytes())
@@ -664,15 +669,19 @@ async fn an_unconfirmed_claim_runs_out_after_the_lease() {
         .dedup_lease(Duration::from_secs(10))
         .build()
         .unwrap();
-    let headers = signed(&key_one(), ID_ONE, BODY);
-    receiver
-        .receive(&headers, BODY.as_bytes())
+    // Fetch the key with another event first, on the real clock: the rest then needs
+    // no I/O, and the claim under test is made on the paused clock, so no real time
+    // passes between it and the checks.
+    let warm = body_with("tx-warm", -1);
+    let _ = receiver
+        .receive(&signed(&key_one(), ID_ONE, &warm), warm.as_bytes())
         .await
-        .unwrap()
-        .into_new()
-        .expect("new");
-    // The key is held now, so the rest needs no I/O and can run on a paused clock.
+        .unwrap();
     tokio::time::pause();
+
+    let headers = signed(&key_one(), ID_ONE, BODY);
+    let claimed = receiver.receive(&headers, BODY.as_bytes()).await.unwrap();
+    drop(claimed.into_new().expect("new"));
     tokio::time::advance(Duration::from_millis(9_999)).await;
     let error = receiver
         .receive(&headers, BODY.as_bytes())
@@ -685,6 +694,29 @@ async fn an_unconfirmed_claim_runs_out_after_the_lease() {
         !delivery.is_duplicate(),
         "the lease ran out: processed again"
     );
+}
+
+#[test]
+fn a_lease_outside_1_to_59_seconds_is_refused() {
+    for lease in [
+        Duration::ZERO,
+        Duration::from_millis(999),
+        Duration::from_secs(60),
+        Duration::from_secs(59) + Duration::from_millis(1),
+    ] {
+        let error = Receiver::builder().dedup_lease(lease).build().unwrap_err();
+        assert!(matches!(error, Error::InvalidRequest(_)), "{lease:?}");
+        let text = error.to_string();
+        assert!(text.contains("1 to 59 seconds"), "{text}");
+        assert!(text.contains("redelivery"), "{text}");
+    }
+    for lease in [
+        Duration::from_secs(1),
+        Duration::from_secs(30),
+        Duration::from_secs(59),
+    ] {
+        assert!(Receiver::builder().dedup_lease(lease).build().is_ok());
+    }
 }
 
 /// A deduper whose store is down.
@@ -703,7 +735,11 @@ impl Deduper for Down {
         Box::pin(async { Err(Error::Deduper("store down".into())) })
     }
 
-    fn release<'a>(&'a self, _: &'a str) -> BoxFuture<'a, monobank_personal::Result<()>> {
+    fn release<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a ClaimToken,
+    ) -> BoxFuture<'a, monobank_personal::Result<()>> {
         Box::pin(async { Err(Error::Deduper("store down".into())) })
     }
 }
@@ -729,13 +765,13 @@ async fn the_deduper_is_pluggable_and_shared_by_clones() {
         .build()
         .unwrap();
     let clone = receiver.clone();
-    let event = receiver
+    let pending = receiver
         .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
         .await
         .unwrap()
         .into_new()
         .expect("new");
-    receiver.confirm(&event).await.unwrap();
+    pending.confirm().await.unwrap();
     assert!(
         clone
             .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
@@ -943,6 +979,64 @@ mod router {
         assert_eq!(third.status(), StatusCode::OK);
         assert_eq!(started.load(Ordering::SeqCst), 1, "only the first one ran");
         assert_eq!(finished.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_handler_that_panics_after_its_lease_does_not_free_the_next_claim() {
+        // A's handler panics after its 1 s lease ran out; meanwhile B claimed the
+        // event. A's release (by its token) must leave B's claim: C, inside B's lease,
+        // gets 503 and does not run the handler a third time.
+        let server = bank(&key_one(), ID_ONE).await;
+        let started = Arc::new(AtomicUsize::new(0));
+        let runs = Arc::clone(&started);
+        let router = Receiver::builder()
+            .key_client(key_client(&server))
+            .dedup_lease(Duration::from_secs(1))
+            .build()
+            .unwrap()
+            .into_router(move |_event: WebhookEvent| {
+                let run = runs.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if run == 0 {
+                        tokio::time::sleep(Duration::from_millis(1_200)).await;
+                        panic!("A fails after its lease");
+                    }
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                    Ok::<_, std::convert::Infallible>(())
+                }
+            });
+        let url = serve(router).await;
+        let deliver = || {
+            http()
+                .post(&url)
+                .headers(signed(&key_one(), ID_ONE, BODY))
+                .body(BODY)
+                .send()
+        };
+
+        let a = tokio::spawn(deliver());
+        while started.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(1_050)).await;
+        let b = tokio::spawn(deliver());
+        while started.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            a.await.unwrap().unwrap().status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let c = deliver().await.unwrap();
+        assert_eq!(
+            c.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "B still holds it"
+        );
+        assert_eq!(b.await.unwrap().unwrap().status(), StatusCode::OK);
+        let d = deliver().await.unwrap();
+        assert_eq!(d.status(), StatusCode::OK);
+        assert_eq!(started.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

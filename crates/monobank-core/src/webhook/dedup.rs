@@ -8,15 +8,120 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::limit::BoxFuture;
 
 /// How long a claim holds a webhook unless the receiver is told otherwise: 30 s.
 ///
 /// Long enough for a handler that answers within the bank's 5 s, short enough that a
 /// claim left behind (the process crashed, the handler's future was dropped) has run
-/// out by the bank's first redelivery, 60 s later.
+/// out by the bank's first redelivery, 60 s later. A lease must be within
+/// [`MIN_LEASE`]..=[`MAX_LEASE`] (see [`check_lease`]).
 pub const DEFAULT_LEASE: Duration = Duration::from_secs(30);
+
+/// The shortest lease a receiver accepts: 1 s. A shorter one runs out before most
+/// handlers finish, and rounds to an expiry a store refuses (Redis `PX 0`).
+pub const MIN_LEASE: Duration = Duration::from_secs(1);
+
+/// The longest lease a receiver accepts: 59 s. At 60 s or more, a claim left by a
+/// crash still holds when the bank delivers again 60 s later, and that redelivery
+/// fails too.
+pub const MAX_LEASE: Duration = Duration::from_secs(59);
+
+/// Checks that `lease` is within [`MIN_LEASE`]..=[`MAX_LEASE`] (1 to 59 s): what a
+/// receiver's builder calls before it accepts a lease.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use monobank_core::webhook::check_lease;
+///
+/// assert!(check_lease(Duration::from_secs(30)).is_ok());
+/// assert!(check_lease(Duration::from_millis(500)).is_err());
+/// assert!(check_lease(Duration::from_secs(60)).is_err());
+/// ```
+///
+/// # Errors
+///
+/// [`Error::InvalidRequest`] naming the range and why, if `lease` is outside it.
+pub fn check_lease(lease: Duration) -> Result<()> {
+    if (MIN_LEASE..=MAX_LEASE).contains(&lease) {
+        Ok(())
+    } else {
+        Err(Error::invalid(
+            "the webhook dedup lease must be from 1 to 59 seconds: under 1 s it runs out \
+             before a handler finishes and a store's expiry (Redis PX) cannot hold it; at \
+             60 s or more a claim left by a crash still blocks the bank's redelivery 60 s \
+             later",
+        ))
+    }
+}
+
+/// Names one claim of a key, so that only that claim can be released.
+///
+/// [`Deduper::claim`] makes one with [`Claim::Claimed`]; [`Deduper::release`] frees the
+/// key only if it still holds this token. Without it, a delivery whose lease ran out
+/// could free the claim a redelivery made since.
+///
+/// A deduper in one process can count ([`MemoryDeduper`] uses a `u64` counter,
+/// `ClaimToken::from(n)`). A store shared by several instances needs tokens no other
+/// instance makes: use [`ClaimToken::random`] (128 random bits), and keep the token as
+/// the value of the key while it is in progress.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ClaimToken(Box<str>);
+
+impl ClaimToken {
+    /// A token with this text, such as one read back from a store.
+    #[must_use]
+    pub fn new(token: impl Into<String>) -> Self {
+        Self(token.into().into_boxed_str())
+    }
+
+    /// A token of 128 random bits from the operating system, as 32 hex digits: unique
+    /// across processes and machines, for a deduper shared by several instances.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Deduper`] if the operating system's random number generator fails
+    /// (the receiver then answers 503).
+    pub fn random() -> Result<Self> {
+        let mut bytes = [0_u8; 16];
+        getrandom::fill(&mut bytes)
+            .map_err(|_| Error::Deduper("the system random number generator failed".into()))?;
+        let mut hex = String::with_capacity(32);
+        for b in bytes {
+            for nibble in [b >> 4, b & 0x0f] {
+                // A nibble is always a hex digit; the fallback is never taken.
+                hex.push(char::from_digit(u32::from(nibble), 16).unwrap_or('0'));
+            }
+        }
+        Ok(Self::new(hex))
+    }
+
+    /// The token as text, to store or compare.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<u64> for ClaimToken {
+    fn from(n: u64) -> Self {
+        Self::new(n.to_string())
+    }
+}
+
+impl fmt::Debug for ClaimToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ClaimToken").field(&&*self.0).finish()
+    }
+}
+
+impl fmt::Display for ClaimToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
 
 /// What [`Deduper::claim`] found for a key.
 ///
@@ -25,11 +130,12 @@ pub const DEFAULT_LEASE: Duration = Duration::from_secs(30);
 /// | [`Claimed`](Self::Claimed) | free: never seen, released, or its lease ran out | runs the handler, then confirms or releases |
 /// | [`InProgress`](Self::InProgress) | claimed by another delivery whose lease has not run out | 503 ([`WebhookError::InProgress`](super::WebhookError::InProgress)), the bank delivers again later |
 /// | [`Done`](Self::Done) | confirmed | 200 ([`Delivery::Duplicate`](super::Delivery::Duplicate)), the handler does not run |
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Claim {
     /// The key was free and is now in progress, held by the caller until the lease
-    /// runs out.
-    Claimed,
+    /// runs out. The token is what [`Deduper::release`] needs.
+    Claimed(ClaimToken),
     /// Another delivery holds the key and its lease has not run out: its handler may
     /// still be running.
     InProgress,
@@ -39,6 +145,9 @@ pub enum Claim {
 
 /// Remembers which webhooks are being processed and which are done, so a redelivery is
 /// not processed twice and an unfinished one is not lost.
+///
+/// Most programs only pick one: [`MemoryDeduper`], or their own over a shared store,
+/// given to a receiver. The receiver calls the methods.
 ///
 /// The bank delivers a webhook again when it got no HTTP 200 in time (personal: after
 /// 60 and 600 seconds), also when your handler did the work but answered too late. A
@@ -51,8 +160,8 @@ pub enum Claim {
 ///
 /// | State | [`claim`](Self::claim) answers | Leaves it by |
 /// |---|---|---|
-/// | free (absent) | [`Claim::Claimed`], and the key is now in progress until now + `lease` | `claim` |
-/// | in progress, lease not run out | [`Claim::InProgress`] | [`confirm`](Self::confirm), [`release`](Self::release), or the lease running out (then it counts as free) |
+/// | free (absent) | [`Claim::Claimed`] with a new token; the key is now in progress until now + `lease` | `claim` |
+/// | in progress, lease not run out | [`Claim::InProgress`] | [`confirm`](Self::confirm), [`release`](Self::release) with its token, or the lease running out (then it counts as free) |
 /// | done | [`Claim::Done`] | the deduper forgetting it (its window: a count, a time) |
 ///
 /// 1. [`claim`](Self::claim) checks the key and takes it **in one step**, so two
@@ -60,52 +169,58 @@ pub enum Claim {
 ///    `InProgress` and is answered 503, and the bank delivers it again later.
 /// 2. When the handler succeeds, [`confirm`](Self::confirm) marks the key done; a
 ///    later delivery is a duplicate, answered 200.
-/// 3. When the handler fails, [`release`](Self::release) frees the key and the answer
-///    is 500, so the bank's next delivery is processed.
+/// 3. When the handler fails, [`release`](Self::release) frees the key, if it still
+///    holds the claim's token, and the answer is 500, so the bank's next delivery is
+///    processed.
 ///
 /// If neither comes (the process crashed, the bank hung up and the framework dropped
 /// the handler's future), the lease runs out and the next delivery is processed. So the
 /// lease must be shorter than the bank's first redelivery (60 s) and longer than your
-/// handler takes; the receivers default to [`DEFAULT_LEASE`] (30 s). A handler that
-/// outlives its lease can run at the same time as the redelivery's.
-///
-/// The receivers' closure form (`handle`, built on [`handle_with`](super::handle_with))
-/// does steps 2 and 3 itself; with `receive`, call the receiver's `confirm(&event)` and
-/// `release(&event)`.
+/// handler takes: receivers accept [`MIN_LEASE`]..=[`MAX_LEASE`] (1 to 59 s) and
+/// default to [`DEFAULT_LEASE`] (30 s). A handler that outlives its lease can run at
+/// the same time as the redelivery's; the token keeps its late release from freeing
+/// the redelivery's claim.
 ///
 /// Keys reach the deduper only after the signature verified, so a stranger cannot fill
 /// it.
 ///
 /// The SDK has [`MemoryDeduper`], which forgets everything when the process restarts.
 /// In production, and with more than one instance of the service, implement this
-/// trait over a store they share, with an expiry: Redis (`SET NX PX`), or a table with a
-/// unique key and a time column. How long a done key is kept (the dedup window) is the
-/// deduper's choice: at least the bank's redelivery span (about 11 minutes for
-/// personal), and at least `max_event_age` (24 h) for the planned webhook relay.
+/// trait over a store they share, with an expiry. How long a done key is kept (the
+/// dedup window) is the deduper's choice: at least the bank's redelivery span (about
+/// 11 minutes for personal), and at least `max_event_age` (24 h) for the planned
+/// webhook relay. The value of a key in progress is its token, made with
+/// [`ClaimToken::random`] (a counter is not unique across instances):
+///
+/// | Step | Redis | SQL (`key` unique, `token`, `state`, `expires_at`) |
+/// |---|---|---|
+/// | `claim` | `SET key <token> NX PX <lease ms>`; if not set, `GET key`: `done` is [`Claim::Done`], anything else [`Claim::InProgress`] | in one transaction: delete the row if it is in progress and `expires_at` has passed; `INSERT` with the token, `state = 'in-progress'`, `expires_at = now + lease`; on a unique violation read `state` |
+/// | `confirm` | `SET key done PX <window ms>` | upsert `state = 'done'`, `expires_at = now + window` |
+/// | `release` | a Lua script: `if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end` | `DELETE ... WHERE key = ? AND token = ? AND state = 'in-progress'` |
 ///
 /// If the store fails, return [`Error::Deduper`](crate::Error::Deduper): a failed
 /// `claim` is answered 503 and the bank delivers the webhook again later.
 ///
-/// Over a store with expiring records (the comments say what Redis would do):
+/// Over a store with expiring records, as in the Redis column:
 ///
 /// ```
 /// use std::time::Duration;
 ///
 /// use monobank_core::{BoxFuture, Error};
-/// use monobank_core::webhook::{Claim, Deduper};
+/// use monobank_core::webhook::{Claim, ClaimToken, Deduper};
 ///
 /// /// A key-value store whose records can expire.
 /// trait Store: Send + Sync {
 ///     /// Sets `key` if it is absent; `false` if it was there. Redis: `SET key value NX PX ttl`.
-///     fn set_if_absent<'a>(&'a self, key: &'a str, value: &'static str, ttl: Duration)
+///     fn set_if_absent<'a>(&'a self, key: &'a str, value: &'a str, ttl: Duration)
 ///         -> BoxFuture<'a, std::io::Result<bool>>;
 ///     /// Redis: `GET key`; an expired record is absent.
 ///     fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, std::io::Result<Option<String>>>;
 ///     /// Redis: `SET key value PX ttl`.
-///     fn set<'a>(&'a self, key: &'a str, value: &'static str, ttl: Duration)
+///     fn set<'a>(&'a self, key: &'a str, value: &'a str, ttl: Duration)
 ///         -> BoxFuture<'a, std::io::Result<()>>;
-///     /// Deletes `key` only if it holds `value`. Redis: a short Lua script.
-///     fn delete_if<'a>(&'a self, key: &'a str, value: &'static str)
+///     /// Deletes `key` only if it holds `value`. Redis: the Lua script above.
+///     fn delete_if<'a>(&'a self, key: &'a str, value: &'a str)
 ///         -> BoxFuture<'a, std::io::Result<()>>;
 /// }
 ///
@@ -124,9 +239,12 @@ pub enum Claim {
 ///         -> BoxFuture<'a, monobank_core::Result<Claim>>
 ///     {
 ///         Box::pin(async move {
+///             // 32 hex digits never read "done".
+///             let token = ClaimToken::random()?;
 ///             // The lease is the record's lifetime: when it runs out, the key is free.
-///             if self.store.set_if_absent(key, "in-progress", lease).await.map_err(failed)? {
-///                 return Ok(Claim::Claimed);
+///             let set = self.store.set_if_absent(key, token.as_str(), lease).await;
+///             if set.map_err(failed)? {
+///                 return Ok(Claim::Claimed(token));
 ///             }
 ///             Ok(match self.store.get(key).await.map_err(failed)?.as_deref() {
 ///                 Some("done") => Claim::Done,
@@ -140,9 +258,11 @@ pub enum Claim {
 ///         Box::pin(async move { self.store.set(key, "done", self.window).await.map_err(failed) })
 ///     }
 ///
-///     fn release<'a>(&'a self, key: &'a str) -> BoxFuture<'a, monobank_core::Result<()>> {
-///         // Only a claim: a key another delivery confirmed stays done.
-///         Box::pin(async move { self.store.delete_if(key, "in-progress").await.map_err(failed) })
+///     fn release<'a>(&'a self, key: &'a str, token: &'a ClaimToken)
+///         -> BoxFuture<'a, monobank_core::Result<()>>
+///     {
+///         // Only this claim: a later claim, or a done key, stays.
+///         Box::pin(async move { self.store.delete_if(key, token.as_str()).await.map_err(failed) })
 ///     }
 /// }
 /// ```
@@ -150,7 +270,8 @@ pub trait Deduper: Send + Sync {
     /// Takes `key` for `lease` if it is free, and says what it found: [`Claim`]. Free
     /// means never seen, released, or claimed with a lease that has run out. Two
     /// concurrent calls with the same free key must not both return
-    /// [`Claim::Claimed`].
+    /// [`Claim::Claimed`], and each `Claimed` has a token no other claim of the key
+    /// had.
     ///
     /// # Errors
     ///
@@ -159,22 +280,23 @@ pub trait Deduper: Send + Sync {
 
     /// Marks `key` done: the webhook was processed, and its deliveries from now on are
     /// [`Claim::Done`] for as long as the deduper keeps it. Called when the handler
-    /// succeeded; a key that is not claimed (its record was evicted, say) is recorded
-    /// as done all the same.
+    /// succeeded. It takes no token: a key whose claim ran out, or whose record was
+    /// evicted, is recorded as done all the same, since the webhook was processed.
     ///
     /// # Errors
     ///
     /// [`Error::Deduper`](crate::Error::Deduper) if the store cannot answer.
     fn confirm<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<()>>;
 
-    /// Frees `key` if it is in progress, so its next delivery is processed. Called
-    /// when the handler failed. A done key stays done (another delivery processed the
-    /// webhook), and freeing an absent key is not an error.
+    /// Frees `key` if it is still in progress under `token`, so its next delivery is
+    /// processed. Called when the handler failed. Anything else is left as it is: a
+    /// later claim (the lease ran out and a redelivery claimed the key), a done key,
+    /// an absent key. None of that is an error.
     ///
     /// # Errors
     ///
     /// [`Error::Deduper`](crate::Error::Deduper) if the store cannot answer.
-    fn release<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<()>>;
+    fn release<'a>(&'a self, key: &'a str, token: &'a ClaimToken) -> BoxFuture<'a, Result<()>>;
 }
 
 impl<T: Deduper + ?Sized> Deduper for Arc<T> {
@@ -186,8 +308,22 @@ impl<T: Deduper + ?Sized> Deduper for Arc<T> {
         (**self).confirm(key)
     }
 
-    fn release<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<()>> {
-        (**self).release(key)
+    fn release<'a>(&'a self, key: &'a str, token: &'a ClaimToken) -> BoxFuture<'a, Result<()>> {
+        (**self).release(key, token)
+    }
+}
+
+impl<T: Deduper + ?Sized> Deduper for &T {
+    fn claim<'a>(&'a self, key: &'a str, lease: Duration) -> BoxFuture<'a, Result<Claim>> {
+        (**self).claim(key, lease)
+    }
+
+    fn confirm<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<()>> {
+        (**self).confirm(key)
+    }
+
+    fn release<'a>(&'a self, key: &'a str, token: &'a ClaimToken) -> BoxFuture<'a, Result<()>> {
+        (**self).release(key, token)
     }
 }
 
@@ -204,15 +340,16 @@ impl<T: Deduper + ?Sized> Deduper for Arc<T> {
 /// So it suits development, tests and a single instance that can live with that. In
 /// production use a persistent one (see [`Deduper`] for an example).
 ///
-/// The capacity bounds the memory: about two pointers, the key and a timestamp per
-/// entry. Keys in progress and done keys count alike, and age is counted from the
-/// claim. The bank redelivers within minutes, so it needs to hold the webhooks of the
+/// The capacity bounds the memory: about 100 to 130 bytes per entry plus the key
+/// (stored once, shared by the map and the eviction order), so 1 to 2 MB at the
+/// default 10 000 entries with keys of a few dozen bytes. Keys in progress and done
+/// keys count alike, and age is counted from the claim. The bank redelivers within minutes, so it needs to hold the webhooks of the
 /// last quarter of an hour or so; the default, 10 000, is plenty for most accounts. It
 /// keeps no time bound: a done key stays until 10 000 newer ones push it out. The
 /// empty key is never recorded: an event without an id cannot be told apart from
 /// another one, so it is always claimed.
 ///
-/// Leases are measured with tokio's clock (`tokio::time::Instant`), so a test with
+/// Claim tokens are a counter. Leases are measured with tokio's clock (`tokio::time::Instant`), so a test with
 /// `#[tokio::test(start_paused = true)]` and `tokio::time::advance` can run them out
 /// without waiting. Expired leases are found when the key is asked about: nothing runs
 /// in the background.
@@ -228,13 +365,15 @@ impl<T: Deduper + ?Sized> Deduper for Arc<T> {
 /// # async fn main() -> monobank_core::Result<()> {
 /// let lease = Duration::from_secs(30);
 /// let seen = MemoryDeduper::with_capacity(2);
-/// assert_eq!(seen.claim("a", lease).await?, Claim::Claimed);
+/// let Claim::Claimed(token) = seen.claim("a", lease).await? else { unreachable!() };
 /// assert_eq!(seen.claim("a", lease).await?, Claim::InProgress); // the handler runs
-/// seen.confirm("a").await?;
+/// seen.release("a", &token).await?; // it failed: free again
+/// assert!(matches!(seen.claim("a", lease).await?, Claim::Claimed(_)));
+/// seen.confirm("a").await?; // processed
 /// assert_eq!(seen.claim("a", lease).await?, Claim::Done); // a redelivery
 /// seen.claim("b", lease).await?;
 /// seen.claim("c", lease).await?; // "a" is the oldest: forgotten
-/// assert_eq!(seen.claim("a", lease).await?, Claim::Claimed);
+/// assert!(matches!(seen.claim("a", lease).await?, Claim::Claimed(_)));
 /// # Ok(())
 /// # }
 /// ```
@@ -248,11 +387,18 @@ struct Entries {
     states: HashMap<Arc<str>, State>,
     /// The same keys, oldest claim first; the next to evict is at the front.
     order: VecDeque<Arc<str>>,
+    /// The token of the next claim: unique for this deduper's lifetime, since a `u64`
+    /// does not wrap in practice.
+    next_token: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 enum State {
-    InProgress { since: Instant, lease: Duration },
+    InProgress {
+        since: Instant,
+        lease: Duration,
+        token: ClaimToken,
+    },
     Done,
 }
 
@@ -324,20 +470,24 @@ impl MemoryDeduper {
 
     fn take(&self, key: &str, lease: Duration) -> Claim {
         if key.is_empty() {
-            return Claim::Claimed;
+            // Never recorded, so there is nothing a token could release.
+            return Claim::Claimed(ClaimToken::new(""));
         }
         let now = Instant::now();
-        let claimed = State::InProgress { since: now, lease };
         let mut entries = self.lock();
+        let token = ClaimToken::from(entries.next_token);
+        let claimed = State::InProgress {
+            since: now,
+            lease,
+            token: token.clone(),
+        };
         match entries.states.get_mut(key) {
-            Some(State::Done) => Claim::Done,
+            Some(State::Done) => return Claim::Done,
             // A lease runs out after exactly `lease`; measured as a duration, so no
             // `Instant` arithmetic can overflow, whatever lease the caller gives.
-            Some(State::InProgress { since, lease: held })
-                if now.duration_since(*since) < *held =>
-            {
-                Claim::InProgress
-            }
+            Some(State::InProgress {
+                since, lease: held, ..
+            }) if now.duration_since(*since) < *held => return Claim::InProgress,
             Some(state) => {
                 // An expired lease: the key is free, and taken anew. It moves to the
                 // back, so it is not the next to be evicted while its handler runs.
@@ -345,13 +495,11 @@ impl MemoryDeduper {
                 if let Some(key) = entries.remove_from_order(key) {
                     entries.order.push_back(key);
                 }
-                Claim::Claimed
             }
-            None => {
-                entries.insert(key, claimed, self.capacity);
-                Claim::Claimed
-            }
+            None => entries.insert(key, claimed, self.capacity),
         }
+        entries.next_token = entries.next_token.wrapping_add(1);
+        Claim::Claimed(token)
     }
 
     fn mark_done(&self, key: &str) {
@@ -365,9 +513,13 @@ impl MemoryDeduper {
         }
     }
 
-    fn free(&self, key: &str) {
+    fn free(&self, key: &str, token: &ClaimToken) {
         let mut entries = self.lock();
-        if matches!(entries.states.get(key), Some(State::InProgress { .. })) {
+        let held = matches!(
+            entries.states.get(key),
+            Some(State::InProgress { token: held, .. }) if held == token
+        );
+        if held {
             entries.states.remove(key);
             entries.remove_from_order(key);
         }
@@ -406,9 +558,9 @@ impl Deduper for MemoryDeduper {
     }
 
     /// Never fails.
-    fn release<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<()>> {
+    fn release<'a>(&'a self, key: &'a str, token: &'a ClaimToken) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            self.free(key);
+            self.free(key, token);
             Ok(())
         })
     }
@@ -424,57 +576,92 @@ mod tests {
         d.claim(key, LEASE).await.unwrap()
     }
 
-    /// Claims and confirms: a webhook processed.
-    async fn process(d: &MemoryDeduper, key: &str) -> Claim {
-        let claim = claim(d, key).await;
-        if claim == Claim::Claimed {
+    /// Claims `key`, which must be free, and returns the token.
+    async fn take(d: &MemoryDeduper, key: &str) -> ClaimToken {
+        match claim(d, key).await {
+            Claim::Claimed(token) => token,
+            other => panic!("{key}: {other:?}"),
+        }
+    }
+
+    fn claimed(c: &Claim) -> bool {
+        matches!(c, Claim::Claimed(_))
+    }
+
+    /// Claims and confirms: a webhook processed. Whether it was free.
+    async fn process(d: &MemoryDeduper, key: &str) -> bool {
+        let free = claimed(&claim(d, key).await);
+        if free {
             d.confirm(key).await.unwrap();
         }
-        claim
+        free
     }
 
     #[tokio::test(start_paused = true)]
     async fn claim_confirm_and_duplicates() {
         let d = MemoryDeduper::with_capacity(10);
-        assert_eq!(claim(&d, "tx-1").await, Claim::Claimed);
+        take(&d, "tx-1").await;
         assert_eq!(claim(&d, "tx-1").await, Claim::InProgress);
         d.confirm("tx-1").await.unwrap();
         assert_eq!(claim(&d, "tx-1").await, Claim::Done);
         // Done does not expire with the lease.
         tokio::time::advance(LEASE * 100).await;
         assert_eq!(claim(&d, "tx-1").await, Claim::Done);
-        assert_eq!(claim(&d, "tx-2").await, Claim::Claimed);
+        take(&d, "tx-2").await;
         assert_eq!(d.len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_claim_has_its_own_token() {
+        let d = MemoryDeduper::with_capacity(10);
+        let a = take(&d, "a").await;
+        let b = take(&d, "b").await;
+        tokio::time::advance(LEASE).await;
+        let a2 = take(&d, "a").await;
+        assert_ne!(a, b);
+        assert_ne!(a, a2);
+        assert_ne!(b, a2);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_lease_runs_out_after_exactly_its_length() {
         let d = MemoryDeduper::with_capacity(10);
-        assert_eq!(claim(&d, "a").await, Claim::Claimed);
+        take(&d, "a").await;
         tokio::time::advance(LEASE - Duration::from_millis(1)).await;
         assert_eq!(claim(&d, "a").await, Claim::InProgress);
         tokio::time::advance(Duration::from_millis(1)).await;
         // Free again, and taken by this call: the next one is in progress.
-        assert_eq!(claim(&d, "a").await, Claim::Claimed);
+        take(&d, "a").await;
         assert_eq!(claim(&d, "a").await, Claim::InProgress);
         assert_eq!(d.len(), 1);
         // Each claim has its own lease.
-        assert_eq!(d.claim("b", Duration::ZERO).await.unwrap(), Claim::Claimed);
-        assert_eq!(d.claim("b", Duration::MAX).await.unwrap(), Claim::Claimed);
+        assert!(claimed(&d.claim("b", Duration::ZERO).await.unwrap()));
+        assert!(claimed(&d.claim("b", Duration::MAX).await.unwrap()));
         tokio::time::advance(LEASE * 1000).await;
         assert_eq!(claim(&d, "b").await, Claim::InProgress);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn release_frees_a_claim_but_never_a_done_key() {
+    async fn release_frees_only_its_own_claim() {
         let d = MemoryDeduper::with_capacity(10);
-        assert_eq!(claim(&d, "a").await, Claim::Claimed);
-        d.release("a").await.unwrap();
-        d.release("never-seen").await.unwrap();
+        let first = take(&d, "a").await;
+        d.release("a", &first).await.unwrap();
+        d.release("never-seen", &first).await.unwrap();
         assert!(d.is_empty());
-        assert_eq!(claim(&d, "a").await, Claim::Claimed);
+
+        // A late release by a holder whose lease ran out leaves the new claim alone.
+        let second = take(&d, "a").await;
+        tokio::time::advance(LEASE).await;
+        let third = take(&d, "a").await;
+        d.release("a", &second).await.unwrap();
+        d.release("a", &first).await.unwrap();
+        assert_eq!(claim(&d, "a").await, Claim::InProgress);
+        d.release("a", &third).await.unwrap();
+        let fourth = take(&d, "a").await;
+
+        // Never a done key, whoever releases.
         d.confirm("a").await.unwrap();
-        d.release("a").await.unwrap();
+        d.release("a", &fourth).await.unwrap();
         assert_eq!(claim(&d, "a").await, Claim::Done);
         // Confirming a key that is not there records it as done.
         d.confirm("evicted").await.unwrap();
@@ -485,44 +672,44 @@ mod tests {
     async fn capacity_is_respected_and_oldest_goes_first() {
         let d = MemoryDeduper::with_capacity(3);
         for k in ["a", "b", "c"] {
-            assert_eq!(process(&d, k).await, Claim::Claimed);
+            assert!(process(&d, k).await);
         }
         // A duplicate does not refresh "a": eviction is by age, not by use.
         assert_eq!(claim(&d, "a").await, Claim::Done);
-        assert_eq!(process(&d, "d").await, Claim::Claimed);
+        assert!(process(&d, "d").await);
         assert_eq!(d.len(), 3);
         for k in ["b", "c", "d"] {
             assert_eq!(claim(&d, k).await, Claim::Done);
         }
         // "a" was evicted; seeing it again evicts "b", the oldest now.
-        assert_eq!(process(&d, "a").await, Claim::Claimed);
-        assert_eq!(process(&d, "b").await, Claim::Claimed);
+        assert!(process(&d, "a").await);
+        assert!(process(&d, "b").await);
         assert_eq!(d.len(), 3);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_reclaimed_key_moves_to_the_back() {
         let d = MemoryDeduper::with_capacity(2);
-        assert_eq!(claim(&d, "a").await, Claim::Claimed);
-        assert_eq!(process(&d, "b").await, Claim::Claimed);
+        take(&d, "a").await;
+        assert!(process(&d, "b").await);
         tokio::time::advance(LEASE).await;
         // The lease of "a" ran out: claimed anew, it is now younger than "b".
-        assert_eq!(claim(&d, "a").await, Claim::Claimed);
-        assert_eq!(process(&d, "c").await, Claim::Claimed);
+        take(&d, "a").await;
+        assert!(process(&d, "c").await);
         assert_eq!(claim(&d, "a").await, Claim::InProgress);
-        assert_eq!(claim(&d, "b").await, Claim::Claimed, "b was evicted");
+        assert!(claimed(&claim(&d, "b").await), "b was evicted");
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_released_key_leaves_the_order_too() {
         let d = MemoryDeduper::with_capacity(3);
-        assert_eq!(claim(&d, "a").await, Claim::Claimed);
-        d.release("a").await.unwrap();
-        assert_eq!(process(&d, "a").await, Claim::Claimed);
-        assert_eq!(process(&d, "b").await, Claim::Claimed);
+        let token = take(&d, "a").await;
+        d.release("a", &token).await.unwrap();
+        assert!(process(&d, "a").await);
+        assert!(process(&d, "b").await);
         // Room for "c" without evicting: the released entry of "a" left the order,
         // so it cannot count against the capacity or evict the new "a".
-        assert_eq!(process(&d, "c").await, Claim::Claimed);
+        assert!(process(&d, "c").await);
         assert_eq!(claim(&d, "a").await, Claim::Done);
         assert_eq!(d.len(), 3);
     }
@@ -532,8 +719,8 @@ mod tests {
         let d = MemoryDeduper::with_capacity(2);
         drop(d.claim("a", LEASE));
         assert!(d.is_empty());
-        assert_eq!(claim(&d, "a").await, Claim::Claimed);
-        drop(d.release("a"));
+        let token = take(&d, "a").await;
+        drop(d.release("a", &token));
         drop(d.confirm("a"));
         assert_eq!(claim(&d, "a").await, Claim::InProgress);
     }
@@ -541,10 +728,11 @@ mod tests {
     #[tokio::test]
     async fn empty_key_is_always_claimed_and_never_recorded() {
         let d = MemoryDeduper::with_capacity(2);
-        assert_eq!(claim(&d, "").await, Claim::Claimed);
-        assert_eq!(claim(&d, "").await, Claim::Claimed);
+        let token = take(&d, "").await;
+        take(&d, "").await;
         d.confirm("").await.unwrap();
-        assert_eq!(claim(&d, "").await, Claim::Claimed);
+        d.release("", &token).await.unwrap();
+        take(&d, "").await;
         assert!(d.is_empty());
     }
 
@@ -564,21 +752,24 @@ mod tests {
             .map(|_| {
                 let d = Arc::clone(&d);
                 tokio::spawn(async move {
-                    let mut claimed = 0;
+                    let mut tokens = Vec::new();
                     for i in 0..500 {
-                        if d.claim(&i.to_string(), LEASE).await.unwrap() == Claim::Claimed {
-                            claimed += 1;
+                        if let Claim::Claimed(token) = d.claim(&i.to_string(), LEASE).await.unwrap()
+                        {
+                            tokens.push(token);
                         }
                     }
-                    claimed
+                    tokens
                 })
             })
             .collect();
-        let mut total = 0;
+        let mut tokens = std::collections::HashSet::new();
         for t in tasks {
-            total += t.await.unwrap();
+            for token in t.await.unwrap() {
+                assert!(tokens.insert(token), "a token was given twice");
+            }
         }
-        assert_eq!(total, 500);
+        assert_eq!(tokens.len(), 500);
         assert_eq!(d.len(), 500);
     }
 
@@ -592,10 +783,15 @@ mod tests {
     }
 
     #[test]
-    fn usable_as_shared_trait_object() {
+    fn usable_as_shared_trait_object_and_by_reference() {
         fn check<T: Deduper + 'static>(_: &T) {}
+        fn borrowed<T: Deduper>(_: T) {}
         let shared: Arc<dyn Deduper> = Arc::new(MemoryDeduper::new());
         check(&shared);
+        borrowed(&*shared);
+        let local = MemoryDeduper::new();
+        let by_reference: &MemoryDeduper = &local;
+        borrowed(by_reference);
     }
 
     #[test]
@@ -613,8 +809,37 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            assert_eq!(claim(&d, "a").await, Claim::Claimed);
+            take(&d, "a").await;
             assert_eq!(claim(&d, "a").await, Claim::InProgress);
         });
+    }
+
+    #[test]
+    fn random_tokens_are_128_bits_of_hex_and_differ() {
+        let a = ClaimToken::random().unwrap();
+        let b = ClaimToken::random().unwrap();
+        assert_ne!(a, b);
+        assert_eq!(a.as_str().len(), 32);
+        assert!(a.as_str().bytes().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(ClaimToken::from(7).as_str(), "7");
+        assert_eq!(ClaimToken::new("t").to_string(), "t");
+        assert_eq!(format!("{:?}", ClaimToken::new("t")), "ClaimToken(\"t\")");
+    }
+
+    #[test]
+    fn lease_bounds() {
+        for ok in [MIN_LEASE, DEFAULT_LEASE, MAX_LEASE] {
+            assert!(check_lease(ok).is_ok(), "{ok:?}");
+        }
+        for bad in [
+            Duration::ZERO,
+            MIN_LEASE - Duration::from_nanos(1),
+            MAX_LEASE + Duration::from_nanos(1),
+            Duration::from_secs(60),
+        ] {
+            let err = check_lease(bad).unwrap_err();
+            assert!(matches!(err, Error::InvalidRequest(_)), "{bad:?}");
+            assert!(err.to_string().contains("1 to 59 seconds"), "{err}");
+        }
     }
 }

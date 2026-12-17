@@ -334,7 +334,8 @@ replay an old signed event after the deduper has forgotten it. The deduper must 
 keys at least that long; with a relay, a persistent deduper is recommended. With core's
 lease-based `Deduper` (#61) that is the deduper's window for confirmed keys: a
 persistent one sets the record of a confirmed key to expire after 24 h or more (Redis
-`SET key done EX 86400`), while claims keep their short lease. `MemoryDeduper` is
+`SET key done EX 86400`), while claims keep their short lease (`SET key <token> NX
+PX <lease>`, 1 to 59 s) and are released only by their own token. `MemoryDeduper` is
 bounded by count, not time.
 
 ### Relaying
@@ -347,7 +348,8 @@ If the user's handler fails (`500`; the receiver releases the dedup key so the b
 redelivery is processed), the redelivery must not be relayed again: the relay keeps its
 own bounded record of relayed event keys (same key as the dedup key, `account|id` in
 Rust, kept
-`max_event_age`). This applies to `handle` and to `receive` + `release` alike.
+`max_event_age`). This applies to `handle` and to `receive` + `Pending::release`
+alike.
 
 ### Targets that keep failing
 

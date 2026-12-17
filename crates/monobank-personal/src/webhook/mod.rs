@@ -29,8 +29,8 @@
 //! - **Run the receiver in a task of its own** (`tokio::spawn`, then await it). The
 //!   bank hangs up after 5 s and frameworks then drop the request's future, which
 //!   stops your processing halfway. The event is not lost (its claim in the deduper
-//!   runs out after 30 s and the bank's redelivery is processed), but a task of its own
-//!   lets the processing finish. The examples below do this; `Receiver::into_router`
+//!   runs out after the [lease](ReceiverBuilder::dedup_lease) and the bank's
+//!   redelivery is processed), but a task of its own lets the processing finish. The examples below do this; `Receiver::into_router`
 //!   does it for you.
 //! - A delivery of an event that another delivery is processing right now is answered
 //!   503 ([`WebhookError::InProgress`]), so the bank tries again later, when the first
@@ -151,8 +151,9 @@
 //!
 //! # Other frameworks, and your own receiver
 //!
-//! Give [`Receiver::handle`] or [`Receiver::receive`] the headers and the body bytes in
-//! a task of their own, answer 200 on `Ok` and [`WebhookError::status`] on `Err`, and
+//! Give [`Receiver::handle`] (recommended: one call) or [`Receiver::receive`] (then
+//! confirm or release the [`Pending`] event) the headers and the body bytes in a task
+//! of their own, answer 200 on `Ok` and [`WebhookError::status`] on `Err`, and
 //! answer GET with 200.
 //! The pieces are public too: [`verify`] checks a signature, [`parse`] reads an event;
 //! the deduper and the errors are re-exported here, and the key cache is in
@@ -169,6 +170,7 @@ pub use verify::verify;
 pub use http::HeaderMap;
 pub use monobank_core::SignatureError;
 pub use monobank_core::webhook::{
-    Claim, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL, Deduper, Delivery,
-    InvalidBody, KeyUnavailable, MemoryDeduper, WebhookError,
+    Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL,
+    Deduper, Delivery, InvalidBody, KeyUnavailable, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending,
+    WebhookError,
 };

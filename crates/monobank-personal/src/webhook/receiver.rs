@@ -8,8 +8,8 @@ use http::HeaderMap;
 use k256::ecdsa::VerifyingKey;
 use monobank_core::webhook::{
     BankKey, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL, Deduper,
-    Delivery, KeyCache, KeyUnavailable, MemoryDeduper, WebhookError, check_body_size, claim,
-    confirm, handle_with, release,
+    Delivery, KeyCache, KeyUnavailable, MemoryDeduper, Pending, WebhookError, check_body_size,
+    check_lease, claim, handle_with,
 };
 use monobank_core::{Result, SignatureError};
 
@@ -33,13 +33,13 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// the bank then sends each new transaction as a POST there. Give the receiver the
 /// request's headers and its body **as it came** (the bytes, not re-encoded JSON):
 ///
-/// - [`handle`](Self::handle) runs your closure on a new event; if the closure
-///   succeeds, the event is confirmed, and if it fails, the event is released and the
-///   answer is 500, so the bank's redelivery is processed. The main way in.
-/// - [`receive`](Self::receive) returns the event for you to process; then call
-///   [`confirm`](Self::confirm) when that succeeded, or [`release`](Self::release)
-///   before answering with an error when it failed.
-/// - With the `axum` feature, `into_router` gives a ready axum router.
+/// - **Recommended:** [`handle`](Self::handle), one call that runs your closure on a
+///   new event; if the closure succeeds, the event is confirmed, and if it fails, the
+///   event is released and the answer is 500, so the bank's redelivery is processed.
+///   With the `axum` feature, `into_router` gives a ready axum router built on it.
+/// - [`receive`](Self::receive) returns a [`Pending`] event for you to process; then
+///   [`confirm`](Pending::confirm) it when that succeeded, or
+///   [`release`](Pending::release) it before answering with an error when it failed.
 ///
 /// A new event is claimed in the deduper for a lease
 /// ([`dedup_lease`](ReceiverBuilder::dedup_lease), 30 s): a delivery of the same event
@@ -309,21 +309,22 @@ impl Receiver {
     }
 
     /// Checks a delivery and returns its event, for full control over what follows.
+    /// Prefer [`handle`](Self::handle), which does the rest in one call.
     ///
-    /// [`Delivery::New`] holds a verified event that the deduper has now claimed for
-    /// the [lease](ReceiverBuilder::dedup_lease); [`Delivery::Duplicate`] is a
-    /// redelivery of one already processed. Answer both with 200. Then:
+    /// [`Delivery::New`] holds a verified event as a [`Pending`]: the deduper has
+    /// claimed it for the [lease](ReceiverBuilder::dedup_lease).
+    /// [`Delivery::Duplicate`] is a redelivery of one already processed. Answer both
+    /// with 200. Then:
     ///
-    /// - when your processing of a new event succeeded, call
-    ///   [`confirm`](Self::confirm), so later deliveries are duplicates;
-    /// - when it failed, call [`release`](Self::release) before answering with an
-    ///   error, so the bank's redelivery is processed.
+    /// - when your processing of the event succeeded, call
+    ///   [`pending.confirm()`](Pending::confirm), so later deliveries are duplicates;
+    /// - when it failed, call [`pending.release()`](Pending::release) before
+    ///   answering with an error, so the bank's redelivery is processed.
     ///
-    /// Without either, the claim holds until the lease runs out: deliveries until then
-    /// are answered 503, and the one after is processed again. [`handle`](Self::handle)
-    /// does all of this for you. Run `receive` and the processing in a task of their
-    /// own (`tokio::spawn`), so a request the framework drops does not stop them
-    /// halfway.
+    /// A `Pending` dropped without either is safe: the claim holds until the lease runs
+    /// out, deliveries until then are answered 503, and the one after is processed
+    /// again. Run `receive` and the processing in a task of their own
+    /// (`tokio::spawn`), so a request the framework drops does not stop them halfway.
     ///
     /// # Errors
     ///
@@ -342,15 +343,16 @@ impl Receiver {
     ///     headers: &monobank_personal::webhook::HeaderMap,
     ///     body: &[u8],
     /// ) -> Result<(), WebhookError> {
-    ///     let Delivery::New(event) = receiver.receive(headers, body).await? else {
+    ///     let Delivery::New(pending) = receiver.receive(headers, body).await? else {
     ///         return Ok(()); // a redelivery: already processed
     ///     };
-    ///     if let Err(error) = save(&event).await {
-    ///         receiver.release(&event).await?;
+    ///     if let Err(error) = save(pending.event()).await {
+    ///         pending.release().await?;
     ///         return Err(WebhookError::handler(error));
     ///     }
-    ///     // Saved: answer 200 even if the deduper cannot record it right now.
-    ///     let _ = receiver.confirm(&event).await;
+    ///     // Saved: answer 200 even if the deduper cannot record it right now (an
+    ///     // error would make the bank deliver it again).
+    ///     let _ = pending.confirm().await;
     ///     Ok(())
     /// }
     /// ```
@@ -358,37 +360,9 @@ impl Receiver {
         &self,
         headers: &HeaderMap,
         body: &[u8],
-    ) -> std::result::Result<Delivery<WebhookEvent>, WebhookError> {
+    ) -> std::result::Result<Delivery<Pending<WebhookEvent>>, WebhookError> {
         let event = self.verified_event(headers, body).await?;
-        claim(&*self.inner.dedup, event, self.inner.lease).await
-    }
-
-    /// Marks an event [`receive`](Self::receive) returned as new as processed: the
-    /// bank's later deliveries of it are [`Delivery::Duplicate`]. Call it when your
-    /// processing succeeded.
-    ///
-    /// # Errors
-    ///
-    /// [`WebhookError::Deduper`] if the deduper's store fails. The event was
-    /// processed, so answer 200 all the same; the claim holds until its lease runs out,
-    /// and a redelivery after that (if the bank sends one) is processed again.
-    pub async fn confirm(&self, event: &WebhookEvent) -> std::result::Result<(), WebhookError> {
-        confirm(&*self.inner.dedup, event).await
-    }
-
-    /// Frees an event [`receive`](Self::receive) returned as new, so the bank's
-    /// redelivery of it is processed: call it when processing the event failed, before
-    /// answering with an error. A confirmed event stays confirmed.
-    ///
-    /// Call it within the [lease](ReceiverBuilder::dedup_lease): after the lease ran
-    /// out, a redelivery may hold the event, and this would free its claim.
-    ///
-    /// # Errors
-    ///
-    /// [`WebhookError::Deduper`] if the deduper's store fails; the claim then holds
-    /// until its lease runs out, and the redelivery after that is processed.
-    pub async fn release(&self, event: &WebhookEvent) -> std::result::Result<(), WebhookError> {
-        release(&*self.inner.dedup, event).await
+        claim(Arc::clone(&self.inner.dedup), event, self.inner.lease).await
     }
 
     /// The bank's key the receiver holds now, if it has fetched one. Does no I/O.
@@ -512,15 +486,18 @@ impl ReceiverBuilder {
         self
     }
 
-    /// How long a new event is claimed while it is processed. Default:
-    /// [`DEFAULT_LEASE`] (30 s).
+    /// How long a new event is claimed while it is processed: from 1 to 59 s
+    /// ([`MIN_LEASE`](monobank_core::webhook::MIN_LEASE) to
+    /// [`MAX_LEASE`](monobank_core::webhook::MAX_LEASE)), checked by
+    /// [`build`](Self::build). Default: [`DEFAULT_LEASE`] (30 s).
     ///
     /// While the lease holds, another delivery of the event is answered 503
     /// ([`WebhookError::InProgress`]). When processing ends, the event is confirmed or
     /// released; if it never ends (a crash, a dropped request), the lease runs out and
-    /// the next delivery is processed. Keep it longer than your handler takes and
-    /// shorter than the bank's first redelivery (60 s), or a claim left behind makes
-    /// that redelivery fail too.
+    /// the next delivery is processed. Keep it longer than your handler takes. It must
+    /// be shorter than the bank's first redelivery (60 s), or a claim left by a crash
+    /// makes that redelivery fail too; under 1 s, a store's expiry (Redis `PX`) cannot
+    /// hold it.
     #[doc(alias = "lease")]
     pub fn dedup_lease(mut self, lease: Duration) -> Self {
         self.lease = lease;
@@ -572,28 +549,67 @@ impl ReceiverBuilder {
     ///
     /// # Errors
     ///
-    /// None of the options above can fail. The `Result` is there for options that
-    /// check a value (such as the URLs of the planned webhook relay), so they can be
-    /// added without changing this call.
+    /// [`Error::InvalidRequest`](monobank_core::Error::InvalidRequest) if
+    /// [`dedup_lease`](Self::dedup_lease) is outside 1 to 59 s; the message names the
+    /// range and why.
     pub fn build(self) -> Result<Receiver> {
+        check_lease(self.lease)?;
         Ok(Receiver::from_builder(self))
     }
 }
 
 #[cfg(feature = "axum")]
 mod with_axum {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::fmt;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
 
     use axum::Router;
     use axum::body::Bytes;
     use axum::extract::DefaultBodyLimit;
     use axum::routing::get;
     use http::{HeaderMap, StatusCode};
-    use tokio::time::Instant;
 
     use super::Receiver;
-    use crate::webhook::{WebhookError, WebhookEvent, parse};
+    use crate::webhook::{WebhookError, WebhookEvent};
+
+    type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
+
+    /// The handler panicked: a handler error, so `handle` releases the event.
+    #[derive(Debug)]
+    struct Panicked;
+
+    impl fmt::Display for Panicked {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("the webhook handler panicked")
+        }
+    }
+
+    impl std::error::Error for Panicked {}
+
+    /// Turns a panic while polling the handler's future into [`Panicked`]. The future
+    /// is never polled again after it panicked: `handle` stops at the error.
+    struct CatchPanic<F>(Pin<Box<F>>);
+
+    impl<F, E> Future for CatchPanic<F>
+    where
+        F: Future<Output = Result<(), E>>,
+        E: Into<BoxError>,
+    {
+        type Output = Result<(), BoxError>;
+
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let inner = self.0.as_mut();
+            // The future is dropped right after a panic, never used again, so state it
+            // left half-changed cannot be observed.
+            match catch_unwind(AssertUnwindSafe(move || inner.poll(cx))) {
+                Ok(Poll::Pending) => Poll::Pending,
+                Ok(Poll::Ready(result)) => Poll::Ready(result.map_err(Into::into)),
+                Err(_payload) => Poll::Ready(Err(Box::new(Panicked))),
+            }
+        }
+    }
 
     impl Receiver {
         /// A ready [`axum::Router`] for the webhook URL: GET answers 200 (the bank's
@@ -642,40 +658,18 @@ mod with_axum {
                 let receiver = self.clone();
                 let handler = handler.clone();
                 async move {
-                    // Set when the handler is called, which is after the event was
-                    // verified and claimed: only then is there anything to release.
-                    let called = Arc::new(AtomicBool::new(false));
-                    let flag = Arc::clone(&called);
-                    // Before the claim, so it never says the lease holds when the
-                    // deduper says it ran out.
-                    let started = Instant::now();
-                    let task = {
-                        let receiver = receiver.clone();
-                        let body = body.clone();
-                        tokio::spawn(async move {
-                            let handler = move |event| {
-                                // Relaxed: the join below orders it before the load.
-                                flag.store(true, Ordering::Relaxed);
-                                handler(event)
-                            };
-                            receiver.handle(&headers, &body, handler).await
-                        })
-                    };
+                    // A task of its own: axum dropping the request does not stop it.
+                    let task = tokio::spawn(async move {
+                        // A panic is a handler error, so `handle` releases the claim
+                        // by its token, as for any failure.
+                        let handler = move |event| CatchPanic(Box::pin(handler(event)));
+                        receiver.handle(&headers, &body, handler).await
+                    });
                     match task.await {
                         Ok(result) => result.map(|()| StatusCode::OK),
-                        Err(join_error) => {
-                            // The handler panicked: release the event, as `handle` does
-                            // for an error. The answer is 500 either way; a deduper that
-                            // cannot release leaves the claim until its lease runs out.
-                            // After the lease a redelivery may hold the event: leave it.
-                            if called.load(Ordering::Relaxed)
-                                && started.elapsed() < receiver.inner.lease
-                                && let Ok(event) = parse(&body)
-                            {
-                                let _ = receiver.release(&event).await;
-                            }
-                            Err(WebhookError::handler(join_error))
-                        }
+                        // Only a panic outside the handler gets here (the handler's own
+                        // is caught above); the claim then runs out with its lease.
+                        Err(join_error) => Err(WebhookError::handler(join_error)),
                     }
                 }
             };
