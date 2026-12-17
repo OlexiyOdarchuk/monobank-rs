@@ -253,10 +253,9 @@ site-search button[data-open-modal] {
   margin-block: 1.5rem;
 }
 
-.expressive-code .frame.is-terminal pre,
-.expressive-code .frame pre {
-  border-radius: 0.5rem;
-}
+/* Corner radius comes from Expressive Code's `borderRadius` (astro.config.mjs): it rounds
+   only the outer corners of a frame. Rounding `pre` here as well cut notches between a
+   window's title bar and its code. */
 
 /* A picture on the page, with no plate: each theme shows its own variant (Picture.astro).
    The theme selector outweighs any rule below that sets `display` on an image. */
