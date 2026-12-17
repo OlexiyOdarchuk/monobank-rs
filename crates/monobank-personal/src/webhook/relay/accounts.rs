@@ -7,7 +7,6 @@ use tokio::time::{Instant, timeout};
 
 use crate::client::Client;
 use crate::client_info::AccountId;
-use crate::webhook::WebhookEvent;
 
 /// The bank answers `/personal/client-info` once per 60 s.
 const CLIENT_INFO_INTERVAL: Duration = Duration::from_secs(60);
@@ -39,18 +38,15 @@ impl Accounts {
         }
     }
 
-    /// Whether the event's account is one whose events are passed on. An event without
-    /// an account (a type the SDK does not know yet, or an empty `account`) only with
-    /// [`Accounts::Any`]. `arrived`: when the delivery came in.
-    pub(crate) async fn allow(&self, event: &WebhookEvent, arrived: Instant) -> bool {
+    /// Whether the event's account, its `data.account` as the relay's filters read it,
+    /// is one whose events are passed on. An event without a readable account (a type
+    /// the SDK does not know yet, an `account` missing, repeated, not a string or
+    /// empty) only with [`Accounts::Any`]. `arrived`: when the delivery came in.
+    pub(crate) async fn allow(&self, account: Option<&str>, arrived: Instant) -> bool {
         let Self::Listed { extra, owner } = self else {
             return true;
         };
-        let Some(account) = event
-            .as_statement_item()
-            .map(|e| e.account.as_str())
-            .filter(|account| !account.is_empty())
-        else {
+        let Some(account) = account.filter(|account| !account.is_empty()) else {
             return false;
         };
         if extra.contains(account) {

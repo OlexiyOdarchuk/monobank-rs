@@ -27,6 +27,13 @@ A `Filter` has the fields of the protocol: `accounts`, `direction`, `minAmount` 
 `hold`. Values of one field are alternatives; the fields you set must all match.
 `relay_to_with` takes a function instead, for a choice a filter cannot express.
 
+A filter reads the event's body as the bank sent it. When a field is missing, of another
+JSON type (`currencyCode` as text, a fractional amount, `null`) or repeated, the event
+fails only the filters that test that field. The empty filter and filters on other fields
+still get it, even when the SDK cannot parse it. Your closure does not get such an event,
+and the bank gets 400, as without a relay. A `relay_to_with` function sees only events the
+SDK parsed.
+
 Targets are in your code, so they are trusted: `https`, plain `http` to this machine, or
 any `http` with `allow_insecure_relay_targets(true)` (a container network). `build()`
 checks each URL and filter.

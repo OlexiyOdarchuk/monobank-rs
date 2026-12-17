@@ -8,6 +8,7 @@ use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
+use super::raw::RawEvent;
 use crate::client_info::AccountId;
 use crate::webhook::{StatementEvent, WebhookEvent};
 
@@ -126,6 +127,12 @@ impl Serialize for MccEntry {
 /// | [`hold`](Self::hold) | `hold` | the item's `hold` |
 ///
 /// An event whose `type` is not `StatementItem` matches only the empty filter.
+///
+/// A relay reads these keys from the event's body as the bank sent it, not from the
+/// SDK's typed event. A key that is missing, of another JSON type (a `currencyCode`
+/// sent as text, a fractional `amount`, `null`), out of range or repeated in its object
+/// fails the filters that test it, and only those: the empty filter, and filters on
+/// other keys, still pass the event, even one the SDK cannot parse.
 ///
 /// The protocol refuses (`BAD_FILTER`) a list with no values, `minAmount` above
 /// `maxAmount`, and amounts above `i64::MAX`; a filter built in code with them is
@@ -282,40 +289,67 @@ impl Filter {
 
     /// Whether `event` passes the filter. An event of a `type` other than
     /// `StatementItem` passes only the empty filter.
+    ///
+    /// This reads the event as the SDK parsed it. A relay decides on the body as the
+    /// bank sent it, which differs only where the SDK reads more than the protocol
+    /// names: there a `currencyCode` sent as text (`"980"`) matches no
+    /// [`currency_codes`](Self::currency_codes), and an event the SDK cannot parse
+    /// at all still reaches the filters that do not test the broken key.
     #[must_use]
     pub fn matches(&self, event: &WebhookEvent) -> bool {
-        match event {
-            WebhookEvent::StatementItem(event) => self.matches_statement(event),
-            WebhookEvent::Unknown(_) => self.is_empty(),
-        }
+        self.matches_raw(&RawEvent::from_event(event))
     }
 
-    /// Whether a transaction passes the filter.
+    /// Whether a transaction passes the filter. See [`matches`](Self::matches).
     #[must_use]
     pub fn matches_statement(&self, event: &StatementEvent) -> bool {
-        let item = &event.statement_item;
-        let amount = item.amount.unsigned_abs();
-        self.accounts
-            .as_ref()
-            .is_none_or(|accounts| accounts.contains(&event.account))
+        self.matches_raw(&RawEvent::from_statement(event))
+    }
+
+    /// Whether an event passes the filter, by the keys filters read. A key the event
+    /// does not have in a readable form fails every filter that tests it, and only
+    /// those (protocol `relay/1`, "Filters").
+    pub(crate) fn matches_raw(&self, event: &RawEvent<'_>) -> bool {
+        if self.is_empty() {
+            return true;
+        }
+        if !event.statement_item {
+            return false;
+        }
+        let amount = event.amount;
+        let magnitude = amount.map(i64::unsigned_abs);
+        self.accounts.as_ref().is_none_or(|accounts| {
+            event
+                .account
+                .as_deref()
+                .is_some_and(|account| accounts.iter().any(|a| a.as_str() == account))
+        }) && self
+            .direction
+            .is_none_or(|direction| amount.is_some_and(|amount| direction.matches(amount)))
             && self
-                .direction
-                .is_none_or(|direction| direction.matches(item.amount))
-            && self.min_amount.is_none_or(|min| amount >= min)
-            && self.max_amount.is_none_or(|max| amount <= max)
+                .min_amount
+                .is_none_or(|min| magnitude.is_some_and(|amount| amount >= min))
             && self
-                .currency_codes
-                .as_ref()
-                .is_none_or(|codes| codes.contains(&item.currency_code.numeric()))
+                .max_amount
+                .is_none_or(|max| magnitude.is_some_and(|amount| amount <= max))
+            && self.currency_codes.as_ref().is_none_or(|codes| {
+                event
+                    .currency_code
+                    .is_some_and(|code| codes.contains(&code))
+            })
+            && self.mcc.as_ref().is_none_or(|mcc| {
+                event
+                    .mcc
+                    .is_some_and(|code| mcc.iter().any(|entry| entry.contains(code)))
+            })
+            && self.categories.as_ref().is_none_or(|categories| {
+                event
+                    .mcc
+                    .is_some_and(|code| categories.contains(&Mcc::new(code).category()))
+            })
             && self
-                .mcc
-                .as_ref()
-                .is_none_or(|mcc| mcc.iter().any(|entry| entry.contains(item.mcc.code())))
-            && self
-                .categories
-                .as_ref()
-                .is_none_or(|categories| categories.contains(&item.mcc.category()))
-            && self.hold.is_none_or(|hold| hold == item.hold)
+                .hold
+                .is_none_or(|hold| event.hold.is_some_and(|held| held == hold))
     }
 
     /// Whether the two filters can never both match an event because of one field:
@@ -360,7 +394,9 @@ impl Filter {
     /// wrong type or out of range, a list with no values, an unknown category name,
     /// an `mcc` range whose `from` is above its `to`, or `minAmount` above `maxAmount`
     /// is an error ([`FilterError`], `BAD_FILTER`), so a typo never widens what a
-    /// program gets. `null` is a wrong value too, not "unset": leave the field out.
+    /// program gets. `null` is a wrong value too, not "unset": leave the field out. So
+    /// is a string with a lone surrogate (`"\ud800"`), which I-JSON (RFC 7493,
+    /// section 2.1) forbids.
     ///
     /// ```
     /// use monobank_personal::webhook::relay::Filter;

@@ -14,11 +14,19 @@ use tokio::sync::Semaphore;
 
 use super::deliver::{Failure, Outcome};
 use super::*;
+use crate::client_info::AccountId;
 use crate::webhook::parse;
 
 const LEASE: Duration = monobank_core::webhook::DEFAULT_LEASE;
 
-/// A `StatementItem` event with the fields filters read.
+/// The body of a `StatementItem` event with the fields filters read.
+fn body_with(account: &str, id: &str, amount: i64, currency: u16, mcc: u16, hold: bool) -> String {
+    format!(
+        r#"{{"type":"StatementItem","data":{{"account":"{account}","statementItem":{{"id":"{id}","time":1554466347,"description":"","mcc":{mcc},"originalMcc":{mcc},"hold":{hold},"amount":{amount},"operationAmount":{amount},"currencyCode":{currency},"commissionRate":0,"cashbackAmount":0,"balance":0}}}}}}"#
+    )
+}
+
+/// The event of [`body_with`].
 fn event_with(
     account: &str,
     id: &str,
@@ -27,18 +35,21 @@ fn event_with(
     mcc: u16,
     hold: bool,
 ) -> WebhookEvent {
-    let body = format!(
-        r#"{{"type":"StatementItem","data":{{"account":"{account}","statementItem":{{"id":"{id}","time":1554466347,"description":"","mcc":{mcc},"originalMcc":{mcc},"hold":{hold},"amount":{amount},"operationAmount":{amount},"currencyCode":{currency},"commissionRate":0,"cashbackAmount":0,"balance":0}}}}}}"#
-    );
-    parse(body.as_bytes()).unwrap()
+    parse(body_with(account, id, amount, currency, mcc, hold).as_bytes()).unwrap()
+}
+
+fn body(id: &str) -> String {
+    body_with("acc", id, -100, 980, 5411, false)
 }
 
 fn event(id: &str) -> WebhookEvent {
-    event_with("acc", id, -100, 980, 5411, false)
+    parse(body(id).as_bytes()).unwrap()
 }
 
+const UNKNOWN_BODY: &str = r#"{"type":"AccountUpdate","data":{"x":1}}"#;
+
 fn unknown_event() -> WebhookEvent {
-    parse(br#"{"type":"AccountUpdate","data":{"x":1}}"#).unwrap()
+    parse(UNKNOWN_BODY.as_bytes()).unwrap()
 }
 
 fn signed_headers() -> HeaderMap {
@@ -134,8 +145,8 @@ async fn a_failing_target_is_tried_at_60_and_600_seconds_then_dropped() {
     relay
         .relay(
             &signed_headers(),
-            b"{}",
-            &event("tx1"),
+            body("tx1").as_bytes(),
+            Some(&event("tx1")),
             LEASE,
             Instant::now(),
         )
@@ -180,8 +191,8 @@ async fn answers_that_are_not_retried_are_tried_once() {
         relay
             .relay(
                 &signed_headers(),
-                b"{}",
-                &event("tx1"),
+                body("tx1").as_bytes(),
+                Some(&event("tx1")),
                 LEASE,
                 Instant::now(),
             )
@@ -222,8 +233,8 @@ async fn at_most_four_deliveries_are_in_flight_per_target() {
         relay
             .relay(
                 &signed_headers(),
-                b"{}",
-                &event(&format!("tx{n}")),
+                body(&format!("tx{n}")).as_bytes(),
+                Some(&event(&format!("tx{n}"))),
                 LEASE,
                 Instant::now(),
             )
@@ -305,8 +316,8 @@ async fn hops_go_up_by_one_and_stop_at_the_limit() {
         relay
             .relay(
                 &headers,
-                b"{}",
-                &event(&format!("tx{n}")),
+                body(&format!("tx{n}")).as_bytes(),
+                Some(&event(&format!("tx{n}"))),
                 LEASE,
                 Instant::now(),
             )
@@ -344,14 +355,21 @@ async fn each_target_gets_what_its_filter_lets_through() {
         Some(script.sender()),
         Arc::new(MemoryDeduper::new()),
     );
-    let events = [
-        event_with("acc", "in", 500, 980, 5411, false),
-        event_with("acc", "out", -5000, 980, 5411, false),
-        unknown_event(),
+    let bodies = [
+        body_with("acc", "in", 500, 980, 5411, false),
+        body_with("acc", "out", -5000, 980, 5411, false),
+        UNKNOWN_BODY.to_owned(),
     ];
-    for event in &events {
+    for body in &bodies {
+        let event = parse(body.as_bytes()).unwrap();
         relay
-            .relay(&signed_headers(), b"{}", event, LEASE, Instant::now())
+            .relay(
+                &signed_headers(),
+                body.as_bytes(),
+                Some(&event),
+                LEASE,
+                Instant::now(),
+            )
             .await
             .unwrap();
     }
@@ -373,8 +391,8 @@ async fn an_event_is_queued_once_whatever_the_redeliveries() {
         relay
             .relay(
                 &signed_headers(),
-                b"{}",
-                &event("tx1"),
+                body("tx1").as_bytes(),
+                Some(&event("tx1")),
                 LEASE,
                 Instant::now(),
             )
@@ -385,7 +403,7 @@ async fn an_event_is_queued_once_whatever_the_redeliveries() {
     assert_eq!(script.attempts(), 1);
     // The record holds the receiver's key with its own prefix.
     assert_eq!(
-        Relayed(&event("tx1")).dedup_key().as_deref(),
+        Relayed::Event(&event("tx1")).dedup_key().as_deref(),
         Some("relay|acc|tx1")
     );
 }
@@ -405,8 +423,8 @@ async fn an_event_no_target_wants_is_not_recorded() {
     relay
         .relay(
             &signed_headers(),
-            b"{}",
-            &event("tx1"),
+            body("tx1").as_bytes(),
+            Some(&event("tx1")),
             LEASE,
             Instant::now(),
         )
@@ -426,8 +444,8 @@ async fn shutdown_waits_for_queued_deliveries_up_to_the_timeout() {
     relay
         .relay(
             &signed_headers(),
-            b"{}",
-            &event("tx1"),
+            body("tx1").as_bytes(),
+            Some(&event("tx1")),
             LEASE,
             Instant::now(),
         )
@@ -441,8 +459,8 @@ async fn shutdown_waits_for_queued_deliveries_up_to_the_timeout() {
     let err = relay
         .relay(
             &signed_headers(),
-            b"{}",
-            &event("tx2"),
+            body("tx2").as_bytes(),
+            Some(&event("tx2")),
             LEASE,
             Instant::now(),
         )
@@ -456,8 +474,8 @@ async fn shutdown_waits_for_queued_deliveries_up_to_the_timeout() {
     relay
         .relay(
             &signed_headers(),
-            b"{}",
-            &event("tx1"),
+            body("tx1").as_bytes(),
+            Some(&event("tx1")),
             LEASE,
             Instant::now(),
         )
@@ -511,8 +529,8 @@ fn a_task_whose_runtime_went_away_is_started_again() {
         relay
             .relay(
                 &signed_headers(),
-                b"{}",
-                &event("tx1"),
+                body("tx1").as_bytes(),
+                Some(&event("tx1")),
                 LEASE,
                 Instant::now(),
             )
@@ -526,8 +544,8 @@ fn a_task_whose_runtime_went_away_is_started_again() {
         relay
             .relay(
                 &signed_headers(),
-                b"{}",
-                &event("tx2"),
+                body("tx2").as_bytes(),
+                Some(&event("tx2")),
                 LEASE,
                 Instant::now(),
             )
@@ -545,7 +563,14 @@ fn without_a_runtime_relaying_is_an_error_not_a_panic() {
     let relay = relay_with(&script);
     let headers = signed_headers();
     let event = event("tx1");
-    let mut call = pin!(relay.relay(&headers, b"{}", &event, LEASE, Instant::now()));
+    let body = body("tx1");
+    let mut call = pin!(relay.relay(
+        &headers,
+        body.as_bytes(),
+        Some(&event),
+        LEASE,
+        Instant::now()
+    ));
     let Poll::Ready(result) = call.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
         panic!("it fails before waiting for anything");
     };
@@ -695,6 +720,254 @@ fn other_event_types_match_only_the_empty_filter() {
     assert!(!Filter::default().accounts(["acc"]).matches(&e));
 }
 
+/// A body like [`body_with`]`("acc", "t", -95000, 980, 5411, false)` with
+/// `statementItem`'s keys `amount`, `currencyCode`, `mcc` and `hold` replaced by
+/// `fields`.
+fn body_with_fields(fields: &str) -> String {
+    format!(
+        r#"{{"type":"StatementItem","data":{{"account":"acc","statementItem":{{"id":"t","time":1554466347,"description":"","originalMcc":5411,"operationAmount":-95000,"commissionRate":0,"cashbackAmount":0,"balance":0,{fields}}}}}}}"#
+    )
+}
+
+/// One filter for each kind of key filters test, and the empty one.
+fn filter_per_key() -> [(&'static str, Filter); 10] {
+    [
+        ("empty", Filter::default()),
+        ("accounts", Filter::default().accounts(["acc"])),
+        ("direction", Filter::default().direction(Direction::Debit)),
+        ("minAmount", Filter::default().min_amount(1)),
+        ("maxAmount", Filter::default().max_amount(1_000_000)),
+        (
+            "currencyCodes",
+            Filter::default().currency_codes([Currency::UAH]),
+        ),
+        ("mcc", Filter::default().mcc_codes([5411u16])),
+        ("mcc range", Filter::default().mcc_range(5400u16, 5499u16)),
+        (
+            "categories",
+            Filter::default().categories([Category::Groceries]),
+        ),
+        ("hold", Filter::default().hold(false)),
+    ]
+}
+
+/// The names of the filters of [`filter_per_key`] that `body` passes.
+fn passed_by(body: &str) -> Vec<&'static str> {
+    let raw = RawEvent::from_body(body.as_bytes());
+    filter_per_key()
+        .into_iter()
+        .filter(|(_, filter)| filter.matches_raw(&raw))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+#[test]
+fn a_key_that_cannot_be_read_fails_only_the_filters_that_test_it() {
+    const ALL: [&str; 10] = [
+        "empty",
+        "accounts",
+        "direction",
+        "minAmount",
+        "maxAmount",
+        "currencyCodes",
+        "mcc",
+        "mcc range",
+        "categories",
+        "hold",
+    ];
+    let good = r#""amount":-95000,"currencyCode":980,"mcc":5411,"hold":false"#;
+    assert_eq!(passed_by(&body_with_fields(good)), ALL);
+    let amount = ["direction", "minAmount", "maxAmount"];
+    let mcc = ["mcc", "mcc range", "categories"];
+    for (fields, fails) in [
+        // A fractional amount, or `null` for a required field: the SDK cannot parse the
+        // event, and still the filters that do not test the key pass it.
+        (
+            r#""amount":-95000.5,"currencyCode":980,"mcc":5411,"hold":false"#,
+            &amount[..],
+        ),
+        (
+            r#""amount":-95000,"currencyCode":980,"mcc":null,"hold":false"#,
+            &mcc[..],
+        ),
+        (
+            r#""amount":-95000,"currencyCode":980,"hold":false"#,
+            &mcc[..],
+        ),
+        // A repeated key: only the filters that test it.
+        (
+            r#""amount":-95000,"currencyCode":980,"mcc":5411,"mcc":5411,"hold":false"#,
+            &mcc[..],
+        ),
+        (
+            r#""amount":-95000,"currencyCode":980,"mcc":5411,"hold":false,"hold":false"#,
+            &["hold"][..],
+        ),
+        // `currencyCode` counts only as a JSON number.
+        (
+            r#""amount":-95000,"currencyCode":"980","mcc":5411,"hold":false"#,
+            &["currencyCodes"][..],
+        ),
+        (
+            r#""amount":-95000,"currencyCode":"UAH","mcc":5411,"hold":false"#,
+            &["currencyCodes"][..],
+        ),
+        (
+            r#""amount":-95000,"currencyCode":980,"mcc":5411,"hold":"false""#,
+            &["hold"][..],
+        ),
+    ] {
+        let body = body_with_fields(fields);
+        let expected: Vec<&str> = ALL.into_iter().filter(|n| !fails.contains(n)).collect();
+        assert_eq!(passed_by(&body), expected, "{fields}");
+    }
+    // Most of these the SDK's typed parse refuses: filtering by the typed event would
+    // drop them for every target.
+    for fields in [
+        r#""amount":-95000.5,"currencyCode":980,"mcc":5411,"hold":false"#,
+        r#""amount":-95000,"currencyCode":980,"mcc":null,"hold":false"#,
+        r#""amount":-95000,"currencyCode":980,"mcc":5411,"mcc":5411,"hold":false"#,
+    ] {
+        assert!(
+            parse(body_with_fields(fields).as_bytes()).is_err(),
+            "{fields}"
+        );
+    }
+    // The typed parse reads `"980"` as 980; the relay does not.
+    let text = body_with_fields(r#""amount":-95000,"currencyCode":"980","mcc":5411,"hold":false"#);
+    assert!(
+        Filter::default()
+            .currency_codes([Currency::UAH])
+            .matches(&parse(text.as_bytes()).unwrap())
+    );
+}
+
+#[test]
+fn a_repeated_account_fails_only_the_accounts_filter() {
+    let body = r#"{"type":"StatementItem","data":{"account":"acc","account":"acc","statementItem":{"amount":-95000,"currencyCode":980,"mcc":5411,"hold":false}}}"#;
+    let passed = passed_by(body);
+    assert!(!passed.contains(&"accounts"), "{passed:?}");
+    assert_eq!(passed.len(), 9, "{passed:?}");
+}
+
+#[test]
+fn a_body_that_is_not_an_event_passes_only_the_empty_filter() {
+    for body in [
+        "not json",
+        r#"{"type":"StatementItem","type":"StatementItem","data":{}}"#,
+        r#"{"type":"AccountUpdate","data":{"account":"acc"}}"#,
+    ] {
+        assert_eq!(passed_by(body), ["empty"], "{body}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_event_the_sdk_cannot_parse_is_relayed_by_its_body() {
+    let script = Script::new(Outcome::Delivered);
+    let relay = Relay::new(
+        vec![
+            target("https://all.example/", Filter::default()),
+            target("https://acc.example/", Filter::default().accounts(["acc"])),
+            target("https://min.example/", Filter::default().min_amount(1)),
+            target(
+                "https://mcc.example/",
+                Filter::default().mcc_codes([5411u16]),
+            ),
+            Target::new(
+                TargetUrl::parse("https://code.example/", false).unwrap(),
+                Rule::Predicate(Arc::new(|_: &StatementEvent| true)),
+            ),
+        ],
+        Some(script.sender()),
+        Arc::new(MemoryDeduper::new()),
+    );
+    let float = body_with_fields(r#""amount":-95000.5,"currencyCode":980,"mcc":5411,"hold":false"#);
+    let null_mcc =
+        body_with_fields(r#""amount":-95000,"currencyCode":980,"mcc":null,"hold":false"#);
+    // Each twice: the bank delivers again after the receiver's 400, and the record
+    // keeps the second one from the targets.
+    for body in [&float, &float, &null_mcc, &null_mcc] {
+        relay
+            .relay(
+                &signed_headers(),
+                body.as_bytes(),
+                None,
+                LEASE,
+                Instant::now(),
+            )
+            .await
+            .unwrap();
+    }
+    settle(Duration::from_secs(1)).await;
+    let delivered: Vec<u64> = relay.targets().iter().map(|t| t.delivered).collect();
+    // The float amount reaches `mcc` but not `minAmount`, `mcc: null` the other way
+    // round; a code predicate gets only events the SDK parsed.
+    assert_eq!(delivered, [2, 2, 1, 1, 0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_event_without_a_readable_account_is_relayed_only_with_any_account() {
+    let bodies = [
+        r#"{"type":"StatementItem","data":{"account":"acc","account":"acc","statementItem":{}}}"#,
+        r#"{"type":"StatementItem","data":{"account":42,"statementItem":{}}}"#,
+        r#"{"type":"StatementItem","data":{"statementItem":{}}}"#,
+    ];
+    for (accounts, expected) in [
+        (Accounts::listed(&[AccountId::from("acc")], None), 0),
+        (Accounts::Any, 3),
+    ] {
+        let script = Script::new(Outcome::Delivered);
+        let relay = relay(
+            vec![target("https://t.example/", Filter::default())],
+            &script,
+        )
+        .with_accounts(accounts);
+        for body in bodies {
+            relay
+                .relay(
+                    &signed_headers(),
+                    body.as_bytes(),
+                    None,
+                    LEASE,
+                    Instant::now(),
+                )
+                .await
+                .unwrap();
+        }
+        settle(Duration::from_secs(1)).await;
+        assert_eq!(script.attempts(), expected);
+    }
+    // The listed account, with keys the SDK cannot parse, is relayed.
+    let script = Script::new(Outcome::Delivered);
+    let relay = relay(
+        vec![target("https://t.example/", Filter::default())],
+        &script,
+    )
+    .with_accounts(Accounts::listed(&[AccountId::from("acc")], None));
+    let body = body_with_fields(r#""amount":1.5"#);
+    relay
+        .relay(
+            &signed_headers(),
+            body.as_bytes(),
+            None,
+            LEASE,
+            Instant::now(),
+        )
+        .await
+        .unwrap();
+    settle(Duration::from_secs(1)).await;
+    assert_eq!(script.attempts(), 1);
+}
+
+#[test]
+fn an_unparsed_event_is_recorded_by_the_digest_of_its_body() {
+    let key = Relayed::Unparsed(b"{}").dedup_key().unwrap();
+    assert_eq!(
+        key,
+        "relay|body|44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    );
+}
+
 #[test]
 fn the_category_names_are_those_of_the_mcc_table() {
     // Every category an MCC can have is a name the filter knows.
@@ -825,6 +1098,25 @@ fn bad_filters_are_refused_with_bad_filter() {
     ] {
         assert!(Filter::from_json(json.as_bytes()).is_ok(), "{json}");
     }
+}
+
+#[test]
+fn a_lone_surrogate_in_a_filter_is_refused() {
+    // I-JSON (RFC 7493, 2.1): a string must not hold a lone surrogate. In a value or in
+    // a key, leading or trailing.
+    for json in [
+        r#"{"accounts":["\ud800"]}"#,
+        r#"{"accounts":["a\udc00b"]}"#,
+        r#"{"\ud800":1}"#,
+        r#"{"categories":["Groceries\ud83d"]}"#,
+    ] {
+        let err = Filter::from_json(json.as_bytes()).unwrap_err();
+        assert_eq!(err.code(), "BAD_FILTER", "{json}");
+        assert!(serde_json::from_str::<Filter>(json).is_err(), "{json}");
+    }
+    // A pair is a character, as any other.
+    let filter = Filter::from_json(br#"{"accounts":["\ud83d\ude00"]}"#).unwrap();
+    assert_eq!(filter, Filter::default().accounts(["\u{1f600}"]));
 }
 
 #[test]
@@ -1096,8 +1388,8 @@ async fn a_slow_attempt_delays_its_retries_from_its_end() {
     relay
         .relay(
             &signed_headers(),
-            b"{}",
-            &event("tx1"),
+            body("tx1").as_bytes(),
+            Some(&event("tx1")),
             LEASE,
             Instant::now(),
         )
@@ -1136,8 +1428,8 @@ async fn a_second_shutdown_waits_for_the_first_and_drops_nothing() {
         relay
             .relay(
                 &signed_headers(),
-                b"{}",
-                &event(&format!("tx{n}")),
+                body(&format!("tx{n}")).as_bytes(),
+                Some(&event(&format!("tx{n}"))),
                 LEASE,
                 Instant::now(),
             )
@@ -1178,8 +1470,8 @@ async fn a_delivery_past_the_stop_check_is_queued_before_shutdown_takes_the_queu
             relay
                 .relay(
                     &signed_headers(),
-                    b"{}",
-                    &event("tx1"),
+                    body("tx1").as_bytes(),
+                    Some(&event("tx1")),
                     LEASE,
                     Instant::now(),
                 )
@@ -1204,8 +1496,8 @@ async fn a_delivery_past_the_stop_check_is_queued_before_shutdown_takes_the_queu
     let err = relay
         .relay(
             &signed_headers(),
-            b"{}",
-            &event("tx2"),
+            body("tx2").as_bytes(),
+            Some(&event("tx2")),
             LEASE,
             Instant::now(),
         )
@@ -1242,8 +1534,8 @@ async fn deliveries_racing_shutdown_on_many_threads_are_sent_or_refused() {
                     relay
                         .relay(
                             &signed_headers(),
-                            b"{}",
-                            &event(&format!("tx{n}")),
+                            body(&format!("tx{n}")).as_bytes(),
+                            Some(&event(&format!("tx{n}"))),
                             LEASE,
                             Instant::now(),
                         )
@@ -1335,8 +1627,8 @@ async fn a_hung_record_does_not_hold_shutdown_past_its_timeout() {
             relay
                 .relay(
                     &signed_headers(),
-                    b"{}",
-                    &event("tx1"),
+                    body("tx1").as_bytes(),
+                    Some(&event("tx1")),
                     LEASE,
                     Instant::now(),
                 )
@@ -1411,5 +1703,20 @@ proptest! {
     fn matches_agrees_with_the_plans_table(filter in any_filter(), e in any_event()) {
         let json = serde_json::to_value(&filter).unwrap();
         prop_assert_eq!(filter.matches(&e), reference_matches(&json, statement(&e)));
+    }
+
+    /// For an event the SDK parses, the relay's reading of the body and the typed
+    /// event agree, so a filter used in code selects as a relay does.
+    #[test]
+    fn the_body_and_the_parsed_event_give_the_same_keys(
+        account in "[a-zA-Z0-9_-]{0,16}",
+        amount in any::<i64>(),
+        currency in 0u16..1000,
+        mcc in 0u16..10000,
+        hold in any::<bool>(),
+    ) {
+        let body = body_with(&account, "t", amount, currency, mcc, hold);
+        let event = parse(body.as_bytes()).unwrap();
+        prop_assert_eq!(RawEvent::from_body(body.as_bytes()), RawEvent::from_event(&event));
     }
 }

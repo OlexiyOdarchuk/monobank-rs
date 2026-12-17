@@ -56,6 +56,12 @@
 //! still fetch the bank's key from `https://api.monobank.ua`, never from the relay,
 //! which is what [`Receiver`](super::Receiver) does whatever its [`Source`].
 //!
+//! Filters read that body too, not the SDK's typed event ([`Filter`]). An event the bank
+//! signed that the SDK cannot parse (a field missing or `null`, a fractional amount) is
+//! still relayed to the targets whose filter does not test the broken key, before the
+//! receiver answers it 400 as without a relay; the bank's redeliveries of it are not
+//! relayed again.
+//!
 //! The targets see the personal data in the events their filter lets through: say so
 //! to whoever runs them.
 //!
@@ -157,6 +163,7 @@
 mod accounts;
 mod deliver;
 mod filter;
+mod raw;
 #[cfg(test)]
 mod tests;
 
@@ -170,6 +177,7 @@ use std::time::Duration;
 use http::{HeaderMap, HeaderValue};
 use monobank_core::webhook::{DedupKey, Deduper, Delivery, WebhookError, claim};
 use monobank_core::{Error, InvalidRequest, Result, Secret, ensure_secure_url};
+use sha2::{Digest as _, Sha256};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -180,6 +188,7 @@ pub(crate) use accounts::Accounts;
 pub use filter::{Direction, Filter, FilterError};
 
 pub(crate) use self::deliver::Sender;
+use self::raw::RawEvent;
 use super::{StatementEvent, WebhookEvent};
 use crate::client::Client;
 
@@ -287,11 +296,16 @@ pub(crate) enum Rule {
 }
 
 impl Rule {
-    fn wants(&self, event: &WebhookEvent) -> bool {
+    /// `raw`: the keys of the body as the bank sent it; `event`: the body as the SDK
+    /// parsed it, `None` when it could not.
+    fn wants(&self, raw: &RawEvent<'_>, event: Option<&WebhookEvent>) -> bool {
         match self {
-            Self::Filter(filter) => filter.matches(event),
-            // A code predicate reads transactions; other types go only to empty filters.
-            Self::Predicate(wants) => event.as_statement_item().is_some_and(|e| wants(e)),
+            Self::Filter(filter) => filter.matches_raw(raw),
+            // A code predicate reads transactions the SDK could parse; other events go
+            // only to filters.
+            Self::Predicate(wants) => event
+                .and_then(WebhookEvent::as_statement_item)
+                .is_some_and(|e| wants(e)),
         }
     }
 }
@@ -605,12 +619,15 @@ impl Relay {
     /// Queues `event` for every target that wants it, once per event: what a receiver
     /// does with a new event before its handler runs.
     ///
-    /// `headers` and `body` are the bank's request, already verified.
+    /// `headers` and `body` are the bank's request, already verified; `event` is the
+    /// body as the SDK parsed it, or `None` when it could not. Filters read the body
+    /// itself (protocol `relay/1`), so an event the SDK cannot parse still goes to the
+    /// targets whose filter does not test the key it cannot read.
     pub(crate) async fn relay(
         &self,
         headers: &HeaderMap,
         body: &[u8],
-        event: &WebhookEvent,
+        event: Option<&WebhookEvent>,
         lease: Duration,
         arrived: Instant,
     ) -> std::result::Result<(), WebhookError> {
@@ -624,10 +641,11 @@ impl Relay {
             );
             return Ok(());
         };
+        let raw = RawEvent::from_body(body);
         let targets: Vec<&Arc<Target>> = self
             .targets
             .iter()
-            .filter(|target| target.rule.wants(event))
+            .filter(|target| target.rule.wants(&raw, event))
             .collect();
         if targets.is_empty() {
             return Ok(());
@@ -636,7 +654,7 @@ impl Relay {
         let Some(x_sign) = headers.get("x-sign").cloned() else {
             return Ok(());
         };
-        if !self.accounts.allow(event, arrived).await {
+        if !self.accounts.allow(raw.account.as_deref(), arrived).await {
             tracing::debug!(
                 "monobank relay: an event of an account outside the relayed accounts was \
                  processed but not relayed"
@@ -650,7 +668,11 @@ impl Relay {
         // Recorded so that a redelivery after a failed handler is not relayed again.
         // Claimed outside the gate: the record's store may hang, and `shutdown` must not
         // wait for it past its timeout.
-        let record = match claim(&*self.record, Relayed(event), lease).await {
+        let key = match event {
+            Some(event) => Relayed::Event(event),
+            None => Relayed::Unparsed(body),
+        };
+        let record = match claim(&*self.record, key, lease).await {
             Ok(Delivery::New(record)) => record,
             // Relayed already, or being relayed by another delivery right now.
             Ok(Delivery::Duplicate) | Err(WebhookError::InProgress) => return Ok(()),
@@ -712,14 +734,25 @@ impl Relay {
 }
 
 /// The relay's record key of an event: the receiver's dedup key prefixed with
-/// `relay|`, so one store can hold both.
-struct Relayed<'a>(&'a WebhookEvent);
+/// `relay|`, so one store can hold both. An event the SDK could not parse has no
+/// dedup key: `relay|body|<hex SHA-256 of the body>`, so the bank's redeliveries of
+/// it (the receiver answers it 400) are not relayed again.
+enum Relayed<'a> {
+    Event(&'a WebhookEvent),
+    Unparsed(&'a [u8]),
+}
 
 impl DedupKey for Relayed<'_> {
     fn dedup_key(&self) -> Option<Cow<'_, str>> {
-        self.0
-            .dedup_key()
-            .map(|key| Cow::Owned(format!("relay|{key}")))
+        match self {
+            Self::Event(event) => event
+                .dedup_key()
+                .map(|key| Cow::Owned(format!("relay|{key}"))),
+            Self::Unparsed(body) => Some(Cow::Owned(format!(
+                "relay|body|{}",
+                super::event::hex(&Sha256::digest(body))
+            ))),
+        }
     }
 }
 

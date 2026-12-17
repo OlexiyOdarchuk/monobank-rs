@@ -91,7 +91,7 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// | `X-Sign` is there and is a signature | [`WebhookError::Signature`] | 401 |
 /// | The bank's key, fetched with `GET /bank/sync` the first time and again when `X-Key-Id` names another key | [`WebhookError::KeyUnavailable`] | 503 |
 /// | The signature matches the body; a mismatch while `X-Key-Id` names a key that could not be fetched yet is 503 (below) | [`WebhookError::Signature`] | 401 |
-/// | The body is an event | [`WebhookError::InvalidBody`] | 400 |
+/// | The body is an event (with relay targets, a signed body the SDK cannot parse is first relayed to the targets whose filter matches it; see [`Filter`]) | [`WebhookError::InvalidBody`] | 400 |
 /// | With [`accounts`](ReceiverBuilder::accounts): the event's account is one of them; otherwise it is answered 200 without the deduper or your handler ([`Delivery::OtherAccount`]), unless relaying it fails, as for any event (the relay row below) | none | 200 |
 /// | No other delivery of the event is being processed ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
 /// | The deduper's store answers | [`WebhookError::Deduper`] | 503 |
@@ -613,7 +613,7 @@ impl Receiver {
         // redelivery from being relayed twice.
         self.inner
             .relay
-            .relay(headers, body, event, self.inner.lease, arrived)
+            .relay(headers, body, Some(event), self.inner.lease, arrived)
             .await
     }
 
@@ -639,24 +639,50 @@ impl Receiver {
     /// event without a time cannot be checked; its dedup key still filters replays
     /// for as long as the deduper remembers it.
     fn is_too_old(&self, event: &WebhookEvent) -> bool {
-        let Some(max_age) = self.inner.max_event_age else {
-            return false;
-        };
         let time = match event {
             WebhookEvent::StatementItem(event) => Some(event.statement_item.time),
-            WebhookEvent::Unknown(event) => {
-                let data = event.data();
-                data.pointer("/statementItem/time")
-                    .or_else(|| data.get("time"))
-                    .and_then(serde_json::Value::as_i64)
-                    .and_then(|seconds| Timestamp::from_second(seconds).ok())
-            }
+            WebhookEvent::Unknown(event) => time_in(event.data()),
         };
-        let Some(time) = time else {
+        self.is_older_than_allowed(time)
+    }
+
+    /// Whether an event at `time` is older than `max_event_age`; an event without a
+    /// time is not.
+    fn is_older_than_allowed(&self, time: Option<Timestamp>) -> bool {
+        let (Some(max_age), Some(time)) = (self.inner.max_event_age, time) else {
             return false;
         };
         let age = Timestamp::now().duration_since(time);
         SignedDuration::try_from(max_age).is_ok_and(|max_age| age > max_age)
+    }
+
+    /// An event the SDK cannot parse is still the bank's, and relay/1 selects by its
+    /// body: it goes to the targets whose filter does not test the key the SDK could
+    /// not read, after the same age check as other events (its time read as for a
+    /// type the SDK does not know). The bank still gets 400, as without a relay.
+    async fn relay_unparsed(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        arrived: Instant,
+    ) -> std::result::Result<(), WebhookError> {
+        if !self.inner.relay.has_targets() {
+            return Ok(());
+        }
+        let time = serde_json::from_slice::<serde_json::Value>(body)
+            .ok()
+            .and_then(|body| body.get("data").and_then(time_in));
+        if self.is_older_than_allowed(time) {
+            tracing::warn!(
+                "monobank: a webhook event older than max_event_age was ignored (a replay, \
+                 or a delivery that took that long)"
+            );
+            return Ok(());
+        }
+        self.inner
+            .relay
+            .relay(headers, body, None, self.inner.lease, arrived)
+            .await
     }
 
     /// Queues a new event for the relay targets; on failure releases its claim, so the
@@ -671,7 +697,13 @@ impl Receiver {
         let relayed = self
             .inner
             .relay
-            .relay(headers, body, pending.event(), self.inner.lease, arrived)
+            .relay(
+                headers,
+                body,
+                Some(pending.event()),
+                self.inner.lease,
+                arrived,
+            )
             .await;
         match relayed {
             Ok(()) => Ok(pending),
@@ -717,7 +749,13 @@ impl Receiver {
         // `headers` and `body` are only borrowed: after this point they are still the
         // bank's exact bytes and its `X-Sign` and `X-Key-Id`, as a relay that forwards
         // the event unchanged needs them.
-        Ok(parse(body)?)
+        match parse(body) {
+            Ok(event) => Ok(event),
+            Err(invalid) => {
+                self.relay_unparsed(headers, body, arrived).await?;
+                Err(invalid.into())
+            }
+        }
     }
 
     /// The key named `key_id`, or the cached one; waits at most `key_timeout`.
@@ -739,6 +777,15 @@ impl Receiver {
             Err(_elapsed) => Err(KeyUnavailable::new().into()),
         }
     }
+}
+
+/// The time an event's `data` carries, for a type the SDK does not know:
+/// `statementItem.time` or `time`, in Unix seconds.
+fn time_in(data: &serde_json::Value) -> Option<Timestamp> {
+    data.pointer("/statementItem/time")
+        .or_else(|| data.get("time"))
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|seconds| Timestamp::from_second(seconds).ok())
 }
 
 /// The bank's key and when the fetch that got it started: a key fetched after a
@@ -924,7 +971,8 @@ impl ReceiverBuilder {
 
     /// Passes every new transaction for which `wants` returns `true` on to `url`: as
     /// [`relay_to`](Self::relay_to), with a choice made in code instead of a
-    /// [`Filter`]. Events of a `type` other than `StatementItem` are not sent to it.
+    /// [`Filter`]. Events of a `type` other than `StatementItem`, and those the SDK
+    /// cannot parse, are not sent to it.
     ///
     /// `wants` runs inside the receiver's call, before your handler: keep it quick and
     /// do not block in it.
