@@ -191,7 +191,45 @@ Rules both implementations follow:
     unescaping, so `"\u0068old"` repeats `hold`; the amount compared is the magnitude
     as an unsigned integer, so an event amount of `i64::MIN` is 2^63 (above every
     allowed `maxAmount`).
-- An event without the field a filter tests never matches that filter.
+  - A string with a lone surrogate (`"\ud800"`), as a key or a value, is
+    `BAD_FILTER`: I-JSON (RFC 7493 §2.1) forbids it (2026-12-17, #104).
+- Filters read the event's body as the bank sent it, never a typed model of it, and
+  only these keys: `type`, `data`, `account`, `statementItem`, `amount`,
+  `currencyCode`, `mcc` and `hold` (2026-12-17, #104, a clarification):
+  - A key that is missing, of another JSON type, out of range or repeated in its
+    object (compared after unescaping) does not match the filters that test it, and
+    only those. The empty filter, and filters that do not test the key, still match.
+    So an event the bank signed is relayed even when an implementation cannot parse it
+    into its own types (a required field missing or `null`, a fractional amount).
+  - Values: `account` a string; `amount` a JSON integer that fits `i64` (`-95000.5`,
+    `-0`, `1e2` and `"100"` are not); `currencyCode` and `mcc` JSON integers from 0 to
+    65535 (a filter's own codes stop at 999 and 9999); `hold` `true` or `false`. A
+    number a reader cannot hold (`1e400`, an integer of 400 digits) makes only its own
+    key missing, wherever it is, never the whole body.
+    `currencyCode` matches only as a number: `"980"` and `"UAH"` match no
+    `currencyCodes`.
+  - A repeated `data` or `statementItem` makes every key under it missing. A `type`
+    that is missing, repeated or not the string `StatementItem`, and a body that is not
+    a JSON object, match only the empty filter.
+  - Decided by the maintainer, 2026-12-17: for events, "not JSON" means the syntax of
+    RFC 8259 only. Content the filters do not read is not checked, so none of these
+    makes a body unreadable: a lone surrogate (`"\ud800"`) or an invalid UTF-8 byte
+    in a skipped value or a skipped key, or a skipped value nested however deep. In a
+    key filters read (`type`, `account`), such a string makes that key missing. Escapes
+    the grammar does not have (`"\x"`), control characters in strings and bytes
+    that are not UTF-8 outside strings are syntax errors: the body matches only the
+    empty filter. Filters themselves keep the strict rules above (a lone surrogate in a
+    filter is `BAD_FILTER`).
+  - So that Go matches (2026-12-17):
+    - Event keys are compared exactly, case included: `"Account"` is not `account`.
+      Go's struct decoding matches keys without case, so Go compares them itself.
+    - A skipped value may be nested however deep, within the body limit (1 MiB by
+      default). Go's `encoding/json` stops at depth 10000, so Go skips with its own
+      scanner.
+    - A `type` or `account` string holding invalid UTF-8, or a `\uD800`–`\uDFFF`
+      escape that is not part of a valid pair, is missing. Go checks the member's raw
+      bytes (`utf8.Valid`, and the escapes) rather than take the decoder's U+FFFD.
+    - A raw control character in any string, a key included, is a syntax error.
 - An event whose `type` is not `StatementItem` goes only to targets whose scope and
   filter are both empty.
 - Filtering selects events; it never changes them. The forwarded body is always the
@@ -385,7 +423,16 @@ of others the owner follows; those never appear in client-info.
   (Rust: `relay_any_account`) relays every account and event types without an account.
 - An event outside the set is answered 200 and processed by the local handler as
   before, but not relayed; logged at `debug` with no ids.
+- The account is `data.account` read as filters read it ("Filters"): an event with no
+  readable account (missing, repeated, not a string, empty) is relayed only with the
+  opt-out.
 - Static targets with neither a bank source, a list nor the opt-out are a build error.
+
+An event the implementation cannot parse is relayed all the same, by its body
+("Filters"), after the same signature, age and hop checks (its time read as leniently
+as the filters' keys); the local handler's answer to the bank (Rust: `400`) is as
+without a relay, and the relay's record (Rust: `relay-body|<SHA-256 of the body>`)
+keeps the bank's redeliveries from being relayed again.
 
 ### Targets that keep failing
 
@@ -495,8 +542,12 @@ bodies, tokens, keys, key names or client addresses.
 - The key client always uses `api.monobank.ua`, even when the API client's base URL is a
   relay; `/bank/sync` on a relay is `404`.
 - Filters: each field and rule above, scope AND filter, disjoint → `OUT_OF_SCOPE`,
-  unknown field, empty list, `minAmount > maxAmount`, an amount above 2^63 − 1 and a
-  repeated key (also inside a nested object) → `BAD_FILTER`.
+  unknown field, empty list, `minAmount > maxAmount`, an amount above 2^63 − 1, a
+  repeated key (also inside a nested object) and a lone surrogate → `BAD_FILTER`.
+  Events with a key missing, of the wrong type or repeated fail only the filters that
+  test it (a fractional `amount`, `mcc: null`, `currencyCode: "980"`, a repeated
+  `mcc`, `1e400`); a lone surrogate or invalid UTF-8 in a skipped value or key, and a
+  deeply nested skipped value, leave the keys filters read readable.
 - Credentials: each kind, the key grammar (including `_` in the secret), another account
   `403`, bank down `503`, caches and limits, keys stored only as digests, nothing private
   in logs (capturing logger).

@@ -775,7 +775,11 @@ route" error means unmounted.
   `/personal/webhook` to the source (the relay's filter in the protocol's `"filter"`
   field). For each new verified event, after the receiver's claim and before the
   user's handler, the relay queues a delivery for every target whose filter matches;
-  a failure there releases the claim. Forwarding is byte-exact: the bank's body,
+  a failure there releases the claim. Filters read the bank's body (`relay/raw.rs`:
+  only the keys of relay/1, a key missing, mistyped or repeated fails only the filters
+  that test it), not the typed event, so a signed body the typed parse refuses is
+  relayed too, before the receiver's 400, with the record key `relay-body|<SHA-256>`.
+  Forwarding is byte-exact: the bank's body,
   `X-Sign` and `X-Key-Id`, plus `X-Mono-Relay-Hops` (incoming + 1; malformed or 4 and
   up: processed, not relayed), `Content-Type: application/json` and `User-Agent:
   monobank-relay/<version>`; reqwest adds `Accept: */*`. Its own reqwest client: no
