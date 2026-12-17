@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:serif="http://www.serif.com/" viewBox="-200 -368.0 1560.0 1188.0"><path d="M-180.0 330.0h125.99999999999999" stroke="#1E2329" stroke-width="22.4" stroke-linecap="round"/><path d="M-138.0 408.4h103.6" stroke="#1E2329" stroke-width="22.4" stroke-linecap="round"/><path d="M-180.0 486.79999999999995h103.6" stroke="#1E2329" stroke-width="22.4" stroke-linecap="round"/><svg x="0.0" y="-228.0" width="1200.0" height="1028.0" viewBox="0 -228 1200 1028" style="fill-rule:evenodd;clip-rule:evenodd;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:1.5">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:serif="http://www.serif.com/" viewBox="-200 -368.0 1560.0 1188.0"><path d="M-180.0 330.0h125.99999999999999" style="stroke:#7D838A" stroke-width="22.4" stroke-linecap="round"/><path d="M-138.0 408.4h103.6" style="stroke:#7D838A" stroke-width="22.4" stroke-linecap="round"/><path d="M-180.0 486.79999999999995h103.6" style="stroke:#7D838A" stroke-width="22.4" stroke-linecap="round"/><svg x="0.0" y="-228.0" width="1200.0" height="1028.0" viewBox="0 -228 1200 1028" style="fill-rule:evenodd;clip-rule:evenodd;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:1.5">
     <g id="e1_Layer-1" serif:id="e1_Layer 1">
         <g transform="matrix(1,0,0,1,1009.4,506.362)">
             <path d="M0,-7.203L-12.072,-32.209C-12.009,-33.156 -11.961,-34.107 -11.961,-35.062C-11.961,-63.408 -41.439,-89.533 -91.03,-110.451L-91.03,-93.058C-95.866,-94.977 -100.901,-96.845 -106.147,-98.651L-106.147,-106.759C-177.021,-132.319 -282.53,-148.537 -400.388,-148.537C-503.361,-148.537 -596.917,-136.157 -666.179,-115.983L-666.179,-87.737L-666.181,-87.737L-666.181,-121.925C-737.141,-99.375 -781.135,-68.048 -781.135,-33.41C-781.135,-27.95 -780.034,-22.572 -777.918,-17.297L-785.146,-4.43C-785.146,-4.43 -790.938,3.082 -780.74,18.932C-771.746,32.909 -726.692,87.617 -702.913,116.267C-692.699,130.954 -685.772,140.001 -685.167,139.126C-684.212,137.74 -691.518,110.165 -711.802,78.703C-721.268,61.808 -732.57,39.42 -739.356,22.884C-720.414,34.874 -609.126,90.913 -382.124,90.685C-150.13,90.453 -47.009,17.834 -35.691,7.948C-39.646,23.837 -53.159,55.981 -63.936,78.586C-81.642,110.917 -88.056,139.064 -87.232,140.456C-86.708,141.334 -80.667,132.015 -71.756,116.913C-51.025,87.37 -11.739,30.974 -3.889,16.608C5.007,0.323 0,-7.203 0,-7.203" style="fill:rgb(165,43,0);fill-rule:nonzero;"/>
@@ -17,11 +17,11 @@
         </g>
     </g>
 <g transform="rotate(0.0 600 13.400000000000006) translate(280.0 -188.2)"><g>
-<rect x="0" y="0" width="640.0" height="403.2" rx="43.8" fill="#141619" stroke="#3A4048" stroke-width="8"/>
-<rect x="60.6" y="97.7" width="117.9" height="94.3" rx="18.5" fill="#E0B95E"/>
+<rect x="0" y="0" width="640.0" height="403.2" rx="43.8" style="fill:#F7F5F0;stroke:#C9C4B8" stroke-width="8"/>
+<rect x="60.6" y="97.7" width="117.9" height="94.3" rx="18.5" style="fill:#E0B95E"/>
 <path d="M60.6 144.8H178.5M119.6 97.7V192.0M87.6 97.7V121.3M151.6 168.4V192.0" stroke="#A47F2C" stroke-width="6.7" fill="none"/>
-<path d="M505.3 104.4q23.6 40.4 0 80.8M542.3 94.3q30.3 50.5 0 101.1" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="13.5" stroke-linecap="round"/>
-<text x="60.6" y="341.9" font-family="Inter,'Helvetica Neue',Arial,sans-serif" font-weight="800" font-size="131.4" letter-spacing="-3.4" fill="#fff">mono</text>
+<path d="M505.3 104.4q23.6 40.4 0 80.8M542.3 94.3q30.3 50.5 0 101.1" fill="none" style="stroke:#141619" stroke-opacity=".6" stroke-width="13.5" stroke-linecap="round"/>
+<text x="60.6" y="341.9" font-family="Inter,'Helvetica Neue',Arial,sans-serif" font-weight="800" font-size="131.4" letter-spacing="-3.4" style="fill:#141619">mono</text>
 </g></g><g transform="translate(283 500) rotate(40.0) scale(1.15) translate(-283 -500)">
     <g id="e1_Layer-1" serif:id="e1_Layer 1">
         <g transform="matrix(1,0,0,1,269.796,270.778)">

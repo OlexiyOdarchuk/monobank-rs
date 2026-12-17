@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const edge = join(dirname(fileURLToPath(import.meta.url)), '..');
 const hub = join(edge, 'hub');
-const svg = readFileSync(join(edge, '..', 'assets', 'brand', 'passing-air.svg'), 'utf8').trim();
+const svg = readFileSync(join(edge, '..', 'assets', 'brand', 'passing-air-bare.svg'), 'utf8').trim();
 
 const pages = [
   { file: 'index.html', lang: 'uk', url: 'https://monobank.ishawyha.dev/', og: 'og-pair-uk.png', docs: '', unofficial: 'Неофіційні SDK, не пов’язані з monobank.' },
@@ -25,7 +25,7 @@ for (const p of pages) {
     const html = readFileSync(join(hub, p.file), 'utf8');
 
     test('holds the approved picture, unchanged (node scripts/inline-art.mjs)', () => {
-      assert.ok(html.includes(svg), 'assets/brand/passing-air.svg is not pasted as it is');
+      assert.ok(html.includes(svg), 'assets/brand/passing-air-bare.svg is not pasted as it is');
     });
 
     test('language, canonical and hreflang', () => {
@@ -92,3 +92,28 @@ for (const p of pages) {
     });
   });
 }
+
+describe('pictures', () => {
+  test('the bare variants in assets/brand are up to date (node scripts/brand-bare.mjs)', async () => {
+    const { outputs } = await import('../../scripts/brand-bare.mjs');
+    for (const [file, content] of Object.entries(outputs())) {
+      assert.equal(readFileSync(join(edge, '..', 'assets', 'brand', file), 'utf8'), content, file);
+    }
+  });
+
+  test('the hub\'s header icons are the same files as in assets/brand', () => {
+    for (const file of ['rust-courier-bare-light.svg', 'rust-courier-bare-dark.svg', 'go-courier-bare-light.svg', 'go-courier-bare-dark.svg']) {
+      assert.equal(readFileSync(join(hub, file), 'utf8'), readFileSync(join(edge, '..', 'assets', 'brand', file), 'utf8'), file);
+    }
+  });
+
+  test('hub.css sets every card variable of the picture in both themes', () => {
+    const css = readFileSync(join(hub, 'hub.css'), 'utf8');
+    const dark = css.slice(css.indexOf('@media (prefers-color-scheme: dark)'));
+    for (const name of ['--card-bg', '--card-fg', '--card-edge', '--ink-lines']) {
+      assert.match(css, new RegExp(`${name}:`), name);
+      assert.match(dark, new RegExp(`${name}:`), `${name} in the dark theme`);
+    }
+    assert.match(css, /--card-chip:/);
+  });
+});

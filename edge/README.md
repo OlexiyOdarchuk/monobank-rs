@@ -1,0 +1,100 @@
+# edge: the Worker in front of monobank.ishawyha.dev
+
+One host serves both documentation sites. A Cloudflare Worker, `monobank-docs`, answers
+every request to `https://monobank.ishawyha.dev`:
+
+| Path | What answers |
+|---|---|
+| `/` and `/en/` | The hub (`hub/`): the picture, the two SDKs, the language switch. Ukrainian at `/`, English at `/en/`. |
+| `/rust/…` | The Rust site, fetched from `https://olexiyodarchuk.github.io/monobank-rs/…` (GitHub Pages, built by `.github/workflows/site.yml` with base `/rust/`). |
+| `/go/…` | The Go site from `https://olexiyodarchuk.github.io/go-monobank-sdk/…`, once `GO_SITE_LIVE` is `"true"`. Until then a 302 to the Go repository's README. |
+| `/rust`, `/go` | 301 to the same path with a slash. |
+| `/robots.txt` | Allow all, plus the sitemap of each live site. |
+| `/llms.txt` | A short index pointing at `/rust/llms.txt` (and `/go/llms.txt` when live). |
+| `/favicon.ico` | From `hub/`. |
+
+Every response gets the same security headers (HSTS, `nosniff`, `Referrer-Policy`,
+`Permissions-Policy`, `X-Frame-Options: DENY` and a CSP that Starlight and Pagefind work
+under: inline scripts and styles, `'wasm-unsafe-eval'` for the search, everything else
+`'self'`). Only GET and HEAD are served (405 otherwise). Cookies, `Authorization` and every
+other request header outside a short allowlist stay at the edge; a redirect from GitHub
+Pages is rewritten onto this host, so a visitor never lands on github.io.
+
+Caching: hashed files under `/_astro/` are kept a year (immutable); pages five minutes;
+everything else as GitHub Pages says (`max-age=600`).
+
+## Files
+
+| Path | What it is |
+|---|---|
+| `src/worker.js` | The Worker. Plain JavaScript, no build step, no dependencies. |
+| `wrangler.toml` | Name, custom domain, static assets (`hub/`), and the variables below. |
+| `hub/` | The hub: two HTML pages, one CSS file, the copy-button script, icons, link previews. |
+| `hub/og-pair-uk.png`, `og-pair-en.png` | Link previews, copied from the site's `site/public/` (rendered there by `npm run make-og`). |
+| `scripts/inline-art.mjs` | Pastes `assets/brand/passing-air.svg` into both hub pages. Run it after that picture changes. |
+| `test/` | `node --test`: the routing, headers and root files (`worker.test.mjs`), and the hub pages (`hub.test.mjs`). |
+
+## Variables (`[vars]` in `wrangler.toml`)
+
+| Name | Default | Meaning |
+|---|---|---|
+| `GO_SITE_LIVE` | `"false"` | `"true"` proxies `/go/`; anything else redirects it to the Go README. |
+| `RUST_UPSTREAM` | `https://olexiyodarchuk.github.io/monobank-rs/` | Where `/rust/` comes from. |
+| `GO_UPSTREAM` | `https://olexiyodarchuk.github.io/go-monobank-sdk/` | Where `/go/` comes from. |
+
+## Deploy
+
+The Worker is deployed by hand from this folder. CI only runs the tests
+(`.github/workflows/edge.yml`) and holds no Cloudflare credentials.
+
+```sh
+cd edge
+node --test                  # all green first
+wrangler deploy --dry-run    # checks the config, uploads nothing
+wrangler deploy
+```
+
+On the first deploy wrangler attaches the custom domain: Cloudflare creates the DNS
+record for `monobank.ishawyha.dev` and its certificate. It refuses if a DNS record for
+that name already exists; delete that record first. `workers_dev` and preview URLs are off,
+so the Worker has no other address.
+
+The Rust site must be published to GitHub Pages first (repository variable `DEPLOY_SITE`,
+see `site.yml`); until it is, `/rust/` shows GitHub's 404 page.
+
+## Turn the Go site on
+
+When go-monobank-sdk's site is on GitHub Pages, built with base `/go/`:
+
+1. In `wrangler.toml` set `GO_SITE_LIVE = "true"`.
+2. `cd edge && node --test && wrangler deploy`.
+3. Open `https://monobank.ishawyha.dev/go/`, `/robots.txt` (a second `Sitemap:` line) and
+   `/llms.txt` (a Go line).
+
+Commit the change to `wrangler.toml` in a pull request like any other.
+
+## Roll back
+
+```sh
+cd edge
+wrangler deployments list    # the versions, newest first
+wrangler rollback            # back to the previous version
+wrangler rollback <version-id>
+```
+
+To switch only the Go site off again, set `GO_SITE_LIVE = "false"` and deploy.
+
+## Work on it locally
+
+```sh
+cd edge
+wrangler dev                 # http://localhost:8787, proxies the real GitHub Pages sites
+```
+
+To try a local build of the site, serve its `dist/` under `/monobank-rs/` (for example
+`python3 -m http.server 8090` in a folder where `monobank-rs` links to `site/dist`) and
+point the Worker at it:
+
+```sh
+wrangler dev --var RUST_UPSTREAM:http://127.0.0.1:8090/monobank-rs/
+```

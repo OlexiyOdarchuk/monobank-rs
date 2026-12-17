@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:serif="http://www.serif.com/" viewBox="-150 -20 800 640"><path d="M-130.0 260.0h90.0" stroke="#1E2329" stroke-width="16.0" stroke-linecap="round"/><path d="M-100.0 316.0h74.0" stroke="#1E2329" stroke-width="16.0" stroke-linecap="round"/><path d="M-130.0 372.0h74.0" stroke="#1E2329" stroke-width="16.0" stroke-linecap="round"/><svg x="0" y="0" width="600" height="600" viewBox="0 0 600 600" style="fill-rule:evenodd;clip-rule:evenodd;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:1.5">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:serif="http://www.serif.com/" viewBox="-150 -20 800 640"><path d="M-130.0 260.0h90.0" style="stroke:#7D838A" stroke-width="16.0" stroke-linecap="round"/><path d="M-100.0 316.0h74.0" style="stroke:#7D838A" stroke-width="16.0" stroke-linecap="round"/><path d="M-130.0 372.0h74.0" style="stroke:#7D838A" stroke-width="16.0" stroke-linecap="round"/><svg x="0" y="0" width="600" height="600" viewBox="0 0 600 600" style="fill-rule:evenodd;clip-rule:evenodd;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:1.5">
     <g transform="matrix(1,0,0,1,-810.14,-778.737)">
         <g id="e2__9" serif:id="e2_9" transform="matrix(1,0,0,1,810.14,778.737)">
-            <rect x="0" y="0" width="600" height="600" style="fill:none;" />
+            
             <g transform="matrix(1,0,0,1,-3327.13,-4169.95)">
                 <g transform="matrix(-0.46727,0.0637134,-0.0637134,-0.46727,5155.61,4610.94)">
                     <path d="M2787.51,613.28C2787.51,613.28 2876.01,567.95 2927.82,598.17C2979.63,628.39 2964.52,678.037 2919.19,671.562C2873.86,665.086 2830.68,662.927 2802.62,686.672C2774.56,710.416 2731.39,641.342 2787.51,613.28Z" style="fill:rgb(214,194,149);stroke:black;stroke-width:20.03px;" />
@@ -98,11 +98,11 @@
                     </g>
                 </g>
                 <g transform="translate(3327.13 4169.95)"><g transform="rotate(-8 302 436) translate(117.0 319.45)"><g>
-<rect x="0" y="0" width="370" height="233.1" rx="25.3" fill="#141619" stroke="#000" stroke-width="5" />
-<rect x="35.1" y="56.5" width="68.2" height="54.5" rx="10.7" fill="#E0B95E" />
+<rect x="0" y="0" width="370" height="233.1" rx="25.3" style="fill:#F7F5F0;stroke:#C9C4B8" stroke-width="5" />
+<rect x="35.1" y="56.5" width="68.2" height="54.5" rx="10.7" style="fill:#E0B95E" />
 <path d="M35.1 83.7H103.2M69.1 56.5V111.0M50.6 56.5V70.1M87.6 97.4V111.0" stroke="#A47F2C" stroke-width="3.9" fill="none" />
-<path d="M292.1 60.4q13.6 23.4 0 46.7M313.5 54.5q17.5 29.2 0 58.4" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="7.8" stroke-linecap="round" />
-<text x="35.1" y="197.7" font-family="Inter,'Helvetica Neue',Arial,sans-serif" font-weight="800" font-size="75.9" letter-spacing="-1.9" fill="#fff">mono</text>
+<path d="M292.1 60.4q13.6 23.4 0 46.7M313.5 54.5q17.5 29.2 0 58.4" fill="none" style="stroke:#141619" stroke-opacity=".6" stroke-width="7.8" stroke-linecap="round" />
+<text x="35.1" y="197.7" font-family="Inter,'Helvetica Neue',Arial,sans-serif" font-weight="800" font-size="75.9" letter-spacing="-1.9" style="fill:#141619">mono</text>
 </g></g></g><g transform="matrix(-0.413469,-0.226813,-0.226813,0.413469,4863.49,4914)">
                     <path d="M2787.51,613.28C2787.51,613.28 2876.01,567.95 2927.82,598.17C2979.63,628.39 2964.52,678.037 2919.19,671.562C2873.86,665.086 2830.68,662.927 2802.62,686.672C2774.56,710.416 2731.39,641.342 2787.51,613.28Z" style="fill:rgb(214,194,149);stroke:black;stroke-width:20.03px;" />
                 </g>

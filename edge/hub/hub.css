@@ -30,12 +30,14 @@
   --chip-text: #f4f1ea;
   --chip-soft: #a2a6ac;
   --chip-border: #141619;
-  --ink-lines: #1e2329;
-  /* The mono card in the picture: black on paper, white on the dark page (the bank
-     issues both). */
-  --card-face: #141619;
+  /* The picture (assets/brand/passing-air-bare.svg) reads these: a black mono card on
+     paper, a white one on the dark page (the bank issues both). Values from
+     scripts/brand-bare.mjs. */
+  --card-bg: #141619;
+  --card-fg: #ffffff;
+  --card-chip: #e0b95e;
   --card-edge: #3a4048;
-  --card-ink: #ffffff;
+  --ink-lines: #1e2329;
   --lift: 0 18px 40px -24px rgb(20 22 25 / 0.45);
 
   --font: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', 'Helvetica Neue', Arial, sans-serif;
@@ -57,11 +59,11 @@
     --go-text: #61e0ee;
     --chip-bg: #101215;
     --chip-border: #2b2f35;
+    --card-bg: #f7f5f0;
+    --card-fg: #141619;
+    --card-edge: #c9c4b8;
     /* The flight path is drawn in ink for paper; on the dark page it would vanish. */
-    --ink-lines: #6d737a;
-    --card-face: #f7f5f0;
-    --card-edge: #d3d0c8;
-    --card-ink: #141619;
+    --ink-lines: #7d838a;
     --lift: 0 18px 40px -24px rgb(0 0 0 / 0.8);
   }
 }
@@ -137,10 +139,15 @@ a {
   white-space: nowrap;
 }
 
-/* Ferris and the gopher, as on the two sites' headers. */
+/* Ferris and the gopher, as on the two sites' headers; each theme loads its own file
+   (black card or white card, no plate). */
 .couriers {
   display: inline-flex;
   align-items: center;
+}
+
+.couriers picture {
+  display: block;
 }
 
 .couriers img {
@@ -151,15 +158,6 @@ a {
 
 .couriers img + img {
   margin-left: 0.125rem;
-}
-
-/* The icons' ink motion lines vanish on the dark header: a light plate, as the docs do. */
-@media (prefers-color-scheme: dark) {
-  .couriers {
-    padding: 0.125rem 0.25rem;
-    border-radius: 0.5rem;
-    background: #fbf9f5;
-  }
 }
 
 .tools {
@@ -270,8 +268,6 @@ h1 {
 .art {
   max-width: 54rem;
   margin: 0 auto;
-  /* Ferris's claw touches the picture's left edge: keep a little air on that side. */
-  padding-left: 1.5%;
 }
 
 .art svg {
@@ -280,22 +276,6 @@ h1 {
   height: auto;
 }
 
-.art path[stroke='#1E2329'] {
-  stroke: var(--ink-lines);
-}
-
-.art rect[fill='#141619'] {
-  fill: var(--card-face);
-  stroke: var(--card-edge);
-}
-
-.art text {
-  fill: var(--card-ink);
-}
-
-.art path[stroke='#fff'] {
-  stroke: var(--card-ink);
-}
 
 .choices {
   display: grid;
