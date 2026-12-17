@@ -464,6 +464,21 @@ Rust package (service provider, config section, webhook routes) is its own issue
   Jar calls give the jar's id as the limiter key. `/bank/jar` answered 429 `TMR` once
   on 2026-12-16, after two other `/bank/jar` calls about 12 minutes earlier (one for
   another id); its real limit is not measured yet.
+  Jar pay link (`jar::JarPayLink`, made by `ShortJarId::pay_link()`; no call to the
+  bank): `https://send.monobank.ua/jar/<id>?a=<amount>&t=<comment>`, the amount in
+  hryvnias as `250` or `250.50` (from kopiyky, no float), the comment percent-encoded
+  from its UTF-8 bytes (all but `A-Za-z0-9-._~`; a space is `%20`, not `+`). `a` and `t`
+  are not in any bank document: they are known from a production service that puts an
+  order code in the comment, and from the page's script (read 2026-12-17: it decodes a
+  parameter with `decodeURIComponent` after turning `+` into a space). The page's
+  comment field has `maxlength="160"` (its HTML, 2026-12-17); the SDK does not enforce
+  it and the docs say the bank may cut a longer comment. `to_url()` returns
+  `InvalidRequest` (never a link with the bad part left out) for an amount that is not UAH or not above
+  zero, a comment that is blank (the order code that went missing) or has a control
+  character (a text field drops line breaks), and an id that is not letters and digits
+  (the rule of `from_link`, so a link leads back to its id). The docs say the payer can
+  edit both fields, so a server checks each transaction, and that jars are for
+  fundraising: goods and services go through acquiring.
   Personal API (`Client`, X-Token): the statement call's limiter key is the account
   id. The spec does not say whether its 1-per-60-s limit counts per account or per
   token; on 2026-12-16 four statement calls for four accounts, right after

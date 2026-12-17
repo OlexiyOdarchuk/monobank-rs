@@ -12,6 +12,7 @@
 //! | Exchange rates of the bank | [`PublicClient`] | [`rates`](PublicClient::rates), then [`Rates::convert`] |
 //! | The bank's public key (to check webhook signatures) | [`PublicClient`] | [`server_key`](PublicClient::server_key) |
 //! | A jar's balance and goal | [`jar::JarClient`] | [`by_long_id`](jar::JarClient::by_long_id), [`by_short_id`](jar::JarClient::by_short_id) |
+//! | A link to a jar with the amount and a comment filled in | [`jar::JarPayLink`] | [`ShortJarId::pay_link`](jar::ShortJarId::pay_link), then [`to_url`](jar::JarPayLink::to_url) |
 //! | Your name, accounts and jars | [`Client`] | [`client_info`](Client::client_info) |
 //! | A statement of up to 31 days, one call | [`Client`] | [`statement`](Client::statement) |
 //! | A statement over any period | [`Client`] | [`statement_stream`](Client::statement_stream) |
@@ -139,6 +140,7 @@
 mod client;
 mod client_info;
 pub mod jar;
+mod jar_link;
 mod pages;
 mod public;
 mod rates;

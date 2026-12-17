@@ -35,6 +35,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Курси валют | `PublicClient` | `rates()`, потім `Rates::convert` |
 | Публічний ключ банку | `PublicClient` | `server_key()` |
 | Баланс і мета банки | `jar::JarClient` | `by_long_id()`, `by_short_id()` |
+| Посилання на банку з готовою сумою й коментарем | `jar::JarPayLink` | `ShortJarId::pay_link()`, потім `to_url()` |
 | Ваші рахунки й банки (токен) | `Client` | `client_info()` |
 | Виписка до 31 доби (токен) | `Client` | `statement()` |
 | Виписка за будь-який період (токен) | `Client` | `statement_stream()` |

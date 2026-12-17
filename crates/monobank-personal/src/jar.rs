@@ -22,6 +22,10 @@
 //! many people would otherwise call the bank for each of them. A client-side
 //! [`IntervalLimiter`](crate::IntervalLimiter) keeps the calls apart.
 //!
+//! To send a payer to the jar's page with the amount and a comment (such as an order
+//! code) already filled in, build the link with [`ShortJarId::pay_link`]
+//! ([`JarPayLink`]); it needs no call to the bank.
+//!
 //! ```no_run
 //! use monobank_personal::jar::{JarClient, ShortJarId};
 //!
@@ -58,8 +62,10 @@ use crate::public::API_BASE_URL;
 use crate::redact::Redacted;
 use monobank_core::id_type;
 
+pub use crate::jar_link::JarPayLink;
+
 /// Where the share links of jars live.
-const SEND_BASE_URL: &str = "https://send.monobank.ua";
+pub(crate) const SEND_BASE_URL: &str = "https://send.monobank.ua";
 
 const LONG_ID_ROUTE: &str = "/bank/jar/{longJarId}";
 const SHORT_ID_ROUTE: &str = "/api/handler";
@@ -125,11 +131,15 @@ impl ShortJarId {
             None if path.len() == OLD_LINK_ID_LEN => path,
             None => return None,
         };
-        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return None;
-        }
-        Some(Self::new(id))
+        is_share_id(id).then(|| Self::new(id))
     }
+}
+
+/// Whether `id` can be the last part of a share link: letters and digits, at least one.
+/// [`ShortJarId::from_link`] takes only these, and [`JarPayLink`] writes only these, so
+/// a link it makes always leads back to its id.
+pub(crate) fn is_share_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 monobank_core::string_enum! {
