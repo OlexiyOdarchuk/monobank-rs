@@ -220,6 +220,16 @@ Rules both implementations follow:
     that are not UTF-8 outside strings are syntax errors: the body matches only the
     empty filter. Filters themselves keep the strict rules above (a lone surrogate in a
     filter is `BAD_FILTER`).
+  - So that Go matches (2026-12-17):
+    - Event keys are compared exactly, case included: `"Account"` is not `account`.
+      Go's struct decoding matches keys without case, so Go compares them itself.
+    - A skipped value may be nested however deep, within the body limit (1 MiB by
+      default). Go's `encoding/json` stops at depth 10000, so Go skips with its own
+      scanner.
+    - A `type` or `account` string holding invalid UTF-8, or a `\uD800`–`\uDFFF`
+      escape that is not part of a valid pair, is missing. Go checks the member's raw
+      bytes (`utf8.Valid`, and the escapes) rather than take the decoder's U+FFFD.
+    - A raw control character in any string, a key included, is a syntax error.
 - An event whose `type` is not `StatementItem` goes only to targets whose scope and
   filter are both empty.
 - Filtering selects events; it never changes them. The forwarded body is always the

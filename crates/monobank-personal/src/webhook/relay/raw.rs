@@ -157,19 +157,24 @@ fn body_members<'a, const N: usize>(
 /// reads as text.
 const NOT_UTF8: &str = r"\u0000\ud800\u0000";
 
-/// The body as text. Bytes that are not UTF-8 can only be inside strings of a body
-/// whose syntax is sound (outside them the grammar is ASCII), so each run of them is
-/// replaced by [`NOT_UTF8`]: the structure stays as it was, a skipped string with them
-/// changes nothing, and a read one is missing. `None` when the syntax is broken.
+/// The body as text, or `None` when it breaks the syntax of RFC 8259.
+///
+/// The syntax is checked first, for every body: the reading below takes keys as
+/// bytes, which `serde_json` does not check for control characters. Bytes that are not
+/// UTF-8 can then only be inside strings (outside them the grammar is ASCII), so each
+/// invalid sequence is replaced by [`NOT_UTF8`]: the structure stays as it was, a
+/// skipped string with one changes nothing, and a read one is missing. That copy is at
+/// worst about 18 times the body (an 18-byte marker per invalid byte), linear in its
+/// size; a body that is UTF-8 is not copied.
 fn body_text(body: &[u8]) -> Option<Cow<'_, str>> {
-    if let Ok(text) = std::str::from_utf8(body) {
-        return Some(Cow::Borrowed(text));
-    }
     // Syntax only: skipping checks neither UTF-8, nor the code points of escapes,
     // nor the depth.
     let mut deserializer = serde_json::Deserializer::from_slice(body);
     IgnoredAny::deserialize(&mut deserializer).ok()?;
     deserializer.end().ok()?;
+    if let Ok(text) = std::str::from_utf8(body) {
+        return Some(Cow::Borrowed(text));
+    }
     let mut text = String::with_capacity(body.len());
     for chunk in body.utf8_chunks() {
         text.push_str(chunk.valid());
@@ -436,6 +441,7 @@ mod tests {
         );
         assert_eq!(at(r#"{"data":{"statementItem":{"time":"1"}}}"#), None);
         assert_eq!(at("not json"), None);
+        assert_eq!(at("{\"\x01\":1,\"data\":{\"time\":7}}"), None);
     }
 
     /// The body of [`item`] with `fields` in `statementItem`, as bytes.
@@ -515,6 +521,11 @@ mod tests {
     #[test]
     fn broken_syntax_still_makes_the_body_unreadable() {
         for body in [
+            // A raw control character in a key, top-level or nested, the body UTF-8.
+            b"{\"type\":\"StatementItem\",\"\x01\":1,\"data\":{\"account\":\"a\"}}".to_vec(),
+            b"{\"type\":\"StatementItem\",\"\n\":1,\"data\":{\"account\":\"a\"}}".to_vec(),
+            b"{\"type\":\"StatementItem\",\"data\":{\"\x01\":1,\"account\":\"a\"}}".to_vec(),
+            b"{\"type\":\"StatementItem\",\"data\":{\"account\":\"a\",\"statementItem\":{\"\n\":1}}}".to_vec(),
             // Not UTF-8 outside a string.
             b"{\"type\":\"StatementItem\",\xff\"data\":{\"account\":\"a\"}}".to_vec(),
             // An escape the grammar does not have.
@@ -532,6 +543,18 @@ mod tests {
                 String::from_utf8_lossy(&body)
             );
         }
+    }
+
+    #[test]
+    fn keys_are_case_sensitive() {
+        let e = read(
+            r#"{"type":"StatementItem","data":{"Account":"a","statementItem":{"Mcc":1,"hold":true}}}"#,
+        );
+        assert_eq!((e.account, e.mcc, e.hold), (None, None, Some(true)));
+        let e = read(r#"{"Type":"StatementItem","data":{"account":"a"}}"#);
+        assert_eq!(e, RawEvent::default());
+        let e = read(r#"{"type":"statementItem","data":{"account":"a"}}"#);
+        assert_eq!(e, RawEvent::default());
     }
 
     #[test]
