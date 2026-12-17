@@ -1,7 +1,7 @@
 # Embedded (ESP32, embassy) and blocking mode
 
-Status: decided by the maintainer on 2026-12-17 (list below); the relay pull endpoint
-(section 9) waits for the maintainer's answer. Both parts are in scope for 1.0.0. This
+Status: decided by the maintainer on 2026-12-17 (list below), the relay pull endpoint
+(section 9) included. Both parts are in scope for 1.0.0. This
 note replaces the design sketches of #17 (blocking) and #67 (embedded); both are closed
 when the issues of section 7 are opened. ARCHITECTURE.md no longer lists "Blocking API" as
 out of scope. Why: the same refactor that a device needs (request building and parsing
@@ -20,6 +20,8 @@ Decided (maintainer, 2026-12-17):
   RNG seed).
 - Device scope: every API whose calls build `no_std`, plus polling; tokens on devices
   allowed under the rules of section 1.
+- Relay pull (section 9) ships in 1.0 as its own issue right after #56; the mailbox is
+  memory-only in 1.0; if #56 slips, devices poll.
 
 Facts below were checked on 2026-12-17 (crates.io, the bank's hosts, spikes in a
 throwaway folder). Spike results are marked "spike".
@@ -255,7 +257,7 @@ Each issue touches its own files, so agents can work in parallel inside a step.
 4. After 3: **facade features, example firmware, CI jobs** (M); **site pages uk/en
    "On a device" and "Blocking", ARCHITECTURE, skill** (M).
 
-5. Relay pull endpoint, if approved (section 9): one issue after #56, in its own file.
+5. Relay pull endpoint (section 9): one issue right after #56, in its own file.
 
 Could slip to 1.x without blocking 1.0: blocking webhook receivers; the business blocking
 stream; xtensa on every pull request; device backfill over 31 days; a persistent
@@ -263,18 +265,14 @@ mailbox store; an mbedtls-rs connector; mTLS in the device connector.
 
 ## 8. Open questions
 
-Questions 1 to 8 of the first draft were answered on 2026-12-17 (the list at the top).
-Open:
-
-1. **Relay pull endpoint in 1.0** (section 9). Recommendation: yes, as an additive
-   `relay/1` feature, right after #56.
-2. **Mailbox store**: in memory with an epoch in the cursor (1.0), or a persistent store
-   too. Recommendation: memory in 1.0; a store trait in 1.x if anyone runs a relay that
-   restarts often.
+None. The questions of the first draft and the relay pull questions were answered on
+2026-12-17 (the list at the top).
 
 ## 9. Pulling events from the relay
 
-Asked by the maintainer on 2026-12-17: is it a large protocol change? It is not. It is one
+Decided (maintainer, 2026-12-17): in 1.0, its own issue right after #56, mailbox in
+memory only; if #56 slips, devices poll. Asked first: is it a large protocol change? It is
+not. It is one
 new endpoint under `/relay/v1`, and no existing endpoint, field or rule changes. It
 depends on the relay's HTTP API (#56, keys and serving), which is not built yet in Rust,
 and go-monobank-sdk has no relay at all yet.
