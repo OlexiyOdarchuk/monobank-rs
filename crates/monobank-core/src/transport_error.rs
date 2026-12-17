@@ -7,7 +7,7 @@ type Source = Box<dyn std::error::Error + Send + Sync + 'static>;
 
 /// A request that got no answer, or no complete one: DNS, connect, TLS, a timeout, a
 /// connection that broke while the answer was read. Rarely: the SDK's own HTTP client,
-/// built on the first request, could not be built (TLS start-up failed).
+/// built on the first request, could not be built (TLS start-up, an invalid setting).
 ///
 /// Opaque on purpose. The HTTP library behind it is not part of the SDK's API, so it
 /// can be upgraded, or another transport (blocking, a device) can report its failures
@@ -143,11 +143,11 @@ impl TransportError {
             "the answer came from another URL than the request (a redirect was followed); \
              it was not read"
         } else if k.setup {
-            "the SDK's HTTP client could not be built (TLS start-up failed)"
+            "could not build the HTTP client"
         } else if k.connect && k.timeout {
             "connecting to the host timed out"
         } else if k.connect {
-            "could not connect to the host (DNS, connection refused or TLS handshake)"
+            "could not connect"
         } else if k.body && k.timeout {
             "reading the answer timed out"
         } else if k.body {
@@ -176,6 +176,8 @@ impl fmt::Debug for TransportError {
             .field("connect", &k.connect)
             .field("request", &k.request)
             .field("body", &k.body)
+            .field("setup", &k.setup)
+            .field("redirected", &k.redirected)
             // The library's error without its URL (see `from_reqwest`).
             .field("source", &self.source)
             .finish()

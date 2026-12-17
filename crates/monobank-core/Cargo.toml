@@ -35,6 +35,8 @@ url = { workspace = true }
 tracing = { workspace = true }
 getrandom = { workspace = true }
 http = { workspace = true }
+# Recognises the HTTP/2 refusals reqwest may resend (`configure_reqwest_0_13`).
+h2 = { workspace = true }
 # Wipes the SDK's own copy of a client certificate's key (tls.rs, rustls).
 zeroize = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }

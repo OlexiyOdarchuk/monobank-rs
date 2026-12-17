@@ -42,6 +42,11 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       # Users who turn the default features off must still get a crate that builds.
       - run: cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
+      # The tests of core and openbanking turn on `reqwest-0_13` for themselves (a
+      # dev-dependency on their own crate), so the runs above lint those crates with it
+      # on. The libraries alone, without dev-dependencies, are linted as users build them.
+      - run: cargo clippy --workspace --lib --locked -- -D warnings
+      - run: cargo clippy --workspace --lib --no-default-features --locked -- -D warnings
 
   test:
     # An HTTP SDK has little OS-specific code, but TLS backends and paths differ.

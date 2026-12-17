@@ -2520,6 +2520,7 @@ dependencies = [
  "axum",
  "bytes",
  "getrandom 0.4.4",
+ "h2",
  "http",
  "jiff",
  "monobank-core",

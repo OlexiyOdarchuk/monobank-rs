@@ -290,10 +290,8 @@ impl Transport {
                 Ok(response) => response,
                 Err(e) => return transport_failure(e),
             };
-            // Redirects are off in every client the SDK builds; this holds even if a
-            // later change let one through: an answer from another URL is not read.
-            if response.url() != &target.url {
-                return Attempt::Done(Err(Error::Transport(TransportError::redirected())));
+            if let Err(e) = same_url(&target.url, response.url()) {
+                return Attempt::Done(Err(Error::Transport(e)));
             }
             let status = response.status();
             let response_headers = response.headers().clone();
@@ -364,6 +362,16 @@ impl Transport {
             }
         })
         .await
+    }
+}
+
+/// Redirects are off in every client the SDK builds; this holds even if a later change
+/// let one through: an answer from another URL than the request is not read.
+fn same_url(request: &Url, answered: &Url) -> std::result::Result<(), TransportError> {
+    if answered == request {
+        Ok(())
+    } else {
+        Err(TransportError::redirected())
     }
 }
 
@@ -731,7 +739,7 @@ fn default_http_client(settings: &ClientSettings) -> Result<reqwest::Client> {
     let builder = builder.tls_backend_rustls();
     let builder = settings.configure.iter().fold(builder, |b, f| f(b));
     let builder = match &settings.custom {
-        Some(custom) => custom(builder),
+        Some(custom) => force_safe_settings(custom(builder)),
         None => builder,
     };
     // Set last, so no adjustment (the user's included) can turn it back on: a redirect
@@ -741,6 +749,65 @@ fn default_http_client(settings: &ClientSettings) -> Result<reqwest::Client> {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(Error::transport)
+}
+
+/// What the user's `configure_reqwest_0_13` may not change (maintainer, 2026-12-17):
+/// the certificate and host name checks, and reqwest's own retries, which would resend
+/// a request the SDK's retry policy decided not to repeat (a payment). Redirects are
+/// turned off after this, for every client.
+///
+/// What cannot be taken back is a whole TLS configuration given with
+/// `tls_backend_preconfigured`: reqwest uses it as is. The docs say so.
+fn force_safe_settings(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    #[cfg(any(feature = "rustls", feature = "native-tls"))]
+    let builder = builder
+        .tls_danger_accept_invalid_certs(false)
+        .tls_danger_accept_invalid_hostnames(false);
+    builder.retry(protocol_nacks_only())
+}
+
+/// reqwest 0.13's default retry rule, built by hand: its constructor
+/// (`retry::Builder::default`) is not public, and any policy set replaces it. The rule:
+/// resend only what an HTTP/2 server refused before processing it, a `REFUSED_STREAM`
+/// reset or a graceful `GOAWAY` (`NO_ERROR`), at most twice, with no budget, for every
+/// host. A request the server may have processed is never resent here.
+fn protocol_nacks_only() -> reqwest::retry::Builder {
+    reqwest::retry::for_host(AnyHost)
+        .no_budget()
+        .max_retries_per_request(2)
+        .classify_fn(|attempt| {
+            if attempt.error().is_some_and(refused_by_http2_server) {
+                attempt.retryable()
+            } else {
+                attempt.success()
+            }
+        })
+}
+
+/// The scope of [`protocol_nacks_only`]: every host, as reqwest's own default.
+struct AnyHost;
+
+impl PartialEq<&str> for AnyHost {
+    fn eq(&self, _: &&str) -> bool {
+        true
+    }
+}
+
+/// An HTTP/2 error in the chain that says the server did not process the request
+/// (RFC 9113, 8.7): the same test as reqwest's `is_retryable_error`.
+fn refused_by_http2_server(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut next = Some(error);
+    while let Some(e) = next {
+        if let Some(h2) = e.downcast_ref::<h2::Error>() {
+            let graceful_goaway =
+                h2.is_go_away() && h2.is_remote() && h2.reason() == Some(h2::Reason::NO_ERROR);
+            let refused =
+                h2.is_reset() && h2.is_remote() && h2.reason() == Some(h2::Reason::REFUSED_STREAM);
+            return graceful_goaway || refused;
+        }
+        next = e.source();
+    }
+    false
 }
 
 /// Parses a base URL: absolute, `http` or `https`, with a host, and nothing that would
@@ -931,6 +998,10 @@ macro_rules! transport_builder_methods {
         /// the system's roots: for a test host or a TLS-inspecting proxy with a private
         /// CA. The bank's hosts need none. Several calls add several roots.
         ///
+        /// A TLS-inspecting proxy decrypts the traffic: it sees the token, every request
+        /// and every answer. Trust its CA only for a proxy you control and trust with
+        /// your credentials.
+        ///
         /// `build` refuses a certificate that does not parse, and any root when no TLS
         /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`.
         pub fn root_certificate(mut self, pem: impl ::std::convert::AsRef<[u8]>) -> Self {
@@ -956,10 +1027,23 @@ macro_rules! __reqwest_0_13_builder_method {
         ///
         /// `configure` gets a `reqwest::ClientBuilder` with the SDK's settings already
         /// applied (timeouts, TLS backend, proxy, root certificates, Open Banking's
-        /// client certificate) and returns it changed. The SDK then turns redirects off
-        /// whatever `configure` set, as it does for its own client, and also refuses an
-        /// answer that came from another URL than the request. A builder rather than a
-        /// finished client, so the SDK can apply its own settings.
+        /// client certificate) and returns it changed. A builder rather than a finished
+        /// client, so the SDK can apply its own settings; the price is that the SDK's
+        /// clients cannot share a connection pool with yours.
+        ///
+        /// Whatever `configure` sets, the SDK then puts back:
+        ///
+        /// - redirects off: a redirect would carry your credentials to another host
+        ///   (an answer from another URL than the request is refused as well);
+        /// - certificate and host name checks on
+        ///   (`tls_danger_accept_invalid_certs(false)`,
+        ///   `tls_danger_accept_invalid_hostnames(false)`);
+        /// - reqwest's own retries limited to its default rule (only HTTP/2 requests
+        ///   the server refused before processing them): the SDK's `RetryPolicy`
+        ///   decides what is repeated, so a payment is not sent twice.
+        ///
+        /// A whole TLS configuration given with `tls_backend_preconfigured` cannot be
+        /// checked or undone: it is used as is, and its safety is yours.
         ///
         /// With it the client is built by `build`, so a TLS start-up failure shows up
         /// there (`Error::Transport`), not on the first call. `configure` runs once per
@@ -1082,6 +1166,22 @@ mod tests {
             invalid.contains("<invalid>") && !invalid.contains("abc"),
             "{invalid}"
         );
+    }
+
+    #[test]
+    fn an_answer_from_another_url_is_refused() {
+        let request = Url::parse("https://api.monobank.ua/personal/client-info").unwrap();
+        assert!(same_url(&request, &request).is_ok());
+        for other in [
+            "https://evil.example/personal/client-info",
+            "https://api.monobank.ua/personal/other",
+            "http://api.monobank.ua/personal/client-info",
+            "https://api.monobank.ua/personal/client-info?x=1",
+        ] {
+            let err = same_url(&request, &Url::parse(other).unwrap()).unwrap_err();
+            assert!(err.to_string().contains("another URL"), "{other}: {err}");
+            assert!(!format!("{err} {err:?}").contains("evil"), "{err:?}");
+        }
     }
 
     #[test]

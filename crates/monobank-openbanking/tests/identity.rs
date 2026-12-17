@@ -281,6 +281,35 @@ async fn the_server_must_be_trusted() {
     assert!(matches!(err, Error::Transport(_)), "{err:?}");
 }
 
+#[tokio::test]
+#[cfg_attr(
+    all(feature = "native-tls", not(feature = "rustls"), windows),
+    ignore = "native-tls alone on Windows refuses a client certificate when the client is built"
+)]
+async fn an_adjustment_cannot_turn_off_certificate_checks() {
+    let ca = Ca::new("monobank-sdk test CA");
+    let leaf = ca.issue(
+        params("monobank-sdk test TPP"),
+        ExtendedKeyUsagePurpose::ClientAuth,
+    );
+    let (port, seen) = server(&ca, &ca).await;
+    // The server's CA is not trusted; the adjustment asks to accept any certificate.
+    let client = Client::builder(Environment::Stage)
+        .base_url(base_url(port))
+        .identity(leaf.pem, leaf.key_pem)
+        .configure_reqwest_0_13(|http| {
+            http.tls_danger_accept_invalid_certs(true)
+                .tls_danger_accept_invalid_hostnames(true)
+        })
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let err = ask(&client).await.unwrap_err();
+    assert!(matches!(err, Error::Transport(_)), "{err:?}");
+    // The handshake never finished, so the server saw no client certificate.
+    assert!(seen.lock().unwrap().is_empty());
+}
+
 #[test]
 #[cfg_attr(
     all(feature = "native-tls", not(feature = "rustls"), windows),

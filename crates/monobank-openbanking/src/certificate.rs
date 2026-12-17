@@ -277,7 +277,7 @@ impl CertificateDesk {
         }
     }
 
-    /// A builder to change the defaults: your own HTTP client, a test server, retries.
+    /// A builder to change the defaults: timeouts, a proxy, a test server, retries.
     pub fn builder() -> CertificateDeskBuilder {
         CertificateDeskBuilder {
             transport: Transport::builder(CERTIFICATE_DESK_URL),

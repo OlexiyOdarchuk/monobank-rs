@@ -119,6 +119,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `thiserror` 2 | Error enums. |
 | `http` 1 | `Method`, `StatusCode`, `HeaderMap`: in errors, responses and the framework-agnostic webhook APIs. reqwest uses the same types, so nothing is converted. |
 | `futures-util` | `Stream` for paginators. |
+| `h2` 0.4 (core) | Only to recognise the HTTP/2 refusals (`REFUSED_STREAM`, graceful `GOAWAY`) in reqwest's error chain, for the retry rule forced after `configure_reqwest_0_13`. Already in the tree through reqwest's `http2`. Not public. |
 | `tracing` | One span per request; no tokens or bodies at any level. |
 | `k256` | secp256k1: corporate request signing, personal webhook verification. |
 | `p256` | P-256: acquiring webhook verification. |
@@ -216,14 +217,28 @@ one `?` (maintainer, 2026-12-16); `build` also parses the proxy URL and the root
 runtime is needed to make a client.
 
 With the `reqwest-0_13` feature, `configure_reqwest_0_13(|b| ..)` adjusts the reqwest
-client for what the builder does not offer. The SDK applies its own settings first
-(timeouts, TLS backend, proxy, roots, Open Banking's identity), then the closure, then
-turns redirects off: a redirect would carry the credential headers (`X-Token`,
-`X-Sign`, `PSU-*`...) to another host. It takes a builder rather than a finished client
-for that reason. With it the client is built by `build`, so a TLS start-up failure
-shows up when the app starts (`Error::Transport`). Whatever the client, the transport
-refuses an answer whose URL is not the request's (`TransportError`, not read, not
-repeated).
+client for what the builder does not offer. It takes a builder, not a finished client
+(maintainer, 2026-12-17): the SDK applies its own settings first (timeouts, TLS backend,
+proxy, roots, Open Banking's identity), then the closure, then forces back what the
+closure may not change (maintainer, 2026-12-17):
+
+- certificate and host name checks on (`tls_danger_accept_invalid_certs(false)`,
+  `tls_danger_accept_invalid_hostnames(false)`);
+- reqwest's own retries limited to its default rule: resend only an HTTP/2 request the
+  server refused before processing it (`REFUSED_STREAM`, graceful `GOAWAY`). reqwest
+  0.13 has no public constructor for that rule, so core builds it by hand
+  (`protocol_nacks_only`, with `h2` to read the error); the SDK's `RetryPolicy` decides
+  everything else, so a payment is not resent by the HTTP library;
+- redirects off, last: a redirect would carry the credential headers (`X-Token`,
+  `X-Sign`, `PSU-*`...) to another host.
+
+What cannot be forced back is a whole TLS configuration passed with reqwest's
+`tls_backend_preconfigured`: it is used as is, and the docs say the app owns that risk.
+The price of a builder: the SDK's clients cannot share a connection pool with the
+app's own reqwest client. With the closure the client is built by `build`, so a TLS
+start-up failure shows up when the app starts (`Error::Transport`). Whatever the
+client, the transport refuses an answer whose URL is not the request's
+(`TransportError`, not read, not repeated).
 
 ```rust
 let client = monobank::personal::Client::builder(token)
@@ -316,9 +331,11 @@ pub enum Error {
 path (filled in, no query; only through `path()`, as ids can identify a person), `description`
 (`errorDescription` / `errText` / `message`), `code` (`errorCode` / `errCode`),
 `trace_id` (the `Trace-Id` header; installment sends it), `retry_after`, and the raw body
-truncated to 4 KiB. `Display` shows `description` and `code` with control characters
-and invisible reordering marks escaped (`\n`, `\u{202e}`), so the bank's text stays one
-log line; the accessors return it as sent. Open Banking's spec (`2026.11.10`) sends `apiClientMessages`
+truncated to 4 KiB. `Display` shows `description` and `code` with control characters,
+line and paragraph separators, invisible marks (bidirectional, zero-width, invisible
+operators, the soft hyphen) and the backslash escaped (`\n`, `\u{202e}`, `\\`), so the
+bank's text stays one log line and an escape cannot be faked; the accessors return it as
+sent. Open Banking's spec (`2026.11.10`) sends `apiClientMessages`
 (`category`, `code`, `text`), not the Berlin Group `tppMessages`; both are read (first
 message). Helpers: `is_unauthorized()`, `is_forbidden()`, `is_not_found()`,
 `is_rate_limited()` (429, or code `TMR`), `is_edge_block()` (AWS edge 403 with an HTML

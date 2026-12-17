@@ -13,12 +13,11 @@ trait impls, re-exports. A crate not in ALLOWED fails the check.
 
 Usage:  public-deps.py [--toolchain nightly-YYYY-MM-DD] [--list]
         --list prints every crate each public API names, allowed or not.
-Needs:  the nightly toolchain (`rustup toolchain install nightly`); CARGO_TARGET_DIR is
-        respected.
+Needs:  the nightly toolchain (`rustup toolchain install nightly`). The target directory
+        is the one cargo uses (CARGO_TARGET_DIR, `.cargo/config.toml`).
 """
 import argparse
 import json
-import os
 import pathlib
 import subprocess
 import sys
@@ -43,10 +42,17 @@ ALLOWED = {
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
+# Paths the public API must name: if the walk finds none of them, the JSON format has
+# changed under the script and a pass would mean nothing.
+SANITY = {"monobank-core": "http", "monobank-personal": "jiff"}
 
-def published_crates():
-    meta = json.loads(subprocess.check_output(
+
+def metadata():
+    return json.loads(subprocess.check_output(
         ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"], cwd=ROOT))
+
+
+def published_crates(meta):
     for package in meta["packages"]:
         if package.get("publish") == []:
             continue
@@ -54,7 +60,7 @@ def published_crates():
             f for f in package["features"] if not f.startswith("reqwest-"))
 
 
-def rustdoc_json(toolchain, crate, features):
+def rustdoc_json(toolchain, crate, features, target):
     command = [
         "cargo", f"+{toolchain}", "rustdoc", "-p", crate, "--lib", "--locked", "-q",
     ]
@@ -62,8 +68,11 @@ def rustdoc_json(toolchain, crate, features):
         command += ["--features", ",".join(features)]
     command += ["--", "-Z", "unstable-options", "--output-format", "json"]
     subprocess.run(command, cwd=ROOT, check=True)
-    target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
-    return json.loads((target / "doc" / f"{crate.replace('-', '_')}.json").read_text())
+    doc = json.loads((target / "doc" / f"{crate.replace('-', '_')}.json").read_text())
+    for key in ("format_version", "index", "paths", "external_crates"):
+        if key not in doc:
+            sys.exit(f"{crate}: rustdoc JSON has no {key!r}; the format changed, update the script")
+    return doc
 
 
 def named_paths(node):
@@ -131,14 +140,23 @@ def main():
     parser.add_argument("--list", action="store_true")
     args = parser.parse_args()
     failed = False
-    for crate, features in published_crates():
-        doc = rustdoc_json(args.toolchain, crate, features)
+    meta = metadata()
+    # cargo's own answer: CARGO_TARGET_DIR, `.cargo/config.toml` or `target`.
+    target = pathlib.Path(meta["target_directory"])
+    for crate, features in published_crates(meta):
+        doc = rustdoc_json(args.toolchain, crate, features, target)
+        found = foreign_crates(doc)
+        must = SANITY.get(crate)
+        if must is not None and must not in {name for name, _ in found}:
+            print(f"{crate}: the public API should name {must!r} and the walk found none: "
+                  "the rustdoc JSON format may have changed")
+            failed = True
         if args.list:
-            names = sorted({name for name, _ in foreign_crates(doc)} - {None})
+            names = sorted({name for name, _ in found} - {None})
             print(f"{crate}: {', '.join(names)}")
         bad = sorted(
-            (name, what) for name, what in foreign_crates(doc)
-            if name not in ALLOWED and not name.startswith("monobank"))
+            (name, what) for name, what in found
+            if name is not None and name not in ALLOWED and not name.startswith("monobank"))
         if bad:
             failed = True
             print(f"{crate}: the public API names crates outside the allowed list:")

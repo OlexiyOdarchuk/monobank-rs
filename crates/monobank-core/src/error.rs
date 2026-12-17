@@ -657,20 +657,34 @@ impl fmt::Display for ApiError {
     }
 }
 
-/// Text from the network for `Display`: control characters (`\n`, `\r`, escape...) and
-/// the invisible marks that reorder or hide text (bidirectional overrides and
-/// isolates, zero-width characters) are written as escapes, `\n` or `\u{202e}`.
+/// Text from the network for `Display`: control characters (`\n`, `\r`, escape...),
+/// line and paragraph separators, and the invisible marks that reorder or hide text
+/// (bidirectional marks, overrides and isolates, zero-width and invisible operators,
+/// the soft hyphen) are written as escapes, `\n` or `\u{202e}`. A backslash is written
+/// `\\`, so a `\n` the bank sent as two characters differs from an escaped line break.
 struct Escaped<'a>(&'a str);
+
+impl Escaped<'_> {
+    fn is_hidden(c: char) -> bool {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{00ad}'
+                    | '\u{061c}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{2064}'
+                    | '\u{2066}'..='\u{206f}'
+                    | '\u{feff}'
+            )
+    }
+}
 
 impl fmt::Display for Escaped<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use fmt::Write as _;
         for c in self.0.chars() {
-            let hidden = matches!(
-                c,
-                '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
-            );
-            if c.is_control() || hidden {
+            if c == '\\' || Self::is_hidden(c) {
                 write!(f, "{}", c.escape_default())?;
             } else {
                 f.write_char(c)?;
@@ -922,6 +936,25 @@ mod tests {
         // Plain text, Ukrainian included, is shown as is.
         let e = api_error(400, &[], r#"{"errorDescription":"Невірний рахунок"}"#);
         assert!(e.to_string().ends_with(": Невірний рахунок"), "{e}");
+    }
+
+    #[test]
+    fn display_escapes_separators_invisible_marks_and_the_backslash() {
+        let hidden = [
+            '\u{00ad}', '\u{061c}', '\u{200b}', '\u{200f}', '\u{2028}', '\u{2029}', '\u{202a}',
+            '\u{2060}', '\u{2064}', '\u{2066}', '\u{2069}', '\u{206a}', '\u{206f}', '\u{feff}',
+        ];
+        for c in hidden {
+            let body = serde_json::json!({ "errorDescription": format!("a{c}b") }).to_string();
+            let shown = api_error(400, &[], &body).to_string();
+            assert!(!shown.contains(c), "{c:?} in {shown:?}");
+            let escaped = format!("a{}b", c.escape_default());
+            assert!(shown.ends_with(&escaped), "{shown}");
+        }
+        // A backslash and `n` sent as two characters, then a real line break: told apart.
+        let e = api_error(400, &[], r#"{"errorDescription":"x\\ny\nz"}"#);
+        assert_eq!(e.description(), Some("x\\ny\nz"));
+        assert!(e.to_string().ends_with(r": x\\ny\nz"), "{e}");
     }
 
     #[test]

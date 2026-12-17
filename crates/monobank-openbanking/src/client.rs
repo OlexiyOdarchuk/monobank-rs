@@ -83,7 +83,8 @@ pub struct Client {
 
 struct Inner {
     transport: Transport,
-    /// Of the certificate given with `identity`; `None` with the user's own client.
+    /// Of the certificate given with `identity`; `None` without one (the user's
+    /// `configure_reqwest_0_13` presents it).
     fingerprint: Option<String>,
 }
 

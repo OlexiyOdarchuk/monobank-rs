@@ -1269,6 +1269,60 @@ async fn an_adjusted_client_does_not_follow_redirects() {
     assert_eq!(requests(&elsewhere).await, 0);
 }
 
+/// A client whose own reqwest retry rule resends everything, twice, without a budget.
+#[allow(
+    clippy::redundant_closure_for_method_calls,
+    reason = "reqwest's `ReqRep` cannot be named outside its docs, so no method path"
+)]
+fn always_retrying(url: &str) -> Transport {
+    builder_macro::ClientBuilder::new()
+        .base_url(url)
+        .retry(RetryPolicy::none())
+        .configure_reqwest_0_13(|http| {
+            http.retry(
+                reqwest::retry::for_host("127.0.0.1")
+                    .no_budget()
+                    .max_retries_per_request(2)
+                    .classify_fn(|attempt| attempt.retryable()),
+            )
+        })
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn reqwest_retries_set_by_the_user_do_not_resend_a_post() {
+    // A 500: the bank may have done the work.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let err = always_retrying(&server.uri())
+        .execute::<ClientInfo>(ApiRequest::post("/x"), &token())
+        .await
+        .unwrap_err();
+    assert_eq!(err.api_error().unwrap().status(), 500);
+    assert_eq!(requests(&server).await, 1);
+
+    // The connection closed before an answer: the request may have been processed.
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&connections);
+    let (url, _seen) = raw_server(move |_| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Seen {
+            written: 0,
+            client_hung_up: false,
+        }
+    });
+    let err = always_retrying(&url)
+        .execute::<ClientInfo>(ApiRequest::post("/x"), &token())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Transport(_)), "{err:?}");
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+}
+
 #[test]
 fn a_bad_proxy_is_refused_without_quoting_it() {
     use builder_macro::ClientBuilder;
@@ -1347,8 +1401,11 @@ async fn a_slow_answer_is_a_timeout() {
 }
 
 #[tokio::test]
-async fn a_body_cut_short_is_a_body_error() {
-    let (url, seen) = raw_server(|stream| {
+async fn a_body_cut_short_is_a_body_error_and_is_not_repeated() {
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&connections);
+    let (url, seen) = raw_server(move |stream| {
+        counter.fetch_add(1, Ordering::SeqCst);
         let _ = stream.write_all(
             b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{\"na",
         );
@@ -1357,11 +1414,9 @@ async fn a_body_cut_short_is_a_body_error() {
             client_hung_up: false,
         }
     });
-    let err = Transport::builder("https://api.monobank.ua")
-        .base_url(url)
-        .retry(RetryPolicy::none())
-        .build()
-        .unwrap()
+    // A GET with the default number of attempts: safe to repeat, but the answer had
+    // begun, so the host has the request.
+    let err = client_for(&url)
         .execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
         .await
         .unwrap_err();
@@ -1370,4 +1425,5 @@ async fn a_body_cut_short_is_a_body_error() {
     };
     assert!(e.is_body() && !e.is_connect(), "{e:?}");
     let _ = report(seen).await;
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
 }
