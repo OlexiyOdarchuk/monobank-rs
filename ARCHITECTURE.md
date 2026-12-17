@@ -181,7 +181,10 @@ the SDK. The same shape fits the blocking (ureq) and device transports of
 `scripts/public-deps.py` checks it: it builds rustdoc's JSON of every crate with all
 features but the `reqwest-*` ones (nightly), reads every path the public items name,
 and fails on a crate outside its list; the `public-deps` CI job runs it. Hidden items
-(`#[doc(hidden)]`, the glue between our crates) are not public API and are not read.
+(`#[doc(hidden)]`, the glue between our crates) are not public API and are not read:
+an API crate that sends requests of its own (the personal webhook relay) reaches reqwest
+through core's hidden `__private::reqwest` and wraps its errors with the hidden
+`TransportError::from_reqwest`, so the URL is removed the same way.
 
 ## monobank-core
 

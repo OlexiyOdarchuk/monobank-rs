@@ -83,7 +83,11 @@ impl TransportError {
     /// From reqwest, for a failure before the answer's status arrived (sending, or
     /// building the client). Without the URL: it can hold ids and query strings, and
     /// the `Display` of a reqwest error prints it.
-    pub(crate) fn from_reqwest(error: reqwest::Error) -> Self {
+    ///
+    /// Hidden: for API crates that send requests of their own (the webhook relay).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_reqwest(error: reqwest::Error) -> Self {
         let kind = Kind {
             timeout: error.is_timeout(),
             connect: error.is_connect(),

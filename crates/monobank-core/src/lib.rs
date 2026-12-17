@@ -91,7 +91,8 @@ pub use transport::{Transport, TransportBuilder, USER_AGENT, ensure_secure_url};
 /// What the macros of this crate refer to; not part of the API.
 #[doc(hidden)]
 pub mod __private {
-    #[cfg(feature = "reqwest-0_13")]
-    pub use reqwest as reqwest_0_13;
+    /// For the API crates that send requests of their own (the personal webhook
+    /// relay) and for `configure_reqwest_0_13`: hidden, so not part of the API.
+    pub use reqwest;
     pub use serde;
 }

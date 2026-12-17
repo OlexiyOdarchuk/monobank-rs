@@ -976,8 +976,8 @@ macro_rules! __reqwest_0_13_builder_method {
         pub fn configure_reqwest_0_13(
             mut self,
             configure: impl ::std::ops::Fn(
-                $crate::__private::reqwest_0_13::ClientBuilder,
-            ) -> $crate::__private::reqwest_0_13::ClientBuilder
+                $crate::__private::reqwest::ClientBuilder,
+            ) -> $crate::__private::reqwest::ClientBuilder
             + ::std::marker::Send
             + ::std::marker::Sync
             + 'static,
