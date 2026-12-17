@@ -1,0 +1,75 @@
+//! monobank for [Laravel for Rust](https://laravel.com/rust/docs) (`laravel-rust` 0.4):
+//! one service provider gives the app its monobank clients, configured from `.env`.
+//!
+//! An unofficial package, part of monobank-rs. Its version follows `laravel-rust`'s
+//! minor: `monobank-laravel` 0.4.x works with `laravel-rust` 0.4.
+//!
+//! # Setup
+//!
+//! ```toml
+//! [dependencies]
+//! monobank-laravel = { version = "0.4", features = ["acquiring"] }
+//! ```
+//!
+//! Register the provider in `src/app.rs`:
+//!
+//! ```no_run
+//! use laravel::Application;
+//!
+//! fn main() -> std::process::ExitCode {
+//!     Application::configure()
+//!         .with_providers(|providers| {
+//!             providers.add(monobank_laravel::MonobankServiceProvider);
+//!         })
+//!         .run()
+//! }
+//! ```
+//!
+//! and put the credentials of the APIs you use into `.env`, one variable each:
+//!
+//! ```sh
+//! MONOBANK_PERSONAL_TOKEN=...
+//! MONOBANK_ACQUIRING_TOKEN=...
+//! MONOBANK_BUSINESS_TOKEN=...
+//! MONOBANK_INSTALLMENT_STORE_ID=...
+//! MONOBANK_INSTALLMENT_SECRET=...
+//! ```
+//!
+//! No variable falls back to another. The acquiring test token from
+//! <https://api.monobank.ua/> is your personal token: the app refuses to start when
+//! `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`, because a test token in
+//! the production slot takes no money. To test acquiring, set only
+//! `MONOBANK_ACQUIRING_TOKEN` to it; its own variable is issue #94.
+//!
+//! A handler then takes a client by its type. A [`monobank::Error`] that reaches `?`
+//! answers [`502`](BANK_ERROR_STATUS):
+//!
+#![cfg_attr(feature = "personal", doc = "```no_run")]
+#![cfg_attr(not(feature = "personal"), doc = "```ignore")]
+//! use laravel::container::Inject;
+//!
+//! pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Result<String> {
+//!     let info = mono.client_info().await?;
+//!     Ok(format!("{} accounts", info.accounts.len()))
+//! }
+//! ```
+//!
+//! # Features
+//!
+//! | Feature | Gives |
+//! |---|---|
+//! | `personal` (default) | `monobank::personal::Client` |
+//! | `acquiring` | `monobank::acquiring::Client` |
+//! | `business` | `monobank::business::Client` |
+//! | `installment` | `monobank::installment::Client` |
+//! | `rustls` (default), `native-tls` | The TLS backend of the clients, as in `monobank` |
+//!
+//! The types are the `monobank` crate's, re-exported here as [`monobank`]: an app may
+//! depend on `monobank` itself too, as long as both resolve to the same version.
+
+mod config;
+mod provider;
+
+pub use config::MonobankConfig;
+pub use monobank;
+pub use provider::{BANK_ERROR_STATUS, MonobankServiceProvider};

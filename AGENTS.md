@@ -29,6 +29,7 @@ is wrong), and write Rust the Rust way. Never translate Go line by line.
 | `crates/monobank-installment` | Покупка частинами. |
 | `crates/monobank-openbanking` | Open Banking over mTLS. |
 | `crates/monobank-testkit` | Test support (mock server helpers, signers, builders). |
+| `crates/monobank-laravel` | Laravel for Rust package: service provider, config from `MONOBANK_*`, client singletons. Own version line (follows `laravel-rust`) and `rust-version` (1.99); not in the `msrv` job. |
 | `crates/monobank` | Facade: re-exports the others behind features. Also holds `examples/`, the code of the guides. |
 | `site/` | The documentation site (Starlight; Ukrainian at the root, English under `en/`). `npm ci && npm run build` inside it. |
 | `skills/monobank` | The Agent Skill. `node scripts/check-skill.mjs` checks it against the crates. |

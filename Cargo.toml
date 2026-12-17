@@ -7,6 +7,7 @@ version = "0.0.0"
 edition = "2024"
 # Lowest Rust the code and its dependencies build with; the `msrv` CI job checks it.
 # 1.88: let-chains in edition 2024. Raise it in the commit that needs more.
+# monobank-laravel sets its own (1.99, from laravel-rust) and is not in the `msrv` job.
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/OlexiyOdarchuk/monobank-rs"
@@ -29,6 +30,9 @@ monobank-acquiring = { path = "crates/monobank-acquiring", version = "0.0.0", de
 monobank-installment = { path = "crates/monobank-installment", version = "0.0.0", default-features = false }
 monobank-openbanking = { path = "crates/monobank-openbanking", version = "0.0.0", default-features = false }
 monobank-testkit = { path = "crates/monobank-testkit", version = "0.0.0" }
+# The facade, for crates that build on it (monobank-laravel). No default features: the
+# crate that depends on it picks the APIs and the TLS backend.
+monobank = { path = "crates/monobank", version = "0.0.0", default-features = false }
 
 # No TLS backend here: each crate that makes HTTP calls has `rustls` (default) and
 # `native-tls` features, and a backend listed here could not be turned off by them.

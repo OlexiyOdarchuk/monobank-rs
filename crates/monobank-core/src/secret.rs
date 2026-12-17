@@ -1,6 +1,8 @@
 //! A string that must not end up in logs.
 
+use std::convert::Infallible;
 use std::fmt;
+use std::str::FromStr;
 
 /// A secret value: an API token, a signing key, an HMAC secret.
 ///
@@ -9,8 +11,9 @@ use std::fmt;
 /// `tracing::debug!(?client)` does not show the token. The value is read only through
 /// [`expose_secret`](Secret::expose_secret), which is easy to find in a review.
 ///
-/// It is built from a `String` or `&str`, and deserializes from a string, so it can sit
-/// in your configuration struct as is.
+/// It is built from a `String` or `&str`, deserializes from a string and parses with
+/// [`FromStr`] (which never fails), so it can sit in your configuration struct as is,
+/// whether that is read by serde or from environment variables.
 ///
 /// ```
 /// use monobank_core::Secret;
@@ -60,6 +63,16 @@ impl From<&str> for Secret {
     }
 }
 
+/// Never fails: any text is a secret. An infallible parse also means a configuration
+/// loader that reports bad values with the text it read never gets one to quote.
+impl FromStr for Secret {
+    type Err = Infallible;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(Self::new(value))
+    }
+}
+
 impl<'de> serde::Deserialize<'de> for Secret {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         String::deserialize(deserializer).map(Self::new)
@@ -84,5 +97,12 @@ mod tests {
         assert_eq!(s.expose_secret(), "abc");
         assert!(!s.is_empty());
         assert!(Secret::from("").is_empty());
+    }
+
+    #[test]
+    fn parses_any_text() {
+        let s: Secret = "abc".parse().unwrap();
+        assert_eq!(s.expose_secret(), "abc");
+        assert!("".parse::<Secret>().unwrap().is_empty());
     }
 }
