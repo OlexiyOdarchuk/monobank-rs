@@ -653,7 +653,7 @@ Rust package (service provider, config section, webhook routes) is its own issue
   the record's claim and with no await inside (so no event lands in a queue nobody
   drains, and a hung record store cannot hold `shutdown` past its timeout; a delivery
   that finds the flag set there releases its record claim and answers 503), wakes the tasks, waits for them until the
-  deadline (a task ends early when what is left is due after it), aborts the rest (and
+  deadline (a task ends only once `shutdown` holds the gate, so nothing more can be queued to it, and early when what is left is due after the deadline; a multi-threaded stress test races deliveries against `shutdown`), aborts the rest (and
   awaits the abort) and counts what was left as dropped. The record is replay protection, not
   at-least-once delivery: an event is recorded once queued and the queue is in
   memory, so a crash before the targets got it loses it for them (a persistent record

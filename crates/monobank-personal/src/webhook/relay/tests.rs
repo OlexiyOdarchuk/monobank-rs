@@ -1106,6 +1106,78 @@ async fn a_delivery_past_the_stop_check_is_queued_before_shutdown_takes_the_queu
     assert!(matches!(err, WebhookError::ShuttingDown), "{err:?}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deliveries_racing_shutdown_on_many_threads_are_sent_or_refused() {
+    // On a multi-threaded runtime a delivery can pass the stop check while shutdown
+    // takes the target tasks; the gate keeps that from leaving an event in a queue
+    // nobody drains, or starting a second task for a target. Many targets make each
+    // delivery's enqueue loop (which starts their tasks) long enough to race.
+    const CALLS: usize = 16;
+    const TARGETS: usize = 32;
+    for round in 0..500 {
+        let script = Script::new(Outcome::Delivered);
+        let targets = (0..TARGETS)
+            .map(|n| target(&format!("https://t{n}.example/a"), Filter::default()))
+            .collect();
+        let relay = Arc::new(relay(targets, &script));
+        let start = Arc::new(tokio::sync::Barrier::new(CALLS + 1));
+        let calls: Vec<_> = (0..CALLS)
+            .map(|n| {
+                let relay = Arc::clone(&relay);
+                let start = Arc::clone(&start);
+                tokio::spawn(async move {
+                    start.wait().await;
+                    // Spread the calls out, so shutdown lands in the middle of them.
+                    for _ in 0..n % 8 {
+                        tokio::task::yield_now().await;
+                    }
+                    relay
+                        .relay(&signed_headers(), b"{}", &event(&format!("tx{n}")), LEASE)
+                        .await
+                })
+            })
+            .collect();
+        start.wait().await;
+        for _ in 0..round % 8 {
+            tokio::task::yield_now().await;
+        }
+        relay.shutdown(Duration::from_secs(5)).await;
+        let delivered: Vec<u64> = relay.targets().iter().map(|t| t.delivered).collect();
+        let attempts = script.attempts();
+        let tasks_left = relay
+            .targets
+            .iter()
+            .filter(|target| target.lock().worker.is_some())
+            .count();
+        let mut sent = 0u64;
+        for call in calls {
+            match call.await.unwrap() {
+                Ok(()) => sent += 1,
+                Err(WebhookError::ShuttingDown) => {}
+                Err(other) => panic!("round {round}: {other:?}"),
+            }
+        }
+        // Give a task started behind shutdown's back the time to show itself.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(
+            tasks_left, 0,
+            "round {round}: target tasks started after shutdown"
+        );
+        assert!(
+            delivered.iter().all(|&d| d == sent),
+            "round {round}: {sent} queued, delivered by shutdown {delivered:?}"
+        );
+        assert_eq!(
+            script.attempts(),
+            attempts,
+            "round {round}: sent after shutdown"
+        );
+        for status in relay.targets() {
+            assert_eq!((status.dropped, status.queued, status.in_flight), (0, 0, 0));
+        }
+    }
+}
+
 /// A record whose claim takes the given time.
 struct SlowRecord(MemoryDeduper, Duration);
 

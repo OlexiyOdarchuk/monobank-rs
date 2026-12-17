@@ -397,28 +397,25 @@ pub struct Relay {
 #[derive(Default)]
 pub(crate) struct Stop {
     flag: AtomicBool,
-    /// When the running `shutdown` stops waiting; set before the flag.
+    /// When the running `shutdown` stops waiting. Set only once `shutdown` holds the
+    /// gate, so no delivery can queue anything more: a task that ended on the flag
+    /// alone could leave behind an event a delivery still inside the gate queues.
     deadline: Mutex<Option<Instant>>,
 }
 
 impl Stop {
     fn is_set(&self) -> bool {
-        // SeqCst: a plain flag; the deadline it guards is behind its own lock, and the
-        // target tasks are woken through `Notify` after it is set.
+        // SeqCst: a plain flag for the deliveries' stop check; the gate orders it
+        // against their enqueues, and the target tasks read the deadline instead.
         self.flag.load(Ordering::SeqCst)
     }
 
-    /// Whether a target task may end with `waiting` left: the relay is stopping and
-    /// none of them is due before `shutdown` stops waiting (those are dropped then).
+    /// Whether a target task may end with `waiting` left: `shutdown` holds the gate
+    /// (nothing more can be queued) and none of them is due before it stops waiting
+    /// (those are dropped then).
     pub(crate) fn lets_end(&self, waiting: &VecDeque<Job>) -> bool {
-        if !self.is_set() {
-            return false;
-        }
         let deadline = *self.deadline.lock().unwrap_or_else(PoisonError::into_inner);
-        match deadline {
-            Some(deadline) => waiting.iter().all(|job| job.not_before > deadline),
-            None => waiting.is_empty(),
-        }
+        deadline.is_some_and(|deadline| waiting.iter().all(|job| job.not_before > deadline))
     }
 }
 
@@ -495,15 +492,17 @@ impl Relay {
     pub async fn shutdown(&self, timeout: Duration) {
         let _one_at_a_time = self.shutting_down.lock().await;
         let deadline = Instant::now() + timeout;
+        self.stop.flag.store(true, Ordering::SeqCst);
+        // Every delivery that passed the stop check before the flag was set holds the
+        // gate until its events are queued; once the gate is ours, all of them are,
+        // and the target tasks may end (they are woken below).
+        let gate = self.gate.write().await;
         *self
             .stop
             .deadline
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(deadline);
-        self.stop.flag.store(true, Ordering::SeqCst);
-        // Every delivery that passed the stop check before the flag was set holds the
-        // gate until its events are queued; once the gate is ours, all of them are.
-        drop(self.gate.write().await);
+        drop(gate);
         let workers: Vec<_> = self
             .targets
             .iter()
