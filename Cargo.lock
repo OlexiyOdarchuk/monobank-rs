@@ -1111,6 +1111,7 @@ version = "0.0.0"
 dependencies = [
  "monobank-acquiring",
  "monobank-core",
+ "monobank-installment",
  "monobank-personal",
  "monobank-types",
  "tokio",
@@ -1160,6 +1161,20 @@ version = "0.0.0"
 [[package]]
 name = "monobank-installment"
 version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "hmac",
+ "jiff",
+ "monobank-core",
+ "monobank-types",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "wiremock",
+]
 
 [[package]]
 name = "monobank-openbanking"
