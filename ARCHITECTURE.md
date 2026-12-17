@@ -490,8 +490,9 @@ that reads a `#[derive(Section)]` config from `MONOBANK_*` variables (one per
 credential, no fallback between them; secrets parse into `Secret` through its
 infallible `FromStr`), registers each API's client as a singleton only when all its
 variables are set, maps `monobank::Error` to 502, and fails the app's boot (no network)
-on a blank credential or half of the installment pair, naming the variable. Webhook
-routes and events are #86.
+on a blank credential, half of the installment pair, or `MONOBANK_ACQUIRING_TOKEN`
+equal to `MONOBANK_PERSONAL_TOKEN` (a test token in the production slot), naming the
+variables. Webhook routes and events are #86.
 
 ### Security rules
 
