@@ -5,3 +5,5 @@
 !/specs/checksums.json
 # Live-test credentials.
 .env
+# Python bytecode of the scripts.
+__pycache__/

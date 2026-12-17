@@ -658,25 +658,41 @@ impl fmt::Display for ApiError {
 }
 
 /// Text from the network for `Display`: control characters (`\n`, `\r`, escape...),
-/// line and paragraph separators, and the invisible marks that reorder or hide text
-/// (bidirectional marks, overrides and isolates, zero-width and invisible operators,
-/// the soft hyphen) are written as escapes, `\n` or `\u{202e}`. A backslash is written
+/// line and paragraph separators, and every Unicode `Default_Ignorable_Code_Point`
+/// (characters that are not drawn but reorder or hide text: bidirectional marks,
+/// zero-width and invisible operators, the soft hyphen, variation selectors, tag
+/// characters, Hangul fillers) are written as escapes, `\n` or `\u{202e}`. A backslash is written
 /// `\\`, so a `\n` the bank sent as two characters differs from an escaped line break.
 struct Escaped<'a>(&'a str);
 
 impl Escaped<'_> {
     fn is_hidden(c: char) -> bool {
-        c.is_control()
-            || matches!(
-                c,
-                '\u{00ad}'
-                    | '\u{061c}'
-                    | '\u{200b}'..='\u{200f}'
-                    | '\u{2028}'..='\u{202e}'
-                    | '\u{2060}'..='\u{2064}'
-                    | '\u{2066}'..='\u{206f}'
-                    | '\u{feff}'
-            )
+        c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || Self::is_default_ignorable(c)
+    }
+
+    /// Unicode's `Default_Ignorable_Code_Point` (DerivedCoreProperties.txt, stable
+    /// since Unicode 6; the whole plane-14 block is reserved for it).
+    fn is_default_ignorable(c: char) -> bool {
+        matches!(
+            c,
+            '\u{00ad}'
+                | '\u{034f}'
+                | '\u{061c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fff8}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
     }
 }
 
@@ -941,8 +957,41 @@ mod tests {
     #[test]
     fn display_escapes_separators_invisible_marks_and_the_backslash() {
         let hidden = [
-            '\u{00ad}', '\u{061c}', '\u{200b}', '\u{200f}', '\u{2028}', '\u{2029}', '\u{202a}',
-            '\u{2060}', '\u{2064}', '\u{2066}', '\u{2069}', '\u{206a}', '\u{206f}', '\u{feff}',
+            '\u{00ad}',
+            '\u{061c}',
+            '\u{200b}',
+            '\u{200f}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{202a}',
+            '\u{2060}',
+            '\u{2064}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{206a}',
+            '\u{206f}',
+            '\u{feff}',
+            // The rest of Default_Ignorable_Code_Point.
+            '\u{034f}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{17b4}',
+            '\u{180b}',
+            '\u{180e}',
+            '\u{180f}',
+            '\u{2065}',
+            '\u{3164}',
+            '\u{fe00}',
+            '\u{fe0f}',
+            '\u{ffa0}',
+            '\u{fff0}',
+            '\u{1bca0}',
+            '\u{1d173}',
+            '\u{e0001}',
+            '\u{e0041}',
+            '\u{e007f}',
+            '\u{e0100}',
+            '\u{e0fff}',
         ];
         for c in hidden {
             let body = serde_json::json!({ "errorDescription": format!("a{c}b") }).to_string();
@@ -951,6 +1000,9 @@ mod tests {
             let escaped = format!("a{}b", c.escape_default());
             assert!(shown.ends_with(&escaped), "{shown}");
         }
+        // Visible text around them is left alone.
+        let e = api_error(400, &[], r#"{"errorDescription":"Ліміт — 5 €"}"#);
+        assert!(e.to_string().ends_with(": Ліміт — 5 €"), "{e}");
         // A backslash and `n` sent as two characters, then a real line break: told apart.
         let e = api_error(400, &[], r#"{"errorDescription":"x\\ny\nz"}"#);
         assert_eq!(e.description(), Some("x\\ny\nz"));

@@ -44,7 +44,11 @@ axum = { workspace = true, optional = true }
 [dev-dependencies]
 # The tests pass their own reqwest client and adjust the SDK's (tests/transport.rs).
 monobank-core = { path = ".", default-features = false, features = ["reqwest-0_13"] }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util", "net"] }
+# An HTTP/2 server that refuses a stream, for the retry rule forced after
+# `configure_reqwest_0_13`.
+h2 = { workspace = true }
+bytes = { workspace = true }
 wiremock = { workspace = true }
 proptest = { workspace = true }
 

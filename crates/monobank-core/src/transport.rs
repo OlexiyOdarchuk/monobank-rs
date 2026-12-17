@@ -794,7 +794,8 @@ impl PartialEq<&str> for AnyHost {
 }
 
 /// An HTTP/2 error in the chain that says the server did not process the request
-/// (RFC 9113, 8.7): the same test as reqwest's `is_retryable_error`.
+/// (RFC 9113, 8.7): the same conditions as reqwest's `is_retryable_error`, looked for
+/// anywhere in the error chain rather than at a fixed depth.
 fn refused_by_http2_server(error: &(dyn std::error::Error + 'static)) -> bool {
     let mut next = Some(error);
     while let Some(e) = next {
@@ -1042,8 +1043,13 @@ macro_rules! __reqwest_0_13_builder_method {
         ///   the server refused before processing them): the SDK's `RetryPolicy`
         ///   decides what is repeated, so a payment is not sent twice.
         ///
-        /// A whole TLS configuration given with `tls_backend_preconfigured` cannot be
-        /// checked or undone: it is used as is, and its safety is yours.
+        /// Everything else `configure` sets is used as given, including settings that
+        /// weaken the connection: `tls_certs_only` (drops the built-in roots),
+        /// `tls_version_min` (native-tls can go below TLS 1.2), `tls_sslkeylogfile`
+        /// (writes the session keys to a file) and `connection_verbose` (logs the raw
+        /// bytes, the token included, at trace level). A whole TLS configuration given
+        /// with `tls_backend_preconfigured` cannot be checked or undone: it is used as
+        /// is, and its safety is yours.
         ///
         /// With it the client is built by `build`, so a TLS start-up failure shows up
         /// there (`Error::Transport`), not on the first call. `configure` runs once per

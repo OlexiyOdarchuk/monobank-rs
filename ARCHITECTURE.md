@@ -233,7 +233,10 @@ closure may not change (maintainer, 2026-12-17):
 - redirects off, last: a redirect would carry the credential headers (`X-Token`,
   `X-Sign`, `PSU-*`...) to another host.
 
-What cannot be forced back is a whole TLS configuration passed with reqwest's
+Everything else the closure sets is used as given, and the docs name the settings that
+weaken the connection (`tls_certs_only`, `tls_version_min`, `tls_sslkeylogfile`,
+`connection_verbose`, which logs raw bytes with the token at trace level). What cannot be
+forced back is a whole TLS configuration passed with reqwest's
 `tls_backend_preconfigured`: it is used as is, and the docs say the app owns that risk.
 The price of a builder: the SDK's clients cannot share a connection pool with the
 app's own reqwest client. With the closure the client is built by `build`, so a TLS
@@ -333,8 +336,9 @@ path (filled in, no query; only through `path()`, as ids can identify a person),
 (`errorDescription` / `errText` / `message`), `code` (`errorCode` / `errCode`),
 `trace_id` (the `Trace-Id` header; installment sends it), `retry_after`, and the raw body
 truncated to 4 KiB. `Display` shows `description` and `code` with control characters,
-line and paragraph separators, invisible marks (bidirectional, zero-width, invisible
-operators, the soft hyphen) and the backslash escaped (`\n`, `\u{202e}`, `\\`), so the
+line and paragraph separators, every Unicode `Default_Ignorable_Code_Point`
+(bidirectional and zero-width marks, the soft hyphen, variation selectors, tag
+characters...) and the backslash escaped (`\n`, `\u{202e}`, `\\`), so the
 bank's text stays one log line and an escape cannot be faked; the accessors return it as
 sent. Open Banking's spec (`2026.11.10`) sends `apiClientMessages`
 (`category`, `code`, `text`), not the Berlin Group `tppMessages`; both are read (first

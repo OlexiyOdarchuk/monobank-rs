@@ -1291,6 +1291,46 @@ fn always_retrying(url: &str) -> Transport {
 }
 
 #[tokio::test]
+async fn a_stream_the_http2_server_refused_is_sent_again() {
+    // The forced retry rule recognises h2's error by type: if reqwest moved to another h2
+    // major, the downcast would stop matching and this test would fail.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let streams = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&streams);
+    tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut connection = h2::server::handshake(tcp).await.unwrap();
+        while let Some(Ok((_request, mut respond))) = connection.accept().await {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                // RFC 9113, 8.7: refused before any processing, safe to send again.
+                respond.send_reset(h2::Reason::REFUSED_STREAM);
+                continue;
+            }
+            let answer = http::Response::builder()
+                .header("content-type", "application/json")
+                .body(())
+                .unwrap();
+            let mut body = respond.send_response(answer, false).unwrap();
+            body.send_data(bytes::Bytes::from_static(br#"{"name":"x"}"#), true)
+                .unwrap();
+        }
+    });
+    let transport = builder_macro::ClientBuilder::new()
+        .base_url(&url)
+        .retry(RetryPolicy::none())
+        .configure_reqwest_0_13(reqwest::ClientBuilder::http2_prior_knowledge)
+        .build()
+        .unwrap();
+    let response = transport
+        .execute::<ClientInfo>(ApiRequest::post("/x").json(&1).unwrap(), &token())
+        .await
+        .unwrap();
+    assert_eq!(response.body.name, "x");
+    assert_eq!(streams.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn reqwest_retries_set_by_the_user_do_not_resend_a_post() {
     // A 500: the bank may have done the work.
     let server = MockServer::start().await;

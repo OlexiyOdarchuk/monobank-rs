@@ -113,11 +113,19 @@ type Seen = Arc<Mutex<Vec<CertificateDer<'static>>>>;
 /// A TLS server on `localhost` that requires a client certificate from `client_ca` and
 /// answers every request with a valid consent status. Returns its port.
 async fn server(ca: &Ca, client_ca: &Ca) -> (u16, Seen) {
-    let mut params = params("localhost");
-    params.subject_alt_names = vec![
-        rcgen::SanType::DnsName("localhost".try_into().unwrap()),
-        rcgen::SanType::IpAddress([127, 0, 0, 1].into()),
-    ];
+    server_named(ca, client_ca, None).await
+}
+
+/// [`server`], with a certificate for `name` instead of `localhost` when given.
+async fn server_named(ca: &Ca, client_ca: &Ca, name: Option<&str>) -> (u16, Seen) {
+    let mut params = params(name.unwrap_or("localhost"));
+    params.subject_alt_names = match name {
+        Some(name) => vec![rcgen::SanType::DnsName(name.try_into().unwrap())],
+        None => vec![
+            rcgen::SanType::DnsName("localhost".try_into().unwrap()),
+            rcgen::SanType::IpAddress([127, 0, 0, 1].into()),
+        ],
+    };
     let leaf = ca.issue(params, ExtendedKeyUsagePurpose::ServerAuth);
     let provider = Arc::new(aws_lc_rs::default_provider());
     let mut roots = RootCertStore::empty();
@@ -307,6 +315,32 @@ async fn an_adjustment_cannot_turn_off_certificate_checks() {
     let err = ask(&client).await.unwrap_err();
     assert!(matches!(err, Error::Transport(_)), "{err:?}");
     // The handshake never finished, so the server saw no client certificate.
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+#[cfg_attr(
+    all(feature = "native-tls", not(feature = "rustls"), windows),
+    ignore = "native-tls alone on Windows refuses a client certificate when the client is built"
+)]
+async fn an_adjustment_cannot_turn_off_host_name_checks() {
+    let ca = Ca::new("monobank-sdk test CA");
+    let leaf = ca.issue(
+        params("monobank-sdk test TPP"),
+        ExtendedKeyUsagePurpose::ClientAuth,
+    );
+    // A trusted CA, but the server's certificate is for another name than `localhost`.
+    let (port, seen) = server_named(&ca, &ca, Some("bank.example")).await;
+    let client = Client::builder(Environment::Stage)
+        .base_url(base_url(port))
+        .identity(format!("{}{}", leaf.pem, ca.pem()), leaf.key_pem)
+        .root_certificate(ca.pem())
+        .configure_reqwest_0_13(|http| http.tls_danger_accept_invalid_hostnames(true))
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let err = ask(&client).await.unwrap_err();
+    assert!(matches!(err, Error::Transport(_)), "{err:?}");
     assert!(seen.lock().unwrap().is_empty());
 }
 
