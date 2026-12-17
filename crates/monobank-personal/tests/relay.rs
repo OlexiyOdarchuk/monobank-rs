@@ -776,8 +776,8 @@ async fn proxy_child() {
     tokio::time::sleep(Duration::from_millis(500)).await;
 }
 
-fn reqwest_client() -> monobank_personal::reqwest::Client {
-    monobank_personal::reqwest::Client::new()
+fn reqwest_client() -> reqwest::Client {
+    reqwest::Client::new()
 }
 
 /// A bank that also answers client-info with one account and one jar.
