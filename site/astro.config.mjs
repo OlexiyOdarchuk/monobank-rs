@@ -84,6 +84,11 @@ export default defineConfig({
           items: [{ autogenerate: { directory: 'guides/personal' } }],
         },
         {
+          label: 'Еквайринг',
+          translations: { en: 'Acquiring' },
+          items: [{ autogenerate: { directory: 'guides/acquiring' } }],
+        },
+        {
           label: 'Для продакшну',
           translations: { en: 'In production' },
           items: [{ autogenerate: { directory: 'solutions' } }],
