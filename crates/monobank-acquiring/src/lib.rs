@@ -159,6 +159,11 @@
 //!   server's address, retries, a client-side rate limiter, the `X-Cms` headers. Only
 //!   `build` can fail.
 //! - A client is cheap to clone and is `Send + Sync + 'static`.
+//! - A test token (from <https://api.monobank.ua/>) is declared with
+//!   [`Client::builder`]`(...).`[`mode`](ClientBuilder::mode)`(`[`Mode::Test`]`)`. The
+//!   requests do not change, but the client refuses before sending the calls that go
+//!   wrong on a test token: the split calls (one of them can switch split mode on for
+//!   the token for good) and the receipt calls. [`Mode`] has the list and the opt-out.
 //!
 //! # Errors
 //!
@@ -183,6 +188,7 @@ mod common;
 pub mod error_code;
 pub mod invoice;
 pub mod merchant;
+mod mode;
 pub mod monopay;
 pub mod order;
 pub mod poll;
@@ -201,6 +207,7 @@ pub use common::{
     CardToken, Decimal, Email, EmployeeId, Iban, InitiationKind, InvoiceId, MaskedPan,
     ParseDecimalError, PaymentType, Rrn, SaveCardData, SplitReceiverId, SubmerchantCode, WalletId,
 };
+pub use mode::Mode;
 
 pub use monobank_core::{
     ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, RateLimitContext,

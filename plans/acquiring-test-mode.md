@@ -154,8 +154,10 @@ each with steps a reader can run:
   a signed `success` to the app's own receiver.
 - **Split payments** (`#split-payments`): why the guard exists. With the bank: a second
   test token you can spare, `.allow_split_on_test_token()`, and a short program to run
-  with `MONO_ACQUIRING_TEST_TOKEN=... cargo run --example acquiring_split_live`. Without
-  the bank: a testkit test that mounts `split-receiver/list` and an invoice with split
+  with `MONO_ACQUIRING_TEST_TOKEN=... MONO_ALLOW_SPLIT=yes-switch-split-on-for-good cargo run -p monobank --features acquiring --example acquiring_split_live`
+  (the example is the facade's, and needs its `acquiring` feature; without
+  `MONO_ALLOW_SPLIT` it explains what it would do and exits with an error, decision 7).
+  Without the bank: a testkit test that mounts `split-receiver/list` and an invoice with split
   lines, then sends a signed webhook, run with `cargo test`.
 - **Receipts** (`#receipts`): a testkit mock of `GET /api/merchant/invoice/receipt`; or
   live on production: `MONO_ACQUIRING_TOKEN=... MONO_ALLOW_REFUND=yes-refund-real-money
@@ -163,8 +165,9 @@ each with steps a reader can run:
   `MONO_ACQUIRING_TOKEN=... MONO_ALLOW_REFUND=yes-refund-real-money go test
   -tags=integration -run IntegrationReceipt ./acquiring/...`). It takes a small real
   payment and refunds it; whether the bank keeps its fee on a refund is not checked. This
-  is the one live test that reads the production variable; the opt-in value is the same
-  as Go's.
+  is the one live test that moves money and the only one with the refund opt-in, whose
+  value is the same as Go's. (In Rust the read-only `live_statement_and_qr_list` also
+  reads the production variable, because the bank's split section lists `statement`.)
 
 The example and test names above are the ones issue 1 creates; the guide uses whatever
 they end up being, and the messages need no change.
@@ -186,8 +189,10 @@ the way to test and the guide link, and holds no token; with the opt-out the req
 out. A request is byte for byte the same in both modes. `Debug`
 shows the mode and no token. Laravel: each variable alone, both set, the equality check
 (message without values). Go mirrors the same table. A live `#[ignore]` test on a test
-token (`MONO_ACQUIRING_TEST_TOKEN`) runs `merchant_details` and one invoice, and never
-touches split.
+token (`MONO_ACQUIRING_TEST_TOKEN`) runs `merchant_details` and one invoice, and nothing
+else: it never touches split, and `statement` and `qr_list` are not run on a test token
+either, since the bank's own split page lists `statement` in its split section and the
+effect would be unverified and permanent. They run in a live test on the production token.
 
 ## Effort and issues
 
@@ -223,3 +228,34 @@ touches split.
 6. A refused call explains how to test it anyway and links the testing guide, with the
    wording in "Error messages"; the guide has matching sections with runnable steps in
    Ukrainian and English.
+7. (2026-12-17) The `acquiring_split_live` example switches split mode on for the token
+   for good, so it runs only with `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good`, the
+   same pattern as `MONO_ALLOW_REFUND`. Without it the example says what it would do and
+   exits with a non-zero code; it does not read the token before that.
+
+## As built in Rust (#105, 2026-12-17)
+
+What the code does where this note left room, or where it differs:
+
+- `Mode` is in `monobank-acquiring/src/mode.rs` with the guards. `Debug` of the client and
+  the builder prints `mode: Test` (the derived form); each call runs in a
+  `monobank.acquiring` span with `mode = test` or `production`, the parent of the
+  transport's `monobank.request` span (so `monobank-core` did not change).
+- The guards run first, before any check of the arguments. A blank split receiver id on a
+  basket line counts as a split line (it would be sent).
+- `sync_payment` is not guarded in Rust: `SyncPaymentRequest` has no basket, so it cannot
+  carry a split receiver. go-monobank-sdk's `SyncPayment` takes a `MerchantPaymInfo` and is
+  guarded there. `cancel_invoice` and `finalize_invoice` with split `items` are not guarded
+  in either SDK: they act on an invoice that exists.
+- The guards fail closed: they refuse on any mode that is not `Production`, so a mode added
+  later is guarded until a change says otherwise (as in Go).
+- Live tests: `live_merchant_details_and_pubkey` and `live_invoice_create_status_remove`
+  read `MONO_ACQUIRING_TEST_TOKEN` (the invoice has a basket without a split line) and
+  nothing else runs on a test token. `live_statement_and_qr_list` (read only) and
+  `live_receipt` read `MONO_ACQUIRING_TOKEN` with a `Mode::Production` client;
+  `live_receipt` also needs `MONO_ALLOW_REFUND`. Run the test-token pair by name:
+  `-- --ignored live_merchant_details_and_pubkey live_invoice_create_status_remove`.
+  `live_receipt` writes the payment page to the stderr handle, which the test harness does
+  not hold back, so it needs no `--nocapture` (Go's needs `-v`).
+- The example is the facade's `acquiring_split_live`; its consent check
+  (`MONO_ALLOW_SPLIT`) has unit tests, which show the token is not read without it.

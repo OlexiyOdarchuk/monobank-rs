@@ -1456,6 +1456,11 @@ impl Client {
     /// were reported in the developer chat; noted 2026-12-17). Call it from a host the
     /// bank accepts.
     ///
+    /// A client in [`Mode::Test`](crate::Mode::Test) refuses this call when a line of
+    /// the basket has a split receiver, unless it opted out with
+    /// [`allow_split_on_test_token`](crate::ClientBuilder::allow_split_on_test_token);
+    /// see [`Mode`](crate::Mode).
+    ///
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST` or `1001` (a field is
@@ -1464,7 +1469,8 @@ impl Client {
     ///   found); 429 `TMR`; 500 `INTERNAL_ERROR`. [`error_code`](crate::error_code) has
     ///   the codes.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token cannot be
-    ///   sent; nothing was sent.
+    ///   sent, or the client is in test mode and the basket has a split receiver;
+    ///   nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the invoice may
     ///   exist.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -1489,6 +1495,7 @@ impl Client {
     #[doc(alias = "/api/merchant/invoice/create")]
     #[doc(alias = "create")]
     pub async fn create_invoice(&self, request: &InvoiceRequest) -> Result<CreatedInvoice> {
+        self.guard_split_lines("create_invoice", request.merchant_paym_info.as_ref())?;
         let api = self.with_cms(ApiRequest::post(CREATE).json(request)?);
         self.send(api).await
     }
@@ -1623,13 +1630,19 @@ impl Client {
     /// [`tds_url`](PaymentResult::tds_url), send the buyer there for 3-D Secure. Sends
     /// the CMS headers if the client has them. Not retried: a repeat could charge twice.
     ///
+    /// A client in [`Mode::Test`](crate::Mode::Test) refuses this call when a line of
+    /// the basket has a split receiver, unless it opted out with
+    /// [`allow_split_on_test_token`](crate::ClientBuilder::allow_split_on_test_token);
+    /// see [`Mode`](crate::Mode).
+    ///
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`,
     ///   `INVALID_MERCHANT_PAYM_INFO`; 403 `FORBIDDEN`; 429 `TMR`; 500
     ///   `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is 0 or
-    ///   less, or the token cannot be sent; nothing was sent.
+    ///   less, the token cannot be sent, or the client is in test mode and the basket
+    ///   has a split receiver; nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the card may have
     ///   been charged.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -1638,6 +1651,7 @@ impl Client {
     ///   moved; do not repeat, read the status.
     #[doc(alias = "/api/merchant/invoice/payment-direct")]
     pub async fn payment_direct(&self, request: &DirectPaymentRequest) -> Result<PaymentResult> {
+        self.guard_split_lines("payment_direct", request.merchant_paym_info.as_ref())?;
         require_positive(request.amount.minor(), "the amount must be positive")?;
         let body = DirectPaymentBody {
             amount: request.amount.minor(),
@@ -1668,6 +1682,9 @@ impl Client {
     /// The bank grants access through its support, to merchants with the needed
     /// certificates. Sends the CMS headers if the client has them. Not retried.
     ///
+    /// A client in [`Mode::Test`](crate::Mode::Test) does not refuse this call: its
+    /// request has no basket, so it cannot name a split receiver.
+    ///
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
@@ -1692,21 +1709,23 @@ impl Client {
     /// `GET /api/merchant/invoice/receipt?invoiceId=...`.
     /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/ia/get--api--merchant--invoice--receipt).
     ///
-    /// Does not work with a test token (go-monobank-sdk, from the docs). Retried after a
-    /// temporary failure (it only reads). To have the bank e-mail it to the buyer too,
-    /// use [`send_receipt`](Self::send_receipt).
+    /// Does not work with a test token (monobank's docs), so a client in
+    /// [`Mode::Test`](crate::Mode::Test) refuses it, with no opt-out; see
+    /// [`Mode`](crate::Mode). Retried after a temporary failure (it only reads). To have
+    /// the bank e-mail it to the buyer too, use [`send_receipt`](Self::send_receipt).
     ///
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 404
     ///   `NOT_FOUND` (no such invoice); 429 `TMR`; 500 `INTERNAL_ERROR`.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `invoice` is blank;
-    ///   nothing was sent.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `invoice` is blank, or
+    ///   the client is in test mode; nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/invoice/receipt")]
     pub async fn receipt(&self, invoice: &InvoiceId) -> Result<Receipt> {
+        self.guard_receipt("receipt")?;
         require_id(invoice.as_str(), "the invoice id is empty")?;
         let api = ApiRequest::get(RECEIPT).query("invoiceId", invoice.as_str());
         self.send(api).await
@@ -1719,7 +1738,8 @@ impl Client {
     ///
     /// **Not retried**, although a `GET`: if the bank sent the mail and the answer was
     /// lost, a repeat would mail the buyer again. The address goes in the query string,
-    /// which the SDK never writes to logs or errors.
+    /// which the SDK never writes to logs or errors. A client in
+    /// [`Mode::Test`](crate::Mode::Test) refuses it, as [`receipt`](Self::receipt).
     ///
     /// # Errors
     ///
@@ -1727,6 +1747,7 @@ impl Client {
     /// for a blank `email`.
     #[doc(alias = "/api/merchant/invoice/receipt")]
     pub async fn send_receipt(&self, invoice: &InvoiceId, email: &Email) -> Result<Receipt> {
+        self.guard_receipt("send_receipt")?;
         require_id(invoice.as_str(), "the invoice id is empty")?;
         require_id(email.as_str(), "the e-mail address is empty")?;
         let api = ApiRequest::get(RECEIPT)
