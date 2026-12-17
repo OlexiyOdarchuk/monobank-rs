@@ -161,7 +161,7 @@ each with steps a reader can run:
   lines, then sends a signed webhook, run with `cargo test`.
 - **Receipts** (`#receipts`): a testkit mock of `GET /api/merchant/invoice/receipt`; or
   live on production: `MONO_ACQUIRING_TOKEN=... MONO_ALLOW_REFUND=yes-refund-real-money
-  cargo test -p monobank-acquiring --all-features -- --ignored live_receipt` (Go:
+  cargo test -p monobank-acquiring --all-features --test live -- --ignored live_receipt` (Go:
   `MONO_ACQUIRING_TOKEN=... MONO_ALLOW_REFUND=yes-refund-real-money go test
   -tags=integration -run IntegrationReceipt ./acquiring/...`). It takes a small real
   payment and refunds it; whether the bank keeps its fee on a refund is not checked. This

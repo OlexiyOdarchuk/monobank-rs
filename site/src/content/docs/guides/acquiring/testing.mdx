@@ -189,7 +189,7 @@ MONO_ACQUIRING_TEST_TOKEN=... MONO_ALLOW_SPLIT=yes-switch-split-on-for-good \
 
 ```sh
 MONO_ACQUIRING_TOKEN=... MONO_ALLOW_REFUND=yes-refund-real-money \
-    cargo test -p monobank-acquiring --all-features -- --ignored live_receipt
+    cargo test -p monobank-acquiring --all-features --test live -- --ignored live_receipt
 ```
 
 **Це рухає справжні гроші.** Це єдиний живий тест, який так робить, тож він запускається

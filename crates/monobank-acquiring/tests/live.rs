@@ -25,7 +25,8 @@
 //! MONO_ACQUIRING_TOKEN=... cargo test -p monobank-acquiring --all-features \
 //!     --test live -- --ignored live_statement_and_qr_list
 //! MONO_ACQUIRING_TOKEN=... MONO_ALLOW_REFUND=yes-refund-real-money \
-//!     cargo test -p monobank-acquiring --all-features -- --ignored live_receipt
+//!     cargo test -p monobank-acquiring --all-features \
+//!     --test live -- --ignored live_receipt
 //! ```
 
 #![allow(

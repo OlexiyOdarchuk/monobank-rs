@@ -179,7 +179,7 @@ the payment. An invoice that nobody paid is removed. Run it from a clone of the 
 
 ```sh
 MONO_ACQUIRING_TOKEN=... MONO_ALLOW_REFUND=yes-refund-real-money \
-    cargo test -p monobank-acquiring --all-features -- --ignored live_receipt
+    cargo test -p monobank-acquiring --all-features --test live -- --ignored live_receipt
 ```
 
 **This moves real money.** It is the one live test that does, so it runs only with
