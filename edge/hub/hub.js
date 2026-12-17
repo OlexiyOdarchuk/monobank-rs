@@ -35,20 +35,19 @@ for (const button of document.querySelectorAll('.copy')) {
   });
 }
 
-// The theme switch. hub.css keeps its place in the header but hides it; it is shown here,
-// after it holds the saved choice and listens for a change, so it is never a control that
-// does nothing (this script is deferred, and may be slow or fail). theme.js applies the
-// choice and keeps it where the docs read it.
-const theme = document.querySelector('#theme');
-if (theme && window.monoTheme) {
-  const show = () => {
-    theme.value = window.monoTheme.get();
+// The theme button. hub.css keeps its place in the header but hides it; it is shown here,
+// after it names its action and listens for a click, so it is never a control that does
+// nothing (this script is deferred, and may be slow or fail). theme.js owns the theme: it
+// applies the click and keeps the choice where the docs read it. The icon follows
+// data-theme in CSS; the label names the action, so it is kept in step with the same
+// attribute, whoever changes it (a click, the system theme, another tab).
+const toggle = document.querySelector('#theme-toggle');
+if (toggle && window.monoTheme) {
+  const name = () => {
+    toggle.setAttribute('aria-label', window.monoTheme.get() === 'dark' ? toggle.dataset.toLight : toggle.dataset.toDark);
   };
-  show();
-  theme.addEventListener('change', () => window.monoTheme.set(theme.value));
-  // The choice was changed in another tab, or this page came back from the docs (the
-  // browser kept it in memory) after a change there.
-  addEventListener('storage', show);
-  addEventListener('pageshow', show);
-  theme.closest('.theme')?.classList.add('ready');
+  name();
+  toggle.addEventListener('click', () => window.monoTheme.toggle());
+  new MutationObserver(name).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  toggle.classList.add('ready');
 }

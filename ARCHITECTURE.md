@@ -986,13 +986,17 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   as GitHub Pages says;
   upstream requests carry no query, `Range` or conditional headers, so the edge caches whole
   responses only and a random query cannot bypass it.
-- The hub has a theme switch (Auto, Light, Dark) like the docs'. `edge/hub/theme.js`, a
-  blocking script of the page's own origin, applies it before the first paint, so the CSP
-  stays as it is. The choice is kept in `localStorage` under Starlight's key
-  `starlight-theme` (`light`, `dark`, or an empty string for Auto) and `data-theme` on
+- The hub has a theme button like the docs': one round button in the header that shows
+  a sun on the light theme and a moon on the dark one, and a click switches to the other
+  theme (maintainer, 2026-12-17; there is no menu and no "Auto" entry). `edge/hub/theme.js`, a
+  blocking script of the page's own origin, applies the theme before the first paint, so
+  the CSP stays as it is. The choice is kept in `localStorage` under Starlight's key
+  `starlight-theme` (`light` or `dark`; an empty string or nothing means follow the system,
+  and the page follows the system as it changes until a click) and `data-theme` on
   `<html>` holds the resolved theme, so a choice made on the hub also applies under `/rust/`
-  and the other way round. Without script the page follows the system theme and offers no
-  switch; with it, the select keeps its place in the header but is shown only once `hub.js`
+  and the other way round. The docs' `site/theme/ThemeToggle.astro` replaces Starlight's
+  `ThemeSelect` with the same button and the same rules. Without script the page follows the
+  system theme and offers no button; with it, the button keeps its place in the header but is shown only once `hub.js`
   has wired it. The favicons
   tell the three places apart (maintainer, 2026-12-17): the hub shows the passing picture
   (Ferris, the card, the gopher; `assets/brand/passing-air-favicon.svg`, the black card in

@@ -14,8 +14,8 @@ const hub = join(edge, 'hub');
 const svg = readFileSync(join(edge, '..', 'assets', 'brand', 'passing-air-bare.svg'), 'utf8').trim();
 
 const pages = [
-  { file: 'index.html', lang: 'uk', url: 'https://monobank.ishawyha.dev/', og: 'og-pair-uk.png', docs: '', unofficial: 'Неофіційні SDK, не пов’язані з monobank.', theme: ['Тема сторінки', 'Авто', 'Світла', 'Темна'] },
-  { file: 'en/index.html', lang: 'en', url: 'https://monobank.ishawyha.dev/en/', og: 'og-pair-en.png', docs: 'en/', unofficial: 'Unofficial, not affiliated with monobank.', theme: ['Page theme', 'Auto', 'Light', 'Dark'] },
+  { file: 'index.html', lang: 'uk', url: 'https://monobank.ishawyha.dev/', og: 'og-pair-uk.png', docs: '', unofficial: 'Неофіційні SDK, не пов’язані з monobank.', toggle: { dark: 'Увімкнути темну тему', light: 'Увімкнути світлу тему' } },
+  { file: 'en/index.html', lang: 'en', url: 'https://monobank.ishawyha.dev/en/', og: 'og-pair-en.png', docs: 'en/', unofficial: 'Unofficial, not affiliated with monobank.', toggle: { dark: 'Switch to dark theme', light: 'Switch to light theme' } },
 ];
 
 const attr = (html, re) => {
@@ -136,19 +136,29 @@ for (const p of pages) {
       }
     });
 
-    test('the theme switch: a labelled select next to the language switch, three choices, shown by script only', () => {
-      const [label, auto, light, dark] = p.theme;
-      assert.ok(html.includes(`<label class="visually-hidden" for="theme">${label}</label>`), 'the select needs an accessible name');
-      const select = attr(html, /<select id="theme"[^>]*>([\s\S]*?)<\/select>/);
-      assert.deepEqual(
-        [...select.matchAll(/<option value="([^"]+)">([^<]+)<\/option>/g)].map((m) => [m[1], m[2]]),
-        [['auto', auto], ['light', light], ['dark', dark]],
-      );
+    test('the theme button: one real button next to the language switch, named by its action in the page language, shown by script only', () => {
+      const tag = attr(html, /(<button type="button" class="theme-toggle"[^>]*>)/);
+      assert.ok(tag, 'a <button type="button" class="theme-toggle"> is missing');
+      assert.equal(attr(tag, / id="([^"]+)"/), 'theme-toggle');
+      // The name is the action, not the state: the label of the other theme than the one shown.
+      assert.equal(attr(tag, / data-to-dark="([^"]+)"/), p.toggle.dark);
+      assert.equal(attr(tag, / data-to-light="([^"]+)"/), p.toggle.light);
+      assert.equal(attr(tag, / aria-label="([^"]+)"/), p.toggle.dark, 'before hub.js names it, the markup has the label for the light theme');
+      assert.doesNotMatch(tag, /aria-pressed|\btitle=/, 'a button that names its action is not a toggle with a state');
+      // The icons: the sun and the moon, inline, 20px, in the colour of the text, hidden from
+      // assistive technology (the button has its name). No emoji, no image file.
+      const button = attr(html, /<button type="button" class="theme-toggle"[^>]*>([\s\S]*?)<\/button>/);
+      assert.deepEqual([...button.matchAll(/<svg class="(sun|moon)" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">/g)].map((m) => m[1]), ['sun', 'moon']);
+      assert.doesNotMatch(button.replace(/<svg[\s\S]*?<\/svg>/g, ''), /\S/, 'no visible text, no emoji: the icons only');
+      assert.doesNotMatch(button, /<(?:img|use)\b|https?:/);
+      assert.ok(button.includes('stroke="currentColor"') && !/#[0-9a-f]{3,6}\b|rgb/i.test(button), 'currentColor only');
       // The same pill row as the language switch: right after it, before the GitHub link.
-      assert.match(html, /<\/nav>\s*<div class="theme">[\s\S]*?<\/select>\s*<\/div>\s*<a class="github"/);
+      assert.match(html, /<\/nav>\s*<button type="button" class="theme-toggle"[\s\S]*?<\/button>\s*<a class="github"/);
       // Not hidden by an attribute that script would have to remove (that would move the
       // header when it goes): hub.css keeps its place once theme.js has run, hub.js reveals it.
-      assert.doesNotMatch(html, /<div class="theme"[^>]*(?: hidden|\bready\b)/);
+      assert.doesNotMatch(tag, / hidden|\bready\b/);
+      // The select of the earlier switch is gone.
+      assert.doesNotMatch(html, /<select|<option|<label|class="theme"/);
     });
 
     test('theme.js is a blocking script of this origin in <head>, after the theme-color tags', () => {
@@ -161,6 +171,8 @@ for (const p of pages) {
       assert.ok(existsSync(join(hub, 'theme.js')));
       // The only inline script is data (JSON-LD), which the browser does not run.
       assert.deepEqual([...html.matchAll(/<script(?![^>]*\bsrc=)([^>]*)>/g)].map((m) => m[1].trim()), ['type="application/ld+json"']);
+      // The page's code is two files of its own origin (the Worker's CSP lets them run as it is).
+      assert.deepEqual([...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]), ['/theme.js', '/hub.js']);
     });
 
     test('the header icons are plain images, one per theme, not a <picture> with media sources', () => {
@@ -277,35 +289,53 @@ describe('hub/theme.js', () => {
 
   test('reads and writes the key and values Starlight uses, so the docs share the choice', () => {
     // Starlight (ThemeSelect.astro, ThemeProvider.astro): key `starlight-theme`; 'light' or
-    // 'dark'; "auto" is an empty string (it never writes the word, and its head script would
-    // read the word as dark); data-theme on <html> is the resolved 'light' or 'dark'.
+    // 'dark'; "follow the system" is an empty string or nothing (it never writes the word
+    // "auto", and its head script would read the word as dark); data-theme on <html> is the
+    // resolved 'light' or 'dark'.
     assert.equal(load({ stored: '', system: 'light' }).root.dataset.theme, 'light');
     assert.equal(load({ stored: 'auto', system: 'light' }).root.dataset.theme, 'light');
     assert.equal(load({ stored: 'nonsense', system: 'light' }).root.dataset.theme, 'light');
     const page = load({ system: 'dark' });
-    page.sandbox.monoTheme.set('light');
+    assert.equal(page.sandbox.monoTheme.get(), 'dark');
+    assert.equal(page.store.has('starlight-theme'), false, 'nothing is written before a click');
+    page.sandbox.monoTheme.toggle();
     assert.equal(page.store.get('starlight-theme'), 'light');
     assert.equal(page.root.dataset.theme, 'light');
-    page.sandbox.monoTheme.set('dark');
-    assert.equal(page.store.get('starlight-theme'), 'dark');
-    page.sandbox.monoTheme.set('auto');
-    assert.equal(page.store.get('starlight-theme'), '');
-    assert.equal(page.root.dataset.theme, 'dark', 'auto follows the system, which is dark here');
-    assert.equal(page.sandbox.monoTheme.get(), 'auto');
-    page.sandbox.monoTheme.set('light');
     assert.equal(page.sandbox.monoTheme.get(), 'light');
+    page.sandbox.monoTheme.toggle();
+    assert.equal(page.store.get('starlight-theme'), 'dark');
+    assert.equal(page.root.dataset.theme, 'dark');
   });
 
-  test('"auto" follows the system as it changes, an explicit choice does not', () => {
-    const auto = load({ system: 'dark' });
-    auto.sandbox.system = 'light';
-    assert.deepEqual(auto.listeners.media.map(([type]) => type), ['change']);
-    for (const [, fn] of auto.listeners.media) fn();
-    assert.equal(auto.root.dataset.theme, 'light');
+  test('a click switches to the other theme and stores it, even when that is the system theme', () => {
+    for (const [stored, system, next] of [[undefined, 'light', 'dark'], [undefined, 'dark', 'light'], ['', 'dark', 'light'], ['light', 'light', 'dark'], ['dark', 'light', 'light']]) {
+      const page = load({ stored, system });
+      page.sandbox.monoTheme.toggle();
+      assert.equal(page.root.dataset.theme, next, `${stored} on a ${system} system`);
+      assert.equal(page.store.get('starlight-theme'), next, 'an explicit choice, not "follow the system"');
+    }
+  });
+
+  test('while nothing is stored the page follows the system as it changes; after a click it does not', () => {
+    for (const stored of [undefined, '']) {
+      const auto = load({ stored, system: 'dark' });
+      auto.sandbox.system = 'light';
+      assert.deepEqual(auto.listeners.media.map(([type]) => type), ['change']);
+      for (const [, fn] of auto.listeners.media) fn();
+      assert.equal(auto.root.dataset.theme, 'light');
+    }
     const fixed = load({ stored: 'dark', system: 'dark' });
     fixed.sandbox.system = 'light';
     for (const [, fn] of fixed.listeners.media) fn();
     assert.equal(fixed.root.dataset.theme, 'dark');
+    const clicked = load({ system: 'dark' });
+    clicked.sandbox.monoTheme.toggle();
+    clicked.sandbox.system = 'light';
+    for (const [, fn] of clicked.listeners.media) fn();
+    assert.equal(clicked.root.dataset.theme, 'light');
+    clicked.sandbox.system = 'dark';
+    for (const [, fn] of clicked.listeners.media) fn();
+    assert.equal(clicked.root.dataset.theme, 'light', 'the click holds against the system');
   });
 
   test('a choice made in the docs or another tab is picked up', () => {
@@ -321,39 +351,42 @@ describe('hub/theme.js', () => {
   test('the theme-color tags follow the page, not only the system', () => {
     const page = load({ stored: 'light', system: 'dark' });
     assert.deepEqual(page.metas.map((m) => m.content), ['#fbf9f5', '#fbf9f5']);
-    page.sandbox.monoTheme.set('dark');
+    page.sandbox.monoTheme.toggle();
     assert.deepEqual(page.metas.map((m) => m.content), ['#141619', '#141619']);
     // The two colours are the page's --bg in each theme.
     assert.equal(rule(':root').find(([n]) => n === '--bg')[1], '#fbf9f5');
     assert.equal(rule(":root[data-theme='dark']").find(([n]) => n === '--bg')[1], '#141619');
   });
 
-  test('blocked storage does not break it: the system theme, and a choice that holds for the page', () => {
+  test('blocked storage does not break it: the system theme, and a click that holds for the page', () => {
     const page = load({ blocked: true, system: 'light' });
     assert.equal(page.root.dataset.theme, 'light');
-    page.sandbox.monoTheme.set('dark');
+    page.sandbox.monoTheme.toggle();
     assert.equal(page.root.dataset.theme, 'dark');
     assert.equal(page.sandbox.monoTheme.get(), 'dark');
-    page.sandbox.monoTheme.set('auto');
-    assert.equal(page.root.dataset.theme, 'light', 'auto is a choice too');
-    assert.equal(page.sandbox.monoTheme.get(), 'auto');
+    page.sandbox.monoTheme.toggle();
+    assert.equal(page.root.dataset.theme, 'light', 'and back');
+    page.sandbox.system = 'dark';
+    for (const [, fn] of page.listeners.media) fn();
+    assert.equal(page.root.dataset.theme, 'light', 'the click holds against the system');
   });
 
-  test('when only saving fails, the choice still holds for the page over what was saved before', () => {
+  test('when only saving fails, the click still holds for the page over what was saved before', () => {
     const page = load({ stored: 'light', system: 'light', blocked: 'write' });
     assert.equal(page.root.dataset.theme, 'light');
-    page.sandbox.monoTheme.set('dark');
+    page.sandbox.monoTheme.toggle();
     assert.equal(page.root.dataset.theme, 'dark');
     assert.equal(page.sandbox.monoTheme.get(), 'dark');
     assert.equal(page.store.get('starlight-theme'), 'light', 'nothing was written');
     // A later change of the system theme or a pageshow re-reads the choice, and it stays.
-    page.sandbox.system = 'dark';
+    page.sandbox.system = 'light';
     for (const [, fn] of page.listeners.media) fn();
     for (const fn of page.listeners.window.pageshow) fn({});
     assert.equal(page.root.dataset.theme, 'dark');
-    page.sandbox.monoTheme.set('auto');
-    assert.equal(page.sandbox.monoTheme.get(), 'auto');
-    assert.equal(page.root.dataset.theme, 'dark', 'auto follows the system, which is dark now');
+    page.sandbox.monoTheme.toggle();
+    assert.equal(page.root.dataset.theme, 'light');
+    for (const fn of page.listeners.window.pageshow) fn({});
+    assert.equal(page.root.dataset.theme, 'light');
   });
 
   test('is small, and the Worker\'s CSP lets a script of this origin run (it is not loosened)', async () => {
@@ -368,67 +401,88 @@ describe('hub/theme.js', () => {
   });
 });
 
-describe('hub/hub.js: the theme select', () => {
-  // Runs the script against a stub of the page: no copy buttons, the select and its box.
-  function load({ monoTheme, select = true } = {}) {
+describe('hub/hub.js: the theme button', () => {
+  // Runs the script against a stub of the page: no copy buttons, the theme button, <html>
+  // with the theme theme.js has set, and the watcher of data-theme. `monoTheme: false` is a
+  // page where theme.js failed to load.
+  function load({ theme = 'light', monoTheme, button = true } = {}) {
     const log = [];
-    const box = { classList: { add: (name) => log.push(`box.${name}`) } };
     const field = {
-      value: '',
-      closest: (q) => (q === '.theme' ? box : null),
-      addEventListener: (type, fn) => {
-        log.push(`select.${type}`);
-        field.handlers[type] = fn;
-      },
+      dataset: { toDark: 'to dark', toLight: 'to light' },
+      attributes: {},
       handlers: {},
+      setAttribute(name, value) {
+        this.attributes[name] = value;
+        log.push(`${name}=${value}`);
+      },
+      classList: { add: (name) => log.push(`button.${name}`) },
+      addEventListener(type, fn) {
+        log.push(`button.${type}`);
+        this.handlers[type] = fn;
+      },
     };
-    const listeners = {};
+    const root = { dataset: { theme } };
+    const watchers = [];
+    const toggles = [];
     const sandbox = {
       document: {
+        documentElement: root,
         querySelectorAll: () => [],
-        querySelector: (q) => (q === '#theme' && select ? field : null),
+        querySelector: (q) => (q === '#theme-toggle' && button ? field : null),
       },
-      addEventListener: (type, fn) => {
-        log.push(`window.${type}`);
-        (listeners[type] ??= []).push(fn);
+      MutationObserver: class {
+        constructor(fn) {
+          this.fn = fn;
+          watchers.push(this);
+        }
+        observe(target, options) {
+          this.target = target;
+          this.options = options;
+          log.push('observe');
+        }
       },
-      monoTheme,
+      // theme.js owns the theme; this stands in for it.
+      monoTheme: monoTheme === false ? undefined : { get: () => root.dataset.theme, toggle: () => toggles.push('toggle') },
     };
     sandbox.window = sandbox;
     vm.runInNewContext(readHub('hub.js'), sandbox);
-    return { log, field, listeners };
+    return { log, field, root, watchers, toggles };
   }
 
-  const stub = (saved) => {
-    const sets = [];
-    return { sets, get: () => saved.value, set: (v) => { sets.push(v); saved.value = v; } };
-  };
+  test('names the action, not the state: the label of the other theme, in the page\'s language', () => {
+    assert.equal(load({ theme: 'light' }).field.attributes['aria-label'], 'to dark');
+    assert.equal(load({ theme: 'dark' }).field.attributes['aria-label'], 'to light');
+  });
 
-  test('shows the saved choice, listens, and only then reveals the select', () => {
-    const saved = { value: 'dark' };
-    const page = load({ monoTheme: stub(saved) });
-    assert.equal(page.field.value, 'dark');
-    assert.ok(page.log.includes('box.ready'));
-    for (const step of ['select.change', 'window.storage', 'window.pageshow']) {
-      assert.ok(page.log.indexOf(step) !== -1 && page.log.indexOf(step) < page.log.indexOf('box.ready'), `${step} comes before the reveal`);
+  test('keeps the label in step with data-theme, whoever changes it, and reveals the button only once it is wired', () => {
+    const page = load({ theme: 'light' });
+    assert.equal(page.watchers.length, 1);
+    assert.equal(JSON.stringify(page.watchers[0].options), '{"attributes":true,"attributeFilter":["data-theme"]}');
+    assert.equal(page.watchers[0].target, page.root, 'the watcher is on <html>');
+    // The system theme changed, or another tab saved a choice: only the attribute moves.
+    page.root.dataset.theme = 'dark';
+    page.watchers[0].fn();
+    assert.equal(page.field.attributes['aria-label'], 'to light');
+    page.root.dataset.theme = 'light';
+    page.watchers[0].fn();
+    assert.equal(page.field.attributes['aria-label'], 'to dark');
+    const ready = page.log.indexOf('button.ready');
+    assert.notEqual(ready, -1);
+    for (const step of ['aria-label=to dark', 'button.click', 'observe']) {
+      assert.ok(page.log.indexOf(step) !== -1 && page.log.indexOf(step) < ready, `${step} comes before the reveal`);
     }
   });
 
-  test('a change saves the choice through theme.js; a change made elsewhere updates the select', () => {
-    const saved = { value: 'auto' };
-    const theme = stub(saved);
-    const page = load({ monoTheme: theme });
-    page.field.value = 'light';
-    page.field.handlers.change();
-    assert.deepEqual(theme.sets, ['light']);
-    saved.value = 'dark';
-    for (const fn of [...page.listeners.storage, ...page.listeners.pageshow]) fn({});
-    assert.equal(page.field.value, 'dark');
+  test('a click asks theme.js for the other theme; this script saves nothing itself', () => {
+    const page = load();
+    page.field.handlers.click();
+    assert.deepEqual(page.toggles, ['toggle']);
+    assert.ok(!page.log.some((entry) => entry.startsWith('aria-pressed')), 'no aria-pressed');
   });
 
-  test('without theme.js (it failed to load) or without the select, nothing is revealed', () => {
-    assert.deepEqual(load({ monoTheme: undefined }).log, []);
-    assert.deepEqual(load({ monoTheme: stub({ value: 'auto' }), select: false }).log, []);
+  test('without theme.js (it failed to load) or without the button, nothing is revealed', () => {
+    assert.deepEqual(load({ monoTheme: false }).log, []);
+    assert.deepEqual(load({ button: false }).log, []);
   });
 });
 
@@ -472,15 +526,39 @@ describe('hub/hub.css themes', () => {
     assert.match(css, /:root\[data-theme='dark'\] \.couriers \.on-dark \{\s*display: block;/);
   });
 
-  test('the select has its place once theme.js has run, and is seen only once hub.js has wired it', () => {
+  test('the theme button has its place once theme.js has run, and is seen only once hub.js has wired it', () => {
     const value = (selector, name) => rule(selector).find(([n]) => n === name)?.[1];
     // No script: nothing is offered. Script: the place is kept but invisible, so the header
-    // does not shift when the select appears, and a select that does nothing is never seen.
-    assert.equal(value('.theme', 'display'), 'none');
-    assert.equal(value(':root[data-theme] .theme', 'display'), 'inline-flex');
-    assert.equal(value(':root[data-theme] .theme', 'visibility'), 'hidden');
-    assert.equal(value(':root[data-theme] .theme.ready', 'visibility'), 'visible');
-    assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ''), /\.theme\.ready\s*\{[^}]*display/, 'showing it must not move anything');
+    // does not shift when the button appears, and a button that does nothing is never seen.
+    assert.equal(value('.theme-toggle', 'display'), 'none');
+    assert.equal(value(':root[data-theme] .theme-toggle', 'display'), 'inline-flex');
+    assert.equal(value(':root[data-theme] .theme-toggle', 'visibility'), 'hidden');
+    assert.equal(value(':root[data-theme] .theme-toggle.ready', 'visibility'), 'visible');
+    assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ''), /\.theme-toggle\.ready\s*\{[^}]*display/, 'showing it must not move anything');
+    assert.doesNotMatch(css, /\.theme\b(?!-)|\.theme select|\.theme option/, 'the select\'s rules are gone');
+  });
+
+  test('the theme button: a 40px round target, a 20px icon in the text colour, the sun on the light page and the moon on the dark one, a visible focus ring', () => {
+    const value = (selector, name) => rule(selector).find(([n]) => n === name)?.[1];
+    // At least 40 x 40 CSS pixels, the height of the language switch next to it.
+    assert.equal(value('.theme-toggle', 'width'), '2.5rem');
+    assert.equal(value('.theme-toggle', 'height'), '2.5rem');
+    assert.equal(value('.theme-toggle', 'border-radius'), '999px');
+    // The icon's 20px, and its colour is the secondary text token on the pill's fill, which
+    // the contrast test below holds to 4.5:1 in both themes (3:1 is all an icon needs).
+    assert.equal(value('.theme-toggle svg', 'width'), '1.25rem');
+    assert.equal(value('.theme-toggle svg', 'height'), '1.25rem');
+    assert.equal(value('.theme-toggle svg', 'fill'), 'currentColor');
+    assert.equal(value('.theme-toggle', 'color'), 'var(--text-soft)');
+    assert.equal(value('.theme-toggle', 'background'), 'var(--bg-raised)');
+    assert.equal(value('.theme-toggle:hover', 'color'), 'var(--text-strong)');
+    // The icon shows the theme on the page; JS does not choose it, so there is no flash.
+    assert.match(css, /\.theme-toggle \.moon,\s*:root\[data-theme='dark'\] \.theme-toggle \.sun \{\s*display: none;/);
+    assert.equal(value(":root[data-theme='dark'] .theme-toggle .moon", 'display'), 'block');
+    // The ring is the page's own (2px, the strongest text colour, off the edge); no rule of
+    // the button removes it.
+    assert.equal(value(':focus-visible', 'outline'), '2px solid var(--text-strong)');
+    assert.doesNotMatch(css, /\.theme-toggle[^{]*\{[^}]*outline/);
   });
 
   // WCAG 2.x contrast of two opaque hex colours.
@@ -561,7 +639,20 @@ describe('hub/404.html', () => {
     assert.deepEqual([...html.matchAll(/<script(?![^>]*\bsrc=)/g)], []);
     assert.ok(html.includes('<link rel="preload" href="/fonts/Geologica-wght400-600.woff2" as="font" type="font/woff2" crossorigin>'));
     assert.match(html, /<p class="lead" lang="en">Page not found\./);
+    // The two files of the page's own origin, as on the start pages (the Worker's CSP is not loosened).
+    assert.deepEqual([...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]), ['/theme.js', '/hub.js']);
     assert.doesNotMatch(html, /<(?:script|img|iframe)[^>]+src="(?:https?:)?\/\//);
+  });
+
+  test('has the theme button too, in the page\'s language (Ukrainian), in the header after the name', () => {
+    const tag = attr(html, /(<button type="button" class="theme-toggle"[^>]*>)/);
+    assert.ok(tag, 'the button is missing');
+    assert.equal(attr(tag, / id="([^"]+)"/), 'theme-toggle');
+    assert.equal(attr(tag, / aria-label="([^"]+)"/), 'Увімкнути темну тему');
+    assert.equal(attr(tag, / data-to-dark="([^"]+)"/), 'Увімкнути темну тему');
+    assert.equal(attr(tag, / data-to-light="([^"]+)"/), 'Увімкнути світлу тему');
+    assert.match(html, /<a class="mark" href="\/">monobank SDK<\/a>\s*<div class="tools">\s*<button type="button" class="theme-toggle"[\s\S]*?<\/button>\s*<\/div>\s*<\/header>/);
+    assert.deepEqual([...html.matchAll(/<svg class="(sun|moon)"/g)].map((m) => m[1]), ['sun', 'moon']);
   });
 });
 
