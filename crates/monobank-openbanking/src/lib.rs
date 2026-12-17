@@ -121,13 +121,13 @@
 //!
 //! # Features
 //!
-//! - `rustls` (default): TLS through rustls. The key may be PKCS#8, SEC1 (EC) or
-//!   PKCS#1 (RSA).
-//! - `native-tls`: TLS through the platform's library, used whenever it is on, also
-//!   next to `rustls`. The key must be PKCS#8. On macOS it must be RSA, and the test
-//!   desk issues ECDSA certificates; on Windows schannel refuses a client certificate
-//!   given as PEM at the handshake ([`Error::Transport`]). For Open Banking on macOS
-//!   and Windows use `rustls` and leave `native-tls` off.
+//! - `rustls` (default): TLS through rustls. Whenever it is compiled in, a client with
+//!   a certificate uses it, also next to `native-tls` (other clients of the build keep
+//!   native-tls). The key may be PKCS#8, SEC1 (EC) or PKCS#1 (RSA).
+//! - `native-tls` alone: the platform's TLS. The key must be PKCS#8, and on macOS RSA
+//!   (the test desk issues ECDSA certificates). On Windows schannel cannot present a
+//!   client certificate given as PEM, so [`ClientBuilder::build`] refuses it and asks
+//!   for the `rustls` feature.
 //!
 //! A client certificate needs one of them: without, [`ClientBuilder::build`] says so.
 

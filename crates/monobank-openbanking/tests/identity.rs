@@ -2,8 +2,10 @@
 //! certificate from a test CA. Everything (CA, server and client certificates) is made
 //! here, valid for a few days; nothing is committed.
 //!
-//! It runs with whichever TLS backend the features choose (with both, native-tls), so
-//! CI checks the identity on Linux, macOS and Windows.
+//! Whenever the `rustls` feature is compiled in, the client with a certificate uses
+//! rustls (also next to `native-tls`); with `native-tls` alone it uses the platform's
+//! TLS. CI runs both on Linux and macOS, and rustls on Windows, where native-tls alone
+//! refuses the identity when the client is built.
 
 #![cfg(any(feature = "rustls", feature = "native-tls"))]
 #![allow(
@@ -28,12 +30,21 @@ use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs
 use tokio_rustls::rustls::server::WebPkiClientVerifier;
 use tokio_rustls::rustls::{RootCertStore, ServerConfig, crypto::aws_lc_rs};
 
-/// native-tls on macOS imports only RSA keys from PKCS#8 PEM (Windows too, before it
-/// refuses the identity at the handshake); everywhere else EC is quicker to make.
+/// native-tls alone on Windows refuses a client certificate when the client is built;
+/// the handshake tests have nothing to run there.
+const NATIVE_TLS_ON_WINDOWS: bool = cfg!(all(
+    feature = "native-tls",
+    not(feature = "rustls"),
+    windows
+));
+
+/// native-tls on macOS imports only RSA keys from PKCS#8 PEM; everywhere else EC, the
+/// kind the test desk issues, is used.
 fn algorithm() -> &'static SignatureAlgorithm {
     if cfg!(all(
         feature = "native-tls",
-        any(windows, target_os = "macos")
+        not(feature = "rustls"),
+        target_os = "macos"
     )) {
         &rcgen::PKCS_RSA_SHA256
     } else {
@@ -190,6 +201,9 @@ async fn ask(client: &Client) -> monobank_openbanking::Result<ConsentStatus> {
 
 #[tokio::test]
 async fn the_certificate_is_presented() {
+    if NATIVE_TLS_ON_WINDOWS {
+        return;
+    }
     let ca = Ca::new("monobank-sdk test CA");
     let client_leaf = ca.issue(
         params("monobank-sdk test TPP"),
@@ -211,14 +225,6 @@ async fn the_certificate_is_presented() {
     let debug = format!("{client:?}");
     assert!(!debug.contains("PRIVATE KEY"), "{debug}");
 
-    if cfg!(all(feature = "native-tls", windows)) {
-        // The limit the crate docs state: schannel refuses a client certificate given as
-        // PEM ("The credentials supplied to the package were not recognized"). If this
-        // starts to pass, native-tls fixed it: update the docs.
-        let err = ask(&client).await.unwrap_err();
-        assert!(matches!(err, Error::Transport(_)), "{err:?}");
-        return;
-    }
     assert_eq!(ask(&client).await.unwrap(), ConsentStatus::Valid);
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen, [client_leaf.der]);
@@ -226,6 +232,9 @@ async fn the_certificate_is_presented() {
 
 #[tokio::test]
 async fn no_certificate_or_a_foreign_one_fails_the_handshake() {
+    if NATIVE_TLS_ON_WINDOWS {
+        return;
+    }
     let ca = Ca::new("monobank-sdk test CA");
     let (port, seen) = server(&ca, &ca).await;
 
@@ -260,6 +269,9 @@ async fn no_certificate_or_a_foreign_one_fails_the_handshake() {
 
 #[tokio::test]
 async fn the_server_must_be_trusted() {
+    if NATIVE_TLS_ON_WINDOWS {
+        return;
+    }
     let ca = Ca::new("monobank-sdk test CA");
     let leaf = ca.issue(
         params("monobank-sdk test TPP"),
@@ -279,6 +291,9 @@ async fn the_server_must_be_trusted() {
 
 #[test]
 fn identities_are_checked_when_the_client_is_built() {
+    if NATIVE_TLS_ON_WINDOWS {
+        return;
+    }
     let ca = Ca::new("monobank-sdk test CA");
     let leaf = ca.issue(
         params("monobank-sdk test TPP"),
@@ -310,4 +325,35 @@ fn identities_are_checked_when_the_client_is_built() {
         .build()
         .unwrap_err();
     assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
+    // A root framed as PEM but not a certificate: refused by build, not at the first
+    // request.
+    let garbage = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    let leaf = ca.issue(
+        params("monobank-sdk test TPP"),
+        ExtendedKeyUsagePurpose::ClientAuth,
+    );
+    let err = Client::builder(Environment::Stage)
+        .identity(leaf.pem, leaf.key_pem)
+        .root_certificate(garbage)
+        .build()
+        .unwrap_err();
+    assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
+}
+
+#[test]
+fn native_tls_alone_on_windows_is_refused_when_built() {
+    if !NATIVE_TLS_ON_WINDOWS {
+        return;
+    }
+    let ca = Ca::new("monobank-sdk test CA");
+    let leaf = ca.issue(
+        params("monobank-sdk test TPP"),
+        ExtendedKeyUsagePurpose::ClientAuth,
+    );
+    let err = Client::builder(Environment::Stage)
+        .identity(leaf.pem, leaf.key_pem)
+        .build()
+        .unwrap_err();
+    assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
+    assert!(err.to_string().contains("rustls feature"), "{err}");
 }

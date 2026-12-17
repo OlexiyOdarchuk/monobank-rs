@@ -32,7 +32,7 @@ fn payment() -> PaymentId {
 
 fn request() -> CreatePaymentRequest {
     CreatePaymentRequest::new(
-        Psu::new("2001:db8::1".parse().unwrap()).person(Iban::new(DEBTOR)),
+        Psu::new("::ffff:203.0.113.7".parse().unwrap()).person(Iban::new(DEBTOR)),
         AccountReference::new(Iban::new(DEBTOR)).currency("UAH"),
         AccountReference::new(Iban::new(CREDITOR)).currency("UAH"),
         Creditor::new("Іваненко Іван", CreditorIdType::Rnrct, "3096889974"),
@@ -76,7 +76,7 @@ async fn create_payment_sends_the_spec_request() {
             "remittanceInformationUnstructured": ["Оплата за послуги згідно рахунку 314415"]
         })
     );
-    assert_eq!(header(&sent, "psu-ip-address"), Some("2001:db8::1"));
+    assert_eq!(header(&sent, "psu-ip-address"), Some("203.0.113.7"));
     assert_eq!(header(&sent, "psu-id"), Some(DEBTOR));
     assert_eq!(header(&sent, "psu-id-type"), Some("IBAN"));
     assert_eq!(
@@ -155,6 +155,13 @@ async fn create_payment_refuses_bad_input_before_sending() {
         ),
         with_amount(Money::new(1, Currency::UAH)).remittance_information("x".repeat(421)),
         with_amount(Money::new(1, Currency::UAH)).remittance_information(""),
+        CreatePaymentRequest::new(
+            Psu::new("2001:db8::1".parse().unwrap()),
+            account(DEBTOR),
+            account(CREDITOR),
+            creditor(),
+            Money::new(1, Currency::UAH),
+        ),
     ] {
         let result = client
             .create_payment(PaymentProduct::CreditTransfers, &bad)
@@ -310,7 +317,10 @@ async fn start_payment_authorisation_with_and_without_preference() {
     assert_eq!(started.authorisation_id, AuthorisationId::new("auth-1"));
     assert_eq!(started.sca_status, ScaStatus::Started);
     assert_eq!(started.sca_approach, Some(ScaApproach::Decoupled));
-    assert_eq!(started.location.as_deref(), Some(location.as_str()));
+    assert_eq!(
+        started.location.as_ref().map(|l| l.href.as_str()),
+        Some(location.as_str())
+    );
     assert_eq!(started.links.sca_redirect, None);
     client
         .start_payment_authorisation(PaymentProduct::CreditTransfers, &payment(), None)

@@ -162,13 +162,22 @@ impl Client {
         view
     }
 
+    /// This client with no pinned request id: each call gets its own.
+    pub(crate) fn without_request_id(&self) -> Self {
+        let mut view = self.clone();
+        view.call.request_id = None;
+        view
+    }
+
     /// A view of this client whose account calls ([`accounts`](Self::accounts),
     /// [`balances`](Self::balances), [`transactions`](Self::transactions)) send
     /// `PSU-IP-Address`: the customer is there, in front of your app, and this is
     /// *their* address. Leave it out for a refresh in the background.
     ///
     /// The other calls take the customer's address in their request
-    /// ([`Psu`](crate::Psu)), where the spec requires it.
+    /// ([`Psu`](crate::Psu)), where the spec requires it. As there, it must be IPv4
+    /// (or IPv4-mapped IPv6): an IPv6 address makes the account calls fail with
+    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent.
     #[must_use]
     pub fn with_psu_ip_address(&self, ip_address: IpAddr) -> Self {
         let mut view = self.clone();
@@ -255,19 +264,19 @@ impl ClientBuilder {
     /// issued it. `key_pem` is the leaf's private key, unencrypted. Which keys work
     /// depends on the TLS feature:
     ///
-    /// - `rustls` (default): PKCS#8 (`-----BEGIN PRIVATE KEY-----`), SEC1 EC
+    /// - `rustls` (default; used for this client whenever it is compiled in, also next
+    ///   to `native-tls`): PKCS#8 (`-----BEGIN PRIVATE KEY-----`), SEC1 EC
     ///   (`-----BEGIN EC PRIVATE KEY-----`, what `openssl ecparam -genkey` writes) and
     ///   PKCS#1 RSA.
-    /// - `native-tls` (used whenever it is on, also next to `rustls`): PKCS#8 only;
-    ///   convert with `openssl pkcs8 -topk8 -nocrypt -in key.pem -out key-pkcs8.pem`.
-    ///   On macOS only RSA keys (the test desk issues ECDSA certificates). On Windows
-    ///   no key works: the identity is built, but schannel refuses it at the
-    ///   handshake ("The credentials supplied to the package were not recognized"),
-    ///   so the call fails with [`Error::Transport`](crate::Error::Transport). Use
-    ///   `rustls` on macOS and Windows, without `native-tls`.
+    /// - `native-tls` alone: PKCS#8 only; convert with
+    ///   `openssl pkcs8 -topk8 -nocrypt -in key.pem -out key-pkcs8.pem`. On macOS only
+    ///   RSA keys (the test desk issues ECDSA certificates). On Windows schannel cannot
+    ///   present a certificate given as PEM ("The credentials supplied to the package
+    ///   were not recognized" at the handshake), so [`build`](Self::build) refuses it
+    ///   and asks for the `rustls` feature.
     ///
-    /// The key is held as a [`Secret`] and then by the TLS library; `Debug` never shows
-    /// it. Read by [`build`](Self::build), which refuses it together with
+    /// The key is held as a [`Secret`] and then by the TLS library, which keeps it as
+    /// long as the client lives; `Debug` never shows it. Read by [`build`](Self::build), which refuses it together with
     /// [`http_client`](Self::http_client): add the identity to your own client
     /// yourself then.
     pub fn identity(mut self, cert_pem: impl Into<String>, key_pem: impl Into<Secret>) -> Self {
@@ -278,9 +287,10 @@ impl ClientBuilder {
         self
     }
 
-    /// Trusts `pem`, a CA certificate, for the bank's server certificate, besides the
-    /// system's roots: for a test host served by a private CA. Production needs none.
-    /// Several calls add several roots. Refused by [`build`](Self::build) together with
+    /// Trusts the CA certificates of `pem` (one or more `CERTIFICATE` blocks) for the
+    /// bank's server certificate, besides the system's roots: for a test host served by
+    /// a private CA. Production needs none. Several calls add several roots; a
+    /// certificate that does not parse is refused by [`build`](Self::build). Refused by [`build`](Self::build) together with
     /// [`http_client`](Self::http_client).
     pub fn root_certificate(mut self, pem: impl Into<String>) -> Self {
         self.roots.push(pem.into());

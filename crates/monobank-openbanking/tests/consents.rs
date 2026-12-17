@@ -80,11 +80,18 @@ async fn create_consent_sends_the_spec_request() {
         created
             .links
             .start_authorisation
+            .as_ref()
             .unwrap()
             .href
             .ends_with("/authorisations")
     );
-    assert_eq!(created.location.as_deref(), Some(LOCATION));
+    assert_eq!(
+        created.location.as_ref().map(|l| l.href.as_str()),
+        Some(LOCATION)
+    );
+    // Debug shows only the hosts of the links, not the consent's path.
+    let debug = format!("{created:?}");
+    assert!(!debug.contains("/v2/consents"), "{debug}");
 
     let sent = only_request(&server).await;
     let body = assert_call(&sent, "POST", "/v2/consents/account-access", None);

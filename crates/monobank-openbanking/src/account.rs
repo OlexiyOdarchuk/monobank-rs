@@ -16,14 +16,15 @@ use futures_util::Stream;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use monobank_core::reqwest::Url;
-use monobank_core::{ApiRequest, InvalidRequest, Result};
+use monobank_core::reqwest::{Method, StatusCode};
+use monobank_core::{ApiRequest, DecodeError, Error, Result};
 use monobank_types::Mcc;
 use serde::{Deserialize, Serialize};
 
 use crate::Client;
 use crate::common::{
     AccountId, Amount, ConsentId, CurrencyCode, Href, Iban, Initial, PSU_IP_ADDRESS, PageId,
-    Redacted, lenient_date, lenient_timestamp, redact_opt, require,
+    Redacted, lenient_date, lenient_timestamp, psu_ip_header, redact_opt, require,
 };
 
 const ACCOUNTS: &str = "/v2/accounts";
@@ -562,8 +563,11 @@ impl Client {
     ///
     /// Each page is one [`transactions`](Self::transactions) call, made when the
     /// stream needs it; dropping the stream stops. An error ends the stream after the
-    /// rows before it. A page whose next cursor was already read ends it with
-    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest) instead of looping.
+    /// rows before it. A page whose next cursor was already read (the bank looping)
+    /// ends it, after that page's rows, with [`Error::Decode`](crate::Error::Decode)
+    /// instead of looping. Each page gets its own `X-Request-ID`: one pinned with
+    /// [`with_request_id`](Self::with_request_id) is not used here, as it would name
+    /// several requests.
     ///
     /// ```no_run
     /// use futures_util::TryStreamExt;
@@ -590,23 +594,28 @@ impl Client {
         account: AccountId,
         query: TransactionsQuery,
     ) -> impl Stream<Item = Result<Transaction>> + Send + 'static {
+        let seen = query.page.iter().cloned().collect();
         let pager = Pager {
-            client: self.clone(),
+            client: self.without_request_id(),
             consent,
             account,
             query: Some(query),
             rows: VecDeque::new(),
-            seen: HashSet::new(),
+            seen,
+            looped: false,
         };
         futures_util::stream::unfold(pager, |mut pager| async move {
             loop {
                 if let Some(row) = pager.rows.pop_front() {
                     return Some((Ok(row), pager));
                 }
+                if pager.looped {
+                    pager.looped = false;
+                    return Some((Err(looped()), pager));
+                }
                 let query = pager.query.take()?;
-                match pager.fetch(&query).await {
-                    Ok(()) => {}
-                    Err(e) => return Some((Err(e), pager)),
+                if let Err(e) = pager.fetch(&query).await {
+                    return Some((Err(e), pager));
                 }
             }
         })
@@ -619,7 +628,7 @@ impl Client {
             .try_header(CONSENT_ID, consent.as_str())?
             .limiter_key(consent.as_str());
         match self.psu_ip_address() {
-            Some(ip) => call.try_header(PSU_IP_ADDRESS, &ip.to_string()),
+            Some(ip) => call.try_header(PSU_IP_ADDRESS, &psu_ip_header(ip)?),
             None => Ok(call),
         }
     }
@@ -633,8 +642,12 @@ struct Pager {
     /// The next page to fetch; `None` when there is none (or after an error).
     query: Option<TransactionsQuery>,
     rows: VecDeque<Transaction>,
-    /// The cursors already followed: a bank that sends one again would loop forever.
+    /// The cursors already followed (the starting one too): a bank that sends one again
+    /// would loop forever.
     seen: HashSet<PageId>,
+    /// The last page's next cursor was already followed: once its rows are out, the
+    /// stream ends with [`looped`].
+    looped: bool,
 }
 
 impl Pager {
@@ -644,17 +657,30 @@ impl Pager {
             .transactions(&self.consent, &self.account, query)
             .await?;
         if let Some(next) = page.next_page() {
-            if !self.seen.insert(next.clone()) {
-                return Err(InvalidRequest::new(
-                    "the bank's next statement page was already read; stopping instead of looping",
-                )
-                .into());
+            if self.seen.insert(next.clone()) {
+                self.query = Some(query.clone().page(next));
+            } else {
+                self.looped = true;
             }
-            self.query = Some(query.clone().page(next));
         }
         self.rows.extend(page.into_rows());
         Ok(())
     }
+}
+
+/// The bank sent a next-page cursor that was already followed: an answer the stream
+/// cannot use, so a decode error (no body is kept: it holds personal data).
+fn looped() -> Error {
+    use serde::de::Error as _;
+    Error::Decode(DecodeError::new(
+        Method::GET,
+        TRANSACTIONS,
+        StatusCode::OK,
+        serde_json::Error::custom(
+            "the bank's next statement page was already read; stopping instead of looping",
+        ),
+        b"",
+    ))
 }
 
 #[cfg(test)]

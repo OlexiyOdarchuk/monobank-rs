@@ -429,7 +429,7 @@ pub struct CreatedConsent {
     pub links: ConsentLinks,
     /// The URL of the new consent (the `Location` header).
     #[serde(skip)]
-    pub location: Option<String>,
+    pub location: Option<Href>,
 }
 
 /// The links of an authorisation (`_links`).
@@ -471,7 +471,7 @@ pub struct Authorisation {
     pub sca_approach: Option<ScaApproach>,
     /// The URL of the authorisation (the `Location` header; payments only).
     #[serde(skip)]
-    pub location: Option<String>,
+    pub location: Option<Href>,
 }
 
 /// A consent as the bank has it: what [`Client::consent`] returns.
@@ -577,7 +577,7 @@ impl Client {
         let call = with_redirect(call, request.redirect_uri.as_deref())?;
         let response = self.send::<CreatedConsent>(call).await?;
         let mut created = response.body;
-        created.location = header_text(&response.headers, "location");
+        created.location = header_text(&response.headers, "location").map(|href| Href { href });
         Ok(created)
     }
 
@@ -689,6 +689,6 @@ pub(crate) fn authorisation(
     let mut started = response.body;
     started.sca_approach =
         header_text(&response.headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
-    started.location = header_text(&response.headers, "location");
+    started.location = header_text(&response.headers, "location").map(|href| Href { href });
     Ok(started)
 }

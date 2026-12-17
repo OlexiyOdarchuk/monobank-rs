@@ -475,21 +475,30 @@ impl TransportBuilder {
     /// first; `key_pem` the leaf's private key. Ignored if the user gives their own
     /// client with `http_client` (check [`has_http_client`](Self::has_http_client)).
     ///
-    /// The identity is made for the TLS backend the default client uses: with the
-    /// `native-tls` feature on, the key must be PKCS#8 (`-----BEGIN PRIVATE KEY-----`);
-    /// with `rustls` alone, SEC1 (`EC PRIVATE KEY`) and PKCS#1 (`RSA PRIVATE KEY`) keys
-    /// work too.
+    /// Whenever the `rustls` feature is compiled in, this client uses rustls, also when
+    /// `native-tls` is on too (other clients keep native-tls): native-tls cannot
+    /// present a PEM identity on Windows and reads only RSA keys on macOS. rustls reads
+    /// PKCS#8, SEC1 (`EC PRIVATE KEY`) and PKCS#1 (`RSA PRIVATE KEY`) keys. With
+    /// `native-tls` alone the key must be PKCS#8 (`-----BEGIN PRIVATE KEY-----`), RSA on
+    /// macOS, and on Windows the identity is refused.
     ///
     /// # Errors
     ///
     /// [`Error::InvalidRequest`] if a PEM block is missing, the key is encrypted or of a
-    /// kind the backend does not read, the PEM does not parse, or no TLS feature is on.
-    /// The message never quotes the key. A key that does not match the certificate is
-    /// found only by the TLS library, when the client is built on the first request.
+    /// kind the backend does not read, the PEM does not parse, the backend cannot
+    /// present it (native-tls alone on Windows), or no TLS feature is on. The message
+    /// never quotes the key. A key that does not match the certificate is found only by
+    /// the TLS library, when the client is built on the first request.
     #[cfg(any(feature = "rustls", feature = "native-tls"))]
     pub fn client_identity(self, cert_pem: &[u8], key_pem: &[u8]) -> Result<Self> {
         let identity = crate::tls::identity(cert_pem, key_pem)?;
-        Ok(self.configure_default_client(move |builder| builder.identity(identity.clone())))
+        Ok(self.configure_default_client(move |builder| {
+            // Runs after `default_http_client` picked native-tls (if on), so this client
+            // alone switches to the backend its identity was made for.
+            #[cfg(feature = "rustls")]
+            let builder = builder.tls_backend_rustls();
+            builder.identity(identity.clone())
+        }))
     }
 
     /// See the other `client_identity`: without a TLS feature it always fails.
@@ -502,22 +511,20 @@ impl TransportBuilder {
         crate::tls::check_without_backend(cert_pem, key_pem).map(|()| self)
     }
 
-    /// Trusts `pem` as a root certificate in the SDK's own HTTP client, besides the
-    /// system's roots: for a test host served by a private CA. Ignored if the user gives
-    /// their own client with `http_client`.
+    /// Trusts the certificates of `pem` (one or more `CERTIFICATE` blocks) as roots in
+    /// the SDK's own HTTP client, besides the system's roots: for a test host served by
+    /// a private CA. Ignored if the user gives their own client with `http_client`.
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`] if `pem` has no certificate, does not parse, or no TLS
-    /// feature is on.
+    /// [`Error::InvalidRequest`] if `pem` has no certificate, a certificate does not
+    /// parse, or no TLS feature is on.
     #[cfg(any(feature = "rustls", feature = "native-tls"))]
     pub fn root_certificate(self, pem: &[u8]) -> Result<Self> {
-        let root = crate::tls::root_certificate(pem)?;
-        Ok(
-            self.configure_default_client(move |builder| {
-                builder.add_root_certificate(root.clone())
-            }),
-        )
+        let roots = crate::tls::root_certificates(pem)?;
+        Ok(self.configure_default_client(move |builder| {
+            builder.tls_certs_merge(roots.iter().cloned())
+        }))
     }
 
     /// See the other `root_certificate`: without a TLS feature it always fails.
@@ -629,8 +636,7 @@ fn default_http_client(configure: &[ConfigureClient]) -> Result<reqwest::Client>
     #[cfg(feature = "native-tls")]
     let builder = builder.tls_backend_native();
     // Named, not left to reqwest's default: if another crate of the build turns on
-    // reqwest's native-tls, reqwest would pick it, and a client certificate made for
-    // rustls (see `client_identity`) would not fit.
+    // reqwest's native-tls, reqwest would pick it although this crate asked for rustls.
     #[cfg(all(feature = "rustls", not(feature = "native-tls")))]
     let builder = builder.tls_backend_rustls();
     let builder = configure.iter().fold(builder, |b, f| f(b));

@@ -292,12 +292,26 @@ impl fmt::Debug for Psu {
     }
 }
 
+/// `PSU-IP-Address` as the spec types it (`format: ipv4`).
+pub(crate) fn psu_ip_header(ip_address: IpAddr) -> Result<String> {
+    match ip_address {
+        IpAddr::V4(v4) => Ok(v4.to_string()),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(|v4| v4.to_string()).ok_or_else(|| {
+            InvalidRequest::new(
+                "PSU-IP-Address must be an IPv4 address (the spec's format: ipv4), not IPv6",
+            )
+            .into()
+        }),
+    }
+}
+
 impl Psu {
     /// The customer at `ip_address`: the address of *their* device
     /// (`PSU-IP-Address`), not your server's.
     ///
-    /// The spec types the header as an IPv4 address; an IPv6 address is sent as it
-    /// is, and nobody has checked whether the bank takes it.
+    /// The spec types the header as an IPv4 address (`format: ipv4`): an IPv6 address
+    /// is refused when the request is sent ([`Error::InvalidRequest`](crate::Error::InvalidRequest)),
+    /// except an IPv4-mapped one (`::ffff:203.0.113.7`), which is sent as IPv4.
     pub fn new(ip_address: IpAddr) -> Self {
         Self {
             ip_address,
@@ -330,7 +344,7 @@ impl Psu {
         &self,
         request: monobank_core::ApiRequest,
     ) -> Result<monobank_core::ApiRequest> {
-        let request = request.try_header(PSU_IP_ADDRESS, &self.ip_address.to_string())?;
+        let request = request.try_header(PSU_IP_ADDRESS, &psu_ip_header(self.ip_address)?)?;
         match &self.id {
             Some(PsuId::Person(iban)) => {
                 require(iban.as_str(), "the PSU IBAN is empty")?;

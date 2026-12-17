@@ -110,6 +110,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). A dev-dependency of `monobank-personal` and of the facade, whose `jar_payments` example serves the webhook with it. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
+| `zeroize` (core, with `rustls`) | Wipes the SDK's own copy of a client certificate's key; already in the tree through rustls. |
 | `rcgen`, `tokio-rustls` (openbanking, dev) | A test CA, server and client certificates made in the test, and a local TLS server that requires a client certificate: the mTLS identity is checked over real TLS with each backend, with no key committed. Both use aws-lc-rs, already in the tree through reqwest's rustls. |
 
 TLS features: the workspace entries of `reqwest`, `monobank-core` and the API crates
@@ -191,12 +192,16 @@ crate that needs more of the HTTP client uses `TransportBuilder::configure_defau
 run at the lazy build and again after a failed one), which keeps the timeouts, the TLS
 backend and redirects off. Open Banking's mTLS identity goes through
 `TransportBuilder::client_identity` and `root_certificate`, which build the
-`reqwest::Identity` in `monobank-core`: only core knows which TLS backend its reqwest has
-after feature unification (with both features, native-tls; with only rustls, core names
-rustls explicitly, so a native-tls reqwest elsewhere in the tree does not change it).
-They check the PEM first (a certificate block, an unencrypted key block, PKCS#8 for
-native-tls) and their errors never quote the key; without a TLS backend they always
-fail, saying which feature to turn on. These pieces are `#[doc(hidden)]`: users
+`reqwest::Identity` and roots in `monobank-core`, where the features are known after
+unification. Whenever `rustls` is compiled in, the client with an identity uses rustls
+(`client_identity`'s adjustment calls `tls_backend_rustls()` after the default client
+picked native-tls), also next to `native-tls`: native-tls cannot present a PEM identity
+on Windows (schannel: "The credentials supplied to the package were not recognized")
+and reads only RSA keys on macOS (maintainer, 2026-12-17). With native-tls alone the key
+must be PKCS#8, RSA on macOS, and Windows refuses the identity at `build()`. Extra roots
+are parsed at once (a trial rustls client), so a bad one fails at `build()`; the SDK's
+copy of the key is zeroized, reqwest's lives with the client. Errors never quote the
+key; without a TLS backend these calls always fail, saying which feature to turn on. These pieces are `#[doc(hidden)]`: users
 of the SDK never call them.
 
 ### Authentication
@@ -769,12 +774,12 @@ Rust package (service provider, config section, webhook routes) is its own issue
   through hooks. Nothing that creates or deletes is repeated (the spec has no
   idempotency key); `GET`s and the desk's status `POST` are. Account calls give the
   consent id to the rate limiter as its key (`frequencyPerDay` is per consent).
-  Statement pages follow `_links.next` by its `pageId`; a cursor seen twice ends the
-  stream with an error. The test-certificate desk is its own client,
-  `CertificateDesk`, on its own host and without a certificate. native-tls limits,
-  seen in CI with `tests/identity.rs`: macOS reads only RSA keys from PKCS#8 PEM, and
-  Windows' schannel refuses a PEM client certificate at the handshake ("The credentials
-  supplied to the package were not recognized"); the docs say to use rustls there.
+  Statement pages follow `_links.next` by its `pageId`, each page with its own
+  `X-Request-ID`; a cursor seen before (the starting one included) ends the stream,
+  after that page's rows, with `Error::Decode` (a bank-side fault). `PSU-IP-Address`
+  is IPv4 (`format: ipv4`; IPv4-mapped IPv6 is sent as IPv4, other IPv6 refused). The
+  test-certificate desk is its own client, `CertificateDesk`, on its own host and
+  without a certificate. The TLS backend of a client with a certificate: see "Clients".
 
 ## Failure behaviour
 

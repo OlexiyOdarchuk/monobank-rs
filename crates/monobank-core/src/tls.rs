@@ -53,39 +53,16 @@ fn check_identity_pem(cert_pem: &[u8], key_pem: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// native-tls: a PKCS#8 key (`-----BEGIN PRIVATE KEY-----`) and the chain. Used
-/// whenever the `native-tls` feature is on, as the default client then uses
-/// native-tls.
-///
-/// Platform limits seen in CI (native-tls 0.2): macOS imports only RSA keys from PKCS#8
-/// PEM (an EC key fails here); on Windows the identity is built but schannel refuses
-/// it at the handshake ("The credentials supplied to the package were not
-/// recognized"), with TLS 1.2 and 1.3 alike. rustls has neither limit.
-#[cfg(feature = "native-tls")]
+/// rustls, used for a client certificate whenever the `rustls` feature is compiled in,
+/// also next to `native-tls` (`client_identity` switches that one client to rustls):
+/// native-tls cannot present a PEM identity on Windows and reads only RSA keys on
+/// macOS. The key may be PKCS#8, SEC1 (`EC PRIVATE KEY`) or PKCS#1 (`RSA PRIVATE KEY`);
+/// reqwest reads it and the chain from one buffer.
+#[cfg(feature = "rustls")]
 fn backend_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<reqwest::Identity> {
-    // native-tls checks that the key text *starts* with the PKCS#8 label, so only the
-    // block itself is passed (a file may start with a comment or other blocks).
-    let Some(key) = find_block(key_pem, PKCS8) else {
-        return Err(Error::invalid(
-            "with the native-tls feature the private key must be PKCS#8 \
-             (-----BEGIN PRIVATE KEY-----); convert it with \
-             openssl pkcs8 -topk8 -nocrypt -in key.pem -out key-pkcs8.pem, \
-             or use the rustls feature, which also reads EC and RSA keys",
-        ));
-    };
-    reqwest::Identity::from_pkcs8_pem(cert_pem, key).map_err(|_| {
-        Error::invalid(
-            "the client certificate or its private key could not be read \
-             (native-tls on macOS reads only RSA keys; the rustls feature also reads EC keys)",
-        )
-    })
-}
-
-/// rustls: the key may be PKCS#8, SEC1 (`EC PRIVATE KEY`) or PKCS#1 (`RSA PRIVATE
-/// KEY`); reqwest reads it and the chain from one buffer.
-#[cfg(all(feature = "rustls", not(feature = "native-tls")))]
-fn backend_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<reqwest::Identity> {
-    let mut pem = Vec::with_capacity(cert_pem.len() + key_pem.len() + 1);
+    // The SDK's own copy of the key is wiped when dropped; reqwest and rustls keep
+    // theirs for as long as the client lives.
+    let mut pem = zeroize::Zeroizing::new(Vec::with_capacity(cert_pem.len() + key_pem.len() + 1));
     pem.extend_from_slice(cert_pem);
     pem.push(b'\n');
     pem.extend_from_slice(key_pem);
@@ -93,12 +70,64 @@ fn backend_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<reqwest::Identity
         .map_err(|_| Error::invalid("the client certificate or its private key could not be read"))
 }
 
-/// A certificate the SDK's own client trusts as a root, besides the system's.
+/// native-tls alone: a PKCS#8 key (`-----BEGIN PRIVATE KEY-----`) and the chain.
+///
+/// Platform limits seen in CI (native-tls 0.2): macOS imports only RSA keys from PKCS#8
+/// PEM, so an EC key fails here; Windows builds the identity, but schannel refuses it at
+/// the handshake ("The credentials supplied to the package were not recognized"), with
+/// TLS 1.2 and 1.3 alike, so it is refused here instead (below).
+#[cfg(all(feature = "native-tls", not(feature = "rustls"), not(windows)))]
+fn backend_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<reqwest::Identity> {
+    // native-tls checks that the key text *starts* with the PKCS#8 label, so only the
+    // block itself is passed (a file may start with a comment or other blocks).
+    let Some(key) = find_block(key_pem, PKCS8) else {
+        return Err(Error::invalid(
+            "with only the native-tls feature the private key must be PKCS#8 \
+             (-----BEGIN PRIVATE KEY-----); convert it with \
+             openssl pkcs8 -topk8 -nocrypt -in key.pem -out key-pkcs8.pem, \
+             or turn on the rustls feature, which also reads EC and RSA keys",
+        ));
+    };
+    reqwest::Identity::from_pkcs8_pem(cert_pem, key).map_err(|_| {
+        Error::invalid(
+            "the client certificate or its private key could not be read \
+             (native-tls on macOS reads only RSA keys); turn on the rustls feature, \
+             which also reads EC keys",
+        )
+    })
+}
+
+/// native-tls alone on Windows: refused when the client is built, not at the first
+/// handshake (see above).
+#[cfg(all(feature = "native-tls", not(feature = "rustls"), windows))]
+fn backend_identity(_cert_pem: &[u8], _key_pem: &[u8]) -> Result<reqwest::Identity> {
+    Err(Error::invalid(
+        "native-tls on Windows cannot present a client certificate given as PEM \
+         (schannel refuses it at the handshake); turn on the rustls feature",
+    ))
+}
+
+/// The certificates of `pem` (one or more `CERTIFICATE` blocks) that the SDK's own
+/// client trusts as roots, besides the system's.
+///
+/// reqwest's rustls backend reads a root only when the client is built, on the first
+/// request; a trial client is built here, so a malformed root fails now.
 #[cfg(any(feature = "rustls", feature = "native-tls"))]
-pub(crate) fn root_certificate(pem: &[u8]) -> Result<reqwest::Certificate> {
+pub(crate) fn root_certificates(pem: &[u8]) -> Result<Vec<reqwest::Certificate>> {
     check_root_pem(pem)?;
-    reqwest::Certificate::from_pem(pem)
-        .map_err(|_| Error::invalid("the root certificate could not be read"))
+    let unreadable = || Error::invalid("the root certificate could not be read");
+    let roots = reqwest::Certificate::from_pem_bundle(pem).map_err(|_| unreadable())?;
+    if roots.is_empty() {
+        return Err(unreadable());
+    }
+    #[cfg(feature = "rustls")]
+    {
+        let trial = reqwest::Client::builder()
+            .tls_backend_rustls()
+            .tls_certs_only(roots.iter().cloned());
+        trial.build().map_err(|_| unreadable())?;
+    }
+    Ok(roots)
 }
 
 #[cfg(not(any(feature = "rustls", feature = "native-tls")))]
@@ -163,6 +192,17 @@ mod tests {
         return check_without_backend(cert, key);
     }
 
+    #[cfg(any(feature = "rustls", feature = "native-tls"))]
+    #[test]
+    fn a_malformed_root_fails_at_once() {
+        let garbage = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        assert!(matches!(
+            root_certificates(garbage),
+            Err(Error::InvalidRequest(_))
+        ));
+        assert!(root_certificates(b"no pem").is_err());
+    }
+
     #[test]
     fn refuses_what_is_not_an_identity() {
         let cert = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
@@ -182,13 +222,22 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "native-tls")]
+    #[cfg(all(feature = "native-tls", not(feature = "rustls"), not(windows)))]
     #[test]
     fn native_tls_asks_for_pkcs8() {
         let cert = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
         let ec = b"-----BEGIN EC PRIVATE KEY-----\nAAAA\n-----END EC PRIVATE KEY-----\n";
         let err = check_identity(cert, ec).unwrap_err();
         assert!(err.to_string().contains("PKCS#8"), "{err}");
+    }
+
+    #[cfg(all(feature = "native-tls", not(feature = "rustls"), windows))]
+    #[test]
+    fn native_tls_on_windows_is_refused() {
+        let cert = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        let key = b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n";
+        let err = check_identity(cert, key).unwrap_err();
+        assert!(err.to_string().contains("rustls feature"), "{err}");
     }
 
     #[cfg(not(any(feature = "rustls", feature = "native-tls")))]

@@ -12,7 +12,7 @@ use futures_util::TryStreamExt as _;
 use jiff::civil::date;
 use monobank_openbanking::account::{BalanceType, BookingStatus, TransactionsQuery};
 use monobank_openbanking::{
-    AccountId, ConsentId, Currency, Error, Iban, Mcc, Money, PageId, RetryPolicy,
+    AccountId, ConsentId, Currency, Error, Iban, Mcc, Money, PageId, RequestId, RetryPolicy,
 };
 use support::{
     assert_call, header, mount, nothing_sent, only_request, requests, setup, setup_with,
@@ -303,27 +303,133 @@ async fn the_stream_follows_the_pages() {
     assert_eq!(sent[1].url.query(), Some("bookingStatus=booked&pageId=p2"));
 }
 
+/// A statement page with one row, `row`, and the cursor `next`.
+fn page_of(row: &str, next: Option<&str>) -> String {
+    page(next).replace(&format!("tx-{}", next.unwrap_or("last")), row)
+}
+
+/// Reads the stream to its end; the rows' ids and the error that ended it, if any.
+async fn drain(
+    stream: impl futures_util::Stream<
+        Item = monobank_openbanking::Result<monobank_openbanking::account::Transaction>,
+    >,
+) -> (Vec<String>, Option<Error>) {
+    let mut stream = Box::pin(stream);
+    let mut rows = Vec::new();
+    loop {
+        match stream.try_next().await {
+            Ok(Some(row)) => rows.push(row.transaction_id.unwrap().as_str().to_owned()),
+            Ok(None) => return (rows, None),
+            Err(e) => return (rows, Some(e)),
+        }
+    }
+}
+
 #[tokio::test]
-async fn the_stream_stops_when_the_bank_loops() {
+async fn a_looping_bank_ends_the_stream_after_the_page_rows() {
     let (server, client) = setup().await;
     let route = format!("/v2/accounts/{ACCOUNT}/transactions");
-    mount(&server, "GET", &route, 200, &page(Some("same")), &[]).await;
-    let mut stream = Box::pin(client.transactions_stream(
+    // Page 1 points at A; page A has a row of its own and points at A again.
+    Mock::given(method("GET"))
+        .and(path(route.as_str()))
+        .and(query_param("pageId", "A"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(page_of("row-of-A", Some("A")), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(route.as_str()))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(page_of("row-of-1", Some("A")), "application/json"),
+        )
+        .with_priority(10)
+        .mount(&server)
+        .await;
+    let (rows, err) = drain(client.transactions_stream(
         consent(),
         account(),
         TransactionsQuery::new(BookingStatus::Booked),
-    ));
-    let mut rows = 0;
-    let err = loop {
-        match stream.try_next().await {
-            Ok(Some(_)) => rows += 1,
-            Ok(None) => panic!("the stream ended without an error"),
-            Err(e) => break e,
-        }
-    };
-    assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
-    assert_eq!(rows, 1);
+    ))
+    .await;
+    assert_eq!(rows, ["row-of-1", "row-of-A"]);
+    // A bank-side fault: the answer cannot be used, so a decode error, not the caller's.
+    assert!(matches!(err, Some(Error::Decode(_))), "{err:?}");
     assert_eq!(requests(&server).await.len(), 2);
+
+    // A stream that starts at a page counts that page as followed.
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "GET",
+        &route,
+        200,
+        &page_of("row-of-B", Some("B")),
+        &[],
+    )
+    .await;
+    let (rows, err) = drain(client.transactions_stream(
+        consent(),
+        account(),
+        TransactionsQuery::new(BookingStatus::Booked).page(PageId::new("B")),
+    ))
+    .await;
+    assert_eq!(rows, ["row-of-B"]);
+    assert!(matches!(err, Some(Error::Decode(_))), "{err:?}");
+    assert_eq!(requests(&server).await.len(), 1);
+}
+
+#[tokio::test]
+async fn each_page_has_its_own_request_id() {
+    let (server, client) = setup().await;
+    let route = format!("/v2/accounts/{ACCOUNT}/transactions");
+    Mock::given(method("GET"))
+        .and(path(route.as_str()))
+        .and(query_param("pageId", "p2"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(page(None), "application/json"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(route.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(page(Some("p2")), "application/json"))
+        .with_priority(10)
+        .mount(&server)
+        .await;
+    let pinned = "99391c7e-ad88-49ec-a2ad-99ddcb1f7721";
+    let (rows, err) = drain(
+        client
+            .with_request_id(RequestId::new(pinned))
+            .transactions_stream(
+                consent(),
+                account(),
+                TransactionsQuery::new(BookingStatus::Booked),
+            ),
+    )
+    .await;
+    assert_eq!((rows.len(), err.is_none()), (2, true));
+    let sent = requests(&server).await;
+    let ids: Vec<_> = sent
+        .iter()
+        .map(|r| header(r, "x-request-id").unwrap())
+        .collect();
+    assert_ne!(ids[0], ids[1]);
+    assert!(!ids.contains(&pinned), "{ids:?}");
+}
+
+#[tokio::test]
+async fn an_ipv6_customer_address_is_refused() {
+    let (server, client) = setup().await;
+    let result = client
+        .with_psu_ip_address("2001:db8::1".parse().unwrap())
+        .accounts(&consent())
+        .await;
+    assert!(
+        matches!(result, Err(Error::InvalidRequest(_))),
+        "{result:?}"
+    );
+    assert!(nothing_sent(&server).await);
 }
 
 #[tokio::test]
