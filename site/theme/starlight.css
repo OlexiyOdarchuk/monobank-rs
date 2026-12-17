@@ -137,14 +137,6 @@ site-search button[data-open-modal] {
   letter-spacing: -0.01em;
 }
 
-/* The logo's ink motion lines vanish on a dark header, so it sits on a light plate. */
-:root[data-theme='dark'] .header .site-title img {
-  background: var(--mono-plate);
-  border-radius: 0.5rem;
-  padding: 0.1rem;
-  box-sizing: content-box;
-}
-
 /* On a phone the header holds the logo, the switch, search and the menu: the name shrinks to
    the logo (still read aloud). */
 @media (max-width: 32rem) {
@@ -263,27 +255,35 @@ site-search button[data-open-modal] {
   border-radius: 0.5rem;
 }
 
-/* A picture needs a light ground: the ink motion lines vanish on the dark theme. */
-.mono-plate {
+/* A picture on the page, with no plate: each theme shows its own variant (Picture.astro).
+   The theme selector outweighs any rule below that sets `display` on an image. */
+:root[data-theme='light'] .mono-dark-only,
+:root[data-theme='dark'] .mono-light-only {
+  display: none;
+}
+
+.mono-figure {
   margin: 2rem 0;
-  padding: 1.25rem 1rem;
-  border: 1px solid var(--mono-hairline);
-  border-radius: 0.75rem;
-  background: var(--mono-plate);
   text-align: center;
 }
 
-.mono-plate img {
+.mono-figure img {
   display: inline-block;
   max-width: 100%;
   height: auto;
   margin: 0;
 }
 
-.mono-plate figcaption {
+.mono-figure figcaption {
   margin-top: 0.6rem;
-  color: #545a62;
+  color: var(--mono-text-soft);
   font-size: 0.85rem;
+}
+
+/* A link card is one target: its title reads as a title, not as an underlined link. */
+.sl-markdown-content .sl-link-card .stack > a {
+  color: var(--mono-text-strong);
+  text-decoration: none;
 }
 
 /* Aside titles read as small labels. */

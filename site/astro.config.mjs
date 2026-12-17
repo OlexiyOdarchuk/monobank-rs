@@ -16,9 +16,15 @@ export default defineConfig({
     starlight({
       title: here.title,
       description:
-        'Неофіційний асинхронний Rust SDK для API monobank: посібники, ліміти, які банк справді застосовує, і Agent Skill для ШІ-асистентів.',
-      logo: { src: `./src/assets/brand/${sites.current}-courier.svg`, alt: '', replacesTitle: false },
-      favicon: `/pictures/${sites.current}-courier.svg`,
+        'Неофіційний асинхронний Rust SDK для API монобанку: посібники з робочим кодом, реальні ліміти банку й Agent Skill для ШІ-асистентів.',
+      // No plate behind the logo: a black card on the light theme, a white one on the dark.
+      logo: {
+        light: `./src/assets/brand/${sites.current}-courier-bare-light.svg`,
+        dark: `./src/assets/brand/${sites.current}-courier-bare-dark.svg`,
+        alt: '',
+        replacesTitle: false,
+      },
+      favicon: '/pictures/favicon.svg',
       // Ukrainian at the site root, English under en/ (theme/locales.mjs).
       defaultLocale,
       locales,
@@ -57,32 +63,30 @@ export default defineConfig({
         { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' } },
       ],
       // The labels are Ukrainian (the default language); English is in `translations`.
+      // The order follows the reader: start, the API they call, what to get right before
+      // production, then the assistant, the other SDK and the project.
       sidebar: [
-        {
-          // The page that the two sites share. Its label names this SDK first.
-          slug: 'rust-and-go',
-          label: `${here.name} і ${there.name}`,
-          translations: { en: `${here.name} and ${there.name}` },
-        },
         {
           label: 'Початок',
           translations: { en: 'Start' },
           items: [{ autogenerate: { directory: 'start' } }],
         },
         {
-          label: 'Посібники: особисте API',
-          translations: { en: 'Personal API guides' },
+          label: 'Персональний API',
+          translations: { en: 'Personal API' },
           items: [{ autogenerate: { directory: 'guides/personal' } }],
         },
         {
-          label: 'Рекомендовані рішення',
-          translations: { en: 'Recommended solutions' },
+          label: 'Для продакшну',
+          translations: { en: 'In production' },
           items: [{ autogenerate: { directory: 'solutions' } }],
         },
+        { slug: 'use-with-ai' },
         {
-          label: 'ШІ-асистенти',
-          translations: { en: 'AI assistants' },
-          items: [{ slug: 'use-with-ai' }],
+          // The page that the two sites share. Its label names this SDK first.
+          slug: 'rust-and-go',
+          label: `${here.name} і ${there.name}`,
+          translations: { en: `${here.name} and ${there.name}` },
         },
         { slug: 'about' },
       ],
