@@ -6,10 +6,12 @@
 //! |---|---|---|
 //! | `personal` (default) | [`personal`] | Personal Open API: rates, jars, client info, statements, webhooks |
 //! | `acquiring` | [`acquiring`] | Internet acquiring: invoices, refunds, wallets, subscriptions, QR, POS |
+//! | `installment` | [`installment`] | Покупка частинами: installment orders, QR carts, guarantee letters, signed callbacks |
 //!
 //! ```sh
 //! cargo add monobank                        # personal
 //! cargo add monobank --features acquiring   # personal and acquiring
+//! cargo add monobank --no-default-features --features installment,rustls
 //! ```
 //!
 //! TLS: `rustls` is on by default. For the platform's TLS use
@@ -78,3 +80,23 @@ pub use monobank_personal as personal;
 /// cards, subscriptions, QR and POS terminals.
 #[cfg(feature = "acquiring")]
 pub use monobank_acquiring as acquiring;
+
+/// Покупка частинами (`u2.monobank.com.ua`): installment orders for stores, QR carts at
+/// a cash desk, client checks, guarantee letters, the daily report and signed callbacks.
+///
+/// ```no_run
+/// use monobank::installment::{Client, Environment, OrderId};
+///
+/// # async fn run() -> monobank::Result<()> {
+/// let client = Client::builder("test_store_with_confirm", "secret_98765432--123-123")
+///     .environment(Environment::Sandbox)
+///     .build()?;
+/// let state = client
+///     .order_state(&OrderId::new("fa4a8249-336e-4e6d-9b85-79bc8be62377"))
+///     .await?;
+/// println!("{}", state.state);
+/// # Ok(())
+/// # }
+/// ```
+#[cfg(feature = "installment")]
+pub use monobank_installment as installment;

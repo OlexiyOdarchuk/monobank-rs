@@ -1,0 +1,236 @@
+//! The QR cart: put goods behind one of your store's QR codes at the cash desk; the
+//! buyer scans it in the monobank app and accepts the installments there.
+//!
+//! How it differs from [`Client::create_order`], per the docs:
+//!
+//! - No phone and no numbers of parts: the buyer picks the terms in the app.
+//! - The cart's id is the order's id ([`OrderId`]); until the buyer scans the code,
+//!   [`Client::order_state`] answers 404, which is expected.
+//! - No [`Client::confirm_order`]: the order is confirmed by itself, and the callback
+//!   is `SUCCESS/ACTIVE`, not `WAITING_FOR_STORE_CONFIRM`. Hand over the goods when
+//!   [`Client::order_state`] of this cart's id says so too, once per cart: a captured
+//!   callback can be posted again.
+//! - A cart lives 15 minutes. Not scanned in time: a callback
+//!   `FAIL/CONFIRM_TIME_EXPIRED`. Scanned but not accepted in time: no callback at all,
+//!   so poll [`Client::order_state`] until a final state.
+//! - One cart per QR code (another answers 409), and a `store_order_id` is never
+//!   reused, not even after a cancel (409).
+//! - [`Client::cancel_qr_cart`] frees the code; if the buyer has already scanned it,
+//!   the purchase goes on, and a `SUCCESS/ACTIVE` callback for goods you did not hand
+//!   over needs [`Client::return_order`].
+//!
+//! Testing: the sandbox checks the signature and the request's form only. The stage
+//! ([`Environment::Stage`](crate::Environment::Stage), store `COMFY`) is shared by all
+//! partners and has the test QR codes `P42U3Z`, `P4XN3F`, `P45P23`, `P4UR6Y`, `P4KTG9`,
+//! `P4GL9P`, `P46JZK`, `P453J4`, `P4EXEL`, `P4H8LJ`: on a 409 take another one, cancel
+//! only your own carts, and use a new `store_order_id` each time.
+
+use monobank_core::reqwest::StatusCode;
+use monobank_core::{ApiRequest, InvalidRequest, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::Client;
+use crate::common::{OrderId, QrId, StoreOrderId, require_id};
+use crate::order::Product;
+
+const CART: &str = "/api/v1/qr/cart";
+const CANCEL: &str = "/api/v1/qr/cart/cancel";
+
+/// A cart for a QR code: what [`Client::create_qr_cart`] sends.
+///
+/// ```
+/// use monobank_installment::order::Product;
+/// use monobank_installment::qr::QrCartRequest;
+/// use monobank_installment::{Currency, Money, QrId, StoreOrderId};
+///
+/// let cart = QrCartRequest::new(
+///     QrId::new("P42U3Z"),
+///     StoreOrderId::new("fa4a8249-336e-4e6d-9b85-79bc8be62377"),
+///     [Product::new("Телевізор", 1, Money::new(9999_99, Currency::UAH))],
+///     "https://shop.example/installment/callback",
+/// );
+/// # let _ = cart;
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[must_use]
+#[doc(alias = "CreateQrCartRequest")]
+pub struct QrCartRequest {
+    qr_id: QrId,
+    store_order_id: StoreOrderId,
+    products: Vec<Product>,
+    result_callback: String,
+}
+
+impl QrCartRequest {
+    /// Puts `products` (`products`, at least one) behind the QR code `qr` (`qr_id`) as
+    /// your order `store_order_id` (`store_order_id`, a UUID, new for every cart); the
+    /// bank posts the order's state to `result_callback` (`result_callback`).
+    pub fn new(
+        qr: QrId,
+        store_order_id: StoreOrderId,
+        products: impl IntoIterator<Item = Product>,
+        result_callback: impl Into<String>,
+    ) -> Self {
+        Self {
+            qr_id: qr,
+            store_order_id,
+            products: products.into_iter().collect(),
+            result_callback: result_callback.into(),
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        require_id(self.qr_id.as_str(), "the QR id is empty")?;
+        require_id(self.store_order_id.as_str(), "the store order id is empty")?;
+        require_id(&self.result_callback, "the result callback URL is empty")?;
+        if self.products.is_empty() {
+            return Err(InvalidRequest::new("a QR cart needs at least one product").into());
+        }
+        self.products.iter().try_for_each(Product::check)
+    }
+}
+
+/// A new QR cart, as [`Client::create_qr_cart`] returns it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[doc(alias = "QrCartIdentifierResponse")]
+pub struct QrCart {
+    /// The cart's id (`id`), which is also the id of the order made when the buyer
+    /// scans the code: use it with [`Client::order_state`] and to match callbacks.
+    pub id: OrderId,
+}
+
+#[derive(Serialize)]
+struct CancelBody<'a> {
+    qr_id: &'a QrId,
+}
+
+impl Client {
+    /// Puts a cart of goods behind one of your store's QR codes, for the buyer to scan
+    /// in the monobank app.
+    ///
+    /// `POST /api/v1/qr/cart`, answered with `201 Created`.
+    /// [Official docs](https://monobank.ua/api-docs/chast/servisy/qr-koshyk/post--api--v1--qr--cart).
+    ///
+    /// The [module docs](crate::qr) have the flow. Sent once, never repeated: a second
+    /// request with the same `store_order_id` is refused with 409. After
+    /// [`Error::Transport`](crate::Error::Transport), poll
+    /// [`order_state`](Self::order_state) or cancel the cart and make a new one with a
+    /// new `store_order_id`.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 (a field is wrong, or the QR code is not
+    ///   your store's); 401 (the signature is wrong); 403 (the bank switched the store
+    ///   off); 409 (the code already has a cart, or the `store_order_id` was used
+    ///   before); 500.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: a blank
+    ///   QR id, store order id or callback URL, no products, or a product with an empty
+    ///   name, count 0 or a price that is not a positive number of hryvnias.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer; the cart may exist.
+    /// - [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the cart exists
+    ///   but its id could not be read.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank_installment::order::Product;
+    /// use monobank_installment::qr::QrCartRequest;
+    /// use monobank_installment::{Client, Currency, Environment, Money, QrId, StoreOrderId};
+    ///
+    /// # async fn run() -> monobank_installment::Result<()> {
+    /// let client = Client::builder("COMFY", "sign_key")
+    ///     .environment(Environment::Stage)
+    ///     .build()?;
+    /// let cart = client
+    ///     .create_qr_cart(&QrCartRequest::new(
+    ///         QrId::new("P42U3Z"),
+    ///         StoreOrderId::new("fa4a8249-336e-4e6d-9b85-79bc8be62377"),
+    ///         [Product::new("Телевізор", 1, Money::new(9999_99, Currency::UAH))],
+    ///         "https://shop.example/installment/callback",
+    ///     ))
+    ///     .await?;
+    /// println!("the order will be {}", cart.id);
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/api/v1/qr/cart")]
+    #[doc(alias = "createQrCart")]
+    pub async fn create_qr_cart(&self, request: &QrCartRequest) -> Result<QrCart> {
+        request.check()?;
+        let api = ApiRequest::post(CART)
+            .json(request)?
+            .expect(&[StatusCode::CREATED]);
+        self.send(api).await
+    }
+
+    /// Clears the cart of a QR code and frees the code for a new cart.
+    ///
+    /// `POST /api/v1/qr/cart/cancel`, answered with `200 OK` and no body.
+    /// [Official docs](https://monobank.ua/api-docs/chast/servisy/qr-koshyk/post--api--v1--qr--cart--cancel).
+    ///
+    /// If the buyer has already scanned the code, the purchase goes on regardless; a
+    /// `SUCCESS/ACTIVE` callback that follows for goods you did not hand over needs
+    /// [`return_order`](Self::return_order). Sent once.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 (the QR code is not your store's); 401;
+    ///   500.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `qr` is blank; nothing
+    ///   sent.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer; the cart may be
+    ///   cleared.
+    /// - [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/api/v1/qr/cart/cancel")]
+    #[doc(alias = "cancelQrCart")]
+    pub async fn cancel_qr_cart(&self, qr: &QrId) -> Result<()> {
+        require_id(qr.as_str(), "the QR id is empty")?;
+        // The spec gives the answer no body, so whatever comes is not read as JSON.
+        self.send_bytes(ApiRequest::post(CANCEL).json(&CancelBody { qr_id: qr })?)
+            .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use monobank_types::{Currency, Money};
+
+    use super::*;
+
+    fn cart() -> QrCartRequest {
+        QrCartRequest::new(
+            QrId::new("P42U3Z"),
+            StoreOrderId::new("fa4a8249-336e-4e6d-9b85-79bc8be62377"),
+            [Product::new("a", 1, Money::new(1, Currency::UAH))],
+            "https://shop.example/cb",
+        )
+    }
+
+    #[test]
+    fn cart_checks() {
+        assert!(cart().check().is_ok());
+        for bad in [
+            QrCartRequest {
+                qr_id: QrId::new(""),
+                ..cart()
+            },
+            QrCartRequest {
+                store_order_id: StoreOrderId::new(""),
+                ..cart()
+            },
+            QrCartRequest {
+                result_callback: String::new(),
+                ..cart()
+            },
+            QrCartRequest {
+                products: Vec::new(),
+                ..cart()
+            },
+        ] {
+            assert!(bad.check().is_err(), "{bad:?}");
+        }
+    }
+}
