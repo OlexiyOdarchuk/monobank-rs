@@ -2,7 +2,31 @@
 
 [🇺🇦 Українська](README.md) · 🇬🇧 English
 
-monobank Open Banking (PSD2, Berlin Group) over mTLS: consents, accounts, payments.
+monobank Open Banking (PSD2, on the Berlin Group model) for licensed third parties:
+the customer's consent, their accounts, balances and statements, and payments they
+confirm in the bank. Calls go over mutual TLS with your qualified certificate (QWAC);
+the bank's desk issues test certificates for the stage. Nothing that creates or deletes
+is repeated, IBANs and names are masked in `Debug`, and the private key is never
+printed.
+
+```rust
+use monobank_openbanking::{Client, ConsentId, Environment};
+
+async fn status() -> Result<(), Box<dyn std::error::Error>> {
+    let client = Client::builder(Environment::Stage)
+        .identity(
+            std::fs::read_to_string("qwac.pem")?,
+            std::fs::read_to_string("qwac.key")?,
+        )
+        .build()?;
+    let status = client
+        .consent_status(&ConsentId::new("2409105jHHToBoHe3Lqw"))
+        .await?;
+    println!("{status}");
+    Ok(())
+}
+```
 
 Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
-Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead.
+Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead, with
+the `openbanking` feature: `monobank::openbanking::Client`.

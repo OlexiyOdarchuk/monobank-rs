@@ -11,7 +11,7 @@ of `monobank-personal` (#5), its personal API and statement stream (#6), its web
 receiver (#7); the whole of `monobank-corporate` (#8); the `/api/merchant` endpoints
 and models of `monobank-acquiring` (#10), its webhook receiver, polling, basket and
 reconciliation (#11); the whole of `monobank-installment` (#12); the corp-api calls of
-`monobank-business` (#9).
+`monobank-business` (#9); the whole of `monobank-openbanking` (#13).
 
 ## What this is
 
@@ -106,14 +106,16 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tracing` | One span per request; no tokens or bodies at any level. |
 | `k256` | secp256k1: corporate request signing, personal webhook verification. |
 | `p256` | P-256: acquiring webhook verification. |
-| `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature), installment HMAC with constant-time compare. |
-| `base64` | Already in the tree through reqwest, so it costs nothing to use. |
+| `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate), installment HMAC with constant-time compare. |
+| `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM. |
 | `url` | `Url` and its `Host` (loopback check of base URLs); reqwest is built on it, so it costs nothing. |
 | `getrandom` | Randomness for UUIDs, jitter and webhook claim tokens (`ClaimToken::random`) (already in the tree through the crypto crates). Corporate signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the corporate key's SEC1 structure, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). A dev-dependency of `monobank-personal` and of the facade, whose `jar_payments` example serves the webhook with it. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
+| `zeroize` (core, with `rustls`) | Wipes the temporary certificate-plus-key buffer `tls::backend_identity` builds for reqwest (not `Secret`, and not reqwest's own copy); already in the tree through rustls. |
+| `rcgen`, `tokio-rustls` (openbanking, dev) | A test CA, server and client certificates made in the test, and a local TLS server that requires a client certificate: the mTLS identity is checked over real TLS with each backend, with no key committed. Both use aws-lc-rs, already in the tree through reqwest's rustls. |
 
 TLS features: the workspace entries of `reqwest`, `monobank-core` and the API crates
 have no TLS backend and no default features. Every crate that depends on `monobank-core`, and the
@@ -190,11 +192,23 @@ transport.execute_bytes(request, &authorizer).await     // PDFs
 The `Client::builder` of each crate holds a `TransportBuilder` and gets `http_client`,
 `base_url`, `allow_insecure_base_url`, `retry` and `rate_limiter` from the
 `transport_builder_methods!` macro; its `new` uses the infallible `Transport::new`. A
-crate that needs more of the HTTP client (Open
-Banking: the mTLS identity) uses `TransportBuilder::configure_default_client` (an `Fn`,
+crate that needs more of the HTTP client uses `TransportBuilder::configure_default_client` (an `Fn`,
 run at the lazy build and again after a failed one), which keeps the timeouts, the TLS
-backend and redirects off. These pieces are `#[doc(hidden)]`: users
-of the SDK never call them.
+backend and redirects off. Open Banking's mTLS identity goes through
+`TransportBuilder::client_identity` and `root_certificate`, which build the
+`reqwest::Identity` and roots in `monobank-core`, where the features are known after
+unification. Whenever `rustls` is compiled in, the client with an identity uses rustls
+(`client_identity`'s adjustment calls `tls_backend_rustls()` after the default client
+picked native-tls), also next to `native-tls`: native-tls cannot present a PEM identity
+on Windows (schannel: "The credentials supplied to the package were not recognized")
+and reads only RSA keys on macOS (maintainer, 2026-12-17). With native-tls alone the key
+must be PKCS#8, RSA on macOS, and Windows refuses the identity at `build()`. Extra roots
+are parsed at once (a trial rustls client), so a bad one fails at `build()`. Only the
+temporary certificate-plus-key buffer that `tls::backend_identity` hands to reqwest is
+zeroized; `Secret` (a `Box<str>`) is not wiped on drop, and reqwest and rustls keep
+their own copy as long as the client lives. Errors never quote the key; without a TLS
+backend these calls always fail, saying which feature to turn on. These pieces are
+`#[doc(hidden)]`: users of the SDK never call them.
 
 ### Authentication
 
@@ -754,9 +768,24 @@ Rust package (service provider, config section, webhook routes) is its own issue
   or 200 (a repeat of a `store_order_id`); the PDF answer must be a PDF.
   Requests are checked before sending (phone `+` and 1 to 15 digits, positive UAH
   amounts, 3 to 25 parts, field lengths of the spec).
-- **openbanking**: mTLS via `reqwest::Identity` (QWAC PEM); `X-Request-ID` per call;
-  response headers (`ASPSP-SCA-Approach`, `Location`) returned in typed response
-  structs, not through hooks; sandbox test-certificate endpoints.
+- **openbanking**: mTLS via `reqwest::Identity` (QWAC PEM, given to
+  `ClientBuilder::identity`); there is no `Client::new`: `build` needs a certificate or
+  the user's own `reqwest::Client`. `Debug` shows the certificate's SHA-256
+  fingerprint. Base URLs include `/ext` (the spec's servers), routes are the spec's
+  paths. `X-Request-ID` is a fresh UUID v4 per call, set before the retry loop so
+  repeats carry the same id; `Client::with_request_id` pins one (must be a UUID).
+  The `PSU-*` headers are a typed `Psu` (address required where the spec requires it;
+  `Client::with_psu_ip_address` adds it to account calls). Response headers
+  (`ASPSP-SCA-Approach`, `Location`) are returned in the typed response structs, not
+  through hooks. Nothing that creates or deletes is repeated (the spec has no
+  idempotency key); `GET`s and the desk's status `POST` are. Account calls give the
+  consent id to the rate limiter as its key (`frequencyPerDay` is per consent).
+  Statement pages follow `_links.next` by its `pageId`, each page with its own
+  `X-Request-ID`; a cursor seen before (the starting one included) ends the stream,
+  after that page's rows, with `Error::Decode` (a bank-side fault). `PSU-IP-Address`
+  is IPv4 (`format: ipv4`; IPv4-mapped IPv6 is sent as IPv4, other IPv6 refused). The
+  test-certificate desk is its own client, `CertificateDesk`, on its own host and
+  without a certificate. The TLS backend of a client with a certificate: see "Clients".
 
 ## Failure behaviour
 
@@ -790,7 +819,8 @@ Rust package (service provider, config section, webhook routes) is its own issue
 - Cross-language vectors: the Go SDK (available locally) produces signatures, key ids,
   HMACs and decoded examples; the Rust tests pin them.
 - Webhook receivers: valid, forged, rotated key, duplicate, oversized, stale.
-- Live tests behind `#[ignore]` and env vars (`MONO_TOKEN`, `MONO_ACQUIRING_TOKEN`),
+- Live tests behind `#[ignore]` and env vars (`MONO_TOKEN`, `MONO_ACQUIRING_TOKEN`;
+  Open Banking: `MONO_OB_CERT`, `MONO_OB_KEY`, `MONO_OB_PSU_IP`),
   run by hand; never in CI, never committed.
 - Fuzz targets for webhook parsing/verification (later issue).
 

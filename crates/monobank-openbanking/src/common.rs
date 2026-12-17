@@ -1,0 +1,673 @@
+//! Identifiers, money, links and statuses that more than one group of calls uses, and
+//! the masking of personal data in `Debug`.
+
+use std::fmt;
+use std::net::IpAddr;
+
+use monobank_core::reqwest::Url;
+use monobank_core::{ApiError, InvalidRequest, Result, id_type};
+use monobank_types::{Currency, Money};
+use serde::{Deserialize, Deserializer, Serialize};
+
+id_type! {
+    /// The id of an account-access consent (`consentId`), from
+    /// [`Client::create_consent`](crate::Client::create_consent). The account calls send
+    /// it as `Consent-ID`.
+    #[doc(alias = "consentId")]
+    #[doc(alias = "Consent-ID")]
+    pub struct ConsentId;
+}
+
+id_type! {
+    /// The bank's id of an account under a consent (`resourceId`, the `{accountId}` of
+    /// the paths), from [`Client::accounts`](crate::Client::accounts). Not the IBAN.
+    ///
+    /// The spec does not say how long it stays valid or whether another consent gets
+    /// the same one: read it from [`Client::accounts`](crate::Client::accounts) rather
+    /// than keeping it for good.
+    #[doc(alias = "resourceId")]
+    #[doc(alias = "accountId")]
+    pub struct AccountId;
+}
+
+id_type! {
+    /// The id of an initiated payment (`paymentId`, at most 70 characters), from
+    /// [`Client::create_payment`](crate::Client::create_payment).
+    #[doc(alias = "paymentId")]
+    pub struct PaymentId;
+}
+
+id_type! {
+    /// The id of one authorisation (SCA) process of a consent or a payment
+    /// (`authorisationId`).
+    #[doc(alias = "authorisationId")]
+    pub struct AuthorisationId;
+}
+
+id_type! {
+    /// The cursor of a statement page (`pageId`), taken from the previous page with
+    /// [`TransactionsPage::next_page`](crate::account::TransactionsPage::next_page). Opaque:
+    /// never build one by hand.
+    #[doc(alias = "pageId")]
+    pub struct PageId;
+}
+
+id_type! {
+    /// The `X-Request-ID` of a call: a UUID, unique per call.
+    ///
+    /// The SDK makes a random one (UUID v4) for every call and keeps it for the
+    /// repeats of that call. Pin your own with
+    /// [`Client::with_request_id`](crate::Client::with_request_id) to find the call in
+    /// your logs or in a support ticket. It must be a UUID (`8-4-4-4-12` hexadecimal
+    /// digits); another value is refused before sending.
+    #[doc(alias = "X-Request-ID")]
+    pub struct RequestId;
+}
+
+impl RequestId {
+    /// A new random id (UUID v4).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest) only if the system's random
+    /// number generator failed.
+    pub fn random() -> Result<Self> {
+        Ok(Self(monobank_core::uuid_v4()?))
+    }
+
+    /// Whether it has the form of a UUID: `8-4-4-4-12` hexadecimal digits.
+    pub(crate) fn is_uuid(&self) -> bool {
+        let bytes = self.0.as_bytes();
+        bytes.len() == 36
+            && bytes.iter().enumerate().all(|(i, b)| match i {
+                8 | 13 | 18 | 23 => *b == b'-',
+                _ => b.is_ascii_hexdigit(),
+            })
+    }
+}
+
+id_type! {
+    #[no_debug]
+    /// An IBAN (`iban`, `PSU-ID`, `PSU-Corporate-ID`): an account of a person or a
+    /// company, personal data. `Debug` prints the country and the last four characters
+    /// (`Iban(UA***6036)`); `Display` and [`as_str`](Self::as_str) give the number.
+    #[doc(alias = "iban")]
+    pub struct Iban;
+}
+
+impl fmt::Debug for Iban {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Iban({:?})", Ends::new(&self.0, 2))
+    }
+}
+
+id_type! {
+    /// A currency as Open Banking writes it: ISO 4217 alpha-3 (`"UAH"`), where the other
+    /// monobank APIs send the number. [`currency`](Self::currency) gives the SDK's
+    /// [`Currency`]; a code it does not know stays readable here.
+    #[doc(alias = "currency")]
+    pub struct CurrencyCode;
+}
+
+impl CurrencyCode {
+    /// The SDK's [`Currency`] for this code, if it knows the code.
+    #[must_use]
+    pub fn currency(&self) -> Option<Currency> {
+        Currency::from_alpha3(&self.0)
+    }
+}
+
+impl TryFrom<Currency> for CurrencyCode {
+    type Error = InvalidRequest;
+
+    /// The alpha-3 code of `currency`.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidRequest`] for a currency the SDK has no alpha-3 code for.
+    fn try_from(currency: Currency) -> std::result::Result<Self, Self::Error> {
+        currency
+            .alpha3()
+            .map(Self::new)
+            .ok_or_else(|| InvalidRequest::new("the currency has no ISO 4217 alpha-3 code"))
+    }
+}
+
+/// An amount as the API writes it (`amount`): a decimal string with a dot and an
+/// alpha-3 currency, `{"currency": "UAH", "amount": "100.02"}`.
+///
+/// The text is kept as received, so an amount this SDK cannot turn into [`Money`]
+/// (more decimals than the currency has: the spec allows three, UAH has two; an
+/// unknown currency) does not fail a whole answer. [`money`](Self::money) gives the
+/// exact [`Money`] when it can; requests are made from [`Money`] with
+/// [`Amount::from_money`], so they are always exact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[doc(alias = "amount")]
+pub struct Amount {
+    /// The currency (`currency`).
+    pub currency: CurrencyCode,
+    /// The amount in major units, as written: `"100.02"`, `"-15.5"` (`amount`).
+    pub amount: String,
+}
+
+impl Amount {
+    /// The amount of `money`, written with the currency's decimals (`"100.02"`).
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidRequest`] for a currency the SDK has no alpha-3 code for.
+    pub fn from_money(money: Money) -> std::result::Result<Self, InvalidRequest> {
+        Ok(Self {
+            currency: CurrencyCode::try_from(money.currency())?,
+            amount: major_units(money),
+        })
+    }
+
+    /// The exact amount, or `None` if the currency is unknown to the SDK or the text
+    /// is not a decimal it can hold exactly (a non-zero digit past the currency's
+    /// decimals, an overflow).
+    #[must_use]
+    pub fn money(&self) -> Option<Money> {
+        let currency = self.currency.currency()?;
+        Money::parse_major(&self.amount, currency).ok()
+    }
+}
+
+/// `money` in major units with the currency's decimals, without the currency:
+/// `100.02`, `-0.05`, `1250` for JPY. The digits are those of [`Money`]'s `Display`.
+fn major_units(money: Money) -> String {
+    let text = money.to_string();
+    // `Display` writes "<number> <currency>"; the number never has a space.
+    text.split_once(' ')
+        .map_or(text.as_str(), |(number, _)| number)
+        .to_owned()
+}
+
+/// A link of the API's `_links` (`{"href": "..."}`).
+///
+/// `Debug` shows the scheme and host only: a link to the bank's authorisation page
+/// can carry a session in its path or query.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[doc(alias = "hrefType")]
+pub struct Href {
+    /// The URL (`href`).
+    pub href: String,
+}
+
+impl fmt::Debug for Href {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Href")
+            .field("href", &UrlOrigin(&self.href))
+            .finish()
+    }
+}
+
+monobank_core::string_enum! {
+    /// The state of one authorisation (SCA) process (`scaStatus`).
+    #[doc(alias = "scaStatus")]
+    #[doc(alias = "SCAStatus")]
+    pub enum ScaStatus {
+        /// The customer has not finished yet.
+        Started = "started",
+        /// The customer confirmed.
+        Finalised = "finalised",
+        /// Declined or timed out.
+        Failed = "failed",
+    }
+}
+
+impl ScaStatus {
+    /// Whether the process is over: `finalised` or `failed`. `started`, and a value
+    /// this version does not know, are not, so polling goes on.
+    #[must_use]
+    pub fn is_final(&self) -> bool {
+        matches!(self, Self::Finalised | Self::Failed)
+    }
+}
+
+monobank_core::string_enum! {
+    /// How the customer confirms (`ASPSP-SCA-Approach`, `TPP-SCA-Approach-Preference`).
+    ///
+    /// For payments the spec fixes it by the kind of customer: people and
+    /// sole proprietors (ФОП) confirm by [`Redirect`](Self::Redirect), legal entities
+    /// in their own app ([`Decoupled`](Self::Decoupled)); a preference for the other
+    /// one is ignored.
+    #[doc(alias = "ASPSP-SCA-Approach")]
+    #[doc(alias = "TPP-SCA-Approach-Preference")]
+    pub enum ScaApproach {
+        /// Send the customer to `_links.scaRedirect`; the bank brings them back to the
+        /// `TPP-Redirect-URI`.
+        Redirect = "REDIRECT",
+        /// The customer confirms in the bank's app; poll the status.
+        Decoupled = "DECOUPLED",
+    }
+}
+
+/// The customer an initiating request is made for (the `PSU-*` headers): where they
+/// are (`PSU-IP-Address`, required) and, optionally, who they are.
+///
+/// A person or a sole proprietor (ФОП) is named by an IBAN of theirs
+/// ([`person`](Self::person): `PSU-ID`, `PSU-ID-Type: IBAN`), a legal entity by its
+/// IBAN ([`corporate`](Self::corporate): `PSU-Corporate-ID`,
+/// `PSU-Corporate-ID-Type: IBAN`).
+///
+/// `Debug` hides the address and masks the IBAN.
+///
+/// ```
+/// use monobank_openbanking::{Iban, Psu};
+///
+/// let psu = Psu::new("203.0.113.7".parse().unwrap())
+///     .person(Iban::new("UA413220010000026206347644036"));
+/// # let _ = psu;
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+#[must_use]
+#[doc(alias = "PSU-IP-Address")]
+#[doc(alias = "PSU-ID")]
+pub struct Psu {
+    ip_address: IpAddr,
+    id: Option<PsuId>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum PsuId {
+    Person(Iban),
+    Corporate(Iban),
+}
+
+impl fmt::Debug for Psu {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (kind, iban) = match &self.id {
+            Some(PsuId::Person(iban)) => ("person", Some(iban)),
+            Some(PsuId::Corporate(iban)) => ("corporate", Some(iban)),
+            None => ("unnamed", None),
+        };
+        f.debug_struct("Psu")
+            .field("ip_address", &Redacted)
+            .field("kind", &kind)
+            .field("iban", &iban)
+            .finish()
+    }
+}
+
+/// `PSU-IP-Address` as the spec types it (`format: ipv4`).
+pub(crate) fn psu_ip_header(ip_address: IpAddr) -> Result<String> {
+    match ip_address {
+        IpAddr::V4(v4) => Ok(v4.to_string()),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(|v4| v4.to_string()).ok_or_else(|| {
+            InvalidRequest::new(
+                "PSU-IP-Address must be an IPv4 address (the spec's format: ipv4), not IPv6",
+            )
+            .into()
+        }),
+    }
+}
+
+impl Psu {
+    /// The customer at `ip_address`: the address of *their* device
+    /// (`PSU-IP-Address`), not your server's.
+    ///
+    /// The spec types the header as an IPv4 address (`format: ipv4`): an IPv6 address
+    /// is refused when the request is sent ([`Error::InvalidRequest`](crate::Error::InvalidRequest)),
+    /// except an IPv4-mapped one (`::ffff:203.0.113.7`), which is sent as IPv4.
+    pub fn new(ip_address: IpAddr) -> Self {
+        Self {
+            ip_address,
+            id: None,
+        }
+    }
+
+    /// A person or a sole proprietor (ФОП), named by an IBAN of theirs (`PSU-ID`,
+    /// `PSU-ID-Type: IBAN`).
+    pub fn person(mut self, iban: Iban) -> Self {
+        self.id = Some(PsuId::Person(iban));
+        self
+    }
+
+    /// A legal entity, named by its IBAN (`PSU-Corporate-ID`,
+    /// `PSU-Corporate-ID-Type: IBAN`).
+    pub fn corporate(mut self, iban: Iban) -> Self {
+        self.id = Some(PsuId::Corporate(iban));
+        self
+    }
+
+    /// The address (`PSU-IP-Address`).
+    #[must_use]
+    pub fn ip_address(&self) -> IpAddr {
+        self.ip_address
+    }
+
+    /// Adds the `PSU-*` headers to `request`.
+    pub(crate) fn apply(
+        &self,
+        request: monobank_core::ApiRequest,
+    ) -> Result<monobank_core::ApiRequest> {
+        let request = request.try_header(PSU_IP_ADDRESS, &psu_ip_header(self.ip_address)?)?;
+        match &self.id {
+            Some(PsuId::Person(iban)) => {
+                require(iban.as_str(), "the PSU IBAN is empty")?;
+                request
+                    .try_header("PSU-ID", iban.as_str())?
+                    .try_header("PSU-ID-Type", "IBAN")
+            }
+            Some(PsuId::Corporate(iban)) => {
+                require(iban.as_str(), "the PSU corporate IBAN is empty")?;
+                request
+                    .try_header("PSU-Corporate-ID", iban.as_str())?
+                    .try_header("PSU-Corporate-ID-Type", "IBAN")
+            }
+            None => Ok(request),
+        }
+    }
+}
+
+/// The header of the customer's address.
+pub(crate) const PSU_IP_ADDRESS: &str = "PSU-IP-Address";
+
+/// One message of an Open Banking error answer (`apiClientMessages[]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[doc(alias = "clientMessageInformation")]
+#[doc(alias = "apiClientMessages")]
+pub struct ClientMessage {
+    /// How serious, such as `"ERROR"` (`category`).
+    pub category: String,
+    /// The machine-readable reason, such as `"BAD_REQUEST"` or
+    /// [`CURRENCY_MISMATCH`] (`code`).
+    pub code: String,
+    /// The text, for people (`text`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// The error code of a currency that does not match the account's or card's: the
+/// message's text names both, `"Currency mismatch: expected UAH, got USD"`. The only
+/// code the spec spells out.
+pub const CURRENCY_MISMATCH: &str = "CURRENCY_MISMATCH";
+
+/// All the messages of an Open Banking error answer (`apiClientMessages`; the Berlin
+/// Group's `tppMessages` too), in order. [`ApiError::code`] and
+/// [`ApiError::description`] already hold the first one's code and text.
+///
+/// Empty if the body is not such an answer (an HTML page of a proxy, say), or was
+/// longer than the 4 KiB an [`ApiError`] keeps.
+///
+/// ```no_run
+/// # async fn run(client: monobank_openbanking::Client, consent: monobank_openbanking::ConsentId) {
+/// use monobank_openbanking::{CURRENCY_MISMATCH, Error, client_messages};
+///
+/// if let Err(Error::Api(error)) = client.consent_status(&consent).await {
+///     for message in client_messages(&error) {
+///         if message.code == CURRENCY_MISMATCH {
+///             // The request named another currency than the account's.
+///         }
+///     }
+/// }
+/// # }
+/// ```
+#[must_use]
+pub fn client_messages(error: &ApiError) -> Vec<ClientMessage> {
+    #[derive(Deserialize)]
+    struct Body {
+        #[serde(default, rename = "apiClientMessages")]
+        api: Vec<ClientMessage>,
+        #[serde(default, rename = "tppMessages")]
+        tpp: Vec<ClientMessage>,
+    }
+    match serde_json::from_str::<Body>(error.body()) {
+        Ok(body) if !body.api.is_empty() => body.api,
+        Ok(body) => body.tpp,
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Refuses a blank value before anything is sent: the bank would answer a vague 400.
+pub(crate) fn require(value: &str, what: &'static str) -> Result<()> {
+    if value.trim().is_empty() {
+        Err(InvalidRequest::new(what).into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Refuses text longer than the spec's `maxLength` (in characters).
+pub(crate) fn max_chars(value: &str, max: usize, what: &'static str) -> Result<()> {
+    if value.chars().count() > max {
+        Err(InvalidRequest::new(what).into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Stands in for personal data in `Debug`.
+pub(crate) struct Redacted;
+
+impl fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("***")
+    }
+}
+
+/// `Some(***)` or `None`: whether an optional value is there, not what it is.
+pub(crate) fn redact_opt<T>(value: Option<&T>) -> Option<Redacted> {
+    value.map(|_| Redacted)
+}
+
+/// A name as its first letter and `***`: enough to tell two apart in a log.
+pub(crate) struct Initial<'a>(pub(crate) &'a str);
+
+impl fmt::Debug for Initial<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(first) = self.0.chars().next() {
+            write!(f, "{first}")?;
+        }
+        f.write_str("***")
+    }
+}
+
+/// The first `head` and the last four characters, `***` between; `***` for a value too
+/// short to hide anything.
+pub(crate) struct Ends<'a> {
+    value: &'a str,
+    head: usize,
+}
+
+impl<'a> Ends<'a> {
+    pub(crate) fn new(value: &'a str, head: usize) -> Self {
+        Self { value, head }
+    }
+}
+
+impl fmt::Debug for Ends<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const TAIL: usize = 4;
+        let count = self.value.chars().count();
+        if count <= self.head + TAIL + 2 {
+            return f.write_str("***");
+        }
+        let head: String = self.value.chars().take(self.head).collect();
+        let tail: String = self.value.chars().skip(count - TAIL).collect();
+        write!(f, "{head}***{tail}")
+    }
+}
+
+/// A URL as its origin and `/***`.
+pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
+
+impl fmt::Debug for UrlOrigin<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match Url::parse(self.0) {
+            Ok(url) if url.has_host() => {
+                write!(f, "{}/***", url.origin().ascii_serialization())
+            }
+            _ => f.write_str("***"),
+        }
+    }
+}
+
+/// A date of a statement row (`2024-01-01`), read leniently: anything that is not a
+/// plain date becomes `None`, so one odd row does not fail a page.
+pub(crate) fn lenient_date<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<jiff::civil::Date>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Some(serde_json::Value::String(text)) =
+        Option::<serde_json::Value>::deserialize(deserializer)?
+    else {
+        return Ok(None);
+    };
+    if text.len() != 10 {
+        return Ok(None);
+    }
+    Ok(text.parse().ok())
+}
+
+/// An RFC 3339 time with an offset (`2024-01-16T16:49:51.123456789+02:00`), read
+/// leniently as [`lenient_date`].
+pub(crate) fn lenient_timestamp<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<jiff::Timestamp>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Some(serde_json::Value::String(text)) =
+        Option::<serde_json::Value>::deserialize(deserializer)?
+    else {
+        return Ok(None);
+    };
+    Ok(text.parse().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_ids_are_uuids() {
+        let id = RequestId::random().unwrap();
+        assert!(id.is_uuid(), "{id}");
+        assert!(RequestId::new("99391c7e-ad88-49ec-a2ad-99ddcb1f7721").is_uuid());
+        for bad in [
+            "",
+            "99391c7e-ad88-49ec-a2ad-99ddcb1f772",
+            "99391c7e-ad88-49ec-a2ad-99ddcb1f772g",
+            "99391c7ead8849eca2ad99ddcb1f7721abcd",
+            "99391c7e-ad88-49ec-a2ad-99ddcb1f7721\n",
+        ] {
+            assert!(!RequestId::new(bad).is_uuid(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn amounts_are_exact_both_ways() {
+        let money = Money::new(10_002, Currency::UAH);
+        let amount = Amount::from_money(money).unwrap();
+        assert_eq!(
+            serde_json::to_value(&amount).unwrap(),
+            serde_json::json!({"currency": "UAH", "amount": "100.02"})
+        );
+        assert_eq!(amount.money(), Some(money));
+        let negative = Amount::from_money(Money::new(-5, Currency::UAH)).unwrap();
+        assert_eq!(negative.amount, "-0.05");
+        assert_eq!(
+            Amount::from_money(Money::new(1250, Currency::JPY))
+                .unwrap()
+                .amount,
+            "1250"
+        );
+        // The spec allows three decimals; UAH has two.
+        let odd: Amount = serde_json::from_str(r#"{"currency":"UAH","amount":"1.005"}"#).unwrap();
+        assert_eq!(odd.money(), None);
+        let zeros: Amount = serde_json::from_str(r#"{"currency":"UAH","amount":"1.500"}"#).unwrap();
+        assert_eq!(zeros.money(), Some(Money::new(150, Currency::UAH)));
+        let unknown: Amount = serde_json::from_str(r#"{"currency":"XYZ","amount":"1"}"#).unwrap();
+        assert_eq!(unknown.money(), None);
+        assert!(Amount::from_money(Money::new(1, Currency::new(1))).is_err());
+    }
+
+    #[test]
+    fn debug_masks_personal_data() {
+        assert_eq!(
+            format!("{:?}", Iban::new("UA413220010000026206347644036")),
+            "Iban(UA***4036)"
+        );
+        let psu = Psu::new("203.0.113.7".parse().unwrap())
+            .corporate(Iban::new("UA173220010000026002700000121"));
+        let debug = format!("{psu:?}");
+        assert!(!debug.contains("203.0.113.7"), "{debug}");
+        assert!(!debug.contains("26002700000121"), "{debug}");
+        assert!(debug.contains("corporate"), "{debug}");
+        let link = Href {
+            href: "https://ob.example/sca/abc?session=secret".to_owned(),
+        };
+        assert_eq!(
+            format!("{link:?}"),
+            r"Href { href: https://ob.example/*** }"
+        );
+        assert_eq!(format!("{:?}", Initial("Іваненко")), "І***");
+        assert_eq!(format!("{:?}", redact_opt(Some(&1))), "Some(***)");
+    }
+
+    #[test]
+    fn client_messages_reads_every_message() {
+        use monobank_core::reqwest::header::HeaderMap;
+        use monobank_core::reqwest::{Method, StatusCode};
+        let body = br#"{"apiClientMessages":[
+            {"category":"ERROR","code":"CURRENCY_MISMATCH","text":"Currency mismatch: expected UAH, got USD"},
+            {"category":"ERROR","code":"BAD_REQUEST"}]}"#;
+        let error = ApiError::from_response(
+            Method::POST,
+            "/v2/payments/{paymentProduct}",
+            "/v2/payments/credit-transfers",
+            StatusCode::BAD_REQUEST,
+            &HeaderMap::new(),
+            body,
+        );
+        let messages = client_messages(&error);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].code, CURRENCY_MISMATCH);
+        assert_eq!(messages[1].text, None);
+        assert_eq!(error.code(), Some(CURRENCY_MISMATCH));
+        let html = ApiError::from_response(
+            Method::GET,
+            "/v2/accounts",
+            "/v2/accounts",
+            StatusCode::BAD_GATEWAY,
+            &HeaderMap::new(),
+            b"<html></html>",
+        );
+        assert!(client_messages(&html).is_empty());
+    }
+
+    #[test]
+    fn lenient_times() {
+        #[derive(Deserialize)]
+        struct Row {
+            #[serde(default, deserialize_with = "lenient_date")]
+            on: Option<jiff::civil::Date>,
+            #[serde(default, deserialize_with = "lenient_timestamp")]
+            at: Option<jiff::Timestamp>,
+        }
+        let row: Row = serde_json::from_str(
+            r#"{"on":"2024-01-01","at":"2006-01-02T15:04:05.999999999+07:00"}"#,
+        )
+        .unwrap();
+        assert_eq!(row.on, Some(jiff::civil::date(2024, 1, 1)));
+        assert_eq!(
+            row.at.unwrap().to_string(),
+            "2006-01-02T08:04:05.999999999Z"
+        );
+        // The spec's own example of the format is not a time.
+        let odd: Row = serde_json::from_str(
+            r#"{"on":"01.01.2024","at":"2006-01-02T15:04:05.999999999Z07:00"}"#,
+        )
+        .unwrap();
+        assert_eq!((odd.on, odd.at), (None, None));
+        let none: Row = serde_json::from_str(r#"{"on":null,"at":5}"#).unwrap();
+        assert_eq!((none.on, none.at), (None, None));
+    }
+}

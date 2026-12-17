@@ -12,9 +12,10 @@ readme = "README.md"
 
 [features]
 default = ["rustls"]
-# TLS for the default HTTP client. With both on, native-tls is used: turning it on is
-# the more explicit choice. With neither, only plain-http loopback URLs work (tests).
-rustls = ["reqwest/rustls"]
+# TLS for the default HTTP client. With both on, native-tls is used (turning it on is
+# the more explicit choice), except by a client with a client certificate, which uses
+# rustls. With neither, only plain-http loopback URLs work (tests).
+rustls = ["reqwest/rustls", "dep:zeroize"]
 native-tls = ["reqwest/native-tls"]
 # `WebhookError` implements `axum::response::IntoResponse`.
 axum = ["dep:axum"]
@@ -31,6 +32,8 @@ url = { workspace = true }
 tracing = { workspace = true }
 getrandom = { workspace = true }
 http = { workspace = true }
+# Wipes the SDK's own copy of a client certificate's key (tls.rs, rustls).
+zeroize = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 
 [dev-dependencies]
