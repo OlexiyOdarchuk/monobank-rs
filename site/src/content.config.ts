@@ -29,6 +29,9 @@ export const collections = {
         'sdkSwitch.otherTitle': z.string().optional(),
         'languageLink.label': z.string().optional(),
         'languageLink.title': z.string().optional(),
+        // The theme button's label names the action: the theme a click switches to.
+        'themeToggle.toDark': z.string().optional(),
+        'themeToggle.toLight': z.string().optional(),
         // The alt text of the link-preview picture (og:image:alt).
         'ogImageAlt.rust': z.string().optional(),
         'ogImageAlt.go': z.string().optional(),

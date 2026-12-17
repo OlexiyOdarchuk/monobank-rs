@@ -899,7 +899,7 @@ The guides live in a documentation site, `site/` (decisions and reasons: `plans/
 |---|---|
 | `site/` | A Starlight (Astro) site with its own `package.json` and lock file; Node 22 (`site/.nvmrc`). Cargo does not see it. |
 | `site/src/content/docs/` and `…/en/` | The pages: Ukrainian is the root locale (default, served at the site root), English is under `en/`, with the same file names. Interface strings are in `site/src/content/i18n/{en,uk}.json`. |
-| `site/theme/` | The theme: CSS custom properties (one accent variable), `locales.mjs` (the two languages, shared by both sites), `sites.mjs` (the two sites: addresses, repositories, which one is a rewrite of which; the Go copy changes only `current`), the Rust \| Go header switch, the language link, and `route-data.ts` (head tags that depend on the language and on `sites.mjs`: `og:locale`, the link-preview picture, JSON-LD). It copies into the Go SDK's site as it is. |
+| `site/theme/` | The theme: CSS custom properties (one accent variable), `locales.mjs` (the two languages, shared by both sites), `sites.mjs` (the two sites: addresses, repositories, which one is a rewrite of which; the Go copy changes only `current`), the Rust \| Go header switch, the language link, the theme button (`ThemeToggle.astro`, in place of Starlight's theme menu), and `route-data.ts` (head tags that depend on the language and on `sites.mjs`: `og:locale`, the link-preview picture, JSON-LD). It copies into the Go SDK's site as it is. |
 | `site/scripts/build-llms.mjs` | Writes `llms.txt`, `llms-full.txt` and `llms-small.txt` from the English pages (before every build, into `site/public/`). |
 | `site/scripts/check-translations.mjs` | Lists pages where one language was changed in git after the other, and pages that exist in one language only. A warning, not a failure. |
 | `crates/monobank/examples/` | The code of the guides. A page never holds typed-in code: it names a region, `<Example example="monobank/rates#convert" />`, and the build copies the lines between `// region: convert` and `// endregion` (nested regions allowed, markers stripped). A missing example or region fails the build. |
@@ -986,15 +986,19 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   as GitHub Pages says;
   upstream requests carry no query, `Range` or conditional headers, so the edge caches whole
   responses only and a random query cannot bypass it.
-- The hub has a theme switch (Auto, Light, Dark) like the docs'. `edge/hub/theme.js`, a
-  blocking script of the page's own origin, applies it before the first paint, so the CSP
-  stays as it is. The choice is kept in `localStorage` under Starlight's key
-  `starlight-theme` (`light`, `dark`, or an empty string for Auto) and `data-theme` on
+- The hub has a theme button like the docs': one round button in the header that shows
+  a sun on the light theme and a moon on the dark one, and a click switches to the other
+  theme (maintainer, 2026-12-17; there is no menu and no "Auto" entry). `edge/hub/theme.js`, a
+  blocking script of the page's own origin, applies the theme before the first paint, so
+  the CSP stays as it is. The choice is kept in `localStorage` under Starlight's key
+  `starlight-theme` (`light` or `dark`; an empty string or nothing means follow the system,
+  and the page follows the system as it changes until a click) and `data-theme` on
   `<html>` holds the resolved theme, so a choice made on the hub also applies under `/rust/`
-  and the other way round. Without script the page follows the system theme and offers no
-  switch; with it, the select keeps its place in the header but is shown only once `hub.js`
-  has wired it. The favicons
-  tell the three places apart (maintainer, 2026-12-17): the hub shows the passing picture
+  and the other way round. The docs' `site/theme/ThemeToggle.astro` replaces Starlight's
+  `ThemeSelect` with the same button and the same rules. Without script the page follows the
+  system theme and offers no button; with it, the button keeps its place in the header but
+  is shown only once `hub.js` has wired it. The favicons tell the three places apart
+  (maintainer, 2026-12-17): the hub shows the passing picture
   (Ferris, the card, the gopher; `assets/brand/passing-air-favicon.svg`, the black card in
   every browser theme), the Rust site Ferris, the Go site the gopher.
 - The switch `GO_SITE_LIVE` (a variable in `edge/wrangler.toml`, `"false"` until the Go

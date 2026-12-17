@@ -11,7 +11,7 @@
  *
  * Themes. Without JavaScript the page follows prefers-color-scheme. theme.js, a blocking
  * script in <head>, sets data-theme="light" or "dark" on <html> before the first paint,
- * from the visitor's choice (Auto, Light, Dark; shared with the docs) or else from the
+ * from the visitor's choice (the theme button; shared with the docs) or else from the
  * system. The dark values are written twice, for the media query and for
  * [data-theme='dark'], and a test keeps the two blocks equal.
  *
@@ -294,59 +294,56 @@ a {
   color: var(--text-strong);
 }
 
-/* The theme switch: Auto, Light or Dark, in the same pill as the language switch (the same
-   height, border, fill and type). It needs JavaScript: without it nothing is offered and the
-   system theme applies. Once theme.js has set data-theme its place is kept but it stays
-   invisible (so the header does not shift) until hub.js has wired it and adds .ready. */
-.theme {
-  position: relative;
+/* The theme button: a round pill of the language switch's height, with the sun in the light
+   theme and the moon in the dark one; a click switches to the other theme. It needs
+   JavaScript: without it nothing is offered and the system theme applies. Once theme.js has
+   set data-theme its place is kept but it stays invisible (so the header does not shift)
+   until hub.js has named its action and wired the click, and adds .ready. */
+.theme-toggle {
   display: none;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--bg-raised);
+  color: var(--text-soft);
+  cursor: pointer;
+  transition: color 140ms var(--ease), border-color 140ms var(--ease);
 }
 
-:root[data-theme] .theme {
+:root[data-theme] .theme-toggle {
   display: inline-flex;
   visibility: hidden;
 }
 
-:root[data-theme] .theme.ready {
+:root[data-theme] .theme-toggle.ready {
   visibility: visible;
 }
 
-.theme select {
-  appearance: none;
-  height: 2.5rem;
-  margin: 0;
-  padding: 0 2rem 0 1rem;
-  border: 1px solid var(--hairline);
-  border-radius: 999px;
-  background: var(--bg-raised);
-  color: var(--text-strong);
-  font: 500 0.8125rem/1 var(--font);
-  cursor: pointer;
-  transition: border-color 140ms var(--ease);
-}
-
-.theme select:hover {
+.theme-toggle:hover {
   border-color: var(--text-soft);
-}
-
-.theme option {
-  background: var(--bg-raised);
   color: var(--text-strong);
 }
 
-/* The chevron: two borders of a turned square, in the colour of the secondary text. */
-.theme::after {
-  content: '';
-  position: absolute;
-  top: 50%;
-  right: 0.9rem;
-  width: 0.4375rem;
-  height: 0.4375rem;
-  border-right: 2px solid var(--text-soft);
-  border-bottom: 2px solid var(--text-soft);
-  transform: translateY(-70%) rotate(45deg);
-  pointer-events: none;
+.theme-toggle svg {
+  display: block;
+  width: 1.25rem;
+  height: 1.25rem;
+  fill: currentColor;
+}
+
+/* The icon shows the theme the page has now, and the label names the other one. */
+.theme-toggle .moon,
+:root[data-theme='dark'] .theme-toggle .sun {
+  display: none;
+}
+
+:root[data-theme='dark'] .theme-toggle .moon {
+  display: block;
 }
 
 .github {
@@ -691,8 +688,8 @@ footer a:hover {
   }
 }
 
-/* The narrowest phones (320px): the header holds the icons, two switches and GitHub, so
-   the switches' padding and the gaps close up a little. */
+/* The narrowest phones (320px): the header holds the icons, the language switch, the theme
+   button and GitHub, so the switch's padding and the gaps close up a little. */
 @media (max-width: 23rem) {
   .tools {
     gap: 0.375rem;
@@ -702,21 +699,15 @@ footer a:hover {
     padding: 0 0.5rem;
   }
 
-  .theme select {
-    padding: 0 1.625rem 0 0.75rem;
-  }
-
-  .theme::after {
-    right: 0.75rem;
-  }
-
   .couriers img {
     height: 1.5rem;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .choice {
+  .choice,
+  .langs > *,
+  .theme-toggle {
     transition: none;
   }
 
