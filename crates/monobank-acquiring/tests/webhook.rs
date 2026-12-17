@@ -356,7 +356,7 @@ mod router {
             .unwrap()
             .into_router(|_: Invoice| async { Ok::<_, std::convert::Infallible>(()) });
         let url = serve(router).await;
-        let unsigned = monobank_acquiring::reqwest::Client::new()
+        let unsigned = reqwest::Client::new()
             .post(&url)
             .body(body("success"))
             .send()
@@ -408,7 +408,7 @@ mod router {
             });
         let url = serve(router).await;
         let paid = body("success");
-        let answer = monobank_acquiring::reqwest::Client::new()
+        let answer = reqwest::Client::new()
             .post(&url)
             .headers(signed(&signer, &paid))
             .body(paid)
