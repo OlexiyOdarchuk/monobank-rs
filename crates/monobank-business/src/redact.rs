@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use monobank_core::reqwest::Url;
+use url::Url;
 
 /// Stands in for a value with personal data (a tax number, a payment purpose, a
 /// salary) in `Debug`, so `tracing::debug!(?row)` does not write it to a log.

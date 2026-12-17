@@ -3,7 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use monobank_core::reqwest::header::{HeaderName, HeaderValue};
+use http::header::{HeaderName, HeaderValue};
 use monobank_core::{
     ApiRequest, Error, InvalidRequest, Result, Secret, TokenAuth, Transport, TransportBuilder,
 };

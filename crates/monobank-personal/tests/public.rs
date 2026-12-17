@@ -5,8 +5,8 @@
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
 )]
 
+use http::StatusCode;
 use k256::elliptic_curve::sec1::ToSec1Point as _;
-use monobank_personal::reqwest::StatusCode;
 use monobank_personal::{Currency, Error, PublicClient, RetryPolicy};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};

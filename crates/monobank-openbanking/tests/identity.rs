@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use jiff::{Timestamp, ToSpan, tz::TimeZone};
 use monobank_openbanking::consent::ConsentStatus;
-use monobank_openbanking::{Client, ConsentId, Environment, Error, RetryPolicy, reqwest};
+use monobank_openbanking::{Client, ConsentId, Environment, Error, RetryPolicy};
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa,
     KeyPair, KeyUsagePurpose, SignatureAlgorithm,
@@ -233,12 +233,9 @@ async fn no_certificate_or_a_foreign_one_fails_the_handshake() {
     let (port, seen) = server(&ca, &ca).await;
 
     // A client that trusts the server but has no certificate of its own.
-    let http = reqwest::Client::builder()
-        .add_root_certificate(reqwest::Certificate::from_pem(ca.pem().as_bytes()).unwrap())
-        .build()
-        .unwrap();
     let bare = Client::builder(Environment::Stage)
-        .http_client(http)
+        .configure_reqwest_0_13(|http| http)
+        .root_certificate(ca.pem())
         .base_url(base_url(port))
         .retry(RetryPolicy::none())
         .build()

@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use monobank_core::reqwest::StatusCode;
-use monobank_core::reqwest::header::HeaderValue;
+use http::StatusCode;
+use http::header::HeaderValue;
 use monobank_core::{
     ApiRequest, Authorizer, BoxFuture, Error, IdempotencyKey, NoAuth, RateLimitContext,
     RateLimiter, RetryClass, RetryPolicy, Secret, SignableRequest, TokenAuth, Transport,
@@ -645,11 +645,16 @@ async fn transport_errors_are_retried_only_when_safe() {
         .execute::<ClientInfo>(ApiRequest::get("/x").query("q", "secret"), &auth)
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::Transport(_)), "{err:?}");
+    let Error::Transport(e) = &err else {
+        panic!("{err:?}")
+    };
+    assert!(e.is_connect() && e.is_request() && !e.is_body(), "{e:?}");
     assert_eq!(auth.0.load(Ordering::SeqCst), 3);
-    // The URL (with its query) is not part of the error.
-    assert!(!err.to_string().contains("secret"));
-    assert!(!format!("{err:?}").contains("secret"));
+    // The URL (with its query) is not part of the error, nor of its source.
+    let source = std::error::Error::source(&err).map(|s| format!("{s} {s:?}"));
+    for text in [err.to_string(), format!("{err:?}"), source.unwrap()] {
+        assert!(!text.contains("secret"), "{text}");
+    }
 
     let auth = CountingAuth::default();
     let err = t
@@ -1203,7 +1208,7 @@ fn builder_macro_forwards_settings() {
         .allow_insecure_base_url(true)
         .retry(RetryPolicy::none())
         .rate_limiter(monobank_core::IntervalLimiter::new(Duration::from_secs(1)))
-        .http_client(reqwest::Client::new())
+        .configure_reqwest_0_13(|http| http.pool_max_idle_per_host(1))
         .build()
         .unwrap();
     assert_eq!(t.base_url().unwrap().as_str(), "http://example.com/prefix");
@@ -1211,4 +1216,158 @@ fn builder_macro_forwards_settings() {
         ClientBuilder::new().base_url("http://example.com").build(),
         Err(Error::InsecureUrl(_))
     ));
+    let own = ClientBuilder::new()
+        .timeout(Duration::from_secs(5))
+        .connect_timeout(Duration::from_secs(1))
+        .proxy("http://127.0.0.1:3128")
+        .build();
+    assert!(own.is_ok(), "{own:?}");
+}
+
+#[test]
+fn an_adjusted_client_is_built_by_build() {
+    use builder_macro::ClientBuilder;
+    // A header value with a line break makes reqwest refuse to build the client.
+    let err = ClientBuilder::new()
+        .configure_reqwest_0_13(|http| http.user_agent("broken\nagent"))
+        .build()
+        .unwrap_err();
+    assert!(matches!(err, Error::Transport(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn an_adjusted_client_does_not_follow_redirects() {
+    // The first server sends every request on to the second, which must see none.
+    let elsewhere = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"name":"elsewhere"}"#))
+        .mount(&elsewhere)
+        .await;
+    let server = MockServer::start().await;
+    Mock::given(path("/x"))
+        .respond_with(
+            ResponseTemplate::new(307).insert_header("location", format!("{}/x", elsewhere.uri())),
+        )
+        .mount(&server)
+        .await;
+    let t = builder_macro::ClientBuilder::new()
+        .base_url(server.uri())
+        .retry(RetryPolicy::none())
+        // Even a client that asks for redirects does not get them.
+        .configure_reqwest_0_13(|http| http.redirect(reqwest::redirect::Policy::limited(5)))
+        .build()
+        .unwrap();
+    let err = t
+        .execute::<ClientInfo>(ApiRequest::get("/x"), &token())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.api_error().unwrap().status(),
+        StatusCode::TEMPORARY_REDIRECT
+    );
+    assert_eq!(requests(&server).await, 1);
+    assert_eq!(requests(&elsewhere).await, 0);
+}
+
+#[test]
+fn a_bad_proxy_is_refused_without_quoting_it() {
+    use builder_macro::ClientBuilder;
+    for bad in [
+        "socks5://user:SECRET@127.0.0.1:1080",
+        "not a url SECRET",
+        "ftp://SECRET@proxy",
+    ] {
+        match ClientBuilder::new().proxy(bad).build() {
+            Err(Error::InvalidRequest(e)) => {
+                assert!(e.message().contains("proxy"), "{e}");
+                assert!(!format!("{e} {e:?}").contains("SECRET"), "{e:?}");
+            }
+            other => panic!("{bad}: {other:?}"),
+        }
+    }
+    let builder =
+        Transport::builder("https://api.monobank.ua").proxy("http://user:SECRET@127.0.0.1:3128");
+    let debug = format!("{builder:?}");
+    assert!(
+        !debug.contains("SECRET") && !debug.contains("3128"),
+        "{debug}"
+    );
+}
+
+#[tokio::test]
+async fn requests_go_through_the_proxy() {
+    // The base URL's port is closed; only the proxy answers. A plain-http request goes
+    // to an http proxy whole (absolute URL), so the mock server sees its path.
+    let proxy = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/x"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"name":"proxied"}"#))
+        .mount(&proxy)
+        .await;
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let t = Transport::builder("https://api.monobank.ua")
+        .base_url(format!("http://127.0.0.1:{closed}"))
+        .proxy(proxy.uri())
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let info = t
+        .execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap();
+    assert_eq!(info.body.name, "proxied");
+    assert_eq!(requests(&proxy).await, 1);
+}
+
+#[tokio::test]
+async fn a_slow_answer_is_a_timeout() {
+    // Accepts the connection (the OS does), never answers.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let t = Transport::builder("https://api.monobank.ua")
+        .base_url(url)
+        .timeout(Duration::from_millis(200))
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let err = t
+        .execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap_err();
+    let Error::Transport(e) = &err else {
+        panic!("{err:?}")
+    };
+    assert!(e.is_timeout() && !e.is_connect() && !e.is_body(), "{e:?}");
+    assert!(err.to_string().contains("timed out"), "{err}");
+    drop(listener);
+}
+
+#[tokio::test]
+async fn a_body_cut_short_is_a_body_error() {
+    let (url, seen) = raw_server(|stream| {
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{\"na",
+        );
+        Seen {
+            written: 4,
+            client_hung_up: false,
+        }
+    });
+    let err = Transport::builder("https://api.monobank.ua")
+        .base_url(url)
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap()
+        .execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap_err();
+    let Error::Transport(e) = &err else {
+        panic!("{err:?}")
+    };
+    assert!(e.is_body() && !e.is_connect(), "{e:?}");
+    let _ = report(seen).await;
 }

@@ -21,8 +21,8 @@
 //! its signature covers only the body, so a captured one can be posted again. Act on
 //! what the bank answers to `order_state` or `confirm_order`.
 
+use http::StatusCode;
 use jiff::civil::{Date, DateTime};
-use monobank_core::reqwest::StatusCode;
 use monobank_core::{ApiRequest, InvalidRequest, Result, RetryClass};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};

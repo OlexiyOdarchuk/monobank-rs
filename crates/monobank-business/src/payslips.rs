@@ -4,10 +4,10 @@
 use std::fmt;
 use std::str::FromStr;
 
+use http::StatusCode;
+use http::header::{ACCEPT, HeaderValue};
 use jiff::Timestamp;
 use jiff::civil::Date;
-use monobank_core::reqwest::StatusCode;
-use monobank_core::reqwest::header::{ACCEPT, HeaderValue};
 use monobank_core::{ApiRequest, Error, Result, id_type};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 

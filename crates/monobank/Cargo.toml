@@ -23,6 +23,9 @@ openbanking = ["dep:monobank-openbanking"]
 # `default-features = false, features = ["native-tls"]` rustls really is left out.
 rustls = ["monobank-core/rustls", "monobank-personal?/rustls", "monobank-corporate?/rustls", "monobank-acquiring?/rustls", "monobank-installment?/rustls", "monobank-business?/rustls", "monobank-openbanking?/rustls"]
 native-tls = ["monobank-core/native-tls", "monobank-personal?/native-tls", "monobank-corporate?/native-tls", "monobank-acquiring?/native-tls", "monobank-installment?/native-tls", "monobank-business?/native-tls", "monobank-openbanking?/native-tls"]
+# `configure_reqwest_0_13` on every client builder: adjust the reqwest 0.13 client.
+# Without it no reqwest type is part of the API; a later reqwest gets its own feature.
+reqwest-0_13 = ["monobank-core/reqwest-0_13", "monobank-personal?/reqwest-0_13", "monobank-corporate?/reqwest-0_13", "monobank-acquiring?/reqwest-0_13", "monobank-installment?/reqwest-0_13", "monobank-business?/reqwest-0_13", "monobank-openbanking?/reqwest-0_13"]
 # Ready webhook handlers for axum.
 axum = ["monobank-core/axum", "monobank-personal?/axum", "monobank-corporate?/axum", "monobank-acquiring?/axum"]
 

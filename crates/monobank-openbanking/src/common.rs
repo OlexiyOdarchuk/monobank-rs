@@ -4,10 +4,10 @@
 use std::fmt;
 use std::net::IpAddr;
 
-use monobank_core::reqwest::Url;
 use monobank_core::{ApiError, InvalidRequest, Result, id_type};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Deserializer, Serialize};
+use url::Url;
 
 id_type! {
     /// The id of an account-access consent (`consentId`), from
@@ -614,8 +614,8 @@ mod tests {
 
     #[test]
     fn client_messages_reads_every_message() {
-        use monobank_core::reqwest::header::HeaderMap;
-        use monobank_core::reqwest::{Method, StatusCode};
+        use http::header::HeaderMap;
+        use http::{Method, StatusCode};
         let body = br#"{"apiClientMessages":[
             {"category":"ERROR","code":"CURRENCY_MISMATCH","text":"Currency mismatch: expected UAH, got USD"},
             {"category":"ERROR","code":"BAD_REQUEST"}]}"#;

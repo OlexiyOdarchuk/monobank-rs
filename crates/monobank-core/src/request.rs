@@ -1,8 +1,9 @@
 //! One call to an API, as an API crate describes it to the transport.
 
 use bytes::Bytes;
-use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
-use reqwest::{Method, StatusCode, Url};
+use http::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use http::{Method, StatusCode};
+use url::Url;
 
 use crate::error::{Error, Result};
 use crate::id::IdempotencyKey;

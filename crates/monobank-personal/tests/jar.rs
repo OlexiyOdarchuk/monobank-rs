@@ -6,8 +6,8 @@
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
 )]
 
+use http::StatusCode;
 use monobank_personal::jar::{JarClient, JarStatus, LongJarId, ShortJarId};
-use monobank_personal::reqwest::StatusCode;
 use monobank_personal::{Currency, Error, Money, RateLimitContext, RateLimiter, RetryPolicy};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};

@@ -1,0 +1,219 @@
+//! What went wrong below HTTP: no answer, or no complete one.
+
+use std::fmt;
+
+/// The error of the HTTP library, kept for the `source()` chain only.
+type Source = Box<dyn std::error::Error + Send + Sync + 'static>;
+
+/// A request that got no answer, or no complete one: DNS, connect, TLS, a timeout, a
+/// connection that broke while the answer was read. Rarely: the SDK's own HTTP client,
+/// built on the first request, could not be built (TLS start-up failed).
+///
+/// Opaque on purpose. The HTTP library behind it is not part of the SDK's API, so it
+/// can be upgraded, or another transport (blocking, a device) can report its failures
+/// here, without a breaking change. Ask what kind of failure it was with
+/// [`is_timeout`](Self::is_timeout), [`is_connect`](Self::is_connect),
+/// [`is_request`](Self::is_request) and [`is_body`](Self::is_body); the library's own
+/// error, with the details (an OS error code, a TLS alert), is
+/// [`source()`](std::error::Error::source), for logs.
+///
+/// `Display` and `Debug` never show the URL or its query string: a URL can hold ids
+/// and filters, and the library's error has its URL removed before it is kept.
+///
+/// Whether the request reached the bank is not known: a payment that failed here may
+/// still have gone through, so check its status before sending it again. The SDK has
+/// already repeated the requests that are safe to repeat (see
+/// [`RetryPolicy`](crate::RetryPolicy)).
+#[non_exhaustive]
+pub struct TransportError {
+    kind: Kind,
+    source: Option<Source>,
+}
+
+/// What failed. Flags rather than one value: a connect that timed out is both.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Kind {
+    timeout: bool,
+    connect: bool,
+    request: bool,
+    body: bool,
+    /// The SDK's own HTTP client could not be built; nothing was sent.
+    setup: bool,
+    /// The answer came from another URL than the request: not read.
+    redirected: bool,
+    /// Repeating the request may help (no answer arrived). Not public: the retry
+    /// policy decides, and its rules may change.
+    retryable: bool,
+}
+
+impl TransportError {
+    /// The request, or connecting for it, took longer than the timeout.
+    #[must_use]
+    pub fn is_timeout(&self) -> bool {
+        self.kind.timeout
+    }
+
+    /// No connection was made: the name did not resolve, the host refused or did not
+    /// answer, or the TLS handshake failed. The request was not sent.
+    #[must_use]
+    pub fn is_connect(&self) -> bool {
+        self.kind.connect
+    }
+
+    /// The request failed before an answer began: while connecting (then
+    /// [`is_connect`](Self::is_connect) is true too), sending it, or waiting for the
+    /// answer's status line.
+    #[must_use]
+    pub fn is_request(&self) -> bool {
+        self.kind.request
+    }
+
+    /// The answer began (its status arrived), but its body could not be read to the
+    /// end: the connection broke or the time ran out. The request reached the host.
+    #[must_use]
+    pub fn is_body(&self) -> bool {
+        self.kind.body
+    }
+
+    /// Whether the transport may repeat the request.
+    pub(crate) fn is_retryable(&self) -> bool {
+        self.kind.retryable
+    }
+
+    /// From reqwest, for a failure before the answer's status arrived (sending, or
+    /// building the client). Without the URL: it can hold ids and query strings, and
+    /// the `Display` of a reqwest error prints it.
+    pub(crate) fn from_reqwest(error: reqwest::Error) -> Self {
+        let kind = Kind {
+            timeout: error.is_timeout(),
+            connect: error.is_connect(),
+            // reqwest's `is_body` here is about the request's body: still sending.
+            request: error.is_request() || error.is_body(),
+            body: false,
+            setup: error.is_builder(),
+            redirected: error.is_redirect(),
+            // Building the request or the client, a redirect, a status turned into an
+            // error, a decode by reqwest: these fail the same way again. The SDK does
+            // not use the last three; they are listed so a change cannot retry them.
+            retryable: !(error.is_builder()
+                || error.is_redirect()
+                || error.is_status()
+                || error.is_decode()),
+        };
+        Self {
+            kind,
+            source: Some(Box::new(error.without_url())),
+        }
+    }
+
+    /// From reqwest, for a failure while the answer's body was read. reqwest reports
+    /// it as a decode error around the I/O error, so its own flags do not say "body".
+    /// Never repeated: the request reached the host, and only failures before an
+    /// answer are (ARCHITECTURE.md, "Retries and rate limits").
+    pub(crate) fn from_reqwest_body(error: reqwest::Error) -> Self {
+        Self {
+            kind: Kind {
+                timeout: error.is_timeout(),
+                body: true,
+                ..Kind::default()
+            },
+            source: Some(Box::new(error.without_url())),
+        }
+    }
+
+    /// The answer came from another URL than the request (the HTTP client followed a
+    /// redirect). Not read and not repeated: the request reached a host.
+    pub(crate) fn redirected() -> Self {
+        Self {
+            kind: Kind {
+                redirected: true,
+                ..Kind::default()
+            },
+            source: None,
+        }
+    }
+
+    fn message(&self) -> &'static str {
+        let k = self.kind;
+        if k.redirected {
+            "the answer came from another URL than the request (a redirect was followed); \
+             it was not read"
+        } else if k.setup {
+            "the SDK's HTTP client could not be built (TLS start-up failed)"
+        } else if k.connect && k.timeout {
+            "connecting to the host timed out"
+        } else if k.connect {
+            "could not connect to the host (DNS, connection refused or TLS handshake)"
+        } else if k.body && k.timeout {
+            "reading the answer timed out"
+        } else if k.body {
+            "the connection broke while the answer was read"
+        } else if k.timeout {
+            "the request timed out"
+        } else if k.request {
+            "the request could not be sent, or no answer came"
+        } else {
+            "the HTTP request failed"
+        }
+    }
+}
+
+impl fmt::Display for TransportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl fmt::Debug for TransportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let k = self.kind;
+        f.debug_struct("TransportError")
+            .field("timeout", &k.timeout)
+            .field("connect", &k.connect)
+            .field("request", &k.request)
+            .field("body", &k.body)
+            // The library's error without its URL (see `from_reqwest`).
+            .field("source", &self.source)
+            .finish()
+    }
+}
+
+impl std::error::Error for TransportError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        let source: &(dyn std::error::Error + 'static) = self.source.as_deref()?;
+        Some(source)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_refused_connection_is_connect_and_hides_the_url() {
+        // A port that was just free: connecting is refused at once.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let url = format!("http://127.0.0.1:{port}/personal/statement/0?token=SECRET");
+        let error = reqwest::Client::new().get(&url).send().await.unwrap_err();
+        let error = TransportError::from_reqwest(error);
+        assert!(error.is_connect() && error.is_request(), "{error:?}");
+        assert!(!error.is_body() && !error.is_timeout());
+        assert!(error.is_retryable());
+        let all = format!("{error} {error:?} {:?}", error.source());
+        // The address (IP and port) may show; the URL, its path and query never.
+        for hidden in ["SECRET", "token", "/personal"] {
+            assert!(!all.contains(hidden), "{hidden} in {all}");
+        }
+        assert!(error.to_string().contains("connect"), "{error}");
+    }
+
+    #[test]
+    fn is_an_error_and_send_sync() {
+        fn check<T: std::error::Error + Send + Sync + 'static>() {}
+        check::<TransportError>();
+    }
+}

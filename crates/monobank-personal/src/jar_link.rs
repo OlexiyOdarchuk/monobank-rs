@@ -468,8 +468,8 @@ fn percent_encode_into(out: &mut String, text: &str) {
 #[cfg(test)]
 mod tests {
     use monobank_core::Error;
-    use monobank_core::reqwest::Url;
     use proptest::prelude::*;
+    use url::Url;
 
     use super::*;
 

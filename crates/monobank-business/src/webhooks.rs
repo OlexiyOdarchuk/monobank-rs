@@ -7,10 +7,10 @@
 
 use std::fmt;
 
-use monobank_core::reqwest::Url;
 use monobank_core::{ApiRequest, Error, Result, Secret};
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
+use url::Url;
 
 use crate::client::Client;
 use crate::common::{invalid, require_text};

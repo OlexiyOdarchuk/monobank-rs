@@ -2487,6 +2487,7 @@ dependencies = [
  "monobank-types",
  "p256",
  "proptest",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",
@@ -2500,6 +2501,7 @@ name = "monobank-business"
 version = "0.0.0"
 dependencies = [
  "futures-util",
+ "http",
  "jiff",
  "monobank-core",
  "monobank-types",
@@ -2507,6 +2509,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "url",
  "wiremock",
 ]
 
@@ -2519,6 +2522,7 @@ dependencies = [
  "getrandom 0.4.4",
  "http",
  "jiff",
+ "monobank-core",
  "proptest",
  "reqwest",
  "serde",
@@ -2537,6 +2541,7 @@ version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
+ "http",
  "jiff",
  "k256",
  "monobank-core",
@@ -2549,6 +2554,7 @@ dependencies = [
  "sha1",
  "thiserror",
  "tokio",
+ "url",
  "wiremock",
 ]
 
@@ -2559,6 +2565,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "hmac",
+ "http",
  "jiff",
  "monobank-core",
  "monobank-types",
@@ -2590,15 +2597,19 @@ version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
+ "http",
  "jiff",
  "monobank-core",
+ "monobank-openbanking",
  "monobank-types",
  "rcgen",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
  "tokio-rustls",
+ "url",
  "wiremock",
 ]
 
@@ -2615,12 +2626,14 @@ dependencies = [
  "monobank-core",
  "monobank-types",
  "proptest",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",
  "thiserror",
  "tokio",
  "tracing",
+ "url",
  "wiremock",
 ]
 

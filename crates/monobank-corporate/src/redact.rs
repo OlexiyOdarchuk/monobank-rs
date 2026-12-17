@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use monobank_core::reqwest::Url;
+use url::Url;
 
 /// Stands in for a value with personal data (a phone, an e-mail, a signature).
 pub(crate) struct Redacted;

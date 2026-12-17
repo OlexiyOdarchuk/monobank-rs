@@ -90,6 +90,9 @@
 //! - `rustls` (default): TLS through rustls.
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
 //!   drop rustls.
+//! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the
+//!   reqwest 0.13 client the SDK builds. Without it no reqwest type is part of this
+//!   crate's API.
 
 mod accounts;
 mod client;
@@ -113,9 +116,6 @@ pub use common::{
 pub use monobank_core::{
     ApiError, BoxFuture, DecodeError, Error, IdempotencyKey, IntervalLimiter, InvalidRequest,
     PageOverflow, RateLimitContext, RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret,
+    TransportError,
 };
 pub use monobank_types::{Currency, Money};
-
-/// The HTTP client library of the SDK. A client you pass to `http_client(...)` of a
-/// client builder must come from this version.
-pub use monobank_core::reqwest;

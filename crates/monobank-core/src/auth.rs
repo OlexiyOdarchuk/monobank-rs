@@ -3,8 +3,8 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use reqwest::Method;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use http::Method;
+use http::header::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::error::{Error, Result};
 use crate::secret::Secret;

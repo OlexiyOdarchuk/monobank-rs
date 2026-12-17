@@ -840,8 +840,8 @@ mod router {
         format!("http://{address}/monobank/webhook")
     }
 
-    fn http() -> monobank_personal::reqwest::Client {
-        monobank_personal::reqwest::Client::new()
+    fn http() -> reqwest::Client {
+        reqwest::Client::new()
     }
 
     #[tokio::test]
@@ -980,7 +980,7 @@ mod router {
         let started = Arc::new(AtomicUsize::new(0));
         let finished = Arc::new(AtomicUsize::new(0));
         let url = serve(slow_router(&server, 800, &started, &finished)).await;
-        let impatient = monobank_personal::reqwest::Client::builder()
+        let impatient = reqwest::Client::builder()
             .timeout(Duration::from_millis(200))
             .build()
             .unwrap();

@@ -4,7 +4,8 @@
 //! Most programs depend on the `monobank` crate, which re-exports what is here. The
 //! types a user of the SDK meets:
 //!
-//! - [`Error`] and [`ApiError`]: what went wrong in a call, and what to do about it.
+//! - [`Error`] and [`ApiError`]: what went wrong in a call, and what to do about it;
+//!   [`TransportError`] when no answer came.
 //! - [`RetryPolicy`]: which failed requests the SDK repeats by itself, and how long it
 //!   waits between attempts.
 //! - [`IntervalLimiter`] (and the [`RateLimiter`] trait): pace requests on the client
@@ -48,6 +49,10 @@
 //!   `SChannel`). If both are on, this one is used, except by a client with a client
 //!   certificate, which uses rustls.
 //! - `axum`: [`webhook::WebhookError`] implements `axum::response::IntoResponse`.
+//! - `reqwest-0_13`: the client builders of the API crates get
+//!   `configure_reqwest_0_13`, which adjusts the `reqwest` 0.13 client the SDK builds.
+//!   Without it no type of reqwest is part of the SDK's API, so a new reqwest is not a
+//!   breaking change of the SDK: it comes with a feature of its own.
 
 mod auth;
 mod error;
@@ -61,6 +66,7 @@ pub mod serde_helpers;
 mod string_enum;
 mod tls;
 mod transport;
+mod transport_error;
 pub mod webhook;
 
 pub use error::{
@@ -71,10 +77,7 @@ pub use id::IdempotencyKey;
 pub use limit::{BoxFuture, IntervalLimiter, RateLimitContext, RateLimiter};
 pub use retry::RetryPolicy;
 pub use secret::Secret;
-
-/// The HTTP client library of the SDK. A client you pass to `http_client(...)` of a
-/// client builder must come from this version.
-pub use reqwest;
+pub use transport_error::TransportError;
 
 #[doc(hidden)]
 pub use auth::{Authorizer, NoAuth, SignableRequest, TokenAuth};
@@ -88,5 +91,7 @@ pub use transport::{Transport, TransportBuilder, USER_AGENT, ensure_secure_url};
 /// What the macros of this crate refer to; not part of the API.
 #[doc(hidden)]
 pub mod __private {
+    #[cfg(feature = "reqwest-0_13")]
+    pub use reqwest as reqwest_0_13;
     pub use serde;
 }

@@ -19,7 +19,7 @@ use std::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use monobank_core::reqwest::StatusCode;
+use http::StatusCode;
 use monobank_core::{ApiRequest, NoAuth, Result, RetryClass, Transport, TransportBuilder};
 use serde::{Deserialize, Serialize};
 

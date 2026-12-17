@@ -12,8 +12,8 @@
 use std::fmt;
 
 use bytes::Bytes;
-use monobank_core::reqwest::Method;
-use monobank_core::reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderValue};
+use http::Method;
+use http::header::{ACCEPT, CONTENT_TYPE, HeaderValue};
 use monobank_core::{ApiRequest, ApiResponse, DecodeError, Error, Result};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;

@@ -25,7 +25,7 @@
 //! `P4GL9P`, `P46JZK`, `P453J4`, `P4EXEL`, `P4H8LJ`: on a 409 take another one, cancel
 //! only your own carts, and use a new `store_order_id` each time.
 
-use monobank_core::reqwest::StatusCode;
+use http::StatusCode;
 use monobank_core::{ApiRequest, InvalidRequest, Result};
 use serde::{Deserialize, Serialize};
 

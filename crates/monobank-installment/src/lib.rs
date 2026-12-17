@@ -120,6 +120,9 @@
 //! - `rustls` (default): TLS through rustls.
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
 //!   drop rustls.
+//! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the
+//!   reqwest 0.13 client the SDK builds. Without it no reqwest type is part of this
+//!   crate's API.
 
 mod callback;
 mod client;
@@ -143,14 +146,10 @@ pub use monobank_core::webhook;
 pub use monobank_core::webhook::WebhookError;
 pub use monobank_core::{
     ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, RateLimitContext,
-    RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret, SignatureError,
+    RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret, SignatureError, TransportError,
 };
 pub use monobank_types::{Currency, Money};
 
 /// Dates and the bank's offset-free times in the API: from `jiff`, re-exported so the
 /// version always matches.
 pub use jiff::civil::{Date, DateTime};
-
-/// The HTTP client library of the SDK. A client you pass to `http_client(...)` of a
-/// client builder must come from this version.
-pub use monobank_core::reqwest;

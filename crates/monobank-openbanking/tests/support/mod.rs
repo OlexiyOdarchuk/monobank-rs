@@ -1,6 +1,7 @@
 //! Helpers shared by the mock-server tests. The mock server speaks plain HTTP, so the
-//! client gets its own `reqwest::Client` instead of a certificate; tests/identity.rs
-//! checks the certificate over real TLS.
+//! client has no certificate: `configure_reqwest_0_13` (feature `reqwest-0_13`, on for
+//! the tests in Cargo.toml) lets it be built without one; tests/identity.rs checks the
+//! certificate over real TLS.
 
 #![allow(
     dead_code,
@@ -11,7 +12,7 @@
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
 )]
 
-use monobank_openbanking::{Client, ClientBuilder, Environment, RetryPolicy, reqwest};
+use monobank_openbanking::{Client, ClientBuilder, Environment, RetryPolicy};
 use serde_json::Value;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -26,12 +27,9 @@ pub(crate) async fn setup_with(
     configure: impl FnOnce(ClientBuilder) -> ClientBuilder,
 ) -> (MockServer, Client) {
     let server = MockServer::start().await;
-    let http = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    // No certificate: the adjustment of the HTTP client stands in for one.
     let builder = Client::builder(Environment::Stage)
-        .http_client(http)
+        .configure_reqwest_0_13(|http| http)
         .base_url(server.uri());
     (server, configure(builder).build().unwrap())
 }

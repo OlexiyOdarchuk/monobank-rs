@@ -16,7 +16,7 @@
 
 use std::fmt;
 
-use monobank_core::reqwest::StatusCode;
+use http::StatusCode;
 use monobank_core::{ApiRequest, InvalidRequest, Result};
 use monobank_types::Money;
 use serde::de::IgnoredAny;

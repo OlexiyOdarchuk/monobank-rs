@@ -458,9 +458,8 @@ async fn revoke_consent_takes_204_and_is_not_repeated() {
 #[tokio::test]
 async fn a_base_url_keeps_its_ext_prefix() {
     let (server, _) = setup().await;
-    let http = monobank_openbanking::reqwest::Client::new();
     let client = monobank_openbanking::Client::builder(monobank_openbanking::Environment::Stage)
-        .http_client(http)
+        .configure_reqwest_0_13(|http| http)
         .base_url(format!("{}/ext", server.uri()))
         .build()
         .unwrap();

@@ -4,12 +4,12 @@ use std::time::Duration;
 
 use futures_util::Stream;
 use jiff::Timestamp;
-use monobank_core::reqwest::Url;
 use monobank_core::{
     ApiRequest, Error, InvalidRequest, Result, Secret, TokenAuth, Transport, TransportBuilder,
     ensure_secure_url,
 };
 use serde::Serialize;
+use url::Url;
 
 use crate::client_info::{AccountId, ClientInfo};
 use crate::pages::{self, MAX_WINDOW_SECONDS, ROUTE};

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use monobank_core::reqwest::Url;
+use url::Url;
 
 /// Stands in for a value with personal data (a name, an avatar URL) in `Debug`, so
 /// `tracing::debug!(?jar)` does not write it to a log.

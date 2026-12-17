@@ -4,7 +4,7 @@ use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use monobank_core::reqwest::header::HeaderMap;
+use http::header::HeaderMap;
 use monobank_core::{
     ApiRequest, ApiResponse, InvalidRequest, NoAuth, Result, Secret, Transport, TransportBuilder,
 };
@@ -52,9 +52,10 @@ impl Environment {
 ///
 /// There is no token: the bank knows you by the certificate (QWAC) your client presents
 /// in the TLS handshake, so a client is made with [`builder`](Self::builder) and
-/// [`identity`](ClientBuilder::identity), or with your own `reqwest::Client` that
-/// presents it. Every call carries a fresh `X-Request-ID` (UUID v4), the same for the
-/// repeats of that call; pin your own with [`with_request_id`](Self::with_request_id).
+/// [`identity`](ClientBuilder::identity), or (with the `reqwest-0_13` feature) by
+/// presenting it from `configure_reqwest_0_13`. Every call carries a fresh `X-Request-ID`
+/// (UUID v4), the same for the repeats of that call; pin your own with
+/// [`with_request_id`](Self::with_request_id).
 ///
 /// Cheap to clone: clones share the connection pool and the rate limiter. `Debug`
 /// shows the base URL and the certificate's SHA-256 fingerprint, never the key.
@@ -109,8 +110,8 @@ impl fmt::Debug for Client {
 
 impl Client {
     /// A builder for `environment`: give it the certificate with
-    /// [`identity`](ClientBuilder::identity) (or your own client with
-    /// [`http_client`](ClientBuilder::http_client)), then [`build`](ClientBuilder::build).
+    /// [`identity`](ClientBuilder::identity) (or, with the `reqwest-0_13` feature, from
+    /// `configure_reqwest_0_13`), then [`build`](ClientBuilder::build).
     ///
     /// ```
     /// use monobank_openbanking::{Client, Environment};
@@ -128,7 +129,6 @@ impl Client {
             transport: Transport::builder(Environment::Production.base_url())
                 .base_url(environment.base_url()),
             identity: None,
-            roots: Vec::new(),
         }
     }
 
@@ -229,7 +229,6 @@ pub(crate) fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
 pub struct ClientBuilder {
     transport: TransportBuilder,
     identity: Option<PemIdentity>,
-    roots: Vec<String>,
 }
 
 impl fmt::Debug for ClientBuilder {
@@ -237,7 +236,6 @@ impl fmt::Debug for ClientBuilder {
         f.debug_struct("ClientBuilder")
             .field("transport", &self.transport)
             .field("identity", &self.identity)
-            .field("root_certificates", &self.roots.len())
             .finish()
     }
 }
@@ -277,9 +275,7 @@ impl ClientBuilder {
     ///
     /// The key is held as a [`Secret`] and then by the TLS library, which keeps it as
     /// long as the client lives; `Debug` never shows it. Read by
-    /// [`build`](Self::build), which refuses it together with
-    /// [`http_client`](Self::http_client): add the identity to your own client
-    /// yourself then.
+    /// [`build`](Self::build).
     pub fn identity(mut self, cert_pem: impl Into<String>, key_pem: impl Into<Secret>) -> Self {
         self.identity = Some(PemIdentity {
             cert_pem: cert_pem.into(),
@@ -288,28 +284,23 @@ impl ClientBuilder {
         self
     }
 
-    /// Trusts the CA certificates of `pem` (one or more `CERTIFICATE` blocks) for the
-    /// bank's server certificate, besides the system's roots: for a test host served by
-    /// a private CA. Production needs none. Several calls add several roots. Refused
-    /// by [`build`](Self::build) if a certificate does not parse, or together with
-    /// [`http_client`](Self::http_client).
-    pub fn root_certificate(mut self, pem: impl Into<String>) -> Self {
-        self.roots.push(pem.into());
-        self
-    }
-
-    /// Makes the client. Without your own HTTP client, the SDK's is built on the first
-    /// call, with the certificate; a key that does not belong to the certificate shows
-    /// up there, as [`Error::Transport`](crate::Error::Transport).
+    /// Makes the client. Its HTTP client is built on the first call, with the
+    /// certificate; a key that does not belong to the certificate shows up there, as
+    /// [`Error::Transport`](crate::Error::Transport). With `configure_reqwest_0_13`
+    /// (`reqwest-0_13` feature) it is built here instead.
     ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): no
-    ///   [`identity`](Self::identity) and no [`http_client`](Self::http_client) (the
-    ///   bank would only drop the connection); both of them, or
-    ///   [`root_certificate`](Self::root_certificate) with `http_client`; a certificate
-    ///   or key that is missing, encrypted, of a kind the TLS feature does not read, or
-    ///   does not parse; no TLS feature on. The message never quotes the key.
+    ///   [`identity`](Self::identity) and no `configure_reqwest_0_13` (the bank would
+    ///   only drop the connection); a certificate or key that is missing, encrypted, of
+    ///   a kind the TLS feature does not read, or does not parse; no TLS feature on.
+    ///   The message never quotes the key.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if a
+    ///   [`root_certificate`](Self::root_certificate) does not parse, or the
+    ///   [`proxy`](Self::proxy) URL is not `http` or `https`.
+    /// - [`Error::Transport`](crate::Error::Transport) if `configure_reqwest_0_13` was
+    ///   given and the HTTP client cannot be built.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the base URL is not
     ///   an absolute `http` or `https` URL, or has a user name, password, query or
     ///   fragment.
@@ -320,44 +311,26 @@ impl ClientBuilder {
         let Self {
             mut transport,
             identity,
-            roots,
         } = self;
-        let own_client = transport.has_http_client();
-        let fingerprint = match (identity, own_client) {
-            (Some(_), true) => {
-                return Err(InvalidRequest::new(
-                    "identity() and http_client() were both given: \
-                     add the certificate to your own client instead",
-                )
-                .into());
-            }
-            (None, false) => {
-                return Err(InvalidRequest::new(
-                    "Open Banking needs a client certificate (QWAC): \
-                     call identity(cert_pem, key_pem), or give a client that presents it \
-                     with http_client()",
-                )
-                .into());
-            }
-            (Some(identity), false) => {
+        let fingerprint = match identity {
+            Some(identity) => {
                 transport = transport.client_identity(
                     identity.cert_pem.as_bytes(),
                     identity.key_pem.expose_secret().as_bytes(),
                 )?;
                 fingerprint(&identity.cert_pem)
             }
-            (None, true) => None,
+            // The user's adjustment of the HTTP client may present it.
+            None if transport.has_custom_client() => None,
+            None => {
+                return Err(InvalidRequest::new(
+                    "Open Banking needs a client certificate (QWAC): \
+                     call identity(cert_pem, key_pem), or present it from \
+                     configure_reqwest_0_13() (feature reqwest-0_13)",
+                )
+                .into());
+            }
         };
-        if own_client && !roots.is_empty() {
-            return Err(InvalidRequest::new(
-                "root_certificate() and http_client() were both given: \
-                 add the root to your own client instead",
-            )
-            .into());
-        }
-        for root in &roots {
-            transport = transport.root_certificate(root.as_bytes())?;
-        }
         Ok(Client {
             inner: Arc::new(Inner {
                 transport: transport.build()?,
@@ -372,11 +345,10 @@ impl ClientBuilder {
 mod tests {
     use super::*;
 
-    fn own() -> monobank_core::reqwest::Client {
-        monobank_core::reqwest::Client::builder()
-            .redirect(monobank_core::reqwest::redirect::Policy::none())
-            .build()
-            .unwrap()
+    /// An adjustment of the HTTP client that changes nothing: a client with no
+    /// certificate of the SDK's.
+    fn own(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+        builder
     }
 
     #[test]
@@ -391,7 +363,12 @@ mod tests {
             "https://openbanking-ext.mono.st4g3.com/ext"
         );
         for env in [Environment::Production, Environment::Stage] {
-            assert!(Client::builder(env).http_client(own()).build().is_ok());
+            assert!(
+                Client::builder(env)
+                    .configure_reqwest_0_13(own)
+                    .build()
+                    .is_ok()
+            );
         }
     }
 
@@ -399,15 +376,16 @@ mod tests {
     fn a_certificate_or_an_own_client_is_required() {
         let err = Client::builder(Environment::Stage).build().unwrap_err();
         assert!(err.to_string().contains("client certificate"), "{err}");
+        // The adjustment does not skip the checks of the certificate and the roots.
         let err = Client::builder(Environment::Stage)
             .identity("cert", "key")
-            .http_client(own())
+            .configure_reqwest_0_13(own)
             .build()
             .unwrap_err();
-        assert!(err.to_string().contains("both"), "{err}");
+        assert!(err.to_string().contains("CERTIFICATE"), "{err}");
         let err = Client::builder(Environment::Stage)
             .root_certificate("root")
-            .http_client(own())
+            .configure_reqwest_0_13(own)
             .build()
             .unwrap_err();
         assert!(err.to_string().contains("root"), "{err}");
@@ -443,7 +421,7 @@ mod tests {
         assert!(!debug.contains("SECRETKEY"), "{debug}");
         assert!(debug.contains("sha256"), "{debug}");
         let client = Client::builder(Environment::Stage)
-            .http_client(own())
+            .configure_reqwest_0_13(own)
             .build()
             .unwrap()
             .with_psu_ip_address("203.0.113.7".parse().unwrap());
@@ -456,7 +434,7 @@ mod tests {
     fn plain_http_is_refused_except_loopback() {
         assert!(matches!(
             Client::builder(Environment::Stage)
-                .http_client(own())
+                .configure_reqwest_0_13(own)
                 .base_url("http://example.com/ext")
                 .build(),
             Err(crate::Error::InsecureUrl(_))
