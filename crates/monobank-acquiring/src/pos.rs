@@ -1,7 +1,7 @@
 //! Refunds of payments taken on a physical POS terminal. A POS sale has no invoice, so
 //! [`Client::cancel_invoice`] cannot refund it; these calls find it by its RRN.
 
-use monobank_core::reqwest::header::{ACCEPT_LANGUAGE, HeaderValue};
+use http::header::{ACCEPT_LANGUAGE, HeaderValue};
 use monobank_core::{ApiRequest, Result, id_type};
 use serde::{Deserialize, Serialize};
 

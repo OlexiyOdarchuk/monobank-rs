@@ -9,7 +9,7 @@ use futures_util::future::{Either, select};
 use futures_util::stream::FuturesUnordered;
 use http::StatusCode;
 use http::header::{CONTENT_TYPE, USER_AGENT};
-use monobank_core::reqwest;
+use monobank_core::__private::reqwest;
 use tokio::time::Instant;
 
 use super::{
@@ -48,7 +48,7 @@ impl Sender {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map(Self::Http)
-            .map_err(|error| monobank_core::Error::Transport(error.without_url()))
+            .map_err(|error| monobank_core::TransportError::from_reqwest(error).into())
     }
 
     async fn send(&self, url: &TargetUrl, forward: &Forward) -> Outcome {

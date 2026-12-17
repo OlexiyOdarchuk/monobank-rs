@@ -14,6 +14,8 @@ readme = "README.md"
 default = ["rustls"]
 rustls = ["monobank-core/rustls"]
 native-tls = ["monobank-core/native-tls"]
+# `configure_reqwest_0_13` on the client builders: adjust the reqwest 0.13 client.
+reqwest-0_13 = ["monobank-core/reqwest-0_13"]
 
 [dependencies]
 monobank-core = { workspace = true }
@@ -21,12 +23,19 @@ monobank-types = { workspace = true, features = ["serde"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 jiff = { workspace = true }
+http = { workspace = true }
+url = { workspace = true }
 futures-util = { workspace = true }
 # The certificate's SHA-256 fingerprint for `Debug`, and the test desk's base64 CSR.
 base64 = { workspace = true }
 sha2 = { workspace = true }
 
 [dev-dependencies]
+# The mock-server tests build a client without a certificate through
+# `configure_reqwest_0_13` (the mock speaks plain HTTP); tests/identity.rs presents a
+# certificate over real TLS.
+monobank-openbanking = { path = ".", default-features = false, features = ["reqwest-0_13"] }
+reqwest = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "io-util"] }
 wiremock = { workspace = true }
 # A test CA, server and client certificates made in the test, and a local TLS server

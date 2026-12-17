@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use monobank_core::reqwest::header::HeaderMap;
+use http::header::HeaderMap;
 use monobank_core::webhook::{
     DEFAULT_MAX_BODY_BYTES, DedupKey, InvalidBody, WebhookError, check_body_size,
 };
@@ -96,7 +96,7 @@ impl Client {
     /// answers, and the order is confirmed with the bank before any goods leave:
     ///
     /// ```no_run
-    /// use monobank_installment::reqwest::header::HeaderMap;
+    /// use http::header::HeaderMap;
     /// use monobank_installment::{Client, OrderId};
     ///
     /// fn on_callback(client: &Client, headers: &HeaderMap, body: &[u8]) -> u16 {
@@ -156,7 +156,7 @@ impl DedupKey for OrderStateInfo {
 
 #[cfg(test)]
 mod tests {
-    use monobank_core::reqwest::header::HeaderValue;
+    use http::header::HeaderValue;
 
     use super::*;
     use crate::order::{OrderState, OrderSubState};

@@ -146,7 +146,7 @@ mod router {
     use monobank_acquiring::{BoxFuture, Result};
 
     use super::*;
-    use monobank_acquiring::reqwest::StatusCode;
+    use http::StatusCode;
 
     async fn serve(router: axum::Router) -> String {
         let app = axum::Router::new().nest("/monobank/acquiring", router);
@@ -184,7 +184,7 @@ mod router {
                 }
             });
         let url = serve(router).await;
-        let http = monobank_acquiring::reqwest::Client::new();
+        let http = reqwest::Client::new();
 
         // A GET needs no key and gets 200.
         let ping = http.get(&url).send().await.unwrap();
@@ -261,7 +261,7 @@ mod router {
         let (_server, router) = slow_router(800, &started, &finished).await;
         let url = serve(router).await;
         let paid = body("success");
-        let impatient = monobank_acquiring::reqwest::Client::builder()
+        let impatient = reqwest::Client::builder()
             .timeout(Duration::from_millis(200))
             .build()
             .unwrap();
@@ -280,7 +280,7 @@ mod router {
             "the handler ran to the end"
         );
 
-        let again = monobank_acquiring::reqwest::Client::new()
+        let again = reqwest::Client::new()
             .post(&url)
             .headers(signed(&bank_key(), &paid))
             .body(paid)
@@ -303,7 +303,7 @@ mod router {
         let url = serve(router).await;
         let paid = body("success");
         let deliver = || {
-            monobank_acquiring::reqwest::Client::new()
+            reqwest::Client::new()
                 .post(&url)
                 .headers(signed(&bank_key(), &paid))
                 .body(paid.clone())
@@ -326,7 +326,7 @@ mod router {
         let (_server, router) = slow_router(0, &started, &finished).await;
         let url = serve(router).await;
         let failed = body("failure");
-        let http = monobank_acquiring::reqwest::Client::new();
+        let http = reqwest::Client::new();
         let deliver = || {
             http.post(&url)
                 .headers(signed(&bank_key(), &failed))
@@ -356,7 +356,7 @@ mod router {
             .unwrap()
             .into_router(|_: Invoice| async { Ok::<_, std::convert::Infallible>(()) });
         let url = serve(router).await;
-        let unsigned = monobank_acquiring::reqwest::Client::new()
+        let unsigned = reqwest::Client::new()
             .post(&url)
             .body(body("success"))
             .send()
@@ -408,7 +408,7 @@ mod router {
             });
         let url = serve(router).await;
         let paid = body("success");
-        let answer = monobank_acquiring::reqwest::Client::new()
+        let answer = reqwest::Client::new()
             .post(&url)
             .headers(signed(&signer, &paid))
             .body(paid)

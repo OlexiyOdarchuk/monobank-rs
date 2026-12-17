@@ -19,8 +19,8 @@
 
 use std::fmt;
 
+use http::StatusCode;
 use jiff::civil::Date;
-use monobank_core::reqwest::StatusCode;
 use monobank_core::{ApiRequest, InvalidRequest, Result};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};

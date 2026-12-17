@@ -177,8 +177,8 @@ impl ClientBuilder {
         self
     }
 
-    /// Makes the client. The SDK's own HTTP client, if you did not give one, is built
-    /// on the first call.
+    /// Makes the client. Its HTTP client is built on the first call, or here with
+    /// `configure_reqwest_0_13` (`reqwest-0_13` feature).
     ///
     /// # Errors
     ///

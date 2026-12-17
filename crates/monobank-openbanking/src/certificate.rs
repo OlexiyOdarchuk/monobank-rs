@@ -19,7 +19,7 @@ use std::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use monobank_core::reqwest::StatusCode;
+use http::StatusCode;
 use monobank_core::{ApiRequest, NoAuth, Result, RetryClass, Transport, TransportBuilder};
 use serde::{Deserialize, Serialize};
 
@@ -277,7 +277,7 @@ impl CertificateDesk {
         }
     }
 
-    /// A builder to change the defaults: your own HTTP client, a test server, retries.
+    /// A builder to change the defaults: timeouts, a proxy, a test server, retries.
     pub fn builder() -> CertificateDeskBuilder {
         CertificateDeskBuilder {
             transport: Transport::builder(CERTIFICATE_DESK_URL),

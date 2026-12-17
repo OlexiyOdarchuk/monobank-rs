@@ -19,7 +19,9 @@
 //!
 //! TLS: `rustls` is on by default. For the platform's TLS use
 //! `default-features = false, features = ["personal", "native-tls"]`. The `axum`
-//! feature adds ready webhook handlers.
+//! feature adds ready webhook handlers. `reqwest-0_13` adds `configure_reqwest_0_13`
+//! to every client builder, to adjust the reqwest 0.13 client the SDK builds; without
+//! it no reqwest type is part of the API, so a new reqwest is not a breaking change.
 //!
 //! A first call, with no token:
 //!
@@ -84,7 +86,7 @@ pub use monobank_types as types;
 
 pub use monobank_core::{
     ApiError, DecodeError, Error, IdempotencyKey, IntervalLimiter, PageOverflow, RateLimiter,
-    ResponseTooLarge, Result, RetryPolicy, Secret, SignatureError,
+    ResponseTooLarge, Result, RetryPolicy, Secret, SignatureError, TransportError,
 };
 pub use monobank_types::{Currency, Mcc, Money};
 

@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
+use http::header::{HeaderName, HeaderValue};
 use jiff::Timestamp;
-use monobank_core::reqwest::header::{HeaderName, HeaderValue};
 use monobank_core::{Authorizer, Error, InvalidRequest, Result, SignableRequest};
 
 use crate::key::CorporateKey;
@@ -111,10 +111,10 @@ fn invalid(message: &'static str) -> Error {
 mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
+    use http::Method;
+    use http::header::HeaderMap;
     use k256::ecdsa::signature::Verifier as _;
     use k256::ecdsa::{Signature, VerifyingKey};
-    use monobank_core::reqwest::Method;
-    use monobank_core::reqwest::header::HeaderMap;
 
     use super::*;
     use crate::key::tests::SEC1;

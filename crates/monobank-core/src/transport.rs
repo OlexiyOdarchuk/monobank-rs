@@ -6,20 +6,19 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
-use reqwest::Url;
-use reqwest::header::{ACCEPT, HeaderName, HeaderValue, USER_AGENT as USER_AGENT_HEADER};
+use http::header::{ACCEPT, HeaderName, HeaderValue, USER_AGENT as USER_AGENT_HEADER};
 use serde::de::DeserializeOwned;
 use tracing::Instrument;
 use tracing::field::Empty;
-use url::Host;
+use url::{Host, Url};
 
 use crate::auth::{Authorizer, SignableRequest};
 use crate::error::{ApiError, DecodeError, Error, MAX_ERROR_READ, ResponseTooLarge, Result};
 use crate::limit::{RateLimitContext, RateLimiter};
 use crate::request::{ApiRequest, ApiResponse, DEFAULT_MAX_BODY, RetryClass};
-use crate::retry::{
-    Attempt, RetryPolicy, is_retryable_status, is_retryable_transport, run_with_retries,
-};
+use crate::retry::{Attempt, RetryPolicy, is_retryable_status, run_with_retries};
+use crate::secret::Secret;
+use crate::transport_error::TransportError;
 
 /// The `User-Agent` of every request.
 pub const USER_AGENT: &str = concat!("monobank-rs/", env!("CARGO_PKG_VERSION"));
@@ -36,9 +35,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// The SDK's own HTTP client is built on the first request, once, and shared by all
 /// clones: making a transport never fails and does no I/O, and if the build fails (the
 /// TLS backend could not start) that call returns [`Error::Transport`] and the next
-/// one tries again. To see a TLS start-up failure when the app starts instead, build the
-/// `reqwest::Client` yourself and pass it to [`TransportBuilder::http_client`]: then
-/// nothing is lazy, and the client can share a connection pool with the rest of the app.
+/// one tries again. If the user adjusts the client (`reqwest-0_13` feature),
+/// [`TransportBuilder::build`] builds it instead, so a failure shows up there.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct Transport {
@@ -54,14 +52,24 @@ struct Inner {
     limiter: Option<Arc<dyn RateLimiter>>,
 }
 
-enum Http {
-    /// The user's own client.
-    Given(reqwest::Client),
-    /// The SDK's client, built on first use.
-    Lazy {
-        configure: Vec<ConfigureClient>,
-        client: OnceLock<reqwest::Client>,
-    },
+/// The HTTP client, built on first use (or by `TransportBuilder::build` when the user
+/// adjusts it).
+struct Http {
+    settings: ClientSettings,
+    client: OnceLock<reqwest::Client>,
+}
+
+/// What the SDK's HTTP client is built with.
+#[derive(Clone)]
+struct ClientSettings {
+    connect_timeout: Duration,
+    timeout: Duration,
+    /// In order: the API crate's adjustments (Open Banking's identity), then the
+    /// proxy and the roots the user gave.
+    configure: Vec<ConfigureClient>,
+    /// The user's own adjustment (`reqwest-0_13` feature), applied after all of the
+    /// above and before redirects are turned off.
+    custom: Option<ConfigureClient>,
 }
 
 /// A configuration error kept for the first call. `Error` is not `Clone`.
@@ -119,21 +127,17 @@ impl Transport {
 
     /// The HTTP client, building the SDK's own on first use.
     fn http(&self) -> Result<&reqwest::Client> {
-        match &self.inner.http {
-            Http::Given(client) => Ok(client),
-            Http::Lazy { configure, client } => {
-                if let Some(built) = client.get() {
-                    return Ok(built);
-                }
-                // Not under a lock: two first calls may both build, one result is
-                // kept. A failure is not stored, so the next call tries again.
-                let built = default_http_client(configure)?;
-                let _ = client.set(built);
-                client
-                    .get()
-                    .ok_or_else(|| Error::invalid("the HTTP client could not be stored"))
-            }
+        let Http { settings, client } = &self.inner.http;
+        if let Some(built) = client.get() {
+            return Ok(built);
         }
+        // Not under a lock: two first calls may both build, one result is kept. A
+        // failure is not stored, so the next call tries again.
+        let built = default_http_client(settings)?;
+        let _ = client.set(built);
+        client
+            .get()
+            .ok_or_else(|| Error::invalid("the HTTP client could not be stored"))
     }
 
     /// Sends `request` and decodes a JSON answer into `T`.
@@ -286,6 +290,9 @@ impl Transport {
                 Ok(response) => response,
                 Err(e) => return transport_failure(e),
             };
+            if let Err(e) = same_url(&target.url, response.url()) {
+                return Attempt::Done(Err(Error::Transport(e)));
+            }
             let status = response.status();
             let response_headers = response.headers().clone();
             let expected = expect.contains(&status);
@@ -313,7 +320,12 @@ impl Transport {
             }
             let read = match read_capped(response, limit).await {
                 Ok(read) => read,
-                Err(e) => return transport_failure(e),
+                // The answer began: the host has the request, so it is not repeated.
+                Err(e) => {
+                    return Attempt::Done(Err(Error::Transport(
+                        TransportError::from_reqwest_body(e),
+                    )));
+                }
             };
             span.record("status", status.as_u16());
             if expected {
@@ -350,6 +362,16 @@ impl Transport {
             }
         })
         .await
+    }
+}
+
+/// Redirects are off in every client the SDK builds; this holds even if a later change
+/// let one through: an answer from another URL than the request is not read.
+fn same_url(request: &Url, answered: &Url) -> std::result::Result<(), TransportError> {
+    if answered == request {
+        Ok(())
+    } else {
+        Err(TransportError::redirected())
     }
 }
 
@@ -391,8 +413,9 @@ async fn read_capped(
 
 /// An attempt that got no (complete) answer: repeated if the failure is temporary.
 fn transport_failure<T>(e: reqwest::Error) -> Attempt<T> {
-    let retryable = is_retryable_transport(&e);
-    let error = Error::transport(e);
+    let error = TransportError::from_reqwest(e);
+    let retryable = error.is_retryable();
+    let error = Error::Transport(error);
     if retryable {
         Attempt::Retry {
             error,
@@ -414,8 +437,15 @@ pub struct TransportBuilder {
     /// As the user gave it: checked by `build`, so setting it cannot fail.
     base_url: Option<String>,
     allow_insecure: bool,
-    http: Option<reqwest::Client>,
     configure: Vec<ConfigureClient>,
+    /// The user's adjustment of the HTTP client (`reqwest-0_13` feature).
+    custom: Option<ConfigureClient>,
+    connect_timeout: Option<Duration>,
+    timeout: Option<Duration>,
+    /// May hold the proxy's password; checked by `build`.
+    proxy: Option<Secret>,
+    /// PEM, as the user gave it; parsed by `build`.
+    roots: Vec<Vec<u8>>,
     retry: RetryPolicy,
     limiter: Option<Arc<dyn RateLimiter>>,
 }
@@ -431,8 +461,13 @@ impl fmt::Debug for TransportBuilder {
             // a query string.
             .field("base_url", &self.base_url.as_deref().map(url_origin))
             .field("allow_insecure", &self.allow_insecure)
-            .field("own_http_client", &self.http.is_some())
+            .field("custom_http_client", &self.custom.is_some())
             .field("configured_default_client", &!self.configure.is_empty())
+            .field("connect_timeout", &self.connect_timeout)
+            .field("timeout", &self.timeout)
+            // The proxy URL may hold a password.
+            .field("proxy", &self.proxy.is_some())
+            .field("root_certificates", &self.roots.len())
             .field("retry", &self.retry)
             .field("rate_limiter", &self.limiter.is_some())
             .finish_non_exhaustive()
@@ -447,8 +482,12 @@ impl TransportBuilder {
             default_base_url,
             base_url: None,
             allow_insecure: false,
-            http: None,
             configure: Vec::new(),
+            custom: None,
+            connect_timeout: None,
+            timeout: None,
+            proxy: None,
+            roots: Vec::new(),
             retry: RetryPolicy::default(),
             limiter: None,
         }
@@ -457,12 +496,22 @@ impl TransportBuilder {
     /// Adjusts the SDK's own HTTP client, for what an API crate needs on top of the
     /// defaults (Open Banking: the mTLS identity). `configure` gets the builder with
     /// the timeouts and the TLS backend already set; redirects stay off whatever it
-    /// does. Several calls apply in order. Ignored if the user gives their own client
-    /// with `http_client` (then they must add, say, the identity to it themselves).
+    /// does. Several calls apply in order, before the user's own adjustment.
     ///
     /// It runs when the client is built, on the first request, and again if that build
     /// failed: clone what it needs (a `reqwest::Identity` is cheap to clone).
+    ///
+    /// Public only with the `reqwest-0_13` feature (for the tests of this crate): the
+    /// API crates reach reqwest only through this crate's own methods.
+    #[cfg(feature = "reqwest-0_13")]
     pub fn configure_default_client(
+        self,
+        configure: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync + 'static,
+    ) -> Self {
+        self.configure_client(configure)
+    }
+
+    fn configure_client(
         mut self,
         configure: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync + 'static,
     ) -> Self {
@@ -472,8 +521,7 @@ impl TransportBuilder {
 
     /// Presents a client certificate in the TLS handshake (mutual TLS, Open Banking's
     /// QWAC) from the SDK's own HTTP client. `cert_pem` is the certificate chain, leaf
-    /// first; `key_pem` the leaf's private key. Ignored if the user gives their own
-    /// client with `http_client` (check [`has_http_client`](Self::has_http_client)).
+    /// first; `key_pem` the leaf's private key.
     ///
     /// Whenever the `rustls` feature is compiled in, this client uses rustls, also when
     /// `native-tls` is on too (other clients keep native-tls): native-tls cannot
@@ -492,7 +540,7 @@ impl TransportBuilder {
     #[cfg(any(feature = "rustls", feature = "native-tls"))]
     pub fn client_identity(self, cert_pem: &[u8], key_pem: &[u8]) -> Result<Self> {
         let identity = crate::tls::identity(cert_pem, key_pem)?;
-        Ok(self.configure_default_client(move |builder| {
+        Ok(self.configure_client(move |builder| {
             // Runs after `default_http_client` picked native-tls (if on), so this client
             // alone switches to the backend its identity was made for.
             #[cfg(feature = "rustls")]
@@ -511,44 +559,46 @@ impl TransportBuilder {
         crate::tls::check_without_backend(cert_pem, key_pem).map(|()| self)
     }
 
-    /// Trusts the certificates of `pem` (one or more `CERTIFICATE` blocks) as roots in
-    /// the SDK's own HTTP client, besides the system's roots: for a test host served by
-    /// a private CA. Ignored if the user gives their own client with `http_client`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidRequest`] if `pem` has no certificate, a certificate does not
-    /// parse, or no TLS feature is on.
-    #[cfg(any(feature = "rustls", feature = "native-tls"))]
-    pub fn root_certificate(self, pem: &[u8]) -> Result<Self> {
-        let roots = crate::tls::root_certificates(pem)?;
-        Ok(self.configure_default_client(move |builder| {
-            builder.tls_certs_merge(roots.iter().cloned())
-        }))
-    }
-
-    /// See the other `root_certificate`: without a TLS feature it always fails.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidRequest`], always.
-    #[cfg(not(any(feature = "rustls", feature = "native-tls")))]
-    pub fn root_certificate(self, pem: &[u8]) -> Result<Self> {
-        crate::tls::check_root_without_backend(pem).map(|()| self)
-    }
-
-    /// Whether the user gave their own HTTP client with
-    /// [`http_client`](Self::http_client); the settings of the SDK's own client
-    /// ([`configure_default_client`](Self::configure_default_client),
-    /// [`client_identity`](Self::client_identity)) then do not apply.
-    #[must_use]
-    pub fn has_http_client(&self) -> bool {
-        self.http.is_some()
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
+    /// [`build`](Self::build).
+    pub fn root_certificate(mut self, pem: impl AsRef<[u8]>) -> Self {
+        self.roots.push(pem.as_ref().to_vec());
+        self
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods).
-    pub fn http_client(mut self, client: reqwest::Client) -> Self {
-        self.http = Some(client);
+    pub fn connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = Some(timeout);
+        self
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods).
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
+    /// [`build`](Self::build).
+    pub fn proxy(mut self, url: impl Into<String>) -> Self {
+        self.proxy = Some(Secret::new(url));
+        self
+    }
+
+    /// Whether the user adjusts the HTTP client themselves (`reqwest-0_13` feature):
+    /// Open Banking then lets them present the certificate from their adjustment.
+    #[must_use]
+    pub fn has_custom_client(&self) -> bool {
+        self.custom.is_some()
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods).
+    #[cfg(feature = "reqwest-0_13")]
+    pub fn configure_reqwest_0_13(
+        mut self,
+        configure: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync + 'static,
+    ) -> Self {
+        self.custom = Some(Arc::new(configure));
         self
     }
 
@@ -577,8 +627,9 @@ impl TransportBuilder {
         self
     }
 
-    /// Checks the settings the user gave and makes the transport. The SDK's own HTTP
-    /// client is built later, on the first request (see [`Transport`]).
+    /// Checks the settings the user gave and makes the transport. The HTTP client is
+    /// built later, on the first request (see [`Transport`]), unless the user adjusts
+    /// it (`reqwest-0_13` feature): then it is built here.
     ///
     /// # Errors
     ///
@@ -587,10 +638,28 @@ impl TransportBuilder {
     ///   URL: a bug of the API crate).
     /// - [`Error::InsecureUrl`] for a plain `http` base URL of a host that is not
     ///   loopback, unless [`allow_insecure_base_url`](Self::allow_insecure_base_url).
-    pub fn build(self) -> Result<Transport> {
+    /// - [`Error::InvalidRequest`] if a root certificate has no PEM block or does not
+    ///   parse, or no TLS feature is on to use it; if the proxy URL is not an `http` or
+    ///   `https` URL (the message does not quote it: it may hold a password).
+    /// - [`Error::Transport`] if the user adjusts the HTTP client and it cannot be
+    ///   built (TLS start-up failed, or the adjustment is invalid).
+    pub fn build(mut self) -> Result<Transport> {
+        if let Some(proxy) = self.proxy.take() {
+            let proxy = parse_proxy(&proxy)?;
+            self = self.configure_client(move |builder| builder.proxy(proxy.clone()));
+        }
+        for pem in std::mem::take(&mut self.roots) {
+            self = with_root(self, &pem)?;
+        }
+        let eager = self.custom.is_some();
         let transport = self.into_transport();
         if let Err(deferred) = &transport.inner.base_url {
             return Err(deferred.to_error());
+        }
+        if eager {
+            // The user chose their own settings, so they get the build failure now,
+            // when the app starts, not on the first call.
+            transport.http()?;
         }
         Ok(transport)
     }
@@ -602,12 +671,14 @@ impl TransportBuilder {
             // matter.
             .and_then(|url| ensure_secure_url(&url, self.allow_insecure).map(|()| url))
             .map_err(Deferred::from_error);
-        let http = match self.http {
-            Some(client) => Http::Given(client),
-            None => Http::Lazy {
+        let http = Http {
+            settings: ClientSettings {
+                connect_timeout: self.connect_timeout.unwrap_or(CONNECT_TIMEOUT),
+                timeout: self.timeout.unwrap_or(REQUEST_TIMEOUT),
                 configure: self.configure,
-                client: OnceLock::new(),
+                custom: self.custom,
             },
+            client: OnceLock::new(),
         };
         Transport {
             inner: Arc::new(Inner {
@@ -629,24 +700,115 @@ fn url_origin(url: &str) -> String {
     )
 }
 
-fn default_http_client(configure: &[ConfigureClient]) -> Result<reqwest::Client> {
+/// A proxy for all requests: `http://` or `https://`, user name and password allowed.
+/// The messages never quote the URL, which may hold the password.
+fn parse_proxy(url: &Secret) -> Result<reqwest::Proxy> {
+    let parsed = Url::parse(url.expose_secret())
+        .map_err(|_| Error::invalid("the proxy URL is not a valid absolute URL"))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
+        return Err(Error::invalid(
+            "the proxy URL must be http:// or https:// with a host",
+        ));
+    }
+    reqwest::Proxy::all(parsed).map_err(|_| Error::invalid("the proxy URL is not valid"))
+}
+
+/// Trusts the roots of `pem` in the SDK's own client.
+#[cfg(any(feature = "rustls", feature = "native-tls"))]
+fn with_root(builder: TransportBuilder, pem: &[u8]) -> Result<TransportBuilder> {
+    let roots = crate::tls::root_certificates(pem)?;
+    Ok(builder.configure_client(move |b| b.tls_certs_merge(roots.iter().cloned())))
+}
+
+/// Without a TLS backend a root is of no use: the checks run, then the missing backend
+/// is the error.
+#[cfg(not(any(feature = "rustls", feature = "native-tls")))]
+fn with_root(builder: TransportBuilder, pem: &[u8]) -> Result<TransportBuilder> {
+    crate::tls::check_root_without_backend(pem).map(|()| builder)
+}
+
+fn default_http_client(settings: &ClientSettings) -> Result<reqwest::Client> {
     let builder = reqwest::Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT);
+        .connect_timeout(settings.connect_timeout)
+        .timeout(settings.timeout);
     #[cfg(feature = "native-tls")]
     let builder = builder.tls_backend_native();
     // Named, not left to reqwest's default: if another crate of the build turns on
     // reqwest's native-tls, reqwest would pick it although this crate asked for rustls.
     #[cfg(all(feature = "rustls", not(feature = "native-tls")))]
     let builder = builder.tls_backend_rustls();
-    let builder = configure.iter().fold(builder, |b, f| f(b));
-    // Set last, so no adjustment can turn it back on: a redirect would carry the token
-    // headers to wherever it points. The APIs do not redirect; a 3xx comes back as an
-    // error instead.
+    let builder = settings.configure.iter().fold(builder, |b, f| f(b));
+    let builder = match &settings.custom {
+        Some(custom) => force_safe_settings(custom(builder)),
+        None => builder,
+    };
+    // Set last, so no adjustment (the user's included) can turn it back on: a redirect
+    // would carry the credential headers to wherever it points. The APIs do not
+    // redirect; a 3xx comes back as an error instead.
     builder
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(Error::transport)
+}
+
+/// What the user's `configure_reqwest_0_13` may not change (maintainer, 2026-12-17):
+/// the certificate and host name checks, and reqwest's own retries, which would resend
+/// a request the SDK's retry policy decided not to repeat (a payment). Redirects are
+/// turned off after this, for every client.
+///
+/// What cannot be taken back is a whole TLS configuration given with
+/// `tls_backend_preconfigured`: reqwest uses it as is. The docs say so.
+fn force_safe_settings(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    #[cfg(any(feature = "rustls", feature = "native-tls"))]
+    let builder = builder
+        .tls_danger_accept_invalid_certs(false)
+        .tls_danger_accept_invalid_hostnames(false);
+    builder.retry(protocol_nacks_only())
+}
+
+/// reqwest 0.13's default retry rule, built by hand: its constructor
+/// (`retry::Builder::default`) is not public, and any policy set replaces it. The rule:
+/// resend only what an HTTP/2 server refused before processing it, a `REFUSED_STREAM`
+/// reset or a graceful `GOAWAY` (`NO_ERROR`), at most twice, with no budget, for every
+/// host. A request the server may have processed is never resent here.
+fn protocol_nacks_only() -> reqwest::retry::Builder {
+    reqwest::retry::for_host(AnyHost)
+        .no_budget()
+        .max_retries_per_request(2)
+        .classify_fn(|attempt| {
+            if attempt.error().is_some_and(refused_by_http2_server) {
+                attempt.retryable()
+            } else {
+                attempt.success()
+            }
+        })
+}
+
+/// The scope of [`protocol_nacks_only`]: every host, as reqwest's own default.
+struct AnyHost;
+
+impl PartialEq<&str> for AnyHost {
+    fn eq(&self, _: &&str) -> bool {
+        true
+    }
+}
+
+/// An HTTP/2 error in the chain that says the server did not process the request
+/// (RFC 9113, 8.7): the same conditions as reqwest's `is_retryable_error`, looked for
+/// anywhere in the error chain rather than at a fixed depth.
+fn refused_by_http2_server(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut next = Some(error);
+    while let Some(e) = next {
+        if let Some(h2) = e.downcast_ref::<h2::Error>() {
+            let graceful_goaway =
+                h2.is_go_away() && h2.is_remote() && h2.reason() == Some(h2::Reason::NO_ERROR);
+            let refused =
+                h2.is_reset() && h2.is_remote() && h2.reason() == Some(h2::Reason::REFUSED_STREAM);
+            return graceful_goaway || refused;
+        }
+        next = e.source();
+    }
+    false
 }
 
 /// Parses a base URL: absolute, `http` or `https`, with a host, and nothing that would
@@ -706,17 +868,17 @@ fn is_loopback(url: &Url) -> bool {
 /// Adds the transport settings to the `Client` builder of an API crate.
 ///
 /// Write it inside `impl ClientBuilder { ... }`, naming the builder's
-/// [`TransportBuilder`] field. It adds `http_client`, `base_url`,
-/// `allow_insecure_base_url`, `retry` and `rate_limiter`, documented for users of that
-/// crate.
+/// [`TransportBuilder`] field. It adds `base_url`, `allow_insecure_base_url`, `retry`,
+/// `rate_limiter`, `timeout`, `connect_timeout`, `proxy` and `root_certificate`, and
+/// with the `reqwest-0_13` feature `configure_reqwest_0_13`, documented for users of
+/// that crate. None of them names a type of the HTTP library.
 ///
 /// The pattern of every API crate: `Client::new` never fails (the HTTP client is built
-/// on the first call), `builder()...build()` checks what the user configured. Who wants
-/// a TLS start-up failure when the app starts, not on the first call, builds the
-/// `reqwest::Client` and passes it with `Client::builder(..).http_client(..)`: then
-/// nothing is lazy, and the client can share a connection pool with the rest of the app.
+/// on the first call), `builder()...build()` checks what the user configured.
 ///
 /// ```
+/// use std::time::Duration;
+///
 /// use monobank_core::{Result, Secret, TokenAuth, Transport, TransportBuilder};
 ///
 /// const BASE_URL: &str = "https://api.monobank.ua";
@@ -753,13 +915,11 @@ fn is_loopback(url: &Url) -> bool {
 /// # fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 /// let client = Client::new("token");
 /// let local = Client::builder("token").base_url("http://127.0.0.1:9000").build()?;
-///
-/// // A TLS start-up failure shows up here, not on the first call.
-/// let http = monobank_core::reqwest::Client::builder()
-///     .redirect(monobank_core::reqwest::redirect::Policy::none())
+/// let proxied = Client::builder("token")
+///     .proxy("http://proxy.internal:3128")
+///     .timeout(Duration::from_secs(20))
 ///     .build()?;
-/// let eager = Client::builder("token").http_client(http).build()?;
-/// # let _ = (client, local, eager);
+/// # let _ = (client, local, proxied);
 /// # Ok(())
 /// # }
 /// ```
@@ -767,24 +927,6 @@ fn is_loopback(url: &Url) -> bool {
 #[macro_export]
 macro_rules! transport_builder_methods {
     ($field:ident) => {
-        /// Uses your own HTTP client: for a proxy, other timeouts, your own TLS
-        /// settings, or one connection pool for several clients.
-        ///
-        /// It must be the `reqwest` version this SDK uses (re-exported as
-        /// `monobank_core::reqwest`). The SDK's own client has a 10 s connect timeout,
-        /// a 60 s request timeout and does not follow redirects: a redirect would carry
-        /// your credentials to wherever it points. Turn redirects off in yours too
-        /// (`reqwest::redirect::Policy::none()`).
-        ///
-        /// Without it the SDK builds its own client on the first request, so a TLS
-        /// start-up failure shows up on that call. Pass a client built when the app
-        /// starts to see such a failure there instead; it can also share a connection
-        /// pool with the rest of the app.
-        pub fn http_client(mut self, client: $crate::reqwest::Client) -> Self {
-            self.$field = self.$field.http_client(client);
-            self
-        }
-
         /// Sends requests to another address: a test server, a proxy, a mock.
         ///
         /// A path in the URL is kept as a prefix of every request path. `build` checks
@@ -820,7 +962,127 @@ macro_rules! transport_builder_methods {
             self.$field = self.$field.rate_limiter(limiter);
             self
         }
+
+        /// The longest one attempt of a request may take, from connecting to the last
+        /// byte of the answer (default: 60 s). A repeated request gets the time again.
+        /// Past it the attempt fails with `Error::Transport`, whose `is_timeout()` is
+        /// true.
+        pub fn timeout(mut self, timeout: ::std::time::Duration) -> Self {
+            self.$field = self.$field.timeout(timeout);
+            self
+        }
+
+        /// The longest connecting to the host may take, TLS handshake included
+        /// (default: 10 s).
+        pub fn connect_timeout(mut self, timeout: ::std::time::Duration) -> Self {
+            self.$field = self.$field.connect_timeout(timeout);
+            self
+        }
+
+        /// Sends every request through this proxy: `http://host:port` or
+        /// `https://host:port`, with `user:password@` if it needs them (sent as basic
+        /// authentication). HTTPS to the bank is tunnelled through it, so the proxy does
+        /// not see the requests.
+        ///
+        /// Without it the proxy of the environment is used (`HTTPS_PROXY`, `HTTP_PROXY`,
+        /// `ALL_PROXY`, `NO_PROXY`), as most HTTP tools do. `build` checks the URL and
+        /// refuses one that is not `http` or `https` with `Error::InvalidRequest`,
+        /// without quoting it (it may hold a password); `Debug` of the builder does not
+        /// show it either.
+        pub fn proxy(mut self, url: impl ::std::convert::Into<::std::string::String>) -> Self {
+            self.$field = self.$field.proxy(url);
+            self
+        }
+
+        /// Trusts the CA certificates of `pem` (one or more
+        /// `-----BEGIN CERTIFICATE-----` blocks) for the server's certificate, besides
+        /// the system's roots: for a test host or a TLS-inspecting proxy with a private
+        /// CA. The bank's hosts need none. Several calls add several roots.
+        ///
+        /// A TLS-inspecting proxy decrypts the traffic: it sees the token, every request
+        /// and every answer. Trust its CA only for a proxy you control and trust with
+        /// your credentials.
+        ///
+        /// `build` refuses a certificate that does not parse, and any root when no TLS
+        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`.
+        pub fn root_certificate(mut self, pem: impl ::std::convert::AsRef<[u8]>) -> Self {
+            self.$field = self.$field.root_certificate(pem);
+            self
+        }
+
+        $crate::__reqwest_0_13_builder_method!($field);
     };
+}
+
+/// `configure_reqwest_0_13` for [`transport_builder_methods!`], when this crate has the
+/// `reqwest-0_13` feature. A macro of this crate, so its feature decides, not the
+/// feature list of the crate the methods expand in.
+#[cfg(feature = "reqwest-0_13")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __reqwest_0_13_builder_method {
+    ($field:ident) => {
+        /// Adjusts the reqwest 0.13 client the SDK builds (`reqwest-0_13` feature), for
+        /// a setting this builder does not offer: pool sizes, HTTP/2 options, a client
+        /// certificate, your own TLS roots.
+        ///
+        /// `configure` gets a `reqwest::ClientBuilder` with the SDK's settings already
+        /// applied (timeouts, TLS backend, proxy, root certificates, Open Banking's
+        /// client certificate) and returns it changed. A builder rather than a finished
+        /// client, so the SDK can apply its own settings; the price is that the SDK's
+        /// clients cannot share a connection pool with yours.
+        ///
+        /// Whatever `configure` sets, the SDK then puts back:
+        ///
+        /// - redirects off: a redirect would carry your credentials to another host
+        ///   (an answer from another URL than the request is refused as well);
+        /// - certificate and host name checks on
+        ///   (`tls_danger_accept_invalid_certs(false)`,
+        ///   `tls_danger_accept_invalid_hostnames(false)`);
+        /// - reqwest's own retries limited to its default rule (only HTTP/2 requests
+        ///   the server refused before processing them): the SDK's `RetryPolicy`
+        ///   decides what is repeated, so a payment is not sent twice.
+        ///
+        /// Everything else `configure` sets is used as given, including settings that
+        /// weaken the connection: `tls_certs_only` (drops the built-in roots),
+        /// `tls_version_min` (native-tls can go below TLS 1.2), `tls_sslkeylogfile`
+        /// (writes the session keys to a file) and `connection_verbose` (logs the raw
+        /// bytes, the token included, at trace level). A whole TLS configuration given
+        /// with `tls_backend_preconfigured` cannot be checked or undone: it is used as
+        /// is, and its safety is yours.
+        ///
+        /// With it the client is built by `build`, so a TLS start-up failure shows up
+        /// there (`Error::Transport`), not on the first call. `configure` runs once per
+        /// client made (twice for `JarClient`, one per host).
+        ///
+        /// The feature names the version: a later reqwest comes with a feature of its
+        /// own, so upgrading reqwest is never a breaking change of this SDK.
+        ///
+        /// ```ignore
+        /// let client = Client::builder(token)
+        ///     .configure_reqwest_0_13(|http| http.pool_max_idle_per_host(4))
+        ///     .build()?;
+        /// ```
+        pub fn configure_reqwest_0_13(
+            mut self,
+            configure: impl ::std::ops::Fn(
+                $crate::__private::reqwest::ClientBuilder,
+            ) -> $crate::__private::reqwest::ClientBuilder
+            + ::std::marker::Send
+            + ::std::marker::Sync
+            + 'static,
+        ) -> Self {
+            self.$field = self.$field.configure_reqwest_0_13(configure);
+            self
+        }
+    };
+}
+
+#[cfg(not(feature = "reqwest-0_13"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __reqwest_0_13_builder_method {
+    ($field:ident) => {};
 }
 
 #[cfg(test)]
@@ -910,6 +1172,22 @@ mod tests {
             invalid.contains("<invalid>") && !invalid.contains("abc"),
             "{invalid}"
         );
+    }
+
+    #[test]
+    fn an_answer_from_another_url_is_refused() {
+        let request = Url::parse("https://api.monobank.ua/personal/client-info").unwrap();
+        assert!(same_url(&request, &request).is_ok());
+        for other in [
+            "https://evil.example/personal/client-info",
+            "https://api.monobank.ua/personal/other",
+            "http://api.monobank.ua/personal/client-info",
+            "https://api.monobank.ua/personal/client-info?x=1",
+        ] {
+            let err = same_url(&request, &Url::parse(other).unwrap()).unwrap_err();
+            assert!(err.to_string().contains("another URL"), "{other}: {err}");
+            assert!(!format!("{err} {err:?}").contains("evil"), "{err:?}");
+        }
     }
 
     #[test]

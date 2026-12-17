@@ -5,7 +5,7 @@ use std::fmt;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, KeyInit as _, Mac as _};
-use monobank_core::reqwest::header::{HeaderName, HeaderValue};
+use http::header::{HeaderName, HeaderValue};
 use monobank_core::{
     Authorizer, Error, InvalidRequest, Result, Secret, SignableRequest, SignatureError,
 };
@@ -108,8 +108,8 @@ impl Authorizer for StoreAuth {
 
 #[cfg(test)]
 mod tests {
-    use monobank_core::reqwest::Method;
-    use monobank_core::reqwest::header::HeaderMap;
+    use http::Method;
+    use http::header::HeaderMap;
 
     use super::*;
 

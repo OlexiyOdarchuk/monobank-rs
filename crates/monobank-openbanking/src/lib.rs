@@ -25,10 +25,11 @@
 //! authentication (QWAC) your client presents in the TLS handshake (mutual TLS). In
 //! production it comes from a qualified trust service provider; for the stage, the
 //! bank's [`CertificateDesk`] issues a test one. Give it to
-//! [`ClientBuilder::identity`] as PEM (the chain and the private key), or give your
-//! own `reqwest::Client` that presents it. A missing, expired or refused certificate
-//! usually ends the handshake, so the call fails with [`Error::Transport`], not with
-//! an HTTP status; the spec also lists 401 on most calls.
+//! [`ClientBuilder::identity`] as PEM (the chain and the private key), or (with the
+//! `reqwest-0_13` feature) present it from `configure_reqwest_0_13`. A missing,
+//! expired or refused certificate usually ends the handshake, so the call fails with
+//! [`Error::Transport`], not with an HTTP status; the spec also lists 401 on most
+//! calls.
 //!
 //! ```no_run
 //! use jiff::civil::date;
@@ -128,6 +129,9 @@
 //!   (the test desk issues ECDSA certificates). On Windows schannel cannot present a
 //!   client certificate given as PEM, so [`ClientBuilder::build`] refuses it and asks
 //!   for the `rustls` feature.
+//! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the
+//!   reqwest 0.13 client the SDK builds. Without it no reqwest type is part of this
+//!   crate's API.
 //!
 //! A client certificate needs one of them: without, [`ClientBuilder::build`] says so.
 
@@ -152,14 +156,10 @@ pub use common::{
 
 pub use monobank_core::{
     ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, RateLimitContext,
-    RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret,
+    RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret, TransportError,
 };
 pub use monobank_types::{Currency, Mcc, Money};
 
 /// Dates and times in the API: from `jiff`, re-exported so the version always matches.
 pub use jiff::Timestamp;
 pub use jiff::civil::Date;
-
-/// The HTTP client library of the SDK. A client you pass to `http_client(...)` of a
-/// client builder must come from this version.
-pub use monobank_core::reqwest;

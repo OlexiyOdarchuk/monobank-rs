@@ -3,8 +3,8 @@
 use std::future::Future;
 use std::time::Duration;
 
-use reqwest::StatusCode;
-use reqwest::header::{HeaderMap, RETRY_AFTER};
+use http::StatusCode;
+use http::header::{HeaderMap, RETRY_AFTER};
 
 use crate::error::{Error, Result};
 
@@ -229,12 +229,6 @@ pub(crate) fn is_retryable_status(status: StatusCode) -> bool {
     )
 }
 
-/// Transport failures where no answer arrived. Errors of building the request or of
-/// redirects would fail the same way again.
-pub(crate) fn is_retryable_transport(error: &reqwest::Error) -> bool {
-    !(error.is_builder() || error.is_redirect() || error.is_status() || error.is_decode())
-}
-
 /// A server-supplied wait: `Retry-After` (seconds or an HTTP date), else corp-api's
 /// `X-Rate-Limit-Retry-After-Seconds` (seconds).
 pub(crate) fn retry_after(headers: &HeaderMap) -> Option<Duration> {
@@ -268,8 +262,8 @@ fn until_http_date(value: &str) -> Option<Duration> {
 
 #[cfg(test)]
 mod tests {
+    use http::header::HeaderValue;
     use proptest::prelude::*;
-    use reqwest::header::HeaderValue;
 
     use super::*;
 

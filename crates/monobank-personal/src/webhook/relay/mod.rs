@@ -168,13 +168,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use http::{HeaderMap, HeaderValue};
-use monobank_core::reqwest::Url;
 use monobank_core::webhook::{DedupKey, Deduper, Delivery, WebhookError, claim};
 use monobank_core::{Error, InvalidRequest, Result, Secret, ensure_secure_url};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+use url::Url;
 
 pub(crate) use accounts::Accounts;
 pub use filter::{Direction, Filter, FilterError};

@@ -89,9 +89,13 @@
 //! - `new()` never fails and does no I/O. The HTTP client inside is built on the first
 //!   call; if that fails (the TLS library could not start), the call returns
 //!   [`Error::Transport`] and the next call tries again.
-//! - `builder()...build()` changes the defaults: another HTTP client, a test server's
-//!   address, retries, a client-side rate limiter. Only `build` can fail, for a base
-//!   URL that is invalid or plain `http` to another machine.
+//! - `builder()...build()` changes the defaults: timeouts, a proxy, extra root
+//!   certificates, a test server's address, retries, a client-side rate limiter. Only
+//!   `build` can fail, for a base URL that is invalid or plain `http` to another
+//!   machine, or a proxy or root certificate that does not parse.
+//! - With the `reqwest-0_13` feature, `configure_reqwest_0_13` adjusts the reqwest
+//!   client the SDK builds (a setting the builder does not offer); the client is then
+//!   built by `build`, so a TLS start-up failure shows up there.
 //! - A client is cheap to clone (clones share the connection pool and the rate
 //!   limiter) and is `Send + Sync + 'static`: make one when the app starts and share it,
 //!   or put it into your framework's state.
@@ -105,15 +109,10 @@
 //! let client = PublicClient::builder()
 //!     .retry(RetryPolicy::default().max_attempts(2))
 //!     .rate_limiter(IntervalLimiter::new(Duration::from_secs(60)))
+//!     .timeout(Duration::from_secs(20))
+//!     .proxy("http://proxy.internal:3128")
 //!     .build()?;
-//!
-//! // To get a TLS start-up failure when the app starts rather than on the first call,
-//! // build the HTTP client yourself. Keep redirects off.
-//! let http = monobank_personal::reqwest::Client::builder()
-//!     .redirect(monobank_personal::reqwest::redirect::Policy::none())
-//!     .build()?;
-//! let eager = PublicClient::builder().http_client(http).build()?;
-//! # let _ = (client, eager);
+//! # let _ = client;
 //! # Ok(())
 //! # }
 //! ```
@@ -137,6 +136,9 @@
 //!   drop rustls.
 //! - `axum`: `webhook::Receiver::into_router`, and `WebhookError` implements
 //!   `axum::response::IntoResponse`.
+//! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the
+//!   reqwest 0.13 client the SDK builds. Without it no reqwest type is part of this
+//!   crate's API.
 
 mod client;
 mod client_info;
@@ -163,7 +165,7 @@ pub use statement::{StatementItem, StatementItemId};
 pub use jiff::Timestamp;
 pub use monobank_core::{
     ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, PageOverflow,
-    RateLimitContext, RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret,
+    RateLimitContext, RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret, TransportError,
 };
 pub use monobank_types::{Category, Currency, Mcc, Money};
 
@@ -172,7 +174,3 @@ pub use monobank_types::{Category, Currency, Mcc, Money};
 pub mod __private {
     pub use crate::pages::{MAX_WINDOW_SECONDS, statement_rows};
 }
-
-/// The HTTP client library of the SDK. A client you pass to `http_client(...)` of a
-/// client builder must come from this version.
-pub use monobank_core::reqwest;

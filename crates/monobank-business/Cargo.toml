@@ -14,6 +14,8 @@ readme = "README.md"
 default = ["rustls"]
 rustls = ["monobank-core/rustls"]
 native-tls = ["monobank-core/native-tls"]
+# `configure_reqwest_0_13` on the client builders: adjust the reqwest 0.13 client.
+reqwest-0_13 = ["monobank-core/reqwest-0_13"]
 
 [dependencies]
 monobank-core = { workspace = true }
@@ -22,6 +24,8 @@ serde = { workspace = true }
 # `raw_value`: balances are decimal JSON numbers, read from their text, never via f64.
 serde_json = { workspace = true, features = ["raw_value"] }
 jiff = { workspace = true }
+http = { workspace = true }
+url = { workspace = true }
 futures-util = { workspace = true }
 
 [dev-dependencies]

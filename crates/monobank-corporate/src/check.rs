@@ -1,7 +1,7 @@
 //! Checks of what the bank would refuse, before anything is sent.
 
-use monobank_core::reqwest::Url;
 use monobank_core::{Error, InvalidRequest, Result, ensure_secure_url};
+use url::Url;
 
 pub(crate) fn invalid(message: impl Into<std::borrow::Cow<'static, str>>) -> Error {
     InvalidRequest::new(message).into()

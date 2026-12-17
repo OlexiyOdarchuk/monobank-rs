@@ -784,7 +784,7 @@ impl ReceiverBuilder {
     /// The client the bank's key is fetched with (`GET /bank/sync`). Default:
     /// [`PublicClient::new`], which asks `https://api.monobank.ua`.
     ///
-    /// Give one for your own HTTP client (a proxy, timeouts), retries, a rate limiter,
+    /// Give one for other HTTP settings (a proxy, timeouts), retries, a rate limiter,
     /// or a test server. It must reach the bank's own `/bank/sync`: the key decides
     /// which events are genuine, so never point it at anything that also forwards or
     /// receives events.

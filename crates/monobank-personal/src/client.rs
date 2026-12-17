@@ -4,12 +4,12 @@ use std::time::Duration;
 
 use futures_util::Stream;
 use jiff::Timestamp;
-use monobank_core::reqwest::Url;
 use monobank_core::{
     ApiRequest, Error, InvalidRequest, Result, Secret, TokenAuth, Transport, TransportBuilder,
     ensure_secure_url,
 };
 use serde::Serialize;
+use url::Url;
 
 use crate::client_info::{AccountId, ClientInfo};
 use crate::pages::{self, MAX_WINDOW_SECONDS, ROUTE};
@@ -68,7 +68,7 @@ impl Client {
         }
     }
 
-    /// A builder to change the defaults: your own HTTP client, a test server, retries,
+    /// A builder to change the defaults: timeouts, a proxy, a test server, retries,
     /// a rate limiter, the pacing of statement streams.
     ///
     /// ```
@@ -425,8 +425,8 @@ impl ClientBuilder {
         self
     }
 
-    /// Makes the client. The SDK's own HTTP client, if you did not give one, is built
-    /// on the first call.
+    /// Makes the client. Its HTTP client is built on the first call, or here with
+    /// `configure_reqwest_0_13` (`reqwest-0_13` feature).
     ///
     /// # Errors
     ///

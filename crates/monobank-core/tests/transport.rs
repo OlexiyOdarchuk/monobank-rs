@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use monobank_core::reqwest::StatusCode;
-use monobank_core::reqwest::header::HeaderValue;
+use http::StatusCode;
+use http::header::HeaderValue;
 use monobank_core::{
     ApiRequest, Authorizer, BoxFuture, Error, IdempotencyKey, NoAuth, RateLimitContext,
     RateLimiter, RetryClass, RetryPolicy, Secret, SignableRequest, TokenAuth, Transport,
@@ -645,11 +645,16 @@ async fn transport_errors_are_retried_only_when_safe() {
         .execute::<ClientInfo>(ApiRequest::get("/x").query("q", "secret"), &auth)
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::Transport(_)), "{err:?}");
+    let Error::Transport(e) = &err else {
+        panic!("{err:?}")
+    };
+    assert!(e.is_connect() && e.is_request() && !e.is_body(), "{e:?}");
     assert_eq!(auth.0.load(Ordering::SeqCst), 3);
-    // The URL (with its query) is not part of the error.
-    assert!(!err.to_string().contains("secret"));
-    assert!(!format!("{err:?}").contains("secret"));
+    // The URL (with its query) is not part of the error, nor of its source.
+    let source = std::error::Error::source(&err).map(|s| format!("{s} {s:?}"));
+    for text in [err.to_string(), format!("{err:?}"), source.unwrap()] {
+        assert!(!text.contains("secret"), "{text}");
+    }
 
     let auth = CountingAuth::default();
     let err = t
@@ -1203,7 +1208,7 @@ fn builder_macro_forwards_settings() {
         .allow_insecure_base_url(true)
         .retry(RetryPolicy::none())
         .rate_limiter(monobank_core::IntervalLimiter::new(Duration::from_secs(1)))
-        .http_client(reqwest::Client::new())
+        .configure_reqwest_0_13(|http| http.pool_max_idle_per_host(1))
         .build()
         .unwrap();
     assert_eq!(t.base_url().unwrap().as_str(), "http://example.com/prefix");
@@ -1211,4 +1216,254 @@ fn builder_macro_forwards_settings() {
         ClientBuilder::new().base_url("http://example.com").build(),
         Err(Error::InsecureUrl(_))
     ));
+    let own = ClientBuilder::new()
+        .timeout(Duration::from_secs(5))
+        .connect_timeout(Duration::from_secs(1))
+        .proxy("http://127.0.0.1:3128")
+        .build();
+    assert!(own.is_ok(), "{own:?}");
+}
+
+#[test]
+fn an_adjusted_client_is_built_by_build() {
+    use builder_macro::ClientBuilder;
+    // A header value with a line break makes reqwest refuse to build the client.
+    let err = ClientBuilder::new()
+        .configure_reqwest_0_13(|http| http.user_agent("broken\nagent"))
+        .build()
+        .unwrap_err();
+    assert!(matches!(err, Error::Transport(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn an_adjusted_client_does_not_follow_redirects() {
+    // The first server sends every request on to the second, which must see none.
+    let elsewhere = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"name":"elsewhere"}"#))
+        .mount(&elsewhere)
+        .await;
+    let server = MockServer::start().await;
+    Mock::given(path("/x"))
+        .respond_with(
+            ResponseTemplate::new(307).insert_header("location", format!("{}/x", elsewhere.uri())),
+        )
+        .mount(&server)
+        .await;
+    let t = builder_macro::ClientBuilder::new()
+        .base_url(server.uri())
+        .retry(RetryPolicy::none())
+        // Even a client that asks for redirects does not get them.
+        .configure_reqwest_0_13(|http| http.redirect(reqwest::redirect::Policy::limited(5)))
+        .build()
+        .unwrap();
+    let err = t
+        .execute::<ClientInfo>(ApiRequest::get("/x"), &token())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.api_error().unwrap().status(),
+        StatusCode::TEMPORARY_REDIRECT
+    );
+    assert_eq!(requests(&server).await, 1);
+    assert_eq!(requests(&elsewhere).await, 0);
+}
+
+/// A client whose own reqwest retry rule resends everything, twice, without a budget.
+#[allow(
+    clippy::redundant_closure_for_method_calls,
+    reason = "reqwest's `ReqRep` cannot be named outside its docs, so no method path"
+)]
+fn always_retrying(url: &str) -> Transport {
+    builder_macro::ClientBuilder::new()
+        .base_url(url)
+        .retry(RetryPolicy::none())
+        .configure_reqwest_0_13(|http| {
+            http.retry(
+                reqwest::retry::for_host("127.0.0.1")
+                    .no_budget()
+                    .max_retries_per_request(2)
+                    .classify_fn(|attempt| attempt.retryable()),
+            )
+        })
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_stream_the_http2_server_refused_is_sent_again() {
+    // The forced retry rule recognises h2's error by type: if reqwest moved to another h2
+    // major, the downcast would stop matching and this test would fail.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let streams = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&streams);
+    tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut connection = h2::server::handshake(tcp).await.unwrap();
+        while let Some(Ok((_request, mut respond))) = connection.accept().await {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                // RFC 9113, 8.7: refused before any processing, safe to send again.
+                respond.send_reset(h2::Reason::REFUSED_STREAM);
+                continue;
+            }
+            let answer = http::Response::builder()
+                .header("content-type", "application/json")
+                .body(())
+                .unwrap();
+            let mut body = respond.send_response(answer, false).unwrap();
+            body.send_data(bytes::Bytes::from_static(br#"{"name":"x"}"#), true)
+                .unwrap();
+        }
+    });
+    let transport = builder_macro::ClientBuilder::new()
+        .base_url(&url)
+        .retry(RetryPolicy::none())
+        .configure_reqwest_0_13(reqwest::ClientBuilder::http2_prior_knowledge)
+        .build()
+        .unwrap();
+    let response = transport
+        .execute::<ClientInfo>(ApiRequest::post("/x").json(&1).unwrap(), &token())
+        .await
+        .unwrap();
+    assert_eq!(response.body.name, "x");
+    assert_eq!(streams.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn reqwest_retries_set_by_the_user_do_not_resend_a_post() {
+    // A 500: the bank may have done the work.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let err = always_retrying(&server.uri())
+        .execute::<ClientInfo>(ApiRequest::post("/x"), &token())
+        .await
+        .unwrap_err();
+    assert_eq!(err.api_error().unwrap().status(), 500);
+    assert_eq!(requests(&server).await, 1);
+
+    // The connection closed before an answer: the request may have been processed.
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&connections);
+    let (url, _seen) = raw_server(move |_| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Seen {
+            written: 0,
+            client_hung_up: false,
+        }
+    });
+    let err = always_retrying(&url)
+        .execute::<ClientInfo>(ApiRequest::post("/x"), &token())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Transport(_)), "{err:?}");
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_bad_proxy_is_refused_without_quoting_it() {
+    use builder_macro::ClientBuilder;
+    for bad in [
+        "socks5://user:SECRET@127.0.0.1:1080",
+        "not a url SECRET",
+        "ftp://SECRET@proxy",
+    ] {
+        match ClientBuilder::new().proxy(bad).build() {
+            Err(Error::InvalidRequest(e)) => {
+                assert!(e.message().contains("proxy"), "{e}");
+                assert!(!format!("{e} {e:?}").contains("SECRET"), "{e:?}");
+            }
+            other => panic!("{bad}: {other:?}"),
+        }
+    }
+    let builder =
+        Transport::builder("https://api.monobank.ua").proxy("http://user:SECRET@127.0.0.1:3128");
+    let debug = format!("{builder:?}");
+    assert!(
+        !debug.contains("SECRET") && !debug.contains("3128"),
+        "{debug}"
+    );
+}
+
+#[tokio::test]
+async fn requests_go_through_the_proxy() {
+    // The base URL's port is closed; only the proxy answers. A plain-http request goes
+    // to an http proxy whole (absolute URL), so the mock server sees its path.
+    let proxy = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/x"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"name":"proxied"}"#))
+        .mount(&proxy)
+        .await;
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let t = Transport::builder("https://api.monobank.ua")
+        .base_url(format!("http://127.0.0.1:{closed}"))
+        .proxy(proxy.uri())
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let info = t
+        .execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap();
+    assert_eq!(info.body.name, "proxied");
+    assert_eq!(requests(&proxy).await, 1);
+}
+
+#[tokio::test]
+async fn a_slow_answer_is_a_timeout() {
+    // Accepts the connection (the OS does), never answers.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let t = Transport::builder("https://api.monobank.ua")
+        .base_url(url)
+        .timeout(Duration::from_millis(200))
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let err = t
+        .execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap_err();
+    let Error::Transport(e) = &err else {
+        panic!("{err:?}")
+    };
+    assert!(e.is_timeout() && !e.is_connect() && !e.is_body(), "{e:?}");
+    assert!(err.to_string().contains("timed out"), "{err}");
+    drop(listener);
+}
+
+#[tokio::test]
+async fn a_body_cut_short_is_a_body_error_and_is_not_repeated() {
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&connections);
+    let (url, seen) = raw_server(move |stream| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{\"na",
+        );
+        Seen {
+            written: 4,
+            client_hung_up: false,
+        }
+    });
+    // A GET with the default number of attempts: safe to repeat, but the answer had
+    // begun, so the host has the request.
+    let err = client_for(&url)
+        .execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap_err();
+    let Error::Transport(e) = &err else {
+        panic!("{err:?}")
+    };
+    assert!(e.is_body() && !e.is_connect(), "{e:?}");
+    let _ = report(seen).await;
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
 }

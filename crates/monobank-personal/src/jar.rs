@@ -50,13 +50,14 @@
 
 use std::fmt;
 
-use monobank_core::reqwest::{Method, StatusCode, Url};
+use http::{Method, StatusCode};
 use monobank_core::{
     ApiError, ApiRequest, DecodeError, Error, InvalidRequest, NoAuth, Result, RetryClass,
     Transport, TransportBuilder,
 };
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::public::API_BASE_URL;
 use crate::redact::Redacted;
@@ -421,7 +422,7 @@ impl JarClient {
         }
     }
 
-    /// A builder to change the defaults: your own HTTP client, test servers, retries, a
+    /// A builder to change the defaults: timeouts, a proxy, test servers, retries, a
     /// rate limiter.
     ///
     /// ```
@@ -589,8 +590,8 @@ impl JarClientBuilder {
         self
     }
 
-    /// Makes the client. The SDK's own HTTP client, if you did not give one, is built
-    /// on the first call to each host.
+    /// Makes the client. Its HTTP clients are built on the first call to each host, or
+    /// here with `configure_reqwest_0_13`.
     ///
     /// # Errors
     ///
@@ -603,9 +604,9 @@ impl JarClientBuilder {
         let send_url = self
             .send_base_url
             .unwrap_or_else(|| SEND_BASE_URL.to_owned());
-        // A clone shares the rate limiter and a client given with `http_client`. Without
-        // one, each transport builds its own HTTP client on its first call: two hosts,
-        // two connection pools anyway.
+        // A clone shares the rate limiter. Each transport builds its own HTTP client
+        // (on its first call, or here with `configure_reqwest_0_13`): two hosts, two
+        // connection pools anyway.
         let send = self.transport.clone().base_url(send_url).build()?;
         let api = self.transport.build()?;
         Ok(JarClient { api, send })

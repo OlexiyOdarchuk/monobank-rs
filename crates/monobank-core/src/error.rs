@@ -4,10 +4,11 @@ use std::borrow::Cow;
 use std::fmt;
 use std::time::Duration;
 
-use reqwest::header::{CONTENT_TYPE, HeaderMap};
-use reqwest::{Method, StatusCode};
+use http::header::{CONTENT_TYPE, HeaderMap};
+use http::{Method, StatusCode};
 
 use crate::retry::retry_after;
+use crate::transport_error::TransportError;
 
 /// How much of a response body an error keeps. Enough for any error message the
 /// banks send, and a bound on what an error drags around (and what may end up in a
@@ -36,7 +37,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// | Variant | What happened | What to do |
 /// |---|---|---|
 /// | [`Api`](Error::Api) | The bank answered with a status the call does not expect. | See [`ApiError`]: its helpers say whether to retry, re-authenticate or show the message. |
-/// | [`Transport`](Error::Transport) | No answer: DNS, connect, TLS, timeout, broken connection. Rarely: the SDK's HTTP client, built on the first request, could not be built (TLS start-up failed). | Retry later. The SDK has already retried requests that are safe to repeat (see [`RetryPolicy`](crate::RetryPolicy)); a payment that failed here may still have reached the bank, so check its status before sending it again. A failed TLS start-up is a problem of the system (certificates, TLS library), not of the network; each call tries again. |
+/// | [`Transport`](Error::Transport) | No answer: DNS, connect, TLS, timeout, broken connection ([`TransportError`] says which). Rarely: the SDK's HTTP client, built on the first request, could not be built (TLS start-up failed). | Retry later. The SDK has already retried requests that are safe to repeat (see [`RetryPolicy`](crate::RetryPolicy)); a payment that failed here may still have reached the bank, so check its status before sending it again. A failed TLS start-up is a problem of the system (certificates, TLS library), not of the network; each call tries again. |
 /// | [`Decode`](Error::Decode) | The bank answered with success, but the body is not what the SDK expects. | Log it and report it as a bug of the SDK: the bank changed its format. Do not repeat a payment: it went through. |
 /// | [`ResponseTooLarge`](Error::ResponseTooLarge) | The answer is bigger than the SDK reads (8 MiB; a call that returns documents has more). The rest was not read: the SDK stopped and discarded it (HTTP/1.1 closes the connection, HTTP/2 resets the stream). | Check the base URL, the proxy and the network: the bank's answers are far smaller. The request was sent, so a payment may have gone through; check its status before sending it again. |
 /// | [`InvalidRequest`](Error::InvalidRequest) | The SDK refused to send the request (an empty id, a bad header value, an empty token). In theory also: the system's random number generator failed while making an id. | Fix the input; retrying does not help. |
@@ -88,10 +89,10 @@ pub enum Error {
     /// could not be built: TLS start-up failed (certificates, TLS library). Nothing was
     /// sent; the next call tries to build it again.
     ///
-    /// The `reqwest::Error` inside has its URL removed (a URL can hold ids and query
-    /// parameters).
+    /// [`TransportError`] says what kind of failure it was (timeout, connect, ...);
+    /// `Display` and `Debug` never show the URL.
     #[error(transparent)]
-    Transport(reqwest::Error),
+    Transport(TransportError),
 
     /// The bank answered with a success status, but the body could not be decoded into
     /// the expected type.
@@ -164,10 +165,15 @@ impl Error {
         Self::InvalidRequest(InvalidRequest::new(message))
     }
 
-    /// Wraps a transport error, removing its URL: it can hold ids and query strings,
-    /// and the `Display` of a reqwest error prints it.
+    /// Wraps an error of reqwest, removing its URL (see [`TransportError`]).
     pub(crate) fn transport(error: reqwest::Error) -> Self {
-        Self::Transport(error.without_url())
+        Self::Transport(TransportError::from_reqwest(error))
+    }
+}
+
+impl From<TransportError> for Error {
+    fn from(e: TransportError) -> Self {
+        Self::Transport(e)
     }
 }
 
@@ -636,12 +642,71 @@ impl fmt::Display for ApiError {
         if e.html {
             f.write_str(" with an HTML page")?;
         }
-        match (&e.code, &e.description) {
+        // The bank's text goes into logs: line breaks and other control characters are
+        // shown escaped, so it cannot start a log line of its own or move the cursor.
+        let (code, text) = (
+            e.code.as_deref().map(Escaped),
+            e.description.as_deref().map(Escaped),
+        );
+        match (code, text) {
             (Some(code), Some(text)) => write!(f, ": {code}: {text}"),
             (Some(code), None) => write!(f, ": {code}"),
             (None, Some(text)) => write!(f, ": {text}"),
             (None, None) => Ok(()),
         }
+    }
+}
+
+/// Text from the network for `Display`: control characters (`\n`, `\r`, escape...),
+/// line and paragraph separators, and every Unicode `Default_Ignorable_Code_Point`
+/// (characters that are not drawn but reorder or hide text: bidirectional marks,
+/// zero-width and invisible operators, the soft hyphen, variation selectors, tag
+/// characters, Hangul fillers) are written as escapes, `\n` or `\u{202e}`. A backslash is written
+/// `\\`, so a `\n` the bank sent as two characters differs from an escaped line break.
+struct Escaped<'a>(&'a str);
+
+impl Escaped<'_> {
+    fn is_hidden(c: char) -> bool {
+        c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || Self::is_default_ignorable(c)
+    }
+
+    /// Unicode's `Default_Ignorable_Code_Point` (DerivedCoreProperties.txt, stable
+    /// since Unicode 6; the whole plane-14 block is reserved for it).
+    fn is_default_ignorable(c: char) -> bool {
+        matches!(
+            c,
+            '\u{00ad}'
+                | '\u{034f}'
+                | '\u{061c}'
+                | '\u{115f}'..='\u{1160}'
+                | '\u{17b4}'..='\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{fff0}'..='\u{fff8}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0000}'..='\u{e0fff}'
+        )
+    }
+}
+
+impl fmt::Display for Escaped<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use fmt::Write as _;
+        for c in self.0.chars() {
+            if c == '\\' || Self::is_hidden(c) {
+                write!(f, "{}", c.escape_default())?;
+            } else {
+                f.write_char(c)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -846,7 +911,7 @@ pub enum SignatureError {
 
 #[cfg(test)]
 mod tests {
-    use reqwest::header::HeaderValue;
+    use http::header::HeaderValue;
 
     use super::*;
 
@@ -863,6 +928,85 @@ mod tests {
             &map,
             body.as_bytes(),
         )
+    }
+
+    #[test]
+    fn display_escapes_control_characters_of_the_bank_text() {
+        let e = api_error(
+            400,
+            &[],
+            "{\"errorCode\":\"A\\r\\nB\",\"errorDescription\":\"bad\\nINFO forged line \\u001b[2J \\u202egnp.exe\"}",
+        );
+        // The values themselves are kept as sent.
+        assert_eq!(
+            e.description(),
+            Some("bad\nINFO forged line \u{1b}[2J \u{202e}gnp.exe")
+        );
+        let shown = e.to_string();
+        assert!(!shown.chars().any(char::is_control), "{shown:?}");
+        assert!(!shown.contains('\u{202e}'), "{shown:?}");
+        assert!(
+            shown.ends_with(r": A\r\nB: bad\nINFO forged line \u{1b}[2J \u{202e}gnp.exe"),
+            "{shown}"
+        );
+        // Plain text, Ukrainian included, is shown as is.
+        let e = api_error(400, &[], r#"{"errorDescription":"Невірний рахунок"}"#);
+        assert!(e.to_string().ends_with(": Невірний рахунок"), "{e}");
+    }
+
+    #[test]
+    fn display_escapes_separators_invisible_marks_and_the_backslash() {
+        let hidden = [
+            '\u{00ad}',
+            '\u{061c}',
+            '\u{200b}',
+            '\u{200f}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{202a}',
+            '\u{2060}',
+            '\u{2064}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{206a}',
+            '\u{206f}',
+            '\u{feff}',
+            // The rest of Default_Ignorable_Code_Point.
+            '\u{034f}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{17b4}',
+            '\u{180b}',
+            '\u{180e}',
+            '\u{180f}',
+            '\u{2065}',
+            '\u{3164}',
+            '\u{fe00}',
+            '\u{fe0f}',
+            '\u{ffa0}',
+            '\u{fff0}',
+            '\u{1bca0}',
+            '\u{1d173}',
+            '\u{e0001}',
+            '\u{e0041}',
+            '\u{e007f}',
+            '\u{e0100}',
+            '\u{e0fff}',
+        ];
+        for c in hidden {
+            let body = serde_json::json!({ "errorDescription": format!("a{c}b") }).to_string();
+            let shown = api_error(400, &[], &body).to_string();
+            assert!(!shown.contains(c), "{c:?} in {shown:?}");
+            let escaped = format!("a{}b", c.escape_default());
+            assert!(shown.ends_with(&escaped), "{shown}");
+        }
+        // Visible text around them is left alone.
+        let e = api_error(400, &[], r#"{"errorDescription":"Ліміт — 5 €"}"#);
+        assert!(e.to_string().ends_with(": Ліміт — 5 €"), "{e}");
+        // A backslash and `n` sent as two characters, then a real line break: told apart.
+        let e = api_error(400, &[], r#"{"errorDescription":"x\\ny\nz"}"#);
+        assert_eq!(e.description(), Some("x\\ny\nz"));
+        assert!(e.to_string().ends_with(r": x\\ny\nz"), "{e}");
     }
 
     #[test]

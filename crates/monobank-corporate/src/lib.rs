@@ -117,6 +117,9 @@
 //!   drop rustls.
 //! - `axum`: `webhook::Receiver::into_router`, and `WebhookError` implements
 //!   `axum::response::IntoResponse`.
+//! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the
+//!   reqwest 0.13 client the SDK builds. Without it no reqwest type is part of this
+//!   crate's API.
 
 mod access;
 mod auth;
@@ -148,7 +151,7 @@ pub use permission::{Permission, Permissions};
 pub use jiff::Timestamp;
 pub use monobank_core::{
     ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, PageOverflow,
-    RateLimitContext, RateLimiter, ResponseTooLarge, Result, RetryPolicy,
+    RateLimitContext, RateLimiter, ResponseTooLarge, Result, RetryPolicy, TransportError,
 };
 pub use monobank_personal::{
     AccountId, AccountType, CashbackType, ClientId, Iban, Jar, JarId, MaskedPan, PublicClient,
@@ -156,7 +159,3 @@ pub use monobank_personal::{
     StatementItemId, Tin,
 };
 pub use monobank_types::{Currency, Mcc, Money};
-
-/// The HTTP client library of the SDK. A client you pass to `http_client(...)` of a
-/// client builder must come from this version.
-pub use monobank_core::reqwest;
