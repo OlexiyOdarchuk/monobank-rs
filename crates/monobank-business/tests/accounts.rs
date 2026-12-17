@@ -289,8 +289,8 @@ async fn statement_refuses_bad_queries_before_sending() {
 #[tokio::test]
 async fn statement_stream_asks_for_full_pages() {
     let (server, client) = setup().await;
-    // One second past the end: right whether or not the bank includes `{to}`.
-    let route = format!("/ext/v1/statement/{IBAN}/1719400000/1719500001");
+    // One second more on each side: right whether or not the bank includes the bounds.
+    let route = format!("/ext/v1/statement/{IBAN}/1719399999/1719500001");
     mount(&server, "GET", &route, 200, &format!("[{STATEMENT_ITEM}]")).await;
 
     let rows: Vec<_> = client

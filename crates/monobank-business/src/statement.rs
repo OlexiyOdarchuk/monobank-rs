@@ -333,41 +333,48 @@ impl Client {
     /// [`statement`](Self::statement)) as often as needed. The endpoint has no cursor,
     /// so the stream narrows the period past the operations it has:
     ///
+    /// - A period longer than 31 days is read in parts of 31 days, the oldest part
+    ///   first (the spec gives no limit for this endpoint; the personal API's is 31
+    ///   days and 1 hour).
     /// - Each answer is sorted by time, oldest first or newest first; the stream reads
     ///   which from the answers (the spec says oldest first by default, which nobody
-    ///   has confirmed) and yields the operations in that order. Only if the first
-    ///   full answers are all one crowded second, before any answer has shown the
-    ///   order, can the two sides of that second come oldest side first.
+    ///   has confirmed) and yields each part's operations in the bank's order.
     /// - A full answer (500 operations) is followed by a call for the rest of the
-    ///   period, from the second where it was cut, which is asked again; operations
+    ///   part, from the second where it was cut, which is asked again; operations
     ///   already yielded are dropped by id.
     /// - 500 or more operations in one second cannot be told apart by time: the
     ///   stream reads the rest of the period on both sides of that second, then ends
     ///   with [`Error::PageOverflow`](crate::Error::PageOverflow).
-    /// - Whether the bank includes `{to}` is not documented (the spec's example
-    ///   suggests it does). The stream sends one second past the end and drops the
-    ///   operations there, which is right either way; once an answer shows that the
-    ///   bank includes `{to}`, it sends the exact end. It never sends `from == to`:
-    ///   one second goes out with a neighbouring second, whose operations are
-    ///   dropped.
+    /// - Whether the bank includes `{from}` and `{to}` is not documented (the spec's
+    ///   example suggests it includes `{to}`). The stream asks for one second more on
+    ///   each side and drops the operations there, which is right either way; once an
+    ///   answer shows that the bank includes a bound, it sends that bound exactly. It
+    ///   never sends `from == to`: one second goes out with a neighbouring second,
+    ///   whose operations are dropped.
     ///
     /// `from` and `to` are included, in whole seconds (a fraction is dropped).
-    /// `to = None` means the moment the stream is first polled. Nothing is fetched
-    /// until the stream is polled, at most one answer is held, and dropping the stream
-    /// stops it.
+    /// `to = None` means the moment the stream is first polled; the call then asks up
+    /// to one second past it, a second in the future. Nothing is fetched until the
+    /// stream is polled, at most one answer is held, and dropping the stream stops it.
     /// There is no pacing of its own: the calls go through the client's rate limiter.
+    ///
+    /// What the stream cannot see: an answer with fewer than 500 operations is taken
+    /// as all the bank has for the period asked, and a bank that left out `{from}`
+    /// would never return operations of second 0 (1970-01-01T00:00:00Z).
     ///
     /// # Errors
     ///
     /// An error is the stream's last item; the operations before it are correct.
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `to` is before
-    ///   `from`, or `to = None` and `from` is in the future, or `account` is empty;
+    ///   `from`, or `to = None` and `from` is in the future, or `from` is before 1970,
+    ///   or `to` is the last second a [`Timestamp`] holds, or `account` is empty;
     ///   nothing was sent.
     /// - [`Error::PageOverflow`](crate::Error::PageOverflow): 500 or more operations
-    ///   share the second [`at`](crate::PageOverflow::at) (with the next or previous
-    ///   second, while the bank's order is not known), so some of that second may be
-    ///   missing; every other operation of the period was yielded.
+    ///   share one second, so some of them may be missing.
+    ///   [`at`](crate::PageOverflow::at) is the first such second the stream met; a
+    ///   later one may be incomplete too. Every operation of every other second was
+    ///   yielded.
     /// - [`Error::Decode`](crate::Error::Decode): an answer is not sorted by time or
     ///   has an operation outside the period asked, so the stream cannot know what it
     ///   missed.
@@ -383,6 +390,7 @@ impl Client {
     /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
     /// let client = Client::new("token");
     /// let iban = Iban::new("UA293220010000026000000000001");
+    /// // 90 days: three calls or more.
     /// let from = Timestamp::now() - 2160.hours();
     /// let rows = client.statement_stream(&iban, from, None);
     /// let mut rows = std::pin::pin!(rows);
@@ -410,8 +418,8 @@ impl Client {
                 let account = account.clone();
                 async move {
                     let query = StatementQuery {
-                        from: crate::common::second(from),
-                        to: Some(crate::common::second(to)),
+                        from: crate::common::second(from)?,
+                        to: Some(crate::common::second(to)?),
                         limit: Some(STATEMENT_PAGE_ROWS),
                         direction: None,
                     };

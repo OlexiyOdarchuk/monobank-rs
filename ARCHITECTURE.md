@@ -314,8 +314,10 @@ refreshes, and webhook handlers serving requests in parallel.
 Paginators return `impl Stream<Item = Result<T, Error>>` (lazy, stop on drop, no
 background task). Personal and corporate statements: 31-day windows, at most 500 rows per
 answer, newest first, no cursor; the stream re-anchors `to` at the oldest row and drops
-duplicates by id (behaviour found by the Go SDK, not in the spec). corp-api statements,
-salary contacts, subscriptions: their own cursors.
+duplicates by id (behaviour found by the Go SDK, not in the spec). corp-api statements
+have no cursor either: the stream narrows the period past each full answer (see
+`monobank-business` below). Salary contacts follow offsets and `hasMore`;
+subscriptions have their own cursors.
 
 The personal statement stream (`monobank-personal`, `pages.rs`) works in whole Unix
 seconds, both ends included, and walks windows of at most 31 days (an hour under the
@@ -615,15 +617,24 @@ Rust package (service provider, config section, webhook routes) is its own issue
   `statement_stream` has no cursor to follow: it narrows the period past each full
   page of 500, re-asks the boundary second and drops ids it has yielded, and reads the
   order (oldest or newest first) from the answers rather than from `direction`
-  (deprecated). Whether `{to}` is included is not documented (the spec's example
-  suggests it is), so the stream sends `to + 1` and drops rows past `to`, which is
-  right either way; a row at `to + 1` shows the bank includes `{to}`, and from then on
-  the exact end is sent (a full answer with such rows is asked again). It never sends
-  `from == to` (go-monobank-sdk's B8: the bank answers 400): one second goes out with
-  a neighbouring second whose rows are dropped, the one before it once the bank is
-  known to include `{to}` and may answer newest first. 500 or more rows in one second
-  make it read both sides of that second and end with `PageOverflow`; while the
-  bank's order is not known, a crowded second can also hide the one next to it.
+  (deprecated). No call spans more than 31 days, the two extra seconds included (the
+  spec gives no limit; personal's is 31 days and 1 hour); a longer period is read in
+  parts, oldest first. Whether `{from}` and `{to}` are included is not documented
+  (the spec's example suggests `{to}` is), so the stream sends `from - 1` (0 stays 0)
+  and `to + 1` and drops rows outside the period, which is right either way; a row at
+  such a second shows the bank includes that bound, and from then on it is sent
+  exactly (a full answer with such rows is asked again). It never sends `from == to`
+  (go-monobank-sdk's B8: the bank answers 400): one second goes out with a
+  neighbouring second whose rows are dropped; when a full answer holds only the
+  neighbour and the bank's order is not known yet, the other neighbour is tried, and
+  if that one fills the answer too the second is empty. A full answer within one
+  second (500 or more rows there) makes it read both sides of that second and end
+  with `PageOverflow` naming the first such second; later ones may be incomplete too.
+  Not checked: an answer short of 500 is taken as all the bank has, and a bank that
+  left out `{from}` would never return second 0. A property test against fake banks
+  (either order, each bound included or not, rows of a second shuffled) checks that
+  every row comes once, rows are missing only at seconds holding a page, and then
+  the stream ends with `PageOverflow`.
   Contact streams follow `hasMore`, or without it go on while pages are full, and
   yield each contact id once.
   `Debug` masks IBANs (country + last 4), tax numbers, documents, names (first

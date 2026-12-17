@@ -529,9 +529,9 @@ pub(crate) fn require_text(value: &str, what: &'static str) -> Result<()> {
     }
 }
 
-/// A timestamp of whole Unix seconds, for the bounds the bank sends back.
-pub(crate) fn second(at: i64) -> Timestamp {
-    Timestamp::from_second(at).unwrap_or(Timestamp::UNIX_EPOCH)
+/// A timestamp of whole Unix seconds; a second that is not a time is refused.
+pub(crate) fn second(at: i64) -> Result<Timestamp> {
+    Timestamp::from_second(at).map_err(|_| invalid("a statement bound is not a time"))
 }
 
 #[cfg(test)]
