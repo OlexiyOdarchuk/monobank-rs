@@ -58,6 +58,7 @@ mod retry;
 mod secret;
 pub mod serde_helpers;
 mod string_enum;
+mod tls;
 mod transport;
 pub mod webhook;
 

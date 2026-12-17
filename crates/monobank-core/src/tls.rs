@@ -1,0 +1,194 @@
+//! Client certificates and extra trust roots for the SDK's own HTTP client.
+//!
+//! reqwest has a different `Identity` for each TLS backend, and a client built for one
+//! backend refuses an identity made for the other. Only this crate knows which backend
+//! its default client uses (its `rustls` and `native-tls` features, unified across the
+//! whole build), so the identity is made here and not in the API crate.
+
+use crate::error::{Error, Result};
+
+/// The PEM label of a PKCS#8 private key, the only kind native-tls takes.
+const PKCS8: &str = "PRIVATE KEY";
+
+/// Makes the identity the SDK's own client presents in the TLS handshake, for the TLS
+/// backend this build uses: `cert_pem` is the certificate chain, leaf first; `key_pem`
+/// the private key of the leaf.
+///
+/// The messages never quote the key: they name what is missing or of the wrong kind.
+#[cfg(any(feature = "rustls", feature = "native-tls"))]
+pub(crate) fn identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<reqwest::Identity> {
+    check_identity_pem(cert_pem, key_pem)?;
+    backend_identity(cert_pem, key_pem)
+}
+
+/// Without a TLS backend reqwest has no identity type: the checks run, so the message
+/// says the most useful thing, and then the missing backend is the error.
+#[cfg(not(any(feature = "rustls", feature = "native-tls")))]
+pub(crate) fn check_without_backend(cert_pem: &[u8], key_pem: &[u8]) -> Result<()> {
+    check_identity_pem(cert_pem, key_pem)?;
+    Err(no_backend())
+}
+
+fn check_identity_pem(cert_pem: &[u8], key_pem: &[u8]) -> Result<()> {
+    if find_block(cert_pem, "CERTIFICATE").is_none() {
+        return Err(Error::invalid(
+            "the client certificate has no PEM block -----BEGIN CERTIFICATE-----",
+        ));
+    }
+    if find_block(key_pem, "ENCRYPTED PRIVATE KEY").is_some() {
+        return Err(Error::invalid(
+            "the private key is encrypted; decrypt it first \
+             (openssl pkcs8 -topk8 -nocrypt -in key.pem -out key-pkcs8.pem)",
+        ));
+    }
+    let has_key = [PKCS8, "EC PRIVATE KEY", "RSA PRIVATE KEY"]
+        .iter()
+        .any(|label| find_block(key_pem, label).is_some());
+    if !has_key {
+        return Err(Error::invalid(
+            "the private key has no PEM block -----BEGIN PRIVATE KEY----- \
+             (or EC PRIVATE KEY, RSA PRIVATE KEY)",
+        ));
+    }
+    Ok(())
+}
+
+/// native-tls: a PKCS#8 key (`-----BEGIN PRIVATE KEY-----`) and the chain. Used
+/// whenever the `native-tls` feature is on, as the default client then uses
+/// native-tls.
+#[cfg(feature = "native-tls")]
+fn backend_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<reqwest::Identity> {
+    // native-tls checks that the key text *starts* with the PKCS#8 label, so only the
+    // block itself is passed (a file may start with a comment or other blocks).
+    let Some(key) = find_block(key_pem, PKCS8) else {
+        return Err(Error::invalid(
+            "with the native-tls feature the private key must be PKCS#8 \
+             (-----BEGIN PRIVATE KEY-----); convert it with \
+             openssl pkcs8 -topk8 -nocrypt -in key.pem -out key-pkcs8.pem, \
+             or use the rustls feature, which also reads EC and RSA keys",
+        ));
+    };
+    reqwest::Identity::from_pkcs8_pem(cert_pem, key)
+        .map_err(|_| Error::invalid("the client certificate or its private key could not be read"))
+}
+
+/// rustls: the key may be PKCS#8, SEC1 (`EC PRIVATE KEY`) or PKCS#1 (`RSA PRIVATE
+/// KEY`); reqwest reads it and the chain from one buffer.
+#[cfg(all(feature = "rustls", not(feature = "native-tls")))]
+fn backend_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<reqwest::Identity> {
+    let mut pem = Vec::with_capacity(cert_pem.len() + key_pem.len() + 1);
+    pem.extend_from_slice(cert_pem);
+    pem.push(b'\n');
+    pem.extend_from_slice(key_pem);
+    reqwest::Identity::from_pem(&pem)
+        .map_err(|_| Error::invalid("the client certificate or its private key could not be read"))
+}
+
+/// A certificate the SDK's own client trusts as a root, besides the system's.
+#[cfg(any(feature = "rustls", feature = "native-tls"))]
+pub(crate) fn root_certificate(pem: &[u8]) -> Result<reqwest::Certificate> {
+    check_root_pem(pem)?;
+    reqwest::Certificate::from_pem(pem)
+        .map_err(|_| Error::invalid("the root certificate could not be read"))
+}
+
+#[cfg(not(any(feature = "rustls", feature = "native-tls")))]
+pub(crate) fn check_root_without_backend(pem: &[u8]) -> Result<()> {
+    check_root_pem(pem)?;
+    Err(no_backend())
+}
+
+fn check_root_pem(pem: &[u8]) -> Result<()> {
+    if find_block(pem, "CERTIFICATE").is_none() {
+        return Err(Error::invalid(
+            "the root certificate has no PEM block -----BEGIN CERTIFICATE-----",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(feature = "rustls", feature = "native-tls")))]
+fn no_backend() -> Error {
+    Error::invalid("certificates need a TLS backend: turn on the rustls or native-tls feature")
+}
+
+/// The PEM block `-----BEGIN label-----` ... `-----END label-----` of `pem`, both lines
+/// included, if there is one.
+pub(crate) fn find_block<'a>(pem: &'a [u8], label: &str) -> Option<&'a [u8]> {
+    let begin = format!("-----BEGIN {label}-----");
+    let end = format!("-----END {label}-----");
+    let start = find(pem, begin.as_bytes())?;
+    let after_begin = start + begin.len();
+    let rest = pem.get(after_begin..)?;
+    let stop = after_begin + find(rest, end.as_bytes())? + end.len();
+    pem.get(start..stop)
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_whole_blocks_only() {
+        let pem = b"junk\n-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\nmore";
+        assert_eq!(
+            find_block(pem, "PRIVATE KEY").unwrap(),
+            b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----"
+        );
+        // "EC PRIVATE KEY" contains "PRIVATE KEY-----" but not its BEGIN line.
+        let ec = b"-----BEGIN EC PRIVATE KEY-----\nAA\n-----END EC PRIVATE KEY-----";
+        assert!(find_block(ec, "PRIVATE KEY").is_none());
+        assert!(find_block(ec, "EC PRIVATE KEY").is_some());
+        assert!(find_block(b"-----BEGIN CERTIFICATE-----\nAA", "CERTIFICATE").is_none());
+        assert!(find_block(b"", "CERTIFICATE").is_none());
+    }
+
+    fn check_identity(cert: &[u8], key: &[u8]) -> Result<()> {
+        #[cfg(any(feature = "rustls", feature = "native-tls"))]
+        return identity(cert, key).map(drop);
+        #[cfg(not(any(feature = "rustls", feature = "native-tls")))]
+        return check_without_backend(cert, key);
+    }
+
+    #[test]
+    fn refuses_what_is_not_an_identity() {
+        let cert = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        let err = check_identity(b"nothing", b"-----BEGIN PRIVATE KEY-----").unwrap_err();
+        assert!(err.to_string().contains("CERTIFICATE"), "{err}");
+        let encrypted =
+            b"-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----";
+        let err = check_identity(cert, encrypted).unwrap_err();
+        assert!(err.to_string().contains("encrypted"), "{err}");
+        let err = check_identity(cert, b"no key here").unwrap_err();
+        assert!(err.to_string().contains("PRIVATE KEY"), "{err}");
+        // A block that is there but is not a certificate or key.
+        let key = b"-----BEGIN PRIVATE KEY-----\n!!!\n-----END PRIVATE KEY-----\n";
+        assert!(matches!(
+            check_identity(cert, key),
+            Err(Error::InvalidRequest(_))
+        ));
+    }
+
+    #[cfg(feature = "native-tls")]
+    #[test]
+    fn native_tls_asks_for_pkcs8() {
+        let cert = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        let ec = b"-----BEGIN EC PRIVATE KEY-----\nAAAA\n-----END EC PRIVATE KEY-----\n";
+        let err = check_identity(cert, ec).unwrap_err();
+        assert!(err.to_string().contains("PKCS#8"), "{err}");
+    }
+
+    #[cfg(not(any(feature = "rustls", feature = "native-tls")))]
+    #[test]
+    fn without_a_backend_says_so() {
+        let cert = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        let key = b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n";
+        let err = check_identity(cert, key).unwrap_err();
+        assert!(err.to_string().contains("TLS backend"), "{err}");
+        assert!(check_root_without_backend(cert).is_err());
+    }
+}
