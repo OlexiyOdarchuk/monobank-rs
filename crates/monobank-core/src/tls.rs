@@ -56,6 +56,11 @@ fn check_identity_pem(cert_pem: &[u8], key_pem: &[u8]) -> Result<()> {
 /// native-tls: a PKCS#8 key (`-----BEGIN PRIVATE KEY-----`) and the chain. Used
 /// whenever the `native-tls` feature is on, as the default client then uses
 /// native-tls.
+///
+/// Platform limits seen in CI (native-tls 0.2): macOS imports only RSA keys from PKCS#8
+/// PEM (an EC key fails here); on Windows the identity is built but schannel refuses
+/// it at the handshake ("The credentials supplied to the package were not
+/// recognized"), with TLS 1.2 and 1.3 alike. rustls has neither limit.
 #[cfg(feature = "native-tls")]
 fn backend_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<reqwest::Identity> {
     // native-tls checks that the key text *starts* with the PKCS#8 label, so only the
@@ -68,8 +73,12 @@ fn backend_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<reqwest::Identity
              or use the rustls feature, which also reads EC and RSA keys",
         ));
     };
-    reqwest::Identity::from_pkcs8_pem(cert_pem, key)
-        .map_err(|_| Error::invalid("the client certificate or its private key could not be read"))
+    reqwest::Identity::from_pkcs8_pem(cert_pem, key).map_err(|_| {
+        Error::invalid(
+            "the client certificate or its private key could not be read \
+             (native-tls on macOS reads only RSA keys; the rustls feature also reads EC keys)",
+        )
+    })
 }
 
 /// rustls: the key may be PKCS#8, SEC1 (`EC PRIVATE KEY`) or PKCS#1 (`RSA PRIVATE

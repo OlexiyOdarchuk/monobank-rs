@@ -26,12 +26,10 @@ use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio_rustls::rustls::server::WebPkiClientVerifier;
-use tokio_rustls::rustls::{
-    RootCertStore, ServerConfig, SupportedProtocolVersion, crypto::aws_lc_rs, version,
-};
+use tokio_rustls::rustls::{RootCertStore, ServerConfig, crypto::aws_lc_rs};
 
-/// The platform TLS of macOS and Windows imports only RSA keys from PKCS#8 PEM;
-/// everywhere else EC is quicker to make.
+/// native-tls on macOS imports only RSA keys from PKCS#8 PEM (Windows too, before it
+/// refuses the identity at the handshake); everywhere else EC is quicker to make.
 fn algorithm() -> &'static SignatureAlgorithm {
     if cfg!(all(
         feature = "native-tls",
@@ -40,18 +38,6 @@ fn algorithm() -> &'static SignatureAlgorithm {
         &rcgen::PKCS_RSA_SHA256
     } else {
         &rcgen::PKCS_ECDSA_P256_SHA256
-    }
-}
-
-/// Schannel (native-tls on Windows) cannot sign a TLS 1.3 handshake with a key imported
-/// from PEM ("The credentials supplied to the package were not recognized"), so the
-/// server there speaks TLS 1.2, as the crate docs say.
-fn versions() -> &'static [&'static SupportedProtocolVersion] {
-    static TLS12_ONLY: [&SupportedProtocolVersion; 1] = [&version::TLS12];
-    if cfg!(all(feature = "native-tls", windows)) {
-        &TLS12_ONLY
-    } else {
-        tokio_rustls::rustls::DEFAULT_VERSIONS
     }
 }
 
@@ -138,7 +124,7 @@ async fn server(ca: &Ca, client_ca: &Ca) -> (u16, Seen) {
             .build()
             .unwrap();
     let config = ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(versions())
+        .with_safe_default_protocol_versions()
         .unwrap()
         .with_client_cert_verifier(verifier)
         .with_single_cert(
@@ -225,6 +211,14 @@ async fn the_certificate_is_presented() {
     let debug = format!("{client:?}");
     assert!(!debug.contains("PRIVATE KEY"), "{debug}");
 
+    if cfg!(all(feature = "native-tls", windows)) {
+        // The limit the crate docs state: schannel refuses a client certificate given as
+        // PEM ("The credentials supplied to the package were not recognized"). If this
+        // starts to pass, native-tls fixed it: update the docs.
+        let err = ask(&client).await.unwrap_err();
+        assert!(matches!(err, Error::Transport(_)), "{err:?}");
+        return;
+    }
     assert_eq!(ask(&client).await.unwrap(), ConsentStatus::Valid);
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen, [client_leaf.der]);

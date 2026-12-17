@@ -260,7 +260,11 @@ impl ClientBuilder {
     ///   PKCS#1 RSA.
     /// - `native-tls` (used whenever it is on, also next to `rustls`): PKCS#8 only;
     ///   convert with `openssl pkcs8 -topk8 -nocrypt -in key.pem -out key-pkcs8.pem`.
-    ///   On Windows native-tls reads only RSA keys; use `rustls` there for an EC key.
+    ///   On macOS only RSA keys (the test desk issues ECDSA certificates). On Windows
+    ///   no key works: the identity is built, but schannel refuses it at the
+    ///   handshake ("The credentials supplied to the package were not recognized"),
+    ///   so the call fails with [`Error::Transport`](crate::Error::Transport). Use
+    ///   `rustls` on macOS and Windows, without `native-tls`.
     ///
     /// The key is held as a [`Secret`] and then by the TLS library; `Debug` never shows
     /// it. Read by [`build`](Self::build), which refuses it together with

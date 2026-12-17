@@ -771,7 +771,10 @@ Rust package (service provider, config section, webhook routes) is its own issue
   consent id to the rate limiter as its key (`frequencyPerDay` is per consent).
   Statement pages follow `_links.next` by its `pageId`; a cursor seen twice ends the
   stream with an error. The test-certificate desk is its own client,
-  `CertificateDesk`, on its own host and without a certificate.
+  `CertificateDesk`, on its own host and without a certificate. native-tls limits,
+  seen in CI with `tests/identity.rs`: macOS reads only RSA keys from PKCS#8 PEM, and
+  Windows' schannel refuses a PEM client certificate at the handshake ("The credentials
+  supplied to the package were not recognized"); the docs say to use rustls there.
 
 ## Failure behaviour
 
