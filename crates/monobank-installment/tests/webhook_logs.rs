@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit as _, Mac};
 use monobank_installment::Client;
 use monobank_installment::webhook::{Delivery, HeaderMap, Receiver};
 use sha2::Sha256;
@@ -76,12 +76,20 @@ fn signed(body: &str) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(
         "signature",
-        STANDARD.encode(mac.finalize().into_bytes()).parse().unwrap(),
+        STANDARD
+            .encode(mac.finalize().into_bytes())
+            .parse()
+            .unwrap(),
     );
     headers
 }
 
-const SECRETS: [&str; 4] = ["ORDER-SECRET", "BODY-SECRET", "HANDLER-SECRET", STORE_SECRET];
+const SECRETS: [&str; 4] = [
+    "ORDER-SECRET",
+    "BODY-SECRET",
+    "HANDLER-SECRET",
+    STORE_SECRET,
+];
 
 #[tokio::test]
 async fn rejections_are_logged_by_variant_and_status_only() {
@@ -114,7 +122,9 @@ async fn rejections_are_logged_by_variant_and_status_only() {
         .max_body_bytes(16)
         .build()
         .unwrap();
-    let error = small.handle(&signed(accepted), accepted.as_bytes(), ok).await;
+    let error = small
+        .handle(&signed(accepted), accepted.as_bytes(), ok)
+        .await;
     assert_eq!(error.unwrap_err().status().as_u16(), 413);
     // 503: another delivery holds the state.
     let headers = signed(accepted);

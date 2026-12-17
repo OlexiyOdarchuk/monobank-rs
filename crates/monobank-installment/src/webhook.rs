@@ -440,7 +440,9 @@ impl Receiver {
         match error {
             // What anyone who knows the URL can cause: a flood of them at `warn` would
             // bury everything else in the log.
-            WebhookError::Signature(_) | WebhookError::TooLarge { .. } | WebhookError::InProgress => {
+            WebhookError::Signature(_)
+            | WebhookError::TooLarge { .. }
+            | WebhookError::InProgress => {
                 tracing::debug!(
                     variant = variant(error),
                     status,

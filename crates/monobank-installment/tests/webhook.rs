@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit as _, Mac};
 use monobank_installment::webhook::{
     Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, Deduper, Delivery, HeaderMap,
     MemoryDeduper, Receiver, WebhookError,
@@ -67,11 +67,15 @@ fn with_signature(value: &str) -> HeaderMap {
 /// Handles a delivery with a handler that counts its runs; the status answered.
 async fn deliver(receiver: &Receiver, headers: &HeaderMap, body: &str, runs: &AtomicUsize) -> u16 {
     let result = receiver
-        .handle(headers, body.as_bytes(), |state: OrderStateInfo| async move {
-            assert_eq!(state.order_id.as_str(), ORDER_ID);
-            runs.fetch_add(1, Ordering::SeqCst);
-            Ok::<_, std::convert::Infallible>(())
-        })
+        .handle(
+            headers,
+            body.as_bytes(),
+            |state: OrderStateInfo| async move {
+                assert_eq!(state.order_id.as_str(), ORDER_ID);
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, std::convert::Infallible>(())
+            },
+        )
         .await;
     match result {
         Ok(()) => 200,
@@ -141,7 +145,10 @@ async fn forged_and_broken_callbacks_never_reach_the_handler() {
     // 401: no signature, one that is not base64 of 32 bytes (also an empty one, and
     // one that is not text), another body's, and another secret's.
     let mut binary = HeaderMap::new();
-    binary.insert("signature", http::HeaderValue::from_bytes(b"\xff\xfe").unwrap());
+    binary.insert(
+        "signature",
+        http::HeaderValue::from_bytes(b"\xff\xfe").unwrap(),
+    );
     let other_body = signature(SECRET, &failed());
     let other_secret = signature("another secret", &accepted);
     let forged = [
@@ -158,7 +165,10 @@ async fn forged_and_broken_callbacks_never_reach_the_handler() {
     }
     // A genuine signature of another body does not cover this one.
     let tampered = body("SUCCESS", "ACTIVE");
-    assert_eq!(deliver(&receiver, &signed(&accepted), &tampered, &runs).await, 401);
+    assert_eq!(
+        deliver(&receiver, &signed(&accepted), &tampered, &runs).await,
+        401
+    );
 
     // 400: signed, but not an order state. 500: a client with an empty secret, which
     // would let anyone sign.
@@ -166,13 +176,22 @@ async fn forged_and_broken_callbacks_never_reach_the_handler() {
     assert_eq!(deliver(&receiver, &signed(hello), hello, &runs).await, 400);
     let empty = Receiver::new(Client::new(STORE_ID, ""));
     assert_eq!(
-        deliver(&empty, &with_signature(&signature("", &accepted)), &accepted, &runs).await,
+        deliver(
+            &empty,
+            &with_signature(&signature("", &accepted)),
+            &accepted,
+            &runs
+        )
+        .await,
         500
     );
 
     assert_eq!(runs.load(Ordering::SeqCst), 0, "no handler ran");
     // The failed deliveries recorded nothing: the genuine one is new.
-    assert_eq!(deliver(&receiver, &signed(&accepted), &accepted, &runs).await, 200);
+    assert_eq!(
+        deliver(&receiver, &signed(&accepted), &accepted, &runs).await,
+        200
+    );
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
 
@@ -191,14 +210,26 @@ async fn the_body_limit_is_checked_before_the_signature() {
         " ".repeat(DEFAULT_MAX_BODY_BYTES - accepted.len())
     );
     assert_eq!(exact.len(), DEFAULT_MAX_BODY_BYTES);
-    assert_eq!(deliver(&receiver, &signed(&accepted), &exact, &runs).await, 401);
+    assert_eq!(
+        deliver(&receiver, &signed(&accepted), &exact, &runs).await,
+        401
+    );
     // A signed body of exactly 1 MiB is within the limit: JSON allows the whitespace.
-    assert_eq!(deliver(&receiver, &signed(&exact), &exact, &runs).await, 200);
+    assert_eq!(
+        deliver(&receiver, &signed(&exact), &exact, &runs).await,
+        200
+    );
 
     // Your own limit.
-    let small = Receiver::builder(client()).max_body_bytes(64).build().unwrap();
+    let small = Receiver::builder(client())
+        .max_body_bytes(64)
+        .build()
+        .unwrap();
     assert!(accepted.len() > 64);
-    assert_eq!(deliver(&small, &signed(&accepted), &accepted, &runs).await, 413);
+    assert_eq!(
+        deliver(&small, &signed(&accepted), &accepted, &runs).await,
+        413
+    );
     assert_eq!(runs.load(Ordering::SeqCst), 1, "only the exact one ran");
 }
 
@@ -290,7 +321,9 @@ struct DownDeduper;
 
 impl Deduper for DownDeduper {
     fn claim<'a>(&'a self, _: &'a str, _: Duration) -> BoxFuture<'a, Result<Claim>> {
-        Box::pin(async { Err(monobank_installment::InvalidRequest::new("the store is down").into()) })
+        Box::pin(async {
+            Err(monobank_installment::InvalidRequest::new("the store is down").into())
+        })
     }
 
     fn confirm<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<()>> {
@@ -310,7 +343,10 @@ async fn a_deduper_that_fails_is_503_and_the_handler_does_not_run() {
         .unwrap();
     let runs = AtomicUsize::new(0);
     let accepted = accepted();
-    assert_eq!(deliver(&receiver, &signed(&accepted), &accepted, &runs).await, 503);
+    assert_eq!(
+        deliver(&receiver, &signed(&accepted), &accepted, &runs).await,
+        503
+    );
     assert_eq!(runs.load(Ordering::SeqCst), 0);
 }
 
@@ -327,7 +363,11 @@ async fn a_deduper_of_your_own_is_shared_by_receivers() {
     let headers = signed(&accepted);
     assert_eq!(deliver(&first, &headers, &accepted, &runs).await, 200);
     assert_eq!(deliver(&second, &headers, &accepted, &runs).await, 200);
-    assert_eq!(runs.load(Ordering::SeqCst), 1, "the second saw the first's record");
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        1,
+        "the second saw the first's record"
+    );
 }
 
 #[tokio::test]
@@ -373,7 +413,12 @@ async fn every_rejection_reaches_on_rejected_and_answers_do_not() {
     else {
         panic!("new");
     };
-    assert!(receiver.receive(&headers, accepted.as_bytes()).await.is_err());
+    assert!(
+        receiver
+            .receive(&headers, accepted.as_bytes())
+            .await
+            .is_err()
+    );
     pending.release().await.unwrap();
     // 500: the handler failed.
     let error = receiver
@@ -479,9 +524,8 @@ mod router {
         let ping = http.get(&url).send().await.unwrap();
         assert_eq!(ping.status(), StatusCode::OK);
 
-        let post = |body: String, headers: HeaderMap| {
-            http.post(&url).headers(headers).body(body).send()
-        };
+        let post =
+            |body: String, headers: HeaderMap| http.post(&url).headers(headers).body(body).send();
         let accepted = accepted();
         for _ in 0..2 {
             let ok = post(accepted.clone(), signed(&accepted)).await.unwrap();
@@ -553,7 +597,11 @@ mod router {
         assert!(sent.is_err(), "the client gave up first");
         tokio::time::sleep(Duration::from_millis(1_000)).await;
         assert_eq!(started.load(Ordering::SeqCst), 1);
-        assert_eq!(finished.load(Ordering::SeqCst), 1, "the handler ran to the end");
+        assert_eq!(
+            finished.load(Ordering::SeqCst),
+            1,
+            "the handler ran to the end"
+        );
 
         let again = reqwest::Client::new()
             .post(&url)
@@ -563,7 +611,11 @@ mod router {
             .await
             .unwrap();
         assert_eq!(again.status(), StatusCode::OK);
-        assert_eq!(started.load(Ordering::SeqCst), 1, "a duplicate does not run");
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            1,
+            "a duplicate does not run"
+        );
     }
 
     #[tokio::test]
