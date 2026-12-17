@@ -38,9 +38,9 @@ monobank_core::string_enum! {
     ///
     /// `created` → `processing` → `success` or `failure`; a hold stops at `hold` until
     /// it is captured or expires; a refunded payment becomes `reversed`. An invoice
-    /// nobody paid becomes `expired`, and the bank sends no webhook for that (except for
-    /// a hold that was not captured in time and an unpaid invoice that saves a card):
-    /// only [`Client::invoice_status`] shows it.
+    /// nobody paid becomes `expired`, and the bank sends no webhook for that (webhooks
+    /// come for every status "окрім статусу `expired`", the spec says): only
+    /// [`Client::invoice_status`] and [`Client::poll_invoice`] show it.
     #[doc(alias = "status")]
     pub enum InvoiceStatus {
         /// Created; waiting for the buyer.
@@ -447,10 +447,11 @@ pub struct TipsInfo {
 /// An invoice as [`Client::invoice_status`] returns it, and as the bank posts it to
 /// `webHookUrl` at each change.
 ///
-/// `Debug` hides the card mask and the card token. `Serialize` writes the SDK's JSON
+/// `Debug` hides the card mask and the card token, and the free text of `reference`
+/// and `destination`, which may name the buyer. `Serialize` writes the SDK's JSON
 /// form, which `Deserialize` reads back; it writes the card token in clear, on purpose,
 /// so you can store it to charge the card later. Treat that JSON as a credential.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "InvoiceStatusResponse")]
@@ -468,7 +469,8 @@ pub struct Invoice {
     pub err_code: Option<String>,
     /// The amount in minor units (`amount`); see [`amount()`](Self::amount).
     pub amount: i64,
-    /// The currency (`ccy`).
+    /// The currency (`ccy`). For an invoice made in EUR or USD the amounts here are
+    /// in UAH, as the bank settles it (see [`Client::create_invoice`]).
     pub ccy: Currency,
     /// The amount after payment and refunds, in minor units (`finalAmount`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -497,6 +499,28 @@ pub struct Invoice {
     /// Tips (`tipsInfo`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tips_info: Option<TipsInfo>,
+}
+
+impl std::fmt::Debug for Invoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Invoice")
+            .field("invoice_id", &self.invoice_id)
+            .field("status", &self.status)
+            .field("failure_reason", &self.failure_reason)
+            .field("err_code", &self.err_code)
+            .field("amount", &self.amount)
+            .field("ccy", &self.ccy)
+            .field("final_amount", &self.final_amount)
+            .field("created_date", &self.created_date)
+            .field("modified_date", &self.modified_date)
+            .field("reference", &redact_opt(self.reference.as_ref()))
+            .field("destination", &redact_opt(self.destination.as_ref()))
+            .field("cancel_list", &self.cancel_list)
+            .field("payment_info", &self.payment_info)
+            .field("wallet_data", &self.wallet_data)
+            .field("tips_info", &self.tips_info)
+            .finish()
+    }
 }
 
 impl Invoice {
@@ -1283,6 +1307,17 @@ impl Client {
     /// documents no idempotency key, and a repeat after a lost answer would make a
     /// second invoice.
     ///
+    /// An invoice in EUR or USD (`ccy`) is settled in hryvnias: the bank's staff called
+    /// the foreign currency a "simulation", and the amounts in the status, in the
+    /// webhooks and the fee are in UAH; the fee is `null` in the `created` webhook
+    /// (reported in monobank's developer chat; noted 2026-12-17). Keep the amount you
+    /// asked for on your side.
+    ///
+    /// From some hosts the bank answers HTTP 400 `VPN_BLOCKED`: addresses it takes for
+    /// a proxy, a VPS or a script platform (Apps Script, Cloudflare Workers, Hetzner
+    /// were reported in the developer chat; noted 2026-12-17). Call it from a host the
+    /// bank accepts.
+    ///
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST` or `1001` (a field is
@@ -1353,6 +1388,11 @@ impl Client {
     ///
     /// The answer says the refund was accepted; its outcome comes in the invoice's
     /// [`cancel_list`](Invoice::cancel_list). Not retried: a repeat could refund twice.
+    ///
+    /// A payment in EUR or USD is refunded in UAH, as it was settled (see
+    /// [`create_invoice`](Self::create_invoice)). Refunding a EUR payment made with
+    /// [`wallet_payment`](Self::wallet_payment) (`wallet/payment`) with a basket was
+    /// reported to fail (monobank's developer chat; noted 2026-12-17).
     /// After [`Error::Transport`](crate::Error::Transport), read the invoice before trying again.
     ///
     /// # Errors
@@ -1606,6 +1646,23 @@ mod tests {
                 "{status}"
             );
         }
+    }
+
+    #[test]
+    fn invoice_debug_hides_reference_and_destination() {
+        let invoice: Invoice = serde_json::from_str(
+            r#"{"invoiceId":"p2_x","status":"success","amount":1,"ccy":980,"reference":"Іваненко order","destination":"for Петро"}"#,
+        )
+        .unwrap();
+        let debug = format!("{invoice:?}");
+        assert!(
+            debug.contains("p2_x") && debug.contains("Some(***)"),
+            "{debug}"
+        );
+        assert!(
+            !debug.contains("Іваненко") && !debug.contains("Петро"),
+            "{debug}"
+        );
     }
 
     #[test]

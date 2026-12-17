@@ -707,6 +707,97 @@ impl Client {
     }
 }
 
+/// What a subscription's state means for the buyer's access: a coarse reading of a
+/// charge's status and the card's, for deciding whether to keep serving.
+///
+/// From [`classify_charge`]. A single failed charge is not the end: the buyer may top
+/// up the card, and the bank charges again at the next interval (it does not say
+/// whether it retries a failed charge sooner). A card that could not be saved is: no
+/// endpoint binds another card to a subscription, so a new subscription is needed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SubscriptionHealth {
+    /// The charge was paid or is still being made, and the card is fine.
+    Active,
+    /// The charge failed, the card is fine: give a grace period rather than cutting
+    /// access at once. [`retain_access`](SubscriptionHealth::retain_access) stays
+    /// `true`: the SDK does not count failed charges or time, so how long the grace
+    /// period lasts and when it ends is up to you.
+    ChargeFailed,
+    /// The card could not be saved (`walletData.status` is `failed`): the subscription
+    /// cannot charge it. The docs say only that tokenizing the card failed; read
+    /// [`Client::subscription_status`] before acting on it.
+    WalletFailed,
+    /// A status this version does not know: do not cut access on it alone.
+    Unknown,
+}
+
+impl SubscriptionHealth {
+    /// Whether this is a failure worth a grace period: [`ChargeFailed`](Self::ChargeFailed).
+    #[must_use]
+    pub fn grace_eligible(self) -> bool {
+        self == Self::ChargeFailed
+    }
+
+    /// Whether this ends the billing: [`WalletFailed`](Self::WalletFailed).
+    #[must_use]
+    pub fn terminal(self) -> bool {
+        self == Self::WalletFailed
+    }
+
+    /// The suggested decision: keep access unless the state is
+    /// [`terminal`](Self::terminal). An unknown state keeps it, so a paying buyer is
+    /// not cut off by a value the bank added.
+    #[must_use]
+    pub fn retain_access(self) -> bool {
+        !self.terminal()
+    }
+}
+
+/// Reads a subscription charge (`payments[].status` of
+/// [`Client::subscription_payments`]) and the status of the card it charges
+/// (`walletData.status` of [`Client::subscription_status`], if you have it) as a
+/// [`SubscriptionHealth`].
+///
+/// | Card | Charge | Health |
+/// |---|---|---|
+/// | any | `success` | [`Active`](SubscriptionHealth::Active): the money came |
+/// | `failed` | any other | [`WalletFailed`](SubscriptionHealth::WalletFailed) |
+/// | other or not known | `failed` | [`ChargeFailed`](SubscriptionHealth::ChargeFailed) |
+/// | other or not known | `success`, `new` | [`Active`](SubscriptionHealth::Active) |
+/// | other or not known | unknown | [`Unknown`](SubscriptionHealth::Unknown) |
+///
+/// A pure function, for the moment the bank calls the subscription's `chargeUrl`.
+///
+/// ```
+/// use monobank_acquiring::invoice::WalletStatus;
+/// use monobank_acquiring::subscription::{SubscriptionPaymentStatus, classify_charge};
+///
+/// let health = classify_charge(&SubscriptionPaymentStatus::Failed, Some(&WalletStatus::Created));
+/// assert!(health.grace_eligible());
+/// assert!(health.retain_access());
+/// ```
+#[must_use]
+pub fn classify_charge(
+    payment: &SubscriptionPaymentStatus,
+    wallet: Option<&WalletStatus>,
+) -> SubscriptionHealth {
+    // A charge that went through is paid, whatever is said about the card.
+    if *payment == SubscriptionPaymentStatus::Success {
+        return SubscriptionHealth::Active;
+    }
+    if wallet == Some(&WalletStatus::Failed) {
+        return SubscriptionHealth::WalletFailed;
+    }
+    match payment {
+        SubscriptionPaymentStatus::Failed => SubscriptionHealth::ChargeFailed,
+        SubscriptionPaymentStatus::Success | SubscriptionPaymentStatus::New => {
+            SubscriptionHealth::Active
+        }
+        SubscriptionPaymentStatus::Unknown(_) => SubscriptionHealth::Unknown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -715,5 +806,36 @@ mod tests {
     fn dates_are_whole_seconds_in_utc() {
         let at: Timestamp = "2024-06-26T18:12:44.987+03:00".parse().unwrap();
         assert_eq!(rfc3339(at).unwrap(), "2024-06-26T15:12:44Z");
+    }
+
+    #[test]
+    fn charge_health() {
+        use SubscriptionHealth as H;
+        use SubscriptionPaymentStatus as P;
+        let unknown = P::Unknown("refunded".to_owned());
+        let created = WalletStatus::Created;
+        let failed = WalletStatus::Failed;
+        let cases = [
+            (P::Success, None, H::Active),
+            (P::New, Some(&created), H::Active),
+            (P::Failed, None, H::ChargeFailed),
+            (P::Failed, Some(&created), H::ChargeFailed),
+            (P::Success, Some(&failed), H::Active),
+            (P::New, Some(&failed), H::WalletFailed),
+            (P::Failed, Some(&failed), H::WalletFailed),
+            (unknown.clone(), None, H::Unknown),
+            (unknown, Some(&failed), H::WalletFailed),
+        ];
+        for (payment, wallet, health) in cases {
+            assert_eq!(
+                classify_charge(&payment, wallet),
+                health,
+                "{payment} {wallet:?}"
+            );
+        }
+        assert!(H::ChargeFailed.grace_eligible() && H::ChargeFailed.retain_access());
+        assert!(H::WalletFailed.terminal() && !H::WalletFailed.retain_access());
+        assert!(H::Unknown.retain_access() && !H::Unknown.terminal());
+        assert!(!H::Active.grace_eligible() && H::Active.retain_access());
     }
 }

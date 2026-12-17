@@ -21,7 +21,7 @@ installment = ["dep:monobank-installment"]
 rustls = ["monobank-core/rustls", "monobank-personal?/rustls", "monobank-acquiring?/rustls", "monobank-installment?/rustls"]
 native-tls = ["monobank-core/native-tls", "monobank-personal?/native-tls", "monobank-acquiring?/native-tls", "monobank-installment?/native-tls"]
 # Ready webhook handlers for axum.
-axum = ["monobank-core/axum", "monobank-personal?/axum"]
+axum = ["monobank-core/axum", "monobank-personal?/axum", "monobank-acquiring?/axum"]
 
 [dependencies]
 monobank-core = { workspace = true }

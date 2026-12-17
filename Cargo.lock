@@ -1122,12 +1122,18 @@ dependencies = [
 name = "monobank-acquiring"
 version = "0.0.0"
 dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "http",
  "jiff",
  "monobank-core",
  "monobank-types",
+ "p256",
+ "proptest",
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
  "wiremock",
 ]
 
@@ -1298,6 +1304,19 @@ dependencies = [
  "libc",
  "pkg-config",
  "vcpkg",
+]
+
+[[package]]
+name = "p256"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
+dependencies = [
+ "ecdsa",
+ "elliptic-curve",
+ "primefield",
+ "primeorder",
+ "sha2",
 ]
 
 [[package]]

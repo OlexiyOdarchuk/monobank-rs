@@ -8,8 +8,9 @@ needs the maintainer first.
 Status: approved by the maintainer on 2026-12-16. Implemented: the transport of
 `monobank-core` (#3), its webhook building blocks (#4); the public endpoints and jars
 of `monobank-personal` (#5), its personal API and statement stream (#6), its webhook
-receiver (#7); the `/api/merchant` endpoints and models of `monobank-acquiring` (#10);
-the whole of `monobank-installment` (#12).
+receiver (#7); the `/api/merchant` endpoints and models of `monobank-acquiring` (#10),
+its webhook receiver, polling, basket and reconciliation (#11); the whole of
+`monobank-installment` (#12).
 
 ## What this is
 
@@ -383,9 +384,10 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   state on restart; use a persistent one in production. go-monobank-sdk instead
   serialises deliveries per id in one process and records only after success.
 - Body limit: `DEFAULT_MAX_BODY_BYTES` (1 MiB), `check_body_size`.
-- `Delivery<T>` (`New(T)`, `Duplicate`) and `WebhookError` with `status()`: signature
-  401, invalid body 400, too large 413, key unavailable or deduper failed 503, handler
-  failed 500. `InvalidBody` never quotes the body in `Display`/`Debug`.
+- `Delivery<T>` (`New(T)`, `Duplicate`, and `Stale(T)` for an event past a
+  receiver's age limit, which the deduper does not record) and `WebhookError` with
+  `status()`: signature 401, invalid body 400, too large 413, key unavailable or
+  deduper failed 503, handler failed 500. `InvalidBody` never quotes the body in `Display`/`Debug`.
   `KeyUnavailable::new()` lets a receiver answer 503 itself: for a webhook that names a
   key it could not fetch yet, or when it stopped waiting for the fetch.
   `WebhookError::InProgress` (503): another delivery holds the event's claim.
@@ -408,7 +410,9 @@ claims the dedup key, runs the closure, confirms the key on success, and on an e
 releases the claim and answers 500, so the bank's redelivery is processed; the user
 never sees a token (the recommended path). `receiver.receive(&headers, &body).await ->
 Result<Delivery<Pending<Event>>, WebhookError>` is for full control: `Delivery` is
-`New(pending)` or `Duplicate`, and the caller then calls `pending.confirm()` after its
+`New(pending)` or `Duplicate` (or, for acquiring with `max_age`, `Stale(event)`: its
+`Delivery<Pending<Invoice>, Invoice>` holds the bare event, never claimed; `Stale`'s
+type is `Infallible` by default, so other receivers need no arm for it), and the caller then calls `pending.confirm()` after its
 processing succeeded or `pending.release()` after it failed; without either, the claim
 holds until the lease runs out (deliveries until then get 503, the next one is
 processed). `WebhookError::status()` gives the
@@ -453,8 +457,9 @@ Rust package (service provider, config section, webhook routes) is its own issue
   password, query or fragment are refused.
 - The SDK's own HTTP client does not follow redirects: a redirect would carry `X-Token`
   and signatures to wherever it points. A 3xx comes back as `ApiError`.
-- Signature checks are mandatory in receivers; HMAC compared in constant time; both DER
-  and raw `r||s` ECDSA accepted where the bank uses either.
+- Signature checks are mandatory in receivers; HMAC compared in constant time; ECDSA
+  in the encodings the bank uses: personal webhooks raw `r||s` and DER, acquiring
+  webhooks DER only.
 - No `unsafe` (`#![forbid(unsafe_code)]` in every crate).
 - Logs: no tokens, no bodies, no query strings, no personal data. One span per call,
   `monobank.request`, with the method, the route template (no ids), status and attempt;
@@ -592,9 +597,57 @@ Rust package (service provider, config section, webhook routes) is its own issue
 - **business**: every mutating call takes an `IdempotencyKey` (UUID v4); no
   key, no send. Two new endpoints, and the webhook format, from the current spec.
 - **acquiring**: invoices, holds, QR, wallet/tokens, subscriptions, monopay keys, split,
-  T2P, POS, statement, receipts. Webhook dedup key `(invoiceId, modifiedDate)`, optional
-  freshness check. `poll_invoice` (the only way to see `expired`), basket builder with
-  sum checks, statement reconciliation, subscription health classification.
+  T2P, POS, statement, receipts. `poll_invoice` (the only way to see `expired`), basket
+  builder with sum checks, statement reconciliation, subscription health
+  classification.
+  Webhook receiver (`monobank_acquiring::webhook`, #11): `WebhookKey` reads the
+  `/api/merchant/pubkey` key (base64 of a PEM SPKI, P-256 only; a key the SDK cannot
+  read is `Error::Decode` of that call); `verify` takes base64 DER only, as the portal's
+  samples, both values of `s`; the body is verified as received and those same bytes
+  are parsed. `Receiver::new(client)` fetches the key with the merchant's client.
+  Order: body limit (413), `X-Sign` present and DER (401, before any key fetch), the
+  key (`KeyCache`, waited for at most 3 s, `key_timeout`; then 503), the signature, the
+  body (400), the optional `max_age` (200 with `Delivery::Stale`, off by default),
+  the deduper (claimed for `dedup_lease`, 30 s; another delivery meanwhile is 503
+  `InProgress`; `build` refuses a lease outside 1–59 s or lease plus `key_timeout` of
+  60 s or more, the personal API's bound, as acquiring documents no retry timing).
+  No key id exists, so a failed signature triggers `refresh_after_failure`
+  (throttled, 30 s).
+  Each cached key carries the time its fetch started: a signature that fails with a
+  key fetched after the request arrived is 401; one that fails while no such key can
+  be had (throttled, fetch failed, timed out) is 503, so a forged request that armed
+  the throttle just before a real rotation cannot make the bank's webhooks count as
+  forged (go-monobank-sdk answered 401). Forged floods therefore mostly get 503 and
+  cause at most one fetch per interval. The dedup key is
+  `invoiceId|modifiedDate|status|walletData.status|finalAmount|` plus
+  `status@modifiedDate,` per `cancelList` entry (sorted), because `modifiedDate` has whole
+  seconds and a refund may not change it (go-monobank-sdk's `invoiceId|modifiedDate`
+  dropped such states); no `modifiedDate`, no key (always new). An invoice older than
+  `max_age` (by `modifiedDate`) is answered 200, not recorded by the deduper, and
+  comes out of `receive` as `Delivery::Stale` for the app to reconcile or ignore
+  (`handle` does not run its handler for it); one without `modifiedDate` is let
+  through as new; both are logged as `warn`, age only (maintainer, 2026-12-17). The
+  `axum` feature adds
+  `into_router(handler)`: GET 200, POST `handle` in `tokio::spawn`, with the handler
+  in a task of its own, as personal: a panicking handler answers 500 and its claim is
+  released by token; body limit on the router.
+  `poll_invoice(id, PollOptions)`: a deadline from the call (at most 30 days), reads
+  through the client (limiter and retries count against it), a read still running at
+  the deadline is dropped and the result is `PollOutcome::TimedOut(last)`, never an
+  error; a 429 is waited out (`Retry-After`, or twice the interval), a transport error
+  or 5xx is read again after one interval, any other error ends the poll; a pause past
+  the deadline (or past what `Instant` holds) ends it with `TimedOut(last)`. `Basket::build`
+  computes totals in i128 from thousandths, fills a missing one half up, accepts a
+  given one rounded either way, and compares the sum with the amount unless a
+  discount is present. `reconcile` compares amount with currency, status (`reversed`
+  matches a fully refunded `success`) and the summed `cancelList`, using the latest
+  row by `date` when an invoice has several.
+  Observed in monobank's developer chat (noted 2026-12-17) and written in the crate
+  docs: EUR and USD invoices are settled, reported and refunded in UAH; split mode on
+  a test token cannot be switched off; the bank answers 400 `VPN_BLOCKED` from hosts
+  it takes for proxies or VPS, so there the receiver's key fetch fails and webhooks
+  get 503; no webhook for `expired`, and after the 2026-11-25 key change the bank's
+  repeated deliveries were signed with the new key.
   An amount never means "all" by being 0: a full refund is `CancelRequest::full`, and a
   partial refund, a hold capture, a POS refund or a subscription refund of 0 or less is
   refused before sending. `GET invoice/receipt` with `email` is never repeated (each

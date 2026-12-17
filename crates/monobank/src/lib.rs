@@ -5,7 +5,7 @@
 //! | Feature | Module | API |
 //! |---|---|---|
 //! | `personal` (default) | [`personal`] | Personal Open API: rates, jars, client info, statements, webhooks |
-//! | `acquiring` | [`acquiring`] | Internet acquiring: invoices, refunds, wallets, subscriptions, QR, POS |
+//! | `acquiring` | [`acquiring`] | Internet acquiring: invoices, refunds, wallets, subscriptions, QR, POS, webhooks |
 //! | `installment` | [`installment`] | Покупка частинами: installment orders, QR carts, guarantee letters, signed callbacks |
 //!
 //! ```sh
@@ -49,6 +49,28 @@
 //! // An `axum::Router`: GET answers 200 (the bank's check of the URL), POST checks
 //! // the signature and runs the closure once per event. Mount it with
 //! // `Router::new().nest("/monobank/webhook", webhook)`.
+//! # let _ = webhook;
+//! ```
+//!
+//! Receiving acquiring webhooks (`cargo add monobank --features acquiring,axum`): the
+//! bank POSTs the invoice, signed, to its `webHookUrl` at each change of status; see
+//! `monobank::acquiring::webhook` for other frameworks.
+//!
+#![cfg_attr(all(feature = "acquiring", feature = "axum"), doc = "```no_run")]
+#![cfg_attr(not(all(feature = "acquiring", feature = "axum")), doc = "```ignore")]
+//! use monobank::acquiring::Client;
+//! use monobank::acquiring::invoice::{Invoice, InvoiceStatus};
+//! use monobank::acquiring::webhook::Receiver;
+//!
+//! let client = Client::new("merchant token");
+//! let webhook = Receiver::new(client).into_router(|invoice: Invoice| async move {
+//!     if invoice.status == InvoiceStatus::Success {
+//!         println!("{} paid", invoice.invoice_id);
+//!     }
+//!     Ok::<_, std::convert::Infallible>(())
+//! });
+//! // An `axum::Router`: POST checks the signature and runs the closure once per state
+//! // of an invoice. Mount it with `Router::new().nest("/monobank/acquiring", webhook)`.
 //! # let _ = webhook;
 //! ```
 //!

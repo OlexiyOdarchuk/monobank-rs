@@ -131,6 +131,7 @@ mod dedup;
 mod keys;
 
 use std::borrow::Cow;
+use std::convert::Infallible;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -177,33 +178,44 @@ pub fn check_body_size(body: &[u8], max: usize) -> Result<(), WebhookError> {
     }
 }
 
-/// What a webhook receiver got: a new event, or one already processed.
+/// What a webhook receiver got: a new event, one already processed, or (a receiver
+/// with an age limit) one too old to process as new.
 ///
-/// Answer both with HTTP 200: a duplicate is the bank delivering again what it thinks
+/// Answer all with HTTP 200: a duplicate is the bank delivering again what it thinks
 /// you did not get, and anything but 200 makes it try again. (A delivery of an event
-/// that another delivery is processing right now is neither: it is
+/// that another delivery is processing right now is none of them: it is
 /// [`WebhookError::InProgress`], answered 503.)
 ///
 /// From a receiver's `receive`, `New` holds a [`Pending`]: the event with its claim,
 /// to [`confirm`](Pending::confirm) or [`release`](Pending::release) when you have
 /// processed it. The receivers' closure form (`handle`, see [`handle_with`]) does that
 /// for you.
+///
+/// `S` is what `Stale` holds. It is [`Infallible`] unless the receiver has an age
+/// limit, so `Stale` cannot occur and a `match` needs no arm for it. Acquiring's
+/// receiver, whose `max_age` sets deliveries aside, uses
+/// `Delivery<Pending<Invoice>, Invoice>`: a stale event is never claimed, so it comes
+/// as the bare event, with nothing to confirm or release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
-pub enum Delivery<T> {
+pub enum Delivery<T, S = Infallible> {
     /// A webhook not seen before (by the receiver's [`Deduper`]): process it.
     New(T),
     /// A redelivery of a webhook that was already processed: do nothing.
     Duplicate,
+    /// A verified event older than the receiver's age limit (acquiring's `max_age`):
+    /// not claimed in the deduper, and not processed as new. Reconcile it with the
+    /// bank's current state, or ignore it.
+    Stale(S),
 }
 
-impl<T> Delivery<T> {
+impl<T, S> Delivery<T, S> {
     /// The event, if it is new.
     #[must_use]
     pub fn into_new(self) -> Option<T> {
         match self {
             Self::New(event) => Some(event),
-            Self::Duplicate => None,
+            Self::Duplicate | Self::Stale(_) => None,
         }
     }
 
@@ -212,13 +224,20 @@ impl<T> Delivery<T> {
     pub fn is_duplicate(&self) -> bool {
         matches!(self, Self::Duplicate)
     }
+
+    /// Whether it was set aside as too old.
+    #[must_use]
+    pub fn is_stale(&self) -> bool {
+        matches!(self, Self::Stale(_))
+    }
 }
 
 /// The key that tells deliveries of one webhook from those of another.
 ///
 /// The webhook events of the API crates implement it (personal: `account|id` of the
-/// transaction; acquiring: `invoiceId` with `modifiedDate`); it is what their receivers
-/// [`claim`] in the [`Deduper`], and then confirm or release ([`Pending`]).
+/// transaction; acquiring: `invoiceId`, `modifiedDate` and the state); it is what
+/// their receivers [`claim`] in the [`Deduper`], and then confirm or release
+/// ([`Pending`]).
 pub trait DedupKey {
     /// The key, or `None` if the event carries no id: such an event is always new and
     /// is never recorded. Return `None` when the id is empty, never a key built from

@@ -1,0 +1,1293 @@
+//! The receiver: key, signature, body, freshness, redeliveries, in one call.
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use http::HeaderMap;
+use jiff::Timestamp;
+use monobank_core::webhook::{
+    BankKey, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL, Deduper,
+    Delivery, KeyCache, KeyUnavailable, MemoryDeduper, Pending, WebhookError, check_body_size,
+    check_lease, claim, handle_with,
+};
+use monobank_core::{BoxFuture, InvalidRequest, Result, SignatureError};
+use tokio::time::Instant;
+
+use super::event::parse;
+use super::key::WebhookKey;
+use super::verify::XSign;
+use crate::client::Client;
+use crate::invoice::Invoice;
+
+/// How long a delivery waits for the bank's key unless told otherwise: 3 s.
+///
+/// The bank documents no time limit for the answer; the personal API's is 5 s, and the
+/// rest of it is for your handler.
+pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The bound a claim (after up to `key_timeout` for the key) must end within. The
+/// acquiring docs give no timing for the bank's attempts; this is the personal API's
+/// first redelivery, so a claim left by a crash is gone before an attempt that soon.
+const CLAIM_BOUND: Duration = Duration::from_secs(60);
+
+/// The key and when the fetch that got it started: a key fetched after a webhook
+/// arrived is the bank's key of that moment, so a signature that fails with it is not
+/// the bank's.
+struct StampedKey {
+    key: WebhookKey,
+    fetch_started: Instant,
+}
+
+/// Receives acquiring webhooks: checks the size and the bank's signature, reads the
+/// invoice, optionally sets aside old ones, filters the bank's redeliveries, and says
+/// what to answer.
+///
+/// The bank posts the invoice to the `webHookUrl` given with
+/// [`InvoiceRequest::webhook_url`](crate::invoice::InvoiceRequest::webhook_url) (and the
+/// other payment calls) at each change of its status, signed with `X-Sign`
+/// ([portal](https://monobank.ua/api-docs/acquiring/dev/webhooks)). Give the receiver
+/// the request's headers and its body **as it came** (the bytes, not re-encoded JSON):
+///
+/// - **Recommended:** [`handle`](Self::handle), one call that runs your closure on a
+///   new state of an invoice; if the closure succeeds, the state is confirmed, and if
+///   it fails, the state is released and the answer is 500, so the bank's redelivery
+///   is processed. With the `axum` feature, `into_router` gives a ready axum router
+///   built on it.
+/// - [`receive`](Self::receive) returns a [`Pending`] invoice for you to process; then
+///   [`confirm`](Pending::confirm) it when that succeeded, or
+///   [`release`](Pending::release) it before answering with an error when it failed.
+///
+/// A new state is claimed in the deduper for a lease
+/// ([`dedup_lease`](ReceiverBuilder::dedup_lease), 30 s): a delivery of the same state
+/// while the lease holds is answered 503 ([`WebhookError::InProgress`]), and the bank
+/// tries again later. If the processing never ends (the process crashed, the request
+/// was dropped), the lease runs out and the bank's next attempt is processed: the state
+/// is not lost.
+///
+/// **Run `handle` and `receive` in a task of their own** (`tokio::spawn`, then await
+/// the handle), as `into_router` does. When the bank stops waiting for the answer,
+/// most frameworks drop the request's future, which stops your processing halfway;
+/// the state is then processed again on a later attempt, after the lease. A spawned
+/// task runs to the end whatever happens to the request.
+///
+/// Answer the bank with 200 when they succeed (a duplicate too), and with
+/// [`WebhookError::status`] when they fail. A GET to the same URL is answered 200 by
+/// `into_router`; the acquiring docs describe no such request, so it is only for
+/// checking the URL yourself.
+///
+/// **The webhook, not the redirect, is the source of truth.** The buyer's browser may
+/// never come back to `redirectUrl`, and anyone can open that URL; only a signed webhook
+/// (or [`Client::invoice_status`](crate::Client::invoice_status)) says an invoice is
+/// paid. Webhooks may come out of order (`success` before `processing`): keep the state
+/// with the later [`modified_date`](Invoice::modified_date). **No webhook comes when an
+/// invoice expires**: [`Client::poll_invoice`](crate::Client::poll_invoice) or
+/// [`Client::invoice_status`](crate::Client::invoice_status) is the only way to see
+/// `expired`.
+///
+/// The bank tries a delivery that got no 200 again: the docs say up to 3 attempts in
+/// one place and up to 3 retries in another, and give no timing. So a delivery the
+/// receiver cannot handle now (503) may be the last one; reconcile with
+/// [`Client::statement`](crate::Client::statement) or `invoice_status`.
+///
+/// | Step | Fails with | Status |
+/// |---|---|---|
+/// | The body is at most [`max_body_bytes`](ReceiverBuilder::max_body_bytes) | [`WebhookError::TooLarge`] | 413 |
+/// | `X-Sign` is there and is base64 of a DER signature | [`WebhookError::Signature`] | 401 |
+/// | The bank's key, fetched with `GET /api/merchant/pubkey` the first time | [`WebhookError::KeyUnavailable`] | 503 |
+/// | The signature matches the body | [`WebhookError::Signature`], or [`WebhookError::KeyUnavailable`] (see below) | 401 or 503 |
+/// | The body is an invoice | [`WebhookError::InvalidBody`] | 400 |
+/// | Its `modifiedDate` is within [`max_age`](ReceiverBuilder::max_age), if set; an older one is [`Delivery::Stale`] (not claimed, the handler of `handle` does not run) | none | 200 |
+/// | No other delivery of the state is being processed ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
+/// | The deduper's store answers | [`WebhookError::Deduper`] | 503 |
+/// | Your handler (in `handle`) | [`WebhookError::Handler`] | 500 |
+///
+/// The key: acquiring webhooks name no key, so a signature that fails is the only sign
+/// that the bank changed its key, and anyone can POST to the URL with a made-up
+/// signature. So the receiver fetches the key again after a failed signature at most
+/// once per 30 s ([`min_key_refresh_interval`](ReceiverBuilder::min_key_refresh_interval)),
+/// one fetch at a time, and the fetch is not cancelled when the request that started it
+/// goes away (core's [`KeyCache`]): forged requests can neither make it call the bank
+/// often nor keep it from fetching. A signature that fails is answered:
+///
+/// - 401 if the key it was checked with was fetched after the request arrived: that is
+///   the bank's key of now, so the signature is not the bank's;
+/// - 503 if the receiver could not get such a key (the refresh is throttled, failed,
+///   or took longer than [`key_timeout`](ReceiverBuilder::key_timeout)): the webhook may
+///   be the bank's after a change of key, and the bank's next attempt is checked with
+///   the new key. A forged request that started a refresh just before the bank changed
+///   its key therefore delays genuine webhooks by at most one interval; it cannot make
+///   them fail as forged. The bank's attempts are signed anew: when it changed its key
+///   on 2026-11-25, its repeated deliveries came signed with the new key (monobank's
+///   developer chat), so only the current key is needed.
+///
+/// The key is fetched from the host the receiver runs on, with the merchant's token.
+/// From addresses the bank takes for a proxy, a VPS or a script platform it answers
+/// `GET /api/merchant/pubkey` with HTTP 400 `VPN_BLOCKED` (Apps Script, Cloudflare
+/// Workers and Hetzner were reported in the developer chat; noted 2026-12-17). There
+/// the receiver cannot get the key, and every webhook is answered 503: run it on a host
+/// the bank accepts, or check a fetch from it before you rely on it.
+///
+/// Redeliveries are recognised by the state of the invoice (see
+/// [`DedupKey for Invoice`](Invoice#impl-DedupKey-for-Invoice)) with a [`MemoryDeduper`]
+/// of the last 10 000 states unless you give another [`Deduper`]. It forgets everything
+/// when the process restarts; then a redelivery is processed twice, and a webhook
+/// someone captured can be replayed (webhooks carry no one-time token). In production
+/// use a persistent one shared by all instances, and keep the state with the later
+/// `modifiedDate`, which makes a replay harmless.
+///
+/// Cheap to clone (an [`Arc`] inside); clones share the key and the deduper.
+/// `Send + Sync + 'static`, needs no framework: make one when the app starts and put it
+/// into your framework's state. See the [module docs](super) for axum and Laravel for
+/// Rust.
+///
+/// ```no_run
+/// use monobank_acquiring::Client;
+/// use monobank_acquiring::invoice::InvoiceStatus;
+/// use monobank_acquiring::webhook::Receiver;
+///
+/// # async fn run(headers: monobank_acquiring::webhook::HeaderMap, body: Vec<u8>) {
+/// let client = Client::new(std::env::var("MONO_ACQUIRING_TOKEN").unwrap_or_default());
+/// let receiver = Receiver::new(client);
+///
+/// // In the POST handler of your framework:
+/// let result = receiver
+///     .handle(&headers, &body, |invoice| async move {
+///         if invoice.status == InvoiceStatus::Success {
+///             println!("{} paid: {}", invoice.invoice_id, invoice.amount());
+///         }
+///         Ok::<_, std::io::Error>(())
+///     })
+///     .await;
+/// let status = match result {
+///     Ok(()) => 200,
+///     Err(error) => error.status().as_u16(),
+/// };
+/// # let _ = status;
+/// # }
+/// ```
+#[derive(Clone)]
+#[doc(alias = "webHookUrl")]
+#[doc(alias = "X-Sign")]
+pub struct Receiver {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    keys: KeyCache<StampedKey>,
+    dedup: Arc<dyn Deduper>,
+    lease: Duration,
+    max_body: usize,
+    key_timeout: Duration,
+    max_age: Option<Duration>,
+}
+
+impl fmt::Debug for Receiver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Receiver")
+            .field("keys", &self.inner.keys)
+            .field("dedup_lease", &self.inner.lease)
+            .field("max_body_bytes", &self.inner.max_body)
+            .field("key_timeout", &self.inner.key_timeout)
+            .field("max_age", &self.inner.max_age)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Receiver {
+    /// A receiver with the defaults: the key fetched with `client` (the merchant's), a
+    /// [`MemoryDeduper`] with a 30 s lease, a body limit of 1 MiB, no age limit. Does no I/O: the key is
+    /// fetched by the first delivery.
+    ///
+    /// The key is fetched through `client`, so its base URL, HTTP client, retries and
+    /// rate limiter apply; it must reach the bank's own `/api/merchant/pubkey`.
+    #[must_use]
+    pub fn new(client: Client) -> Self {
+        Self::from_builder(Self::builder(client))
+    }
+
+    /// A builder to change the defaults: the deduper and its lease, the body limit, the
+    /// age limit, how the key is refreshed.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::time::Duration;
+    ///
+    /// use monobank_acquiring::Client;
+    /// use monobank_acquiring::webhook::{MemoryDeduper, Receiver};
+    ///
+    /// # fn run() -> monobank_acquiring::Result<()> {
+    /// let receiver = Receiver::builder(Client::new("merchant token"))
+    ///     .deduper(Arc::new(MemoryDeduper::with_capacity(50_000)))
+    ///     .max_body_bytes(256 * 1024)
+    ///     .max_age(Duration::from_secs(24 * 3600))
+    ///     .build()?;
+    /// # let _ = receiver;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn builder(client: Client) -> ReceiverBuilder {
+        ReceiverBuilder {
+            client,
+            dedup: None,
+            lease: DEFAULT_LEASE,
+            max_body: DEFAULT_MAX_BODY_BYTES,
+            min_refresh: DEFAULT_MIN_REFRESH_INTERVAL,
+            key_timeout: DEFAULT_KEY_TIMEOUT,
+            max_age: None,
+        }
+    }
+
+    fn from_builder(builder: ReceiverBuilder) -> Self {
+        let client = builder.client.clone();
+        Self::with_fetch(builder, move || {
+            let client = client.clone();
+            Box::pin(async move { client.webhook_key().await })
+        })
+    }
+
+    /// The receiver with `fetch` as the way to get the key: the bank in production, a
+    /// fake one in tests.
+    fn with_fetch<F>(builder: ReceiverBuilder, fetch: F) -> Self
+    where
+        F: Fn() -> BoxFuture<'static, Result<WebhookKey>> + Send + Sync + 'static,
+    {
+        let keys = KeyCache::new(move || {
+            // Taken when the cache starts the fetch, not when it ends: a key whose fetch
+            // started after a request arrived is the bank's key of that moment.
+            let fetch_started = Instant::now();
+            let key = fetch();
+            Box::pin(async move {
+                let key = key.await?;
+                Ok(BankKey::new(StampedKey { key, fetch_started }))
+            })
+        })
+        .min_refresh_interval(builder.min_refresh);
+        let dedup = builder
+            .dedup
+            .unwrap_or_else(|| Arc::new(MemoryDeduper::new()));
+        Self {
+            inner: Arc::new(Inner {
+                keys,
+                dedup,
+                lease: builder.lease,
+                max_body: builder.max_body,
+                key_timeout: builder.key_timeout,
+                max_age: builder.max_age,
+            }),
+        }
+    }
+
+    /// Checks a delivery and runs `handler` on its invoice, once per state: the
+    /// recommended way to receive.
+    ///
+    /// `headers` and `body` are those of the bank's POST, the body as it came. Returns
+    /// `Ok` for a new state your handler processed (the state is then confirmed), for a
+    /// redelivery of one already processed, and for a state older than
+    /// [`max_age`](ReceiverBuilder::max_age) (in the last two the handler does not
+    /// run): answer all with 200. To see old states, use [`receive`](Self::receive).
+    /// If the handler fails, the state is released and the result is
+    /// [`WebhookError::Handler`] (500), so the bank's redelivery runs the handler
+    /// again. A delivery that comes while another delivery of the state is being
+    /// handled gets [`WebhookError::InProgress`] (503). The handler runs inside the
+    /// request: answer quickly, put long work on a queue, and keep it well inside the
+    /// [lease](ReceiverBuilder::dedup_lease).
+    ///
+    /// States may come out of order: compare [`modified_date`](Invoice::modified_date)
+    /// with the one you stored before you apply a state.
+    ///
+    /// **If the returned future is dropped after the state was claimed** (the bank
+    /// stopped waiting and the framework cancelled the request), the handler stops
+    /// halfway; the claim holds until its lease runs out, and the bank's next attempt
+    /// after that runs the handler again. Run the call in a task of its own, as below
+    /// and as `into_router` does, so it finishes. A panic in the handler is not caught
+    /// either; `into_router` releases the state then.
+    ///
+    /// # Errors
+    ///
+    /// [`WebhookError`]; its [`status`](WebhookError::status) is the answer. See the
+    /// table on [`Receiver`].
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank_acquiring::invoice::Invoice;
+    /// use monobank_acquiring::webhook::{HeaderMap, Receiver, WebhookError};
+    ///
+    /// # async fn store(_: &Invoice) -> Result<(), std::io::Error> { Ok(()) }
+    /// async fn on_post(
+    ///     receiver: Receiver,
+    ///     headers: HeaderMap,
+    ///     body: Vec<u8>,
+    /// ) -> Result<(), WebhookError> {
+    ///     // A task of its own: it runs to the end even if this request is cancelled.
+    ///     // A panic in it leaves the state claimed until the lease runs out; see
+    ///     // `into_router` for releasing it at once.
+    ///     tokio::spawn(async move {
+    ///         receiver
+    ///             .handle(&headers, &body, |invoice| async move { store(&invoice).await })
+    ///             .await
+    ///     })
+    ///     .await
+    ///     .map_err(WebhookError::handler)?
+    /// }
+    /// ```
+    pub async fn handle<F, Fut, E>(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        handler: F,
+    ) -> std::result::Result<(), WebhookError>
+    where
+        F: FnOnce(Invoice) -> Fut,
+        Fut: Future<Output = std::result::Result<(), E>>,
+        E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
+    {
+        let invoice = self.verified_invoice(headers, body).await?;
+        if self.is_stale(&invoice) {
+            return Ok(());
+        }
+        handle_with(&*self.inner.dedup, invoice, self.inner.lease, handler).await
+    }
+
+    /// Checks a delivery and returns its invoice, for full control over what follows.
+    /// Prefer [`handle`](Self::handle), which does the rest in one call.
+    ///
+    /// - [`Delivery::New`] holds a verified invoice as a [`Pending`]: the deduper has
+    ///   claimed its state for the [lease](ReceiverBuilder::dedup_lease). When your
+    ///   processing succeeded, call [`pending.confirm()`](Pending::confirm), so later
+    ///   deliveries are duplicates; when it failed, call
+    ///   [`pending.release()`](Pending::release) before answering with an error, so
+    ///   the bank's redelivery is processed.
+    /// - [`Delivery::Duplicate`]: a redelivery of a state already processed.
+    /// - [`Delivery::Stale`] holds the bare invoice, older than
+    ///   [`max_age`](ReceiverBuilder::max_age): it was not claimed, so there is nothing
+    ///   to confirm or release; reconcile it or ignore it.
+    ///
+    /// Answer all three with 200. A `Pending` dropped without confirm or release is
+    /// safe: the claim holds until the lease runs out, deliveries until then are
+    /// answered 503, and the one after is processed again. Run `receive` and the
+    /// processing in a task of their own (`tokio::spawn`), so a request the framework
+    /// drops does not stop them halfway.
+    ///
+    /// # Errors
+    ///
+    /// [`WebhookError`]; its [`status`](WebhookError::status) is the answer. See the
+    /// table on [`Receiver`]. [`WebhookError::InProgress`] when another delivery of the
+    /// state holds its claim.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank_acquiring::invoice::Invoice;
+    /// use monobank_acquiring::webhook::{Delivery, HeaderMap, Receiver, WebhookError};
+    ///
+    /// # async fn save(_: &Invoice) -> Result<(), std::io::Error> { Ok(()) }
+    /// # async fn check_later(_: &Invoice) {}
+    /// async fn on_post(
+    ///     receiver: &Receiver,
+    ///     headers: &HeaderMap,
+    ///     body: &[u8],
+    /// ) -> Result<(), WebhookError> {
+    ///     let pending = match receiver.receive(headers, body).await? {
+    ///         Delivery::New(pending) => pending,
+    ///         Delivery::Duplicate => return Ok(()), // already processed
+    ///         Delivery::Stale(invoice) => {
+    ///             check_later(&invoice).await; // e.g. against `invoice_status`
+    ///             return Ok(());
+    ///         }
+    ///     };
+    ///     if let Err(error) = save(pending.event()).await {
+    ///         pending.release().await?;
+    ///         return Err(WebhookError::handler(error));
+    ///     }
+    ///     // Saved: answer 200. A deduper that cannot record it now is logged, and
+    ///     // there is nothing else to do (see `Pending::confirm`).
+    ///     pending.confirm().await;
+    ///     Ok(())
+    /// }
+    /// ```
+    pub async fn receive(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> std::result::Result<Delivery<Pending<Invoice>, Invoice>, WebhookError> {
+        let invoice = self.verified_invoice(headers, body).await?;
+        if self.is_stale(&invoice) {
+            return Ok(Delivery::Stale(invoice));
+        }
+        // The core claim never makes a stale delivery: its `Stale` holds `Infallible`.
+        Ok(
+            match claim(Arc::clone(&self.inner.dedup), invoice, self.inner.lease).await? {
+                Delivery::New(pending) => Delivery::New(pending),
+                Delivery::Duplicate => Delivery::Duplicate,
+            },
+        )
+    }
+
+    /// The bank's key the receiver holds now, if it has fetched one. Does no I/O.
+    #[must_use]
+    pub fn cached_key(&self) -> Option<WebhookKey> {
+        self.inner.keys.cached().map(|key| key.key().key)
+    }
+
+    /// Whether `invoice` is older than `max_age`, if one is set.
+    fn is_stale(&self, invoice: &Invoice) -> bool {
+        self.inner
+            .max_age
+            .is_some_and(|max_age| is_stale(invoice, max_age))
+    }
+
+    /// Size, signature and parsing; everything but the age and the deduper.
+    async fn verified_invoice(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> std::result::Result<Invoice, WebhookError> {
+        let arrived = Instant::now();
+        check_body_size(body, self.inner.max_body)?;
+        // Before the key: a request that cannot verify must not cause a fetch.
+        let x_sign = header(headers, "x-sign")?.ok_or(SignatureError::Missing)?;
+        let x_sign = XSign::parse(x_sign)?;
+        // `None`: a `key_timeout` past what `Instant` holds, which means no limit.
+        let deadline = arrived.checked_add(self.inner.key_timeout);
+        let keys = &self.inner.keys;
+
+        let key = within(deadline, keys.get()).await?;
+        if let Err(error) = x_sign.verify(&key.key().key, body) {
+            if key.key().fetch_started >= arrived {
+                return Err(error.into());
+            }
+            let fresh = within(deadline, keys.refresh_after_failure(&key)).await?;
+            // No newer key now (throttled, or the fetch failed): the webhook may be the
+            // bank's, signed with a key it switched to; 503 makes the bank try again,
+            // where 401 would call it forged.
+            if Arc::ptr_eq(&fresh, &key) {
+                return Err(KeyUnavailable::new().into());
+            }
+            if let Err(error) = x_sign.verify(&fresh.key().key, body) {
+                return Err(if fresh.key().fetch_started >= arrived {
+                    error.into()
+                } else {
+                    KeyUnavailable::new().into()
+                });
+            }
+        }
+        // The same bytes that verified.
+        Ok(parse(body)?)
+    }
+}
+
+/// Waits for the key until `deadline`; a fetch this delivery stops waiting for stays
+/// in the cache, and the next delivery carries it on.
+async fn within<K>(
+    deadline: Option<Instant>,
+    wait: impl Future<Output = std::result::Result<Arc<K>, KeyUnavailable>>,
+) -> std::result::Result<Arc<K>, WebhookError> {
+    let Some(deadline) = deadline else {
+        return Ok(wait.await?);
+    };
+    match tokio::time::timeout_at(deadline, wait).await {
+        Ok(key) => Ok(key?),
+        Err(_elapsed) => Err(KeyUnavailable::new().into()),
+    }
+}
+
+/// Whether `invoice`'s `modifiedDate` is older than `max_age`. One without the date
+/// is not: it is let through, with a `warn`.
+fn is_stale(invoice: &Invoice, max_age: Duration) -> bool {
+    let Some(modified) = invoice.modified_date else {
+        tracing::warn!(
+            "monobank: an acquiring webhook without modifiedDate was let through (max_age)"
+        );
+        return false;
+    };
+    let age = Timestamp::now()
+        .as_second()
+        .saturating_sub(modified.as_second());
+    let limit = i64::try_from(max_age.as_secs()).unwrap_or(i64::MAX);
+    if age > limit {
+        tracing::warn!(
+            age_seconds = age,
+            max_age_seconds = limit,
+            "monobank: an acquiring webhook older than max_age was set aside as stale"
+        );
+        return true;
+    }
+    false
+}
+
+/// A header as text: `None` if it is absent or empty.
+fn header<'a>(
+    headers: &'a HeaderMap,
+    name: &str,
+) -> std::result::Result<Option<&'a str>, SignatureError> {
+    match headers.get(name) {
+        None => Ok(None),
+        Some(value) => match value.to_str() {
+            Ok("") => Ok(None),
+            Ok(text) => Ok(Some(text)),
+            Err(_) => Err(SignatureError::Malformed),
+        },
+    }
+}
+
+/// Changes the defaults of a [`Receiver`]; made by [`Receiver::builder`].
+#[must_use]
+pub struct ReceiverBuilder {
+    client: Client,
+    dedup: Option<Arc<dyn Deduper>>,
+    lease: Duration,
+    max_body: usize,
+    min_refresh: Duration,
+    key_timeout: Duration,
+    max_age: Option<Duration>,
+}
+
+impl fmt::Debug for ReceiverBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The client's token is a `Secret` and prints as `***`.
+        f.debug_struct("ReceiverBuilder")
+            .field("client", &self.client)
+            .field("dedup_lease", &self.lease)
+            .field("max_body_bytes", &self.max_body)
+            .field("min_key_refresh_interval", &self.min_refresh)
+            .field("key_timeout", &self.key_timeout)
+            .field("max_age", &self.max_age)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ReceiverBuilder {
+    /// Where redeliveries are remembered. Default: a [`MemoryDeduper`] of the last
+    /// 10 000 states, lost when the process restarts.
+    ///
+    /// How long a state is remembered is the deduper's choice: it must outlast the
+    /// bank's attempts, whose timing the docs do not give, so keep keys for a day or
+    /// more. In production, and with several instances of the service, give one over a
+    /// store they share. To keep a handle to it, pass an [`Arc`] (it implements
+    /// [`Deduper`] too).
+    pub fn deduper(mut self, deduper: impl Deduper + 'static) -> Self {
+        self.dedup = Some(Arc::new(deduper));
+        self
+    }
+
+    /// How long a new state is claimed while it is processed: from 1 to 59 s
+    /// ([`MIN_LEASE`](monobank_core::webhook::MIN_LEASE) to
+    /// [`MAX_LEASE`](monobank_core::webhook::MAX_LEASE)), checked by
+    /// [`build`](Self::build). Default: [`DEFAULT_LEASE`] (30 s).
+    ///
+    /// While the lease holds, another delivery of the state is answered 503
+    /// ([`WebhookError::InProgress`]). When processing ends, the state is confirmed or
+    /// released; if it never ends (a crash, a dropped request), the lease runs out and
+    /// the next delivery is processed. Keep it longer than your handler takes. The
+    /// acquiring docs do not say when the bank tries again, so `build` holds it to the
+    /// personal API's bound: the claim is made after the key, which can take up to
+    /// [`key_timeout`](Self::key_timeout), and a lease plus key timeout of 60 s or more
+    /// is refused (the defaults, 30 s + 3 s, are well inside). Under 1 s, a store's
+    /// expiry (Redis `PX`) cannot hold it.
+    #[doc(alias = "lease")]
+    pub fn dedup_lease(mut self, lease: Duration) -> Self {
+        self.lease = lease;
+        self
+    }
+
+    /// The largest body accepted, in bytes. Default:
+    /// [`DEFAULT_MAX_BODY_BYTES`] (1 MiB); an invoice with its basket is a few
+    /// kilobytes.
+    ///
+    /// Set the same limit in your framework, so a larger body is refused while it is
+    /// read rather than after; `Receiver::into_router` (feature `axum`) does.
+    pub fn max_body_bytes(mut self, max: usize) -> Self {
+        self.max_body = max;
+        self
+    }
+
+    /// The shortest time between two fetches of the key. Default:
+    /// [`DEFAULT_MIN_REFRESH_INTERVAL`] (30 s).
+    ///
+    /// Shorter picks up a new key of the bank sooner, but lets forged requests cause
+    /// more calls to the bank with the merchant's token (and use up its rate limit).
+    /// A genuine webhook that came inside the interval after the bank changed its key
+    /// is answered 503 and checked again on the bank's next attempt.
+    pub fn min_key_refresh_interval(mut self, interval: Duration) -> Self {
+        self.min_refresh = interval;
+        self
+    }
+
+    /// How long a delivery waits for the key to be fetched before it is answered 503.
+    /// Default: [`DEFAULT_KEY_TIMEOUT`] (3 s). The fetch itself goes on for the next
+    /// delivery.
+    ///
+    /// Together with [`dedup_lease`](Self::dedup_lease) it must stay under 60 s
+    /// (checked by [`build`](Self::build)).
+    pub fn key_timeout(mut self, timeout: Duration) -> Self {
+        self.key_timeout = timeout;
+        self
+    }
+
+    /// Sets aside a signed invoice whose `modifiedDate` is older than `max_age` by this
+    /// machine's clock: it is answered 200, not recorded by the deduper, and comes out
+    /// of [`receive`](Receiver::receive) as [`Delivery::Stale`]; the handler of
+    /// [`handle`](Receiver::handle) does not run for it. An invoice without
+    /// `modifiedDate` is let through as usual. Both are logged as a `warn` event, with
+    /// the age only. Off by default.
+    ///
+    /// A signature proves the body came from the bank, not when: someone who captured
+    /// a webhook can send it again. With a persistent deduper and states ordered by
+    /// `modifiedDate` a replay changes nothing, so most receivers do not need this.
+    ///
+    /// **A genuine webhook delivered late is set aside too**: `modifiedDate` is when
+    /// the invoice changed, not when the webhook was sent, and the bank's attempts are
+    /// not timed in the docs. The 200 ends the bank's attempts, so check a stale state
+    /// against [`Client::invoice_status`](crate::Client::invoice_status) (with
+    /// `receive`), or catch it with reconciliation
+    /// ([`Client::statement`](crate::Client::statement)). Use a generous limit (hours,
+    /// not minutes).
+    #[doc(alias = "modifiedDate")]
+    pub fn max_age(mut self, max_age: Duration) -> Self {
+        self.max_age = Some(max_age);
+        self
+    }
+
+    /// Makes the receiver. Does no I/O: the key is fetched by the first delivery.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`](monobank_core::Error::InvalidRequest), with a message
+    /// that names the limit and why:
+    ///
+    /// - [`dedup_lease`](Self::dedup_lease) is outside 1 to 59 s;
+    /// - `dedup_lease` plus [`key_timeout`](Self::key_timeout) is 60 s or more. The
+    ///   claim is made after the key, which can take up to `key_timeout`, and should
+    ///   end before the bank's next attempt.
+    pub fn build(self) -> Result<Receiver> {
+        check_lease(self.lease)?;
+        if self.lease.saturating_add(self.key_timeout) >= CLAIM_BOUND {
+            return Err(InvalidRequest::new(
+                "the webhook dedup lease plus the key timeout must be under 60 seconds: \
+                 the claim is made after the key is fetched and should end before the \
+                 bank's next attempt",
+            )
+            .into());
+        }
+        Ok(Receiver::from_builder(self))
+    }
+}
+
+#[cfg(feature = "axum")]
+mod with_axum {
+    use axum::Router;
+    use axum::body::Bytes;
+    use axum::extract::DefaultBodyLimit;
+    use axum::routing::get;
+    use http::{HeaderMap, StatusCode};
+
+    use super::Receiver;
+    use crate::invoice::Invoice;
+    use crate::webhook::WebhookError;
+
+    type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
+
+    impl Receiver {
+        /// A ready [`axum::Router`] for the webhook URL: GET answers 200, POST runs
+        /// [`handle`](Self::handle) with `handler`.
+        ///
+        /// The route is `/`: mount it where `webHookUrl` points with
+        /// [`Router::nest`]. Bodies over
+        /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused
+        /// with 413 while they are read. A handler error answers 500 and the state is
+        /// released, so the bank delivers it again; other failures answer
+        /// [`WebhookError::status`] with a short fixed text (503 for a delivery of a
+        /// state another one is processing). A state older than
+        /// [`max_age`](super::ReceiverBuilder::max_age) answers 200 without running the
+        /// handler. Other methods get 405. `nest("/monobank/acquiring", ..)` answers
+        /// `/monobank/acquiring` but not `/monobank/acquiring/`, so give `webHookUrl`
+        /// without the trailing slash.
+        ///
+        /// Each POST runs in a task of its own (`tokio::spawn`), so the handler finishes
+        /// even when the bank stops waiting and axum drops the request, and is not
+        /// stopped halfway. If the handler panics, the answer is 500 and the state is
+        /// released, so the redelivery runs it again.
+        ///
+        /// Needs the `axum` feature.
+        ///
+        /// ```no_run
+        /// use monobank_acquiring::Client;
+        /// use monobank_acquiring::invoice::Invoice;
+        /// use monobank_acquiring::webhook::Receiver;
+        ///
+        /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+        /// let client = Client::new(std::env::var("MONO_ACQUIRING_TOKEN")?);
+        /// let webhook = Receiver::new(client).into_router(|invoice: Invoice| async move {
+        ///     println!("{} is {}", invoice.invoice_id, invoice.status);
+        ///     Ok::<_, std::convert::Infallible>(())
+        /// });
+        /// let app = axum::Router::new().nest("/monobank/acquiring", webhook);
+        /// # let _ = app;
+        /// # Ok(())
+        /// # }
+        /// ```
+        pub fn into_router<F, Fut, E>(self, handler: F) -> Router
+        where
+            F: Fn(Invoice) -> Fut + Clone + Send + Sync + 'static,
+            Fut: Future<Output = Result<(), E>> + Send + 'static,
+            E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
+        {
+            let limit = self.inner.max_body;
+            let post = move |headers: HeaderMap, body: Bytes| {
+                let receiver = self.clone();
+                let handler = handler.clone();
+                async move {
+                    // A task of its own: axum dropping the request does not stop it.
+                    let task = tokio::spawn(async move {
+                        // The handler runs in a task of its own too, from the call that
+                        // makes its future: a panic there or while it runs comes back
+                        // as a `JoinError`, a handler error, so `handle` releases the
+                        // claim by its token, as for any failure.
+                        let handler = move |invoice| async move {
+                            match tokio::spawn(async move { handler(invoice).await }).await {
+                                Ok(result) => result.map_err(Into::into),
+                                Err(join_error) => Err(BoxError::from(join_error)),
+                            }
+                        };
+                        receiver.handle(&headers, &body, handler).await
+                    });
+                    match task.await {
+                        Ok(result) => result.map(|()| StatusCode::OK),
+                        // Only a panic outside the handler gets here (the handler's own
+                        // comes back above); the claim then runs out with its lease.
+                        Err(join_error) => Err(WebhookError::handler(join_error)),
+                    }
+                }
+            };
+            Router::new()
+                .route("/", get(async || StatusCode::OK).post(post))
+                .layer(DefaultBodyLimit::max(limit))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use http::{HeaderValue, StatusCode};
+    use monobank_core::{Error, InvalidRequest};
+    use p256::ecdsa::signature::Signer as _;
+    use p256::ecdsa::{Signature, SigningKey};
+
+    use super::*;
+    use crate::invoice::InvoiceStatus;
+
+    /// The bank's key endpoint: the key it gives now (`None`: it fails), how long it
+    /// takes, and how often it was asked.
+    struct FakeBank {
+        key: Mutex<Option<WebhookKey>>,
+        delay: Mutex<Duration>,
+        fetches: AtomicUsize,
+    }
+
+    impl FakeBank {
+        fn new(signer: &SigningKey) -> Arc<Self> {
+            Arc::new(Self {
+                key: Mutex::new(Some(public(signer))),
+                delay: Mutex::new(Duration::ZERO),
+                fetches: AtomicUsize::new(0),
+            })
+        }
+
+        fn rotate_to(&self, signer: &SigningKey) {
+            *self.key.lock().unwrap() = Some(public(signer));
+        }
+
+        fn fail(&self) {
+            *self.key.lock().unwrap() = None;
+        }
+
+        fn fetches(&self) -> usize {
+            self.fetches.load(Ordering::SeqCst)
+        }
+    }
+
+    fn signer(first: u8) -> SigningKey {
+        let scalar: Vec<u8> = (first..first + 32).collect();
+        SigningKey::from_slice(&scalar).unwrap()
+    }
+
+    fn public(signer: &SigningKey) -> WebhookKey {
+        WebhookKey::from_verifying_key(*signer.verifying_key())
+    }
+
+    fn receiver_with(
+        bank: &Arc<FakeBank>,
+        configure: impl FnOnce(ReceiverBuilder) -> ReceiverBuilder,
+    ) -> Receiver {
+        let bank = Arc::clone(bank);
+        let builder = configure(Receiver::builder(Client::new("secret-merchant-token")));
+        Receiver::with_fetch(builder, move || {
+            let bank = Arc::clone(&bank);
+            Box::pin(async move {
+                bank.fetches.fetch_add(1, Ordering::SeqCst);
+                let delay = *bank.delay.lock().unwrap();
+                tokio::time::sleep(delay).await;
+                let key = *bank.key.lock().unwrap();
+                key.ok_or_else(|| Error::from(InvalidRequest::new("the bank is down")))
+            })
+        })
+    }
+
+    fn receiver(bank: &Arc<FakeBank>) -> Receiver {
+        receiver_with(bank, |builder| builder)
+    }
+
+    fn invoice_body(status: &str, modified: &str) -> Vec<u8> {
+        format!(
+            r#"{{"invoiceId":"p2_9ZgpZVsl3","status":"{status}","amount":4200,"ccy":980,"modifiedDate":"{modified}"}}"#
+        )
+        .into_bytes()
+    }
+
+    fn paid() -> Vec<u8> {
+        invoice_body("success", "2026-12-16T10:01:00Z")
+    }
+
+    fn signed(signer: &SigningKey, body: &[u8]) -> HeaderMap {
+        let signature: Signature = signer.sign(body);
+        let mut headers = HeaderMap::new();
+        let value = STANDARD.encode(signature.to_der().as_bytes());
+        headers.insert("x-sign", HeaderValue::from_str(&value).unwrap());
+        headers
+    }
+
+    /// Handles a delivery with a handler that counts its runs; the status answered.
+    async fn deliver(
+        receiver: &Receiver,
+        headers: &HeaderMap,
+        body: &[u8],
+        runs: &AtomicUsize,
+    ) -> StatusCode {
+        let result = receiver
+            .handle(headers, body, |invoice| async move {
+                assert_eq!(invoice.invoice_id.as_str(), "p2_9ZgpZVsl3");
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .await;
+        match result {
+            Ok(()) => StatusCode::OK,
+            Err(error) => error.status(),
+        }
+    }
+
+    #[test]
+    fn is_clone_send_sync_static_and_hides_the_token() {
+        fn assert_traits<T: Clone + Send + Sync + 'static>() {}
+        assert_traits::<Receiver>();
+        let builder = Receiver::builder(Client::new("secret-merchant-token"));
+        assert!(!format!("{builder:?}").contains("secret-merchant-token"));
+        let receiver = builder.build().unwrap();
+        assert!(!format!("{receiver:?}").contains("secret-merchant-token"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_valid_delivery_runs_the_handler_once_and_redeliveries_do_not() {
+        let bank_key = signer(1);
+        let bank = FakeBank::new(&bank_key);
+        let receiver = receiver(&bank);
+        let runs = AtomicUsize::new(0);
+        let body = paid();
+        let headers = signed(&bank_key, &body);
+        assert_eq!(
+            deliver(&receiver, &headers, &body, &runs).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            deliver(&receiver, &headers, &body, &runs).await,
+            StatusCode::OK
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert_eq!(bank.fetches(), 1);
+        assert_eq!(receiver.cached_key(), Some(public(&bank_key)));
+
+        // Another state in the same second is new (go-monobank-sdk took it for a
+        // redelivery).
+        let other = invoice_body("processing", "2026-12-16T10:01:00Z");
+        let headers = signed(&bank_key, &other);
+        assert_eq!(
+            deliver(&receiver, &headers, &other, &runs).await,
+            StatusCode::OK
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bad_requests_are_refused_without_fetching_the_key() {
+        let bank_key = signer(1);
+        let bank = FakeBank::new(&bank_key);
+        let small = receiver_with(&bank, |b| b.max_body_bytes(64));
+        let runs = AtomicUsize::new(0);
+        let body = paid();
+        // Oversized.
+        let headers = signed(&bank_key, &body);
+        assert_eq!(
+            deliver(&small, &headers, &body, &runs).await,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        let receiver = receiver(&bank);
+        // No signature, an empty one, one that is not a DER signature.
+        let mut bad = vec![HeaderMap::new()];
+        for value in ["", "not base64!", "AAAA"] {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-sign", HeaderValue::from_str(value).unwrap());
+            bad.push(headers);
+        }
+        let mut binary = HeaderMap::new();
+        binary.insert("x-sign", HeaderValue::from_bytes(b"\xff\xfe").unwrap());
+        bad.push(binary);
+        for headers in &bad {
+            assert_eq!(
+                deliver(&receiver, headers, &body, &runs).await,
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        assert_eq!(bank.fetches(), 0);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_signed_body_that_is_not_an_invoice_is_400() {
+        let bank_key = signer(1);
+        let bank = FakeBank::new(&bank_key);
+        let receiver = receiver(&bank);
+        let runs = AtomicUsize::new(0);
+        let body = br#"{"invoiceId":"","status":"success","amount":1,"ccy":980}"#;
+        let headers = signed(&bank_key, body);
+        assert_eq!(
+            deliver(&receiver, &headers, body, &runs).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn forged_requests_cannot_make_the_receiver_call_the_bank_often() {
+        let bank_key = signer(1);
+        let attacker = signer(50);
+        let bank = FakeBank::new(&bank_key);
+        let receiver = receiver(&bank);
+        let runs = AtomicUsize::new(0);
+        let body = paid();
+        let forged = signed(&attacker, &body);
+
+        // The first one fetches the key: checked with the bank's key of now, it is
+        // forged.
+        assert_eq!(
+            deliver(&receiver, &forged, &body, &runs).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(bank.fetches(), 1);
+        for round in 0..3 {
+            // A flood inside the interval: no fetch, and 503 (the receiver cannot
+            // tell them from the bank's webhooks with a new key).
+            for _ in 0..100 {
+                tokio::time::advance(Duration::from_millis(250)).await;
+                assert_eq!(
+                    deliver(&receiver, &forged, &body, &runs).await,
+                    StatusCode::SERVICE_UNAVAILABLE
+                );
+            }
+            assert_eq!(bank.fetches(), 1 + round);
+            tokio::time::advance(Duration::from_secs(6)).await;
+            // After the interval one of them refreshes, and is 401.
+            assert_eq!(
+                deliver(&receiver, &forged, &body, &runs).await,
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(bank.fetches(), 2 + round);
+        }
+        // The bank's own webhook goes through all along.
+        let genuine = signed(&bank_key, &body);
+        assert_eq!(
+            deliver(&receiver, &genuine, &body, &runs).await,
+            StatusCode::OK
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert_eq!(bank.fetches(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rotated_key_is_fetched_on_the_first_failed_signature() {
+        let old = signer(1);
+        let new = signer(101);
+        let bank = FakeBank::new(&old);
+        let receiver = receiver(&bank);
+        let runs = AtomicUsize::new(0);
+        let first = invoice_body("processing", "2026-12-16T10:00:00Z");
+        assert_eq!(
+            deliver(&receiver, &signed(&old, &first), &first, &runs).await,
+            StatusCode::OK
+        );
+
+        bank.rotate_to(&new);
+        tokio::time::advance(Duration::from_secs(31)).await;
+        let body = paid();
+        assert_eq!(
+            deliver(&receiver, &signed(&new, &body), &body, &runs).await,
+            StatusCode::OK
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        assert_eq!(bank.fetches(), 2);
+        assert_eq!(receiver.cached_key(), Some(public(&new)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_forged_request_before_a_rotation_does_not_make_genuine_webhooks_forged() {
+        let old = signer(1);
+        let new = signer(101);
+        let attacker = signer(50);
+        let bank = FakeBank::new(&old);
+        let receiver = receiver(&bank);
+        let runs = AtomicUsize::new(0);
+        let body = paid();
+        let first = invoice_body("processing", "2026-12-16T10:00:00Z");
+        assert_eq!(
+            deliver(&receiver, &signed(&old, &first), &first, &runs).await,
+            StatusCode::OK
+        );
+
+        // The attacker starts a refresh, which arms the throttle (go-monobank-sdk then
+        // answered the bank's webhooks with the new key 401 for 30 s).
+        tokio::time::advance(Duration::from_secs(40)).await;
+        let forged = signed(&attacker, &body);
+        assert_eq!(
+            deliver(&receiver, &forged, &body, &runs).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(bank.fetches(), 2);
+
+        // The bank changes its key and delivers inside the throttle: 503, not 401.
+        bank.rotate_to(&new);
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let genuine = signed(&new, &body);
+        assert_eq!(
+            deliver(&receiver, &genuine, &body, &runs).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        // The attacker keeps sending; whoever comes first after the interval
+        // refreshes, and the key it gets is the bank's new one.
+        for _ in 0..20 {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert_ne!(
+                deliver(&receiver, &forged, &body, &runs).await,
+                StatusCode::OK
+            );
+        }
+        assert!(bank.fetches() <= 3, "fetches: {}", bank.fetches());
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert_ne!(
+            deliver(&receiver, &forged, &body, &runs).await,
+            StatusCode::OK
+        );
+        // The bank's next attempt verifies.
+        assert_eq!(
+            deliver(&receiver, &genuine, &body, &runs).await,
+            StatusCode::OK
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        assert_eq!(bank.fetches(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_key_yet_is_503_and_a_failed_fetch_is_not_retried_inside_the_interval() {
+        let bank_key = signer(1);
+        let bank = FakeBank::new(&bank_key);
+        bank.fail();
+        let receiver = receiver(&bank);
+        let runs = AtomicUsize::new(0);
+        let body = paid();
+        let headers = signed(&bank_key, &body);
+        for _ in 0..10 {
+            assert_eq!(
+                deliver(&receiver, &headers, &body, &runs).await,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
+        // go-monobank-sdk fetched again for every request while the key endpoint failed.
+        assert_eq!(bank.fetches(), 1);
+        bank.rotate_to(&bank_key);
+        tokio::time::advance(Duration::from_secs(31)).await;
+        assert_eq!(
+            deliver(&receiver, &headers, &body, &runs).await,
+            StatusCode::OK
+        );
+        assert_eq!(bank.fetches(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_key_is_503_after_the_timeout_and_the_fetch_goes_on() {
+        let bank_key = signer(1);
+        let bank = FakeBank::new(&bank_key);
+        *bank.delay.lock().unwrap() = Duration::from_secs(10);
+        let receiver = receiver(&bank);
+        let runs = AtomicUsize::new(0);
+        let body = paid();
+        let headers = signed(&bank_key, &body);
+        let started = Instant::now();
+        assert_eq!(
+            deliver(&receiver, &headers, &body, &runs).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(started.elapsed(), DEFAULT_KEY_TIMEOUT);
+        tokio::time::advance(Duration::from_secs(8)).await;
+        assert_eq!(
+            deliver(&receiver, &headers, &body, &runs).await,
+            StatusCode::OK
+        );
+        assert_eq!(bank.fetches(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn max_age_sets_old_invoices_aside_with_200_and_lets_undated_ones_through() {
+        let bank_key = signer(1);
+        let bank = FakeBank::new(&bank_key);
+        let runs = AtomicUsize::new(0);
+        let now = Timestamp::now();
+        let old = invoice_body(
+            "success",
+            &(now - jiff::SignedDuration::from_hours(2)).to_string(),
+        );
+        let fresh = invoice_body(
+            "hold",
+            &(now - jiff::SignedDuration::from_mins(5)).to_string(),
+        );
+        let undated = br#"{"invoiceId":"p2_9ZgpZVsl3","status":"failure","amount":4200,"ccy":980}"#;
+
+        let strict = receiver_with(&bank, |b| b.max_age(Duration::from_secs(3600)));
+        for body in [&old[..], &undated[..], &fresh[..]] {
+            let headers = signed(&bank_key, body);
+            assert_eq!(
+                deliver(&strict, &headers, body, &runs).await,
+                StatusCode::OK
+            );
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 2, "the old one did not run");
+
+        // `receive` shows it, every time: the deduper does not record a stale state.
+        let headers = signed(&bank_key, &old);
+        for _ in 0..2 {
+            let delivery = strict.receive(&headers, &old).await.unwrap();
+            let Delivery::Stale(invoice) = delivery else {
+                panic!("{delivery:?}");
+            };
+            assert_eq!(invoice.status, InvoiceStatus::Success);
+        }
+
+        let lenient = receiver(&bank);
+        for body in [&old[..], &undated[..]] {
+            let headers = signed(&bank_key, body);
+            assert_eq!(
+                deliver(&lenient, &headers, body, &runs).await,
+                StatusCode::OK
+            );
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_handler_is_500_and_the_redelivery_runs_it_again() {
+        let bank_key = signer(1);
+        let bank = FakeBank::new(&bank_key);
+        let receiver = receiver(&bank);
+        let body = paid();
+        let headers = signed(&bank_key, &body);
+        let error = receiver
+            .handle(&headers, &body, |_| async { Err("database down") })
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let runs = AtomicUsize::new(0);
+        assert_eq!(
+            deliver(&receiver, &headers, &body, &runs).await,
+            StatusCode::OK
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn receive_claims_until_confirm_or_release_or_the_lease_ends() {
+        let bank_key = signer(1);
+        let bank = FakeBank::new(&bank_key);
+        let receiver = receiver(&bank);
+        let body = paid();
+        let headers = signed(&bank_key, &body);
+        let Delivery::New(pending) = receiver.receive(&headers, &body).await.unwrap() else {
+            panic!("a first delivery is new");
+        };
+        assert_eq!(pending.event().status, InvoiceStatus::Success);
+
+        // Before confirm: another delivery is in progress, 503, not a duplicate.
+        let error = receiver.receive(&headers, &body).await.unwrap_err();
+        assert!(matches!(error, WebhookError::InProgress), "{error:?}");
+        assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // Released: the next delivery is new again.
+        pending.release().await.unwrap();
+        let Delivery::New(pending) = receiver.receive(&headers, &body).await.unwrap() else {
+            panic!("a released state is new again");
+        };
+        pending.confirm().await;
+        assert!(
+            receiver
+                .receive(&headers, &body)
+                .await
+                .unwrap()
+                .is_duplicate()
+        );
+
+        // Dropped without either: 503 while the lease holds, new after it.
+        let other = invoice_body("reversed", "2026-12-16T10:05:00Z");
+        let headers = signed(&bank_key, &other);
+        let Delivery::New(claimed) = receiver.receive(&headers, &other).await.unwrap() else {
+            panic!("new");
+        };
+        drop(claimed);
+        tokio::time::advance(DEFAULT_LEASE - Duration::from_millis(1)).await;
+        assert!(matches!(
+            receiver.receive(&headers, &other).await,
+            Err(WebhookError::InProgress)
+        ));
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let Delivery::New(_claimed) = receiver.receive(&headers, &other).await.unwrap() else {
+            panic!("the lease ran out: new again");
+        };
+    }
+
+    #[test]
+    fn build_checks_the_lease() {
+        let builder = || Receiver::builder(Client::new("t"));
+        assert!(builder().build().is_ok());
+        for lease in [
+            Duration::ZERO,
+            Duration::from_millis(999),
+            Duration::from_secs(60),
+        ] {
+            assert!(builder().dedup_lease(lease).build().is_err(), "{lease:?}");
+        }
+        let error = builder()
+            .dedup_lease(Duration::from_secs(50))
+            .key_timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_err();
+        assert!(error.to_string().contains("60 seconds"), "{error}");
+        assert!(
+            builder()
+                .dedup_lease(Duration::from_secs(50))
+                .key_timeout(Duration::from_secs(9))
+                .build()
+                .is_ok()
+        );
+    }
+}

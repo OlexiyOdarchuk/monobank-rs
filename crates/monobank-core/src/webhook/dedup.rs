@@ -152,9 +152,9 @@ pub enum Claim {
 /// The bank delivers a webhook again when it got no HTTP 200 in time (personal: after
 /// 60 and 600 seconds), also when your handler did the work but answered too late. A
 /// receiver asks the deduper about each verified webhook, by a key the API crate
-/// documents (personal: `account|id` of the transaction; acquiring: `invoiceId` with
-/// `modifiedDate`), never by the signature header: one webhook can arrive with
-/// different valid signatures.
+/// documents (personal: `account|id` of the transaction; acquiring: `invoiceId`,
+/// `modifiedDate` and the state), never by the signature header: one webhook can
+/// arrive with different valid signatures.
 ///
 /// A key is in one of three states:
 ///
