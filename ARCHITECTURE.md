@@ -105,9 +105,9 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature), installment HMAC with constant-time compare. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. |
 | `url` | `Url` and its `Host` (loopback check of base URLs); reqwest is built on it, so it costs nothing. |
-| `getrandom` | Randomness for UUIDs, jitter and webhook claim tokens (`ClaimToken::random`) (already in the tree through the crypto crates). Corporate signatures need none: they are deterministic (RFC 6979). |
+| `getrandom` | Randomness for UUIDs, jitter and webhook claim tokens (`ClaimToken::random`) (already in the tree through the crypto crates). Corporate signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the corporate key's SEC1 structure, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
-| `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). |
+| `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). A dev-dependency of `monobank-personal` and of the facade, whose `jar_payments` example serves the webhook with it. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
 

@@ -35,8 +35,12 @@ monobank-installment = { workspace = true, optional = true }
 monobank-business = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "net"] }
 futures-util = { workspace = true }
+# The jar payment example: a random order code, and the webhook server (with `axum`).
+getrandom = { workspace = true }
+serde_json = { workspace = true }
+axum = { workspace = true, features = ["tokio", "http1"] }
 
 # The examples are the code of the guides on the documentation site (site/): the site
 # reads its `// region:` blocks, and CI compiles them. A build without the feature an
@@ -60,6 +64,12 @@ required-features = ["personal"]
 [[example]]
 name = "statements"
 required-features = ["personal"]
+
+[[example]]
+name = "jar_payments"
+required-features = ["personal"]
+# Its order logic has tests: `cargo test` runs them.
+test = true
 
 [[example]]
 name = "errors"

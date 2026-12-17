@@ -1109,7 +1109,9 @@ dependencies = [
 name = "monobank"
 version = "0.0.0"
 dependencies = [
+ "axum",
  "futures-util",
+ "getrandom 0.4.4",
  "monobank-acquiring",
  "monobank-business",
  "monobank-core",
@@ -1117,6 +1119,7 @@ dependencies = [
  "monobank-installment",
  "monobank-personal",
  "monobank-types",
+ "serde_json",
  "tokio",
 ]
 
