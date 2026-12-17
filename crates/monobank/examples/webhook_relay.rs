@@ -32,7 +32,7 @@ fn receiver() -> monobank::personal::Result<Receiver> {
         )
         // Anything of 10 000 UAH or more, chosen in code.
         .relay_to_with("https://alerts.example/big", |event| {
-            event.statement_item.amount.unsigned_abs() >= 10_000_00
+            event.statement_item.amount.unsigned_abs() >= 1_000_000 // kopiyky
         })
         .build()
 }
