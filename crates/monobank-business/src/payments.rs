@@ -3,7 +3,7 @@
 use std::fmt;
 
 use monobank_core::{ApiRequest, IdempotencyKey, Result};
-use monobank_types::Money;
+use monobank_types::{Currency, Money};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -100,9 +100,9 @@ impl fmt::Debug for UltimateDebit {
 /// A payment to prepare with [`Client::prepare_payment`] (`CreatePaymentRequest`).
 ///
 /// ```
-/// use monobank::business::payments::{PaymentReceiver, PaymentRequest};
-/// use monobank::business::{ExternalReference, Iban};
-/// use monobank::{Currency, Money};
+/// use monobank_business::payments::{PaymentReceiver, PaymentRequest};
+/// use monobank_business::{ExternalReference, Iban};
+/// use monobank_business::{Currency, Money};
 ///
 /// let payment = PaymentRequest::new(
 ///     Iban::new("UA293220010000026000000000001"),
@@ -282,6 +282,7 @@ impl Client {
     ///
     /// When the call returns an error after the request was sent
     /// ([`Error::Transport`](crate::Error::Transport),
+    /// [`Error::Api`](crate::Error::Api) with a 5xx status that outlived the retries,
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge)), the bank may have
     /// the payment: call again **with the same key**, or look it up with
@@ -290,12 +291,14 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is not 1
-    ///   to 10 000 000 000 minor units, or the sender's IBAN or the purpose is empty;
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is not in
+    ///   hryvnias or not 1 to 10 000 000 000 kopiyky, or the sender's IBAN or the
+    ///   purpose is empty;
     ///   nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 for a request the bank refuses (its
     ///   [`description`](crate::ApiError::description) says why); 403 for a wrong
-    ///   token or a token without the right to pay; 406.
+    ///   token or a token without the right to pay; 406. A 5xx: the bank may have the
+    ///   payment, see above.
     /// - [`Error::Decode`](crate::Error::Decode): the answer has no payment id (an
     ///   empty body included). The bank may have the payment: see above.
     /// - [`Error::Transport`](crate::Error::Transport),
@@ -304,11 +307,11 @@ impl Client {
     /// # Examples
     ///
     /// ```no_run
-    /// use monobank::business::payments::{PaymentReceiver, PaymentRequest};
-    /// use monobank::business::{Client, ExternalReference, Iban};
-    /// use monobank::{Currency, IdempotencyKey, Money};
+    /// use monobank_business::payments::{PaymentReceiver, PaymentRequest};
+    /// use monobank_business::{Client, ExternalReference, Iban};
+    /// use monobank_business::{Currency, IdempotencyKey, Money};
     ///
-    /// # async fn run() -> monobank::Result<()> {
+    /// # async fn run() -> monobank_business::Result<()> {
     /// let client = Client::new("token");
     /// let payment = PaymentRequest::new(
     ///     Iban::new("UA293220010000026000000000001"),
@@ -332,6 +335,11 @@ impl Client {
         payment: &PaymentRequest,
         key: &IdempotencyKey,
     ) -> Result<PreparedPayment> {
+        if payment.amount.currency() != Currency::UAH {
+            return Err(invalid(
+                "corp-api pays in hryvnias only (currency 980): use Currency::UAH",
+            ));
+        }
         check_amount(payment.amount.minor())?;
         require_text(payment.sender_iban.as_str(), "the sender's IBAN is empty")?;
         require_text(&payment.destination, "the payment purpose is empty")?;
@@ -392,8 +400,6 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
-    use monobank_types::Currency;
-
     use super::*;
 
     #[test]

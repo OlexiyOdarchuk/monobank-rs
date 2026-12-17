@@ -27,9 +27,9 @@ pub(crate) const API_BASE_URL: &str = "https://corp-api.monobank.ua";
 /// limiter. `Debug` does not show the token. The [crate docs](crate) list the calls.
 ///
 /// ```no_run
-/// use monobank::business::Client;
+/// use monobank_business::Client;
 ///
-/// # async fn run() -> monobank::Result<()> {
+/// # async fn run() -> monobank_business::Result<()> {
 /// let client = Client::new(std::env::var("MONO_BUSINESS_TOKEN").unwrap_or_default());
 /// for account in client.accounts().await? {
 ///     println!("{:?} {} {}", account.iban, account.balance, account.currency);
@@ -81,9 +81,9 @@ impl Client {
     /// ```
     /// use std::time::Duration;
     ///
-    /// use monobank::business::{Client, IntervalLimiter};
+    /// use monobank_business::{Client, IntervalLimiter};
     ///
-    /// # fn run() -> monobank::Result<()> {
+    /// # fn run() -> monobank_business::Result<()> {
     /// let client = Client::builder("token")
     ///     .rate_limiter(IntervalLimiter::new(Duration::from_millis(200)))
     ///     .build()?;

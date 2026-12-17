@@ -29,8 +29,8 @@
 //!
 //! ```no_run
 //! use jiff::{Timestamp, ToSpan};
-//! use monobank::business::Client;
-//! use monobank::business::statement::StatementQuery;
+//! use monobank_business::Client;
+//! use monobank_business::statement::StatementQuery;
 //!
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 //! let client = Client::new(std::env::var("MONO_BUSINESS_TOKEN")?);
@@ -39,7 +39,7 @@
 //!     println!("{:?}: {} {}", account.iban, account.balance, account.currency);
 //!     let day = StatementQuery::since(Timestamp::now() - 24.hours()).limit(500);
 //!     for row in client.statement(&account.iban, &day).await? {
-//!         println!("  {} {} {}", row.time, row.amount(), row.status);
+//!         println!("  {} {:?} {:?}", row.time, row.amount(), row.status);
 //!     }
 //! }
 //! # Ok(())
@@ -59,22 +59,25 @@
 //! # Repeats
 //!
 //! Reading calls are repeated after a temporary failure, per the client's
-//! [`RetryPolicy`]; so are the `POST` and `DELETE` calls the spec says are safe to
-//! repeat (a recipient search, a payslip upload or delete, the webhook settings).
+//! [`RetryPolicy`]; so is the recipient search, a `POST` that only reads.
 //! [`prepare_payment`](Client::prepare_payment),
 //! [`create_salary_registry`](Client::create_salary_registry) and
-//! [`submit_salary_registry_batch`](Client::submit_salary_registry_batch) take an
-//! [`IdempotencyKey`]: with it they are repeated too, and after an error you call again
-//! with the same key. Everything else that changes something is sent once; its docs
-//! say what to read before trying again.
+//! [`submit_salary_registry_batch`](Client::submit_salary_registry_batch), the three
+//! calls whose spec has `idempotency-key`, require an [`IdempotencyKey`]: with it they
+//! are repeated too, and after an error you call again with the same key. Every other
+//! call that changes something has no key and is sent once, never repeated, even
+//! where the spec says a repeat is harmless; its docs say what to read before trying
+//! again.
 //!
 //! # Private data
 //!
 //! IBANs, tax numbers, documents, people's names, card numbers, salaries and payment
 //! purposes are personal data: `Debug` hides them (an IBAN shows its country and last
-//! four characters). The token and the webhook secrets are [`Secret`]s. Errors never
-//! carry a body, a query string or a value from the URL's path, so logging one is
-//! safe: an IBAN in `/ext/v1/accounts/{iban}` or a tax number in a search stays out.
+//! four characters). The token and the webhook secrets are [`Secret`]s. An error's
+//! `Display` and `Debug` never show a body, a query string or a value from the URL's
+//! path, so logging an error is safe: an IBAN in `/ext/v1/accounts/{iban}` or a tax
+//! number in a search stays out. [`ApiError::path`] does return the path with its
+//! values, for debugging: do not log it.
 //!
 //! # Errors
 //!

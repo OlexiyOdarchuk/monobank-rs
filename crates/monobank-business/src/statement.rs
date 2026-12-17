@@ -67,9 +67,19 @@ impl fmt::Debug for StatementUltimateDebit {
     }
 }
 
+/// A currency as the statement writes it, or `None` for anything else.
+fn lenient_currency<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Currency>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(Currency::deserialize(value).ok())
+}
+
 /// One operation of an account's statement (`StatementItem`).
 ///
-/// `Debug` hides the purpose, the counterparty and the real payer.
+/// `Debug` hides the purpose, the counterparty and the real payer. The spec marks
+/// no field required; `id`, `time` and `amount` are read as required all the same,
+/// as a row without them cannot be told apart or placed in time.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -96,8 +106,14 @@ pub struct StatementItem {
     /// money out. See [`amount()`](Self::amount).
     pub amount: i64,
     /// The currency (`currencyCode`). The spec documents the ISO number as text
-    /// (`"980"`); go-monobank-sdk saw the letter code (`"UAH"`). Both are read.
-    pub currency_code: Currency,
+    /// (`"980"`); go-monobank-sdk saw the letter code (`"UAH"`). Both are read;
+    /// `None` if the field is missing or neither, so one odd row cannot fail a page.
+    #[serde(
+        default,
+        deserialize_with = "lenient_currency",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub currency_code: Option<Currency>,
     /// The receipt number for check.gov.ua (`receiptId`), if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt_id: Option<String>,
@@ -117,18 +133,20 @@ pub struct StatementItem {
     /// Whether this is a reversal (`reverse`).
     #[serde(default)]
     pub reverse: bool,
-    /// Where the operation is (`status`).
-    pub status: OperationStatus,
+    /// Where the operation is (`status`); `None` if the bank leaves it out (the spec
+    /// marks no field required).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<OperationStatus>,
     /// Who really pays, for budget payments (`ultimateDebit`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ultimate_debit: Option<StatementUltimateDebit>,
 }
 
 impl StatementItem {
-    /// The amount as [`Money`].
+    /// The amount as [`Money`], if the currency is known.
     #[must_use]
-    pub fn amount(&self) -> Money {
-        Money::new(self.amount, self.currency_code)
+    pub fn amount(&self) -> Option<Money> {
+        Some(Money::new(self.amount, self.currency_code?))
     }
 }
 
@@ -158,7 +176,7 @@ impl fmt::Debug for StatementItem {
 ///
 /// ```
 /// use jiff::{Timestamp, ToSpan};
-/// use monobank::business::statement::StatementQuery;
+/// use monobank_business::statement::StatementQuery;
 ///
 /// let now = Timestamp::now();
 /// let day = StatementQuery::since(now - 24.hours()).to(now).limit(500);
@@ -234,6 +252,10 @@ impl Client {
     /// without `/{to}` when the query has no end (the bank then reads up to now).
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/statement-operations/operation/get-statement).
     ///
+    /// A `from` equal to `to` is sent as is; go-monobank-sdk saw the bank refuse it
+    /// with 400 (not confirmed here). [`statement_stream`](Self::statement_stream)
+    /// never sends it.
+    ///
     /// One call returns at most `limit` operations (the bank's default is 10, the
     /// maximum 500) and says nothing of the ones it left out. For a whole period use
     /// [`statement_stream`](Self::statement_stream). The spec states no longest
@@ -255,15 +277,15 @@ impl Client {
     ///
     /// ```no_run
     /// use jiff::{Timestamp, ToSpan};
-    /// use monobank::business::statement::StatementQuery;
-    /// use monobank::business::{Client, Iban};
+    /// use monobank_business::statement::StatementQuery;
+    /// use monobank_business::{Client, Iban};
     ///
     /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
     /// let client = Client::new("token");
     /// let iban = Iban::new("UA293220010000026000000000001");
     /// let since = Timestamp::now() - 24.hours();
     /// for row in client.statement(&iban, &StatementQuery::since(since).limit(500)).await? {
-    ///     println!("{} {} {}", row.time, row.amount(), row.status);
+    ///     println!("{} {:?} {:?}", row.time, row.amount(), row.status);
     /// }
     /// # Ok(())
     /// # }
@@ -312,19 +334,27 @@ impl Client {
     /// so the stream narrows the period past the operations it has:
     ///
     /// - Each answer is sorted by time, oldest first or newest first; the stream reads
-    ///   which from the answer itself (the spec says oldest first by default, which
-    ///   nobody has confirmed), and yields the operations in that order.
+    ///   which from the answers (the spec says oldest first by default, which nobody
+    ///   has confirmed) and yields the operations in that order. Only if the first
+    ///   full answers are all one crowded second, before any answer has shown the
+    ///   order, can the two sides of that second come oldest side first.
     /// - A full answer (500 operations) is followed by a call for the rest of the
     ///   period, from the second where it was cut, which is asked again; operations
     ///   already yielded are dropped by id.
     /// - 500 or more operations in one second cannot be told apart by time: the
     ///   stream reads the rest of the period on both sides of that second, then ends
     ///   with [`Error::PageOverflow`](crate::Error::PageOverflow).
+    /// - Whether the bank includes `{to}` is not documented (the spec's example
+    ///   suggests it does). The stream sends one second past the end and drops the
+    ///   operations there, which is right either way; once an answer shows that the
+    ///   bank includes `{to}`, it sends the exact end. It never sends `from == to`:
+    ///   one second goes out with a neighbouring second, whose operations are
+    ///   dropped.
     ///
-    /// `from` and `to` are included, in whole seconds (a fraction is dropped); that
-    /// the bank includes `to` follows the spec's example, not its text. `to = None`
-    /// means the moment the stream is first polled. Nothing is fetched until the
-    /// stream is polled, at most one answer is held, and dropping the stream stops it.
+    /// `from` and `to` are included, in whole seconds (a fraction is dropped).
+    /// `to = None` means the moment the stream is first polled. Nothing is fetched
+    /// until the stream is polled, at most one answer is held, and dropping the stream
+    /// stops it.
     /// There is no pacing of its own: the calls go through the client's rate limiter.
     ///
     /// # Errors
@@ -335,8 +365,9 @@ impl Client {
     ///   `from`, or `to = None` and `from` is in the future, or `account` is empty;
     ///   nothing was sent.
     /// - [`Error::PageOverflow`](crate::Error::PageOverflow): 500 or more operations
-    ///   share the second [`at`](crate::PageOverflow::at), so some of that second may
-    ///   be missing; every other operation of the period was yielded.
+    ///   share the second [`at`](crate::PageOverflow::at) (with the next or previous
+    ///   second, while the bank's order is not known), so some of that second may be
+    ///   missing; every other operation of the period was yielded.
     /// - [`Error::Decode`](crate::Error::Decode): an answer is not sorted by time or
     ///   has an operation outside the period asked, so the stream cannot know what it
     ///   missed.
@@ -347,7 +378,7 @@ impl Client {
     /// ```no_run
     /// use futures_util::TryStreamExt;
     /// use jiff::{Timestamp, ToSpan};
-    /// use monobank::business::{Client, Iban};
+    /// use monobank_business::{Client, Iban};
     ///
     /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
     /// let client = Client::new("token");
@@ -356,7 +387,7 @@ impl Client {
     /// let rows = client.statement_stream(&iban, from, None);
     /// let mut rows = std::pin::pin!(rows);
     /// while let Some(row) = rows.try_next().await? {
-    ///     println!("{} {}", row.time, row.amount());
+    ///     println!("{} {:?}", row.time, row.amount());
     /// }
     /// # Ok(())
     /// # }
@@ -413,14 +444,14 @@ impl Client {
     /// # Examples
     ///
     /// ```no_run
-    /// use monobank::business::{Client, ExternalReference};
+    /// use monobank_business::{Client, ExternalReference};
     ///
-    /// # async fn run() -> monobank::Result<()> {
+    /// # async fn run() -> monobank_business::Result<()> {
     /// let client = Client::new("token");
     /// let row = client
     ///     .statement_payment(&ExternalReference::new("invoice-2025-0042").into())
     ///     .await?;
-    /// println!("{} {}", row.status, row.amount());
+    /// println!("{:?} {:?}", row.status, row.amount());
     /// # Ok(())
     /// # }
     /// ```

@@ -28,10 +28,6 @@ futures-util = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 wiremock = { workspace = true }
 proptest = { workspace = true }
-# The examples in the docs are written as users write them, through the facade. A path
-# without a version: cargo drops it when the crate is published. No TLS feature here, so
-# that `--no-default-features` still builds this crate without one.
-monobank = { path = "../monobank", default-features = false, features = ["business"] }
 
 [lints]
 workspace = true

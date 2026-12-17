@@ -22,8 +22,8 @@ use monobank_business::{
 };
 use serde_json::json;
 use support::{
-    assert_call, body, idempotency_key, mount, nothing_sent, only_request, pairs, query, requests,
-    setup, setup_with,
+    assert_call, assert_keyed_call, body, idempotency_key, mount, nothing_sent, only_request,
+    pairs, query, requests, setup, setup_with,
 };
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
@@ -194,13 +194,13 @@ async fn statement_sends_the_period_and_decodes_the_example() {
     );
     assert_eq!(row.time.as_second(), 1_719_472_805);
     assert_eq!(row.completed_time.unwrap().as_second(), 1_719_577_881);
-    assert_eq!(row.amount(), Money::new(12345, Currency::UAH));
+    assert_eq!(row.amount(), Some(Money::new(12345, Currency::UAH)));
     assert_eq!(row.counter_edrpou.as_deref(), Some("21133352"));
     assert_eq!(
         row.counter_iban.as_ref().unwrap().as_str(),
         "UA293220010000026000000000001"
     );
-    assert_eq!(row.status, OperationStatus::Done);
+    assert_eq!(row.status, Some(OperationStatus::Done));
     assert!(!row.reverse);
     let payer = row.ultimate_debit.as_ref().unwrap();
     assert_eq!(payer.id_code.as_deref(), Some("3096889974"));
@@ -235,7 +235,30 @@ async fn statement_reads_the_letter_currency_code_too() {
     let query_ = StatementQuery::since(Timestamp::from_second(1).unwrap())
         .to(Timestamp::from_second(2).unwrap());
     let rows = client.statement(&iban(), &query_).await.unwrap();
-    assert_eq!(rows[0].currency_code, Currency::UAH);
+    assert_eq!(rows[0].currency_code, Some(Currency::UAH));
+}
+
+#[tokio::test]
+async fn an_odd_row_does_not_fail_the_page() {
+    let (server, client) = setup().await;
+    let route = format!("/ext/v1/statement/{IBAN}/1/2");
+    let odd = r#"{"id": "odd-1", "time": 1, "amount": 5, "currencyCode": "XYZ1"}"#;
+    mount(
+        &server,
+        "GET",
+        &route,
+        200,
+        &format!("[{STATEMENT_ITEM}, {odd}]"),
+    )
+    .await;
+
+    let query_ = StatementQuery::since(Timestamp::from_second(1).unwrap())
+        .to(Timestamp::from_second(2).unwrap());
+    let rows = client.statement(&iban(), &query_).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].currency_code, None);
+    assert_eq!(rows[1].status, None);
+    assert_eq!(rows[1].amount(), None);
 }
 
 #[tokio::test]
@@ -266,7 +289,8 @@ async fn statement_refuses_bad_queries_before_sending() {
 #[tokio::test]
 async fn statement_stream_asks_for_full_pages() {
     let (server, client) = setup().await;
-    let route = format!("/ext/v1/statement/{IBAN}/1719400000/1719500000");
+    // One second past the end: right whether or not the bank includes `{to}`.
+    let route = format!("/ext/v1/statement/{IBAN}/1719400000/1719500001");
     mount(&server, "GET", &route, 200, &format!("[{STATEMENT_ITEM}]")).await;
 
     let rows: Vec<_> = client
@@ -350,10 +374,11 @@ async fn prepare_payment_sends_the_body_and_the_key() {
     assert_eq!(prepared.id.as_str(), "pay-1");
 
     let sent = only_request(&server).await;
-    assert_call(&sent, "POST", "/ext/v1/payment/prepare");
-    assert_eq!(
-        idempotency_key(&sent).as_deref(),
-        Some("invoice-42-attempt")
+    assert_keyed_call(
+        &sent,
+        "POST",
+        "/ext/v1/payment/prepare",
+        "invoice-42-attempt",
     );
     assert_eq!(
         body(&sent),
@@ -414,18 +439,27 @@ async fn prepare_payment_is_repeated_with_the_same_key() {
 }
 
 #[tokio::test]
-async fn prepare_payment_refuses_bad_amounts_before_sending() {
+async fn prepare_payment_refuses_bad_amounts_and_currencies_before_sending() {
     let (server, client) = setup().await;
     let key = IdempotencyKey::new().unwrap();
-    for minor in [0, -1, 10_000_000_001] {
+    let amounts = [
+        Money::new(0, Currency::UAH),
+        Money::new(-1, Currency::UAH),
+        Money::new(10_000_000_001, Currency::UAH),
+        Money::new(100, Currency::USD),
+    ];
+    for amount in amounts {
         let request = PaymentRequest::new(
             Iban::new("UA293220010000026000000000001"),
             PaymentReceiver::new(Iban::new("UA21"), "21133352", "ТОВ"),
             "Оплата за рахунком",
-            Money::new(minor, Currency::UAH),
+            amount,
         );
         let refused = client.prepare_payment(&request, &key).await;
-        assert!(matches!(refused, Err(Error::InvalidRequest(_))), "{minor}");
+        assert!(
+            matches!(refused, Err(Error::InvalidRequest(_))),
+            "{amount:?}"
+        );
     }
     assert!(nothing_sent(&server).await);
 }

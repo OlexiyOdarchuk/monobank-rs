@@ -332,7 +332,9 @@ where
             match (pager.fetch)(Page::new(pager.limit, offset)).await {
                 Ok(page) => {
                     let count = u32::try_from(page.contacts.len()).unwrap_or(u32::MAX);
-                    let more = page.has_more.unwrap_or(count >= u32::from(pager.limit));
+                    let more = page
+                        .has_more
+                        .unwrap_or_else(|| count >= u32::from(pager.limit));
                     // An empty page that claims more would loop for ever.
                     if more && count > 0 {
                         pager.offset = offset.checked_add(count);
@@ -421,7 +423,7 @@ mod tests {
             }
             if !self.oldest_first {
                 // Newest first by time; a second's rows keep their (shuffled) order.
-                rows.sort_by(|a, b| b.0.cmp(&a.0));
+                rows.sort_by_key(|r| std::cmp::Reverse(r.0));
             }
             rows.into_iter()
                 .take(self.limit)

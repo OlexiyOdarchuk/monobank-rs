@@ -96,25 +96,16 @@ async fn upload_sends_the_batch_and_unwraps_the_result() {
     );
 }
 
+/// Payslip changes have no idempotency key in the spec: never repeated, even where
+/// the spec says a repeat is harmless.
 #[tokio::test]
-async fn upload_is_repeated_after_a_temporary_failure() {
+async fn payslip_and_webhook_changes_are_sent_once() {
     let (server, client) = setup_with(|b| b.retry(quick_retries())).await;
-    Mock::given(method("POST"))
-        .and(path("/ext/v1/payslips/batch"))
-        .respond_with(ResponseTemplate::new(503))
-        .up_to_n_times(1)
-        .mount(&server)
-        .await;
-    mount(
-        &server,
-        "POST",
-        "/ext/v1/payslips/batch",
-        200,
-        r#"{"result": {"period": "2026-01", "status": "LOADED",
-            "batchStats": {"employeesInBatch": 1, "successInBatch": 1, "failedInBatch": 0},
-            "overallStats": {"totalEmployees": 1, "totalSuccessEmployees": 1, "totalFailedEmployees": 0}}}"#,
-    )
-    .await;
+    mount(&server, "POST", "/ext/v1/payslips/batch", 502, "").await;
+    mount(&server, "DELETE", "/ext/v1/payslips/batch", 502, "").await;
+    mount(&server, "POST", "/ext/v1/payslip-imports/send", 502, "").await;
+    mount(&server, "DELETE", "/ext/v1/payslip-imports", 502, "").await;
+    mount(&server, "POST", "/ext/v1/webhooks", 502, "").await;
 
     let batch = PayslipBatch::new(
         january(),
@@ -123,7 +114,38 @@ async fn upload_is_repeated_after_a_temporary_failure() {
             vec![PayslipAttribute::new("Премія", "1", 0)],
         )],
     );
-    client.upload_payslips(&batch).await.unwrap();
+    assert!(client.upload_payslips(&batch).await.is_err());
+    assert!(
+        client
+            .delete_payslips(january(), &[Identification::new("1")])
+            .await
+            .is_err()
+    );
+    assert!(client.send_payslips(january()).await.is_err());
+    assert!(client.delete_payslip_import(january()).await.is_err());
+    assert!(client.save_webhook(&settings()).await.is_err());
+    assert_eq!(requests(&server).await.len(), 5);
+}
+
+#[tokio::test]
+async fn reads_are_repeated() {
+    let (server, client) = setup_with(|b| b.retry(quick_retries())).await;
+    Mock::given(method("GET"))
+        .and(path("/ext/v1/payslip-imports/status"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    mount(
+        &server,
+        "GET",
+        "/ext/v1/payslip-imports/status",
+        200,
+        r#"{"result": {"period": "2026-01", "status": "SENT", "totalEmployees": 1,
+            "totalSuccessEmployees": 1, "totalFailedEmployees": 0}}"#,
+    )
+    .await;
+    client.payslip_import_status(january()).await.unwrap();
     assert_eq!(requests(&server).await.len(), 2);
 }
 

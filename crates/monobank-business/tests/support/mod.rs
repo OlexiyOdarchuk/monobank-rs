@@ -66,9 +66,24 @@ pub(crate) async fn only_request(server: &MockServer) -> Request {
     requests.pop().unwrap()
 }
 
-/// Checks what every call sends: method, path, the token, JSON accepted, and no
-/// idempotency key unless the test checks one itself.
+/// Checks what every call without a key sends: method, path, the token, JSON
+/// accepted, and no `Idempotency-Key`.
 pub(crate) fn assert_call(request: &Request, verb: &str, route: &str) {
+    assert_common(request, verb, route);
+    assert_eq!(idempotency_key(request), None, "{verb} {route}");
+}
+
+/// As [`assert_call`], for the three calls that send `Idempotency-Key: key`.
+pub(crate) fn assert_keyed_call(request: &Request, verb: &str, route: &str, key: &str) {
+    assert_common(request, verb, route);
+    assert_eq!(
+        idempotency_key(request).as_deref(),
+        Some(key),
+        "{verb} {route}"
+    );
+}
+
+fn assert_common(request: &Request, verb: &str, route: &str) {
     assert_eq!(request.method.as_str(), verb);
     assert_eq!(request.url.path(), route);
     assert_eq!(request.headers.get("x-token").unwrap(), TOKEN);

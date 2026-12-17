@@ -97,7 +97,7 @@ impl Client {
     ///
     /// ```no_run
     /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = monobank::business::Client::new("token");
+    /// let client = monobank_business::Client::new("token");
     /// for account in client.accounts().await? {
     ///     println!("{}", account.balance_money()?);
     /// }
@@ -152,7 +152,7 @@ impl Client {
     ///
     /// ```no_run
     /// use jiff::civil::date;
-    /// use monobank::business::{Client, Iban};
+    /// use monobank_business::{Client, Iban};
     ///
     /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
     /// let client = Client::new("token");

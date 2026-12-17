@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use monobank_core::reqwest::StatusCode;
 use monobank_core::reqwest::header::{ACCEPT, HeaderValue};
-use monobank_core::{ApiRequest, Error, Result, RetryClass, id_type};
+use monobank_core::{ApiRequest, Error, Result, id_type};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::client::Client;
@@ -31,13 +31,13 @@ pub const MAX_BATCH_EMPLOYEES: usize = 1000;
 /// A month of payslips (`period`, written `YYYY-MM`).
 ///
 /// ```
-/// use monobank::business::payslips::Period;
+/// use monobank_business::payslips::Period;
 ///
 /// let january: Period = "2026-01".parse()?;
 /// assert_eq!(january, Period::new(2026, 1)?);
 /// assert_eq!(january.to_string(), "2026-01");
 /// assert_eq!(Period::from(jiff::civil::date(2026, 1, 31)), january);
-/// # Ok::<(), monobank::Error>(())
+/// # Ok::<(), monobank_business::Error>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[doc(alias = "YearMonth")]
@@ -215,11 +215,11 @@ impl PayslipEmployee {
 /// (`BatchPayslipRequest`).
 ///
 /// ```
-/// use monobank::business::payslips::{
+/// use monobank_business::payslips::{
 ///     Identification, PayslipAttribute, PayslipBatch, PayslipEmployee, Period,
 /// };
 ///
-/// # fn run() -> monobank::Result<()> {
+/// # fn run() -> monobank_business::Result<()> {
 /// let batch = PayslipBatch::new(
 ///     Period::new(2026, 1)?,
 ///     vec![PayslipEmployee::new(
@@ -424,8 +424,12 @@ impl Client {
     /// Every upload of one month goes into one import: an employee already there is
     /// updated, a new one added; within one upload the last duplicate wins. The answer
     /// comes when the upload is processed. An employee needs a salary contact first
-    /// ([`FailureReason::ContactNotFound`]). Retried after a temporary failure: a
-    /// repeat updates the same employees with the same data.
+    /// ([`FailureReason::ContactNotFound`]).
+    ///
+    /// Sent once, never repeated by the SDK: it changes data and the spec gives it no
+    /// idempotency key. A repeat would update the same employees with the same data,
+    /// so after [`Error::Transport`] or a 5xx you may send the same upload again, or
+    /// read [`payslip_import_status`](Self::payslip_import_status) first.
     ///
     /// The spec lists no `X-Token` for the payslip endpoints; the SDK sends it as for
     /// every corp-api call (so does go-monobank-sdk).
@@ -441,12 +445,12 @@ impl Client {
     /// # Examples
     ///
     /// ```no_run
-    /// use monobank::business::payslips::{
+    /// use monobank_business::payslips::{
     ///     Identification, PayslipAttribute, PayslipBatch, PayslipEmployee, Period,
     /// };
     ///
-    /// # async fn run() -> monobank::Result<()> {
-    /// let client = monobank::business::Client::new("token");
+    /// # async fn run() -> monobank_business::Result<()> {
+    /// let client = monobank_business::Client::new("token");
     /// let january = Period::new(2026, 1)?;
     /// let batch = PayslipBatch::new(
     ///     january,
@@ -465,8 +469,7 @@ impl Client {
     #[doc(alias = "batchUploadPayslips")]
     pub async fn upload_payslips(&self, batch: &PayslipBatch) -> Result<PayslipUpload> {
         batch.check()?;
-        // The bank merges uploads of a month by employee: a repeat changes nothing.
-        let request = ApiRequest::post(BATCH).json(batch)?.retry(RetryClass::Safe);
+        let request = ApiRequest::post(BATCH).json(batch)?;
         Ok(self.send::<Wrapped<PayslipUpload>>(request).await?.result)
     }
 
@@ -477,8 +480,11 @@ impl Client {
     /// [...]}`.
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/payslips/operation/batchDeletePayslips).
     ///
-    /// Retried after a temporary failure: the bank ignores employees that are not in
-    /// the import, so a repeat after a delete that worked still succeeds.
+    /// Sent once, never repeated by the SDK: it changes data and the spec gives it no
+    /// idempotency key. The spec says employees that are not in the import are
+    /// ignored, but not whether an import left empty still exists; a repeat after a
+    /// delete that worked might answer 404 (not checked). After [`Error::Transport`]
+    /// or a 5xx, read [`payslip_import_status`](Self::payslip_import_status).
     ///
     /// # Errors
     ///
@@ -510,8 +516,7 @@ impl Client {
                 period,
                 identifications,
             })?
-            .expect(DELETED)
-            .retry(RetryClass::Safe);
+            .expect(DELETED);
         self.send_empty(request).await
     }
 
@@ -601,10 +606,10 @@ impl Client {
     /// # Examples
     ///
     /// ```no_run
-    /// use monobank::business::payslips::{Identification, Period};
+    /// use monobank_business::payslips::{Identification, Period};
     ///
     /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = monobank::business::Client::new("token");
+    /// let client = monobank_business::Client::new("token");
     /// let pdf = client
     ///     .payslip_pdf(&Identification::new("3262002039"), Period::new(2026, 1)?)
     ///     .await?;

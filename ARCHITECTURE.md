@@ -594,30 +594,43 @@ Rust package (service provider, config section, webhook routes) is its own issue
   hex(SHA-1(uncompressed public point)); signature = base64(DER ECDSA(SHA-256(...))).
   Auth pending is HTTP 401 "Request is unauthorized yet": modelled as
   `AuthStatus::Pending`, not an error. Five new endpoints of `v261113`.
-- **business**: all 27 calls of spec `1.0.2`. `Idempotency-Key` goes only where the
-  spec has it: `payment/prepare` (any 3 to 256 characters) and both salary registry
-  uploads (`format: uuid`, checked before sending); those calls are repeated with the
-  same key. The other changing calls have no key in the spec and are sent once,
-  except those the spec calls safe to repeat (payslip upload and delete, webhook
-  settings) and the recipient search (a `POST` that reads). The approved line here
-  was "every mutating call takes an `IdempotencyKey`; no key, no send": that departs
-  from the spec, so #9's pull request asks the maintainer. DELETEs of contacts and of
-  a payslip import are never repeated (a repeat after a lost 200 answers 404).
+- **business**: all 27 calls of spec `1.0.2`. Idempotency (maintainer, 2026-12-17): an
+  `IdempotencyKey` is required only on the three operations whose spec declares
+  `idempotency-key`: `POST /ext/v1/payment/prepare` (any 3 to 256 characters),
+  `POST /ext/v1/payments/salary/registries` and `POST /ext/v2/payments/salary/registries`
+  (`format: uuid`, checked before sending). Those are repeated with the same key; after
+  a transport error, a 5xx that outlived the retries or an unreadable answer the
+  caller calls again with the same key. No other changing call has a key, and none is
+  ever repeated, even where the spec calls a repeat harmless (payslip upload and
+  delete, webhook settings); the recipient search is a `POST` that only reads and is
+  repeated like a `GET`.
   Balances are decimal JSON numbers kept as their exact text (`DecimalAmount`, read
   through `serde_json`'s `RawValue`), never `f64`; requests take `Money` and refuse
-  amounts outside 1..=10 000 000 000 minor units, and salary amounts not in UAH. An
-  empty or `{}` 200 answer to a call that returns an id is a decode error. Ids that
-  the spec types as UUIDs are checked, so a value like `search` cannot turn
-  `/salary-contacts/{id}` into another endpoint. `statement_stream` has no cursor to
-  follow: it narrows the period past each full page of 500, re-asks the boundary
-  second and drops ids it has yielded, reads the order (oldest or newest first) from
-  each answer rather than from `direction` (deprecated), and when 500 or more rows
-  share one second it reads both sides of that second and ends with `PageOverflow`.
-  That `{to}` is inclusive is taken from the spec's example; not yet checked live.
+  amounts outside 1..=10 000 000 000 minor units and amounts not in UAH. An empty or
+  `{}` 200 answer to a call that returns an id is a decode error. Ids that the spec
+  types as UUIDs are checked, so a value like `search` cannot turn
+  `/salary-contacts/{id}` into another endpoint. A statement row needs only `id`,
+  `time` and `amount`; an unknown or missing `currencyCode` or `status` is `None`, so
+  one odd row cannot fail a page.
+  `statement_stream` has no cursor to follow: it narrows the period past each full
+  page of 500, re-asks the boundary second and drops ids it has yielded, and reads the
+  order (oldest or newest first) from the answers rather than from `direction`
+  (deprecated). Whether `{to}` is included is not documented (the spec's example
+  suggests it is), so the stream sends `to + 1` and drops rows past `to`, which is
+  right either way; a row at `to + 1` shows the bank includes `{to}`, and from then on
+  the exact end is sent (a full answer with such rows is asked again). It never sends
+  `from == to` (go-monobank-sdk's B8: the bank answers 400): one second goes out with
+  a neighbouring second whose rows are dropped, the one before it once the bank is
+  known to include `{to}` and may answer newest first. 500 or more rows in one second
+  make it read both sides of that second and end with `PageOverflow`; while the
+  bank's order is not known, a crowded second can also hide the one next to it.
+  Contact streams follow `hasMore`, or without it go on while pages are full, and
+  yield each contact id once.
   `Debug` masks IBANs (country + last 4), tax numbers, documents, names (first
   letter), card numbers, salary amounts, payment purposes, decline reasons and the
   webhook URLs' paths and secrets. Payslip calls send `X-Token` though the spec lists
-  none for them. Registering the webhook is implemented; verifying its events
+  none for them. Webhook URLs must be `https` (the bank calls them; no loopback
+  exception). Registering the webhook is implemented; verifying its events
   (HMAC-SHA256 `X-Bank-Signature`, Bearer token, ±5 min) is not, until a live check.
 - **acquiring**: invoices, holds, QR, wallet/tokens, subscriptions, monopay keys, split,
   T2P, POS, statement, receipts. `poll_invoice` (the only way to see `expired`), basket

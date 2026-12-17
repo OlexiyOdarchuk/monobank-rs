@@ -8,7 +8,7 @@
 use std::fmt;
 
 use monobank_core::reqwest::Url;
-use monobank_core::{ApiRequest, Result, RetryClass, Secret, ensure_secure_url};
+use monobank_core::{ApiRequest, Error, Result, Secret};
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 
@@ -28,8 +28,8 @@ const WEBHOOKS: &str = "/ext/v1/webhooks";
 /// `Debug` hides both secrets, the login and the paths of the URLs.
 ///
 /// ```
-/// use monobank::Secret;
-/// use monobank::business::webhooks::WebhookSettings;
+/// use monobank_business::Secret;
+/// use monobank_business::webhooks::WebhookSettings;
 ///
 /// let settings = WebhookSettings::new(
 ///     "monobusiness-client-id",
@@ -95,14 +95,18 @@ impl WebhookSettings {
     }
 }
 
-/// The bank takes HTTPS only. A loopback `http://` address passes, so that tests
-/// against a local server get the bank's own answer rather than ours.
+/// The bank calls these URLs and takes HTTPS only; a loopback address would be the
+/// bank's own machine, so it gets no exception.
 fn check_url(text: &str, what: &'static str) -> Result<()> {
     let url = Url::parse(text).map_err(|_| invalid(what))?;
     if !url.has_host() {
         return Err(invalid(what));
     }
-    ensure_secure_url(&url, false)
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" => Err(Error::InsecureUrl(url.origin().ascii_serialization())),
+        _ => Err(invalid("a webhook URL must use https")),
+    }
 }
 
 impl fmt::Debug for WebhookSettings {
@@ -139,17 +143,19 @@ impl Client {
     ///
     /// The bank first calls your token endpoint (see [`WebhookSettings`]) and saves the
     /// settings only if it returns a token; otherwise the old settings stay. That
-    /// check can take about 20 seconds. The spec says a repeat is safe, as it
-    /// overwrites the settings, so the call is repeated after a network error or a
-    /// 5xx; after a timeout the settings may have been saved.
+    /// check can take about 20 seconds.
+    ///
+    /// Sent once, never repeated by the SDK: it changes settings and the spec gives it
+    /// no idempotency key. After a timeout or a 5xx the settings may have been saved;
+    /// the spec says a repeat is safe, as it overwrites them, so you may call again.
     ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the login or a secret
-    ///   is empty, the two secrets are equal, or a URL is not an `https://` URL (a
-    ///   loopback `http://` URL passes, for tests); nothing was sent.
+    ///   is empty, the two secrets are equal, or a URL is not an `https://` URL;
+    ///   nothing was sent.
     /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl): a URL is plain `http://`
-    ///   to a host other than this machine; nothing was sent.
+    ///   (to any host: the bank calls it, not this machine); nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 with one of these
     ///   [`code`](crate::ApiError::code)s ([`error_code`](crate::error_code)):
     ///   [`VALIDATION_ERROR`](crate::error_code::VALIDATION_ERROR),
@@ -166,9 +172,9 @@ impl Client {
     /// # Examples
     ///
     /// ```no_run
-    /// use monobank::Secret;
-    /// use monobank::business::Client;
-    /// use monobank::business::webhooks::WebhookSettings;
+    /// use monobank_business::Secret;
+    /// use monobank_business::Client;
+    /// use monobank_business::webhooks::WebhookSettings;
     ///
     /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
     /// let client = Client::new(std::env::var("MONO_BUSINESS_TOKEN")?);
@@ -187,10 +193,7 @@ impl Client {
     #[doc(alias = "save-webhook")]
     pub async fn save_webhook(&self, settings: &WebhookSettings) -> Result<()> {
         settings.check()?;
-        // The spec: "Повторний запит безпечний, оскільки він перезаписує налаштування".
-        let request = ApiRequest::post(WEBHOOKS)
-            .json(settings)?
-            .retry(RetryClass::Safe);
+        let request = ApiRequest::post(WEBHOOKS).json(settings)?;
         self.send_empty(request).await
     }
 }
@@ -220,13 +223,12 @@ mod tests {
         assert!(settings("a", "b", "ftp://example.com/x").check().is_err());
         assert!(matches!(
             settings("a", "b", "http://example.com/x").check(),
-            Err(crate::Error::InsecureUrl(_))
+            Err(Error::InsecureUrl(_))
         ));
-        assert!(
-            settings("a", "b", "http://127.0.0.1:8080/token")
-                .check()
-                .is_ok()
-        );
+        assert!(matches!(
+            settings("a", "b", "http://127.0.0.1:8080/token").check(),
+            Err(Error::InsecureUrl(_))
+        ));
     }
 
     #[test]

@@ -1144,7 +1144,6 @@ version = "0.0.0"
 dependencies = [
  "futures-util",
  "jiff",
- "monobank",
  "monobank-core",
  "monobank-types",
  "proptest",

@@ -5,8 +5,8 @@
 //! the spec show none), and [`ApiError::code`](crate::ApiError::code) gives it as is.
 //!
 //! ```
-//! use monobank::Error;
-//! use monobank::business::error_code;
+//! use monobank_business::Error;
+//! use monobank_business::error_code;
 //!
 //! fn not_with_the_bank_yet(err: &Error) -> bool {
 //!     matches!(err, Error::Api(api) if api.code() == Some(error_code::REGISTRY_NOT_PROCESSED))

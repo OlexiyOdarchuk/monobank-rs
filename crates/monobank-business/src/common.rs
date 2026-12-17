@@ -109,7 +109,7 @@ monobank_core::string_enum! {
 /// `Debug` hides the number and the series.
 ///
 /// ```
-/// use monobank::business::{Document, DocumentType};
+/// use monobank_business::{Document, DocumentType};
 ///
 /// let passport = Document::new(DocumentType::OldPassport, "123456").series("АБ");
 /// # let _ = passport;
@@ -179,7 +179,7 @@ impl fmt::Debug for Document {
 /// makes "both" and "neither" impossible to send. `Debug` hides the values.
 ///
 /// ```
-/// use monobank::business::{Document, DocumentType, Inn, PersonId};
+/// use monobank_business::{Document, DocumentType, Inn, PersonId};
 ///
 /// let by_tax_number = PersonId::Inn(Inn::new("3096889974"));
 /// let by_id_card = PersonId::Document(Document::new(DocumentType::IdCard, "000123456"));
@@ -244,7 +244,7 @@ impl Serialize for PersonId {
 /// The default is the bank's: 100 rows from the start.
 ///
 /// ```
-/// use monobank::business::Page;
+/// use monobank_business::Page;
 ///
 /// let second = Page::new(500, 500);
 /// # let _ = second;
@@ -319,8 +319,8 @@ impl DecimalAmount {
     /// # Examples
     ///
     /// ```
-    /// use monobank::business::DecimalAmount;
-    /// use monobank::{Currency, Money};
+    /// use monobank_business::DecimalAmount;
+    /// use monobank_business::{Currency, Money};
     ///
     /// let balance: DecimalAmount = serde_json::from_str("42.50").unwrap();
     /// assert_eq!(balance.to_money(Currency::UAH).unwrap(), Money::new(4250, Currency::UAH));

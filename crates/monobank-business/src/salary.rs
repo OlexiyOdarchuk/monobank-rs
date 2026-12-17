@@ -158,8 +158,8 @@ pub struct SalaryContactPage {
 /// `Debug` hides the names, the tax number or document, and the card.
 ///
 /// ```
-/// use monobank::business::salary::NewSalaryContact;
-/// use monobank::business::{Iban, Inn};
+/// use monobank_business::salary::NewSalaryContact;
+/// use monobank_business::{Iban, Inn};
 ///
 /// let contact = NewSalaryContact::new("Петренко", "Петро", Inn::new("3096889974").into())
 ///     .middle_name("Петрович")
@@ -262,9 +262,9 @@ impl Serialize for NewSalaryContact {
 /// `Debug` hides the name, the tax number or document, and the purpose.
 ///
 /// ```
-/// use monobank::business::salary::SalaryRecipient;
-/// use monobank::business::{Iban, Inn};
-/// use monobank::{Currency, Money};
+/// use monobank_business::salary::SalaryRecipient;
+/// use monobank_business::{Iban, Inn};
+/// use monobank_business::{Currency, Money};
 ///
 /// let row = SalaryRecipient::new(
 ///     Inn::new("2962300713").into(),
@@ -383,9 +383,9 @@ impl Serialize for SalaryRecipient {
 ///
 /// ```
 /// use jiff::civil::date;
-/// use monobank::business::salary::{RegistryTypeAlias, SalaryRecipient, SalaryRegistryRequest};
-/// use monobank::business::{Iban, Inn};
-/// use monobank::{Currency, Money};
+/// use monobank_business::salary::{RegistryTypeAlias, SalaryRecipient, SalaryRegistryRequest};
+/// use monobank_business::{Iban, Inn};
+/// use monobank_business::{Currency, Money};
 ///
 /// let registry = SalaryRegistryRequest::new(
 ///     "Заробітна плата за серпень 2025",
@@ -653,8 +653,8 @@ impl From<RegistryReference> for RegistryLookup {
 /// (`SearchSalaryRegistryRecipientRequest`): a person in a registry.
 ///
 /// ```
-/// use monobank::business::salary::{RecipientSearch, RegistryReference};
-/// use monobank::business::{Document, DocumentType};
+/// use monobank_business::salary::{RecipientSearch, RegistryReference};
+/// use monobank_business::{Document, DocumentType};
 ///
 /// let search = RecipientSearch::new(
 ///     RegistryReference::new("salary-2026-09-acme-001").into(),
@@ -880,10 +880,11 @@ impl Client {
     /// Every salary contact, 500 per call, one at a time.
     ///
     /// Calls [`salary_contacts`](Self::salary_contacts) with growing offsets until the
-    /// bank says there are no more (`hasMore: false`) or sends an empty page. The list
-    /// is read by offset: a contact added or deleted while the stream runs can shift
-    /// the rest, so one may be skipped or come twice. Nothing is fetched until the
-    /// stream is polled; dropping it stops it.
+    /// bank says there are no more (`hasMore: false`; without `hasMore`, a page that is
+    /// not full) or sends an empty page. The list is read by offset: a contact added or
+    /// deleted while the stream runs can shift the rest, so one may be skipped; one
+    /// that comes twice is yielded once. Nothing is fetched until the stream is polled;
+    /// dropping it stops it.
     ///
     /// # Errors
     ///
@@ -894,8 +895,8 @@ impl Client {
     /// ```no_run
     /// use futures_util::TryStreamExt;
     ///
-    /// # async fn run() -> monobank::Result<()> {
-    /// let client = monobank::business::Client::new("token");
+    /// # async fn run() -> monobank_business::Result<()> {
+    /// let client = monobank_business::Client::new("token");
     /// let contacts: Vec<_> = client.salary_contacts_stream().try_collect().await?;
     /// println!("{} contacts", contacts.len());
     /// # Ok(())
@@ -1078,6 +1079,7 @@ impl Client {
     /// uuid`). A repeat with the same key does not create a second registry, so the
     /// SDK repeats the call itself after a network error or a 5xx. After
     /// [`Error::Transport`](crate::Error::Transport),
+    /// [`Error::Api`](crate::Error::Api) with a 5xx status that outlived the retries,
     /// [`Error::Decode`](crate::Error::Decode) or
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge) the bank may have the
     /// registry: call again **with the same key**. A new key makes a second registry.
@@ -1093,7 +1095,8 @@ impl Client {
     ///   or `to` is before `from`; nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 for a registry the bank refuses, among
     ///   them [`SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED`](crate::error_code::SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED);
-    ///   403, 404, 406, 429 as the spec lists them.
+    ///   403, 404, 406, 429 as the spec lists them. A 5xx: the bank may have the
+    ///   registry, see above.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode) (an answer without the registry's id,
     ///   an empty body included),
@@ -1103,11 +1106,11 @@ impl Client {
     ///
     /// ```no_run
     /// use jiff::civil::date;
-    /// use monobank::business::salary::{RegistryTypeAlias, SalaryRecipient, SalaryRegistryRequest};
-    /// use monobank::business::{Client, Iban, Inn};
-    /// use monobank::{Currency, IdempotencyKey, Money};
+    /// use monobank_business::salary::{RegistryTypeAlias, SalaryRecipient, SalaryRegistryRequest};
+    /// use monobank_business::{Client, Iban, Inn};
+    /// use monobank_business::{Currency, IdempotencyKey, Money};
     ///
-    /// # async fn run() -> monobank::Result<()> {
+    /// # async fn run() -> monobank_business::Result<()> {
     /// let client = Client::new("token");
     /// let registry = SalaryRegistryRequest::new(
     ///     "Заробітна плата за серпень 2025",
@@ -1225,9 +1228,10 @@ impl Client {
     /// `key` must be a UUID, one per batch: a repeat of the batch with the same key
     /// does not add it twice, so the SDK repeats the call itself after a network
     /// error or a 5xx. After [`Error::Transport`](crate::Error::Transport),
+    /// [`Error::Api`](crate::Error::Api) with a 5xx status that outlived the retries,
     /// [`Error::Decode`](crate::Error::Decode) or
-    /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge) send the batch again
-    /// **with the same key**.
+    /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge) the bank may have the
+    /// batch: send it again **with the same key**. A new key may add it twice.
     ///
     /// # Errors
     ///
@@ -1239,7 +1243,8 @@ impl Client {
     /// - [`Error::Api`](crate::Error::Api): 400 when the batch's details differ from
     ///   the first batch's, or
     ///   [`SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED`](crate::error_code::SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED)
-    ///   (the batch is not kept); 403, 404, 406, 429 as the spec lists them.
+    ///   (the batch is not kept); 403, 404, 406, 429 as the spec lists them. A 5xx:
+    ///   the bank may have the batch, see above.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): see above.
@@ -1319,8 +1324,9 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the registry id or
-    ///   reference, the tax number or the document number is empty; nothing was sent.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the registry id is
+    ///   not a UUID, or the reference, the tax number or the document number is
+    ///   empty; nothing was sent.
     /// - [`Error::Api`](crate::Error::Api), with these
     ///   [`code`](crate::ApiError::code)s ([`error_code`](crate::error_code)):
     ///   - 400 [`VALIDATION_ERROR`](crate::error_code::VALIDATION_ERROR): the registry
@@ -1341,10 +1347,10 @@ impl Client {
     /// # Examples
     ///
     /// ```no_run
-    /// use monobank::business::salary::{RecipientSearch, RegistryReference};
-    /// use monobank::business::{Client, Inn};
+    /// use monobank_business::salary::{RecipientSearch, RegistryReference};
+    /// use monobank_business::{Client, Inn};
     ///
-    /// # async fn run() -> monobank::Result<()> {
+    /// # async fn run() -> monobank_business::Result<()> {
     /// let client = Client::new("token");
     /// let search = RecipientSearch::new(
     ///     RegistryReference::new("salary-2026-09-acme-001").into(),
@@ -1364,7 +1370,7 @@ impl Client {
         search: &RecipientSearch,
     ) -> Result<RecipientSearchResult> {
         match &search.registry {
-            RegistryLookup::Id(id) => require_text(id.as_str(), "the registry id is empty")?,
+            RegistryLookup::Id(id) => require_uuid(id.as_str(), "a salary registry id is a UUID")?,
             RegistryLookup::Reference(reference) => {
                 require_text(reference.as_str(), "the registry reference is empty")?;
             }
