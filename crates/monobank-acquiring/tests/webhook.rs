@@ -162,8 +162,13 @@ mod router {
         support::mount(&server, "GET", "/api/merchant/pubkey", 200, &answer).await;
         let statuses = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = Arc::clone(&statuses);
+        let rejected = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hook = Arc::clone(&rejected);
         let router = Receiver::builder(client)
             .max_body_bytes(4096)
+            .on_rejected(move |error: &WebhookError| {
+                hook.lock().unwrap().push(error.status().as_u16());
+            })
             .build()
             .unwrap()
             .into_router(move |invoice: Invoice| {
@@ -213,6 +218,9 @@ mod router {
 
         let put = http.put(&url).send().await.unwrap();
         assert_eq!(put.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        // Each failure reached the hook once, the one axum refused while reading too.
+        assert_eq!(*rejected.lock().unwrap(), vec![503, 500, 413]);
     }
 
     /// A router whose handler sleeps `ms` and then counts, panicking on its first run

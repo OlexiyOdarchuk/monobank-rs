@@ -21,7 +21,8 @@ use crate::common::{
 };
 use crate::order::{FiscalItem, MerchantPaymInfo};
 use crate::qr::QrId;
-use crate::redact::{PanMask, Redacted, redact_opt};
+use crate::redact::{Len, PanMask, Redacted, origin_opt, redact_opt};
+use crate::webhook::BodyDigest;
 
 const CREATE: &str = "/api/merchant/invoice/create";
 const STATUS: &str = "/api/merchant/invoice/status";
@@ -106,7 +107,10 @@ monobank_core::string_enum! {
 ///     .validity(Duration::from_secs(3600));
 /// # let _ = request;
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+///
+/// `Debug` shows only the origin of each URL (`https://shop.example/***`), and the
+/// order data as [`MerchantPaymInfo`]'s `Debug` does.
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[must_use]
 #[doc(alias = "InvoiceCreateRequest")]
@@ -141,6 +145,29 @@ pub struct InvoiceRequest {
     display_type: Option<DisplayType>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     with_app_url: bool,
+}
+
+impl std::fmt::Debug for InvoiceRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InvoiceRequest")
+            .field("amount", &self.amount)
+            .field("ccy", &self.ccy)
+            .field("merchant_paym_info", &self.merchant_paym_info)
+            .field("redirect_url", &origin_opt(self.redirect_url.as_ref()))
+            .field("success_url", &origin_opt(self.success_url.as_ref()))
+            .field("fail_url", &origin_opt(self.fail_url.as_ref()))
+            .field("webhook_url", &origin_opt(self.webhook_url.as_ref()))
+            .field("validity", &self.validity)
+            .field("payment_type", &self.payment_type)
+            .field("qr_id", &self.qr_id)
+            .field("code", &self.code)
+            .field("save_card_data", &self.save_card_data)
+            .field("agent_fee_percent", &self.agent_fee_percent)
+            .field("tips_employee_id", &self.tips_employee_id)
+            .field("display_type", &self.display_type)
+            .field("with_app_url", &self.with_app_url)
+            .finish()
+    }
 }
 
 impl InvoiceRequest {
@@ -499,6 +526,12 @@ pub struct Invoice {
     /// Tips (`tipsInfo`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tips_info: Option<TipsInfo>,
+    /// The SHA-256 of the webhook body the invoice was read from, set by
+    /// [`webhook::parse`](crate::webhook::parse) only: the dedup key of a webhook
+    /// without `modifiedDate`. Not part of the invoice's value (never serialized,
+    /// ignored by `==`).
+    #[serde(skip)]
+    pub(crate) body_digest: BodyDigest,
 }
 
 impl std::fmt::Debug for Invoice {
@@ -728,8 +761,9 @@ impl std::fmt::Debug for CardData {
 
 /// A payment with card data: what [`Client::payment_direct`] sends.
 ///
-/// `Debug` masks the card data.
-#[derive(Debug, Clone)]
+/// `Debug` masks the card data, shows only the origin of each URL, and the order data
+/// as [`MerchantPaymInfo`]'s `Debug` does.
+#[derive(Clone)]
 #[must_use]
 #[doc(alias = "PaymentDirectRequest")]
 pub struct DirectPaymentRequest {
@@ -741,6 +775,21 @@ pub struct DirectPaymentRequest {
     save_card_data: Option<SaveCardData>,
     redirect_url: Option<String>,
     initiation_kind: Option<InitiationKind>,
+}
+
+impl std::fmt::Debug for DirectPaymentRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DirectPaymentRequest")
+            .field("amount", &self.amount)
+            .field("card", &self.card)
+            .field("merchant_paym_info", &self.merchant_paym_info)
+            .field("webhook_url", &origin_opt(self.webhook_url.as_ref()))
+            .field("payment_type", &self.payment_type)
+            .field("save_card_data", &self.save_card_data)
+            .field("redirect_url", &origin_opt(self.redirect_url.as_ref()))
+            .field("initiation_kind", &self.initiation_kind)
+            .finish()
+    }
 }
 
 impl DirectPaymentRequest {
@@ -841,7 +890,10 @@ monobank_core::string_enum! {
 }
 
 /// What [`Client::payment_direct`] and [`Client::wallet_payment`] return.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Debug` shows only the origin of the 3-D Secure page, whose address leads to the
+/// buyer's payment.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "MerchantWalletPaymentResponse")]
@@ -864,6 +916,21 @@ pub struct PaymentResult {
     pub created_date: Timestamp,
     /// When it last changed (`modifiedDate`).
     pub modified_date: Timestamp,
+}
+
+impl std::fmt::Debug for PaymentResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaymentResult")
+            .field("invoice_id", &self.invoice_id)
+            .field("tds_url", &origin_opt(self.tds_url.as_ref()))
+            .field("status", &self.status)
+            .field("failure_reason", &self.failure_reason)
+            .field("amount", &self.amount)
+            .field("ccy", &self.ccy)
+            .field("created_date", &self.created_date)
+            .field("modified_date", &self.modified_date)
+            .finish()
+    }
 }
 
 impl PaymentResult {
@@ -1060,7 +1127,10 @@ pub enum SyncPaymentSource {
 }
 
 /// A synchronous payment: what [`Client::sync_payment`] sends.
-#[derive(Debug, Clone)]
+///
+/// `Debug` masks the card data and hides the free text of `reference` and
+/// `destination`, which may name the buyer.
+#[derive(Clone)]
 #[must_use]
 #[doc(alias = "InvoiceSyncPaymentRequest")]
 pub struct SyncPaymentRequest {
@@ -1068,6 +1138,17 @@ pub struct SyncPaymentRequest {
     source: SyncPaymentSource,
     reference: Option<String>,
     destination: Option<String>,
+}
+
+impl std::fmt::Debug for SyncPaymentRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyncPaymentRequest")
+            .field("amount", &self.amount)
+            .field("source", &self.source)
+            .field("reference", &redact_opt(self.reference.as_ref()))
+            .field("destination", &redact_opt(self.destination.as_ref()))
+            .finish()
+    }
 }
 
 impl SyncPaymentRequest {
@@ -1266,7 +1347,10 @@ monobank_core::string_enum! {
 }
 
 /// A fiscal check of an invoice (`checks[]`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Debug` shows only the origin of `taxUrl` and the size of the PDF: the check lists
+/// what the buyer bought.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct FiscalCheck {
@@ -1288,6 +1372,20 @@ pub struct FiscalCheck {
     pub file: Option<String>,
     /// The register service that made it (`fiscalizationSource`).
     pub fiscalization_source: FiscalizationSource,
+}
+
+impl std::fmt::Debug for FiscalCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FiscalCheck")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("status", &self.status)
+            .field("status_description", &self.status_description)
+            .field("tax_url", &origin_opt(self.tax_url.as_ref()))
+            .field("file", &self.file.as_ref().map(|file| Len(file.len())))
+            .field("fiscalization_source", &self.fiscalization_source)
+            .finish()
+    }
 }
 
 #[derive(Deserialize)]

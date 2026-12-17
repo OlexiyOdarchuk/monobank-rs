@@ -106,7 +106,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tracing` | One span per request; no tokens or bodies at any level. |
 | `k256` | secp256k1: corporate request signing, personal webhook verification. |
 | `p256` | P-256: acquiring webhook verification. |
-| `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate), installment HMAC with constant-time compare. |
+| `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate), installment HMAC with constant-time compare. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM. |
 | `url` | `Url` and its `Host` (loopback check of base URLs); reqwest is built on it, so it costs nothing. |
 | `getrandom` | Randomness for UUIDs, jitter and webhook claim tokens (`ClaimToken::random`) (already in the tree through the crypto crates). Corporate signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
@@ -718,15 +718,25 @@ Rust package (service provider, config section, webhook routes) is its own issue
   `invoiceId|modifiedDate|status|walletData.status|finalAmount|` plus
   `status@modifiedDate,` per `cancelList` entry (sorted), because `modifiedDate` has whole
   seconds and a refund may not change it (go-monobank-sdk's `invoiceId|modifiedDate`
-  dropped such states); no `modifiedDate`, no key (always new). An invoice older than
-  `max_age` (by `modifiedDate`) is answered 200, not recorded by the deduper, and
+  dropped such states). Without `modifiedDate` the key is `invoiceId|sha256:` plus the
+  hex SHA-256 of the verified body, made by `parse` and kept in a field of `Invoice`
+  that is not serialized and not compared: a redelivery repeats the body, another state
+  changes it; an invoice read any other way has no such key (always new). An invoice
+  older than `max_age` (by `modifiedDate`) is answered 200, not recorded by the deduper, and
   comes out of `receive` as `Delivery::Stale` for the app to reconcile or ignore
   (`handle` does not run its handler for it); one without `modifiedDate` is let
   through as new; both are logged as `warn`, age only (maintainer, 2026-12-17). The
   `axum` feature adds
   `into_router(handler)`: GET 200, POST `handle` in `tokio::spawn`, with the handler
   in a task of its own, as personal: a panicking handler answers 500 and its claim is
-  released by token; body limit on the router.
+  released by token; body limit on the router. Every failure of `handle`, `receive`
+  and the router (the router's own 413 included) is a `tracing` event with the variant
+  and status only: `debug` for 401, 413 and the 503s of the key and of a claim in
+  progress (anyone can cause them), `warn` for 400, a failed deduper and a failed
+  handler; then it goes to the optional `on_rejected(|&WebhookError| ..)` hook of the
+  builder, for metrics and alerts.
+  `Debug` of requests and responses shows a URL as its origin (`UrlOrigin`), and hides
+  `reference`, `destination`, `comment` and the values of `metadata`.
   `poll_invoice(id, PollOptions)`: a deadline from the call (at most 30 days), reads
   through the client (limiter and retries count against it), a read still running at
   the deadline is dropped and the result is `PollOutcome::TimedOut(last)`, never an

@@ -2,10 +2,12 @@
 //! basket, discounts, and the goods of a refund or a hold capture for a fiscal receipt.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::Serialize;
 
 use crate::common::{Decimal, Email, SplitReceiverId};
+use crate::redact::{KeysOnly, redact_opt};
 
 /// The order behind a payment (`merchantPaymInfo`): your reference, the purpose, the
 /// basket. Required when the merchant has a software cash register (ПРРО: Checkbox or
@@ -21,7 +23,11 @@ use crate::common::{Decimal, Email, SplitReceiverId};
 ///     .basket_item(BasketItem::new("Табуретка", Decimal::from(2), 21_00, "stool-1").unit("шт."));
 /// # let _ = info;
 /// ```
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+///
+/// `Debug` hides the free text of `reference`, `destination` and `comment`, which may
+/// name the buyer, the buyers' e-mails, and the values of `metadata` (its keys are
+/// shown).
+#[derive(Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "merchantPaymInfo")]
@@ -53,6 +59,23 @@ pub struct MerchantPaymInfo {
     /// it. The bank may ignore it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for MerchantPaymInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MerchantPaymInfo")
+            .field("reference", &redact_opt(self.reference.as_ref()))
+            .field("destination", &redact_opt(self.destination.as_ref()))
+            .field("comment", &redact_opt(self.comment.as_ref()))
+            .field("customer_emails", &self.customer_emails)
+            .field("discounts", &self.discounts)
+            .field("basket_order", &self.basket_order)
+            .field(
+                "metadata",
+                &KeysOnly(self.metadata.keys().map(String::as_str).collect()),
+            )
+            .finish()
+    }
 }
 
 impl MerchantPaymInfo {

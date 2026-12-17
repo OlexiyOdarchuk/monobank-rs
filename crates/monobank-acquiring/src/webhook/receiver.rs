@@ -31,6 +31,9 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// first redelivery, so a claim left by a crash is gone before an attempt that soon.
 const CLAIM_BOUND: Duration = Duration::from_secs(60);
 
+/// What [`ReceiverBuilder::on_rejected`] keeps.
+type RejectionHook = Arc<dyn Fn(&WebhookError) + Send + Sync + 'static>;
+
 /// The key and when the fetch that got it started: a key fetched after a webhook
 /// arrived is the bank's key of that moment, so a signature that fails with it is not
 /// the bank's.
@@ -79,9 +82,11 @@ struct StampedKey {
 /// **The webhook, not the redirect, is the source of truth.** The buyer's browser may
 /// never come back to `redirectUrl`, and anyone can open that URL; only a signed webhook
 /// (or [`Client::invoice_status`](crate::Client::invoice_status)) says an invoice is
-/// paid. Webhooks may come out of order (`success` before `processing`): keep the state
-/// with the later [`modified_date`](Invoice::modified_date). **No webhook comes when an
-/// invoice expires**: [`Client::poll_invoice`](crate::Client::poll_invoice) or
+/// paid. Before acting on one, match its `invoiceId`, amount, currency and `reference`
+/// to an invoice your app created. Webhooks may come out of order (`success` before
+/// `processing`): keep the state with the later
+/// [`modified_date`](Invoice::modified_date). **No webhook comes when an invoice
+/// expires**: [`Client::poll_invoice`](crate::Client::poll_invoice) or
 /// [`Client::invoice_status`](crate::Client::invoice_status) is the only way to see
 /// `expired`.
 ///
@@ -101,6 +106,13 @@ struct StampedKey {
 /// | No other delivery of the state is being processed ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
 /// | The deduper's store answers | [`WebhookError::Deduper`] | 503 |
 /// | Your handler (in `handle`) | [`WebhookError::Handler`] | 500 |
+///
+/// Every failure of `handle`, `receive` and `into_router` is logged as a `tracing`
+/// event with its variant and status only (no body, URL, id or error text): `debug`
+/// for what anyone on the internet can cause (401, 413, and the 503s of a key it
+/// cannot get and of a state in progress), `warn` for the rest (400, a failed deduper,
+/// a failed handler; a failed fetch of the key is a `warn` of its own). To count or
+/// alert on them, give [`on_rejected`](ReceiverBuilder::on_rejected).
 ///
 /// The key: acquiring webhooks name no key, so a signature that fails is the only sign
 /// that the bank changed its key, and anyone can POST to the URL with a made-up
@@ -180,6 +192,7 @@ struct Inner {
     max_body: usize,
     key_timeout: Duration,
     max_age: Option<Duration>,
+    on_rejected: Option<RejectionHook>,
 }
 
 impl fmt::Debug for Receiver {
@@ -190,6 +203,7 @@ impl fmt::Debug for Receiver {
             .field("max_body_bytes", &self.inner.max_body)
             .field("key_timeout", &self.inner.key_timeout)
             .field("max_age", &self.inner.max_age)
+            .field("on_rejected", &self.inner.on_rejected.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -235,6 +249,7 @@ impl Receiver {
             min_refresh: DEFAULT_MIN_REFRESH_INTERVAL,
             key_timeout: DEFAULT_KEY_TIMEOUT,
             max_age: None,
+            on_rejected: None,
         }
     }
 
@@ -274,6 +289,7 @@ impl Receiver {
                 max_body: builder.max_body,
                 key_timeout: builder.key_timeout,
                 max_age: builder.max_age,
+                on_rejected: builder.on_rejected,
             }),
         }
     }
@@ -343,11 +359,15 @@ impl Receiver {
         Fut: Future<Output = std::result::Result<(), E>>,
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
     {
-        let invoice = self.verified_invoice(headers, body).await?;
-        if self.is_stale(&invoice) {
-            return Ok(());
+        let result: std::result::Result<(), WebhookError> = async {
+            let invoice = self.verified_invoice(headers, body).await?;
+            if self.is_stale(&invoice) {
+                return Ok(());
+            }
+            handle_with(&*self.inner.dedup, invoice, self.inner.lease, handler).await
         }
-        handle_with(&*self.inner.dedup, invoice, self.inner.lease, handler).await
+        .await;
+        result.inspect_err(|error| self.rejected(error))
     }
 
     /// Checks a delivery and returns its invoice, for full control over what follows.
@@ -412,17 +432,47 @@ impl Receiver {
         headers: &HeaderMap,
         body: &[u8],
     ) -> std::result::Result<Delivery<Pending<Invoice>, Invoice>, WebhookError> {
-        let invoice = self.verified_invoice(headers, body).await?;
-        if self.is_stale(&invoice) {
-            return Ok(Delivery::Stale(invoice));
+        let result: std::result::Result<_, WebhookError> = async {
+            let invoice = self.verified_invoice(headers, body).await?;
+            if self.is_stale(&invoice) {
+                return Ok(Delivery::Stale(invoice));
+            }
+            // The core claim never makes a stale delivery: its `Stale` holds `Infallible`.
+            Ok(
+                match claim(Arc::clone(&self.inner.dedup), invoice, self.inner.lease).await? {
+                    Delivery::New(pending) => Delivery::New(pending),
+                    Delivery::Duplicate => Delivery::Duplicate,
+                },
+            )
         }
-        // The core claim never makes a stale delivery: its `Stale` holds `Infallible`.
-        Ok(
-            match claim(Arc::clone(&self.inner.dedup), invoice, self.inner.lease).await? {
-                Delivery::New(pending) => Delivery::New(pending),
-                Delivery::Duplicate => Delivery::Duplicate,
-            },
-        )
+        .await;
+        result.inspect_err(|error| self.rejected(error))
+    }
+
+    /// Logs a failure by its variant and status, and gives it to the `on_rejected`
+    /// hook. Never the error's text: a handler's or a deduper's error may quote data.
+    fn rejected(&self, error: &WebhookError) {
+        let status = error.status().as_u16();
+        match error {
+            // What anyone who knows the URL can cause: a flood of them at `warn` would
+            // bury everything else in the log.
+            WebhookError::Signature(_)
+            | WebhookError::TooLarge { .. }
+            | WebhookError::KeyUnavailable(_)
+            | WebhookError::InProgress => tracing::debug!(
+                variant = variant(error),
+                status,
+                "monobank: an acquiring webhook was rejected"
+            ),
+            _ => tracing::warn!(
+                variant = variant(error),
+                status,
+                "monobank: an acquiring webhook was rejected"
+            ),
+        }
+        if let Some(hook) = &self.inner.on_rejected {
+            hook(error);
+        }
     }
 
     /// The bank's key the receiver holds now, if it has fetched one. Does no I/O.
@@ -517,6 +567,20 @@ fn is_stale(invoice: &Invoice, max_age: Duration) -> bool {
     false
 }
 
+/// The name of `error`'s variant, for the log.
+fn variant(error: &WebhookError) -> &'static str {
+    match error {
+        WebhookError::Signature(_) => "Signature",
+        WebhookError::InvalidBody(_) => "InvalidBody",
+        WebhookError::TooLarge { .. } => "TooLarge",
+        WebhookError::KeyUnavailable(_) => "KeyUnavailable",
+        WebhookError::InProgress => "InProgress",
+        WebhookError::Deduper(_) => "Deduper",
+        WebhookError::Handler(_) => "Handler",
+        _ => "other",
+    }
+}
+
 /// A header as text: `None` if it is absent or empty.
 fn header<'a>(
     headers: &'a HeaderMap,
@@ -542,6 +606,7 @@ pub struct ReceiverBuilder {
     min_refresh: Duration,
     key_timeout: Duration,
     max_age: Option<Duration>,
+    on_rejected: Option<RejectionHook>,
 }
 
 impl fmt::Debug for ReceiverBuilder {
@@ -554,6 +619,7 @@ impl fmt::Debug for ReceiverBuilder {
             .field("min_key_refresh_interval", &self.min_refresh)
             .field("key_timeout", &self.key_timeout)
             .field("max_age", &self.max_age)
+            .field("on_rejected", &self.on_rejected.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -650,6 +716,47 @@ impl ReceiverBuilder {
         self
     }
 
+    /// Calls `hook` with every failure of [`handle`](Receiver::handle),
+    /// [`receive`](Receiver::receive) and `into_router` (feature `axum`; a body over
+    /// the limit, refused while axum reads it, included), before it is answered: to
+    /// count them in your metrics or to alert on them. Unset by default; the failures
+    /// are logged either way (see [`Receiver`]).
+    ///
+    /// [`WebhookError::status`] gives the answer, and matching the variant tells what
+    /// went wrong: a stream of [`WebhookError::Signature`] is someone else posting to
+    /// the URL, [`WebhookError::KeyUnavailable`] for minutes is a key the receiver
+    /// cannot fetch. Its `Display` is safe to log as long as your handler's and your
+    /// deduper's errors are; the body is never in it.
+    ///
+    /// The hook runs inside the request, on the task that handles it: keep it quick,
+    /// and do not panic or block in it.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::{AtomicU64, Ordering};
+    ///
+    /// use monobank_acquiring::Client;
+    /// use monobank_acquiring::webhook::{Receiver, WebhookError};
+    ///
+    /// # fn run() -> monobank_acquiring::Result<()> {
+    /// let forged = Arc::new(AtomicU64::new(0));
+    /// let counter = Arc::clone(&forged);
+    /// let receiver = Receiver::builder(Client::new("merchant token"))
+    ///     .on_rejected(move |error: &WebhookError| {
+    ///         if matches!(error, WebhookError::Signature(_)) {
+    ///             counter.fetch_add(1, Ordering::Relaxed);
+    ///         }
+    ///     })
+    ///     .build()?;
+    /// # let _ = receiver;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn on_rejected(mut self, hook: impl Fn(&WebhookError) + Send + Sync + 'static) -> Self {
+        self.on_rejected = Some(Arc::new(hook));
+        self
+    }
+
     /// Makes the receiver. Does no I/O: the key is fetched by the first delivery.
     ///
     /// # Errors
@@ -680,6 +787,8 @@ mod with_axum {
     use axum::Router;
     use axum::body::Bytes;
     use axum::extract::DefaultBodyLimit;
+    use axum::extract::rejection::BytesRejection;
+    use axum::response::IntoResponse as _;
     use axum::routing::get;
     use http::{HeaderMap, StatusCode};
 
@@ -710,6 +819,10 @@ mod with_axum {
         /// stopped halfway. If the handler panics, the answer is 500 and the state is
         /// released, so the redelivery runs it again.
         ///
+        /// Every failure (a body over the limit included) is logged with its variant
+        /// and status, and given to
+        /// [`on_rejected`](super::ReceiverBuilder::on_rejected) if set.
+        ///
         /// Needs the `axum` feature.
         ///
         /// ```no_run
@@ -735,10 +848,22 @@ mod with_axum {
             E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
         {
             let limit = self.inner.max_body;
-            let post = move |headers: HeaderMap, body: Bytes| {
+            let post = move |headers: HeaderMap, body: Result<Bytes, BytesRejection>| {
                 let receiver = self.clone();
                 let handler = handler.clone();
                 async move {
+                    let body = match body {
+                        Ok(body) => body,
+                        // `DefaultBodyLimit` refuses it before `handle` sees it; it is
+                        // reported here, so the hook sees every failure.
+                        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                            let error = WebhookError::TooLarge { limit };
+                            receiver.rejected(&error);
+                            return error.into_response();
+                        }
+                        Err(rejection) => return rejection.into_response(),
+                    };
+                    let reporter = receiver.clone();
                     // A task of its own: axum dropping the request does not stop it.
                     let task = tokio::spawn(async move {
                         // The handler runs in a task of its own too, from the call that
@@ -754,10 +879,17 @@ mod with_axum {
                         receiver.handle(&headers, &body, handler).await
                     });
                     match task.await {
-                        Ok(result) => result.map(|()| StatusCode::OK),
+                        // `handle` has reported its own failures.
+                        Ok(result) => result.map_or_else(WebhookError::into_response, |()| {
+                            StatusCode::OK.into_response()
+                        }),
                         // Only a panic outside the handler gets here (the handler's own
                         // comes back above); the claim then runs out with its lease.
-                        Err(join_error) => Err(WebhookError::handler(join_error)),
+                        Err(join_error) => {
+                            let error = WebhookError::handler(join_error);
+                            reporter.rejected(&error);
+                            error.into_response()
+                        }
                     }
                 }
             };
@@ -1263,6 +1395,116 @@ mod tests {
         let Delivery::New(_claimed) = receiver.receive(&headers, &other).await.unwrap() else {
             panic!("the lease ran out: new again");
         };
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_rejection_reaches_on_rejected_and_answers_do_not() {
+        let bank_key = signer(1);
+        let bank = FakeBank::new(&bank_key);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let hook_seen = Arc::clone(&seen);
+        let receiver = receiver_with(&bank, |b| {
+            b.max_body_bytes(256)
+                .on_rejected(move |error: &WebhookError| {
+                    hook_seen
+                        .lock()
+                        .unwrap()
+                        .push((variant(error), error.status().as_u16()));
+                })
+        });
+        assert!(format!("{receiver:?}").contains("on_rejected: true"));
+        let runs = AtomicUsize::new(0);
+        let body = paid();
+
+        // 401: no signature.
+        deliver(&receiver, &HeaderMap::new(), &body, &runs).await;
+        // 413.
+        let huge = vec![b' '; 300];
+        deliver(&receiver, &signed(&bank_key, &huge), &huge, &runs).await;
+        // 400: signed, but not an invoice.
+        let not_an_invoice = br#"{"invoiceId":""}"#;
+        let headers = signed(&bank_key, not_an_invoice);
+        deliver(&receiver, &headers, not_an_invoice, &runs).await;
+        // 503: the state is being processed by another delivery.
+        let headers = signed(&bank_key, &body);
+        let Delivery::New(pending) = receiver.receive(&headers, &body).await.unwrap() else {
+            panic!("new");
+        };
+        assert!(receiver.receive(&headers, &body).await.is_err());
+        pending.release().await.unwrap();
+        // 500: the handler failed.
+        let failed = receiver
+            .handle(&headers, &body, |_| async { Err("database down") })
+            .await;
+        assert!(failed.is_err());
+        // 200s are not rejections: a new state, then its duplicate.
+        for _ in 0..2 {
+            assert_eq!(
+                deliver(&receiver, &headers, &body, &runs).await,
+                StatusCode::OK
+            );
+        }
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                ("Signature", 401),
+                ("TooLarge", 413),
+                ("InvalidBody", 400),
+                ("InProgress", 503),
+                ("Handler", 500),
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn without_a_hook_a_rejection_is_only_logged() {
+        let bank_key = signer(1);
+        let bank = FakeBank::new(&bank_key);
+        let receiver = receiver(&bank);
+        assert!(format!("{receiver:?}").contains("on_rejected: false"));
+        let runs = AtomicUsize::new(0);
+        assert_eq!(
+            deliver(&receiver, &HeaderMap::new(), &paid(), &runs).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_undated_invoice_is_handled_once_per_body() {
+        let bank_key = signer(1);
+        let bank = FakeBank::new(&bank_key);
+        let receiver = receiver(&bank);
+        let runs = AtomicUsize::new(0);
+        let undated = |status: &str| {
+            format!(r#"{{"invoiceId":"p2_9ZgpZVsl3","status":"{status}","amount":4200,"ccy":980}}"#)
+                .into_bytes()
+        };
+        let success = undated("success");
+        let headers = signed(&bank_key, &success);
+        for _ in 0..2 {
+            assert_eq!(
+                deliver(&receiver, &headers, &success, &runs).await,
+                StatusCode::OK
+            );
+        }
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "two identical bodies: one claim"
+        );
+
+        let processing = undated("processing");
+        let headers = signed(&bank_key, &processing);
+        assert_eq!(
+            deliver(&receiver, &headers, &processing, &runs).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            2,
+            "another status: a claim of its own"
+        );
     }
 
     #[test]

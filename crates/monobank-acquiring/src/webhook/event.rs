@@ -4,8 +4,32 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use monobank_core::webhook::{DedupKey, InvalidBody};
+use sha2::{Digest as _, Sha256};
 
 use crate::invoice::Invoice;
+
+/// The SHA-256 of a webhook's body, kept in the [`Invoice`] that [`parse`] reads from
+/// it: the dedup key of a webhook without `modifiedDate` needs the bytes as sent, and
+/// only `parse` has them. `None` in an invoice read any other way.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BodyDigest(Option<[u8; 32]>);
+
+impl BodyDigest {
+    fn of(body: &[u8]) -> Self {
+        Self(Some(Sha256::digest(body).into()))
+    }
+}
+
+/// Always equal: the digest says which bytes an invoice came from, not what it is, so
+/// an invoice from a webhook equals the same invoice from
+/// [`Client::invoice_status`](crate::Client::invoice_status).
+impl PartialEq for BodyDigest {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for BodyDigest {}
 
 /// Reads a webhook's body: the invoice, in the same form as
 /// [`Client::invoice_status`](crate::Client::invoice_status) returns it.
@@ -29,9 +53,14 @@ use crate::invoice::Invoice;
 /// [`InvalidBody`] if the body is not JSON of an invoice, or its `invoiceId` is empty.
 /// It never quotes the body.
 pub fn parse(body: &[u8]) -> Result<Invoice, InvalidBody> {
-    let invoice: Invoice = serde_json::from_slice(body).map_err(InvalidBody::json)?;
+    let mut invoice: Invoice = serde_json::from_slice(body).map_err(InvalidBody::json)?;
     if invoice.invoice_id.as_str().trim().is_empty() {
         return Err(InvalidBody::new("invoiceId is empty"));
+    }
+    // Only when the state has no date to key on: hashing every body would cost a
+    // SHA-256 per webhook for a key that is never used.
+    if invoice.modified_date.is_none() {
+        invoice.body_digest = BodyDigest::of(body);
     }
     Ok(invoice)
 }
@@ -46,17 +75,32 @@ pub fn parse(body: &[u8]) -> Result<Invoice, InvalidBody> {
 /// can share one, and a refund changes `cancelList` and `finalAmount` while the date of
 /// the invoice may stay. A redelivery repeats the whole state, so it repeats the key.
 ///
-/// An invoice without `modifiedDate` has no key: it is always new and is never
-/// recorded. Taking `invoiceId` alone, as go-monobank-sdk does, would drop every later
-/// state of the invoice; a repeat is harmless when your handler orders states by
-/// `modifiedDate`, a lost `success` is not.
+/// A webhook without `modifiedDate` is keyed by `invoiceId|sha256:` and the
+/// lowercase hex SHA-256 of its body as it came (the bytes whose signature verified):
+/// a redelivery repeats the body byte for byte, so it repeats the key, and any other
+/// state (another `status`, amount or refund) has another body. Taking `invoiceId`
+/// alone, as go-monobank-sdk does, would drop every later state of the invoice. The
+/// digest is made by [`parse`] (and so by the [`Receiver`](super::Receiver)); an
+/// invoice without `modifiedDate` that did not come through `parse`, such as one from
+/// [`Client::invoice_status`](crate::Client::invoice_status) or from your own JSON, has
+/// no key: it is always new and is never recorded.
 impl DedupKey for Invoice {
     fn dedup_key(&self) -> Option<Cow<'_, str>> {
-        let modified = self.modified_date?;
         let id = self.invoice_id.as_str();
         if id.is_empty() {
             return None;
         }
+        let Some(modified) = self.modified_date else {
+            let digest = self.body_digest.0?;
+            let mut key = String::with_capacity(id.len() + 8 + 64);
+            key.push_str(id);
+            key.push_str("|sha256:");
+            for byte in digest {
+                // Writing to a `String` cannot fail.
+                let _ = write!(key, "{byte:02x}");
+            }
+            return Some(Cow::Owned(key));
+        };
         let mut key = String::with_capacity(id.len() + 64);
         // Writing to a `String` cannot fail.
         let _ = write!(key, "{id}|{modified}|{}|", self.status);
@@ -148,11 +192,30 @@ mod tests {
     }
 
     #[test]
-    fn no_modified_date_no_key() {
-        assert_eq!(
-            key(r#"{"invoiceId":"i","status":"success","amount":1,"ccy":980}"#),
-            None
+    fn no_modified_date_keys_by_the_body() {
+        let success = r#"{"invoiceId":"i","status":"success","amount":1,"ccy":980}"#;
+        let key_of_success = key(success).unwrap();
+        assert!(key_of_success.starts_with("i|sha256:"), "{key_of_success}");
+        assert_eq!(key_of_success.len(), "i|sha256:".len() + 64);
+        assert!(
+            key_of_success["i|sha256:".len()..]
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
         );
+        // A redelivery is the same bytes: the same key.
+        assert_eq!(key(success), Some(key_of_success.clone()));
+        // Another status is another state.
+        let processing = r#"{"invoiceId":"i","status":"processing","amount":1,"ccy":980}"#;
+        assert_ne!(key(processing).unwrap(), key_of_success);
+
+        // The same invoice read without `parse` has no body to key on.
+        let invoice: Invoice = serde_json::from_str(success).unwrap();
+        assert_eq!(invoice.dedup_key(), None);
+        // The digest is not part of the invoice's value or of its JSON.
+        let parsed = parse(success.as_bytes()).unwrap();
+        assert_eq!(parsed, invoice);
+        assert!(!serde_json::to_string(&parsed).unwrap().contains("digest"));
+        assert!(!format!("{parsed:?}").contains("digest"));
     }
 
     #[test]
