@@ -1,0 +1,733 @@
+//! Receiving Покупка частинами callbacks: the bank's POST to `result_callback` when the
+//! buyer accepts an order and when an order fails.
+//!
+//! 1. Make a [`Receiver`] with the store's [`Client`] when the app starts, and serve it
+//!    at an `https` URL of your own.
+//! 2. Give that URL as `result_callback` when you create an order
+//!    ([`CreateOrderRequest::result_callback`](crate::order::CreateOrderRequest::result_callback))
+//!    or a QR cart ([`QrCartRequest::new`](crate::qr::QrCartRequest::new)).
+//! 3. The bank POSTs `{"order_id", "state", "order_sub_state"}` signed with the store's
+//!    secret, in the `signature` header ([`Client::verify_callback`]). It does so only
+//!    when the buyer accepts (`IN_PROCESS/WAITING_FOR_STORE_CONFIRM`) and when an order
+//!    fails (`FAIL/*`); for a QR cart also `SUCCESS/ACTIVE`. Answer 200; the docs do
+//!    not say what the bank does with anything else.
+//!
+//! What to rely on:
+//!
+//! - **A callback is a hint, not proof.** The signature covers only the body, and the
+//!   bank sends the same body for the same state, so a captured callback can be posted
+//!   again, after a [`Deduper`] forgot it or the service restarted. Hand over goods only
+//!   on what the bank answers to [`Client::confirm_order`] or [`Client::order_state`],
+//!   or on your own records.
+//! - Callbacks do not come for every state: for the others, poll
+//!   [`Client::order_state`].
+//!
+//! The receiver takes the request's [`HeaderMap`] and its body as bytes, which every
+//! framework gives, and returns [`WebhookError`], whose
+//! [`status`](WebhookError::status) is the answer (with the `axum` feature it is an
+//! `IntoResponse`). It is `Clone + Send + Sync + 'static`.
+//!
+//! # axum
+//!
+//! The ready router (feature `axum`):
+//!
+#![cfg_attr(feature = "axum", doc = "```no_run")]
+#![cfg_attr(not(feature = "axum"), doc = "```ignore")]
+//! use monobank_installment::webhook::Receiver;
+//! use monobank_installment::{Client, OrderStateInfo};
+//!
+//! # fn run() -> Result<(), Box<dyn std::error::Error>> {
+//! let client = Client::new(std::env::var("MONOBANK_INSTALLMENT_STORE_ID")?,
+//!                          std::env::var("MONOBANK_INSTALLMENT_SECRET")?);
+//! let webhook = Receiver::new(client).into_router(|state: OrderStateInfo| async move {
+//!     if state.is_waiting_for_store_confirm() {
+//!         // Queue the order for `confirm_and_hand_over` (see `Client::receive_callback`).
+//!     }
+//!     Ok::<_, std::convert::Infallible>(())
+//! });
+//! let app = axum::Router::new().nest("/webhooks/monobank/installment", webhook);
+//! # let _ = app;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Or your own handler, with the receiver in the state:
+//!
+#![cfg_attr(feature = "axum", doc = "```no_run")]
+#![cfg_attr(not(feature = "axum"), doc = "```ignore")]
+//! use axum::body::Bytes;
+//! use axum::extract::{DefaultBodyLimit, State};
+//! use axum::http::{HeaderMap, StatusCode};
+//! use axum::routing::post;
+//! use monobank_installment::webhook::{Receiver, WebhookError};
+//! use monobank_installment::Client;
+//!
+//! async fn monobank(
+//!     State(receiver): State<Receiver>,
+//!     headers: HeaderMap,
+//!     body: Bytes,
+//! ) -> Result<StatusCode, WebhookError> {
+//!     // A task of its own: it finishes even if the bank hangs up and axum drops this
+//!     // handler. (A panic in it answers 500 here, but unlike `into_router` leaves the
+//!     // state claimed until the lease runs out.)
+//!     tokio::spawn(async move {
+//!         receiver
+//!             .handle(&headers, &body, |state| async move {
+//!                 println!("{} is {}", state.order_id, state.state);
+//!                 Ok::<_, std::convert::Infallible>(())
+//!             })
+//!             .await
+//!     })
+//!     .await
+//!     .map_err(WebhookError::handler)??;
+//!     Ok(StatusCode::OK)
+//! }
+//!
+//! let receiver = Receiver::new(Client::new("store id", "store secret"));
+//! let app: axum::Router = axum::Router::new()
+//!     .route("/webhooks/monobank/installment", post(monobank))
+//!     .layer(DefaultBodyLimit::max(monobank_installment::webhook::DEFAULT_MAX_BODY_BYTES))
+//!     .with_state(receiver);
+//! # let _ = app;
+//! ```
+//!
+//! # Laravel for Rust
+//!
+//! The `monobank-laravel` package does all of this: its `webhook::installment_routes`
+//! mounts `POST /webhooks/monobank/installment`, builds a [`Receiver`] from the store's
+//! client (exported there as `InstallmentReceiver`) and dispatches an
+//! `InstallmentCallback` event for each new state. By hand, give the receiver
+//! `request.headers()` and `request.content()`, the body as sent, in a task of its own.
+//!
+//! # Other frameworks, and your own receiver
+//!
+//! Give [`Receiver::handle`] or [`Receiver::receive`] the headers and the body bytes,
+//! in a task of their own (`tokio::spawn`), and answer 200 on `Ok` and
+//! [`WebhookError::status`] on `Err`. The pieces are public too:
+//! [`Client::receive_callback`] checks and reads a callback without a deduper,
+//! [`parse_callback`] reads the body; the deduper and the errors are re-exported here.
+
+use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::time::Duration;
+
+use monobank_core::Result;
+use monobank_core::webhook::{check_lease, claim, handle_with};
+
+use crate::client::Client;
+use crate::order::OrderStateInfo;
+
+pub use crate::callback::parse_callback;
+pub use http::HeaderMap;
+pub use monobank_core::SignatureError;
+pub use monobank_core::webhook::{
+    Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DedupKey, Deduper, Delivery,
+    InvalidBody, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending, WebhookError,
+};
+
+/// What [`ReceiverBuilder::on_rejected`] keeps.
+type RejectionHook = Arc<dyn Fn(&WebhookError) + Send + Sync + 'static>;
+
+/// Receives Покупка частинами callbacks: checks the size and the store's signature,
+/// reads the order state, filters the bank's redeliveries, and says what to answer.
+///
+/// The bank posts the state of an order to the `result_callback` given with
+/// [`CreateOrderRequest::result_callback`](crate::order::CreateOrderRequest::result_callback),
+/// signed with `signature` ([documentation](https://monobank.ua/api-docs/chast)). Give
+/// the receiver the request's headers and its body **as it came** (the bytes, not
+/// re-encoded JSON):
+///
+/// - **Recommended:** [`handle`](Self::handle), one call that runs your closure on a
+///   new state of an order; if the closure succeeds, the state is confirmed, and if it
+///   fails, the state is released and the answer is 500, so the bank's redelivery is
+///   processed. With the `axum` feature, `into_router` gives a ready axum router built
+///   on it.
+/// - [`receive`](Self::receive) returns a [`Pending`] state for you to process; then
+///   [`confirm`](Pending::confirm) it when that succeeded, or
+///   [`release`](Pending::release) it before answering with an error when it failed.
+///
+/// A new state is claimed in the deduper for a lease
+/// ([`dedup_lease`](ReceiverBuilder::dedup_lease), 30 s): a delivery of the same state
+/// while the lease holds is answered 503 ([`WebhookError::InProgress`]), and the bank
+/// tries again later. If the processing never ends (the process crashed, the request
+/// was dropped), the lease runs out and the bank's next attempt is processed: the state
+/// is not lost.
+///
+/// **Run `handle` and `receive` in a task of their own** (`tokio::spawn`, then await
+/// the handle), as `into_router` does. When the bank stops waiting for the answer, most
+/// frameworks drop the request's future, which stops your processing halfway; the state
+/// is then processed again on a later attempt, after the lease. A spawned task runs to
+/// the end whatever happens to the request.
+///
+/// Answer the bank with 200 when they succeed (a duplicate too), and with
+/// [`WebhookError::status`] when they fail. A GET to the same URL is answered 200 by
+/// `into_router`; the docs describe no such request, so it is only for checking the
+/// URL yourself.
+///
+/// **A callback is a hint, not proof.** Its signature covers only the body, so a
+/// captured callback can be posted again, also after the deduper forgot it. Before you
+/// hand over goods, ask the bank ([`Client::order_state`], or
+/// [`Client::confirm_order`]), or check your own records.
+///
+/// | Step | Fails with | Status |
+/// |---|---|---|
+/// | The body is at most [`max_body_bytes`](ReceiverBuilder::max_body_bytes) | [`WebhookError::TooLarge`] | 413 |
+/// | `signature` is there, is base64 of 32 bytes, and is the body's HMAC under the store's secret | [`WebhookError::Signature`] | 401 |
+/// | The client's secret is not empty (an empty one would let anyone sign) | [`WebhookError::Handler`] | 500 |
+/// | The body is an order state | [`WebhookError::InvalidBody`] | 400 |
+/// | No other delivery of the state is being processed ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
+/// | The deduper's store answers | [`WebhookError::Deduper`] | 503 |
+/// | Your handler (in `handle`) | [`WebhookError::Handler`] | 500 |
+///
+/// Every failure of `handle`, `receive` and `into_router` is logged as a `tracing`
+/// event with its variant and status only (no body, no order id, no error text):
+/// `debug` for what anyone on the internet can cause (401, 413, and a state in
+/// progress), `warn` for the rest (400, an empty secret, a failed deduper, a failed
+/// handler). To count or alert on them, give
+/// [`on_rejected`](ReceiverBuilder::on_rejected).
+///
+/// There is no bank key to fetch: the signature is checked with the store's own secret,
+/// so the receiver does no I/O and a forged request costs it one HMAC.
+///
+/// Redeliveries are recognised by the state of the order (see
+/// [`DedupKey for OrderStateInfo`](OrderStateInfo#impl-DedupKey-for-OrderStateInfo): the
+/// order id, the state and the sub-state), with a [`MemoryDeduper`] of the last 10 000
+/// states unless you give another [`Deduper`]. It forgets everything when the process
+/// restarts; then a redelivery is processed twice, and a callback someone captured can
+/// be replayed (callbacks carry no one-time token). In production use a persistent
+/// deduper shared by all instances, and make the handler safe to repeat.
+///
+/// Cheap to clone (an [`Arc`] inside); clones share the deduper. `Send + Sync +
+/// 'static`, needs no framework: make one when the app starts and put it into your
+/// framework's state. See the [module docs](self) for axum and Laravel for Rust.
+///
+/// ```no_run
+/// use monobank_installment::webhook::Receiver;
+/// use monobank_installment::{Client, OrderState};
+///
+/// # async fn run(headers: monobank_installment::webhook::HeaderMap, body: Vec<u8>) {
+/// let client = Client::new("store id", "store secret");
+/// let receiver = Receiver::new(client);
+///
+/// // In the POST handler of your framework:
+/// let result = receiver
+///     .handle(&headers, &body, |state| async move {
+///         if state.state == OrderState::Fail {
+///             println!("{} failed", state.order_id);
+///         }
+///         Ok::<_, std::io::Error>(())
+///     })
+///     .await;
+/// let status = match result {
+///     Ok(()) => 200,
+///     Err(error) => error.status().as_u16(),
+/// };
+/// # let _ = status;
+/// # }
+/// ```
+#[derive(Clone)]
+#[doc(alias = "result_callback")]
+#[doc(alias = "signature")]
+pub struct Receiver {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    client: Client,
+    dedup: Arc<dyn Deduper>,
+    lease: Duration,
+    max_body: usize,
+    on_rejected: Option<RejectionHook>,
+}
+
+impl fmt::Debug for Receiver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The client's secret is a `Secret` and prints as `***`.
+        f.debug_struct("Receiver")
+            .field("client", &self.inner.client)
+            .field("dedup_lease", &self.inner.lease)
+            .field("max_body_bytes", &self.inner.max_body)
+            .field("on_rejected", &self.inner.on_rejected.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Receiver {
+    /// A receiver with the defaults: callbacks checked with `client`'s store secret, a
+    /// [`MemoryDeduper`] with a 30 s lease, a body limit of 1 MiB. Does no I/O.
+    #[must_use]
+    pub fn new(client: Client) -> Self {
+        Self::from_builder(Self::builder(client))
+    }
+
+    /// A builder to change the defaults: the deduper and its lease, the body limit, a
+    /// hook for rejected callbacks.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use monobank_installment::Client;
+    /// use monobank_installment::webhook::{MemoryDeduper, Receiver};
+    ///
+    /// # fn run() -> monobank_installment::Result<()> {
+    /// let receiver = Receiver::builder(Client::new("store id", "store secret"))
+    ///     .deduper(Arc::new(MemoryDeduper::with_capacity(50_000)))
+    ///     .max_body_bytes(256 * 1024)
+    ///     .build()?;
+    /// # let _ = receiver;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn builder(client: Client) -> ReceiverBuilder {
+        ReceiverBuilder {
+            client,
+            dedup: None,
+            lease: DEFAULT_LEASE,
+            max_body: DEFAULT_MAX_BODY_BYTES,
+            on_rejected: None,
+        }
+    }
+
+    fn from_builder(builder: ReceiverBuilder) -> Self {
+        let dedup = builder
+            .dedup
+            .unwrap_or_else(|| Arc::new(MemoryDeduper::new()));
+        Self {
+            inner: Arc::new(Inner {
+                client: builder.client,
+                dedup,
+                lease: builder.lease,
+                max_body: builder.max_body,
+                on_rejected: builder.on_rejected,
+            }),
+        }
+    }
+
+    /// Checks a callback and runs `handler` on its state, once per state: the
+    /// recommended way to receive.
+    ///
+    /// `headers` and `body` are those of the bank's POST, the body as it came. Returns
+    /// `Ok` for a new state your handler processed (the state is then confirmed) and
+    /// for a redelivery of one already processed (the handler does not run): answer
+    /// both with 200. If the handler fails, the state is released and the result is
+    /// [`WebhookError::Handler`] (500), so the bank's redelivery runs the handler
+    /// again. A delivery that comes while another delivery of the state is being
+    /// handled gets [`WebhookError::InProgress`] (503). The handler runs inside the
+    /// request: answer quickly, put long work on a queue, and keep it well inside the
+    /// [lease](ReceiverBuilder::dedup_lease).
+    ///
+    /// **If the returned future is dropped after the state was claimed** (the bank
+    /// stopped waiting and the framework cancelled the request), the handler stops
+    /// halfway; the claim holds until its lease runs out, and the bank's next attempt
+    /// after that runs the handler again. Run the call in a task of its own, as below
+    /// and as `into_router` does, so it finishes. A panic in the handler is not caught
+    /// either; `into_router` releases the state then.
+    ///
+    /// # Errors
+    ///
+    /// [`WebhookError`]; its [`status`](WebhookError::status) is the answer. See the
+    /// table on [`Receiver`].
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank_installment::OrderStateInfo;
+    /// use monobank_installment::webhook::{HeaderMap, Receiver, WebhookError};
+    ///
+    /// # async fn queue(_: &OrderStateInfo) -> Result<(), std::io::Error> { Ok(()) }
+    /// async fn on_post(
+    ///     receiver: Receiver,
+    ///     headers: HeaderMap,
+    ///     body: Vec<u8>,
+    /// ) -> Result<(), WebhookError> {
+    ///     // A task of its own: it runs to the end even if this request is cancelled.
+    ///     // A panic in it leaves the state claimed until the lease runs out; see
+    ///     // `into_router` for releasing it at once.
+    ///     tokio::spawn(async move {
+    ///         receiver
+    ///             .handle(&headers, &body, |state| async move { queue(&state).await })
+    ///             .await
+    ///     })
+    ///     .await
+    ///     .map_err(WebhookError::handler)?
+    /// }
+    /// ```
+    pub async fn handle<F, Fut, E>(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        handler: F,
+    ) -> std::result::Result<(), WebhookError>
+    where
+        F: FnOnce(OrderStateInfo) -> Fut,
+        Fut: Future<Output = std::result::Result<(), E>>,
+        E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
+    {
+        let result: std::result::Result<(), WebhookError> = async {
+            let state = self.verified_state(headers, body)?;
+            handle_with(&*self.inner.dedup, state, self.inner.lease, handler).await
+        }
+        .await;
+        result.inspect_err(|error| self.rejected(error))
+    }
+
+    /// Checks a callback and returns its state, for full control over what follows.
+    /// Prefer [`handle`](Self::handle), which does the rest in one call.
+    ///
+    /// - [`Delivery::New`] holds a verified state as a [`Pending`]: the deduper has
+    ///   claimed it for the [lease](ReceiverBuilder::dedup_lease). When your processing
+    ///   succeeded, call [`pending.confirm()`](Pending::confirm), so later deliveries
+    ///   are duplicates; when it failed, call [`pending.release()`](Pending::release)
+    ///   before answering with an error, so the bank's redelivery is processed.
+    /// - [`Delivery::Duplicate`]: a redelivery of a state already processed.
+    ///
+    /// Answer both with 200. A `Pending` dropped without confirm or release is safe:
+    /// the claim holds until the lease runs out, deliveries until then are answered
+    /// 503, and the one after is processed again. Run `receive` and the processing in a
+    /// task of their own (`tokio::spawn`), so a request the framework drops does not
+    /// stop them halfway.
+    ///
+    /// # Errors
+    ///
+    /// [`WebhookError`]; its [`status`](WebhookError::status) is the answer. See the
+    /// table on [`Receiver`]. [`WebhookError::InProgress`] when another delivery of the
+    /// state holds its claim.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank_installment::OrderStateInfo;
+    /// use monobank_installment::webhook::{Delivery, HeaderMap, Receiver, WebhookError};
+    ///
+    /// # async fn save(_: &OrderStateInfo) -> Result<(), std::io::Error> { Ok(()) }
+    /// async fn on_post(
+    ///     receiver: &Receiver,
+    ///     headers: &HeaderMap,
+    ///     body: &[u8],
+    /// ) -> Result<(), WebhookError> {
+    ///     let pending = match receiver.receive(headers, body).await? {
+    ///         Delivery::New(pending) => pending,
+    ///         Delivery::Duplicate => return Ok(()), // already processed
+    ///     };
+    ///     if let Err(error) = save(pending.event()).await {
+    ///         pending.release().await?;
+    ///         return Err(WebhookError::handler(error));
+    ///     }
+    ///     // Saved: answer 200. A deduper that cannot record it now is logged, and
+    ///     // there is nothing else to do (see `Pending::confirm`).
+    ///     pending.confirm().await;
+    ///     Ok(())
+    /// }
+    /// ```
+    pub async fn receive(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> std::result::Result<Delivery<Pending<OrderStateInfo>>, WebhookError> {
+        let result: std::result::Result<_, WebhookError> = async {
+            let state = self.verified_state(headers, body)?;
+            claim(Arc::clone(&self.inner.dedup), state, self.inner.lease).await
+        }
+        .await;
+        result.inspect_err(|error| self.rejected(error))
+    }
+
+    /// Logs a failure by its variant and status, and gives it to the `on_rejected`
+    /// hook. Never the error's text: a handler's or a deduper's error may quote data.
+    fn rejected(&self, error: &WebhookError) {
+        let status = error.status().as_u16();
+        match error {
+            // What anyone who knows the URL can cause: a flood of them at `warn` would
+            // bury everything else in the log.
+            WebhookError::Signature(_) | WebhookError::TooLarge { .. } | WebhookError::InProgress => {
+                tracing::debug!(
+                    variant = variant(error),
+                    status,
+                    "monobank: an installment callback was rejected"
+                );
+            }
+            _ => tracing::warn!(
+                variant = variant(error),
+                status,
+                "monobank: an installment callback was rejected"
+            ),
+        }
+        if let Some(hook) = &self.inner.on_rejected {
+            // A panicking hook must not change the answer: uncaught, it would turn a
+            // 401 into a dropped connection, and in `into_router` come back as a
+            // handler failure that calls the hook a second time.
+            if catch_unwind(AssertUnwindSafe(|| hook(error))).is_err() {
+                tracing::warn!(
+                    variant = variant(error),
+                    status,
+                    "monobank: the on_rejected hook panicked; the answer is unchanged"
+                );
+            }
+        }
+    }
+
+    /// Size, signature and parsing: everything but the deduper.
+    fn verified_state(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> std::result::Result<OrderStateInfo, WebhookError> {
+        self.inner
+            .client
+            .receive_callback_within(headers, body, self.inner.max_body)
+    }
+}
+
+/// The name of `error`'s variant, for the log.
+fn variant(error: &WebhookError) -> &'static str {
+    match error {
+        WebhookError::Signature(_) => "Signature",
+        WebhookError::InvalidBody(_) => "InvalidBody",
+        WebhookError::TooLarge { .. } => "TooLarge",
+        WebhookError::KeyUnavailable(_) => "KeyUnavailable",
+        WebhookError::InProgress => "InProgress",
+        WebhookError::Deduper(_) => "Deduper",
+        WebhookError::ShuttingDown => "ShuttingDown",
+        WebhookError::Handler(_) => "Handler",
+        _ => "other",
+    }
+}
+
+/// Changes the defaults of a [`Receiver`]; made by [`Receiver::builder`].
+#[must_use]
+pub struct ReceiverBuilder {
+    client: Client,
+    dedup: Option<Arc<dyn Deduper>>,
+    lease: Duration,
+    max_body: usize,
+    on_rejected: Option<RejectionHook>,
+}
+
+impl fmt::Debug for ReceiverBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The client's secret is a `Secret` and prints as `***`.
+        f.debug_struct("ReceiverBuilder")
+            .field("client", &self.client)
+            .field("dedup_lease", &self.lease)
+            .field("max_body_bytes", &self.max_body)
+            .field("on_rejected", &self.on_rejected.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ReceiverBuilder {
+    /// Where redeliveries are remembered. Default: a [`MemoryDeduper`] of the last
+    /// 10 000 states, lost when the process restarts.
+    ///
+    /// How long a state is remembered is the deduper's choice: it must outlast the
+    /// bank's attempts, whose timing the docs do not give, so keep keys for a day or
+    /// more. In production, and with several instances of the service, give one over a
+    /// store they share. To keep a handle to it, pass an [`Arc`] (it implements
+    /// [`Deduper`] too).
+    pub fn deduper(mut self, deduper: impl Deduper + 'static) -> Self {
+        self.dedup = Some(Arc::new(deduper));
+        self
+    }
+
+    /// How long a new state is claimed while it is processed: from 1 to 59 s
+    /// ([`MIN_LEASE`] to [`MAX_LEASE`]), checked by [`build`](Self::build). Default:
+    /// [`DEFAULT_LEASE`] (30 s).
+    ///
+    /// While the lease holds, another delivery of the state is answered 503
+    /// ([`WebhookError::InProgress`]). When processing ends, the state is confirmed or
+    /// released; if it never ends (a crash, a dropped request), the lease runs out and
+    /// the next delivery is processed. Keep it longer than your handler takes. Under
+    /// 1 s, a store's expiry (Redis `PX`) cannot hold it.
+    #[doc(alias = "lease")]
+    pub fn dedup_lease(mut self, lease: Duration) -> Self {
+        self.lease = lease;
+        self
+    }
+
+    /// The largest body accepted, in bytes. Default: [`DEFAULT_MAX_BODY_BYTES`]
+    /// (1 MiB); a callback is a hundred bytes.
+    ///
+    /// Set the same limit in your framework, so a larger body is refused while it is
+    /// read rather than after; `Receiver::into_router` (feature `axum`) does.
+    ///
+    /// A body over the limit is logged at `debug` only (anyone can send one), so a
+    /// limit set too small shows up only through [`on_rejected`](Self::on_rejected) or
+    /// `debug` logs.
+    pub fn max_body_bytes(mut self, max: usize) -> Self {
+        self.max_body = max;
+        self
+    }
+
+    /// Calls `hook` with every failure of [`handle`](Receiver::handle),
+    /// [`receive`](Receiver::receive) and `into_router` (feature `axum`; a body over
+    /// the limit, refused while axum reads it, included), before it is answered: to
+    /// count them in your metrics or to alert on them. Unset by default; the failures
+    /// are logged either way (see [`Receiver`]).
+    ///
+    /// [`WebhookError::status`] gives the answer, and matching the variant tells what
+    /// went wrong: a stream of [`WebhookError::Signature`] is someone else posting to
+    /// the URL. Its `Display` is safe to log as long as your handler's and your
+    /// deduper's errors are; the body is never in it.
+    ///
+    /// The hook runs inside the request, on the task that handles it, once per
+    /// failure: keep it quick and do not block in it. A panic in it is caught and
+    /// logged as a `warn` (without its message), and the answer stays what it was.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::{AtomicU64, Ordering};
+    ///
+    /// use monobank_installment::Client;
+    /// use monobank_installment::webhook::{Receiver, WebhookError};
+    ///
+    /// # fn run() -> monobank_installment::Result<()> {
+    /// let forged = Arc::new(AtomicU64::new(0));
+    /// let counter = Arc::clone(&forged);
+    /// let receiver = Receiver::builder(Client::new("store id", "store secret"))
+    ///     .on_rejected(move |error: &WebhookError| {
+    ///         if matches!(error, WebhookError::Signature(_)) {
+    ///             counter.fetch_add(1, Ordering::Relaxed);
+    ///         }
+    ///     })
+    ///     .build()?;
+    /// # let _ = receiver;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn on_rejected(mut self, hook: impl Fn(&WebhookError) + Send + Sync + 'static) -> Self {
+        self.on_rejected = Some(Arc::new(hook));
+        self
+    }
+
+    /// Makes the receiver. Does no I/O.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`](monobank_core::Error::InvalidRequest) if
+    /// [`dedup_lease`](Self::dedup_lease) is outside 1 to 59 s, with a message that
+    /// names the range and why.
+    pub fn build(self) -> Result<Receiver> {
+        check_lease(self.lease)?;
+        Ok(Receiver::from_builder(self))
+    }
+}
+
+#[cfg(feature = "axum")]
+mod with_axum {
+    use axum::Router;
+    use axum::body::Bytes;
+    use axum::extract::DefaultBodyLimit;
+    use axum::extract::rejection::BytesRejection;
+    use axum::response::IntoResponse as _;
+    use axum::routing::get;
+    use http::{HeaderMap, StatusCode};
+
+    use super::{Receiver, WebhookError};
+    use crate::order::OrderStateInfo;
+
+    type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
+
+    impl Receiver {
+        /// A ready [`axum::Router`] for the callback URL: GET answers 200, POST runs
+        /// [`handle`](Self::handle) with `handler`.
+        ///
+        /// The route is `/`: mount it where `result_callback` points with
+        /// [`Router::nest`]. Bodies over
+        /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused with
+        /// 413 while they are read. A handler error answers 500 and the state is
+        /// released, so the bank delivers it again; other failures answer
+        /// [`WebhookError::status`] with a short fixed text (503 for a delivery of a
+        /// state another one is processing). Other methods get 405.
+        /// `nest("/webhooks/monobank/installment", ..)` answers that path but not the
+        /// path with a trailing slash, so give `result_callback` without one.
+        ///
+        /// Each POST runs in a task of its own (`tokio::spawn`), so the handler
+        /// finishes even when the bank stops waiting and axum drops the request, and is
+        /// not stopped halfway. If the handler panics, the answer is 500 and the state
+        /// is released, so the redelivery runs it again.
+        ///
+        /// Every failure (a body over the limit included) is logged with its variant
+        /// and status, and given to
+        /// [`on_rejected`](super::ReceiverBuilder::on_rejected) if set. Other failures
+        /// to read the body, such as a client that disconnects halfway, are answered as
+        /// axum answers them and not reported.
+        ///
+        /// Needs the `axum` feature.
+        ///
+        /// ```no_run
+        /// use monobank_installment::webhook::Receiver;
+        /// use monobank_installment::{Client, OrderStateInfo};
+        ///
+        /// # fn run() -> Result<(), Box<dyn std::error::Error>> {
+        /// let client = Client::new(
+        ///     std::env::var("MONOBANK_INSTALLMENT_STORE_ID")?,
+        ///     std::env::var("MONOBANK_INSTALLMENT_SECRET")?,
+        /// );
+        /// let webhook = Receiver::new(client).into_router(|state: OrderStateInfo| async move {
+        ///     println!("{} is {}", state.order_id, state.state);
+        ///     Ok::<_, std::convert::Infallible>(())
+        /// });
+        /// let app = axum::Router::new().nest("/webhooks/monobank/installment", webhook);
+        /// # let _ = app;
+        /// # Ok(())
+        /// # }
+        /// ```
+        pub fn into_router<F, Fut, E>(self, handler: F) -> Router
+        where
+            F: Fn(OrderStateInfo) -> Fut + Clone + Send + Sync + 'static,
+            Fut: Future<Output = Result<(), E>> + Send + 'static,
+            E: Into<BoxError> + Send + 'static,
+        {
+            let limit = self.inner.max_body;
+            let post = move |headers: HeaderMap, body: Result<Bytes, BytesRejection>| {
+                let receiver = self.clone();
+                let handler = handler.clone();
+                async move {
+                    let body = match body {
+                        Ok(body) => body,
+                        // `DefaultBodyLimit` refuses it before `handle` sees it; it is
+                        // reported here, so the hook sees every failure.
+                        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                            let error = WebhookError::TooLarge { limit };
+                            receiver.rejected(&error);
+                            return error.into_response();
+                        }
+                        Err(rejection) => return rejection.into_response(),
+                    };
+                    let reporter = receiver.clone();
+                    // A task of its own: axum dropping the request does not stop it.
+                    let task = tokio::spawn(async move {
+                        // The handler runs in a task of its own too, from the call that
+                        // makes its future: a panic there or while it runs comes back
+                        // as a `JoinError`, a handler error, so `handle` releases the
+                        // claim by its token, as for any failure.
+                        let handler = move |state| async move {
+                            match tokio::spawn(async move { handler(state).await }).await {
+                                Ok(result) => result.map_err(Into::into),
+                                Err(join_error) => Err(BoxError::from(join_error)),
+                            }
+                        };
+                        receiver.handle(&headers, &body, handler).await
+                    });
+                    match task.await {
+                        // `handle` has reported its own failures.
+                        Ok(result) => result.map_or_else(WebhookError::into_response, |()| {
+                            StatusCode::OK.into_response()
+                        }),
+                        // Only a panic outside the handler gets here (the handler's own
+                        // comes back above); the claim then runs out with its lease.
+                        Err(join_error) => {
+                            let error = WebhookError::handler(join_error);
+                            reporter.rejected(&error);
+                            error.into_response()
+                        }
+                    }
+                }
+            };
+            Router::new()
+                .route("/", get(async || StatusCode::OK).post(post))
+                .layer(DefaultBodyLimit::max(limit))
+        }
+    }
+}

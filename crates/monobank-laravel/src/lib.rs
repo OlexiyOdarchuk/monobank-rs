@@ -89,8 +89,6 @@
 
 mod config;
 mod events;
-#[cfg(feature = "installment")]
-mod installment;
 mod provider;
 pub mod webhook;
 
@@ -101,8 +99,13 @@ pub use events::AcquiringWebhook;
 pub use events::InstallmentCallback;
 #[cfg(feature = "personal")]
 pub use events::PersonalWebhook;
+/// The installment callback receiver the provider registers as a singleton: checks the
+/// callback with the store's secret and runs the handler once per state. The type is
+/// `monobank::installment::webhook::Receiver`, exported here under a name that says which
+/// API it is for. To share its deduper between instances, register
+/// `Receiver::builder(client).deduper(..).build()?` in `with_services`.
 #[cfg(feature = "installment")]
-pub use installment::InstallmentReceiver;
+pub use monobank::installment::webhook::Receiver as InstallmentReceiver;
 pub use monobank;
 pub use provider::{BANK_ERROR_STATUS, MonobankServiceProvider};
 pub use webhook::routes as webhooks;

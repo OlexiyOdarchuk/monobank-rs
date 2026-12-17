@@ -16,6 +16,9 @@ rustls = ["monobank-core/rustls"]
 native-tls = ["monobank-core/native-tls"]
 # `configure_reqwest_0_13` on the client builders: adjust the reqwest 0.13 client.
 reqwest-0_13 = ["monobank-core/reqwest-0_13"]
+# `Receiver::into_router` and `impl IntoResponse for WebhookError`. Each POST runs in
+# `tokio::spawn`, hence `tokio/rt`.
+axum = ["dep:axum", "monobank-core/axum", "dep:tokio", "tokio/rt"]
 
 [dependencies]
 monobank-core = { workspace = true }
@@ -30,11 +33,18 @@ bytes = { workspace = true }
 base64 = { workspace = true }
 hmac = { workspace = true }
 sha2 = { workspace = true }
+tracing = { workspace = true }
+# Only for the router's spawned tasks (feature `axum`).
+tokio = { workspace = true, optional = true }
+axum = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util", "net"] }
 wiremock = { workspace = true }
 proptest = { workspace = true }
+# An HTTP client and a real server for the tests of the webhook router.
+reqwest = { workspace = true }
+axum = { workspace = true, features = ["tokio", "http1"] }
 
 [lints]
 workspace = true

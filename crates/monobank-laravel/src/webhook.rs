@@ -124,7 +124,9 @@
 //! Redeliveries are recognised by the receivers' [`MemoryDeduper`](monobank::webhook::MemoryDeduper):
 //! per process and lost on restart, so after a deploy a redelivery can run the listeners
 //! a second time. Make listeners safe to repeat, or replace the receivers with ones that
-//! share a deduper.
+//! share a deduper (`Receiver::builder(client).deduper(..).build()?`, registered in
+//! `with_services`; installment's receiver is `monobank::installment::webhook::Receiver`,
+//! also exported as [`InstallmentReceiver`](crate::InstallmentReceiver)).
 
 #[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
 use laravel::OrAbort;
@@ -409,7 +411,8 @@ pub async fn acquiring(
 }
 
 /// `POST` of the installment callback: checks it with the
-/// [`InstallmentReceiver`](crate::InstallmentReceiver) singleton and dispatches
+/// `monobank::installment::webhook::Receiver` singleton
+/// ([`InstallmentReceiver`](crate::InstallmentReceiver)) and dispatches
 /// [`InstallmentCallback`](crate::InstallmentCallback).
 ///
 /// # Errors

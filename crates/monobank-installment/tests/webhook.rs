@@ -1,0 +1,685 @@
+//! The callback receiver: signature, size, redeliveries, a failed handler, and the axum
+//! router over a real socket. There is no bank to fake: the store's own secret signs
+//! the callbacks, so the receiver makes no request.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"
+)]
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use hmac::{Hmac, Mac};
+use monobank_installment::webhook::{
+    Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, Deduper, Delivery, HeaderMap,
+    MemoryDeduper, Receiver, WebhookError,
+};
+use monobank_installment::{BoxFuture, Client, OrderState, OrderStateInfo, OrderSubState, Result};
+use sha2::Sha256;
+
+const STORE_ID: &str = "test_store_with_confirm";
+/// The sandbox's public secret, also the one in `src/callback.rs`'s vector.
+const SECRET: &str = "secret_98765432--123-123";
+const ORDER_ID: &str = "fa4a8249-336e-4e6d-9b85-79bc8be62377";
+
+fn client() -> Client {
+    Client::new(STORE_ID, SECRET)
+}
+
+fn receiver() -> Receiver {
+    Receiver::new(client())
+}
+
+fn body(state: &str, sub_state: &str) -> String {
+    format!(r#"{{"order_id":"{ORDER_ID}","state":"{state}","order_sub_state":"{sub_state}"}}"#)
+}
+
+/// What the bank sends when the buyer accepts.
+fn accepted() -> String {
+    body("IN_PROCESS", "WAITING_FOR_STORE_CONFIRM")
+}
+
+/// What it sends when the order fails.
+fn failed() -> String {
+    body("FAIL", "CONFIRM_TIME_EXPIRED")
+}
+
+fn signature(secret: &str, body: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(body.as_bytes());
+    STANDARD.encode(mac.finalize().into_bytes())
+}
+
+fn signed(body: &str) -> HeaderMap {
+    with_signature(&signature(SECRET, body))
+}
+
+fn with_signature(value: &str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert("signature", value.parse().unwrap());
+    headers
+}
+
+/// Handles a delivery with a handler that counts its runs; the status answered.
+async fn deliver(receiver: &Receiver, headers: &HeaderMap, body: &str, runs: &AtomicUsize) -> u16 {
+    let result = receiver
+        .handle(headers, body.as_bytes(), |state: OrderStateInfo| async move {
+            assert_eq!(state.order_id.as_str(), ORDER_ID);
+            runs.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .await;
+    match result {
+        Ok(()) => 200,
+        Err(error) => error.status().as_u16(),
+    }
+}
+
+#[test]
+fn is_clone_send_sync_static_and_hides_the_secret() {
+    fn assert_traits<T: Clone + Send + Sync + 'static>() {}
+    assert_traits::<Receiver>();
+    let builder = Receiver::builder(Client::new(STORE_ID, "very-secret-store-key"));
+    assert!(!format!("{builder:?}").contains("very-secret-store-key"));
+    let receiver = builder.build().unwrap();
+    let debug = format!("{receiver:?}");
+    assert!(!debug.contains("very-secret-store-key"), "{debug}");
+    assert!(debug.contains("on_rejected: false"), "{debug}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_signed_callback_runs_the_handler_once_and_a_repeat_is_a_duplicate() {
+    let receiver = receiver();
+    let runs = AtomicUsize::new(0);
+    let accepted = accepted();
+    let headers = signed(&accepted);
+    assert_eq!(deliver(&receiver, &headers, &accepted, &runs).await, 200);
+    assert_eq!(deliver(&receiver, &headers, &accepted, &runs).await, 200);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    // Another state of the same order is new.
+    let failed = failed();
+    assert_eq!(
+        deliver(&receiver, &signed(&failed), &failed, &runs).await,
+        200
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn the_handler_gets_the_state_the_bank_sent() {
+    let receiver = receiver();
+    let accepted = accepted();
+    let seen = Mutex::new(None);
+    receiver
+        .handle(&signed(&accepted), accepted.as_bytes(), |state| {
+            *seen.lock().unwrap() = Some(state);
+            async { Ok::<_, std::convert::Infallible>(()) }
+        })
+        .await
+        .unwrap();
+    let state = seen.lock().unwrap().take().unwrap();
+    assert_eq!(state.order_id.as_str(), ORDER_ID);
+    assert_eq!(state.state, OrderState::InProcess);
+    assert_eq!(
+        state.order_sub_state,
+        Some(OrderSubState::WaitingForStoreConfirm)
+    );
+}
+
+#[tokio::test]
+async fn forged_and_broken_callbacks_never_reach_the_handler() {
+    let receiver = receiver();
+    let runs = AtomicUsize::new(0);
+    let accepted = accepted();
+    let genuine = signature(SECRET, &accepted);
+
+    // 401: no signature, one that is not base64 of 32 bytes (also an empty one, and
+    // one that is not text), another body's, and another secret's.
+    let mut binary = HeaderMap::new();
+    binary.insert("signature", http::HeaderValue::from_bytes(b"\xff\xfe").unwrap());
+    let other_body = signature(SECRET, &failed());
+    let other_secret = signature("another secret", &accepted);
+    let forged = [
+        HeaderMap::new(),
+        with_signature(""),
+        with_signature("not base64!"),
+        with_signature(&genuine[..43]),
+        binary,
+        with_signature(&other_body),
+        with_signature(&other_secret),
+    ];
+    for headers in &forged {
+        assert_eq!(deliver(&receiver, headers, &accepted, &runs).await, 401);
+    }
+    // A genuine signature of another body does not cover this one.
+    let tampered = body("SUCCESS", "ACTIVE");
+    assert_eq!(deliver(&receiver, &signed(&accepted), &tampered, &runs).await, 401);
+
+    // 400: signed, but not an order state. 500: a client with an empty secret, which
+    // would let anyone sign.
+    let hello = r#"{"hello":"world"}"#;
+    assert_eq!(deliver(&receiver, &signed(hello), hello, &runs).await, 400);
+    let empty = Receiver::new(Client::new(STORE_ID, ""));
+    assert_eq!(
+        deliver(&empty, &with_signature(&signature("", &accepted)), &accepted, &runs).await,
+        500
+    );
+
+    assert_eq!(runs.load(Ordering::SeqCst), 0, "no handler ran");
+    // The failed deliveries recorded nothing: the genuine one is new.
+    assert_eq!(deliver(&receiver, &signed(&accepted), &accepted, &runs).await, 200);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn the_body_limit_is_checked_before_the_signature() {
+    let receiver = receiver();
+    let runs = AtomicUsize::new(0);
+    let accepted = accepted();
+
+    // Over 1 MiB: 413 though the signature is genuine; at exactly 1 MiB it is read (and
+    // refused for its signature, which does not cover the padding).
+    let over = format!("{accepted}{}", " ".repeat(DEFAULT_MAX_BODY_BYTES));
+    assert_eq!(deliver(&receiver, &signed(&over), &over, &runs).await, 413);
+    let exact = format!(
+        "{accepted}{}",
+        " ".repeat(DEFAULT_MAX_BODY_BYTES - accepted.len())
+    );
+    assert_eq!(exact.len(), DEFAULT_MAX_BODY_BYTES);
+    assert_eq!(deliver(&receiver, &signed(&accepted), &exact, &runs).await, 401);
+    // A signed body of exactly 1 MiB is within the limit: JSON allows the whitespace.
+    assert_eq!(deliver(&receiver, &signed(&exact), &exact, &runs).await, 200);
+
+    // Your own limit.
+    let small = Receiver::builder(client()).max_body_bytes(64).build().unwrap();
+    assert!(accepted.len() > 64);
+    assert_eq!(deliver(&small, &signed(&accepted), &accepted, &runs).await, 413);
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "only the exact one ran");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_handler_is_500_and_the_redelivery_runs_it_again() {
+    let receiver = receiver();
+    let accepted = accepted();
+    let headers = signed(&accepted);
+    let error = receiver
+        .handle(&headers, accepted.as_bytes(), |_| async {
+            Err("database down")
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WebhookError::Handler(_)), "{error:?}");
+    assert_eq!(error.status().as_u16(), 500);
+
+    // The claim was released: nothing waits for the lease, and the redelivery runs.
+    let runs = AtomicUsize::new(0);
+    assert_eq!(deliver(&receiver, &headers, &accepted, &runs).await, 200);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    // Now it is done.
+    assert_eq!(deliver(&receiver, &headers, &accepted, &runs).await, 200);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn receive_claims_until_confirm_or_release_or_the_lease_ends() {
+    let receiver = receiver();
+    let accepted = accepted();
+    let headers = signed(&accepted);
+    let Delivery::New(pending) = receiver
+        .receive(&headers, accepted.as_bytes())
+        .await
+        .unwrap()
+    else {
+        panic!("a first delivery is new");
+    };
+    assert_eq!(pending.event().state, OrderState::InProcess);
+
+    // Before confirm: another delivery is in progress, 503, not a duplicate.
+    let error = receiver
+        .receive(&headers, accepted.as_bytes())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WebhookError::InProgress), "{error:?}");
+    assert_eq!(error.status().as_u16(), 503);
+
+    // Released: the next delivery is new again.
+    pending.release().await.unwrap();
+    let Delivery::New(pending) = receiver
+        .receive(&headers, accepted.as_bytes())
+        .await
+        .unwrap()
+    else {
+        panic!("a released state is new again");
+    };
+    pending.confirm().await;
+    assert!(
+        receiver
+            .receive(&headers, accepted.as_bytes())
+            .await
+            .unwrap()
+            .is_duplicate()
+    );
+
+    // Dropped without either: 503 while the lease holds, new after it.
+    let failed = failed();
+    let headers = signed(&failed);
+    let Delivery::New(claimed) = receiver.receive(&headers, failed.as_bytes()).await.unwrap()
+    else {
+        panic!("new");
+    };
+    drop(claimed);
+    tokio::time::advance(DEFAULT_LEASE - Duration::from_millis(1)).await;
+    assert!(matches!(
+        receiver.receive(&headers, failed.as_bytes()).await,
+        Err(WebhookError::InProgress)
+    ));
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let Delivery::New(_claimed) = receiver.receive(&headers, failed.as_bytes()).await.unwrap()
+    else {
+        panic!("the lease ran out: new again");
+    };
+}
+
+/// A deduper whose store is down.
+struct DownDeduper;
+
+impl Deduper for DownDeduper {
+    fn claim<'a>(&'a self, _: &'a str, _: Duration) -> BoxFuture<'a, Result<Claim>> {
+        Box::pin(async { Err(monobank_installment::InvalidRequest::new("the store is down").into()) })
+    }
+
+    fn confirm<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn release<'a>(&'a self, _: &'a str, _: &'a ClaimToken) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn a_deduper_that_fails_is_503_and_the_handler_does_not_run() {
+    let receiver = Receiver::builder(client())
+        .deduper(DownDeduper)
+        .build()
+        .unwrap();
+    let runs = AtomicUsize::new(0);
+    let accepted = accepted();
+    assert_eq!(deliver(&receiver, &signed(&accepted), &accepted, &runs).await, 503);
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_deduper_of_your_own_is_shared_by_receivers() {
+    let shared = Arc::new(MemoryDeduper::new());
+    let first = Receiver::builder(client())
+        .deduper(Arc::clone(&shared))
+        .build()
+        .unwrap();
+    let second = Receiver::builder(client()).deduper(shared).build().unwrap();
+    let runs = AtomicUsize::new(0);
+    let accepted = accepted();
+    let headers = signed(&accepted);
+    assert_eq!(deliver(&first, &headers, &accepted, &runs).await, 200);
+    assert_eq!(deliver(&second, &headers, &accepted, &runs).await, 200);
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "the second saw the first's record");
+}
+
+#[tokio::test]
+async fn every_rejection_reaches_on_rejected_and_answers_do_not() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let hook_seen = Arc::clone(&seen);
+    let receiver = Receiver::builder(client())
+        .max_body_bytes(256)
+        .on_rejected(move |error: &WebhookError| {
+            let kind = match error {
+                WebhookError::Signature(_) => "Signature",
+                WebhookError::TooLarge { .. } => "TooLarge",
+                WebhookError::InvalidBody(_) => "InvalidBody",
+                WebhookError::InProgress => "InProgress",
+                WebhookError::Handler(_) => "Handler",
+                _ => "other",
+            };
+            hook_seen
+                .lock()
+                .unwrap()
+                .push((kind, error.status().as_u16()));
+        })
+        .build()
+        .unwrap();
+    assert!(format!("{receiver:?}").contains("on_rejected: true"));
+    let runs = AtomicUsize::new(0);
+    let accepted = accepted();
+
+    // 401: no signature.
+    deliver(&receiver, &HeaderMap::new(), &accepted, &runs).await;
+    // 413.
+    let huge = " ".repeat(300);
+    deliver(&receiver, &signed(&huge), &huge, &runs).await;
+    // 400: signed, but not an order state.
+    let hello = r#"{"hello":"world"}"#;
+    deliver(&receiver, &signed(hello), hello, &runs).await;
+    // 503: the state is being processed by another delivery.
+    let headers = signed(&accepted);
+    let Delivery::New(pending) = receiver
+        .receive(&headers, accepted.as_bytes())
+        .await
+        .unwrap()
+    else {
+        panic!("new");
+    };
+    assert!(receiver.receive(&headers, accepted.as_bytes()).await.is_err());
+    pending.release().await.unwrap();
+    // 500: the handler failed.
+    let error = receiver
+        .handle(&headers, accepted.as_bytes(), |_| async {
+            Err("database down")
+        })
+        .await;
+    assert!(error.is_err());
+    // 200s are not rejections: a new state, then its duplicate.
+    for _ in 0..2 {
+        assert_eq!(deliver(&receiver, &headers, &accepted, &runs).await, 200);
+    }
+
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            ("Signature", 401),
+            ("TooLarge", 413),
+            ("InvalidBody", 400),
+            ("InProgress", 503),
+            ("Handler", 500),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_panicking_hook_keeps_the_answer_and_runs_once() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let hook_calls = Arc::clone(&calls);
+    let receiver = Receiver::builder(client())
+        .on_rejected(move |_: &WebhookError| {
+            hook_calls.fetch_add(1, Ordering::SeqCst);
+            panic!("the hook failed");
+        })
+        .build()
+        .unwrap();
+    let runs = AtomicUsize::new(0);
+    assert_eq!(
+        deliver(&receiver, &HeaderMap::new(), &accepted(), &runs).await,
+        401
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn build_checks_the_lease() {
+    let builder = || Receiver::builder(client());
+    assert!(builder().build().is_ok());
+    for lease in [
+        Duration::ZERO,
+        Duration::from_millis(999),
+        Duration::from_secs(60),
+    ] {
+        assert!(builder().dedup_lease(lease).build().is_err(), "{lease:?}");
+    }
+    for lease in [Duration::from_secs(1), Duration::from_secs(59)] {
+        assert!(builder().dedup_lease(lease).build().is_ok(), "{lease:?}");
+    }
+}
+
+#[cfg(feature = "axum")]
+mod router {
+    use axum::Router;
+    use http::StatusCode;
+
+    use super::*;
+
+    async fn serve(router: Router) -> String {
+        let app = Router::new().nest("/monobank/installment", router);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{address}/monobank/installment")
+    }
+
+    #[tokio::test]
+    async fn the_router_answers_the_bank() {
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&started);
+        let rejected = Arc::new(Mutex::new(Vec::new()));
+        let hook = Arc::clone(&rejected);
+        let router = Receiver::builder(client())
+            .max_body_bytes(4096)
+            .on_rejected(move |error: &WebhookError| {
+                hook.lock().unwrap().push(error.status().as_u16());
+            })
+            .build()
+            .unwrap()
+            .into_router(move |state: OrderStateInfo| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    if state.state == OrderState::Fail {
+                        return Err("handler failed");
+                    }
+                    seen.lock().unwrap().push(state.state);
+                    Ok(())
+                }
+            });
+        let url = serve(router).await;
+        let http = reqwest::Client::new();
+
+        // A GET needs no signature and gets 200.
+        let ping = http.get(&url).send().await.unwrap();
+        assert_eq!(ping.status(), StatusCode::OK);
+
+        let post = |body: String, headers: HeaderMap| {
+            http.post(&url).headers(headers).body(body).send()
+        };
+        let accepted = accepted();
+        for _ in 0..2 {
+            let ok = post(accepted.clone(), signed(&accepted)).await.unwrap();
+            assert_eq!(ok.status(), StatusCode::OK);
+        }
+        assert_eq!(*started.lock().unwrap(), vec![OrderState::InProcess]);
+
+        // Forged: the same body with another body's signature.
+        let forged = post(body("SUCCESS", "ACTIVE"), signed(&accepted))
+            .await
+            .unwrap();
+        assert_eq!(forged.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(forged.text().await.unwrap(), "invalid signature");
+
+        let failing = failed();
+        let handler_failed = post(failing.clone(), signed(&failing)).await.unwrap();
+        assert_eq!(handler_failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let huge = " ".repeat(5000);
+        let too_large = post(huge.clone(), signed(&huge)).await.unwrap();
+        assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        let put = http.put(&url).send().await.unwrap();
+        assert_eq!(put.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        // Each failure reached the hook once, the one axum refused while reading too.
+        assert_eq!(*rejected.lock().unwrap(), vec![401, 500, 413]);
+    }
+
+    /// A router whose handler sleeps `ms` and then counts, panicking on its first run
+    /// for a failed order.
+    fn slow_router(ms: u64, started: &Arc<AtomicUsize>, finished: &Arc<AtomicUsize>) -> Router {
+        let started = Arc::clone(started);
+        let finished = Arc::clone(finished);
+        receiver().into_router(move |state: OrderStateInfo| {
+            let started = Arc::clone(&started);
+            let finished = Arc::clone(&finished);
+            async move {
+                let first = started.fetch_add(1, Ordering::SeqCst) == 0;
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                assert!(
+                    !(first && state.state == OrderState::Fail),
+                    "handler panics on its first run"
+                );
+                finished.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, std::convert::Infallible>(())
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn a_bank_that_hangs_up_does_not_lose_the_state() {
+        // The client gives up after 200 ms while the handler still runs (800 ms). The
+        // handler must finish, so the redelivery is rightly a duplicate.
+        let started = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let url = serve(slow_router(800, &started, &finished)).await;
+        let accepted = accepted();
+        let impatient = reqwest::Client::builder()
+            .timeout(Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let sent = impatient
+            .post(&url)
+            .headers(signed(&accepted))
+            .body(accepted.clone())
+            .send()
+            .await;
+        assert!(sent.is_err(), "the client gave up first");
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+        assert_eq!(finished.load(Ordering::SeqCst), 1, "the handler ran to the end");
+
+        let again = reqwest::Client::new()
+            .post(&url)
+            .headers(signed(&accepted))
+            .body(accepted)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(again.status(), StatusCode::OK);
+        assert_eq!(started.load(Ordering::SeqCst), 1, "a duplicate does not run");
+    }
+
+    #[tokio::test]
+    async fn a_delivery_while_the_handler_runs_is_503_and_the_next_a_duplicate() {
+        let started = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let url = serve(slow_router(800, &started, &finished)).await;
+        let accepted = accepted();
+        let deliver = || {
+            reqwest::Client::new()
+                .post(&url)
+                .headers(signed(&accepted))
+                .body(accepted.clone())
+                .send()
+        };
+        let first = tokio::spawn(deliver());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let during = deliver().await.unwrap();
+        assert_eq!(during.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+        let after = deliver().await.unwrap();
+        assert_eq!(after.status(), StatusCode::OK);
+        assert_eq!(started.load(Ordering::SeqCst), 1, "the handler ran once");
+    }
+
+    #[tokio::test]
+    async fn a_panicking_handler_answers_500_and_the_redelivery_runs_it_again() {
+        let started = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let url = serve(slow_router(0, &started, &finished)).await;
+        let failed = failed();
+        let http = reqwest::Client::new();
+        let deliver = || {
+            http.post(&url)
+                .headers(signed(&failed))
+                .body(failed.clone())
+                .send()
+        };
+        let first = deliver().await.unwrap();
+        assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let second = deliver().await.unwrap();
+        assert_eq!(second.status(), StatusCode::OK);
+        assert_eq!(started.load(Ordering::SeqCst), 2);
+        assert_eq!(finished.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_panicking_hook_keeps_the_answer_and_runs_once() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls = Arc::clone(&calls);
+        let router = Receiver::builder(client())
+            .on_rejected(move |_: &WebhookError| {
+                hook_calls.fetch_add(1, Ordering::SeqCst);
+                panic!("the hook failed");
+            })
+            .build()
+            .unwrap()
+            .into_router(|_: OrderStateInfo| async { Ok::<_, std::convert::Infallible>(()) });
+        let url = serve(router).await;
+        let unsigned = reqwest::Client::new()
+            .post(&url)
+            .body(accepted())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unsigned.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// A deduper that panics when it is asked to claim: a panic in `handle` outside the
+    /// handler's own task.
+    struct PanickingDeduper;
+
+    impl Deduper for PanickingDeduper {
+        #[allow(clippy::panic, reason = "the panic is what this test deduper is for")]
+        fn claim<'a>(&'a self, _: &'a str, _: Duration) -> BoxFuture<'a, Result<Claim>> {
+            panic!("the store is broken")
+        }
+
+        fn confirm<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn release<'a>(&'a self, _: &'a str, _: &'a ClaimToken) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panic_outside_the_handler_answers_500_and_is_reported_once() {
+        let rejected = Arc::new(Mutex::new(Vec::new()));
+        let hook = Arc::clone(&rejected);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let handler_runs = Arc::clone(&runs);
+        let router = Receiver::builder(client())
+            .deduper(PanickingDeduper)
+            .on_rejected(move |error: &WebhookError| {
+                hook.lock().unwrap().push(error.status().as_u16());
+            })
+            .build()
+            .unwrap()
+            .into_router(move |_: OrderStateInfo| {
+                handler_runs.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, std::convert::Infallible>(()) }
+            });
+        let url = serve(router).await;
+        let accepted = accepted();
+        let answer = reqwest::Client::new()
+            .post(&url)
+            .headers(signed(&accepted))
+            .body(accepted)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(*rejected.lock().unwrap(), vec![500]);
+    }
+}
