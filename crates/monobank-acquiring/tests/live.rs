@@ -1,25 +1,29 @@
 //! Calls to the real bank, run by hand. Without the variables a test fails rather than
 //! passing without calling the bank.
 //!
-//! The tests on a test token (`live_merchant_details_and_pubkey`,
-//! `live_invoice_create_status_remove`, `live_lists`) read `MONO_ACQUIRING_TEST_TOKEN`, a
-//! token from <https://api.monobank.ua/> that makes invoices which take no money, and
-//! build the client in `Mode::Test`. None of them touches split payments: one call can
-//! switch split mode on for the token for good (see `Mode`). Its split calls are tried
-//! by the `acquiring_split_live` example of the `monobank` crate, on a token you can
-//! spare.
+//! The tests on a test token (`live_merchant_details_and_pubkey` and
+//! `live_invoice_create_status_remove`) read `MONO_ACQUIRING_TEST_TOKEN`, a token from
+//! <https://api.monobank.ua/> that makes invoices which take no money, and build the
+//! client in `Mode::Test`. They do `merchant_details` and one invoice, and never touch
+//! split payments: one call can switch split mode on for the token for good (see `Mode`),
+//! and the bank's docs list more than the split calls in their split section, among them
+//! `statement`, so nothing else runs on a test token. Its split calls are tried by the
+//! `acquiring_split_live` example of the `monobank` crate, on a token you can spare.
 //!
 //! ```sh
 //! MONO_ACQUIRING_TEST_TOKEN=... cargo test -p monobank-acquiring --all-features \
-//!     --test live -- --ignored --skip live_receipt
+//!     --test live -- --ignored live_merchant_details_and_pubkey live_invoice_create_status_remove
 //! ```
 //!
-//! `live_receipt` is the one test that reads the production token
-//! (`MONO_ACQUIRING_TOKEN`): the receipt call does not work with a test token. It takes
-//! a real payment of 1 UAH and refunds it, so it needs `MONO_ALLOW_REFUND` set to
-//! exactly `yes-refund-real-money` on top of the token:
+//! Two tests read the production token (`MONO_ACQUIRING_TOKEN`, client in
+//! `Mode::Production`). `live_statement_and_qr_list` only reads. `live_receipt` needs the
+//! production token because the receipt call does not work with a test token: it takes a
+//! real payment of 1 UAH and refunds it, so it needs `MONO_ALLOW_REFUND` set to exactly
+//! `yes-refund-real-money` on top of the token:
 //!
 //! ```sh
+//! MONO_ACQUIRING_TOKEN=... cargo test -p monobank-acquiring --all-features \
+//!     --test live -- --ignored live_statement_and_qr_list
 //! MONO_ACQUIRING_TOKEN=... MONO_ALLOW_REFUND=yes-refund-real-money \
 //!     cargo test -p monobank-acquiring --all-features -- --ignored live_receipt
 //! ```
@@ -39,6 +43,7 @@ use monobank_acquiring::order::{BasketItem, MerchantPaymInfo};
 use monobank_acquiring::poll::{PollOptions, PollOutcome};
 use monobank_acquiring::{Client, Currency, Decimal, InvoiceId, Mode, Money};
 
+const NO_PRODUCTION_TOKEN: &str = "set MONO_ACQUIRING_TOKEN to the merchant's production token";
 const NO_TEST_TOKEN: &str = "set MONO_ACQUIRING_TEST_TOKEN to a test token from api.monobank.ua";
 
 /// What `MONO_ALLOW_REFUND` must be, character for character, for a test that moves real
@@ -48,6 +53,15 @@ const REFUND_OPT_IN: &str = "yes-refund-real-money";
 fn test_client() -> Result<Client, Box<dyn std::error::Error>> {
     let token = std::env::var("MONO_ACQUIRING_TEST_TOKEN")?;
     Ok(Client::builder(token).mode(Mode::Test).build()?)
+}
+
+/// A client for the production token. A test client would refuse the receipt call.
+fn production_client() -> Client {
+    let token = std::env::var("MONO_ACQUIRING_TOKEN").expect(NO_PRODUCTION_TOKEN);
+    Client::builder(token)
+        .mode(Mode::Production)
+        .build()
+        .unwrap()
 }
 
 /// One line of 1 UAH, with no split receiver. A test token that has ever used split
@@ -95,10 +109,12 @@ async fn live_invoice_create_status_remove() {
     removed.unwrap();
 }
 
+/// Reads only, but on the production token: the docs list `statement` in the split
+/// section, and a test token must not be put at risk by it.
 #[tokio::test]
-#[ignore = "calls the real bank; reads MONO_ACQUIRING_TEST_TOKEN"]
-async fn live_lists() {
-    let client = test_client().expect(NO_TEST_TOKEN);
+#[ignore = "calls the real bank; reads MONO_ACQUIRING_TOKEN"]
+async fn live_statement_and_qr_list() {
+    let client = production_client();
     let since = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24);
     client
         .statement(&monobank_acquiring::merchant::StatementQuery::since(since))
@@ -126,13 +142,7 @@ async fn live_receipt() {
         opt_in, REFUND_OPT_IN,
         "this test takes a real payment and refunds it; set MONO_ALLOW_REFUND={REFUND_OPT_IN} to run it"
     );
-    let token = std::env::var("MONO_ACQUIRING_TOKEN")
-        .expect("set MONO_ACQUIRING_TOKEN to the merchant's production token");
-    // A production client: a test client refuses the receipt call.
-    let client = Client::builder(token)
-        .mode(Mode::Production)
-        .build()
-        .unwrap();
+    let client = production_client();
 
     let wait = Duration::from_secs(5 * 60);
     let created = client

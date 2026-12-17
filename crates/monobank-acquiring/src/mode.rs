@@ -123,11 +123,12 @@ fn refuse(method: &'static str, refusal: &Refusal) -> monobank_core::Error {
 }
 
 impl Client {
-    /// Refuses `method`, a call that uses split payments, on a test client that did not
+    /// Refuses `method`, a call that uses split payments, on a client that is not
+    /// production (so a mode added later is guarded until it says otherwise) and did not
     /// opt out with
     /// [`allow_split_on_test_token`](crate::ClientBuilder::allow_split_on_test_token).
     pub(crate) fn guard_split(&self, method: &'static str) -> Result<()> {
-        if matches!(self.mode(), Mode::Test) && !self.splits_allowed() {
+        if !matches!(self.mode(), Mode::Production) && !self.splits_allowed() {
             Err(refuse(method, &SPLIT))
         } else {
             Ok(())
@@ -153,9 +154,9 @@ impl Client {
         }
     }
 
-    /// Refuses `method`, a receipt call, on a test client. No opt-out.
+    /// Refuses `method`, a receipt call, on a client that is not production. No opt-out.
     pub(crate) fn guard_receipt(&self, method: &'static str) -> Result<()> {
-        if matches!(self.mode(), Mode::Test) {
+        if !matches!(self.mode(), Mode::Production) {
             Err(refuse(method, &RECEIPT))
         } else {
             Ok(())

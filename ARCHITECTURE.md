@@ -962,9 +962,14 @@ route" error means unmounted.
   split receiver (go-monobank-sdk's `SyncPayment` takes a `MerchantPaymInfo` and is
   guarded). `cancel_invoice` and `finalize_invoice` with split `items` are not guarded
   either: they act on an invoice that exists already. A production client has no
-  guards. Live tests (`tests/live.rs`) read `MONO_ACQUIRING_TEST_TOKEN` and build a test
-  client; `live_receipt` is the one that reads `MONO_ACQUIRING_TOKEN`, takes a real
+  guards, and the guards refuse on any mode but `Production`, so a mode added later is
+  guarded until a change says otherwise. Live tests (`tests/live.rs`): two read
+  `MONO_ACQUIRING_TEST_TOKEN` with a test client (`merchant_details`, one invoice, nothing
+  else: the bank lists `statement` in its split section); `live_statement_and_qr_list`
+  (read only) and `live_receipt` read `MONO_ACQUIRING_TOKEN`; `live_receipt` takes a real
   payment of 1 UAH and refunds it, and needs `MONO_ALLOW_REFUND=yes-refund-real-money`.
+  The facade's `acquiring_split_live` example switches split mode on for a test token for
+  good, and runs only with `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good`.
   An amount never means "all" by being 0: a full refund is `CancelRequest::full`, and a
   partial refund, a hold capture, a POS refund or a subscription refund of 0 or less is
   refused before sending. `GET invoice/receipt` with `email` is never repeated (each
@@ -1046,9 +1051,10 @@ route" error means unmounted.
 - Webhook receivers: valid, forged, rotated key, duplicate, oversized, stale.
 - Live tests behind `#[ignore]` and env vars (`MONO_TOKEN`; acquiring:
   `MONO_ACQUIRING_TEST_TOKEN`, a test token, with the client in `Mode::Test`, and
-  `MONO_ACQUIRING_TOKEN` only for `live_receipt`, which also needs the opt-in
-  `MONO_ALLOW_REFUND=yes-refund-real-money` because it takes a real payment and refunds
-  it; Open Banking: `MONO_OB_CERT`, `MONO_OB_KEY`, `MONO_OB_PSU_IP`),
+  `MONO_ACQUIRING_TOKEN` for `live_statement_and_qr_list` and `live_receipt`; the latter
+  also needs the opt-in `MONO_ALLOW_REFUND=yes-refund-real-money` because it takes a real
+  payment and refunds it, and the `acquiring_split_live` example needs
+  `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good`; Open Banking: `MONO_OB_CERT`, `MONO_OB_KEY`, `MONO_OB_PSU_IP`),
   run by hand; never in CI, never committed.
 - Fuzz targets for webhook parsing/verification (later issue).
 

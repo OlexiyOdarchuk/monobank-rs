@@ -266,6 +266,36 @@ async fn a_blank_split_receiver_is_still_a_split_line() {
 }
 
 #[tokio::test]
+async fn the_guard_comes_before_the_other_checks() {
+    // A call that is wrong in two ways says it is refused in test mode, not that its
+    // amount or id is bad: fixing the other fault would only lead to the refusal.
+    let (server, client) = setup(test_client).await;
+
+    let direct =
+        DirectPaymentRequest::new(uah(0), CardData::new("4242424242424242", "0642", "123"))
+            .merchant_paym_info(order(true));
+    let err = client.payment_direct(&direct).await.unwrap_err();
+    assert_split_refused(&err, Call::PaymentDirect { split: true });
+
+    let err = client.receipt(&InvoiceId::new(" ")).await.unwrap_err();
+    assert_receipt_refused(&err, Call::Receipt);
+
+    let err = client
+        .send_receipt(&InvoiceId::new(" "), &Email::new(" "))
+        .await
+        .unwrap_err();
+    assert_receipt_refused(&err, Call::SendReceipt);
+
+    let err = client
+        .split_receiver(&SplitReceiverId::new(" "))
+        .await
+        .unwrap_err();
+    assert_split_refused(&err, Call::SplitReceiver);
+
+    assert!(nothing_sent(&server).await);
+}
+
+#[tokio::test]
 async fn a_test_client_refuses_receipts_before_sending() {
     for call in RECEIPTS {
         let (server, client) = setup(test_client).await;

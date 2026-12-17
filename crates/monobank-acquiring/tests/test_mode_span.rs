@@ -1,5 +1,5 @@
-//! The span of a call carries the mode and nothing private, and a refused call opens no
-//! span: it sends nothing.
+//! The span of a call carries the mode and nothing private, the transport's own span runs
+//! inside it, and a refused call opens no span: it sends nothing.
 //!
 //! Its own test binary: the subscriber is installed for this thread only, and no other
 //! test should share the callsite cache with it.
@@ -11,6 +11,7 @@
 
 mod support;
 
+use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,11 +22,15 @@ use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
 
-/// Writes every span, field update and event as a line of text.
+/// Writes every span, field update and event as a line of text. A span made inside
+/// another one says so: `span child in parent:`.
 #[derive(Clone, Default)]
 struct Capture {
     lines: Arc<Mutex<Vec<String>>>,
     next_id: Arc<AtomicU64>,
+    /// The name of each span by id, and the spans entered now, innermost last.
+    names: Arc<Mutex<HashMap<u64, String>>>,
+    entered: Arc<Mutex<Vec<u64>>>,
 }
 
 struct Line(String);
@@ -42,10 +47,23 @@ impl Subscriber for Capture {
     }
 
     fn new_span(&self, attrs: &Attributes<'_>) -> Id {
-        let mut line = Line(format!("span {}:", attrs.metadata().name()));
+        let name = attrs.metadata().name();
+        let names = self.names.lock().unwrap();
+        let parent = match attrs.parent() {
+            Some(id) => Some(id.into_u64()),
+            None if attrs.is_contextual() => self.entered.lock().unwrap().last().copied(),
+            None => None,
+        };
+        let mut line = Line(match parent.and_then(|id| names.get(&id)) {
+            Some(parent) => format!("span {name} in {parent}:"),
+            None => format!("span {name}:"),
+        });
+        drop(names);
         attrs.record(&mut line);
         self.lines.lock().unwrap().push(line.0);
-        Id::from_u64(self.next_id.fetch_add(1, Ordering::SeqCst) + 1)
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
+        self.names.lock().unwrap().insert(id, name.to_owned());
+        Id::from_u64(id)
     }
 
     fn record(&self, _: &Id, values: &Record<'_>) {
@@ -62,9 +80,13 @@ impl Subscriber for Capture {
         self.lines.lock().unwrap().push(line.0);
     }
 
-    fn enter(&self, _: &Id) {}
+    fn enter(&self, id: &Id) {
+        self.entered.lock().unwrap().push(id.into_u64());
+    }
 
-    fn exit(&self, _: &Id) {}
+    fn exit(&self, _: &Id) {
+        self.entered.lock().unwrap().pop();
+    }
 }
 
 const STATUS: &str = r#"{"invoiceId": "i", "status": "created", "amount": 100, "ccy": 980,
@@ -87,7 +109,10 @@ async fn the_span_of_a_call_carries_the_mode() {
             "{lines}"
         );
         // The transport's own span is still there, a child of this one.
-        assert!(lines.contains("span monobank.request:"), "{lines}");
+        assert!(
+            lines.contains("span monobank.request in monobank.acquiring:"),
+            "{lines}"
+        );
         assert!(!lines.contains(TOKEN), "{lines}");
     }
 

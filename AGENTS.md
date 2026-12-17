@@ -79,7 +79,11 @@ is wrong), and write Rust the Rust way. Never translate Go line by line.
 - Every endpoint has a test that checks method, path, query, headers and body against the
   spec, and decodes the spec's example response.
 - Never commit credentials. Live tests are `#[ignore]` and read env vars
-  (`MONO_TOKEN`, `MONO_ACQUIRING_TOKEN`).
+  (`MONO_TOKEN`, `MONO_ACQUIRING_TOKEN`; acquiring on a test token:
+  `MONO_ACQUIRING_TEST_TOKEN`). What moves real money or changes a token for good needs an
+  opt-in variable with an exact value on top: `MONO_ALLOW_REFUND=yes-refund-real-money`
+  (`live_receipt`: a real payment, refunded) and
+  `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good` (the `acquiring_split_live` example).
 - Documents describe how things are now. When your change shows something else, update
   ARCHITECTURE.md or the crate docs in the same branch. Writing down a fact needs nobody's
   leave; changing a decision (public API shape, wire behaviour, security, scope) goes to
