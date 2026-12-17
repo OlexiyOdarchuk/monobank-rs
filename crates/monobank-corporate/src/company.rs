@@ -217,7 +217,9 @@ fn empty_key_id<'de, D: Deserializer<'de>>(
 #[non_exhaustive]
 #[doc(alias = "SettingsResponse")]
 pub struct Settings {
-    /// The key's id (`id`, the `X-Key-Id`).
+    /// The id of the company's key (`id`, "ID ключа сервісу"): the `X-Key-Id` of every
+    /// call, and the `keyId` that `registration/status` returns once the application is
+    /// approved.
     pub id: KeyId,
     /// The company's name (`name`).
     pub name: String,
