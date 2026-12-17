@@ -145,9 +145,9 @@ impl fmt::Debug for SalaryContact {
 #[non_exhaustive]
 #[doc(alias = "SalaryContactPageResponse")]
 pub struct SalaryContactPage {
-    /// Whether there is a next page (`hasMore`).
-    #[serde(default)]
-    pub has_more: bool,
+    /// Whether there is a next page (`hasMore`); `None` when the bank leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_more: Option<bool>,
     /// The contacts (`contacts`).
     #[serde(default)]
     pub contacts: Vec<SalaryContact>,
