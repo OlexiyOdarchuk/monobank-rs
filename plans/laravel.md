@@ -1,0 +1,172 @@
+# Laravel packages for monobank-rs and go-monobank-sdk
+
+Status: draft for the maintainer, 2026-12-17. Wanted in 1.0.0 (maintainer, 2026-12-17).
+Replaces the design part of #38; #69 (docs fixes) stays as it is and comes first.
+Checked against the source of `laravel-rust` 0.4.0 (2026-12-16, Rust 1.99) and its
+bundled docs (`docs/packages.md`, `routing.md`, `csrf.md`, `events.md`, `tasks.md`,
+`testing.md`). Laravel Go facts come from `.claude/research/sdk-practices-and-laravel.md`.
+
+## 1. What the app gets
+
+A crate `monobank-laravel` with one `MonobankServiceProvider`. Without it, an app writes
+its own config struct, singletons, webhook handlers, status mapping and CSRF exclusion.
+With it:
+
+```rust
+// src/app.rs
+Application::configure()
+    .with_providers(|p| { p.add(monobank_laravel::MonobankServiceProvider); })
+    .with_routing(|routing, _| { routing.routes(monobank_laravel::webhooks); })
+
+// a handler and a listener
+pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Result<String> { .. }
+
+#[listener]
+pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::Result<()> { .. }
+```
+
+- **Config** (names decided by the maintainer, 2026-12-17). A `#[derive(Section)]`
+  struct, every field optional, prefix `MONOBANK_`, one variable per API and credential,
+  so one app can use acquiring and the personal API (jars) side by side:
+
+  | API | Variables | Client built with |
+  |---|---|---|
+  | personal | `MONOBANK_PERSONAL_TOKEN` | `personal::Client::new(token)` (`X-Token`) |
+  | acquiring | `MONOBANK_ACQUIRING_TOKEN` | `acquiring::Client::new(token)` |
+  | business (corp-api) | `MONOBANK_BUSINESS_TOKEN` | `business::Client::new(token)` (`X-Token`) |
+  | installment | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `installment::Client::new(store_id, secret)` |
+  | corporate | `MONOBANK_CORPORATE_KEY_FILE` (PEM path) | `CorporateKey::from_pem_file`; no key id variable, `key_id()` computes it from the key, so a second variable could only disagree |
+  | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE` (QWAC chain PEM, leaf first), `MONOBANK_OPENBANKING_KEY_FILE` (the leaf's unencrypted key), `MONOBANK_OPENBANKING_ENVIRONMENT` (`production` by default, or `stage`), optional `MONOBANK_OPENBANKING_ROOT_CERT_FILE` (a private CA of a test host; production needs none) | `openbanking::Client::builder(environment).identity(cert, key)`, `.root_certificate(..)` when set (#75). No token: the bank knows the app by its certificate. The test-certificate desk (`CertificateDesk`) takes no credentials and is a one-off step, so it gets no variable |
+
+  No variable falls back to another. The acquiring test token (from api.monobank.ua) is
+  the personal API token, but the package never reuses `MONOBANK_PERSONAL_TOKEN` for
+  acquiring: to test acquiring, a developer puts that value into
+  `MONOBANK_ACQUIRING_TOKEN` explicitly. The guide says so. Tokens are held as
+  `Secret`, so `Debug` stays masked; this needs `impl FromStr for Secret` in
+  `monobank-core` (`Section` parses through `FromStr`).
+- **Clients and receivers** as `app.singleton`s, each only when all its variables are set.
+  The app can replace any of them in `with_services` (tests do, see 4).
+- **Webhook routes**, one line in `app.rs` as above: `POST /webhooks/monobank/personal`
+  (plus `GET`, which the bank calls before it accepts the URL), `/acquiring`,
+  `/installment`. They go in `routing.routes(..)`, the group-less route file, not in
+  `api`: no session, no CSRF, and none of the app's own `api` middleware (Laravel's
+  middleware guide adds a bearer-token check to `api` as its example, which would
+  answer the bank 401). This is where Laravel's routing guide puts webhooks too.
+- **Handler.** `request.content().or_abort(400)?` (the body as sent; `None` only for
+  multipart), `receiver.handle(..)` run in `laravel::task::spawn` (not `tokio::spawn`,
+  which loses the app context that `event::dispatch` needs), so a bank that hangs up
+  does not stop processing halfway. Errors go out as
+  `laravel::Error::new(e.status(), e)`: 401 forged, 400 bad body, 413 too large,
+  503 key unavailable or in progress, 500 when a listener failed.
+- **Events.** The closure calls `laravel::event::dispatch(AcquiringWebhook(event))`.
+  A listener's error releases the claim and answers 500, so the bank's retry runs it
+  again. A `#[listener(queued)]` returns as soon as the job is queued, which keeps the
+  answer within the bank's 5 s; the guide recommends it for slow work.
+- **Errors in controllers.** `errors.status::<monobank::Error>(502)`: a bank failure is
+  an upstream failure, not the app's own 500. The app overrides it in `with_errors`.
+- **Boot checks**, no network calls. The app does not start when a mounted route needs
+  a client whose variables are missing (the error names the variable, for example
+  `MONOBANK_ACQUIRING_TOKEN is not set`), when no listener takes its event (the events would be confirmed and lost;
+  `event::has_listeners` exists, whether it works inside `boot` is still to check), or
+  when a token is empty.
+- **Command** `monobank:webhook [url]`: calls `set_webhook` for personal; without `url`
+  it builds the URL from `APP_URL` and the mounted path.
+- **Deduper.** In 1.0 the receivers' `MemoryDeduper` (lost on restart; said in the
+  guide). Later a deduper on Laravel's cache locks, which already have leases and
+  owner tokens: lock first, then check the done key under the lock.
+
+Corporate and Open Banking may come after 1.0 (see 5); until then apps register those
+clients with `app.singleton` themselves, as ARCHITECTURE.md shows. Their variable names
+above are fixed now so the later code does not rename anything.
+
+## 2. Packaging
+
+- `crates/monobank-laravel`, a workspace member with `rust-version = "1.99"` (the exact
+  number `laravel-rust` 0.4.0 declares). It depends on `laravel-rust = { version = "0.4",
+  default-features = false }` and on the facade `monobank` with its features forwarded
+  (`acquiring = ["monobank/acquiring"]`), so `Inject<monobank::acquiring::Client>` is
+  the same type in the app.
+- **Version.** Its own line that follows `laravel-rust`'s minor: `monobank-laravel`
+  0.4.x works with `laravel-rust` 0.4. Every 0.x minor of the framework may break (0.2.0,
+  0.3.0 and 0.4.0 all did, within 17 days), and our public types implement its
+  traits, so each new minor is a new minor of ours. Lockstep with the SDK would force
+  monobank 2.0 at every Laravel minor. It is published by the same release run, right
+  after the facade. A weekly job (like spec-drift) opens an issue when a new
+  `laravel-rust` minor appears, linking its `docs/upgrade.md`.
+- **Separate crate, no facade feature** (maintainer, 2026-12-17). The app adds
+  `monobank-laravel = "0.4"`. While `laravel-rust` is 0.x, a `monobank = { features =
+  ["laravel"] }` would put a 0.x framework into monobank's 1.x promise: a `cargo update`
+  that moves the feature to `laravel-rust` 0.5 breaks an app still on 0.4 (two
+  `ServiceProvider` traits). Once `laravel-rust` reaches 1.0, the facade can get a
+  `laravel` feature that re-exports `monobank-laravel`; adding a feature and a re-export
+  breaks nobody, and apps that depend on `monobank-laravel` directly keep working.
+- **CI.** Checked on 2026-12-17 in a copy of the workspace with the crate added: the
+  lockfile only gained packages (no shared version moved), `cargo deny` licences and
+  sources pass, and `cargo +1.88 check --workspace --all-features` fails as expected
+  (`laravel-rust` needs 1.99, its dependency `encodify` 1.89). The `msrv` job becomes
+  `cargo check --workspace --exclude monobank-laravel --all-features --locked`, which
+  passed on 1.88. If the facade ever gets the feature, the job splits: `--exclude
+  monobank --exclude monobank-laravel --all-features`, then `-p monobank --features
+  "$F"`, where `F` is every facade feature except `default` and `laravel`, read with
+  `cargo metadata | jq` so a new feature is never forgotten (also passed on 1.88).
+  Stable jobs (clippy, test, doc) build it with `--all-features` as they are; they get
+  about 150 more crates to build.
+
+## 3. Go mirror (for go-monobank-sdk; description only)
+
+A separate module like `otelmonobank`: directory `laravelmonobank/`, path
+`github.com/OlexiyOdarchuk/go-monobank-sdk/laravelmonobank`, `go 1.27` (Laravel Go
+needs it; the main module stays on 1.26, so the new module is not in `go.work` and has
+its own CI job with Go 1.27 and `GOWORK=off`). It exports
+`Register(*laravel.Registrar) error`, listed by the app in `bootstrap.Options.Packages`,
+and does the same as the Rust provider: config from the same `MONOBANK_*` variables (no fallback between them),
+clients, `route.Handle("POST /webhooks/monobank/...", handler)` outside CSRF, boot
+checks. Bank errors have a `StatusCode` field, not the `StatusCode() int` method Laravel
+Go looks for, so the package maps them itself. Tags `laravelmonobank/v0.Y.Z`, `Y`
+following Laravel Go's minor, for the same reason as in Rust.
+
+## 4. Tests
+
+In `crates/monobank-laravel/tests/`, with `#[laravel::test(app = create)]` and an app
+built by `Application::configure().for_testing(env!("CARGO_MANIFEST_DIR"))`. Each test
+replaces the receiver singleton in `with_services` with one whose key comes from a
+wiremock server, so no test calls the bank. Laravel's test requests send
+`Sec-Fetch-Site: same-origin`, which CSRF lets through, so every webhook test sends
+`sec-fetch-site: cross-site` like the bank, or a passing test would prove nothing.
+
+- signed delivery: 200, the listener ran once; the same delivery again: 200, not run;
+- unsigned or wrong signature: 401 (not 403, not 500); body over the limit: 413;
+- listener error: 500, then the redelivery is processed;
+- `GET` on the personal route: 200;
+- control: the same handler in the `web` group gets 403, so the 401 above is ours;
+- boot fails for a mounted route without config or without a listener.
+
+Signers come from `monobank-testkit` (#14) or, until it lands, a test key in the test.
+
+## 5. Issues, size, order
+
+Sizes are guesses in agent working days, without review rounds.
+
+1. #69, docs fixes (exists). Small.
+2. Crate skeleton: provider, config, singletons, boot checks, error status, `FromStr`
+   for `Secret`, CI change. 1 to 2 days.
+3. Webhook routes and events for personal, acquiring, installment, with the tests.
+   2 to 3 days.
+4. `monobank:webhook` command. Half a day.
+5. Guide page, README, home page line, weekly version watch. 1 day.
+6. Deduper on Laravel cache locks. 1 to 2 days.
+7. Go module, in go-monobank-sdk. 2 to 3 days.
+
+Order: 1, 2, 3, then 4, 5 and 7 in parallel; 6 last. 1.0.0 needs 1, 2, 3 and 5. Can
+slip to 1.x: 6, 4, the business webhook route (monobank-business does not check
+incoming events yet), corporate and Open Banking in the provider. A new `laravel-rust`
+minor during the work costs a port of a few hours; the small surface above keeps it so.
+
+## 6. Open questions
+
+1. **Version line.** Recommendation: follow `laravel-rust`'s minor (0.4.x). Other ways:
+   an own 0.x line with a compatibility table, or lockstep 1.x (see section 2).
+2. **Routes by one line or by the provider itself?** Recommendation: the explicit line.
+   Laravel registers providers explicitly so the startup stays visible; a provider that
+   opens public URLs because a token is set would surprise.
+3. **Deduper in 1.0.** Recommendation: memory in 1.0, the cache-lock deduper in 1.x.
