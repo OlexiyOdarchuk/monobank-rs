@@ -410,7 +410,9 @@ claims the dedup key, runs the closure, confirms the key on success, and on an e
 releases the claim and answers 500, so the bank's redelivery is processed; the user
 never sees a token (the recommended path). `receiver.receive(&headers, &body).await ->
 Result<Delivery<Pending<Event>>, WebhookError>` is for full control: `Delivery` is
-`New(pending)` or `Duplicate`, and the caller then calls `pending.confirm()` after its
+`New(pending)` or `Duplicate` (or, for acquiring with `max_age`, `Stale(event)`: its
+`Delivery<Pending<Invoice>, Invoice>` holds the bare event, never claimed; `Stale`'s
+type is `Infallible` by default, so other receivers need no arm for it), and the caller then calls `pending.confirm()` after its
 processing succeeded or `pending.release()` after it failed; without either, the claim
 holds until the lease runs out (deliveries until then get 503, the next one is
 processed). `WebhookError::status()` gives the
@@ -606,8 +608,11 @@ Rust package (service provider, config section, webhook routes) is its own issue
   Order: body limit (413), `X-Sign` present and DER (401, before any key fetch), the
   key (`KeyCache`, waited for at most 3 s, `key_timeout`; then 503), the signature, the
   body (400), the optional `max_age` (200 with `Delivery::Stale`, off by default),
-  the deduper. No key id
-  exists, so a failed signature triggers `refresh_after_failure` (throttled, 30 s).
+  the deduper (claimed for `dedup_lease`, 30 s; another delivery meanwhile is 503
+  `InProgress`; `build` refuses a lease outside 1–59 s or lease plus `key_timeout` of
+  60 s or more, the personal API's bound, as acquiring documents no retry timing).
+  No key id exists, so a failed signature triggers `refresh_after_failure`
+  (throttled, 30 s).
   Each cached key carries the time its fetch started: a signature that fails with a
   key fetched after the request arrived is 401; one that fails while no such key can
   be had (throttled, fetch failed, timed out) is 503, so a forged request that armed
@@ -623,9 +628,9 @@ Rust package (service provider, config section, webhook routes) is its own issue
   (`handle` does not run its handler for it); one without `modifiedDate` is let
   through as new; both are logged as `warn`, age only (maintainer, 2026-12-17). The
   `axum` feature adds
-  `into_router(handler)`: GET 200, POST `handle` in `tokio::spawn` (as personal, so a
-  hang-up after the claim does not lose the state; a panicking handler answers 500 and
-  the state is forgotten), body limit on the router.
+  `into_router(handler)`: GET 200, POST `handle` in `tokio::spawn`, with the handler
+  in a task of its own, as personal: a panicking handler answers 500 and its claim is
+  released by token; body limit on the router.
   `poll_invoice(id, PollOptions)`: a deadline from the call (at most 30 days), reads
   through the client (limiter and retries count against it), a read still running at
   the deadline is dropped and the result is `PollOutcome::TimedOut(last)`, never an

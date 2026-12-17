@@ -73,8 +73,8 @@
 //!     body: Bytes,
 //! ) -> Result<StatusCode, WebhookError> {
 //!     // A task of its own: it finishes even if the bank hangs up and axum drops this
-//!     // handler. (A panic in it answers 500 here, but unlike `into_router` does not
-//!     // forget the state.)
+//!     // handler. (A panic in it answers 500 here, but unlike `into_router` leaves the
+//!     // state claimed until the lease runs out.)
 //!     tokio::spawn(async move {
 //!         receiver
 //!             .handle(&headers, &body, |invoice| async move {
@@ -163,6 +163,7 @@ pub use verify::verify;
 pub use http::HeaderMap;
 pub use monobank_core::SignatureError;
 pub use monobank_core::webhook::{
-    DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL, DedupKey, Deduper, Delivery, InvalidBody,
-    KeyUnavailable, MemoryDeduper, WebhookError,
+    Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL,
+    DedupKey, Deduper, Delivery, InvalidBody, KeyUnavailable, MAX_LEASE, MIN_LEASE, MemoryDeduper,
+    Pending, WebhookError,
 };

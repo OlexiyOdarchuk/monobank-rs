@@ -286,6 +286,30 @@ mod router {
     }
 
     #[tokio::test]
+    async fn a_delivery_while_the_handler_runs_is_503_and_the_next_a_duplicate() {
+        let started = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let (_server, router) = slow_router(800, &started, &finished).await;
+        let url = serve(router).await;
+        let paid = body("success");
+        let deliver = || {
+            monobank_acquiring::reqwest::Client::new()
+                .post(&url)
+                .headers(signed(&bank_key(), &paid))
+                .body(paid.clone())
+                .send()
+        };
+        let first = tokio::spawn(deliver());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let during = deliver().await.unwrap();
+        assert_eq!(during.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+        let after = deliver().await.unwrap();
+        assert_eq!(after.status(), StatusCode::OK);
+        assert_eq!(started.load(Ordering::SeqCst), 1, "the handler ran once");
+    }
+
+    #[tokio::test]
     async fn a_panicking_handler_answers_500_and_the_redelivery_runs_it_again() {
         let started = Arc::new(AtomicUsize::new(0));
         let finished = Arc::new(AtomicUsize::new(0));

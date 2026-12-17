@@ -320,9 +320,16 @@ fn key_unavailable_made_by_a_receiver_answers_503() {
 
 #[test]
 fn delivery_helpers() {
-    assert_eq!(Delivery::New(1).into_new(), Some(1));
+    assert_eq!(Delivery::<u8>::New(1).into_new(), Some(1));
     assert_eq!(Delivery::<u8>::Duplicate.into_new(), None);
     assert!(Delivery::<u8>::Duplicate.is_duplicate());
+    let stale = Delivery::<u8, &str>::Stale("old");
+    assert!(stale.is_stale() && !stale.is_duplicate());
+    assert_eq!(stale.into_new(), None);
+    // With the default `S`, `Stale` cannot occur and a match needs no arm for it.
+    match Delivery::<u8>::Duplicate {
+        Delivery::New(_) | Delivery::Duplicate => {}
+    }
 }
 
 #[test]
