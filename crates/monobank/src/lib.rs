@@ -9,6 +9,7 @@
 //! | `acquiring` | [`acquiring`] | Internet acquiring: invoices, refunds, wallets, subscriptions, QR, POS, webhooks |
 //! | `installment` | [`installment`] | Покупка частинами: installment orders, QR carts, guarantee letters, signed callbacks |
 //! | `business` | [`business`] | corp-api for companies: accounts, statements, payments, salary, payslips |
+//! | `openbanking` | [`openbanking`] | Open Banking (PSD2) over mTLS: consents, accounts, statements, payments |
 //!
 //! ```sh
 //! cargo add monobank                        # personal
@@ -158,3 +159,27 @@ pub use monobank_installment as installment;
 /// ```
 #[cfg(feature = "business")]
 pub use monobank_business as business;
+
+/// Open Banking (`openbanking.mono.bank`, PSD2 on the Berlin Group model) for licensed
+/// third parties: consents, accounts, balances, statements and payments, over mutual
+/// TLS with a qualified certificate; and the desk that issues test certificates.
+///
+/// ```no_run
+/// use monobank::openbanking::{Client, ConsentId, Environment};
+///
+/// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+/// let client = Client::builder(Environment::Stage)
+///     .identity(
+///         std::fs::read_to_string("qwac.pem")?,
+///         std::fs::read_to_string("qwac.key")?,
+///     )
+///     .build()?;
+/// let status = client
+///     .consent_status(&ConsentId::new("2409105jHHToBoHe3Lqw"))
+///     .await?;
+/// println!("{status}");
+/// # Ok(())
+/// # }
+/// ```
+#[cfg(feature = "openbanking")]
+pub use monobank_openbanking as openbanking;

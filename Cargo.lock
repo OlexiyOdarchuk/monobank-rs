@@ -1198,6 +1198,7 @@ dependencies = [
  "monobank-core",
  "monobank-corporate",
  "monobank-installment",
+ "monobank-openbanking",
  "monobank-personal",
  "monobank-types",
  "serde_json",
