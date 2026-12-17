@@ -58,8 +58,9 @@
 //!
 //! # Webhooks
 //!
-//! [`webhooks`] mounts the bank's webhook routes, outside the `web` and `api` groups, and
-//! turns each new, signed delivery into an event: [`PersonalWebhook`],
+//! `webhook::acquiring_routes` and its siblings (one per API) mount the bank's webhook
+//! routes, outside the `web` and `api` groups; [`webhooks`] mounts those of every API
+//! feature that is on. Each new, signed delivery becomes an event: [`PersonalWebhook`],
 //! [`AcquiringWebhook`] or [`InstallmentCallback`]. The app handles them in a
 //! `#[listener]`; see [`webhook`] for the routes, the answers and the startup checks.
 //!

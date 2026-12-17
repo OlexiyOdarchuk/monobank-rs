@@ -131,9 +131,15 @@ impl Runs {
     }
 }
 
-/// The base app: the provider, every `MONOBANK_*` unset but the installment sandbox
-/// store, and the receivers' keys from `bank`.
+/// The base app: the provider, every `MONOBANK_*` unset but the acquiring token and the
+/// installment sandbox store, and the receivers' keys from `bank`.
 fn base(bank: &MockServer) -> ApplicationBuilder {
+    base_with(bank, true)
+}
+
+/// `base`, with or without the app's own acquiring client (the one that gets the key
+/// from `bank`).
+fn base_with(bank: &MockServer, own_acquiring_client: bool) -> ApplicationBuilder {
     let uri = bank.uri();
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -163,6 +169,9 @@ fn base(bank: &MockServer) -> ApplicationBuilder {
                         .map_err(laravel::Error::from),
                 )
             });
+            if !own_acquiring_client {
+                return;
+            }
             // The provider's acquiring receiver is built from this client.
             let acquiring = uri;
             app.singleton(move |_: Container| {
@@ -341,7 +350,8 @@ async fn in_the_web_group_the_same_delivery_would_be_403() {
         .header("x-sign", x_sign)
         .body(PERSONAL_BODY)
         .await
-        .assert_status(403);
+        .assert_status(403)
+        .assert_error::<laravel::http::middleware::TokenMismatch>();
     assert_eq!(runs.count(), 0);
 }
 
@@ -361,6 +371,26 @@ async fn a_signed_acquiring_webhook_runs_the_listener_once() {
         .await
         .assert_status(401);
     assert_eq!(runs.count(), 1);
+}
+
+#[laravel::test]
+async fn an_acquiring_webhook_signed_with_another_key_is_401() {
+    let bank = bank().await;
+    let runs = Runs::failing_first(0);
+    let app = app(&bank, &runs);
+
+    let other_key = p256::ecdsa::SigningKey::from_slice(&(101..=132).collect::<Vec<u8>>()).unwrap();
+    app.post(ACQUIRING_PATH)
+        .header("sec-fetch-site", "cross-site")
+        .header("content-type", "application/json")
+        .header("x-sign", acquiring_sign(&other_key, ACQUIRING_BODY))
+        .header("accept", "application/json")
+        .body(ACQUIRING_BODY)
+        .await
+        .assert_status(401)
+        // The fixed text, not the receiver's error.
+        .assert_json_path("message", "invalid signature");
+    assert_eq!(runs.count(), 0);
 }
 
 #[laravel::test]
@@ -400,10 +430,87 @@ async fn a_mounted_route_without_a_listener_stops_the_start() {
     );
 }
 
+/// `url::route` fails for these too ("more than one route", a missing parameter), so
+/// they must not count as unmounted.
+#[laravel::test]
+async fn a_handler_at_two_paths_or_with_a_parameter_still_needs_a_listener() {
+    let bank = bank().await;
+    let twice = base(&bank)
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                monobank_laravel::webhook::acquiring_routes(route);
+                route.post("/shop/mono", monobank_laravel::webhook::acquiring);
+            });
+        })
+        .create()
+        .boot()
+        .await
+        .expect_err("booting should fail");
+    let with_parameter = base(&bank)
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.post("/shops/{shop}/mono", monobank_laravel::webhook::acquiring);
+            });
+        })
+        .create()
+        .boot()
+        .await
+        .expect_err("booting should fail");
+    for error in [twice, with_parameter] {
+        let error = format!("{error:#}");
+        assert!(
+            error.contains("AcquiringWebhook has no listener"),
+            "{error}"
+        );
+    }
+}
+
+/// An app that builds its clients itself, without the variables, gets the routes too.
+#[laravel::test]
+async fn the_apps_own_clients_serve_the_routes() {
+    let bank = bank().await;
+    let runs = Runs::failing_first(0);
+    let listener = Arc::clone(&runs);
+    let app = base(&bank)
+        .with_envs([
+            ("MONOBANK_ACQUIRING_TOKEN", "null"),
+            ("MONOBANK_INSTALLMENT_STORE_ID", "null"),
+            ("MONOBANK_INSTALLMENT_SECRET", "null"),
+        ])
+        .with_services(|app| {
+            app.singleton(|_: Container| {
+                ready(Ok(monobank::installment::Client::new(
+                    STORE_ID,
+                    STORE_SECRET,
+                )))
+            });
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                monobank_laravel::webhook::acquiring_routes(route);
+                monobank_laravel::webhook::installment_routes(route);
+            });
+        })
+        .with_events(move |events, _| {
+            let acquiring = Arc::clone(&listener);
+            events.listen(move |_: Event<AcquiringWebhook>| ready(acquiring.run()));
+            let installment = Arc::clone(&listener);
+            events.listen(move |_: Event<InstallmentCallback>| ready(installment.run()));
+        })
+        .create();
+    app.boot().await.unwrap();
+
+    signed_acquiring(&app).await.assert_status(200);
+    installment_with(&app, INSTALLMENT_SIGNATURE)
+        .await
+        .assert_status(200);
+    assert_eq!(runs.count(), 2);
+}
+
 #[laravel::test]
 async fn a_mounted_route_without_its_variables_stops_the_start() {
     let bank = bank().await;
-    let error = base(&bank)
+    let error = base_with(&bank, false)
         .with_env("MONOBANK_ACQUIRING_TOKEN", "null")
         .with_routing(|routing, _| {
             routing.routes(monobank_laravel::webhook::acquiring_routes);

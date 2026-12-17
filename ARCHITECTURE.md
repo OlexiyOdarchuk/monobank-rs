@@ -495,14 +495,19 @@ infallible `FromStr`), registers each API's client as a singleton only when all 
 variables are set, maps `monobank::Error` to 502, and fails the app's boot (no network)
 on a blank credential, half of the installment pair, or `MONOBANK_ACQUIRING_TOKEN`
 equal to `MONOBANK_PERSONAL_TOKEN` (a test token in the production slot), naming the
-variables. `monobank_laravel::webhooks` mounts the personal, acquiring and installment
-webhook routes outside the `web` and `api` groups (`web`'s CSRF check would answer the
-bank 403). Each handler gives the raw body to the API's receiver and, for a new
+variables. `webhook::personal_routes`, `acquiring_routes` and `installment_routes` (or
+`monobank_laravel::webhooks`, every enabled API's) mount the webhook routes outside the
+`web` and `api` groups (`web`'s CSRF check would answer the bank 403), with a 1 MiB
+`LimitBody` on each route so nothing reads more before the signature check. The
+receivers are singletons whenever their feature is on, built from the client in the
+container, so an app's own client serves the routes too. Each handler gives the raw body to the API's receiver and, for a new
 delivery, dispatches `PersonalWebhook`, `AcquiringWebhook` or `InstallmentCallback`
 inside `laravel::task::spawn`, so a bank that hangs up does not cut the listeners off. A
 listener's error or panic answers 500 and releases the delivery for the redelivery. Boot
-fails for a mounted route without its receiver's variables or without a listener for its
-event (the deliveries would be confirmed and lost).
+fails for a mounted route (at any path, one or more) whose receiver cannot be built or
+whose event has no listener (the deliveries would be confirmed and lost). laravel-rust 0.4
+gives a provider no route table, so "mounted" is read from `url::route`: only its "no
+route" error means unmounted.
 
 ### Security rules
 

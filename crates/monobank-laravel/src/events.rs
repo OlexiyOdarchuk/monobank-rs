@@ -3,8 +3,10 @@
 //! A route dispatches its event after the delivery's signature checked out and the
 //! deduper claimed it, so a listener sees each event once. When a listener fails, the
 //! claim is released and the bank is answered 500: its redelivery runs the listeners
-//! again. The bank waits 5 s for the answer, so slow work belongs in a queued listener
-//! (`#[listener(queued)]`) where the event allows it.
+//! again, all of them. The bank waits 5 s for the answer, so slow work belongs in a
+//! queued listener (`#[listener(queued)]`) where the event allows it; see
+//! [When a listener fails](crate::webhook#when-a-listener-fails) for what a queued
+//! listener changes.
 
 #[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
 use laravel::event::Event;

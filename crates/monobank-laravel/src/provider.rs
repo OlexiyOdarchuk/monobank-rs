@@ -85,6 +85,8 @@ impl ServiceProvider for MonobankServiceProvider {
         if let Some(config) = app.config().get::<MonobankConfig>().cloned() {
             register_clients(app, &config);
         }
+        #[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+        register_receivers(app);
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
@@ -113,10 +115,6 @@ impl ServiceProvider for MonobankServiceProvider {
 fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
     // The config is final before `register`, so the values are copied into the
     // factories now and a factory has no lookup that could fail.
-    // Needs no token: the bank's key comes from its public `/bank/sync`.
-    #[cfg(feature = "personal")]
-    app.singleton(|_: Container| ready(Ok(monobank::personal::webhook::Receiver::new())));
-
     #[cfg(feature = "personal")]
     if let Some(token) = usable_secret(config.personal_token.as_ref()) {
         app.singleton(move |_: Container| {
@@ -128,14 +126,6 @@ fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
     if let Some(token) = usable_secret(config.acquiring_token.as_ref()) {
         app.singleton(move |_: Container| {
             ready(Ok(monobank::acquiring::Client::new(token.clone())))
-        });
-        // Built from the client the container holds, so an app that replaces the
-        // client fetches the key with its replacement too.
-        app.singleton(|app: Container| async move {
-            let client = app.resolve::<monobank::acquiring::Client>().await?;
-            Ok(monobank::acquiring::webhook::Receiver::new(
-                monobank::acquiring::Client::clone(&client),
-            ))
         });
     }
 
@@ -160,13 +150,34 @@ fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
                 secret.clone(),
             )))
         });
-        app.singleton(|app: Container| async move {
-            let client = app.resolve::<monobank::installment::Client>().await?;
-            Ok(crate::InstallmentReceiver::new(
-                monobank::installment::Client::clone(&client),
-            ))
-        });
     }
+}
+
+/// The receivers, whenever their feature is on. Acquiring and installment build theirs
+/// from the client the container holds when it is first asked for, so a client the app
+/// registers itself in `with_services`, with or without the variables, serves the
+/// routes too.
+#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+fn register_receivers(app: &mut Registrar) {
+    // Needs no token: the bank's key comes from its public `/bank/sync`.
+    #[cfg(feature = "personal")]
+    app.singleton(|_: Container| ready(Ok(monobank::personal::webhook::Receiver::new())));
+
+    #[cfg(feature = "acquiring")]
+    app.singleton(|app: Container| async move {
+        let client = app.resolve::<monobank::acquiring::Client>().await?;
+        Ok(monobank::acquiring::webhook::Receiver::new(
+            monobank::acquiring::Client::clone(&client),
+        ))
+    });
+
+    #[cfg(feature = "installment")]
+    app.singleton(|app: Container| async move {
+        let client = app.resolve::<monobank::installment::Client>().await?;
+        Ok(crate::InstallmentReceiver::new(
+            monobank::installment::Client::clone(&client),
+        ))
+    });
 }
 
 /// The secret, when it is more than spaces.
@@ -191,12 +202,12 @@ fn usable_secret(secret: Option<&monobank::Secret>) -> Option<monobank::Secret> 
 async fn check_webhooks(app: &Container) -> laravel::Result<()> {
     #[cfg(feature = "personal")]
     if mounted(crate::webhook::personal) {
-        receiver::<monobank::personal::webhook::Receiver>(app, "personal", "").await?;
+        receiver::<monobank::personal::webhook::Receiver, ()>(app, "personal", "").await?;
         listener::<crate::PersonalWebhook>()?;
     }
     #[cfg(feature = "acquiring")]
     if mounted(crate::webhook::acquiring) {
-        receiver::<monobank::acquiring::webhook::Receiver>(
+        receiver::<monobank::acquiring::webhook::Receiver, monobank::acquiring::Client>(
             app,
             "acquiring",
             "MONOBANK_ACQUIRING_TOKEN is not set",
@@ -206,7 +217,7 @@ async fn check_webhooks(app: &Container) -> laravel::Result<()> {
     }
     #[cfg(feature = "installment")]
     if mounted(crate::webhook::installment) {
-        receiver::<crate::InstallmentReceiver>(
+        receiver::<crate::InstallmentReceiver, monobank::installment::Client>(
             app,
             "installment",
             "MONOBANK_INSTALLMENT_STORE_ID and MONOBANK_INSTALLMENT_SECRET are not set",
@@ -223,24 +234,32 @@ fn mounted<H, T>(handler: H) -> bool
 where
     H: laravel::routing::RouteHandler<T>,
 {
-    laravel::url::route(handler, ()).is_ok()
+    // `url::route` also fails for a handler that is mounted but has no one URL: at two
+    // paths, or at a path with a parameter. Only "no route at all" means not mounted;
+    // laravel-rust 0.4 gives the route table no public way in from a provider.
+    match laravel::url::route(handler, ()) {
+        Ok(_) => true,
+        Err(error) => !error.to_string().contains("doesn't handle any route"),
+    }
 }
 
 #[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
-async fn receiver<R: Send + Sync + 'static>(
+async fn receiver<R: Send + Sync + 'static, C: Send + Sync + 'static>(
     app: &Container,
     api: &str,
     missing: &str,
 ) -> laravel::Result<()> {
-    match app.resolve::<R>().await {
-        Ok(_) => Ok(()),
-        Err(error) if missing.is_empty() => Err(laravel::Error::msg(format!(
-            "the {api} webhook route is mounted, but its receiver cannot be built: {error}"
-        ))),
-        Err(error) => Err(laravel::Error::msg(format!(
-            "{missing}, which the mounted {api} webhook route needs ({error})"
-        ))),
-    }
+    let Err(error) = app.resolve::<R>().await else {
+        return Ok(());
+    };
+    // The variables are the cause only when the receiver's client is not there either
+    // (`C = ()`: a receiver that needs no client).
+    let no_client = !missing.is_empty() && app.resolve::<C>().await.is_err();
+    Err(laravel::Error::msg(if no_client {
+        format!("{missing}, which the mounted {api} webhook route needs ({error})")
+    } else {
+        format!("the {api} webhook route is mounted, but its receiver cannot be built: {error}")
+    }))
 }
 
 /// Without a listener the deliveries would be answered 200 and recorded as done, and
