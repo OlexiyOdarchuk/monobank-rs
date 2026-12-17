@@ -6,7 +6,7 @@ The pictures in this folder are compositions of existing artwork. None of the ch
 - **The gophers**: from [MariaLetta/free-gophers-pack](https://github.com/MariaLetta/free-gophers-pack), CC0. Characters 61 and 75 are used. In character 61 the banknote the gopher holds is replaced by the card. The Go gopher was originally designed by Renée French (CC BY 4.0). The pack's drawings are based on her design.
 - **The card, signal and motion lines**: made for this project. "mono" is written in our own type, not the bank's logotype. The pictures contain no monobank logo or other monobank artwork, because this SDK is unofficial and is not made by monobank.
 
-The `*-bare` files (`rust-courier`, `go-courier`, `passing-air`) are the same drawings with the card's colours and the motion lines behind CSS custom properties (`--card-bg`, `--card-fg`, `--card-chip`, `--card-edge`, `--ink-lines`; black card by default), so a page shows a black card on a light background and a white one on a dark background, with no plate behind the characters. `*-bare-light.svg` (black card) and `*-bare-dark.svg` (white card) have the colours fixed, for an `<img>`. `scripts/brand-bare.mjs` writes all of them from the originals; run it after an original changes (`--check` tells whether they are up to date).
+The `*-bare` files (`rust-courier`, `go-courier`, `passing-air`) are the same drawings with the card's colours, the motion lines and the gopher's ground shadow behind CSS custom properties (`--card-bg`, `--card-fg`, `--card-chip`, `--card-edge`, `--ink-lines`, `--shadow`; black card, dark lines and a black shadow by default), so a page shows a black card on a light background and a white one on a dark background, with no plate behind the characters. On the dark theme every effect around the characters is white: the motion lines and the dotted flight path (`--ink-lines`) in full white, the shadow a translucent white (`--shadow`). The variable files carry only the light defaults; the page sets the dark values. `*-bare-light.svg` (black card) and `*-bare-dark.svg` (white card) have the colours fixed, for an `<img>`. `scripts/brand-bare.mjs` writes all of them from the originals; run it after an original changes (`--check` tells whether they are up to date).
 
 | File | Used for |
 |---|---|
@@ -15,3 +15,8 @@ The `*-bare` files (`rust-courier`, `go-courier`, `passing-air`) are the same dr
 | `ferris-holds-card.svg`, `gopher-holds-card.svg` | The characters without motion lines, for pages |
 | `passing-rust.svg`, `passing-go.svg` | The pass with the card still with Ferris, and already with the gopher (not used by the sites at present) |
 | `passing-air.svg` | The "Rust and Go" page on both sites and its social preview |
+| `passing-air-favicon.svg` | The hub's favicon (`monobank.ishawyha.dev`): `passing-air-bare` cut square, with a dark scheme inside. Written by `scripts/brand-bare.mjs`; the PNG and ICO versions come from `edge/scripts/make-favicons.mjs` |
+
+## Fonts
+
+The typefaces are in `assets/fonts/`, with their licences and sources in its README: Fixel by MacPaw (SIL OFL 1.1, Copyright (c) 2023 MacPaw Way Ltd., <https://github.com/macpaw/fixel>) for headings and text, and IBM Plex Mono by IBM (SIL OFL 1.1, Copyright 2017 IBM Corp. with Reserved Font Name "Plex", <https://github.com/IBM/plex>) for code.
