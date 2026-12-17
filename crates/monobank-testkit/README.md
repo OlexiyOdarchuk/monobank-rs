@@ -1,6 +1,9 @@
 # monobank-testkit
 
-Test support for the monobank SDK: mock server helpers, webhook signers, JSON builders.
+🇺🇦 Українська · [🇬🇧 English](README.en.md)
 
-Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
-Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead.
+Засоби для тестів monobank SDK: допоміжні функції мок-сервера, підписувачі вебхуків,
+побудовники JSON.
+
+Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust SDK для
+API monobank. Більшість користувачів натомість залежить від крейту `monobank`.

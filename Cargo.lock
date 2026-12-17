@@ -1109,6 +1109,7 @@ dependencies = [
 name = "monobank"
 version = "0.0.0"
 dependencies = [
+ "futures-util",
  "monobank-acquiring",
  "monobank-core",
  "monobank-installment",

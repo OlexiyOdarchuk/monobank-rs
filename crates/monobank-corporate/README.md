@@ -1,6 +1,9 @@
 # monobank-corporate
 
-monobank Open API for providers (corporate, ECDSA-signed requests) and monoKEP document signing.
+🇺🇦 Українська · [🇬🇧 English](README.en.md)
 
-Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
-Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead.
+Open API monobank для провайдерів (corporate, запити з підписом ECDSA) і підпис документів
+monoКЕП.
+
+Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust SDK для
+API monobank. Більшість користувачів натомість залежить від крейту `monobank`.

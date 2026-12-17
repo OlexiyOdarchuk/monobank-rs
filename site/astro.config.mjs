@@ -1,0 +1,103 @@
+// @ts-check
+import starlight from '@astrojs/starlight';
+import { defineConfig } from 'astro/config';
+import starlightLinksValidator from 'starlight-links-validator';
+import { defaultLocale, locales } from './theme/locales.mjs';
+import { other, sites } from './theme/sites.mjs';
+
+const here = sites[sites.current];
+const there = sites[other];
+
+export default defineConfig({
+  site: here.origin,
+  base: here.base,
+  trailingSlash: 'always',
+  integrations: [
+    starlight({
+      title: here.title,
+      description:
+        'Неофіційний асинхронний Rust SDK для API monobank: посібники, ліміти, які банк справді застосовує, і Agent Skill для ШІ-асистентів.',
+      logo: { src: `./src/assets/brand/${sites.current}-courier.svg`, alt: '', replacesTitle: false },
+      favicon: `/pictures/${sites.current}-courier.svg`,
+      // Ukrainian at the site root, English under en/ (theme/locales.mjs).
+      defaultLocale,
+      locales,
+      social: [{ icon: 'github', label: 'GitHub', href: here.repo }],
+      editLink: { baseUrl: `${here.repo}/edit/main/site/` },
+      customCss: ['./theme/tokens.css', './theme/starlight.css'],
+      routeMiddleware: './theme/route-data.ts',
+      components: {
+        SiteTitle: './theme/SiteTitle.astro',
+        LanguageSelect: './theme/LanguageLink.astro',
+      },
+      expressiveCode: {
+        // One dark theme in both modes: a code block is a "card" on the page.
+        themes: ['github-dark'],
+        useStarlightUiThemeColors: false,
+        styleOverrides: {
+          codeBackground: 'var(--mono-code-bg)',
+          borderColor: 'var(--mono-code-border)',
+          borderRadius: '0.5rem',
+          codeFontFamily: 'var(--sl-font-mono)',
+          codeFontSize: '0.875rem',
+          codeLineHeight: '1.65',
+          frames: {
+            editorTabBarBackground: 'var(--mono-code-bg)',
+            editorActiveTabBackground: 'var(--mono-code-bg)',
+            editorActiveTabBorderColor: 'var(--mono-code-border)',
+            editorActiveTabIndicatorTopColor: 'var(--mono-chip)',
+            editorTabBarBorderBottomColor: 'var(--mono-code-border)',
+            frameBoxShadowCssValue: 'none',
+          },
+        },
+      },
+      head: [
+        { tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
+        { tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
+        { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' } },
+      ],
+      // The labels are Ukrainian (the default language); English is in `translations`.
+      sidebar: [
+        {
+          // The page that the two sites share. Its label names this SDK first.
+          slug: 'rust-and-go',
+          label: `${here.name} і ${there.name}`,
+          translations: { en: `${here.name} and ${there.name}` },
+        },
+        {
+          label: 'Початок',
+          translations: { en: 'Start' },
+          items: [{ autogenerate: { directory: 'start' } }],
+        },
+        {
+          label: 'Посібники: особисте API',
+          translations: { en: 'Personal API guides' },
+          items: [{ autogenerate: { directory: 'guides/personal' } }],
+        },
+        {
+          label: 'Рекомендовані рішення',
+          translations: { en: 'Recommended solutions' },
+          items: [{ autogenerate: { directory: 'solutions' } }],
+        },
+        {
+          label: 'ШІ-асистенти',
+          translations: { en: 'AI assistants' },
+          items: [{ slug: 'use-with-ai' }],
+        },
+        { slug: 'about' },
+      ],
+      plugins: [
+        starlightLinksValidator({
+          errorOnInconsistentLocale: true,
+          // Generated files, not pages.
+          exclude: [
+            `${here.base}llms.txt`,
+            `${here.base}llms-full.txt`,
+            `${here.base}llms-small.txt`,
+            `${here.base}monobank-skill.zip`,
+          ],
+        }),
+      ],
+    }),
+  ],
+});

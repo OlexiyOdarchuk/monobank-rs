@@ -56,6 +56,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace --all-features --locked
+      # cargo test only builds the examples. This one needs no network and proves every
+      # claim it makes with an assert (the guide on money shows its code); the others call
+      # the bank, so they are only compiled.
+      - run: cargo run -p monobank --example money --locked
 
   doc:
     runs-on: ubuntu-24.04

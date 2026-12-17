@@ -1,0 +1,75 @@
+---
+title: "monobank jar balance API without a token"
+description: "Show a monobank jar's balance and goal from its share link with no token: the two jar endpoints, long and short ids, errors, limits and personal data in Rust."
+sidebar:
+  order: 2
+  label: "Jar progress without a token"
+counterpart: guides/personal/jars
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** a donation page that shows how much a jar («банка») has collected, from its
+public share link `https://send.monobank.ua/jar/...`. No token is needed: the balance of
+a jar is public.
+
+:::caution[Unofficial endpoints]
+The jar endpoints are not in the bank's published specs. They are known from the bank's
+API community and go-monobank-sdk, and were checked by hand on 2026-12-16. Their shape,
+errors and limits can change without notice, and their limits are not published.
+:::
+
+## Two endpoints, two ids
+
+A jar has two ids, and they come from two different hosts:
+
+| Id | Where it is | Used by | Host |
+|---|---|---|---|
+| Short id, 10 characters | the end of the share link `https://send.monobank.ua/jar/<id>` | `JarClient::by_short_id` | `send.monobank.ua` |
+| Long id, 32 characters | the answer to the short-id call (`extJarId`), and the widget's URL | `JarClient::by_long_id` | `api.monobank.ua` |
+
+`send.monobank.ua` has the tighter limits. So the pattern is: **look up the long id once
+per link and store it, then poll the balance with the long id.**
+
+## Find the long id
+
+<Example example="monobank/jar_progress#resolve" />
+
+`ShortJarId::from_link` accepts the usual forms (`https://send.monobank.ua/jar/<id>`, the
+older `https://send.monobank.ua/<id>`, with or without a query or a trailing slash) and
+returns `None` for anything else, so you never send a request for a link that is not a jar
+link. `JarPage::long_jar_id` is `None` when the link leads to something that is not a jar.
+
+## Show the progress
+
+<Example example="monobank/jar_progress#progress" />
+
+`jar.amount()` and `jar.goal()` are `Money`; `goal()` is `None` for a jar without a goal.
+Compute the percentage with integers, as here:
+
+<Example example="monobank/jar_progress#percent" />
+
+Poll as often as your cache expires, every minute or two, **not once per visitor**: a
+page that many people open would otherwise call the bank for each of them.
+
+## Jar errors: unknown id, 429 and closed jars
+
+<Example example="monobank/jar_progress#failures" />
+
+- **An unknown long id** answers HTTP **400** with `errCode` `DEFAULT_ERROR` and
+  `errText` `invalid alias`, not 404 (observed on 2026-12-16). The jar was deleted, or
+  the id is wrong.
+- **Too many calls** answer 429 with the code `TMR`. `/bank/jar` did this once on
+  2026-12-16, about 12 minutes after two other calls; how often is too often was not
+  measured. `send.monobank.ua` sometimes sends the same error with **HTTP 200**; the SDK
+  reads it as an error too (`status()` is 200), so you do not parse it yourself.
+- **A jar the owner closed**: `Jar::closed` is `true`, and `JarPage::jar_status` is
+  `JarStatus::Closed`. It does not take top-ups.
+- If you build the client with a rate limiter, both hosts share it, and each call gives
+  the jar's id as the key, so `IntervalLimiter::per_key` paces each jar on its own.
+
+## The jar owner's personal data
+
+`Jar::owner_name` and `owner_icon` are the owner's first name, the first letter of the
+surname, and the picture: personal data. `Debug` hides them. Do not put them on your page
+unless the owner agreed, and never write them to logs.

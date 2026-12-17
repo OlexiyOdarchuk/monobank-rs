@@ -1,0 +1,69 @@
+---
+title: "monobank API quick start in Rust"
+description: "Add the monobank crate, call the monobank API for exchange rates without a token, then get a personal token and read your accounts, in minutes of Rust."
+sidebar:
+  order: 2
+  label: "Quick start"
+counterpart: start/quick-start
+---
+
+import Example from '~/components/Example.astro';
+
+Five minutes to a first answer from the bank. You need Rust 1.88 or newer.
+
+## 1. Add the crate
+
+```sh
+cargo new monobank-demo && cd monobank-demo
+cargo add monobank
+cargo add tokio --features macros,rt-multi-thread
+```
+
+The SDK is async and needs a tokio runtime with time and I/O enabled, which
+`#[tokio::main]` gives. TLS is rustls by default; the `native-tls` feature uses the
+system's library instead. rustls builds C code (aws-lc), so you need a C compiler; CMake is needed only for special
+builds (FIPS, no assembly, sanitizers).
+
+## 2. A first call, without a token
+
+The bank's exchange rates are public.
+
+<Example example="monobank/quick_start#program" />
+
+```sh
+cargo run
+```
+
+This prints something like `100.00 USD = 4525.00 UAH`. The amount is a `Money`: a whole
+number of minor units (cents) and a currency. See
+[Money and currencies](/rust/en/solutions/money-and-currencies/) for why there is no `f64`.
+
+## 3. Get a token for your own accounts
+
+The personal API shows your own accounts and statements.
+
+1. Open [https://api.monobank.ua/](https://api.monobank.ua/) and sign in with the monobank app.
+2. Copy the token. It is a secret as strong as a password to your accounts: it reads your
+   balances and transactions.
+3. Give it to your program through the environment, never through the source:
+
+```sh
+export MONO_TOKEN=...      # only in your shell: never in the source or in git
+```
+
+Then read your accounts: put this in `src/main.rs` and run `cargo run`.
+
+<Example example="monobank/client_info#program" />
+
+The bank allows this call once per 60 seconds, so keep the answer instead of asking
+again. The full guide is [Client info and accounts](/rust/en/guides/personal/client-info/).
+
+## Where to go next
+
+- [Choosing an API](/rust/en/start/choosing-an-api/): the bank has several APIs, and
+  this says which one fits your task.
+- The guides: [rates and conversion](/rust/en/guides/personal/rates/),
+  [jar progress](/rust/en/guides/personal/jars/),
+  [statements](/rust/en/guides/personal/statements/).
+- [Errors and retries](/rust/en/solutions/errors-and-retries/) and
+  [Rate limits](/rust/en/solutions/rate-limits/) before you put anything in production.

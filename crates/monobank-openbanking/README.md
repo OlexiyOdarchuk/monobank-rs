@@ -1,6 +1,8 @@
 # monobank-openbanking
 
-monobank Open Banking (PSD2, Berlin Group) over mTLS: consents, accounts, payments.
+🇺🇦 Українська · [🇬🇧 English](README.en.md)
 
-Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
-Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead.
+Open Banking monobank (PSD2, Berlin Group) через mTLS: згоди, рахунки, платежі.
+
+Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust SDK для
+API monobank. Більшість користувачів натомість залежить від крейту `monobank`.

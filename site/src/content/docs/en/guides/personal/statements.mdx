@@ -1,0 +1,111 @@
+---
+title: "monobank statement API: transactions for a period"
+description: "Download a monobank account statement for any period in Rust: the 31-day, 500-row and 60-second limits, a statement stream, currencies in a row, and failures."
+sidebar:
+  order: 4
+  label: "Statements for a period"
+counterpart: guides/personal/statements
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** every transaction of an account over a period, such as the last 30 days or a
+whole year, for a report, a budget app or a ledger. You need a personal token (see
+[Client info and accounts](/rust/en/guides/personal/client-info/)).
+
+## Statement limits: 31 days, 500 rows, 60 seconds
+
+`GET /personal/statement/{account}/{from}/{to}` is limited in four ways, and the last two
+are **not in the bank's spec**:
+
+| Limit | Value | Source |
+|---|---|---|
+| Period of one call | at most 31 days and 1 hour (2 682 000 s) | spec |
+| Calls | one per 60 seconds | spec |
+| Rows in one answer | at most 500, **newest first**, no cursor; older rows are left out without a word | observed by the Go SDK; the spec does not say |
+| What the 60 s counts | **per account**: on 2026-12-16 four calls for four accounts within 0.6 s all succeeded | one observation, not a guarantee |
+
+So a year of an account with thousands of transactions is many calls, one a minute. Doing
+that by hand means cutting the period into windows, noticing a window that came back
+full (500 rows), asking it again for the part you missed, and dropping the rows you got
+twice. `statement_stream` does all of it.
+
+## Stream a long period
+
+The stream is a `futures::Stream`. To read it with `try_next()` add `futures-util`
+(`cargo add futures-util`) and `use futures_util::TryStreamExt`.
+
+<Example example="monobank/statements#client" />
+
+`Client::builder(token).rate_limiter(IntervalLimiter::per_key(60 s))` makes the client wait
+its turn instead of failing with 429. The statement call's limiter key is the account id,
+so each account has its own minute.
+
+<Example example="monobank/statements#account" />
+
+<Example example="monobank/statements#stream" />
+
+What `statement_stream(&account.id, from, to)` does:
+
+- **Windows.** The period is cut into windows of at most 31 days, walked from the newest
+  to the oldest, so the rows come **newest first** all the way.
+- **Full answers.** A window that returns 500 rows may have more. The stream asks it again
+  up to the second of the oldest row it got, and drops rows whose ids it already
+  yielded. It relies on the observed behaviour that a full answer keeps the *newest* 500
+  rows; the order of rows inside an answer does not matter to it.
+- **Pacing.** Between its own calls it waits 60 seconds (`statement_pacing` on the
+  builder; `Duration::ZERO` turns it off, for a test server). A year takes at least 12
+  calls, so at least 11 minutes of waiting between them. Plan for a background job, not a web request.
+- **Whole seconds, both ends included.** `to = None` means the moment the stream is first
+  polled.
+- **Cheap.** Nothing is fetched until you poll it, at most one answer (500 rows) is held
+  in memory, and dropping the stream stops it: no task keeps running.
+
+## A single statement call
+
+For up to 31 days and up to 500 rows, `client.statement(&account.id, from, Some(to))` is a
+single call. A period with `to <= from`, or longer than 2 682 000 s, is refused locally
+(`Error::InvalidRequest`) and nothing is sent. Use `statement_stream` for anything else.
+`statement` returns at most 500 rows without telling you if there were more.
+
+## Amounts and currencies in a statement row
+
+<Example example="monobank/statements#report" />
+
+Amounts are in minor units. Which currency each one is in is **not what the spec says**:
+
+| Field | Currency |
+|---|---|
+| `operationAmount` (`operation_amount()`) | the operation's, in `currencyCode` |
+| `amount`, `balance` | the **account's**, which the row does not name: take it from `Account::currency_code` and use `amount_in(..)`, `balance_in(..)` |
+| `cashbackAmount` | the account's cashback currency: hryvnias or miles |
+
+The spec says `currencyCode` is the account's currency. On 2026-12-16, over 82 rows of
+four accounts, one row had a `currencyCode` other than the account's, and on it
+`amount` and `operationAmount` differed: so `currencyCode` is the **operation's** currency.
+So for a payment in dollars from a hryvnia account, `currencyCode` is 840 and
+`operationAmount` is in cents, while `amount` is in kopiyky. The SDK is built on that: only
+`operation_amount()` carries `currencyCode`.
+
+Two more fields to read carefully: `hold` is true when the amount is held and not settled
+yet; and the bank's spec does not say which currency `commissionRate` is in.
+
+## Statement errors and failures mid-stream
+
+An error is the stream's **last item**. The rows before it are correct, so a new stream can
+go on from the time of the last row you saw.
+
+| What | You see | What to do |
+|---|---|---|
+| 500 or more rows in **one second** | `Error::PageOverflow` | The bank has no way to page past them: some rows of that second may be missing. Its `at()` is that second. Rows older than it were not fetched; get them with a stream that ends a second before `at()`. |
+| More than one call a minute | `Error::Api`, `is_rate_limited()` | Use the limiter above. |
+| Wrong account id, or a period the bank refuses | `Error::Api`, status 400 | Fix the input. |
+| 401, 403 | `Error::Api` | Wrong or revoked token. |
+| `to` before `from`; `to = None` and `from` in the future | `Error::InvalidRequest` | Nothing was sent. Fix the input. |
+
+## Personal data in statement rows
+
+A row's `description` (often a person's name), `comment`, `counter_name`, `counter_iban`
+and `receipt_id` are personal data. `Debug` of `StatementItem` hides them, and the example
+does not read them. Put only what you need into your own storage, and keep it as
+protected as the bank keeps it.

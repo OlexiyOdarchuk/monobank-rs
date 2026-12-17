@@ -1,6 +1,9 @@
 # monobank-core
 
-HTTP transport, errors, authentication, retries, rate limits and webhook building blocks of the monobank SDK.
+🇺🇦 Українська · [🇬🇧 English](README.en.md)
 
-Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
-Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead.
+HTTP-транспорт, помилки, автентифікація, повторні спроби, обмеження частоти й будівельні
+блоки вебхуків для monobank SDK.
+
+Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust SDK для
+API monobank. Більшість користувачів натомість залежить від крейту `monobank`.

@@ -1,0 +1,45 @@
+---
+title: "monobank API for Rust: unofficial SDK"
+description: "monobank-rs is an unofficial async Rust SDK for the monobank API: exchange rates, jars, statements, webhooks and acquiring, with guides and real limits."
+template: splash
+hero:
+  title: monobank-rs
+  tagline: An unofficial async Rust SDK for the monobank APIs. Guides with working code, the limits the bank really enforces, and rules your AI assistant can follow.
+  image:
+    html: '<img src="/rust/pictures/ferris-holds-card.svg" alt="Ferris the crab holding a black payment card">'
+  actions:
+    - text: Quick start
+      link: /rust/en/start/quick-start/
+      variant: primary
+    - text: Choosing an API
+      link: /rust/en/start/choosing-an-api/
+      variant: secondary
+---
+
+import { Image } from 'astro:assets';
+import { CardGrid, Card } from '@astrojs/starlight/components';
+import { here, there, sitePath } from '~theme/here.mjs';
+import passing from '~/assets/brand/passing-air.svg';
+
+<CardGrid>
+  <Card title="A guide for each task" icon="open-book">
+    Rates, jars, accounts, statements. Every guide is one complete task with code that
+    CI compiles, so the page cannot show something that does not build.
+  </Card>
+  <Card title="What the bank really does" icon="information">
+    Limits, quirks, and the places where the official documentation is wrong, each with
+    the date it was checked.
+  </Card>
+  <Card title="For AI assistants" icon="rocket">
+    An Agent Skill with the rules that are easy to get wrong, and `llms.txt` for
+    assistants that read the web. [Set them up](/rust/en/use-with-ai/).
+  </Card>
+  <Card title={`${here.name} and ${there.name}`} icon="random">
+    The same SDK exists for {there.name}: {there.title}, with the same rules and guides.
+    <a href={sitePath('rust-and-go', 'en')}>How they relate</a>.
+    <Image class="pair-picture" src={passing} alt="Ferris the crab and the Go gopher pass a black payment card to each other through the air" width={220} />
+  </Card>
+</CardGrid>
+
+This SDK is unofficial. It is not made by, affiliated with or endorsed by monobank or
+Universal Bank.

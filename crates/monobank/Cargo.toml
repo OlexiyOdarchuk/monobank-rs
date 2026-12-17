@@ -31,7 +31,38 @@ monobank-acquiring = { workspace = true, optional = true }
 monobank-installment = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+futures-util = { workspace = true }
+
+# The examples are the code of the guides on the documentation site (site/): the site
+# reads its `// region:` blocks, and CI compiles them. A build without the feature an
+# example needs skips it instead of failing.
+[[example]]
+name = "quick_start"
+required-features = ["personal"]
+
+[[example]]
+name = "rates"
+required-features = ["personal"]
+
+[[example]]
+name = "jar_progress"
+required-features = ["personal"]
+
+[[example]]
+name = "client_info"
+required-features = ["personal"]
+
+[[example]]
+name = "statements"
+required-features = ["personal"]
+
+[[example]]
+name = "errors"
+required-features = ["personal"]
+
+[[example]]
+name = "money"
 
 [package.metadata.docs.rs]
 all-features = true

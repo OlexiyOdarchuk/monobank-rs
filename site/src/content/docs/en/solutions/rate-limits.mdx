@@ -1,0 +1,97 @@
+---
+title: "monobank API rate limits and how to respect them"
+description: "The known monobank API rate limits, with sources and dates, and how to share one client and one limiter so your Rust program waits instead of getting 429."
+sidebar:
+  order: 2
+  label: "Rate limits"
+counterpart: solutions/rate-limits
+---
+
+import Example from '~/components/Example.astro';
+
+monobank's limits are tight and mostly per token. The SDK does not hide them: it gives you
+a limiter that makes calls wait their turn, and it says for each call what is known.
+
+## Known limits
+
+| Call | Limit | Source |
+|---|---|---|
+| Rates (`GET /bank/currency`) | The bank updates the table at most once in 5 minutes; frequent calls get 429 | spec |
+| Client info (`GET /personal/client-info`) | One call per 60 s | spec |
+| Statement (`GET /personal/statement/...`) | One call per 60 s; **per account**: on 2026-12-16 four calls for four accounts within 0.6 s all succeeded | spec; the per-account part is one observation, not a guarantee |
+| Jar by long id (`GET /bank/jar/{id}`) | Not published. It answered 429 `TMR` once on 2026-12-16, after two other jar calls about 12 minutes earlier | observed, not measured |
+| Jar by short id (`send.monobank.ua`) | Not published; tighter than the other host | go-monobank-sdk |
+| Too many calls from one address | The bank's edge (AWS) blocks the address for about a day with an HTML 403 | observed |
+| A webhook the bank sends you | You must answer `200` within 5 s; the bank tries again after 60 and 600 s, then turns the webhook off | spec of `POST /personal/webhook` |
+
+The other APIs get their limits in their own guides, as those are written. A limit
+that is not in this table is not known, not absent: do not read silence as permission.
+
+## One limiter for the client
+
+```text
+call → [your code] → limiter waits its turn → request → (retry policy) → answer
+```
+
+`IntervalLimiter` keeps a minimum interval between calls:
+
+- `IntervalLimiter::new(interval)`: one interval for every call of the client.
+- `IntervalLimiter::per_key(interval)`: a separate interval for each **key** the call has.
+  Calls without a key share one more interval.
+
+What the key is depends on the call, and each call documents it:
+
+| Call | Key |
+|---|---|
+| Statement | The account id, so each account has its own minute |
+| Jar calls | The jar's id |
+| Client info, set webhook, rates | None: the calls of the same client share one interval |
+
+<Example example="monobank/statements#client" />
+
+Rules that matter:
+
+- **Asked once per call, not once per retry.** Retries are paced by the retry policy.
+- **Waiting calls go out in the order they asked.** A dropped call leaves its slot taken,
+  so the limit errs on the slow side.
+- **Memory stays bounded.** A key quiet for a whole interval is forgotten when the limiter
+  is next used; there is no background task.
+- **It never fails.** A limiter of your own can (`Error::RateLimiter`); then nothing is sent.
+
+## Share one client and one limiter
+
+A client is cheap to clone and `Send + Sync + 'static`. Clones share the connection pool and
+the **limiter**. So:
+
+- Make **one client per token** when the program starts and put it into your application
+  state. A second client for the same token has a second limiter and spends the same
+  allowance twice.
+- To share one limit between different clients (two parts of a program that
+  use the same token), wrap the limiter in an `Arc` and give every builder a clone of it.
+- A limiter lives in one process. If several processes or machines use one token, they
+  need a limit they share. `RateLimiter` is a trait for that: implement it on top of Redis
+  or a database, and return `Error::RateLimiter` when the store is down.
+
+<Example example="monobank/rates#limiter" />
+
+## Why the SDK does not run calls in parallel for you
+
+Most limits are per token. Requests fanned out from inside the SDK would only turn into
+429s. Concurrency belongs to you: `join!` over clients of **different** tokens (several
+merchants, say) works, and the SDK is built for it. Inside the SDK concurrency appears
+where it helps: webhook handlers serve requests in parallel, and refreshes of the bank's
+key are coalesced.
+
+## Cache what you read
+
+The cheapest call is the one you do not make. Rates for 5 minutes, client info until you
+have a reason to read it again, the long id of a jar for ever. See
+[Rates](/rust/en/guides/personal/rates/), [Jars](/rust/en/guides/personal/jars/)
+and [Client info](/rust/en/guides/personal/client-info/).
+
+## When you hit a limit anyway
+
+`ApiError::is_rate_limited()` is true for HTTP 429 and for the code `TMR`. Wait
+`retry_after()` if the bank said how long, otherwise the documented interval of the call. An
+**edge block** (`is_edge_block()`) is different: stop calling from the address at all, and
+see [Errors and retries](/rust/en/solutions/errors-and-retries/).

@@ -1,0 +1,235 @@
+# Personal API and public endpoints (`monobank::personal`)
+
+Everything here is in the module `monobank::personal` (feature `personal`, on by default) of the one
+crate `monobank`. Items shared with the other APIs are at the root: `monobank::{Error, Result, Money,
+Currency, Mcc, IntervalLimiter, RetryPolicy, Secret}`. The module also has `Timestamp`
+(`jiff::Timestamp`). Examples are in `crates/monobank/examples/`.
+
+| Task | Client | Call |
+|---|---|---|
+| Exchange rates (no token) | `PublicClient` | `rates()`, then `Rates::convert` |
+| The bank's public key (no token) | `PublicClient` | `server_key()` |
+| A public jar (no token, unofficial) | `jar::JarClient` | `by_short_id()` once, then `by_long_id()` |
+| Name, accounts, jars (token) | `Client` | `client_info()` |
+| Up to 31 days, one call (token) | `Client` | `statement()` |
+| Any period, newest first (token) | `Client` | `statement_stream()` |
+| Where the bank pushes events (token) | `Client` | `set_webhook()` |
+
+A token comes from <https://api.monobank.ua/> and reads only its owner's accounts. Read it from
+the environment (`MONO_TOKEN`), never from the source.
+
+## Rates
+
+The bank updates the table at most once in 5 minutes and answers frequent calls with 429, so keep
+the `Rates` for 5 minutes and put a limiter on the client. The cache below refreshes in one
+background task, readers never wait for the bank, and a failed refresh keeps the old rates
+(each snapshot records when it was fetched, so a reader can refuse rates that are too old).
+
+<!-- example: monobank/rates#cache -->
+```rust
+/// Rates and the moment they were fetched.
+struct Snapshot {
+    fetched_at: Instant,
+    rates: Rates,
+}
+
+impl Snapshot {
+    fn new(rates: Rates) -> Arc<Self> {
+        Arc::new(Self {
+            fetched_at: Instant::now(),
+            rates,
+        })
+    }
+
+    /// How old the rates are. Much more than `REFRESH_EVERY` means refreshes are failing.
+    fn age(&self) -> Duration {
+        self.fetched_at.elapsed()
+    }
+}
+
+/// The bank's rates for the whole program. One background task asks the bank every
+/// 5 minutes; readers take the latest copy and never wait for the bank, so a slow bank
+/// or a failed refresh costs them nothing.
+struct RateCache {
+    latest: watch::Receiver<Arc<Snapshot>>,
+}
+
+impl RateCache {
+    /// The bank updates its table at most once in 5 minutes.
+    const REFRESH_EVERY: Duration = Duration::from_secs(5 * 60);
+
+    /// Fetches once, so that a bad network or a blocked address fails here, at start-up,
+    /// then keeps the rates fresh until the cache is dropped.
+    async fn start(client: PublicClient) -> monobank::Result<Self> {
+        let (publish, latest) = watch::channel(Snapshot::new(client.rates().await?));
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = tokio::time::sleep(Self::REFRESH_EVERY) => {}
+                    () = publish.closed() => return, // every reader is gone
+                }
+                match client.rates().await {
+                    Ok(rates) => {
+                        publish.send_replace(Snapshot::new(rates));
+                    }
+                    // Keep serving the previous rates; `age()` tells readers how old they are.
+                    Err(error) => eprintln!("rates refresh failed, keeping the old ones: {error}"),
+                }
+            }
+        });
+        Ok(Self { latest })
+    }
+
+    fn latest(&self) -> Arc<Snapshot> {
+        Arc::clone(&self.latest.borrow())
+    }
+}
+```
+
+Most currencies are quoted against the hryvnia: ask for `pair(Currency::USD, Currency::UAH)`.
+`rate_buy`, `rate_sell`, `rate_cross` are the only floats in the SDK; do not compute with them.
+
+<!-- example: monobank/rates#convert -->
+```rust
+// 100.00 US dollars, as 10000 cents: the amount is an integer.
+let dollars = Money::new(10_000, Currency::USD);
+// Selling dollars: the bank pays its buy rate.
+let hryvnias = rates.convert(dollars, Currency::UAH)?;
+println!("{dollars} = {hryvnias}");
+
+// No direct pair: the conversion goes through the hryvnia, rounded once at the end.
+let zloty = rates.convert(Money::new(5_000, Currency::EUR), Currency::PLN)?;
+println!("50.00 EUR = {zloty}");
+```
+
+`Rates::convert` takes the buy rate from A to B and the sell rate from B to A, falls back to the
+cross rate, goes through the hryvnia when there is no direct pair, and rounds once at the end.
+`ConvertError::NoRate` means the table has no usable rate.
+
+## Jars (unofficial endpoints)
+
+Not in the bank's specs; they can change. The share link `https://send.monobank.ua/jar/<id>`
+holds the short id; `by_short_id` (tight limits) returns `JarPage::long_jar_id`. Look it up once
+and keep it, then poll `by_long_id`. An unknown long id answers HTTP 400 `invalid alias`, not 404;
+`send.monobank.ua` can send an error with HTTP 200 (the SDK reports it as an `ApiError`).
+Never show `owner_name` or `owner_icon` without the owner's consent.
+
+<!-- example: monobank/jar_progress#resolve -->
+```rust
+/// The long id of the jar behind a share link. Call it once per link and keep the
+/// result: `send.monobank.ua` has the tightest limits of the bank's hosts.
+async fn long_id_of(
+    client: &JarClient,
+    link: &str,
+) -> Result<LongJarId, Box<dyn std::error::Error>> {
+    let short = ShortJarId::from_link(link).ok_or("not a monobank jar link")?;
+    let page = client.by_short_id(&short).await?;
+    Ok(page.long_jar_id.ok_or("the link does not lead to a jar")?)
+}
+```
+
+<!-- example: monobank/jar_progress#progress -->
+```rust
+// As often as your cache expires (every minute or two), not once per visitor.
+match client.by_long_id(&long_id).await {
+    Ok(jar) => {
+        let amount = jar.amount();
+        match jar.goal() {
+            Some(goal) => {
+                let percent = progress_percent(amount.minor(), goal.minor());
+                println!("{}: {amount} of {goal} ({percent}%)", jar.title);
+            }
+            None => println!("{}: {amount}", jar.title),
+        }
+    }
+    // Too many calls: keep showing the last value you have.
+    Err(Error::Api(e)) if e.is_rate_limited() => println!("busy, try again later"),
+    // The bank answers an unknown id with HTTP 400 `invalid alias`, not 404: the
+    // jar was deleted, or the id is wrong. Stop polling it.
+    Err(Error::Api(e)) if e.status().as_u16() == 400 => println!("no such jar"),
+    Err(e) => return Err(e.into()),
+}
+```
+
+## Client info
+
+One call per 60 s: keep the answer. Pick accounts by what you know (`accounts_by_currency`,
+`account_by_iban`, `account`), not by position. Amounts are minor units; the methods
+`balance()` and `credit_limit()` give `Money`.
+
+<!-- example: monobank/client_info#read -->
+```rust
+// The bank allows one call per 60 seconds: keep `info` instead of asking again.
+let info = client.client_info().await?;
+for account in &info.accounts {
+    println!(
+        "{:?} account in {}: {}",
+        account.account_type,
+        account.currency_code,
+        account.balance(),
+    );
+}
+println!("{} jars", info.jars.len());
+```
+
+## Statements
+
+Limits: one call per 60 s, per account (observed once on 2026-12-16); at most 31 days and 1 hour
+per call; at most 500 rows per answer, newest first, older rows dropped without a word.
+`statement_stream(&account.id, from, to)` handles windows, full answers, duplicates and pacing
+(60 s between its own calls); a year takes 12 calls or more. An error is the stream's last item;
+`Error::PageOverflow` means 500 or more rows in one second, so some may be missing.
+
+`StatementItem` money: `operation_amount()` is in `currency_code` (the operation's currency;
+the spec is wrong); `amount_in(account_currency)` and `balance_in(..)` are in the account's.
+`description`, `comment`, `counter_name`, `counter_iban` are personal data.
+
+<!-- example: monobank/statements#client -->
+```rust
+// The bank allows one statement call per account per minute. With this limiter the
+// client waits its turn instead of failing with HTTP 429. The statement stream also
+// waits a minute between its own calls.
+let client = Client::builder(std::env::var("MONO_TOKEN")?)
+    .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
+    .build()?;
+```
+
+<!-- example: monobank/statements#stream -->
+```rust
+// Any period works: the stream cuts it into windows of at most 31 days, newest
+// first, and asks again when a window holds more than the 500 rows one answer has.
+let from = Timestamp::now() - Duration::from_secs(30 * 24 * 3600);
+let rows = client.statement_stream(&account.id, from, None);
+let mut rows = std::pin::pin!(rows);
+
+let mut spent: HashMap<_, Money> = HashMap::new();
+loop {
+    match rows.try_next().await {
+        Ok(Some(row)) => {
+            // Negative is money out. `amount` is in the account's currency, which
+            // the row does not name: take it from the account.
+            if row.amount < 0 {
+                let total = spent
+                    .entry(row.mcc.category())
+                    .or_insert_with(|| Money::new(0, account.currency_code));
+                *total = total.checked_add(row.amount_in(account.currency_code))?;
+            }
+        }
+        Ok(None) => break,
+        // 500 or more rows in one second: the bank has no way to page past them, so
+        // some rows of that second may be missing. Everything before was fine.
+        Err(Error::PageOverflow(overflow)) => {
+            println!("some rows at {} may be missing", overflow.at());
+            break;
+        }
+        Err(error) => return Err(error.into()),
+    }
+}
+```
+
+## Webhook setup
+
+`set_webhook(url)`: the URL must be `https` (plain `http` only to this machine). The bank first
+sends a `GET` that must answer 200, then a `POST` per transaction that must be answered 200 within
+5 s; it retries after 60 s and 600 s and then turns the webhook off (call `set_webhook` again).
+The call is not retried. Verifying the events you receive: see `webhooks.md`.

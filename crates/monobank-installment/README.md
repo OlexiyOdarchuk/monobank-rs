@@ -1,9 +1,11 @@
 # monobank-installment
 
-monobank Покупка частинами (installments) for stores: orders and their states, returns,
-QR carts at a cash desk, client checks, guarantee letters (PDF and signed data), the
-daily report, and signed callbacks. Requests are signed with HMAC-SHA256 over the exact
-bytes sent; amounts are exact kopecks, never floats.
+🇺🇦 Українська · [🇬🇧 English](README.en.md)
+
+Покупка частинами monobank для магазинів: замовлення та їхні стани, повернення, QR-кошики на
+касі, перевірки клієнта, гарантійні листи (PDF і підписані дані), щоденний звіт і підписані
+зворотні виклики. Запити підписуються HMAC-SHA256 над точними надісланими байтами; суми
+точні в копійках, ніколи не числа з плаваючою комою.
 
 ```rust
 use monobank_installment::{Client, Environment, OrderId};
@@ -19,6 +21,6 @@ async fn state() -> monobank_installment::Result<()> {
 }
 ```
 
-Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
-Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead, with
-the `installment` feature: `monobank::installment::Client`.
+Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust SDK для
+API monobank. Більшість користувачів натомість залежить від крейту `monobank` з feature
+`installment`: `monobank::installment::Client`.

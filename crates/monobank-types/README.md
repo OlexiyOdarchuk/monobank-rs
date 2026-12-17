@@ -1,16 +1,19 @@
 # monobank-types
 
-Money, ISO 4217 currencies and MCC codes for the monobank SDK. No I/O.
+🇺🇦 Українська · [🇬🇧 English](README.en.md)
 
-Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
-Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead.
+Гроші, валюти ISO 4217 і коди MCC для monobank SDK. Без вводу-виводу.
 
-## What is in it
+Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust SDK для
+API monobank. Більшість користувачів натомість залежить від крейту `monobank`.
 
-- `Currency`: an ISO 4217 currency (`Currency::UAH`), with its alpha-3 name and decimals.
-- `Money`: an amount in minor units (kopecks, cents) with its currency, checked
-  arithmetic, no floats.
-- `Mcc` and `Category`: merchant category codes and the groups they fall into.
+## Що всередині
+
+- `Currency`: валюта ISO 4217 (`Currency::UAH`) з трибуквеною назвою й кількістю десяткових
+  знаків.
+- `Money`: сума в найменших одиницях (копійки, центи) з валютою, арифметика з перевіркою
+  переповнення, без чисел із плаваючою комою.
+- `Mcc` і `Category`: коди категорій мерчантів і групи, до яких вони належать.
 
 ```rust
 use monobank_types::{Currency, Money};
@@ -23,5 +26,5 @@ let total = balance.checked_add(price)?; // same currency, no overflow
 assert_eq!(total.to_string(), "125.60 UAH");
 ```
 
-No I/O and no dependencies. The `serde` feature (off by default) adds `Serialize` and
-`Deserialize` for `Currency` and `Mcc`. The guide is in the crate documentation.
+Без вводу-виводу й без залежностей. Feature `serde` (типово вимкнена) додає `Serialize` і
+`Deserialize` для `Currency` і `Mcc`. Посібник у документації крейту.

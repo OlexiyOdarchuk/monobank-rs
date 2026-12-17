@@ -1,0 +1,94 @@
+---
+title: "Money and currencies in the monobank API"
+description: "Why monobank amounts are whole minor units, how to read, add and convert money in Rust without floats, and what to know about ISO 4217 currencies and MCC codes."
+sidebar:
+  order: 3
+  label: "Money and currencies"
+counterpart: solutions/money-and-currencies
+---
+
+import Example from '~/components/Example.astro';
+
+monobank's APIs talk in small integers: an amount is a whole number of minor units, a
+currency is an ISO 4217 number, a merchant category is a four-digit code. Left as bare
+numbers they are easy to confuse: hryvnias with kopiyky (a hundredfold error), dollars with
+hryvnias, a currency with a category. The crate gives each its own type: `Money`, `Currency` and `Mcc` are at its root, and
+the rest of this part is `monobank::types`.
+
+**The rule: money is `Money`, an integer count of minor units with a currency. Never an `f64`.**
+
+## Amounts are whole minor units
+
+<Example example="monobank/money#minor_units" />
+
+`Money::new(12_550, Currency::UAH)` is 125.50 hryvnias. The amount is exactly what the bank
+sends (`"amount": 12550`), and `Display` writes it back with the currency's decimals.
+
+A float cannot hold `0.10` exactly, and the errors add up over a statement. `Money` has no
+`f64` inside and no conversion to or from one. If a chart needs a float, make it at the last
+step, where a rounding error does not matter.
+
+The one place floats appear is the bank's exchange *rates* (`rate_buy` and so on). The SDK
+turns each into an 8-decimal integer before it computes anything; use `Rates::convert`
+([guide](/rust/en/guides/personal/rates/)).
+
+## Read an amount a person typed
+
+<Example example="monobank/money#parse" />
+
+`Money::parse_major("149.99", Currency::UAH)` reads digits as integers. Extra decimals are
+accepted only when they are zeros (`"1.500"` is 1.50); `"1.505"` is an error, because it would
+lose a value. The point is `.`, not `,`, and spaces are not accepted: this is for data, not a
+person's free text. Clean the text first.
+
+## Not every currency has two decimals
+
+<Example example="monobank/money#decimals" />
+
+`Currency::decimals()` says: 0 for the yen, 2 for the hryvnia and the dollar, 3 for the
+Bahraini dinar. Never hard-code a divisor of 100.
+
+`Currency` wraps the ISO number the bank sends. Every active ISO 4217 currency is a constant
+(`Currency::UAH`). A code that is not in the table is still a valid `Currency`, because the bank
+may send one, so decoding never fails on an unfamiliar currency. Codes ISO has withdrawn
+since 2017 stay as `#[deprecated]` constants: using one gives a compiler warning, and decoding
+is not affected. `Currency`
+reads `"UAH"` and `"980"` alike where an API sends text (corp-api does).
+
+## Add and total money safely
+
+<Example example="monobank/money#totals" />
+
+`checked_add`, `checked_sub` and `checked_mul` return a `Result`. A sum over a long statement
+that overflows `i64` is an error, never a wrapped number. Adding two currencies is an error
+too:
+
+<Example example="monobank/money#mismatch" />
+
+To total several currencies, keep one total per `Currency` (it is `Hash` and `Ord`), as above.
+Converting between currencies needs a rate: that is `Rates::convert`, not part of
+`monobank::types`.
+
+## Currencies in a statement row
+
+Which currency an amount is in depends on the field; see
+[Statements](/rust/en/guides/personal/statements/). In short: `currencyCode` is the
+operation's currency, and `amount` and `balance` are in the account's.
+
+## Merchant categories (MCC)
+
+A statement row has an `mcc`, the code of the merchant's business. `Mcc::category()` puts it
+into a `Category` for reports ("groceries", "fuel", "restaurants") instead of hundreds of codes.
+
+<Example example="monobank/money#category" />
+
+The groups are pragmatic buckets for personal finance, not the whole of ISO 18245, so a code
+outside them is `Category::Unknown`. More groups may be added in a minor release, so a `match`
+needs a wildcard arm. Single codes are matched before the ranges that contain them: grocery
+stores (5411) are `Groceries`, not `Retail`. Any number is accepted as an `Mcc`; the bank
+sends codes outside the standard.
+
+## Time and dates
+
+Unix seconds from the bank become `jiff::Timestamp`; dates become `jiff::civil::Date`.
+Where an API speaks local time, it is `Europe/Kyiv`.

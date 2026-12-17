@@ -8,8 +8,8 @@ The pictures in this folder are compositions of existing artwork. None of the ch
 
 | File | Used for |
 |---|---|
-| `rust-courier.svg` | Rust site logo and favicon |
-| `go-courier.svg` | Go site logo and favicon (go-monobank-sdk) |
+| `rust-courier.svg` | Rust site logo, favicon and social preview |
+| `go-courier.svg` | Go site logo, favicon and social preview (go-monobank-sdk) |
 | `ferris-holds-card.svg`, `gopher-holds-card.svg` | The characters without motion lines, for pages |
-| `passing-rust.svg`, `passing-go.svg` | Social preview images of the Rust and Go sites |
-| `passing-air.svg` | The "Rust and Go" page on both sites |
+| `passing-rust.svg`, `passing-go.svg` | The pass with the card still with Ferris, and already with the gopher (not used by the sites at present) |
+| `passing-air.svg` | The "Rust and Go" page on both sites and its social preview |

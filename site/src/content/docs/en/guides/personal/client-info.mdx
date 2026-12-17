@@ -1,0 +1,99 @@
+---
+title: "monobank API: client info, accounts and webhook"
+description: "Read monobank client info with a personal token in Rust: accounts, balances, jars, IBANs, finding an account and setting a webhook, with limits and failures."
+sidebar:
+  order: 3
+  label: "Client info and accounts"
+counterpart: guides/personal/client-info
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** read your own accounts and balances. You need a personal token from
+[https://api.monobank.ua/](https://api.monobank.ua/); see the [Quick start](/rust/en/start/quick-start/).
+
+A token reads only the accounts of the person who made it. It is as sensitive as a
+password: keep it in the environment or a secret store, never in the source, and never in
+logs. The SDK keeps it in a `Secret`, whose `Debug` prints `***`.
+
+## Create the personal client
+
+<Example example="monobank/client_info#client" />
+
+`Client::new` never fails and does no I/O. An empty token, or one an HTTP header cannot
+carry, is reported by the first call as `Error::InvalidRequest`. The client is cheap to
+clone (clones share the connection pool and the rate limiter): make one when the program
+starts and share it.
+
+## Read the accounts
+
+<Example example="monobank/client_info#read" />
+
+`client_info()` is `GET /personal/client-info`. It returns a `ClientInfo`:
+
+| Field | What it is |
+|---|---|
+| `accounts` | Your accounts: `id`, `balance`, `credit_limit`, `account_type`, `currency_code`, `cashback_type`, `masked_pan`, `iban`. |
+| `jars` | Your own jars (not the public ones of the [jar guide](/rust/en/guides/personal/jars/)). |
+| `permissions` | One letter per permission of the token, such as `"psfj"`. The spec does not list the letters. |
+| `web_hook_url` | The address the bank sends your transactions to, if one is set. |
+| `managed_clients` | Clients who gave you, as their accountant, access to their sole-proprietor accounts. |
+| `name`, `client_id` | Who you are. Personal data. |
+
+Amounts are fields of minor units (`account.balance` is an `i64`), and every amount has a
+method of the same name that gives a `Money` in the account's currency: `account.balance()`,
+`account.credit_limit()`. Use the methods. A balance of `12550` is `125.50 UAH`.
+
+## Find the account you mean
+
+<Example example="monobank/client_info#find" />
+
+Do not take `accounts[0]`: the order is the bank's. `ClientInfo` has lookups:
+
+- `account(&AccountId)`: by id.
+- `accounts_by_currency(Currency)`: all accounts in a currency, in the bank's order.
+- `account_by_iban("UA...")`: by IBAN, as the bank writes it (capital letters, no
+  spaces).
+- `jar(&JarId)`: one of your jars by id.
+
+## Limits and failures
+
+- **One call per 60 seconds** (the bank's spec). Keep the `ClientInfo` and read it from
+  your copy. If something calls `client_info()` in a loop, give the client a rate limiter
+  so it waits instead of failing: see [Rate limits](/rust/en/solutions/rate-limits/).
+- **401 or 403** (`is_unauthorized()`, `is_forbidden()`): the token is wrong or revoked.
+  Repeating does not help; get a new token.
+- **429** (`is_rate_limited()`): called more than once in 60 seconds.
+- Anything else is in [Errors and retries](/rust/en/solutions/errors-and-retries/).
+
+## Personal data in the answer
+
+Your name, ids, IBANs and card numbers are in this answer. `Debug` of `ClientInfo`,
+`Account` and the ids masks them (the name to its first letter, an IBAN to the country and
+the last four characters, a card to its last four digits, a webhook URL to its origin), so
+`tracing::debug!(?info)` is safe. That protects against accidents, not against code that
+reads the fields and prints them. The example prints each account's kind, currency and
+balance, and nothing that identifies you. Do the same.
+
+## Set a webhook to get new transactions pushed to you
+
+`Client::set_webhook(url)` tells the bank to send an event for every new transaction of
+your accounts and jars to `url`. The rules of the bank, as the SDK documents them:
+
+- `url` must be `https` (plain `http` only to this machine, for local tests): every
+  transaction travels to it. A query string is allowed, and it is the place for a secret.
+- Before it answers, the bank sends a `GET` to `url`, which must answer `200`.
+- Each event is then a `POST` that must be answered `200` **within 5 seconds**. The bank
+  tries again after 60 and after 600 seconds, and after the third failure turns the
+  webhook off. Call `set_webhook` again to turn it back on.
+- Events of a managed client's accounts are not sent.
+- The call is not retried. If it fails with `Error::Transport` the webhook may or may not
+  be set: read `ClientInfo::web_hook_url` to know.
+
+Never act on a webhook you did not verify: the bank signs every event, and anyone can post
+to your URL. `monobank::personal::webhook::Receiver` does the checking for you: it verifies
+the signature, limits the body, filters redelivered events and hands your code a
+`WebhookEvent` (with the `axum` feature, `Receiver::into_router` is a ready `axum::Router`).
+For another framework or API, `monobank::webhook` has the pieces a receiver is built from:
+`KeyCache` for the bank's key, `Deduper` (with `MemoryDeduper`), `check_body_size`,
+`handle_with` and `WebhookError`, which knows the status to answer with.
