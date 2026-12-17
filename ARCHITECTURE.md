@@ -110,7 +110,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). A dev-dependency of `monobank-personal` and of the facade, whose `jar_payments` example serves the webhook with it. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
-| `zeroize` (core, with `rustls`) | Wipes the SDK's own copy of a client certificate's key; already in the tree through rustls. |
+| `zeroize` (core, with `rustls`) | Wipes the temporary certificate-plus-key buffer `tls::backend_identity` builds for reqwest (not `Secret`, and not reqwest's own copy); already in the tree through rustls. |
 | `rcgen`, `tokio-rustls` (openbanking, dev) | A test CA, server and client certificates made in the test, and a local TLS server that requires a client certificate: the mTLS identity is checked over real TLS with each backend, with no key committed. Both use aws-lc-rs, already in the tree through reqwest's rustls. |
 
 TLS features: the workspace entries of `reqwest`, `monobank-core` and the API crates
@@ -199,10 +199,12 @@ picked native-tls), also next to `native-tls`: native-tls cannot present a PEM i
 on Windows (schannel: "The credentials supplied to the package were not recognized")
 and reads only RSA keys on macOS (maintainer, 2026-12-17). With native-tls alone the key
 must be PKCS#8, RSA on macOS, and Windows refuses the identity at `build()`. Extra roots
-are parsed at once (a trial rustls client), so a bad one fails at `build()`; the SDK's
-copy of the key is zeroized, reqwest's lives with the client. Errors never quote the
-key; without a TLS backend these calls always fail, saying which feature to turn on. These pieces are `#[doc(hidden)]`: users
-of the SDK never call them.
+are parsed at once (a trial rustls client), so a bad one fails at `build()`. Only the
+temporary certificate-plus-key buffer that `tls::backend_identity` hands to reqwest is
+zeroized; `Secret` (a `Box<str>`) is not wiped on drop, and reqwest and rustls keep
+their own copy as long as the client lives. Errors never quote the key; without a TLS
+backend these calls always fail, saying which feature to turn on. These pieces are
+`#[doc(hidden)]`: users of the SDK never call them.
 
 ### Authentication
 

@@ -88,13 +88,13 @@ fn backend_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<reqwest::Identity
              or turn on the rustls feature, which also reads EC and RSA keys",
         ));
     };
-    reqwest::Identity::from_pkcs8_pem(cert_pem, key).map_err(|_| {
-        Error::invalid(
-            "the client certificate or its private key could not be read \
-             (native-tls on macOS reads only RSA keys); turn on the rustls feature, \
-             which also reads EC keys",
-        )
-    })
+    #[cfg(target_os = "macos")]
+    const UNREADABLE: &str = "the client certificate or its private key could not be read \
+         (native-tls on macOS reads only RSA keys); turn on the rustls feature, \
+         which also reads EC keys";
+    #[cfg(not(target_os = "macos"))]
+    const UNREADABLE: &str = "the client certificate or its private key could not be read";
+    reqwest::Identity::from_pkcs8_pem(cert_pem, key).map_err(|_| Error::invalid(UNREADABLE))
 }
 
 /// native-tls alone on Windows: refused when the client is built, not at the first
@@ -125,7 +125,13 @@ pub(crate) fn root_certificates(pem: &[u8]) -> Result<Vec<reqwest::Certificate>>
         let trial = reqwest::Client::builder()
             .tls_backend_rustls()
             .tls_certs_only(roots.iter().cloned());
-        trial.build().map_err(|_| unreadable())?;
+        // The PEM decoded; this is where rustls parses each certificate.
+        trial.build().map_err(|_| {
+            Error::invalid(
+                "the root certificate is not a certificate rustls can trust as a root \
+                 (a CA certificate in X.509 DER inside the PEM block)",
+            )
+        })?;
     }
     Ok(roots)
 }

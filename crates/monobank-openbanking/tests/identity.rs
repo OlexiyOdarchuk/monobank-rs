@@ -30,14 +30,6 @@ use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs
 use tokio_rustls::rustls::server::WebPkiClientVerifier;
 use tokio_rustls::rustls::{RootCertStore, ServerConfig, crypto::aws_lc_rs};
 
-/// native-tls alone on Windows refuses a client certificate when the client is built;
-/// the handshake tests have nothing to run there.
-const NATIVE_TLS_ON_WINDOWS: bool = cfg!(all(
-    feature = "native-tls",
-    not(feature = "rustls"),
-    windows
-));
-
 /// native-tls on macOS imports only RSA keys from PKCS#8 PEM; everywhere else EC, the
 /// kind the test desk issues, is used.
 fn algorithm() -> &'static SignatureAlgorithm {
@@ -200,10 +192,11 @@ async fn ask(client: &Client) -> monobank_openbanking::Result<ConsentStatus> {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    all(feature = "native-tls", not(feature = "rustls"), windows),
+    ignore = "native-tls alone on Windows refuses a client certificate when the client is built"
+)]
 async fn the_certificate_is_presented() {
-    if NATIVE_TLS_ON_WINDOWS {
-        return;
-    }
     let ca = Ca::new("monobank-sdk test CA");
     let client_leaf = ca.issue(
         params("monobank-sdk test TPP"),
@@ -231,10 +224,11 @@ async fn the_certificate_is_presented() {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    all(feature = "native-tls", not(feature = "rustls"), windows),
+    ignore = "native-tls alone on Windows refuses a client certificate when the client is built"
+)]
 async fn no_certificate_or_a_foreign_one_fails_the_handshake() {
-    if NATIVE_TLS_ON_WINDOWS {
-        return;
-    }
     let ca = Ca::new("monobank-sdk test CA");
     let (port, seen) = server(&ca, &ca).await;
 
@@ -268,10 +262,11 @@ async fn no_certificate_or_a_foreign_one_fails_the_handshake() {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    all(feature = "native-tls", not(feature = "rustls"), windows),
+    ignore = "native-tls alone on Windows refuses a client certificate when the client is built"
+)]
 async fn the_server_must_be_trusted() {
-    if NATIVE_TLS_ON_WINDOWS {
-        return;
-    }
     let ca = Ca::new("monobank-sdk test CA");
     let leaf = ca.issue(
         params("monobank-sdk test TPP"),
@@ -290,10 +285,11 @@ async fn the_server_must_be_trusted() {
 }
 
 #[test]
+#[cfg_attr(
+    all(feature = "native-tls", not(feature = "rustls"), windows),
+    ignore = "native-tls alone on Windows refuses a client certificate when the client is built"
+)]
 fn identities_are_checked_when_the_client_is_built() {
-    if NATIVE_TLS_ON_WINDOWS {
-        return;
-    }
     let ca = Ca::new("monobank-sdk test CA");
     let leaf = ca.issue(
         params("monobank-sdk test TPP"),
@@ -341,10 +337,11 @@ fn identities_are_checked_when_the_client_is_built() {
 }
 
 #[test]
+#[cfg_attr(
+    not(all(feature = "native-tls", not(feature = "rustls"), windows)),
+    ignore = "only native-tls alone on Windows refuses a client certificate"
+)]
 fn native_tls_alone_on_windows_is_refused_when_built() {
-    if !NATIVE_TLS_ON_WINDOWS {
-        return;
-    }
     let ca = Ca::new("monobank-sdk test CA");
     let leaf = ca.issue(
         params("monobank-sdk test TPP"),

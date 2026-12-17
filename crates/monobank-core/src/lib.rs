@@ -45,7 +45,8 @@
 //!
 //! - `rustls` (default): TLS through rustls with the system's certificate store.
 //! - `native-tls`: TLS through the platform's library (OpenSSL, Secure Transport,
-//!   `SChannel`). If both are on, this one is used.
+//!   `SChannel`). If both are on, this one is used, except by a client with a client
+//!   certificate, which uses rustls.
 //! - `axum`: [`webhook::WebhookError`] implements `axum::response::IntoResponse`.
 
 mod auth;

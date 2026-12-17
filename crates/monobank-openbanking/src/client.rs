@@ -276,7 +276,8 @@ impl ClientBuilder {
     ///   and asks for the `rustls` feature.
     ///
     /// The key is held as a [`Secret`] and then by the TLS library, which keeps it as
-    /// long as the client lives; `Debug` never shows it. Read by [`build`](Self::build), which refuses it together with
+    /// long as the client lives; `Debug` never shows it. Read by
+    /// [`build`](Self::build), which refuses it together with
     /// [`http_client`](Self::http_client): add the identity to your own client
     /// yourself then.
     pub fn identity(mut self, cert_pem: impl Into<String>, key_pem: impl Into<Secret>) -> Self {
@@ -289,8 +290,8 @@ impl ClientBuilder {
 
     /// Trusts the CA certificates of `pem` (one or more `CERTIFICATE` blocks) for the
     /// bank's server certificate, besides the system's roots: for a test host served by
-    /// a private CA. Production needs none. Several calls add several roots; a
-    /// certificate that does not parse is refused by [`build`](Self::build). Refused by [`build`](Self::build) together with
+    /// a private CA. Production needs none. Several calls add several roots. Refused
+    /// by [`build`](Self::build) if a certificate does not parse, or together with
     /// [`http_client`](Self::http_client).
     pub fn root_certificate(mut self, pem: impl Into<String>) -> Self {
         self.roots.push(pem.into());
