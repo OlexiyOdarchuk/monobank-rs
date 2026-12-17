@@ -21,7 +21,7 @@
 //! comments are never printed.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use monobank::personal::jar::ShortJarId;
@@ -32,8 +32,8 @@ use monobank::types::MoneyError;
 use monobank::{Currency, IntervalLimiter, Money};
 
 // region: code
-/// Lowercase, because the jar's page lowercases the whole link. No `0`, `o`, `1` or `l`:
-/// a payer who types the code by hand cannot mix them up.
+/// Lowercase and without lookalikes (no 0, o, 1 or l): a payer who retypes the code
+/// cannot mix them up, and the match ignores case anyway.
 const ALPHABET: &str = "abcdefghijkmnpqrstuvwxyz23456789";
 
 /// A random code of 8 characters (40 bits) for one order. Not an order number that
@@ -59,7 +59,8 @@ struct Order {
     price: Money,
     /// What the payer sees as the deadline. A payment after it is still recorded.
     expires: Timestamp,
-    /// Every top-up with this order's code, added up.
+    /// The on-time top-ups with this order's code, added up, for the person who looks
+    /// at a partial payment. It never confirms the order by itself.
     received: Money,
     paid: bool,
 }
@@ -72,10 +73,11 @@ enum Outcome {
     Seen,
     /// Money out of the jar, or a top-up without a known code: a donation.
     NoOrder,
-    /// The order is paid in full now. Send the ticket.
+    /// One top-up of at least the price, on time. Send the ticket.
     Paid { code: String },
-    /// Less than the price so far. A second top-up with the same code adds up.
-    Partial { code: String, missing: Money },
+    /// Less than the price, on time. A person decides: the payer may have changed the
+    /// amount, or paid in parts. `received` is every on-time top-up with the code.
+    Partial { code: String, received: Money },
     /// Paid after the order expired. A person decides: confirm it if seats are left,
     /// or return the money by hand (a jar cannot refund).
     Late { code: String },
@@ -130,40 +132,59 @@ impl Orders {
     /// name the currency of its `amount`.
     fn record(&self, item: &StatementItem, currency: Currency) -> Result<Outcome, MoneyError> {
         let mut state = self.lock();
-        if !state.seen.insert(item.id.clone()) {
+        if state.seen.contains(&item.id) {
             return Ok(Outcome::Seen);
         }
-        if item.amount <= 0 {
-            return Ok(Outcome::NoOrder);
-        }
-        // The payer may retype the code in capitals and add a name: "Taras K7QF3M9T".
-        let Some(code) = item
-            .comment
-            .as_deref()
-            .and_then(|comment| code_in(comment, &state.by_code))
-        else {
-            return Ok(Outcome::NoOrder);
-        };
-        let Some(order) = state.by_code.get_mut(&code) else {
-            return Ok(Outcome::NoOrder);
-        };
-        if order.paid {
-            return Ok(Outcome::Extra { code });
-        }
-        order.received = order.received.checked_add(item.amount_in(currency))?;
-        if item.time > order.expires {
-            return Ok(Outcome::Late { code });
-        }
-        if order.received.minor() < order.price.minor() {
-            let missing = order.price.checked_sub(order.received)?;
-            return Ok(Outcome::Partial { code, missing });
-        }
-        order.paid = true;
-        Ok(Outcome::Paid { code })
+        let outcome = count(&mut state.by_code, item, currency)?;
+        // Only after it is counted: a top-up that failed above is not lost, it is
+        // counted when the webhook or the statement brings it again.
+        state.seen.insert(item.id.clone());
+        Ok(outcome)
     }
 }
 
-/// The first word of the comment that is an order's code, in any case.
+fn count(
+    orders: &mut HashMap<String, Order>,
+    item: &StatementItem,
+    currency: Currency,
+) -> Result<Outcome, MoneyError> {
+    if item.amount <= 0 {
+        return Ok(Outcome::NoOrder);
+    }
+    // The payer may retype the code in capitals and add a name: "Taras K7QF3M9T".
+    let Some(code) = item
+        .comment
+        .as_deref()
+        .and_then(|comment| code_in(comment, orders))
+    else {
+        return Ok(Outcome::NoOrder);
+    };
+    let Some(order) = orders.get_mut(&code) else {
+        return Ok(Outcome::NoOrder);
+    };
+    if order.paid {
+        return Ok(Outcome::Extra { code });
+    }
+    // The time before the amount: a late top-up never counts toward the price,
+    // whichever order the top-ups arrive in.
+    if item.time > order.expires {
+        return Ok(Outcome::Late { code });
+    }
+    let amount = item.amount_in(currency);
+    // Fails on a currency other than the price's, before anything changes.
+    order.received = order.received.checked_add(amount)?;
+    // Only one top-up of the whole price confirms. Parts that add up go to a person:
+    // the payer can change the amount on the jar's page, so a sum is not proof.
+    if amount.minor() < order.price.minor() {
+        let received = order.received;
+        return Ok(Outcome::Partial { code, received });
+    }
+    order.paid = true;
+    Ok(Outcome::Paid { code })
+}
+
+/// The first word of the comment that is an order's code, in any case. A code inside a
+/// longer word does not count.
 fn code_in(comment: &str, orders: &HashMap<String, Order>) -> Option<String> {
     comment
         .to_lowercase()
@@ -176,15 +197,24 @@ fn code_in(comment: &str, orders: &HashMap<String, Order>) -> Option<String> {
 // region: jar
 /// The jar behind a share link, among the token owner's jars. Its id is the account of
 /// its statement and of its webhook events.
-fn own_jar<'a>(info: &'a ClientInfo, link: &ShortJarId) -> Option<&'a Jar> {
-    info.jars.iter().find(|jar| {
-        // `sendId` of a jar is `jar/<short id>`, the end of its share link.
-        jar.send_id
-            .as_ref()
-            .and_then(|send| ShortJarId::from_link(&format!("https://send.monobank.ua/{send}")))
-            .as_ref()
-            == Some(link)
-    })
+fn own_jar<'a>(info: &'a ClientInfo, link: &ShortJarId) -> Result<&'a Jar, &'static str> {
+    let jar = info
+        .jars
+        .iter()
+        .find(|jar| {
+            // `sendId` of a jar is `jar/<short id>`, the end of its share link.
+            jar.send_id
+                .as_ref()
+                .and_then(|send| ShortJarId::from_link(&format!("https://send.monobank.ua/{send}")))
+                .as_ref()
+                == Some(link)
+        })
+        .ok_or("the link is not one of this token's jars")?;
+    // The link fills in hryvnias only, and the prices are in hryvnias.
+    if jar.currency_code != Currency::UAH {
+        return Err("the jar is not in hryvnias");
+    }
+    Ok(jar)
 }
 // endregion
 
@@ -193,15 +223,18 @@ fn report(outcome: &Outcome) {
     match outcome {
         Outcome::Seen | Outcome::NoOrder => {}
         Outcome::Paid { code } => println!("{code}: paid, send the ticket"),
-        Outcome::Partial { code, missing } => println!("{code}: {missing} still missing"),
+        Outcome::Partial { code, received } => {
+            println!("{code}: {received} so far, less than the price, check by hand");
+        }
         Outcome::Late { code } => println!("{code}: paid after it expired, check by hand"),
         Outcome::Extra { code } => println!("{code}: paid again, check by hand"),
     }
 }
 
 // region: poll
-/// Reads the jar's statement until the order is paid or expires. Each call asks for
-/// everything since `from`, so rows come again: `record` counts each id once.
+/// Reads the jar's statement until the order is paid, and once more after it expires.
+/// Each call asks for everything since `from`, so rows come again: `record` counts
+/// each id once.
 async fn poll(
     client: &Client,
     jar: &Jar,
@@ -213,15 +246,19 @@ async fn poll(
     let account = AccountId::from(jar.id.clone());
     // A little before the order, so that no top-up falls between two calls.
     let from = Timestamp::now() - Duration::from_secs(5 * 60);
-    while !orders.is_paid(code) && Timestamp::now() < expires {
+    loop {
+        // A read that starts after the deadline sees every on-time top-up.
+        let last = Timestamp::now() > expires;
         // The limiter makes this call wait for its minute (one statement call per
         // account per 60 s). One answer holds at most 500 rows: for a busy jar or a
         // longer period, use `statement_stream`.
         for item in client.statement(&account, from, None).await? {
             report(&orders.record(&item, jar.currency_code)?);
         }
+        if last || orders.is_paid(code) {
+            return Ok(());
+        }
     }
-    Ok(())
 }
 // endregion
 
@@ -234,7 +271,7 @@ mod webhook {
     use monobank::personal::webhook::{Receiver, WebhookEvent};
     use monobank::types::MoneyError;
 
-    use super::{Orders, report};
+    use super::{Orders, Outcome, report};
 
     // region: webhook
     /// The bank's webhook, at `/monobank/webhook`. The receiver checks the bank's
@@ -245,24 +282,27 @@ mod webhook {
             let orders = Arc::clone(&orders);
             let jar = jar.clone();
             async move {
-                // The token's other accounts and jars send their events here too.
-                if let Some(event) = event.as_statement_item()
-                    && event.account == jar
-                {
-                    report(&orders.record(&event.statement_item, currency)?);
-                }
+                report(&on_event(&orders, &jar, currency, &event)?);
                 Ok::<_, MoneyError>(())
             }
         });
         // `/monobank/webhook`, without a trailing slash.
         axum::Router::new().nest("/monobank/webhook", webhook)
     }
-    // endregion
 
-    pub(crate) async fn serve(app: axum::Router) -> std::io::Result<()> {
-        let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
-        axum::serve(listener, app).await
+    /// One signed event. The token's other accounts and jars send their events here too.
+    pub(crate) fn on_event(
+        orders: &Orders,
+        jar: &AccountId,
+        currency: Currency,
+        event: &WebhookEvent,
+    ) -> Result<Outcome, MoneyError> {
+        match event.as_statement_item() {
+            Some(event) if event.account == *jar => orders.record(&event.statement_item, currency),
+            _ => Ok(Outcome::NoOrder),
+        }
     }
+    // endregion
 }
 
 #[tokio::main]
@@ -283,7 +323,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let code = new_code()?;
     let expires = Timestamp::now() + Duration::from_secs(30 * 60);
-    let orders = Orders::default();
+    // Shared with the webhook server in the webhook mode.
+    let orders = Arc::new(Orders::default());
     orders.add(&code, price, expires);
 
     // The code is the whole comment: short, and the payer sees it first.
@@ -299,27 +340,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
         .build()?;
     let info = client.client_info().await?;
-    let jar = own_jar(&info, &short).ok_or("the link is not one of this token's jars")?;
+    let jar = own_jar(&info, &short)?;
 
     match mode {
         "poll" => poll(&client, jar, &orders, &code, expires).await?,
         #[cfg(feature = "axum")]
         "webhook" => {
-            use std::sync::Arc;
             let url = args.get(3).ok_or(usage)?;
-            let orders = Arc::new(orders);
             let account = AccountId::from(jar.id.clone());
             let app = webhook::router(Arc::clone(&orders), account, jar.currency_code);
-            // The server must answer before the webhook is set: the bank sends a GET to
-            // the address first and sets it only if the answer is 200.
-            let server = tokio::spawn(webhook::serve(app));
+            // Listening before the webhook is set: the bank sends a GET to the address
+            // first and sets it only if the answer is 200.
+            let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
+            let server = tokio::spawn(async move { axum::serve(listener, app).await });
             client.set_webhook(url).await?;
-            while !orders.is_paid(&code) && Timestamp::now() < expires {
+            while !orders.is_paid(&code) && Timestamp::now() <= expires {
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
             server.abort();
         }
+        #[cfg(not(feature = "axum"))]
+        "webhook" => return Err("the webhook mode needs `--features axum`".into()),
         _ => return Err(usage.into()),
+    }
+    if !orders.is_paid(&code) {
+        println!("{code}: expired unpaid; a payment after this is late, check it by hand");
     }
     Ok(())
 }
@@ -327,6 +372,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CODE: &str = "k7qf3m9t";
 
     fn top_up(id: &str, amount: i64, comment: &str, time: Timestamp) -> StatementItem {
         serde_json::from_value(serde_json::json!({
@@ -338,10 +385,14 @@ mod tests {
         .unwrap()
     }
 
-    fn orders(code: &str, price: i64, expires: Timestamp) -> Orders {
+    fn orders(price: i64, expires: Timestamp) -> Orders {
         let orders = Orders::default();
-        orders.add(code, Money::new(price, Currency::UAH), expires);
+        orders.add(CODE, Money::new(price, Currency::UAH), expires);
         orders
+    }
+
+    fn uah(minor: i64) -> Money {
+        Money::new(minor, Currency::UAH)
     }
 
     #[test]
@@ -354,51 +405,186 @@ mod tests {
     #[test]
     fn a_full_payment_in_any_case_confirms_once() {
         let now = Timestamp::now();
-        let orders = orders("k7qf3m9t", 25_000, now + Duration::from_secs(60));
+        let orders = orders(25_000, now + Duration::from_secs(60));
         let item = top_up("a", 25_000, "Taras K7QF3M9T", now);
         let paid = orders.record(&item, Currency::UAH).unwrap();
         assert!(matches!(paid, Outcome::Paid { .. }));
-        assert!(orders.is_paid("k7qf3m9t"));
+        assert!(orders.is_paid(CODE));
         let again = orders.record(&item, Currency::UAH).unwrap();
         assert!(matches!(again, Outcome::Seen));
         let second = orders
-            .record(&top_up("b", 25_000, "k7qf3m9t", now), Currency::UAH)
+            .record(&top_up("b", 25_000, CODE, now), Currency::UAH)
             .unwrap();
         assert!(matches!(second, Outcome::Extra { .. }));
     }
 
     #[test]
-    fn partial_payments_add_up() {
+    fn parts_that_add_up_go_to_a_person() {
         let now = Timestamp::now();
-        let orders = orders("k7qf3m9t", 25_000, now + Duration::from_secs(60));
+        let orders = orders(25_000, now + Duration::from_secs(60));
         let first = orders
-            .record(&top_up("a", 10_000, "k7qf3m9t", now), Currency::UAH)
+            .record(&top_up("a", 10_000, CODE, now), Currency::UAH)
             .unwrap();
-        assert!(
-            matches!(first, Outcome::Partial { missing, .. } if missing == Money::new(15_000, Currency::UAH))
-        );
+        assert!(matches!(first, Outcome::Partial { received, .. } if received == uah(10_000)));
         let rest = orders
-            .record(&top_up("b", 15_000, "k7qf3m9t", now), Currency::UAH)
+            .record(&top_up("b", 15_000, CODE, now), Currency::UAH)
             .unwrap();
-        assert!(matches!(rest, Outcome::Paid { .. }));
+        assert!(matches!(rest, Outcome::Partial { received, .. } if received == uah(25_000)));
+        assert!(!orders.is_paid(CODE));
     }
 
     #[test]
-    fn late_and_unknown_payments_are_not_confirmed() {
+    fn one_kopiyka_short_is_partial() {
         let now = Timestamp::now();
-        let orders = orders("k7qf3m9t", 25_000, now - Duration::from_secs(60));
+        let orders = orders(25_000, now + Duration::from_secs(60));
+        let short = orders
+            .record(&top_up("a", 24_999, CODE, now), Currency::UAH)
+            .unwrap();
+        assert!(matches!(short, Outcome::Partial { .. }));
+    }
+
+    #[test]
+    fn a_payment_at_the_deadline_is_on_time() {
+        let expires = Timestamp::now();
+        let orders = orders(25_000, expires);
+        let paid = orders
+            .record(&top_up("a", 25_000, CODE, expires), Currency::UAH)
+            .unwrap();
+        assert!(matches!(paid, Outcome::Paid { .. }));
+    }
+
+    #[test]
+    fn a_late_part_never_completes_the_order_in_either_order() {
+        // Price 250.00, deadline T: 100.00 at T - 10 s and 150.00 at T + 10 s.
+        let expires = Timestamp::now();
+        let on_time = top_up("a", 10_000, CODE, expires - Duration::from_secs(10));
+        let late = top_up("b", 15_000, CODE, expires + Duration::from_secs(10));
+        for rows in [[&on_time, &late], [&late, &on_time]] {
+            let orders = orders(25_000, expires);
+            for row in rows {
+                let outcome = orders.record(row, Currency::UAH).unwrap();
+                assert!(!matches!(outcome, Outcome::Paid { .. }), "{outcome:?}");
+            }
+            assert!(!orders.is_paid(CODE));
+        }
+    }
+
+    #[test]
+    fn late_unknown_and_outgoing_payments_are_not_confirmed() {
+        let now = Timestamp::now();
+        let orders = orders(25_000, now - Duration::from_secs(60));
         let late = orders
-            .record(&top_up("a", 25_000, "k7qf3m9t", now), Currency::UAH)
+            .record(&top_up("a", 25_000, CODE, now), Currency::UAH)
             .unwrap();
         assert!(matches!(late, Outcome::Late { .. }));
-        assert!(!orders.is_paid("k7qf3m9t"));
+        assert!(!orders.is_paid(CODE));
         let other = orders
             .record(&top_up("b", 25_000, "thanks", now), Currency::UAH)
             .unwrap();
         assert!(matches!(other, Outcome::NoOrder));
         let out = orders
-            .record(&top_up("c", -25_000, "k7qf3m9t", now), Currency::UAH)
+            .record(&top_up("c", -25_000, CODE, now), Currency::UAH)
             .unwrap();
         assert!(matches!(out, Outcome::NoOrder));
+    }
+
+    #[test]
+    fn a_code_inside_a_longer_word_does_not_count() {
+        let now = Timestamp::now();
+        let orders = orders(25_000, now + Duration::from_secs(60));
+        let outcome = orders
+            .record(&top_up("a", 25_000, "xk7qf3m9t", now), Currency::UAH)
+            .unwrap();
+        assert!(matches!(outcome, Outcome::NoOrder));
+    }
+
+    #[test]
+    fn a_failed_top_up_is_counted_when_it_comes_again() {
+        let now = Timestamp::now();
+        let orders = orders(25_000, now + Duration::from_secs(60));
+        let item = top_up("a", 25_000, CODE, now);
+        // A dollar amount cannot be added to a price in hryvnias.
+        assert!(orders.record(&item, Currency::USD).is_err());
+        let again = orders.record(&item, Currency::UAH).unwrap();
+        assert!(matches!(again, Outcome::Paid { .. }));
+    }
+
+    fn client_info(currency: u16) -> ClientInfo {
+        serde_json::from_value(serde_json::json!({
+            "clientId": "c", "name": "n", "jars": [
+                {"id": "other", "sendId": "jar/2AbCdEfGh", "title": "", "description": "",
+                 "currencyCode": 980, "balance": 0},
+                {"id": "mine", "sendId": "jar/9WcXyZaBc", "title": "", "description": "",
+                 "currencyCode": currency, "balance": 0},
+            ],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_jar_is_found_by_its_link_and_must_be_in_hryvnias() {
+        let link = ShortJarId::from_link("https://send.monobank.ua/jar/9WcXyZaBc").unwrap();
+        let info = client_info(980);
+        assert_eq!(own_jar(&info, &link).unwrap().id.as_str(), "mine");
+        let elsewhere = ShortJarId::from_link("https://send.monobank.ua/jar/5ZzZzZzZz").unwrap();
+        assert!(own_jar(&info, &elsewhere).is_err());
+        assert!(own_jar(&client_info(840), &link).is_err());
+    }
+
+    #[cfg(feature = "axum")]
+    mod webhook {
+        use std::sync::Arc;
+
+        use monobank::personal::webhook::parse;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        use super::super::webhook::{on_event, router};
+        use super::*;
+
+        fn event(account: &str) -> String {
+            let item = serde_json::to_value(top_up("a", 25_000, CODE, Timestamp::now())).unwrap();
+            serde_json::json!({
+                "type": "StatementItem",
+                "data": {"account": account, "statementItem": item},
+            })
+            .to_string()
+        }
+
+        #[test]
+        fn an_event_of_another_account_is_ignored() {
+            let orders = orders(25_000, Timestamp::now() + Duration::from_secs(60));
+            let jar = AccountId::new("mine");
+            let other = parse(event("other").as_bytes()).unwrap();
+            let outcome = on_event(&orders, &jar, Currency::UAH, &other).unwrap();
+            assert!(matches!(outcome, Outcome::NoOrder));
+            let mine = parse(event("mine").as_bytes()).unwrap();
+            let outcome = on_event(&orders, &jar, Currency::UAH, &mine).unwrap();
+            assert!(matches!(outcome, Outcome::Paid { .. }));
+        }
+
+        #[tokio::test]
+        async fn an_unsigned_post_gets_401_and_counts_nothing() {
+            let orders = Arc::new(orders(25_000, Timestamp::now() + Duration::from_secs(60)));
+            let app = router(Arc::clone(&orders), AccountId::new("mine"), Currency::UAH);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+            let body = event("mine");
+            let request = format!(
+                "POST /monobank/webhook HTTP/1.1\r\nHost: localhost\r\n\
+                 Content-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).await.unwrap();
+            server.abort();
+
+            assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+            assert!(!orders.is_paid(CODE));
+        }
     }
 }

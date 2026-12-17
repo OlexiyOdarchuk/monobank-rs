@@ -16,7 +16,7 @@ export default defineConfig({
     starlight({
       title: here.title,
       description:
-        'Неофіційний асинхронний Rust SDK для API монобанку: посібники з робочим кодом, реальні ліміти банку й Agent Skill для ШІ-асистентів.',
+        'Неофіційний асинхронний Rust SDK для API monobank: посібники з робочим кодом, реальні ліміти банку й Agent Skill для ШІ-асистентів.',
       // No plate behind the logo: a black card on the light theme, a white one on the dark.
       logo: {
         light: `./src/assets/brand/${sites.current}-courier-bare-light.svg`,

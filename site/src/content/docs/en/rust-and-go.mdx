@@ -37,7 +37,8 @@ There are two SDKs for the monobank API, and both are complete:
 ## What they share
 
 - **The same bank APIs.** The personal API and the public endpoints, acquiring, the
-  providers API, corp-api, Покупка частинами, Open Banking.
+  providers API, corp-api, Покупка частинами, Open Banking. In Rust, the providers API and
+  Open Banking are still planned.
 - **The same rules.** Money as integer minor units, every webhook's signature checked, no
   tokens or personal data in logs, the limits of each endpoint, retries that never repeat
   a payment.
@@ -71,7 +72,7 @@ Each SDK is written the way its language expects.
   error reminds you of every variant. Go has less ceremony and faster builds.
 - **Your team.** Pick the language your team will still maintain in a year.
 
-Moving from one SDK to the other is easy: the calls and their behaviour are the same, and
+Moving from one SDK to the other is easy: the calls and their behaviour are mostly the same, and
 whatever you learned about the bank on one site holds on the other.
 
 ## Moving between the sites

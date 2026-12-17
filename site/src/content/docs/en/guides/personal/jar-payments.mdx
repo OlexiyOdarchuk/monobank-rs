@@ -20,12 +20,12 @@ The pattern:
 2. The buyer gets a link to the jar with the price filled in and the code in the comment.
 3. The server catches the jar's top-ups through the webhook, or reads the jar's statement
    when it has no public address.
-4. It finds the code in the comment, ignoring case, checks the amount and confirms the
-   order.
+4. It finds the code in the comment, ignoring case, checks the amount and the time, and
+   confirms the order. Anything that does not match goes to a person to review.
 
 :::note[Jars for fundraising, acquiring for sales]
-Jars are meant for fundraising and savings. A ticket to a charity event whose money goes
-to the fundraiser fits that. To sell goods or services you need acquiring (plata by mono,
+Jars are meant for fundraising and savings. A ticket to a charity event whose proceeds go to
+the fundraiser fits that. To sell goods or services you need acquiring (plata by mono,
 the `acquiring` feature): there every payment has its own invoice, status, signed callback
 and refund. See [Choosing an API](/rust/en/start/choosing-an-api/) and the
 [`monobank::acquiring`](https://docs.rs/monobank/latest/monobank/acquiring/) module.
@@ -50,9 +50,9 @@ MONO_TOKEN=... cargo run -p monobank --features axum --example jar_payments -- \
 
 <Example example="monobank/jar_payments#code" />
 
-The code is lowercase letters and digits because the jar's page lowercases the whole
-address: the buyer sees `K7QF3M9T` as `k7qf3m9t`, and a case-sensitive match would never
-find it. The alphabet has no `0`, `o`, `1` or `l`, so a buyer who retypes the code cannot
+The code is lowercase letters and digits because the buyer may retype it by hand, so
+match it ignoring case. `JarPayLink` itself keeps capitals: it encodes every byte of the
+comment as `%XX`. The alphabet has no `0`, `o`, `1` or `l`, so a buyer who retypes the code cannot
 mix them up. Eight characters give 40 random bits. Do not use an order number that counts
 up: it is easy to guess, and `7` is inside `17`.
 
@@ -87,7 +87,8 @@ What to know about the jar's page:
 The jar's top-ups arrive in the webhook and in the statement under the jar's id from
 `client_info()`, not under the short id of its link. The function finds the jar among
 yours by its `sendId` (`jar/<short id>`). If the jar is not there, the token belongs to
-someone else, and you will not see the jar's top-ups.
+someone else, and you will not see the jar's top-ups. The jar must be in hryvnias: the
+link fills in an amount in hryvnias only.
 
 ## 4. Counting a top-up
 
@@ -106,38 +107,53 @@ jar without your link at all. So every top-up goes through all the checks:
   the jar (`amount <= 0`) do not count.
 - **The code in the comment, ignoring case.** The comment is lowercased and split into
   words: "Taras K7QF3M9T" finds the order `k7qf3m9t`.
-- **An amount of at least the price.** Top-ups with the same code add up, so paying the
-  rest completes the order.
-- **Each top-up counts once**, by `statementItem.id`. The bank sends a webhook again if
+- **On time.** A top-up after the order's deadline neither confirms it nor adds to what was
+  received, whatever order the rows arrive in.
+- **One top-up of at least the price.** Several smaller ones with the same code do not
+  confirm the order, even when they add up to the price: the buyer can change the amount
+  on the page, so send parts to a person to review.
+- **Each top-up counts once**, by `statementItem.id`, and only once it has been counted: a
+  top-up whose processing failed is counted when it comes again. The bank sends a webhook again if
   your answer was late, and the statement returns the same rows on every call.
 - **The check and the "paid" mark are one step.** In the example both happen under one
   `Mutex`, so two deliveries of the same top-up at once cannot both count. In a database
   it is one transaction: `statement_item_id` is the primary key of the top-ups table, and
-  the `UPDATE` only touches an unpaid order:
+  the `UPDATE` only touches an open, unpaid order, for an on-time top-up of the whole
+  price:
 
 ```sql
--- A second delivery of the same top-up fails here, and the transaction rolls back.
-INSERT INTO top_ups (statement_item_id, order_code, amount) VALUES ($1, $2, $3);
--- Only an unpaid order whose top-ups add up to its price.
+-- 0 rows: this top-up was counted before. Answer the webhook 200 and stop: any other
+-- answer makes the bank deliver it again, and after 3 failures it turns the webhook off.
+INSERT INTO top_ups (statement_item_id, order_code, amount, item_time)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (statement_item_id) DO NOTHING;
+
+-- Only an open, unpaid order, and only by this one top-up: on time and the whole price.
 UPDATE orders o SET paid_at = now()
- WHERE o.code = $2 AND o.paid_at IS NULL
-   AND (SELECT sum(t.amount) FROM top_ups t WHERE t.order_code = o.code) >= o.price;
+ WHERE o.code = $2 AND o.status = 'open' AND o.paid_at IS NULL
+   AND EXISTS (SELECT 1 FROM top_ups t
+                WHERE t.statement_item_id = $1
+                  AND t.item_time <= o.expires_at
+                  AND t.amount >= o.price);
 ```
+
+If the `UPDATE` changed no row and the code exists, the top-up is late, partial or a
+second one: a person decides.
 
 `record` says what to do with the top-up:
 
 | Outcome | What happened | What to do |
 |---|---|---|
-| `Paid` | The order is paid in full | Send the ticket |
-| `Partial` | Less than the price so far | Wait for the rest with the same code, or settle with the buyer |
+| `Paid` | One on-time top-up of the whole price | Send the ticket |
+| `Partial` | On time, but less than the price (`received` is every on-time top-up with the code) | Send it to a person to review: agree on the rest with the buyer, or return the money by hand |
 | `Late` | The money came after the order expired | A person decides: confirm it if seats are left, or return the money by hand (a jar cannot refund) |
 | `Extra` | The order was already paid; this is a second payment | Return it by hand or, if the buyer agrees, keep it as a donation |
 | `NoOrder` | No code, or a withdrawal from the jar | A plain donation. If the buyer deleted the code, the order stays unpaid: give them a way to show a receipt |
 | `Seen` | This top-up was already counted | Nothing |
 
-Late payments do happen: a buyer opens the link, puts it off and pays days later, after
-the order expired or was cancelled. Do not drop such payments silently; show them to a
-person.
+Late and partial payments do happen: a buyer opens the link, puts it off and pays days later, after
+the order expired or was cancelled. Do not drop such payments silently; send them to a
+person to review.
 
 ## 5a. The webhook
 
@@ -169,6 +185,8 @@ jar's statement:
 - The jar's id from `client_info()` works as the account of a statement.
 - The bank allows one statement call a minute per account, so a confirmation can take up
   to a minute. The client's rate limiter keeps the pace.
+- After the order's deadline the program reads the statement once more, so a top-up made in
+  the last minute is not missed, and prints that the order stayed unpaid.
 - Each call returns everything from the start of the window, so the same rows come again.
   That is fine: `record` counts each `statementItem.id` once.
 - One answer holds up to 500 rows. For a jar with many top-ups or a longer period, use
@@ -176,7 +194,8 @@ jar's statement:
 
 The webhook and polling can work together: the webhook is fast, and a statement read every
 few minutes picks up whatever was missed while the server was down. Nothing is counted
-twice, because top-ups are counted by `statementItem.id`.
+twice, because top-ups are counted by `statementItem.id` (if `statementItem.id` is stored
+in a database: the example keeps it in memory, and a restart forgets it).
 
 ## Personal data
 

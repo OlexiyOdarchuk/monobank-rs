@@ -35,7 +35,7 @@ monobank-installment = { workspace = true, optional = true }
 monobank-business = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "net"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util"] }
 futures-util = { workspace = true }
 # The jar payment example: a random order code, and the webhook server (with `axum`).
 getrandom = { workspace = true }

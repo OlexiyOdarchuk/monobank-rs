@@ -10,12 +10,13 @@ counterpart: start/introduction
 monobank-rs is an async Rust SDK for the public [monobank](https://monobank.ua) APIs. It
 is **unofficial**: monobank did not make it and does not endorse it.
 
-The bank's APIs are easy to start with; the details show up in production. A statement call returns at most
-500 rows and has no cursor. A `502` can arrive after the bank has already created your
-payment. A webhook you did not answer in time comes again after 60 and 600 seconds. Most limits are one call per
-minute per token, and too many calls get an address blocked for about a day. The
-documentation is sometimes silent about this and sometimes wrong. The SDK handles these
-things for you, and this site says plainly where the bank's documentation is incomplete.
+The bank's APIs are easy to start with; the details show up in production. A statement
+call returns at most 500 rows and has no cursor. A `502` can arrive after the bank has
+already created your payment. A webhook you did not answer in time comes again after 60
+and 600 seconds. Most limits are one call per minute per token, and too many calls get an
+address blocked for about a day. The documentation is sometimes silent about this and
+sometimes wrong. The SDK handles these things for you, and this site says plainly where
+the bank's documentation is incomplete.
 
 ## Install
 
@@ -30,7 +31,8 @@ cargo add monobank --features acquiring   # the same and acquiring
 |---|---|---|
 | `personal` (default) | `monobank::personal` | Public endpoints without a token (rates, the bank's key, jars) and the personal API with a token (accounts, statements, setting the webhook). |
 | `acquiring` | `monobank::acquiring` | Acquiring: invoices, holds, refunds, receipts, saved cards, subscriptions and more. |
-| `corporate`, `business`, `installment`, `openbanking` | `monobank::corporate`, `monobank::business`, `monobank::installment`, `monobank::openbanking` | The providers API, corp-api for legal entities, Покупка частинами, Open Banking. |
+| `business`, `installment` | `monobank::business`, `monobank::installment` | corp-api for legal entities, Покупка частинами. |
+| `corporate`, `openbanking` (planned) | `monobank::corporate`, `monobank::openbanking` | The providers API, Open Banking. Not ready yet. |
 | `rustls` (default), `native-tls` | | The TLS library of the HTTP client. |
 | `axum` | | A ready webhook router for axum. |
 

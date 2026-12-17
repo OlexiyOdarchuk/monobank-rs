@@ -959,9 +959,10 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   `dist/`. `site/theme/route-data.ts` adds `og:locale` as `uk_UA`/`en_US` with the other as
   `og:locale:alternate`; `og:image`, `twitter:image` and their alt texts (the site's picture,
   or the pair picture on a page with `ogImage: pair`; the alt texts are strings of the i18n
-  files); and, on the home pages, JSON-LD (`SoftwareSourceCode`). The Rust site says it is
-  `isBasedOn` the Go SDK; the Go site says `relatedLink` to the Rust one, because the original
-  is not based on its rewrite (`basedOn` in `sites.mjs`).
+  files); and, on the home pages, JSON-LD (`SoftwareSourceCode`) with `relatedLink` to the
+  other SDK's home page, the same on both sites: the two SDKs are equals (maintainer,
+  2026-12-17). `<title>` is "page | monobank-rs", without the site's name when the page title
+  already holds it or when it would make the title longer than 60 characters.
 - `robots.txt` is served at the root of the host by the edge Worker and lists
   `https://monobank.ishawyha.dev/rust/sitemap-index.xml`, and `/go/sitemap-index.xml` once
   `GO_SITE_LIVE` is on (see "Address and edge"). The

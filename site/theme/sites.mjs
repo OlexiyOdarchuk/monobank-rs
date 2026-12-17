@@ -17,8 +17,6 @@ export const sites = {
     origin: 'https://monobank.ishawyha.dev',
     base: '/rust/',
     repo: 'https://github.com/OlexiyOdarchuk/monobank-rs',
-    // The SDK this one is a rewrite of; `null` if it is based on none.
-    basedOn: 'go',
     // SPDX identifiers: a dual licence is two entries.
     license: ['MIT', 'Apache-2.0'],
   },
@@ -28,7 +26,6 @@ export const sites = {
     origin: 'https://monobank.ishawyha.dev',
     base: '/go/',
     repo: 'https://github.com/OlexiyOdarchuk/go-monobank-sdk',
-    basedOn: null,
     license: ['MIT'],
   },
 };

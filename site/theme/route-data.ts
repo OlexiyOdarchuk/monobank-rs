@@ -15,13 +15,13 @@ const ogLocale = (lang: string): string => OG_LOCALE[lang] ?? lang;
 const isHome = (id: string): boolean => id === '' || Object.keys(config.locales ?? {}).includes(id);
 
 /**
- * What search engines read from the home page: the SDK as a piece of source code, and how
- * it relates to the other SDK. A rewrite says what it is based on; the original only links
- * to the rewrite, because it is not based on it.
+ * What search engines read from the home page: the SDK as a piece of source code, and a
+ * link to the other SDK. The two are equals (maintainer, 2026-12-17), so each site links
+ * to the other with `relatedLink`; neither says it is based on the other.
  */
 function structuredData(locale: string | undefined, lang: string, description: string) {
   const here = sites[sites.current];
-  const data: Record<string, unknown> = {
+  return {
     '@context': 'https://schema.org',
     '@type': 'SoftwareSourceCode',
     name: here.title,
@@ -31,20 +31,20 @@ function structuredData(locale: string | undefined, lang: string, description: s
     codeRepository: here.repo,
     programmingLanguage: { '@type': 'ComputerLanguage', name: here.name },
     license: here.license.map((id) => `https://spdx.org/licenses/${id}.html`),
+    relatedLink: [pageUrl(other, locale)],
   };
-  if (here.basedOn) {
-    const original = sites[here.basedOn];
-    data.isBasedOn = {
-      '@type': 'SoftwareSourceCode',
-      name: original.title,
-      url: pageUrl(here.basedOn, locale),
-      codeRepository: original.repo,
-      programmingLanguage: { '@type': 'ComputerLanguage', name: original.name },
-    };
-  } else {
-    data.relatedLink = [pageUrl(other, locale)];
-  }
-  return data;
+}
+
+/** Search results cut a title at about 60 characters. */
+const TITLE_MAX = 60;
+
+/**
+ * Starlight writes `<title>` as "page | site". The site's name goes when the page title
+ * already holds it (the home page) or when it would push the title past `TITLE_MAX`.
+ */
+function pageTitle(title: string, siteTitle: string): string {
+  const full = `${title} | ${siteTitle}`;
+  return title.includes(siteTitle) || full.length > TITLE_MAX ? title : full;
 }
 
 export const onRequest = defineRouteMiddleware((context) => {
@@ -55,6 +55,10 @@ export const onRequest = defineRouteMiddleware((context) => {
   const head = route.head.filter(
     (tag) => !(tag.tag === 'meta' && tag.attrs?.property === 'og:locale'),
   );
+  const title = head.find((tag) => tag.tag === 'title');
+  if (title) {
+    title.content = pageTitle(route.entry.data.title, sites[sites.current].title);
+  }
   head.push({ tag: 'meta', attrs: { property: 'og:locale', content: ogLocale(lang) } });
   for (const locale of Object.values(config.locales ?? {})) {
     if (locale && locale.lang !== lang) {

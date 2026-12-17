@@ -1,13 +1,13 @@
 ---
-title: "Rust SDK для API монобанку: що в ньому є"
-description: "Що вміє monobank-rs: один крейт із фічею на кожен API монобанку, гроші цілими числами, повтори без дублювання платежів, лімітер запитів і зв'язок із Go SDK."
+title: "Rust SDK для API monobank: що в ньому є"
+description: "Що вміє monobank-rs: один крейт із фічею на кожен API monobank, гроші цілими числами, повтори без дублювання платежів, лімітер запитів і зв'язок із Go SDK."
 sidebar:
   order: 1
   label: "Вступ"
 counterpart: start/introduction
 ---
 
-monobank-rs це асинхронний Rust SDK для публічних API [monobank](https://monobank.ua).
+monobank-rs — це асинхронний Rust SDK для публічних API [monobank](https://monobank.ua).
 SDK **неофіційний**: банк його не створював і не схвалював.
 
 З API банку легко почати, а от у продакшні вилазять подробиці. Виписка за раз віддає не
@@ -19,7 +19,7 @@ SDK **неофіційний**: банк його не створював і н�
 
 ## Встановлення
 
-Один крейт, `monobank`. Кожен API банку в ньому окремий модуль, який вмикає своя фіча:
+Один крейт, `monobank`. Кожен API банку в ньому — окремий модуль, що вмикається власною фічею:
 
 ```sh
 cargo add monobank                        # персональний API: курси, банки, рахунки, виписки
@@ -30,7 +30,8 @@ cargo add monobank --features acquiring   # те саме й еквайринг
 |---|---|---|
 | `personal` (типово) | `monobank::personal` | Публічні запити без токена (курси, ключ банку, банки) і персональний API з токеном (рахунки, виписки, вебхук). |
 | `acquiring` | `monobank::acquiring` | Еквайринг: рахунки на оплату, холди, повернення, квитанції, збережені картки, підписки тощо. |
-| `corporate`, `business`, `installment`, `openbanking` | `monobank::corporate`, `monobank::business`, `monobank::installment`, `monobank::openbanking` | API для провайдерів, corp-api для юросіб, «Покупка частинами», Open Banking. |
+| `business`, `installment` | `monobank::business`, `monobank::installment` | corp-api для юросіб, «Покупка частинами». |
+| `corporate`, `openbanking` (заплановано) | `monobank::corporate`, `monobank::openbanking` | API для провайдерів, Open Banking. Ще не готові. |
 | `rustls` (типово), `native-tls` | | TLS-бібліотека HTTP-клієнта. |
 | `axum` | | Готовий обробник вебхуків для axum. |
 
@@ -65,14 +66,14 @@ API почніть із довідника на [docs.rs](https://docs.rs/monoba
 ## Довідник на docs.rs
 
 Сайт пояснює, як розв'язати задачу. Довідник по кожному типу й методу генерується з коду,
-тому завжди йому відповідає, і на сайті його немає. Він на
+тому завжди збігається з ним, і на сайті його немає. Він на
 [docs.rs](https://docs.rs/monobank), а без інтернету той самий довідник збере
 `cargo doc --open`.
 
 ## Те саме для Go
 
 Для Go є [go-monobank-sdk](https://github.com/OlexiyOdarchuk/go-monobank-sdk) з тим самим
-покриттям API. Чим вони схожі й чим відрізняються, розказує сторінка
+покриттям API. Чим вони схожі й чим відрізняються, розповідає сторінка
 [Rust і Go](/rust/rust-and-go/).
 
 ## Якщо код пише ШІ-асистент

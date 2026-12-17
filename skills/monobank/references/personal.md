@@ -156,16 +156,22 @@ match client.by_long_id(&long_id).await {
 For fundraising, such as tickets to a charity event; goods and services need acquiring. The
 whole pattern, with tests, is `crates/monobank/examples/jar_payments.rs`.
 
-- Per order, a random code of 8 characters from `abcdefghijkmnpqrstuvwxyz23456789`, lowercase:
-  the jar's page lowercases the whole link. Never a counting order number.
+- Per order, a random code of 8 characters from `abcdefghijkmnpqrstuvwxyz23456789`: lowercase
+  and without lookalikes, because the payer may retype it, and the match ignores case
+  (`JarPayLink` itself keeps capitals; it encodes every byte as `%XX`). Never a counting
+  order number.
 - The link: `ShortJarId::pay_link().amount(price).comment(code).to_url()?` (UAH only; the page
   ignores an amount outside 10 to 29 999 UAH; `to_url` refuses a comment over 160 UTF-16 units).
 - Top-ups come from the signed webhook (`webhook::Receiver`) or from `Client::statement` with
-  `AccountId::from(jar.id)` (one call per 60 s). Find the jar in `ClientInfo::jars` by `send_id`.
+  `AccountId::from(jar.id)` (one call per 60 s). Find the jar in `ClientInfo::jars` by `send_id`;
+  refuse a jar whose `currency_code` is not UAH.
 - The payer can edit the amount and the comment: check the account, `amount > 0`, the code in
-  `StatementItem::comment` ignoring case, and the amount against the price. Count each
-  `StatementItem::id` once and mark the order paid in the same atomic step. Late, partial and
-  second payments go to a person; never drop them.
+  `StatementItem::comment` ignoring case (a whole word), the time before the amount (a late
+  top-up never counts), and one top-up against the price: never add parts up to confirm.
+  Count each `StatementItem::id` once, only after it was counted, and mark the order paid in
+  the same atomic step (in SQL: `INSERT ... ON CONFLICT (statement_item_id) DO NOTHING`, then
+  an `UPDATE` only of an open unpaid order; answer a duplicate webhook 200). Late, partial
+  and second payments go to a person; never drop them.
 
 ## Client info
 
