@@ -40,7 +40,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// | [`Decode`](Error::Decode) | The bank answered with success, but the body is not what the SDK expects. | Log it and report it as a bug of the SDK: the bank changed its format. Do not repeat a payment: it went through. |
 /// | [`ResponseTooLarge`](Error::ResponseTooLarge) | The answer is bigger than the SDK reads (8 MiB; a call that returns documents has more). The rest was not read: the SDK stopped and discarded it (HTTP/1.1 closes the connection, HTTP/2 resets the stream). | Check the base URL, the proxy and the network: the bank's answers are far smaller. The request was sent, so a payment may have gone through; check its status before sending it again. |
 /// | [`InvalidRequest`](Error::InvalidRequest) | The SDK refused to send the request (an empty id, a bad header value, an empty token). In theory also: the system's random number generator failed while making an id. | Fix the input; retrying does not help. |
-/// | [`InsecureUrl`](Error::InsecureUrl) | A client was configured with a plain `http://` URL of a host that is not this machine. | Use `https://`, or allow it explicitly with `allow_insecure_base_url(true)`. |
+/// | [`InsecureUrl`](Error::InsecureUrl) | A client, or a webhook relay target, was configured with a plain `http://` URL of a host that is not this machine. | Use `https://`, or allow it explicitly: `allow_insecure_base_url(true)` for a client, `allow_insecure_relay_targets(true)` for relay targets. |
 /// | [`Signature`](Error::Signature) | A webhook or callback did not carry a valid signature. | Answer the sender with an error; do not act on the content. |
 /// | [`RateLimiter`](Error::RateLimiter) | Your own [`RateLimiter`](crate::RateLimiter) failed (its store is down); nothing was sent. | See its error; the call is safe to repeat later. |
 /// | [`Deduper`](Error::Deduper) | Your own webhook [`Deduper`](crate::webhook::Deduper) failed (its store is down). | See its error; a webhook receiver answers 503 and the bank delivers again. |
@@ -111,11 +111,14 @@ pub enum Error {
     #[error(transparent)]
     InvalidRequest(InvalidRequest),
 
-    /// A plain `http://` URL of a host other than this machine, without
-    /// `allow_insecure_base_url(true)`. Holds the scheme, host and port of the URL.
+    /// A plain `http://` URL of a host other than this machine, without the option
+    /// that allows it: `allow_insecure_base_url(true)` for a client's base URL,
+    /// `allow_insecure_relay_targets(true)` for a personal webhook relay target. Holds
+    /// the scheme, host and port of the URL.
     #[error(
-        "refusing plain http to {0}: credentials would travel unencrypted \
-         (use https, or allow it with allow_insecure_base_url(true))"
+        "refusing plain http to {0}: credentials or events would travel unencrypted \
+         (use https, or allow it: allow_insecure_base_url(true) for a client's base URL, \
+         allow_insecure_relay_targets(true) for a webhook relay target)"
     )]
     InsecureUrl(String),
 

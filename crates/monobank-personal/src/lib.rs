@@ -18,6 +18,7 @@
 //! | A statement over any period | [`Client`] | [`statement_stream`](Client::statement_stream) |
 //! | Where the bank sends events | [`Client`] | [`set_webhook`](Client::set_webhook) |
 //! | Receiving the events (a POST per transaction) | [`webhook::Receiver`] | [`handle`](webhook::Receiver::handle), `into_router` (feature `axum`) |
+//! | Passing the events on to other programs, each with a filter | [`webhook::Receiver`] | [`relay_to`](webhook::ReceiverBuilder::relay_to), [`webhook::relay`] |
 //!
 //! [`PublicClient`] and [`jar::JarClient`] need no token or account at monobank.
 //! [`Client`] needs a personal token from <https://api.monobank.ua/>; it reads only the
@@ -164,7 +165,7 @@ pub use monobank_core::{
     ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, PageOverflow,
     RateLimitContext, RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret,
 };
-pub use monobank_types::{Currency, Mcc, Money};
+pub use monobank_types::{Category, Currency, Mcc, Money};
 
 /// What `monobank-corporate` shares with this crate; not part of the API.
 #[doc(hidden)]

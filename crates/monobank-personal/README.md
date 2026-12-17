@@ -40,6 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Виписка до 31 доби (токен) | `Client` | `statement()` |
 | Виписка за будь-який період (токен) | `Client` | `statement_stream()` |
 | Куди банк надсилає події (токен) | `Client` | `set_webhook()` |
+| Передати події іншим програмам, кожній зі своїм фільтром | `webhook::Receiver` | `relay_to()` (модуль `webhook::relay`) |
 
 Банк дозволяє один виклик `client_info` і один виклик виписки на 60 с; `statement_stream`
 чекає 60 с між власними викликами.

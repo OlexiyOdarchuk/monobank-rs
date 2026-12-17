@@ -8,7 +8,8 @@ needs the maintainer first.
 Status: approved by the maintainer on 2026-12-16. Implemented: the transport of
 `monobank-core` (#3), its webhook building blocks (#4); the public endpoints and jars
 of `monobank-personal` (#5), its personal API and statement stream (#6), its webhook
-receiver (#7); the whole of `monobank-corporate` (#8); the `/api/merchant` endpoints
+receiver (#7) and the first step of its webhook relay (#55: static targets, the source
+option); the whole of `monobank-corporate` (#8); the `/api/merchant` endpoints
 and models of `monobank-acquiring` (#10), its webhook receiver, polling, basket and
 reconciliation (#11); the whole of `monobank-installment` (#12); the corp-api calls of
 `monobank-business` (#9); the whole of `monobank-openbanking` (#13).
@@ -97,7 +98,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | Dependency | Why |
 |---|---|
 | `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler on the build machine (CMake only for special builds such as FIPS). |
-| `tokio` (`time`, `sync`) | Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. |
+| `tokio` (`time`, `sync`) | Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"). |
 | `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). `monobank-business` turns it on too: corp-api sends balances as decimal JSON numbers, and reading their text keeps every digit, where `f64` would not. |
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. |
 | `thiserror` 2 | Error enums. |
@@ -426,6 +427,11 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   error. A failed confirm only logs a `warn` (no key, no body), in `Pending::confirm`
   and in `handle_with` alike, because an error answer would make the bank deliver
   again and, after the lease, process the event twice (maintainer, 2026-12-17). An empty key counts as no key.
+  `Pending::handle(handler)` is the rest of `handle_with` after the claim (run,
+  confirm or release), for a receiver that does something in between: the personal
+  receiver queues the event for its relay targets there (#55).
+  `WebhookError::ShuttingDown` (503): the receiver takes no more events (the personal
+  relay after its `shutdown`), so the bank delivers again later.
 
 Each API crate adds `verify(key, body, x_sign)`, `parse(body)` and a `Receiver` that
 combines them. Its main way in is the closure form (maintainer, 2026-12-16):
@@ -433,10 +439,11 @@ combines them. Its main way in is the closure form (maintainer, 2026-12-16):
 claims the dedup key, runs the closure, confirms the key on success, and on an error
 releases the claim and answers 500, so the bank's redelivery is processed; the user
 never sees a token (the recommended path). `receiver.receive(&headers, &body).await ->
-Result<Delivery<Pending<Event>>, WebhookError>` is for full control: `Delivery` is
-`New(pending)` or `Duplicate` (or, for acquiring with `max_age`, `Stale(event)`: its
-`Delivery<Pending<Invoice>, Invoice>` holds the bare event, never claimed; `Stale`'s
-type is `Infallible` by default, so other receivers need no arm for it), and the caller then calls `pending.confirm()` after its
+Result<Delivery<Pending<Event>, Event>, WebhookError>` is for full control: `Delivery` is
+`New(pending)`, `Duplicate` or `Stale(event)`: an event older than the receiver's age
+limit (acquiring's `max_age`; personal's `max_event_age`, on by default with relaying
+or a relay source), the bare event, never claimed. `Stale`'s type is `Infallible` by
+default, so a receiver without an age limit needs no arm for it. The caller then calls `pending.confirm()` after its
 processing succeeded or `pending.release()` after it failed; without either, the claim
 holds until the lease runs out (deliveries until then get 503, the next one is
 processed). `WebhookError::status()` gives the
@@ -469,7 +476,10 @@ Rules that make this so:
 - Errors implement `std::error::Error + Send + Sync + 'static`, so they pass through
   `anyhow`, `thiserror` wrappers and frameworks' own error types.
 - No tokio runtime is started by the SDK and nothing runs in the background, so it
-  behaves the same inside any runtime the application owns.
+  behaves the same inside any runtime the application owns. The one exception, opted
+  into by adding relay targets to the personal receiver, is the relay's delivery
+  tasks: spawned on the runtime the receiver is called from, bounded, and stopped by
+  `shutdown(timeout)` (see the relay under "Per-API notes").
 
 The facade's guide shows each of these with a complete example (#15); a ready Laravel for
 Rust package (service provider, config section, webhook routes) is its own issue.
@@ -598,22 +608,91 @@ Rust package (service provider, config section, webhook routes) is its own issue
   for at most 3 s, `key_timeout`; then 503), the signature (401), the body (400), the
   deduper. Only the bank's current key is accepted, with no grace period for a retired
   one (maintainer, 2026-12-16). A signature that fails while `X-Key-Id` names a key
-  other than the one held is 401 if a fetch finished during the delivery (the held key
-  is what the bank serves now; told by a new `Arc` from the cache), and 503 if none
-  could (throttled, failed or timed out), so the bank's redelivery a minute later is
+  other than the one held is 401 if the key came from a fetch that started after the
+  delivery arrived (each key is stamped with its fetch's start, as in acquiring), and
+  503 otherwise (throttled, failed, timed out, or a fetch that started before the
+  delivery arrived, which may predate a change of key), so the bank's redelivery a minute later is
   verified with the new key (go-monobank-sdk answers 401 in both cases). The key
   client is the receiver's own `PublicClient` (default `https://api.monobank.ua`,
   replaceable only explicitly with `key_client`), never derived from the client the
   webhook is set with, so a relay (plans/webhook-relay.md) cannot supply the key. The
   receiver only borrows the headers and body, so after verification they are still the
-  bank's exact bytes, `X-Sign` and `X-Key-Id`, for a relay to forward. `build()` returns
-  `Result` although nothing can fail yet, so the relay's checked options fit later. The
+  bank's exact bytes, `X-Sign` and `X-Key-Id`, for a relay to forward. The
   `axum` feature adds `into_router(handler)`: GET 200, POST `handle`, body limit set on
-  the router. Each POST runs `handle` in `tokio::spawn`: when the bank hangs up after
+  the router. Every POST it answers with an error is logged with its kind only (`debug`
+  for signature, body, in progress and shutting down; `warn` for key, deduper and
+  handler) and passed once to the optional `ReceiverBuilder::on_rejected` hook (a panic in
+  it is caught with `catch_unwind` and logged; the answer stays as it was). Each POST runs `handle` in `tokio::spawn`: when the bank hangs up after
   5 s, axum drops the request future, and a handler dropped after the claim would
   leave its claim until the lease runs out. A panicking handler answers 500 and the
   claim is released by its token. The docs tell users of `handle` and `receive` in
   their own handlers to spawn too.
+  Relay (`monobank_personal::webhook::relay`, protocol `relay/1` of
+  plans/webhook-relay.md, #55; step 2, the HTTP API, is #56). Options on the same
+  receiver builder: `relay_to(url, Filter)` and `relay_to_with(url, predicate)` for
+  static targets, `allow_insecure_relay_targets`, `relay_record(deduper)`,
+  `max_event_age`, `source(Source::Bank(client) | Source::Relay { api_url, key })`;
+  `Receiver::register(url)` and `register_filtered(url, &filter)` post
+  `/personal/webhook` to the source (the relay's filter in the protocol's `"filter"`
+  field). For each new verified event, after the receiver's claim and before the
+  user's handler, the relay queues a delivery for every target whose filter matches;
+  a failure there releases the claim. Forwarding is byte-exact: the bank's body,
+  `X-Sign` and `X-Key-Id`, plus `X-Mono-Relay-Hops` (incoming + 1; malformed or 4 and
+  up: processed, not relayed), `Content-Type: application/json` and `User-Agent:
+  monobank-relay/<version>`; reqwest adds `Accept: */*`. Its own reqwest client: no
+  redirects, `no_proxy()`, 5 s for connect, TLS and the status line, then up to 4 KiB
+  of the answer read in what is left of the 5 s. `2xx` delivered; network error,
+  timeout, 408, 429, 5xx retried at +60 s and +600 s after the previous attempt ended
+  (per event); other answers and the third failure drop the event for that target
+  (`warn` with the host only). Per target: one tokio task, at most 4 attempts in
+  flight (a `FuturesUnordered` inside the task, so a dead runtime takes them with it),
+  at most 1024 waiting (oldest dropped). The task is spawned with
+  `Handle::try_current()` by the first event for the target, and again when its
+  `JoinHandle` is finished (its runtime went away); without a runtime the receiver
+  returns `WebhookError::Handler` (500), never panics. `Relay::shutdown(timeout)` (one
+  at a time, behind a `tokio::sync::Mutex`) sets the deadline and a flag (the receiver
+  then answers `ShuttingDown`, 503), takes the write side of a `tokio::sync::RwLock`
+  whose read side each delivery holds from its stop check to its last enqueue, after
+  the record's claim and with no await inside (so no event lands in a queue nobody
+  drains, and a hung record store cannot hold `shutdown` past its timeout; a delivery
+  that finds the flag set there releases its record claim and answers 503), wakes the tasks, waits for them until the
+  deadline (a task ends only once `shutdown` holds the gate, so nothing more can be queued to it, and early when what is left is due after the deadline; a multi-threaded stress test races deliveries against `shutdown`), aborts the rest (and
+  awaits the abort) and counts what was left as dropped. The record is replay protection, not
+  at-least-once delivery: an event is recorded once queued and the queue is in
+  memory, so a crash before the targets got it loses it for them (a persistent record
+  keeps the redelivery from being relayed).
+  `Relay::targets()` reports host, queued, in flight, delivered, dropped. The record
+  of relayed events is a core `Deduper` (default a `MemoryDeduper`; may share the
+  receiver's store) claimed with the event's dedup key prefixed `relay|` and confirmed
+  once queued, so a redelivery after a failed handler (`handle`, or `receive` +
+  `release`) is processed but not relayed again. With targets or a relay source, an
+  event whose `statementItem.time` is older than `max_event_age` (24 h) is answered
+  200 and neither processed nor relayed (`receive` gives `Delivery::Stale` with the
+  event; a type the SDK does not know yet is checked by `data.statementItem.time` or
+  `data.time` if it has one). Static targets
+  are trusted: `https`, `http` to loopback, or any `http` with
+  `allow_insecure_relay_targets`; no user info or fragment; `Debug` shows only the
+  origin. `Filter` follows the note's table and rules
+  (unknown field, `null`, wrong type, out of range, an amount above `i64::MAX`,
+  unknown category, a list with no values, `mcc` range with `from > to`, `minAmount >
+  maxAmount`, a key repeated in any object: `FilterError`, `BAD_FILTER`, whose message
+  names the field and never a value). Text is read through a `Deserialize` that
+  builds the `serde_json::Value` and refuses a repeated key (serde_json keeps the
+  last); there is no public way in from a `serde_json::Value`, which has already lost
+  them (#56's HTTP API deserializes `Filter` directly). Filters built in code are
+  checked by the same `check` when the receiver is built; `is_disjoint` for the scope check of
+  #56. Only the owner's accounts are relayed (maintainer, 2026-12-17): the account
+  and jar ids of client-info, read with the `Source::Bank` client when an event names an
+  unknown account and the 60 s limit allows (one read at a time, until 3 s after the
+  delivery arrived; an error or a throttled read means not relayed, still 200; the reads
+  share the token's client-info limit with the app; ids a read that started after their
+  event did not list are remembered as not the owner's, at most 1024), plus
+  `relay_accounts`; `relay_any_account` turns
+  it off. Other accounts' events, and event types without an account, are processed and
+  answered 200 but not relayed (`debug`, no ids); targets with neither a bank source, a
+  list nor the opt-out do not build. `Source`'s `Debug` shows only the origin of a
+  relay's `api_url`. The bank's key always comes from the receiver's `key_client`, whatever the
+  source; a test checks the relay API is never asked for `/bank/sync`.
 - **corporate**: key from PEM, SEC1 (`EC PRIVATE KEY`) or PKCS#8 (`PRIVATE KEY`),
   secp256k1 only (a P-256 key is refused, go-monobank-sdk loads it silently); its
   `Debug` shows only the key id. `X-Key-Id` = hex(SHA-1(uncompressed public point));
@@ -805,7 +884,11 @@ Rust package (service provider, config section, webhook routes) is its own issue
 | Two deliveries of one webhook at once | The first claims it; the second gets 503 (`InProgress`) while the first's lease holds, and the bank's next delivery is a duplicate (first succeeded) or processed (first failed). |
 | Webhook handler dropped or process crashed mid-handler | Nothing is confirmed or released; the claim's lease (30 s) runs out and the bank's redelivery (60 s) is processed. |
 | Webhook handler takes longer than its lease | A redelivery after the lease runs it again at the same time; the slow one's release (failure or panic) carries its own token and leaves the new claim alone. |
-| Caller drops the future | Request cancelled; no background work left behind (a webhook claim expires with its lease). |
+| Caller drops the future | Request cancelled; no background work left behind (a webhook claim expires with its lease). Relay deliveries already queued are sent by their target's task. |
+| A relay target is down | Each event retried at +60 s and +600 s, then dropped for that target (`warn`, host only); at most 1024 waiting per target. |
+| The app stops with relay deliveries queued | `Relay::shutdown(timeout)`: the receiver answers 503, the queue gets until the timeout, the rest is dropped and counted. Without it, they are lost with the process. |
+| A relayed event comes back (handler failed, bank redelivers) | Processed again, not relayed again (the relay's record). |
+| An old signed event replayed to a relaying receiver | Older than `max_event_age` (24 h): 200, not processed, not relayed. |
 | A statement call fails mid-stream | The error is the stream's last item; the rows before it are correct, and a new stream can go on from the last row's time. |
 | 500 or more rows in one second | `Error::PageOverflow` ends the stream (some rows of that second may be missing); no endless loop. |
 | Process restarts | Memory dedup state lost (documented); persistent `Deduper` is the user's, and its unfinished claims run out with their leases. |

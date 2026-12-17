@@ -849,9 +849,12 @@ mod router {
         let server = bank(&key_one(), ID_ONE).await;
         let amounts = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = Arc::clone(&amounts);
+        let rejected = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_rejected = Arc::clone(&rejected);
         let router = Receiver::builder()
             .key_client(key_client(&server))
             .max_body_bytes(4096)
+            .on_rejected(move |error| seen_rejected.lock().unwrap().push(error.status()))
             .build()
             .unwrap()
             .into_router(move |event: WebhookEvent| {
@@ -908,6 +911,33 @@ mod router {
 
         let put = client.put(&url).send().await.unwrap();
         assert_eq!(put.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        // Each POST answered with an error went through `on_rejected` (413 is axum's,
+        // before the receiver).
+        assert_eq!(
+            *rejected.lock().unwrap(),
+            vec![StatusCode::UNAUTHORIZED, StatusCode::INTERNAL_SERVER_ERROR]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_panicking_on_rejected_hook_runs_once_and_keeps_the_answer() {
+        let server = bank(&key_one(), ID_ONE).await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let router = Receiver::builder()
+            .key_client(key_client(&server))
+            .on_rejected(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                panic!("hook");
+            })
+            .build()
+            .unwrap()
+            .into_router(|_: WebhookEvent| async { Ok::<_, std::convert::Infallible>(()) });
+        let url = serve(router).await;
+        let unsigned = http().post(&url).body(BODY).send().await.unwrap();
+        assert_eq!(unsigned.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     /// A router whose handler sleeps `ms` and then counts, panicking on amount -666.
@@ -1127,4 +1157,72 @@ mod router {
         assert_eq!(second.status(), StatusCode::OK);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
+}
+
+#[tokio::test]
+async fn a_key_whose_fetch_started_before_the_delivery_arrived_proves_nothing() {
+    // The bank changes its key while a refresh is running: the refresh brings the old
+    // key. An event signed with the new key that arrived during that fetch must get
+    // 503 (checked again on redelivery), not 401.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(sync_answer(&key_one(), ID_ONE))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(sync_answer(&key_one(), ID_ONE).set_delay(Duration::from_secs(1)))
+        .mount(&server)
+        .await;
+    // Longer than the slow fetch, so the late delivery below cannot start another.
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .min_key_refresh_interval(Duration::from_millis(1500))
+        .build()
+        .unwrap();
+    let first = body_with("tx-1", -100);
+    let _claimed = receiver
+        .receive(&signed(&key_one(), ID_ONE, &first), first.as_bytes())
+        .await
+        .unwrap()
+        .into_new()
+        .expect("new");
+    tokio::time::sleep(Duration::from_millis(1550)).await;
+
+    // A webhook naming another key starts a refresh, which brings the old key.
+    let starter = {
+        let receiver = receiver.clone();
+        let body = body_with("tx-2", -200);
+        tokio::spawn(async move {
+            receiver
+                .receive(&signed(&key_two(), ID_TWO, &body), body.as_bytes())
+                .await
+        })
+    };
+    // Once the bank has the fetch's request, and while its answer is held back.
+    for _ in 0..200 {
+        if sync_calls(&server).await == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(sync_calls(&server).await, 2);
+    assert!(
+        !starter.is_finished(),
+        "the fetch ended before the late delivery"
+    );
+    // Signed with the bank's new key, arriving while that fetch runs.
+    let late = body_with("tx-3", -300);
+    let error = receiver
+        .receive(&signed(&key_two(), ID_TWO, &late), late.as_bytes())
+        .await
+        .unwrap_err();
+    assert_eq!(status(&error), StatusCode::SERVICE_UNAVAILABLE, "{error:?}");
+    // The request that started the fetch arrived before it: the key it got is the
+    // bank's key of that moment, so a signature that fails with it is 401.
+    let error = starter.await.unwrap().unwrap_err();
+    assert_eq!(status(&error), StatusCode::UNAUTHORIZED, "{error:?}");
+    assert_eq!(sync_calls(&server).await, 2);
 }

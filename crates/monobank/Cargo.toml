@@ -78,6 +78,10 @@ name = "errors"
 required-features = ["personal"]
 
 [[example]]
+name = "webhook_relay"
+required-features = ["personal"]
+
+[[example]]
 name = "money"
 
 [package.metadata.docs.rs]

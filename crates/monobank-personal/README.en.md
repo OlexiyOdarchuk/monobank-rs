@@ -41,6 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | A statement, up to 31 days (token) | `Client` | `statement()` |
 | A statement over any period (token) | `Client` | `statement_stream()` |
 | Where the bank sends events (token) | `Client` | `set_webhook()` |
+| Pass the events on to other programs, each with its own filter | `webhook::Receiver` | `relay_to()` (module `webhook::relay`) |
 
 The bank allows one `client_info` and one statement call per 60 s; `statement_stream`
 waits 60 s between its own calls.

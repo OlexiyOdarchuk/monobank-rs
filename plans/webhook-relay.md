@@ -164,7 +164,7 @@ A missing field, or an empty object, matches everything.
 |---|---|---|
 | `accounts` | strings | `data.account` (card accounts and jars alike) |
 | `direction` | `"credit"` or `"debit"` | `amount > 0` / `amount < 0`; an amount of 0 matches neither |
-| `minAmount`, `maxAmount` | integers ≥ 0 | `abs(amount)` in minor units of the account currency, inclusive |
+| `minAmount`, `maxAmount` | integers 0 to 2^63 − 1 (`i64::MAX`), `minAmount ≤ maxAmount` | `abs(amount)` in minor units of the account currency, inclusive |
 | `currencyCodes` | integers 0–999 | `statementItem.currencyCode` **as sent**; the bank's spec is not consistent on whether it is the account or the operation currency, so treat it as "the currency on the item" |
 | `mcc` | entries: an integer 0–9999, or `[from, to]` with `from ≤ to` | `statementItem.mcc` (not `originalMcc`) |
 | `categories` | names, case-sensitive | the category of `statementItem.mcc` from the shared MCC table (monobank-types `Category::as_str`, go-monobank-sdk `mcc.Category`): `Unknown`, …, `Charity` |
@@ -174,6 +174,23 @@ Rules both implementations follow:
 
 - Unknown field, bad value or unknown category name: `400 BAD_FILTER`. A typo never
   silently widens what a program receives. New fields come with a protocol version bump.
+- Decided by the maintainer, 2026-12-17:
+  - A list field with no values (`"accounts": []`, and the same for `currencyCodes`,
+    `mcc` and `categories`) is `BAD_FILTER`. To match everything, leave the field out.
+  - `minAmount` above `maxAmount` is `BAD_FILTER`, as an `mcc` range with `from > to`
+    is. So is either amount above 2^63 − 1, so the Go (`int64`) and Rust readers
+    accept the same filters.
+  - A key that appears twice in any object of the filter, nested ones included, is
+    `BAD_FILTER`. The last one does not win, so two readers can never pick different
+    values.
+  - A filter built in code goes through the same rules when it is used.
+  - Edge cases, as the Rust reader behaves (2026-12-17), for Go to match: `null`, for
+    the filter or any field, is `BAD_FILTER` (leave a field out to unset it); field
+    names are case-sensitive, so `MinAmount` is an unknown field; amounts and codes are
+    JSON integers, so `100.0`, `1e2` and `-0` are refused; keys are compared after
+    unescaping, so `"\u0068old"` repeats `hold`; the amount compared is the magnitude
+    as an unsigned integer, so an event amount of `i64::MIN` is 2^63 (above every
+    allowed `maxAmount`).
 - An event without the field a filter tests never matches that filter.
 - An event whose `type` is not `StatementItem` goes only to targets whose scope and
   filter are both empty.
@@ -279,7 +296,9 @@ not end up in access logs.
 
 - `POST <target url>` with the bank's body unchanged; headers: `Content-Type:
   application/json`, `X-Sign` and `X-Key-Id` from the bank, `X-Mono-Relay-Hops: <n>`,
-  `User-Agent: monobank-relay/<version>`. Nothing else.
+  `User-Agent: monobank-relay/<version>`, plus headers the HTTP library adds (`Host`,
+  `Content-Length`, `Accept`, `Accept-Encoding`); targets must not depend on their
+  absence.
 - Timeout 5 s, covering connect, TLS and the status line; the response body is read up
   to 4 KiB and discarded.
 - `2xx`: delivered. Network error, timeout, `408`, `429`, `5xx`: retried. Other answers:
@@ -318,7 +337,8 @@ For targets registered over HTTP and adopted targets, and for their validation `
   name. No redirects, no environment proxies.
 
 Static targets from code are trusted: any address, and plain `http` when the code says
-`.allow_insecure()` (docker-compose networks like `http://budget:8080/hook`). An
+so (Rust: `.allow_insecure_relay_targets(true)`; docker-compose networks like
+`http://budget:8080/hook`). An
 operator switch can let the account and admin register private addresses over HTTP.
 
 ## Behaviour
@@ -328,7 +348,7 @@ operator switch can let the account and admin register private addresses over HT
 Size limit, signature, duplicates, as the receiver already does. The bank's validation
 `GET` is answered `200` and not relayed. Forged and duplicate events are never relayed.
 
-With relaying on, the ingress also refuses events whose `statementItem.time` is older
+With relaying on or a relay source, the ingress also refuses events whose `statementItem.time` is older
 than `max_event_age` (default 24 h) with `200` and no processing, so a key holder cannot
 replay an old signed event after the deduper has forgotten it. The deduper must keep
 keys at least that long; with a relay, a persistent deduper is recommended. With core's
@@ -350,6 +370,22 @@ own bounded record of relayed event keys (same key as the dedup key, `account|id
 Rust, kept
 `max_event_age`). This applies to `handle` and to `receive` + `Pending::release`
 alike.
+
+Whose events are relayed (maintainer, 2026-12-17; a local policy of the relaying
+process, not part of the wire protocol): only the owner's accounts plus those listed
+explicitly. A token's webhook also carries cards others shared with the owner and jars
+of others the owner follows; those never appear in client-info.
+
+- The default set is the account and jar ids from `/personal/client-info` (not
+  `managedClients`, which are other people's accounts), read with the bank source's
+  client when an event names an account not in the set and the bank's 60 s limit allows
+  a call. When the set cannot be read (an error, or the last read was under 60 s ago),
+  the event is not relayed.
+- Ids added explicitly (Rust: `relay_accounts`) are relayed too; an explicit opt-out
+  (Rust: `relay_any_account`) relays every account and event types without an account.
+- An event outside the set is answered 200 and processed by the local handler as
+  before, but not relayed; logged at `debug` with no ids.
+- Static targets with neither a bank source, a list nor the opt-out are a build error.
 
 ### Targets that keep failing
 
@@ -459,7 +495,8 @@ bodies, tokens, keys, key names or client addresses.
 - The key client always uses `api.monobank.ua`, even when the API client's base URL is a
   relay; `/bank/sync` on a relay is `404`.
 - Filters: each field and rule above, scope AND filter, disjoint → `OUT_OF_SCOPE`,
-  unknown field → `BAD_FILTER`.
+  unknown field, empty list, `minAmount > maxAmount`, an amount above 2^63 − 1 and a
+  repeated key (also inside a nested object) → `BAD_FILTER`.
 - Credentials: each kind, the key grammar (including `_` in the secret), another account
   `403`, bank down `503`, caches and limits, keys stored only as digests, nothing private
   in logs (capturing logger).
@@ -484,7 +521,8 @@ let receiver = Receiver::builder()
     .source(Source::Relay { api_url: "https://relay-api.example".into(), key: relay_key })
     // where to send
     .relay_to("https://budget.example/mono", Filter::default().direction(Direction::Credit))
-    .relay_to_with("http://notifier:8080/hook", |e: &StatementEvent| e.amount().is_negative())
+    .relay_to_with("http://notifier:8080/hook", |e: &StatementEvent| e.statement_item.amount < 0)
+    .allow_insecure_relay_targets(true)                             // the http target above
     // the HTTP API: registration, keys, removal
     .relay_api(RelayApi::new("https://relay.example/mono/hook")      // the ingress URL
         .account_token_check(personal_client.clone())                // explicit, off by default
@@ -503,7 +541,11 @@ receiver.relay().shutdown(Duration::from_secs(10)).await;
 ## Order (Rust)
 
 1. After #7: relaying to static targets with filters, `max_event_age`, the `source`
-   option, `register`.
+   option, `register`. Done in #55: `Source::Bank(client)` or `Source::Relay { api_url,
+   key }` (no source: `register` is an error), `register_filtered(url, &filter)` for the
+   `"filter"` field, `relay_record(deduper)` for the record of relayed events,
+   `Relay::targets()` for counters.
+   ARCHITECTURE.md ("Per-API notes", personal) has the details.
 2. Then: the HTTP API (credentials, keys, targets, address rules), `adopt_existing`, the
    file store.
 
