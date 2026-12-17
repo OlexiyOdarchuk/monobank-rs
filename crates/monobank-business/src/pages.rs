@@ -55,14 +55,32 @@ where
     F: FnMut(i64, i64) -> Fut,
     Fut: Future<Output = Result<Vec<StatementItem>>>,
 {
+    statement_rows_in_parts(from, to, page_rows, MAX_CALL_SECONDS, fetch)
+}
+
+/// [`statement_rows`] with calls at most `max_call` seconds apart (2 or more), so
+/// tests can use short parts.
+fn statement_rows_in_parts<F, Fut>(
+    from: i64,
+    to: Option<i64>,
+    page_rows: usize,
+    max_call: i64,
+    fetch: F,
+) -> impl Stream<Item = Result<StatementItem>>
+where
+    F: FnMut(i64, i64) -> Fut,
+    Fut: Future<Output = Result<Vec<StatementItem>>>,
+{
     let pager = StatementPager {
         fetch,
         page_rows,
+        max_call,
         from,
         to,
         started: false,
         windows: Vec::new(),
         seen: HashSet::new(),
+        seen_at: None,
         rows: Vec::new().into_iter(),
         overflow: None,
         includes_from: false,
@@ -78,15 +96,19 @@ where
 struct StatementPager<F> {
     fetch: F,
     page_rows: usize,
+    /// The longest span of one call.
+    max_call: i64,
     from: i64,
     /// `None` until the first poll resolves "now".
     to: Option<i64>,
     started: bool,
     /// The windows still to read; the last one is read next.
     windows: Vec<Window>,
-    /// Ids yielded at the second where the last full answer was cut: the window keeps
-    /// that second, so they come again.
+    /// Ids yielded at the second `seen_at` where a full answer was cut: a window still
+    /// to read holds that second, so they may come again. Kept until no window does,
+    /// even when a later answer (from a bank whose rows changed) is cut elsewhere.
     seen: HashSet<PaymentId>,
+    seen_at: Option<i64>,
     rows: std::vec::IntoIter<StatementItem>,
     /// The first crowded second, reported after every other row.
     overflow: Option<PageOverflow>,
@@ -177,7 +199,7 @@ where
     async fn step(&mut self, window: Window) -> Result<()> {
         // Two seconds for the bounds' neighbours. Parts are read oldest first, so the
         // stream is in one order when the bank's is oldest first (the spec's).
-        let longest = MAX_CALL_SECONDS - 2;
+        let longest = self.max_call - 2;
         if window.to - window.from > longest {
             self.windows.pop();
             let last = window.from + longest;
@@ -191,9 +213,13 @@ where
         self.learn(&answer, window, lo, hi, order);
         let full = answer.len() >= self.page_rows;
         if full && self.wire(window) != (lo, hi) {
-            // A full answer had rows of a neighbouring second, which showed the bank
-            // includes that bound: ask again with the exact bound. Nothing is yielded,
-            // and this happens at most a few times per stream.
+            // The answer taught something that changes what goes out, so a full answer
+            // may have spent room on rows the new bounds leave out. Either it had rows
+            // of a neighbouring second, which showed the bank includes that bound and
+            // so the exact bound goes out; or, for one second, it showed the bank's
+            // order, which picks the other neighbour (`wire`). Ask again; nothing is
+            // yielded. Knowledge only grows, so this happens at most three times per
+            // stream.
             return Ok(());
         }
         if window.from == window.to {
@@ -281,7 +307,7 @@ where
                 // A full answer within one second: it holds a page of rows or more.
                 // The rest of the window is read on both sides of it.
                 self.emit(rows, None);
-                self.done();
+                self.windows.pop();
                 self.crowded(cut)?;
                 let older = (window.from < cut).then(|| Window::new(window.from, cut - 1));
                 let newer = (cut < window.to).then(|| Window::new(cut + 1, window.to));
@@ -292,12 +318,16 @@ where
                 };
                 self.windows.extend(then);
                 self.windows.extend(first);
+                self.forget_read_ids();
             }
         }
         Ok(())
     }
 
-    /// A window of one second `s`, sent with a neighbour (`wire`).
+    /// A window of one second `s`, sent with a neighbour (`wire`). This relies on
+    /// `step` having asked again when the answer first showed the bank's order and
+    /// that order picks the other neighbour: so a full answer reaching here was sent
+    /// with the neighbour `wire` picks for everything known now.
     fn one_second(
         &mut self,
         window: Window,
@@ -347,25 +377,37 @@ where
         }
     }
 
-    /// Queues `rows` but those already yielded; `cut` is the second the next answer
-    /// asks again, whose ids are remembered.
+    /// Queues `rows` but those already yielded. `cut` is the second the next answer
+    /// asks again: its ids are remembered in place of the old ones, whose second the
+    /// narrowed window no longer holds.
     fn emit(&mut self, rows: Vec<StatementItem>, cut: Option<i64>) {
-        let at_cut: HashSet<PaymentId> = rows
-            .iter()
-            .filter(|row| Some(row.time.as_second()) == cut)
-            .map(|row| row.id.clone())
-            .collect();
-        let seen = std::mem::replace(&mut self.seen, at_cut);
-        self.rows = rows
+        let rows: Vec<StatementItem> = rows
             .into_iter()
-            .filter(|row| !seen.contains(&row.id))
-            .collect::<Vec<_>>()
-            .into_iter();
+            .filter(|row| !self.seen.contains(&row.id))
+            .collect();
+        if let Some(cut) = cut {
+            self.seen = rows
+                .iter()
+                .filter(|row| row.time.as_second() == cut)
+                .map(|row| row.id.clone())
+                .collect();
+            self.seen_at = Some(cut);
+        }
+        self.rows = rows.into_iter();
     }
 
     fn done(&mut self) {
         self.windows.pop();
-        self.seen.clear();
+        self.forget_read_ids();
+    }
+
+    /// The remembered ids go once no window holds their second.
+    fn forget_read_ids(&mut self) {
+        let pending = |at: i64| self.windows.iter().any(|w| (w.from..=w.to).contains(&at));
+        if !self.seen_at.is_some_and(pending) {
+            self.seen.clear();
+            self.seen_at = None;
+        }
     }
 
     fn crowded(&mut self, at: i64) -> Result<()> {
@@ -561,7 +603,16 @@ mod tests {
     }
 
     async fn collect(bank: &Bank, from: i64, to: i64) -> (Vec<StatementItem>, Option<Error>) {
-        let stream = statement_rows(from, Some(to), bank.limit, |f, t| {
+        collect_in_parts(bank, from, to, MAX_CALL_SECONDS).await
+    }
+
+    async fn collect_in_parts(
+        bank: &Bank,
+        from: i64,
+        to: i64,
+        max_call: i64,
+    ) -> (Vec<StatementItem>, Option<Error>) {
+        let stream = statement_rows_in_parts(from, Some(to), bank.limit, max_call, |f, t| {
             let answer = bank.answer(f, t);
             async move { Ok(answer) }
         });
@@ -878,6 +929,38 @@ mod tests {
         }
     }
 
+    /// The re-review's trace: a bank whose rows change between calls. The row at the
+    /// cut second must not come twice after a crowded answer in between.
+    #[tokio::test]
+    async fn a_row_at_the_cut_second_comes_once_when_the_bank_changes() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let fetch = |f: i64, t: i64| {
+            let answer = {
+                let mut calls = calls.lock().unwrap();
+                calls.push((f, t));
+                match calls.len() {
+                    1 => vec![row(99, 9), row(25, 8)],
+                    2 => vec![row(9, 5), row(8, 5)],
+                    _ => [row(25, 8)]
+                        .into_iter()
+                        .filter(|r| (f..=t).contains(&r.time.as_second()))
+                        .collect(),
+                }
+            };
+            async move { Ok(answer) }
+        };
+        let items: Vec<_> = statement_rows(3, Some(9), 2, fetch).collect().await;
+        let mut got: Vec<String> = items
+            .iter()
+            .filter_map(|r| r.as_ref().ok())
+            .map(|r| r.id.to_string())
+            .collect();
+        assert!(matches!(items.last(), Some(Err(Error::PageOverflow(_)))));
+        got.sort();
+        assert_eq!(got, ["p25", "p8", "p9", "p99"]);
+        assert_eq!(calls.lock().unwrap()[..2], [(2, 10), (2, 9)]);
+    }
+
     proptest! {
         // `PROPTEST_CASES` sets the number of cases (256 by default).
         #![proptest_config(ProptestConfig::default())]
@@ -896,24 +979,42 @@ mod tests {
             limit in 1usize..8,
             from in 0i64..6,
             span in 0i64..40,
+            max_call in 2i64..17,
+            bursts in proptest::collection::vec((0i64..8, any::<bool>()), 0..3),
         ) {
             let to = from + span;
+            let part_len = max_call - 1;
+            let mut times = times;
+            // A page of rows at a part's first or last second.
+            for (part, last) in bursts {
+                let at = from + part * part_len + if last { part_len - 1 } else { 0 };
+                times.extend(std::iter::repeat_n(at, limit));
+            }
             let rows: Vec<(i64, usize)> = times.iter().copied().zip(0..).collect();
             let mut b = bank(rows.clone(), oldest_first, limit);
             b.includes_from = includes_from;
             b.includes_to = includes_to;
             b.shuffle = shuffle;
             let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
-            let (got, error) = runtime.block_on(collect(&b, from, to));
+            let (got, error) = runtime.block_on(collect_in_parts(&b, from, to, max_call));
             let got_ids = ids(&got);
             let mut unique = got_ids.clone();
             unique.dedup();
             prop_assert_eq!(unique.len(), got_ids.len(), "a row came twice");
             for (f, t) in calls(&b) {
-                prop_assert!(f < t, "sent from {} to {}", f, t);
+                prop_assert!(f < t && t - f <= max_call, "sent from {} to {}", f, t);
             }
             for r in &got {
                 prop_assert!((from..=to).contains(&r.time.as_second()), "row outside");
+            }
+            // Parts oldest first, the bank's order inside a part.
+            let part = |at: i64| (at - from) / part_len;
+            for pair in got.windows(2) {
+                let (a, z) = (pair[0].time.as_second(), pair[1].time.as_second());
+                prop_assert!(part(a) <= part(z), "part of {} after part of {}", a, z);
+                if part(a) == part(z) {
+                    prop_assert!(if oldest_first { a <= z } else { a >= z }, "{} then {}", a, z);
+                }
             }
             let in_second = |at: i64| rows.iter().filter(|(t, _)| *t == at).count();
             // A page or more in one second. Second 0 can only go out with second 1,
@@ -940,7 +1041,9 @@ mod tests {
                 prop_assert!(crowded(*t), "p{} at {} missing", id, t);
                 prop_assert!(overflow.is_some(), "p{} at {} missing without an error", id, t);
             }
-            prop_assert!(calls(&b).len() <= 4 * rows.len() + 8, "{} calls", calls(&b).len());
+            let parts = usize::try_from(span / part_len + 1).unwrap();
+            let bound = 4 * rows.len() + 4 * parts + 8;
+            prop_assert!(calls(&b).len() <= bound, "{} calls", calls(&b).len());
         }
     }
 

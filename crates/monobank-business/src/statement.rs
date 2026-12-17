@@ -374,7 +374,8 @@ impl Client {
     ///   share one second, so some of them may be missing.
     ///   [`at`](crate::PageOverflow::at) is the first such second the stream met; a
     ///   later one may be incomplete too. Every operation of every other second was
-    ///   yielded.
+    ///   yielded. At second 0 (1970-01-01T00:00:00Z), which can only be asked
+    ///   together with second 1, `at` may hold less than a page.
     /// - [`Error::Decode`](crate::Error::Decode): an answer is not sorted by time or
     ///   has an operation outside the period asked, so the stream cannot know what it
     ///   missed.

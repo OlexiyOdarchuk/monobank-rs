@@ -810,7 +810,9 @@ impl PageOverflow {
     /// A second that holds a whole answer's worth of rows or more. The personal
     /// statement stream ended there: to get the older rows, start a new range
     /// `(from, at - 1 s)`. The corp-api statement stream read the rest of its period
-    /// first, and `at` is the first such second it met.
+    /// first, and `at` is the first such second it met. At second 0
+    /// (1970-01-01T00:00:00Z), which can only be asked together with second 1, `at`
+    /// may hold less than a page: it and second 1 hold a page together.
     #[must_use]
     pub fn at(&self) -> jiff::Timestamp {
         self.0.at
