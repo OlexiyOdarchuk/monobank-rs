@@ -947,6 +947,19 @@ motion lines, the name, one line; the site picks `og-<sites.current>.png`) and
 `og-pair-uk.png` and `og-pair-en.png` for the "Rust and Go" page (`ogImage: pair` in its front
 matter), the same on both sites.
 
+Type (maintainer, 2026-12-17): Geologica for headings, text and interface, Roboto Mono for
+code. Geologica is the family monobank.ua sets its own pages in, so the SDK's pages feel
+familiar to people who know the bank. They do not pass as the bank's site: the palette, the
+couriers and the "unofficial" line in the footer say whose they are. Geologica has full
+Cyrillic (`ґ є і ї` and both apostrophes), and Roboto Mono has Cyrillic, a slashed zero
+and a clear 1, l and I, which matters for ids, order codes and tokens. Geologica is wide and
+heavy in running text, so the hub sets text and headings in 400 and small labels and links in
+500; nothing is 600. Both are SIL OFL 1.1 without a Reserved Font Name and self-hosted from
+`assets/fonts/` (sources, versions, hashes and how the files were cut in its README); the
+Worker serves their licence texts next to them at `/fonts/`. No page loads a font from
+another host. Only the hub uses them today; the two docs sites are still to take the same
+files at build time.
+
 `llms.txt` and its siblings are English whatever the default language is, so they are built
 by `site/scripts/build-llms.mjs` from the English page sources, not by the
 `starlight-llms-txt` plugin, which takes the default language's pages. The script understands
@@ -969,9 +982,21 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   from Workers static assets, and writes `/robots.txt` and `/llms.txt`, which only the root
   of a host can serve. Every response carries HSTS, `nosniff`, `Referrer-Policy`,
   `Permissions-Policy`, `X-Frame-Options: DENY` and a CSP that Starlight and Pagefind work
-  under. Caching: `/_astro/` a year, pages five minutes, the rest as GitHub Pages says;
+  under. Caching: `/_astro/` a year, pages five minutes, the hub's `/fonts/` a week, the rest
+  as GitHub Pages says;
   upstream requests carry no query, `Range` or conditional headers, so the edge caches whole
   responses only and a random query cannot bypass it.
+- The hub has a theme switch (Auto, Light, Dark) like the docs'. `edge/hub/theme.js`, a
+  blocking script of the page's own origin, applies it before the first paint, so the CSP
+  stays as it is. The choice is kept in `localStorage` under Starlight's key
+  `starlight-theme` (`light`, `dark`, or an empty string for Auto) and `data-theme` on
+  `<html>` holds the resolved theme, so a choice made on the hub also applies under `/rust/`
+  and the other way round. Without script the page follows the system theme and offers no
+  switch; with it, the select keeps its place in the header but is shown only once `hub.js`
+  has wired it. The favicons
+  tell the three places apart (maintainer, 2026-12-17): the hub shows the passing picture
+  (Ferris, the card, the gopher; `assets/brand/passing-air-favicon.svg`, the black card in
+  every browser theme), the Rust site Ferris, the Go site the gopher.
 - The switch `GO_SITE_LIVE` (a variable in `edge/wrangler.toml`, `"false"` until the Go
   site is published) decides whether `/go/` is proxied or redirects to the Go repository's
   README, and whether robots.txt and llms.txt name the Go site.
