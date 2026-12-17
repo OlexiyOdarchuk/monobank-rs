@@ -559,6 +559,8 @@ describe('hub/hub.css themes', () => {
     // the button removes it.
     assert.equal(value(':focus-visible', 'outline'), '2px solid var(--text-strong)');
     assert.doesNotMatch(css, /\.theme-toggle[^{]*\{[^}]*outline/);
+    // Reduced motion: the colour changes of the button and of the language switch are instant.
+    assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.choice,\s*\.langs > \*,\s*\.theme-toggle \{\s*transition: none;/);
   });
 
   // WCAG 2.x contrast of two opaque hex colours.

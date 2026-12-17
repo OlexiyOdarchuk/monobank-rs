@@ -705,7 +705,9 @@ footer a:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .choice {
+  .choice,
+  .langs > *,
+  .theme-toggle {
     transition: none;
   }
 

@@ -996,9 +996,9 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   `<html>` holds the resolved theme, so a choice made on the hub also applies under `/rust/`
   and the other way round. The docs' `site/theme/ThemeToggle.astro` replaces Starlight's
   `ThemeSelect` with the same button and the same rules. Without script the page follows the
-  system theme and offers no button; with it, the button keeps its place in the header but is shown only once `hub.js`
-  has wired it. The favicons
-  tell the three places apart (maintainer, 2026-12-17): the hub shows the passing picture
+  system theme and offers no button; with it, the button keeps its place in the header but
+  is shown only once `hub.js` has wired it. The favicons tell the three places apart
+  (maintainer, 2026-12-17): the hub shows the passing picture
   (Ferris, the card, the gopher; `assets/brand/passing-air-favicon.svg`, the black card in
   every browser theme), the Rust site Ferris, the Go site the gopher.
 - The switch `GO_SITE_LIVE` (a variable in `edge/wrangler.toml`, `"false"` until the Go
