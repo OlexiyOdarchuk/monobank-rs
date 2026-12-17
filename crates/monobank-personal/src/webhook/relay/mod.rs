@@ -83,7 +83,7 @@
 //! sends its deliveries, started on the tokio runtime the receiver is called from by
 //! the first event for it (and again if that runtime has gone away). Stop them with
 //! [`Relay::shutdown`]: the receiver then answers every delivery 503
-//! ([`WebhookError::ShuttingDown`](super::WebhookError::ShuttingDown)), so the bank
+//! ([`WebhookError::ShuttingDown`]), so the bank
 //! delivers again later, and the queued deliveries get until the timeout.
 //!
 //! # Events relayed once
@@ -92,7 +92,7 @@
 //! - If your handler fails, the receiver releases the event so the bank's redelivery
 //!   runs it again; that redelivery is not relayed again. The relay keeps its own
 //!   record of events it queued, with the same key as the receiver's deduper prefixed
-//!   with `relay|`, in a [`Deduper`](super::Deduper)
+//!   with `relay|`, in a [`Deduper`]
 //!   ([`relay_record`](super::ReceiverBuilder::relay_record); a
 //!   [`MemoryDeduper`](super::MemoryDeduper) unless you give one).
 //! - With relay targets, or registered with a relay, the receiver ignores events whose
