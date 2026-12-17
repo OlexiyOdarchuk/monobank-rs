@@ -18,7 +18,7 @@
 //! | Ask a client for access | [`request_access`](Client::request_access), [`access_status`](Client::access_status), [`revoke_grant`](Client::revoke_grant) |
 //! | A client's data | [`client_info`](Client::client_info), [`statement`](Client::statement), [`statement_stream`](Client::statement_stream) |
 //! | New transactions of all clients | [`set_webhook`](Client::set_webhook), [`delete_webhook`](Client::delete_webhook), [`webhook::Receiver`] |
-//! | Documents signed with monoКЕП | [`create_signature`](Client::create_signature), [`signature_status`](Client::signature_status), [`cancel_signature`](Client::cancel_signature), [`signature::parse_callback`] |
+//! | Documents signed with monoКЕП | [`create_signature`](Client::create_signature), [`signature_status`](Client::signature_status), [`cancel_signature`](Client::cancel_signature), [`signature::parse_callback`] (unauthenticated: ask `signature_status`) |
 //! | Exchange rates, the bank's key (no signature) | [`PublicClient`] (`GET /bank/currency`, `GET /bank/sync`) |
 //!
 //! # The key
@@ -93,7 +93,8 @@
 //! the bank's new agreement get `403 Unknown 'X-Key-Id'` or `Key is not active:
 //! agreement is not signed` ([`KeyRefused::AgreementNotSigned`]), and their webhooks
 //! stop. Signing the agreement in the cabinet at <https://api.monobank.ua/> (as a sole
-//! proprietor or a company registered in Ukraine) makes the same key work again.
+//! proprietor or a company registered in Ukraine) makes the same key work again. This
+//! is not in the official docs.
 //!
 //! # Limits and repeats
 //!

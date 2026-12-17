@@ -383,8 +383,9 @@ pub struct PermissionRequest {
     /// The request's id (`id`).
     #[serde(default)]
     pub id: String,
-    /// Its state (`status`).
-    pub status: PermissionRequestStatus,
+    /// Its state (`status`); the spec does not promise it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<PermissionRequestStatus>,
     /// What was asked for (`requested`).
     #[serde(default)]
     pub requested: Permissions,
@@ -436,8 +437,9 @@ pub struct RenameRequest {
     /// The request's id (`id`).
     #[serde(default)]
     pub id: String,
-    /// Its state (`status`).
-    pub status: RenameStatus,
+    /// Its state (`status`); the spec does not promise it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<RenameStatus>,
     /// The new name (`name`).
     #[serde(default)]
     pub name: String,
@@ -684,5 +686,14 @@ mod tests {
         let state: RegistrationState =
             serde_json::from_str(r#"{"keyId":"","status":"New"}"#).unwrap();
         assert_eq!(state.key_id, None);
+    }
+
+    /// `PermRequestView` and `RenameRequestView` require no field (the spec).
+    #[test]
+    fn empty_request_views_decode() {
+        let info: CompanyInfo =
+            serde_json::from_str(r#"{"permissionRequest":{},"renameRequest":{}}"#).unwrap();
+        assert_eq!(info.permission_request.unwrap().status, None);
+        assert_eq!(info.rename_request.unwrap().status, None);
     }
 }

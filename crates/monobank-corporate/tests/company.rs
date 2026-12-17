@@ -326,7 +326,7 @@ async fn rename_and_its_cancellation() {
 
     let info = client.rename("Нова назва").await.unwrap();
     let rename = info.rename_request.unwrap();
-    assert_eq!(rename.status, RenameStatus::Review);
+    assert_eq!(rename.status, Some(RenameStatus::Review));
     assert_eq!(rename.old_name.as_deref(), Some("Компанія"));
     client.cancel_rename().await.unwrap();
     assert!(matches!(
@@ -377,4 +377,43 @@ async fn revoke_grant_sends_the_request_id() {
         &Signed::Plain,
     );
     assert_eq!(body, json!({ "requestId": "uLkwh3NzFAfEkj7urj5C7AU_" }));
+}
+
+/// Calls that change something are sent once, even when the answer is a 503: the bank
+/// may have done the work.
+#[tokio::test]
+async fn changes_are_sent_once() {
+    let update = CompanyUpdate::new().phone("380671234567");
+    let id = RequestId::new("uLkwh3NzFAfEkj7urj5C7AU_");
+    for call in 0..6 {
+        let (server, client) = setup_with(|b| b.retry(RetryPolicy::default())).await;
+        mount_error(&server, 503, "unavailable").await;
+        let result = match call {
+            0 => client.cancel_registration().await.map(drop),
+            1 => client.update(&update).await.map(drop),
+            2 => client.rename("Нова назва").await.map(drop),
+            3 => client.cancel_rename().await.map(drop),
+            4 => client.revoke_grant(&id).await.map(drop),
+            _ => client.delete_webhook().await,
+        };
+        assert_eq!(
+            result.unwrap_err().api_error().unwrap().status().as_u16(),
+            503
+        );
+        assert_eq!(request_count(&server).await, 1, "call {call}");
+    }
+}
+
+#[test]
+fn a_base_url_with_a_path_is_refused() {
+    let built = monobank_corporate::Client::builder(support::key())
+        .base_url("https://proxy.example/mono")
+        .build();
+    assert!(matches!(built, Err(Error::InvalidRequest(_))));
+    for root in ["https://proxy.example", "https://proxy.example/"] {
+        monobank_corporate::Client::builder(support::key())
+            .base_url(root)
+            .build()
+            .unwrap();
+    }
 }

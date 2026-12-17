@@ -20,6 +20,10 @@ monobank_core::id_type! {
     /// 90 days. On its own it reads nothing (each request is signed with the company's
     /// key), but it names one person's grant, so `Debug` shows only its last 4
     /// characters.
+    ///
+    /// The client's calls refuse an id with spaces at its ends or control characters
+    /// before sending ([`Error::InvalidRequest`](crate::Error::InvalidRequest)): the
+    /// bank trims the header, so the signature would not match.
     #[doc(alias = "tokenRequestId")]
     #[doc(alias = "X-Request-Id")]
     pub struct RequestId;
@@ -135,7 +139,7 @@ impl AccessRequest {
             }
             if permissions
                 .iter()
-                .any(|p| !p.letter().is_ascii_alphanumeric())
+                .any(|p| !p.letter().is_ascii_alphabetic())
             {
                 return Err(invalid("a permission must be an ASCII letter"));
             }
@@ -291,6 +295,9 @@ mod tests {
         ));
         assert!(!ok(
             AccessRequest::new().permissions(Permissions::from_letters("p\n"))
+        ));
+        assert!(!ok(
+            AccessRequest::new().permissions(Permissions::from_letters("p1"))
         ));
         assert!(!ok(AccessRequest::new().permissions([Permission::Jars])));
         assert!(!ok(AccessRequest::new()

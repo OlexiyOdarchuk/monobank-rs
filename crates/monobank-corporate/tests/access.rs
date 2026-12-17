@@ -185,17 +185,26 @@ async fn access_status_pending_is_only_the_documented_401() {
 }
 
 #[tokio::test]
-async fn an_empty_request_id_is_refused_before_sending() {
+async fn a_bad_request_id_is_refused_before_sending() {
     let (server, client) = setup().await;
-    let empty = RequestId::new("");
-    assert!(matches!(
-        client.access_status(&empty).await,
-        Err(Error::InvalidRequest(_))
-    ));
-    assert!(matches!(
-        client.client_info(&empty).await,
-        Err(Error::InvalidRequest(_))
-    ));
+    for bad in ["", " rid", "rid ", "\trid", "r\u{7f}id", "r\u{85}id"] {
+        let id = RequestId::new(bad);
+        assert!(
+            matches!(
+                client.access_status(&id).await,
+                Err(Error::InvalidRequest(_))
+            ),
+            "{bad:?}"
+        );
+        assert!(matches!(
+            client.client_info(&id).await,
+            Err(Error::InvalidRequest(_))
+        ));
+        assert!(matches!(
+            client.revoke_grant(&id).await,
+            Err(Error::InvalidRequest(_))
+        ));
+    }
     assert_eq!(request_count(&server).await, 0);
 }
 
@@ -264,18 +273,50 @@ async fn statement_sends_the_window_and_decodes_the_spec_example() {
 #[tokio::test]
 async fn statement_to_now_leaves_out_to() {
     let (server, client) = setup().await;
-    let route = "/personal/statement/0/1554466347";
-    mount(&server, "GET", route, 200, "[]").await;
+    let from = jiff::Timestamp::now().as_second() - 86_400;
+    let route = format!("/personal/statement/0/{from}");
+    mount(&server, "GET", &route, 200, "[]").await;
+    let id = RequestId::new(REQUEST_ID);
+    let account = AccountId::default_account();
     let rows = client
-        .statement(
-            &RequestId::new(REQUEST_ID),
-            &AccountId::default_account(),
-            at(1_554_466_347),
-            None,
-        )
+        .statement(&id, &account, at(from), None)
         .await
         .unwrap();
     assert!(rows.is_empty());
+    assert_call(
+        &only_request(&server).await,
+        "GET",
+        &route,
+        None,
+        &Signed::RequestId(REQUEST_ID),
+    );
+    // "Until now" follows the same window rules as an explicit `to`.
+    let old = at(from - 40 * 86_400);
+    let future = at(from + 2 * 86_400);
+    for from in [old, future] {
+        assert!(matches!(
+            client.statement(&id, &account, from, None).await,
+            Err(Error::InvalidRequest(_))
+        ));
+    }
+    assert_eq!(request_count(&server).await, 1);
+}
+
+/// A parameter that needs encoding: the signature covers the path as received.
+#[tokio::test]
+async fn an_encoded_account_is_signed_as_sent() {
+    let (server, client) = setup().await;
+    let route = "/personal/statement/a%2Fb%20c=:@/1554466347/1554476347";
+    mount(&server, "GET", route, 200, "[]").await;
+    client
+        .statement(
+            &RequestId::new(REQUEST_ID),
+            &AccountId::new("a/b c=:@"),
+            at(1_554_466_347),
+            Some(at(1_554_476_347)),
+        )
+        .await
+        .unwrap();
     assert_call(
         &only_request(&server).await,
         "GET",

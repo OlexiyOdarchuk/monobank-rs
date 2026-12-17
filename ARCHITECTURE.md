@@ -600,8 +600,16 @@ Rust package (service provider, config section, webhook routes) is its own issue
   secp256k1 only (a P-256 key is refused, go-monobank-sdk loads it silently); its
   `Debug` shows only the key id. `X-Key-Id` = hex(SHA-1(uncompressed public point));
   `X-Sign` = base64(DER ECDSA(SHA-256(`X-Time` + `X-Request-Id` or `X-Permissions` +
-  path))), the path as sent (percent-encoded), never the query; pinned with vectors
-  signed and verified by go-monobank-sdk. Signatures are deterministic (RFC 6979).
+  path))), the path as sent, never the query; pinned with vectors signed and verified
+  by go-monobank-sdk. Signatures are deterministic (RFC 6979). Which form of the path
+  the bank checks (as sent or decoded, as go-monobank-sdk signs) is not known, so path
+  parameters keep every RFC 3986 `pchar` as it is (`monobank-core`'s
+  `encode_segment`): the two forms differ only for ids with `/ ? # %`, a space,
+  controls or non-ASCII, which real ids do not have. A base URL with a path is
+  refused (a proxy must serve the API at its root): the signed path must be the one
+  the bank sees. A request id with spaces at its ends or control characters is
+  refused before sending (the bank trims the header). The monoКЕП callback comes as
+  `SignatureCallback`: its request id, and the rest only as `unverified_status()`.
   The registration calls go without `X-Key-Id` and carry `pubkey` (base64 of the
   public key's PEM text), as the spec says. `FAILED` from registration is an error.
   Auth pending is HTTP 401 `X-Request-Id unauthorized` (the spec) or `Request is

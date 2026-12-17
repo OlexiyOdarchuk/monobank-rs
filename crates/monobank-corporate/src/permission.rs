@@ -123,8 +123,10 @@ impl Permissions {
         self
     }
 
-    /// Adds `permission`; `false` if it was there already.
+    /// Adds `permission`; `false` if it was there already. `Other('s')` is taken as
+    /// [`Permission::PersonalAccounts`], so no letter can be sent twice.
     pub fn insert(&mut self, permission: Permission) -> bool {
+        let permission = Permission::from_letter(permission.letter());
         if self.contains(permission) {
             return false;
         }
@@ -132,10 +134,11 @@ impl Permissions {
         true
     }
 
-    /// Whether `permission` is in the set.
+    /// Whether `permission` (or its letter) is in the set.
     #[must_use]
     pub fn contains(&self, permission: Permission) -> bool {
-        self.0.contains(&permission)
+        self.0
+            .contains(&Permission::from_letter(permission.letter()))
     }
 
     /// The permissions, in the order added.
@@ -223,6 +226,11 @@ mod tests {
         let mut set = Permissions::from([Permission::Jars]);
         assert!(!set.insert(Permission::Jars));
         assert_eq!(format!("{set:?}"), r#"Permissions("j")"#);
+        // A known letter through `Other` is the same permission, never sent twice.
+        assert!(!set.insert(Permission::Other('j')));
+        let set = Permissions::from([Permission::Other('s'), Permission::PersonalAccounts]);
+        assert_eq!(set.to_string(), "s");
+        assert!(set.contains(Permission::Other('s')));
     }
 
     #[test]

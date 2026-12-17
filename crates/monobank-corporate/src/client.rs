@@ -409,7 +409,7 @@ impl Client {
     /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
     #[doc(alias = "/personal/corp/grants/revoke")]
     pub async fn revoke_grant(&self, request_id: &RequestId) -> Result<GrantRevoked> {
-        non_empty(request_id.as_str(), "the request id")?;
+        check_request_id(request_id)?;
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Body<'a> {
@@ -540,8 +540,9 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`]: `to` is not after `from` or more than 2 682 000 s
-    ///   after it, or `request_id` is empty; nothing is sent.
+    /// - [`Error::InvalidRequest`]: `to` (with `None`, this machine's clock) is not
+    ///   after `from` or more than 2 682 000 s after it, or `request_id` is empty or has
+    ///   spaces at its ends; nothing is sent.
     /// - [`Error::Api`]: 400 `invalid 'account'`, `Value 'from' must be before current
     ///   time`, `Value field 'to' out of bounds` (before the account was opened); 401
     ///   ([`AccessDenied`](crate::AccessDenied), including `Permission denied` for a
@@ -557,6 +558,17 @@ impl Client {
         to: Option<Timestamp>,
     ) -> Result<Vec<StatementItem>> {
         let from = from.as_second();
+        // Without `to` the bank reads "now": the same window rules, against this clock.
+        let checked_to = to.map_or_else(|| Timestamp::now().as_second(), Timestamp::as_second);
+        if checked_to <= from {
+            return Err(invalid("the statement period must end after it starts"));
+        }
+        if checked_to.saturating_sub(from) > MAX_WINDOW_SECONDS {
+            return Err(invalid(
+                "a statement call covers at most 2682000 s (31 days and 1 hour); \
+                 use statement_stream for longer periods",
+            ));
+        }
         let Some(to) = to else {
             let request = ApiRequest::get(STATEMENT_TO_NOW)
                 .param("account", account.as_str())
@@ -565,17 +577,8 @@ impl Client {
             let request = with_request_id(request, request_id)?;
             return Ok(self.transport.execute(request, &self.auth).await?.body);
         };
-        let to = to.as_second();
-        if to <= from {
-            return Err(invalid("the statement period must end after it starts"));
-        }
-        if to.saturating_sub(from) > MAX_WINDOW_SECONDS {
-            return Err(invalid(
-                "a statement call covers at most 2682000 s (31 days and 1 hour); \
-                 use statement_stream for longer periods",
-            ));
-        }
-        self.statement_window(request_id, account, from, to).await
+        self.statement_window(request_id, account, from, to.as_second())
+            .await
     }
 
     async fn statement_window(
@@ -739,8 +742,22 @@ impl Client {
 
 /// Adds `X-Request-Id`, which the signature then covers.
 fn with_request_id(request: ApiRequest, request_id: &RequestId) -> Result<ApiRequest> {
-    non_empty(request_id.as_str(), "the request id")?;
+    check_request_id(request_id)?;
     request.try_header(X_REQUEST_ID, request_id.as_str())
+}
+
+/// Refuses an id the bank would read differently from what is signed: the server
+/// trims spaces around a header value, so `" rid "` would be signed with them and
+/// refused (403), and control characters are not valid in a header at all.
+fn check_request_id(request_id: &RequestId) -> Result<()> {
+    let id = request_id.as_str();
+    non_empty(id, "the request id")?;
+    if id.trim() != id || id.chars().any(char::is_control) {
+        return Err(invalid(
+            "the request id has spaces at its ends or control characters",
+        ));
+    }
+    Ok(())
 }
 
 fn non_empty(value: &str, what: &'static str) -> Result<()> {
@@ -790,13 +807,28 @@ impl ClientBuilder {
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`] if the base URL is not an absolute `http` or
-    ///   `https` URL, or has a user name, password, query or fragment.
+    ///   `https` URL, or has a path (`https://proxy.example/mono`: a proxy must serve
+    ///   the API at the root of its host, because the signature covers the path), a
+    ///   user name, password, query or fragment.
     /// - [`Error::InsecureUrl`] if the base URL is plain `http` to a host other than
     ///   this machine, without
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
     pub fn build(self) -> Result<Client> {
+        let transport = self.transport.build()?;
+        // The signature covers the API's path (`/personal/...`). Behind a prefix the
+        // path sent is another one, and whether the bank would see it with or without
+        // the prefix depends on the proxy, so a prefix is refused rather than guessed.
+        if transport
+            .base_url()
+            .is_some_and(|url| !matches!(url.path(), "" | "/"))
+        {
+            return Err(invalid(
+                "the base URL of the providers API must have no path: requests are signed \
+                 over the API's own path",
+            ));
+        }
         Ok(Client::from_parts(
-            self.transport.build()?,
+            transport,
             self.key,
             self.statement_pacing,
         ))

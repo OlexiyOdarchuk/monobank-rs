@@ -78,6 +78,12 @@ const ENCRYPTED_PKCS8_LABEL: &str = "ENCRYPTED PRIVATE KEY";
 impl CorporateKey {
     /// Reads a private key from PEM text (SEC1 or PKCS#8, not encrypted).
     ///
+    /// Other blocks (`EC PARAMETERS`, `PUBLIC KEY`) are skipped, but text with more
+    /// than one private key is refused rather than guessed. A SEC1 key that does not
+    /// name its curve is taken as secp256k1 (its value is checked against that curve,
+    /// and nothing else in the key can tell the curve); `openssl ecparam -genkey`
+    /// always names it.
+    ///
     /// # Errors
     ///
     /// [`KeyError`], saying which check failed; it never contains key material.
@@ -203,6 +209,13 @@ fn key_id_of(public: &PublicKey) -> KeyId {
 /// The first private-key block of `pem`: its label and its text, from `-----BEGIN` to
 /// the end of `-----END ...-----`.
 fn find_block(pem: &str) -> Result<(&'static str, &str), KeyError> {
+    let count = [SEC1_LABEL, PKCS8_LABEL]
+        .iter()
+        .map(|label| pem.matches(&format!("-----BEGIN {label}-----")).count())
+        .sum::<usize>();
+    if count > 1 {
+        return Err(KeyError::Ambiguous);
+    }
     for label in [SEC1_LABEL, PKCS8_LABEL] {
         let begin = format!("-----BEGIN {label}-----");
         let end = format!("-----END {label}-----");
@@ -224,6 +237,8 @@ fn find_block(pem: &str) -> Result<(&'static str, &str), KeyError> {
 /// A SEC1 `ECPrivateKey`: curve (when named), scalar, and the public key when stored.
 fn from_sec1(der: &[u8]) -> Result<SecretKey, KeyError> {
     let key = sec1::EcPrivateKey::from_der(der).map_err(|_| KeyError::Malformed)?;
+    // No parameters (allowed by SEC1, and usual inside PKCS#8, which names the curve
+    // outside): taken as secp256k1, the only curve this API uses.
     if let Some(curve) = key.parameters.and_then(sec1::EcParameters::named_curve)
         && curve != Secp256k1::OID
     {
@@ -256,7 +271,16 @@ fn from_pkcs8(der: &[u8]) -> Result<SecretKey, KeyError> {
     if curve != Secp256k1::OID {
         return Err(KeyError::WrongCurve);
     }
-    from_sec1(info.private_key.as_bytes())
+    let secret = from_sec1(info.private_key.as_bytes())?;
+    // PKCS#8 v2 (RFC 5958) may carry the public key outside the SEC1 structure too.
+    if let Some(outer) = info.public_key {
+        let outer = outer.as_bytes().ok_or(KeyError::Malformed)?;
+        let outer = PublicKey::from_sec1_bytes(outer).map_err(|_| KeyError::Malformed)?;
+        if outer != secret.public_key() {
+            return Err(KeyError::PublicKeyMismatch);
+        }
+    }
+    Ok(secret)
 }
 
 /// Why a private key could not be loaded. Never contains key material.
@@ -267,6 +291,10 @@ pub enum KeyError {
     /// not PEM at all).
     #[error("no EC PRIVATE KEY or PRIVATE KEY block in the PEM text")]
     NotFound,
+    /// The text has more than one private key (`EC PRIVATE KEY` or `PRIVATE KEY`
+    /// blocks): keep the one meant for the API in a file of its own.
+    #[error("the PEM text has more than one private key")]
+    Ambiguous,
     /// The key is encrypted with a password; decrypt it first (`openssl ec -in
     /// key.pem -out plain.pem`).
     #[error("the private key is encrypted; decrypt it first")]
@@ -336,13 +364,20 @@ DAtb5+k6KI86J84OSUtsAX1u0fntt/PBDg==
 ";
 
     fn sec1_of(scalar: &[u8], public: Option<&[u8]>) -> String {
+        sec1_with(scalar, true, public)
+    }
+
+    fn sec1_with(scalar: &[u8], named: bool, public: Option<&[u8]>) -> String {
         use k256::pkcs8::der::Encode as _;
         let key = sec1::EcPrivateKey {
             private_key: scalar,
-            parameters: Some(sec1::EcParameters::NamedCurve(Secp256k1::OID)),
+            parameters: named.then_some(sec1::EcParameters::NamedCurve(Secp256k1::OID)),
             public_key: public,
         };
-        let der = key.to_der().unwrap();
+        pem_of("EC PRIVATE KEY", &key.to_der().unwrap())
+    }
+
+    fn pem_of(label: &str, der: &[u8]) -> String {
         let text = STANDARD.encode(der);
         // RFC 7468: lines of at most 64 characters.
         let lines: Vec<&str> = (0..text.len())
@@ -350,9 +385,19 @@ DAtb5+k6KI86J84OSUtsAX1u0fntt/PBDg==
             .map(|i| &text[i..text.len().min(i + 64)])
             .collect();
         format!(
-            "-----BEGIN EC PRIVATE KEY-----\n{}\n-----END EC PRIVATE KEY-----\n",
+            "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
             lines.join("\n")
         )
+    }
+
+    /// [`PKCS8`] as a v2 key (RFC 5958) with `public` as its outer public key.
+    fn pkcs8_v2_with(public: &[u8]) -> String {
+        use k256::pkcs8::der::Encode as _;
+        use k256::pkcs8::der::asn1::BitStringRef;
+        let (_, der) = k256::pkcs8::der::pem::decode_vec(PKCS8.as_bytes()).unwrap();
+        let mut info = PrivateKeyInfoRef::from_der(&der).unwrap();
+        info.public_key = Some(BitStringRef::from_bytes(public).unwrap());
+        pem_of("PRIVATE KEY", &info.to_der().unwrap())
     }
 
     #[test]
@@ -375,6 +420,18 @@ DAtb5+k6KI86J84OSUtsAX1u0fntt/PBDg==
             CorporateKey::from_pem(&crlf).unwrap().key_id().as_str(),
             GO_KEY_ID
         );
+    }
+
+    #[test]
+    fn sec1_without_a_curve_and_pkcs8_v2_load() {
+        let mut one = [0u8; 32];
+        one[31] = 1;
+        let named = CorporateKey::from_pem(&sec1_of(&one, None)).unwrap();
+        let unnamed = CorporateKey::from_pem(&sec1_with(&one, false, None)).unwrap();
+        assert_eq!(named.key_id(), unnamed.key_id());
+        let own = CorporateKey::from_pem(SEC1).unwrap().public_point();
+        let v2 = CorporateKey::from_pem(&pkcs8_v2_with(&own)).unwrap();
+        assert_eq!(v2.key_id().as_str(), GO_KEY_ID);
     }
 
     #[test]
@@ -431,6 +488,20 @@ DAtb5+k6KI86J84OSUtsAX1u0fntt/PBDg==
         );
         // The same scalar without a stored public key is fine.
         assert!(CorporateKey::from_pem(&sec1_of(&one, None)).is_ok());
+        // Two private keys in one text: refused, not guessed.
+        assert!(matches!(
+            err(&format!("{SEC1}{PKCS8}")),
+            KeyError::Ambiguous
+        ));
+        assert!(matches!(
+            err(&format!("{SEC1}{WITH_PARAMS}")),
+            KeyError::Ambiguous
+        ));
+        // A PKCS#8 v2 key whose outer public key is another key's.
+        assert!(matches!(
+            err(&pkcs8_v2_with(&other)),
+            KeyError::PublicKeyMismatch
+        ));
         let messages = [
             err(P256).to_string(),
             err(&sec1_of(&one, Some(&other))).to_string(),

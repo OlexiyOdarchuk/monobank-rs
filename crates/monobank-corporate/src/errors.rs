@@ -99,7 +99,8 @@ pub(crate) fn is_pending(error: &monobank_core::ApiError) -> bool {
 /// 2026-12-05 providers who had not signed the bank's new agreement were refused with
 /// these answers, and their webhooks stopped. Signing the agreement in the cabinet at
 /// <https://api.monobank.ua/> (as a sole proprietor or a company registered in
-/// Ukraine) makes the same key work again; no new key is needed.
+/// Ukraine) makes the same key work again; no new key is needed. This is not in the
+/// official docs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum KeyRefused {
