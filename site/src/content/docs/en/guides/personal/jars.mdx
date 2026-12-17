@@ -1,9 +1,9 @@
 ---
-title: "monobank jar balance API without a token"
-description: "Show a monobank jar's balance and goal from its share link with no token: the two jar endpoints, long and short ids, errors, limits and personal data in Rust."
+title: "monobank jar API: how much a jar has raised, no token"
+description: "Show how much a monobank jar has raised and its goal from the jar's link alone, no token, in Rust: short and long ids, errors, limits, personal data."
 sidebar:
-  order: 2
-  label: "Jar progress without a token"
+  order: 4
+  label: "Jars"
 counterpart: guides/personal/jars
 ---
 
@@ -12,6 +12,16 @@ import Example from '~/components/Example.astro';
 **The task:** a donation page that shows how much a jar («банка») has collected, from its
 public share link `https://send.monobank.ua/jar/...`. No token is needed: the balance of
 a jar is public.
+
+The program of this guide prints the jar's name, what it has raised and its goal. It is in
+the repository as [`examples/jar_progress.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/jar_progress.rs):
+
+```sh
+cargo run -p monobank --example jar_progress -- https://send.monobank.ua/jar/<id>
+```
+
+To take payments into a jar with an order code and confirm them, see the separate guide
+[Payments into a jar](/rust/en/guides/personal/jar-payments/).
 
 :::caution[Unofficial endpoints]
 The jar endpoints are not in the bank's published specs. They are known from the bank's
@@ -40,7 +50,7 @@ older `https://send.monobank.ua/<id>`, with or without a query or a trailing sla
 returns `None` for anything else, so you never send a request for a link that is not a jar
 link. `JarPage::long_jar_id` is `None` when the link leads to something that is not a jar.
 
-## Show the progress
+## How much is raised
 
 <Example example="monobank/jar_progress#progress" />
 

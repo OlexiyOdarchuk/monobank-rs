@@ -10,14 +10,17 @@ counterpart: solutions/rate-limits
 import Example from '~/components/Example.astro';
 
 monobank's limits are tight and mostly per token. The SDK does not hide them: it gives you
-a limiter that makes calls wait their turn, and it says for each call what is known.
+a limiter that makes calls wait their turn, and it documents for each call what is known
+about its limit. This is a client for statements in which each account has its own minute:
+
+<Example example="monobank/statements#client" />
 
 ## Known limits
 
 | Call | Limit | Source |
 |---|---|---|
 | Rates (`GET /bank/currency`) | The bank updates the table at most once in 5 minutes; frequent calls get 429 | spec |
-| Client info (`GET /personal/client-info`) | One call per 60 s | spec |
+| Accounts (`GET /personal/client-info`) | One call per 60 s | spec |
 | Statement (`GET /personal/statement/...`) | One call per 60 s; **per account**: on 2026-12-16 four calls for four accounts within 0.6 s all succeeded | spec; the per-account part is one observation, not a guarantee |
 | Jar by long id (`GET /bank/jar/{id}`) | Not published. It answered 429 `TMR` once on 2026-12-16, after two other jar calls about 12 minutes earlier | observed, not measured |
 | Jar by short id (`send.monobank.ua`) | Not published; tighter than the other host | go-monobank-sdk |
@@ -45,11 +48,9 @@ What the key is depends on the call, and each call documents it:
 |---|---|
 | Statement | The account id, so each account has its own minute |
 | Jar calls | The jar's id |
-| Client info, set webhook, rates | None: the calls of the same client share one interval |
+| Accounts, setting the webhook, rates | None: the calls of the same client share one interval |
 
-<Example example="monobank/statements#client" />
-
-Rules that matter:
+How the limiter behaves:
 
 - **Asked once per call, not once per retry.** Retries are paced by the retry policy.
 - **Waiting calls go out in the order they asked.** A dropped call leaves its slot taken,
@@ -87,7 +88,7 @@ key are coalesced.
 The cheapest call is the one you do not make. Rates for 5 minutes, client info until you
 have a reason to read it again, the long id of a jar for ever. See
 [Rates](/rust/en/guides/personal/rates/), [Jars](/rust/en/guides/personal/jars/)
-and [Client info](/rust/en/guides/personal/client-info/).
+and [Accounts and balance](/rust/en/guides/personal/client-info/).
 
 ## When you hit a limit anyway
 

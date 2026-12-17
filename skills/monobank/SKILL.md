@@ -27,6 +27,7 @@ plus `monobank::types` and `monobank::webhook` (the parts of a webhook receiver)
 |---|---|---|
 | Exchange rates, convert amounts (no token) | `personal` | `monobank::personal::PublicClient::rates`, `Rates::convert` |
 | A public jar's balance and goal (no token) | `personal` | `monobank::personal::jar::JarClient::by_long_id` |
+| Payments into a jar, confirmed by an order code (owner's token) | `personal` | `monobank::personal::jar::ShortJarId::pay_link`, `webhook::Receiver` |
 | My accounts, balances, statements (personal token) | `personal` | `Client::client_info`, `Client::statement_stream` |
 | Take card payments (merchant token) | `acquiring` | `monobank::acquiring::Client::create_invoice`, `Client::invoice_status`; no reference file here, read the module docs: `cargo doc -p monobank --features acquiring --open` |
 | Money, currencies, merchant categories | always | `monobank::{Money, Currency, Mcc}`, `monobank::types` |
@@ -70,8 +71,8 @@ and use only names you find there: never invent an API for them.
 
 - Every name you use exists: `cargo doc -p monobank --all-features --open`, or grep the source. If a
   method is not in the references, check the source before using it.
-- Code you show compiles: copy from `crates/monobank/examples/` (`rates`, `jar_progress`, `client_info`,
-  `statements`, `errors`, `money`), do not rewrite from memory.
+- Code you show compiles: copy from `crates/monobank/examples/` (`rates`, `jar_progress`, `jar_payments`,
+  `client_info`, `statements`, `errors`, `money`), do not rewrite from memory.
 - A live example needs `MONO_TOKEN` in the environment and prints no personal data.
 
 ## Read next

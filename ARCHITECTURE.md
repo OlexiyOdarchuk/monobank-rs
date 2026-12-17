@@ -105,9 +105,9 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature), installment HMAC with constant-time compare. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. |
 | `url` | `Url` and its `Host` (loopback check of base URLs); reqwest is built on it, so it costs nothing. |
-| `getrandom` | Randomness for UUIDs, jitter and webhook claim tokens (`ClaimToken::random`) (already in the tree through the crypto crates). Corporate signatures need none: they are deterministic (RFC 6979). |
+| `getrandom` | Randomness for UUIDs, jitter and webhook claim tokens (`ClaimToken::random`) (already in the tree through the crypto crates). Corporate signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the corporate key's SEC1 structure, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
-| `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). |
+| `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). A dev-dependency of `monobank-personal` and of the facade, whose `jar_payments` example serves the webhook with it. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
 
@@ -900,7 +900,13 @@ Starlight's):
 
 The pictures are the SVGs of `assets/brand/` (credits in `assets/brand/CREDITS.md`, shown
 on the About page); `site/scripts/prepare.mjs` copies them on every build, so the site
-holds no second copy. The link-preview pictures (1200x630) are rendered from the same SVGs
+holds no second copy. The pages use the `*-bare-light.svg` and `*-bare-dark.svg` variants,
+with no plate behind the characters: a black card on the light theme, a white one on the
+dark theme (the header logo through Starlight's `logo: { light, dark }`, the home page
+through the hero's `image: { light, dark }`, other pages through
+`site/src/components/Picture.astro`). The favicon is written by the same script from
+`<sdk>-courier-bare.svg`: cut to a square around the character so it reads at 16 px, with
+a `prefers-color-scheme: dark` rule that makes the card white. The link-preview pictures (1200x630) are rendered from the same SVGs
 with headless Chrome by `npm run make-og` and committed, because chats and social networks do
 not read SVG: `site/public/og-rust.png` and `og-go.png` (the courier with its signal and
 motion lines, the name, one line; the site picks `og-<sites.current>.png`) and
@@ -953,9 +959,10 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   `dist/`. `site/theme/route-data.ts` adds `og:locale` as `uk_UA`/`en_US` with the other as
   `og:locale:alternate`; `og:image`, `twitter:image` and their alt texts (the site's picture,
   or the pair picture on a page with `ogImage: pair`; the alt texts are strings of the i18n
-  files); and, on the home pages, JSON-LD (`SoftwareSourceCode`). The Rust site says it is
-  `isBasedOn` the Go SDK; the Go site says `relatedLink` to the Rust one, because the original
-  is not based on its rewrite (`basedOn` in `sites.mjs`).
+  files); and, on the home pages, JSON-LD (`SoftwareSourceCode`) with `relatedLink` to the
+  other SDK's home page, the same on both sites: the two SDKs are equals (maintainer,
+  2026-12-17). `<title>` is "page | monobank-rs", without the site's name when the page title
+  already holds it or when it would make the title longer than 60 characters.
 - `robots.txt` is served at the root of the host by the edge Worker and lists
   `https://monobank.ishawyha.dev/rust/sitemap-index.xml`, and `/go/sitemap-index.xml` once
   `GO_SITE_LIVE` is on (see "Address and edge"). The

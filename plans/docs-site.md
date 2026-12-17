@@ -289,7 +289,8 @@ Facts that turned out different from the plan; the decisions above are otherwise
   `/go/*` to the GitHub Pages builds of the two repositories, so the pages work only behind
   it. The addresses are in `site/theme/sites.mjs`; the Go repository copies the folder and
   changes only `current`. The shared "Rust and Go" page and its link-preview picture are the
-  same on both sites; its text says which side is the rewrite through `<Only site="...">`.
+  same on both sites; since 2026-12-17 it presents the two SDKs as equals, and
+  `<Only site="...">` only puts the current site first in the list.
 - **Short alias** (maintainer, 2026-12-17): `mono.ishawyha.dev` is a second custom domain of
   the same Worker. Every request there, whatever the method, gets a 301 to the same path and
   query on `https://monobank.ishawyha.dev` (`robots.txt` and `llms.txt` included); nothing is
@@ -297,3 +298,14 @@ Facts that turned out different from the plan; the decisions above are otherwise
   (`edge/README.md`); it is deployed by hand with wrangler.
 - **The skill is checked by `scripts/check-skill.mjs`** and packed as `monobank-skill.zip` by
   the site build.
+- **No plate behind the pictures** (maintainer, 2026-12-17): the site uses the bare variants
+  of `assets/brand/` (black card on the light theme, white card on the dark one) for the
+  logo, the home page and the "Rust and Go" page; the favicon is the bare courier cut to a
+  square, with a white card when the browser is dark. See ARCHITECTURE.md, "Site and Agent
+  Skill".
+- **Sidebar** (2026-12-17): Start, Personal API, In production (errors, limits, money), AI
+  assistants, Rust and Go, About: the order in which people use the SDK. The group the plan
+  calls "Recommended solutions" is labelled "In production" / «Для продакшну».
+- **Guides start from a program**: each names its file in `crates/monobank/examples/` and the
+  command that runs it, then explains it in parts. The jar payment guide's example,
+  `jar_payments`, has tests of its order logic (`test = true`).

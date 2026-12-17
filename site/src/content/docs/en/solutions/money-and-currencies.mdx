@@ -12,8 +12,10 @@ import Example from '~/components/Example.astro';
 monobank's APIs talk in small integers: an amount is a whole number of minor units, a
 currency is an ISO 4217 number, a merchant category is a four-digit code. Left as bare
 numbers they are easy to confuse: hryvnias with kopiyky (a hundredfold error), dollars with
-hryvnias, a currency with a category. The crate gives each its own type: `Money`, `Currency` and `Mcc` are at its root, and
-the rest of this part is `monobank::types`.
+hryvnias, a currency with a category. So the crate gives each its own type: `Money`,
+`Currency` and `Mcc` are at its root, and the rest is in `monobank::types`. Every example on
+this page is in [`examples/money.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/money.rs), which runs without a token:
+`cargo run -p monobank --example money`.
 
 **The rule: money is `Money`, an integer count of minor units with a currency. Never an `f64`.**
 

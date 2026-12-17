@@ -1,0 +1,204 @@
+---
+title: "Payments into a monobank jar: tickets for a charity event"
+description: "Take payments into a monobank jar and confirm each order in Rust: a link with price and code, webhook or statement, duplicates and late payments."
+sidebar:
+  order: 5
+  label: "Payments into a jar"
+counterpart: guides/personal/jar-payments
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** you sell tickets for a charity concert or evening. The money goes into a jar
+as a donation, but for every ticket you need to know that it was paid for. A jar fits this
+very well: buyers pay the way they are used to, the money lands in the fundraiser at once,
+and your server confirms the orders by itself.
+
+The pattern:
+
+1. The server creates an order with a short random code.
+2. The buyer gets a link to the jar with the price filled in and the code in the comment.
+3. The server catches the jar's top-ups through the webhook, or reads the jar's statement
+   when it has no public address.
+4. It finds the code in the comment, ignoring case, checks the amount and the time, and
+   confirms the order. Anything that does not match goes to a person to review.
+
+:::note[Jars for fundraising, acquiring for sales]
+Jars are meant for fundraising and savings. A ticket to a charity event whose proceeds go to
+the fundraiser fits that. To sell goods or services you need acquiring (plata by mono,
+the `acquiring` feature): there every payment has its own invoice, status, signed callback
+and refund. See [Choosing an API](/rust/en/start/choosing-an-api/) and the
+[`monobank::acquiring`](https://docs.rs/monobank/latest/monobank/acquiring/) module.
+:::
+
+The whole program is in the repository as
+[`examples/jar_payments.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/jar_payments.rs).
+It creates one order, prints the payment link and waits for the top-up. The jar must
+belong to the token's owner.
+
+```sh
+# No public address: reads the jar's statement once a minute
+MONO_TOKEN=... cargo run -p monobank --example jar_payments -- \
+    poll https://send.monobank.ua/jar/<id> 250
+
+# A public https address that reaches port 8080: the webhook
+MONO_TOKEN=... cargo run -p monobank --features axum --example jar_payments -- \
+    webhook https://send.monobank.ua/jar/<id> 250 https://tickets.example.com/monobank/webhook
+```
+
+## 1. The order code
+
+<Example example="monobank/jar_payments#code" />
+
+The code is lowercase letters and digits because the buyer may retype it by hand, so
+match it ignoring case. `JarPayLink` itself keeps capitals: it encodes every byte of the
+comment as `%XX`. The alphabet has no `0`, `o`, `1` or `l`, so a buyer who retypes the code cannot
+mix them up. Eight characters give 40 random bits. Do not use an order number that counts
+up: it is easy to guess, and `7` is inside `17`.
+
+## 2. A link with the price and the code
+
+<Example example="monobank/jar_payments#link" />
+
+`ShortJarId::pay_link()` builds a link to the jar's page with the amount (`a`) and the
+comment (`t`) filled in. Nothing is sent to the bank. `to_url()` returns
+`Error::InvalidRequest`, and no link, when the amount is not in hryvnias or not above
+zero, or when the comment is empty, has a control character or is longer than 160
+characters.
+
+What to know about the jar's page:
+
+- **The amount must be 10 to 29 999 UAH.** The page ignores an amount outside this range:
+  the field stays empty and the buyer types one. The link does not check this, so the
+  example refuses to create an order at such a price.
+- **The comment takes up to 160 characters**, counted in UTF-16 (an emoji is two). This is
+  the `maxlength` of the page's field, not a published limit of the bank; the page may cut
+  a longer comment, code and all, without a word, so `to_url()` refuses it. The field is
+  labelled "Ім'я або коментар" (name or comment), and the buyer may add a name. So put
+  the code first, or, as the example does, make the code the whole comment.
+- **The `a` and `t` parameters are unofficial.** The bank does not document them, and the
+  page can change without notice. Details are in the reference of
+  [`JarPayLink`](https://docs.rs/monobank/latest/monobank/personal/jar/struct.JarPayLink.html).
+
+## 3. The jar among your accounts
+
+<Example example="monobank/jar_payments#jar" />
+
+The jar's top-ups arrive in the webhook and in the statement under the jar's id from
+`client_info()`, not under the short id of its link. The function finds the jar among
+yours by its `sendId` (`jar/<short id>`). If the jar is not there, the token belongs to
+someone else, and you will not see the jar's top-ups. The jar must be in hryvnias: the
+link fills in an amount in hryvnias only.
+
+## 4. Counting a top-up
+
+<Example example="monobank/jar_payments#orders" />
+
+<Example example="monobank/jar_payments#record" />
+
+The link is a convenience for an honest buyer, not a guarantee. On the jar's page the
+amount and the comment are ordinary fields anyone can change, and anyone can top up the
+jar without your link at all. So every top-up goes through all the checks:
+
+- **A signed event.** Take top-ups only from the `Receiver`, which checks the bank's
+  signature, or from a statement you requested yourself. A request body you only parsed
+  can be forged by anyone who knows your address.
+- **Your jar, and money in.** Events of the token's other accounts and withdrawals from
+  the jar (`amount <= 0`) do not count.
+- **The code in the comment, ignoring case.** The comment is lowercased and split into
+  words: "Taras K7QF3M9T" finds the order `k7qf3m9t`.
+- **On time.** A top-up after the order's deadline neither confirms it nor adds to what was
+  received, whatever order the rows arrive in.
+- **One top-up of at least the price.** Several smaller ones with the same code do not
+  confirm the order, even when they add up to the price: the buyer can change the amount
+  on the page, so send parts to a person to review.
+- **Each top-up counts once**, by `statementItem.id`, and only once it has been counted: a
+  top-up whose processing failed is counted when it comes again. The bank sends a webhook again if
+  your answer was late, and the statement returns the same rows on every call.
+- **The check and the "paid" mark are one step.** In the example both happen under one
+  `Mutex`, so two deliveries of the same top-up at once cannot both count. In a database
+  it is one transaction: `statement_item_id` is the primary key of the top-ups table, and
+  the `UPDATE` only touches an open, unpaid order, for an on-time top-up of the whole
+  price:
+
+```sql
+-- 0 rows: this top-up was counted before. Answer the webhook 200 and stop: any other
+-- answer makes the bank deliver it again, and after 3 failures it turns the webhook off.
+INSERT INTO top_ups (statement_item_id, order_code, amount, item_time)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (statement_item_id) DO NOTHING;
+
+-- Only an open, unpaid order, and only by this one top-up: on time and the whole price.
+UPDATE orders o SET paid_at = now()
+ WHERE o.code = $2 AND o.status = 'open' AND o.paid_at IS NULL
+   AND EXISTS (SELECT 1 FROM top_ups t
+                WHERE t.statement_item_id = $1
+                  AND t.item_time <= o.expires_at
+                  AND t.amount >= o.price);
+```
+
+If the `UPDATE` changed no row and the code exists, the top-up is late, partial or a
+second one: a person decides.
+
+`record` says what to do with the top-up:
+
+| Outcome | What happened | What to do |
+|---|---|---|
+| `Paid` | One on-time top-up of the whole price | Send the ticket |
+| `Partial` | On time, but less than the price (`received` is every on-time top-up with the code) | Send it to a person to review: agree on the rest with the buyer, or return the money by hand |
+| `Late` | The money came after the order expired | A person decides: confirm it if seats are left, or return the money by hand (a jar cannot refund) |
+| `Extra` | The order was already paid; this is a second payment | Return it by hand or, if the buyer agrees, keep it as a donation |
+| `NoOrder` | No code, or a withdrawal from the jar | A plain donation. If the buyer deleted the code, the order stays unpaid: give them a way to show a receipt |
+| `Seen` | This top-up was already counted | Nothing |
+
+Late and partial payments do happen: a buyer opens the link, puts it off and pays days later, after
+the order expired or was cancelled. Do not drop such payments silently; send them to a
+person to review.
+
+## 5a. The webhook
+
+<Example example="monobank/jar_payments#webhook" />
+
+The `Receiver` checks the bank's signature on every event, drops repeated deliveries and
+runs the handler in a task of its own, so it finishes even if the bank hangs up after 5
+seconds. One token gets the events of all its accounts and jars, so the handler skips
+everything that is not your jar.
+
+`Client::set_webhook(url)` sets the webhook:
+
+- The server must already be running: before it saves the address, the bank sends it a
+  `GET` and expects `200`.
+- A token has one webhook address, and a new call replaces the old one.
+- The address is `https`, with no trailing slash: the router answers `/monobank/webhook`,
+  not `/monobank/webhook/`.
+
+The bank's rules for the webhook (5 seconds to answer, retries after 60 and 600 seconds)
+are in the guide [Accounts and balance](/rust/en/guides/personal/client-info/).
+
+## 5b. Polling the statement
+
+With no public address (a server behind NAT, a local run, a scheduled script), read the
+jar's statement:
+
+<Example example="monobank/jar_payments#poll" />
+
+- The jar's id from `client_info()` works as the account of a statement.
+- The bank allows one statement call a minute per account, so a confirmation can take up
+  to a minute. The client's rate limiter keeps the pace.
+- After the order's deadline the program reads the statement once more, so a top-up made in
+  the last minute is not missed, and prints that the order stayed unpaid.
+- Each call returns everything from the start of the window, so the same rows come again.
+  That is fine: `record` counts each `statementItem.id` once.
+- One answer holds up to 500 rows. For a jar with many top-ups or a longer period, use
+  `statement_stream` (see [Statements for a period](/rust/en/guides/personal/statements/)).
+
+The webhook and polling can work together: the webhook is fast, and a statement read every
+few minutes picks up whatever was missed while the server was down. Nothing is counted
+twice, because top-ups are counted by `statementItem.id` (if `statementItem.id` is stored
+in a database: the example keeps it in memory, and a restart forgets it).
+
+## Personal data
+
+The comment and the description of a top-up often hold the payer's name. The example
+prints only the code and the amount, and `Debug` of `StatementItem` and `JarPayLink` hides
+the comment. Keep only what the order needs.

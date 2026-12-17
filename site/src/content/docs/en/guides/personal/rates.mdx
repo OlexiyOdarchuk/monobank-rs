@@ -1,9 +1,9 @@
 ---
 title: "monobank exchange rates API in Rust"
-description: "Read the monobank exchange rate API (/bank/currency) in Rust: cache rates for the 5-minute update window, convert amounts exactly and handle 429 or blocks."
+description: "monobank exchange rates (/bank/currency) in Rust with no token: a 5-minute cache, exact conversion without floats, and what to do about 429."
 sidebar:
   order: 1
-  label: "Currency rates and conversion"
+  label: "Exchange rates"
 counterpart: guides/personal/rates
 ---
 
@@ -11,6 +11,14 @@ import Example from '~/components/Example.astro';
 
 **The task:** show a price in hryvnias next to a price in dollars or euros, using the
 rate of the bank. No token and no account are needed.
+
+The shortest program is in the [Quick start](/rust/en/start/quick-start/). For a service,
+take [`examples/rates.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/rates.rs), with the cache and the rate limiter explained
+below. From a clone of the repository:
+
+```sh
+cargo run -p monobank --example rates
+```
 
 ## How the bank gives rates
 

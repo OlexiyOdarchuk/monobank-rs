@@ -36,7 +36,7 @@
   --mono-accent-ink: var(--mono-card); /* text on a solid accent fill */
   --mono-code-bg: #141619;
   --mono-code-border: #2b2f35;
-  --mono-plate: #fbf9f5; /* the pictures' ink lines need a light ground */
+  --mono-plate: #fbf9f5; /* the paper of the link-preview pictures (scripts/make-og.mjs) */
 }
 
 :root[data-theme='light'] {

@@ -1,45 +1,71 @@
 ---
-title: "Rust SDK для API монобанк: неофіційний monobank-rs"
-description: "monobank-rs: неофіційний асинхронний Rust SDK для API монобанк (monobank): курси валют, банки, виписки, вебхуки й еквайринг, з посібниками й реальними лімітами."
+title: "monobank-rs: Rust SDK для API monobank"
+description: "Неофіційний асинхронний Rust SDK для API monobank: курси, рахунки, виписки, банки, вебхуки й еквайринг. Встановлення однією командою й посібники."
 template: splash
 hero:
   title: monobank-rs
-  tagline: Неофіційний асинхронний Rust SDK для API monobank. Посібники з робочим кодом, ліміти, які банк справді застосовує, і правила, яких може дотримуватися ваш ШІ-асистент.
+  tagline: "Неофіційний асинхронний Rust SDK для API monobank: курси, рахунки, виписки, банки, вебхуки й еквайринг. Гроші цілими числами, ліміти банку враховано, токени не потрапляють у логи."
   image:
-    html: '<img src="/rust/pictures/ferris-holds-card.svg" alt="Краб Ферріс тримає чорну платіжну картку">'
+    light: ../../assets/brand/rust-courier-bare-light.svg
+    dark: ../../assets/brand/rust-courier-bare-dark.svg
+    alt: Краб Ферріс несе платіжну картку
   actions:
-    - text: Швидкий старт
+    - text: Перший запит за 5 хвилин
       link: /rust/start/quick-start/
       variant: primary
-    - text: Який API обрати
+    - text: Який API мені потрібен
       link: /rust/start/choosing-an-api/
       variant: secondary
 ---
 
-import { Image } from 'astro:assets';
-import { CardGrid, Card } from '@astrojs/starlight/components';
+import { CardGrid, Card, LinkCard } from '@astrojs/starlight/components';
+import Picture from '~/components/Picture.astro';
 import { here, there, sitePath } from '~theme/here.mjs';
-import passing from '~/assets/brand/passing-air.svg';
+import passingLight from '~/assets/brand/passing-air-bare-light.svg';
+import passingDark from '~/assets/brand/passing-air-bare-dark.svg';
+
+## Встановлення
+
+```sh
+cargo add monobank
+cargo add tokio --features macros,rt-multi-thread
+```
+
+Курси валют банк віддає без токена, тож перший запит можна зробити одразу. Далі за
+[швидким стартом](/rust/start/quick-start/): токен, рахунки, баланс.
+
+## Що ви хочете зробити
 
 <CardGrid>
-  <Card title="Посібник на кожну задачу" icon="open-book">
-    Курси валют, банки, рахунки, виписки. Кожен посібник розбирає одну повну задачу з
-    кодом, який компілює CI, тож на сторінці не може бути того, що не збирається.
+  <LinkCard title="Показати курс долара й перерахувати ціну" href="/rust/guides/personal/rates/" description="Без токена. Кеш на 5 хвилин і точна конвертація без float." />
+  <LinkCard title="Прочитати свої рахунки й баланс" href="/rust/guides/personal/client-info/" description="Персональний токен, пошук рахунку, вебхук на нові операції." />
+  <LinkCard title="Вивантажити виписку за рік" href="/rust/guides/personal/statements/" description="Ліміти 31 доба, 500 рядків і 60 секунд SDK обходить сам." />
+  <LinkCard title="Показати, скільки зібрала банка" href="/rust/guides/personal/jars/" description="За посиланням на банку, без токена." />
+  <LinkCard title="Продавати квитки на благодійний захід" href="/rust/guides/personal/jar-payments/" description="Посилання на банку із сумою й кодом, підтвердження через вебхук або виписку." />
+  <LinkCard title="Еквайринг, розстрочка, бізнес-рахунки" href="/rust/start/choosing-an-api/" description="Який API банку для чого і що для нього треба отримати від банку." />
+</CardGrid>
+
+## Що SDK бере на себе
+
+<CardGrid>
+  <Card title="Ліміти банку" icon="clock">
+    Лімітер чекає своєї черги замість `429`, а повтори ніколи не дублюють платіж.
+    [Ліміти запитів](/rust/solutions/rate-limits/).
   </Card>
-  <Card title="Як банк працює насправді" icon="information">
-    Ліміти, особливості й місця, де офіційна документація помиляється, кожне з датою,
-    коли це перевіряли.
+  <Card title="Гроші й секрети" icon="padlock">
+    `Money` зберігає копійки разом із валютою, без float. Токени, IBAN і номери карток не
+    потрапляють у логи. [Гроші та валюти](/rust/solutions/money-and-currencies/).
   </Card>
-  <Card title="Для ШІ-асистентів" icon="rocket">
-    Agent Skill з правилами, у яких легко помилитися, і `llms.txt` для асистентів, що
-    читають вебсторінки. [Налаштувати](/rust/use-with-ai/).
+  <Card title="Для ШІ-асистентів" icon="open-book">
+    Agent Skill і `llms.txt`, щоб асистент не вигадував методів.
+    [Налаштувати](/rust/use-with-ai/).
   </Card>
   <Card title={`${here.name} і ${there.name}`} icon="random">
-    Такий самий SDK є для {there.name}: {there.title}, з тими самими правилами й посібниками.
-    <a href={sitePath('rust-and-go')}>Як вони пов'язані</a>.
-    <Image class="pair-picture" src={passing} alt="Краб Ферріс і гофер Go передають одне одному чорну платіжну картку" width={220} />
+    Такий самий SDK є для {there.name}: {there.title}, з тим самим покриттям API.
+    <a href={sitePath('rust-and-go')}>Що обрати</a>.
+    <Picture class="pair-picture" light={passingLight} dark={passingDark} alt="Краб Ферріс і гофер Go передають одне одному платіжну картку" width={220} />
   </Card>
 </CardGrid>
 
-Цей SDK неофіційний. Його не створювали monobank чи Universal Bank, вони не пов'язані з ним
-і не схвалювали його.
+Цей SDK неофіційний: його не створювали monobank чи Universal Bank, вони не пов'язані з
+ним і не схвалювали його.

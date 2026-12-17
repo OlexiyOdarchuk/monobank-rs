@@ -1,8 +1,8 @@
 ---
-title: "monobank statement API: transactions for a period"
-description: "Download a monobank account statement for any period in Rust: the 31-day, 500-row and 60-second limits, a statement stream, currencies in a row, and failures."
+title: "monobank statement API: transactions for any period"
+description: "Download a monobank statement for a month or a year in Rust: the 31-day, 500-row and 60-second limits, statement_stream, currencies and failures."
 sidebar:
-  order: 4
+  order: 3
   label: "Statements for a period"
 counterpart: guides/personal/statements
 ---
@@ -11,7 +11,14 @@ import Example from '~/components/Example.astro';
 
 **The task:** every transaction of an account over a period, such as the last 30 days or a
 whole year, for a report, a budget app or a ledger. You need a personal token (see
-[Client info and accounts](/rust/en/guides/personal/client-info/)).
+[Accounts and balance](/rust/en/guides/personal/client-info/)).
+
+The program of this guide adds up 30 days of spending by category. It is in the
+repository as [`examples/statements.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/statements.rs):
+
+```sh
+MONO_TOKEN=... cargo run -p monobank --example statements
+```
 
 ## Statement limits: 31 days, 500 rows, 60 seconds
 

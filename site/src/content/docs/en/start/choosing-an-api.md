@@ -1,48 +1,49 @@
 ---
 title: "Which monobank API to use"
-description: "Which monobank API fits your task: public rates and jars, the personal API, acquiring, providers, corp-api, installments or Open Banking, and what each needs."
+description: "Which monobank API fits your task: rates and jars, the personal API, acquiring, providers, corp-api, installments or Open Banking, and what each needs."
 sidebar:
   order: 3
   label: "Choosing an API"
 counterpart: start/choosing-an-api
 ---
 
-monobank has several APIs, for different people with different agreements. Pick by what
-you want to do, then by what the bank gives you.
+monobank has several APIs, for different tasks and on different terms. Find the row with
+your task first, then check what you need to get from the bank for it.
 
-| You want to… | Feature and module | You need from the bank |
+| Task | Feature and module | What you need from the bank |
 |---|---|---|
-| Show exchange rates, convert amounts | `personal`: `PublicClient` in `monobank::personal` | Nothing |
-| Show a jar's balance and goal on a page | `personal`: `jar::JarClient` in `monobank::personal` | Nothing: the jar's share link |
-| Read your own accounts, balances and statements | `personal`: `Client` in `monobank::personal` | A personal token from <https://api.monobank.ua/> |
-| Get your own transactions pushed to a URL | `personal`: `Client::set_webhook` | The same token, and an `https` address the bank can reach |
-| Accept card payments in a shop or on a site: invoices, refunds, holds, receipts | `acquiring`: `monobank::acquiring` | An acquiring agreement; a merchant token (a test token is in the merchant portal) |
-| Build a service that works with many monobank customers' accounts, with their consent | `corporate`: `monobank::corporate` | Registration with the bank; a signing key of your own |
-| Work with a business account (a legal entity): payments, statements, payroll | `business`: `monobank::business` | A corp-api token |
-| Offer installments (Покупка частинами) | `installment`: `monobank::installment` | A store id and its secret |
-| Build a PSD2 service as a licensed third party | `openbanking`: `monobank::openbanking` | A qualified certificate (QWAC); mTLS |
+| Show exchange rates, convert an amount | `personal`: `PublicClient` in `monobank::personal` | Nothing |
+| Show on a website how much a jar has raised | `personal`: `jar::JarClient` in `monobank::personal` | Nothing but the jar's link |
+| Take payments into a jar and confirm each by a code in the comment | `personal`: `jar::JarPayLink` and `Client` | The jar owner's personal token |
+| Read your own accounts, balance and statements | `personal`: `Client` in `monobank::personal` | A personal token from <https://api.monobank.ua/> |
+| Get your new transactions pushed to your own server | `personal`: `Client::set_webhook` | The same token and an `https` address reachable from the internet |
+| Take card payments in a shop or on a website: invoices, refunds, holds, receipts | `acquiring`: `monobank::acquiring` | An acquiring contract and a merchant token (a test token is in the merchant portal) |
+| A service that works with the accounts of many monobank clients, with their consent | `corporate`: `monobank::corporate` | Registration with the bank and your own signing key |
+| A company's business account: payments, statements, payroll | `business`: `monobank::business` | A corp-api token |
+| Instalments with Покупка частинами | `installment`: `monobank::installment` | A store id and its secret |
+| A PSD2 service as a licensed third party | `openbanking` (planned): `monobank::openbanking` | A qualified certificate (QWAC) and mTLS |
 
-A feature is turned on with `cargo add monobank --features <name>`; `personal` is on by
-default.
+Turn a feature on with `cargo add monobank --features <name>`; `personal` is on by default.
 
-## Rules of thumb for choosing a monobank API
+## Getting the choice right
 
-- **Rates and jars need no agreement.** Start there.
-- **The personal API is for one person: you.** A token reads only the accounts of the
-  person who made it. It is not for a service that serves other people; that is the
-  providers API (the `corporate` feature), which needs an agreement with the bank.
-- **Acquiring is for money you receive as a seller.** The personal API shows what
-  arrived on your card, but it is not a payment API: it creates no invoices and has no
-  refunds.
-- **Jars are an unofficial endpoint.** The bank has not published the jar endpoints in
-  its specs. The SDK reads them, and they can change without notice. See
-  [Jar progress](/rust/en/guides/personal/jars/).
-- **Add one crate, `monobank`, and turn on what you use.** It is built from smaller crates
-  (`monobank-types`, `monobank-core`, and one per API, such as `monobank-personal` and
-  `monobank-acquiring`). You do not add them; they are the reason the reference of each module
-  on docs.rs is organised by API.
+- **Rates and jars need no contract with the bank.** They are an easy place to start.
+- **The personal API is for the token's owner only.** A token sees only the accounts of
+  the person who made it. A service that works with other people's accounts uses the
+  providers API (feature `corporate`), which needs a contract with the bank.
+- **Selling goods or services? You need acquiring.** The personal API shows what came in
+  to a card, but it does not create invoices and cannot refund. Jars are for fundraising;
+  for tickets to a charity event they are enough, see
+  [Payments into a jar](/rust/en/guides/personal/jar-payments/).
+- **The jar endpoints are unofficial.** They are not in the bank's specs. The SDK uses
+  them, but the bank can change them without notice. See
+  [Jars](/rust/en/guides/personal/jars/).
+- **Add one crate, `monobank`, and turn on the features you need.** It is built from
+  smaller crates (`monobank-types`, `monobank-core` and one per API, such as
+  `monobank-personal` and `monobank-acquiring`). You do not add them yourself; they are
+  why the reference on docs.rs is laid out by API.
 
-Each API signs its requests differently: a token header (personal, acquiring,
-corp-api), an ECDSA signature (providers), an HMAC (installments), a client certificate
-(Open Banking). The SDK does that part. What the bank requires of you is in the right
-column.
+Each API authenticates its requests in its own way: a token header (personal, acquiring,
+corp-api), an ECDSA signature (providers), HMAC (Покупка частинами), a client certificate
+(Open Banking). The SDK does the signing; all you bring is what the right-hand column of
+the table says.
