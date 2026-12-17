@@ -91,8 +91,7 @@ header.header {
   border-inline-end: 1px solid var(--mono-hairline);
 }
 
-/* The theme and social icons in the header: quiet until pointed at. */
-starlight-theme-select select,
+/* The search button in the header. (The theme button, ThemeToggle.astro, is a round pill.) */
 site-search button[data-open-modal] {
   border-radius: 0.5rem;
 }

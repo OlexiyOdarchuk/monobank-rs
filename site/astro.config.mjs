@@ -35,6 +35,8 @@ export default defineConfig({
       components: {
         SiteTitle: './theme/SiteTitle.astro',
         LanguageSelect: './theme/LanguageLink.astro',
+        // One button, a sun or a moon, instead of the Auto / Light / Dark menu.
+        ThemeSelect: './theme/ThemeToggle.astro',
       },
       expressiveCode: {
         // One dark theme in both modes: a code block is a "card" on the page.
