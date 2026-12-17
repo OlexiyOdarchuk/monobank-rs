@@ -105,6 +105,70 @@ Go (go-monobank-sdk, `acquiring`): `acquiring.New(token, acquiring.WithMode(acqu
 `acquiring.ErrTestMode`. The Go Laravel counterpart does not exist; any Go config helper
 uses the same variable names.
 
+## Error messages
+
+Decided by the maintainer on 2026-12-17: a refusal says what was refused and why, then how
+the developer can test it anyway, with a link to the matching section of the testing
+guide. Two lines: what and why, then `To test this: ...`. Never the token, the body or an
+id. `{method}` is the SDK's own name for the call (Rust `split_receivers`,
+`split_receiver`, `create_invoice`, `receipt`, `send_receipt`; Go `SplitReceivers`,
+`SplitReceiverByID`, `CreateInvoice`, `Receipt`). The links go to the English page,
+because the messages are English.
+
+Split calls, Rust (`Error::InvalidRequest`, whose `Display` adds `invalid request: `):
+
+```text
+invalid request: {method} refused on a test token: split mode cannot be switched off on a test token, and every later invoice would need basketOrder
+To test this: use a test token you can spare with .mode(Mode::Test).allow_split_on_test_token(), or test without the bank with monobank-testkit; see https://monobank.ishawyha.dev/rust/en/guides/acquiring/testing/#split-payments
+```
+
+Split calls, Go (wraps `acquiring.ErrTestMode`):
+
+```text
+acquiring: {method} refused on a test token: split mode cannot be switched off on a test token, and every later invoice would need basketOrder
+To test this: use a test token you can spare with acquiring.WithSplitOnTestToken(), or test without the bank with monobanktest; see https://monobank.ishawyha.dev/go/en/guides/acquiring/testing/#split-payments
+```
+
+Receipts, Rust:
+
+```text
+invalid request: {method} refused on a test token: monobank does not support invoice/receipt with a test token
+To test this: mock the call with monobank-testkit, or pay a small invoice with a production token and refund it (live test, refund opt-in); see https://monobank.ishawyha.dev/rust/en/guides/acquiring/testing/#receipts
+```
+
+Receipts, Go: the same with the prefix `acquiring: ` instead of `invalid request: `,
+`monobanktest` instead of `monobank-testkit`, and the `/go/en/` link. The Go PR checks that
+its site has the page at that path and changes the link if the site differs.
+
+The messages name what exists today. When the stateful fake server (issue 5) lands, "test
+without the bank with monobank-testkit" stays true and the guide section grows; the
+message does not change. Message text is not API: tests check the method name, the reason
+and the link, not the whole string.
+
+The testing guide (`guides/acquiring/testing`, Ukrainian and English) has these sections,
+each with steps a reader can run:
+- **Test token**: where to get it, `MONO_ACQUIRING_TEST_TOKEN`, `Mode::Test`, what it
+  cannot do.
+- **Test cards**: the Luhn rule and one sample number.
+- **Webhooks locally**: `AcquiringWebhookSigner` plus the mock's pubkey, a test that sends
+  a signed `success` to the app's own receiver.
+- **Split payments** (`#split-payments`): why the guard exists. With the bank: a second
+  test token you can spare, `.allow_split_on_test_token()`, and a short program to run
+  with `MONO_ACQUIRING_TEST_TOKEN=... cargo run --example acquiring_split_live`. Without
+  the bank: a testkit test that mounts `split-receiver/list` and an invoice with split
+  lines, then sends a signed webhook, run with `cargo test`.
+- **Receipts** (`#receipts`): a testkit mock of `GET /api/merchant/invoice/receipt`; or
+  live on production: `MONO_ACQUIRING_TOKEN=... MONO_ALLOW_REFUND=yes-refund-real-money
+  cargo test -p monobank-acquiring --all-features -- --ignored live_receipt` (Go:
+  `MONO_ACQUIRING_TOKEN=... MONO_ALLOW_REFUND=yes-refund-real-money go test
+  -tags=integration -run IntegrationReceipt ./acquiring/...`). It takes a small real
+  payment and refunds it; whether the bank keeps its fee on a refund is not checked. This
+  is the one live test that reads the production variable; the opt-in value is the same
+  as Go's.
+
+The example and test names above are the ones issue 1 creates; the guide uses whatever
+they end up being, and the messages need no change.
+
 ## Failure cases
 
 | Case | What happens |
@@ -117,8 +181,9 @@ uses the same variable names.
 
 ## Tests
 
-For each guard, wiremock expects zero requests and the error names the opt-out; with the
-opt-out the request goes out. A request is byte for byte the same in both modes. `Debug`
+For each guard, wiremock expects zero requests, and the error names the method, the reason,
+the way to test and the guide link, and holds no token; with the opt-out the request goes
+out. A request is byte for byte the same in both modes. `Debug`
 shows the mode and no token. Laravel: each variable alone, both set, the equality check
 (message without values). Go mirrors the same table. A live `#[ignore]` test on a test
 token (`MONO_ACQUIRING_TEST_TOKEN`) runs `merchant_details` and one invoice, and never
@@ -126,12 +191,17 @@ touches split.
 
 ## Effort and issues
 
-1. `monobank-acquiring`: `Mode`, builder, guards, docs, tests. Small, one PR, Sonnet with
-   this note. For 1.0.
-2. Site: acquiring testing guide, Ukrainian and English (test token, Luhn, receipt, split
-   trap, mode, testkit). Small. For 1.0.
+1. `monobank-acquiring`: `Mode`, builder, guards with the error messages above, docs,
+   tests, the `acquiring_split_live` example and the `live_receipt` test. Small, one PR,
+   Sonnet with this note. For 1.0.
+2. Site: `guides/acquiring/testing`, Ukrainian and English, with the sections and runnable
+   steps listed under "Error messages" and the anchors `#split-payments` and `#receipts`
+   on the English page (the links in the messages must resolve; the site build checks
+   internal links, a test in issue 1 checks the URL text). Small. For 1.0, together with 1
+   or right after it.
 3. Laravel: the two variables and both checks, folded into `plans/laravel.md` (#80).
-4. go-monobank-sdk: the same as 1, one PR.
+4. go-monobank-sdk: the same as 1, with the Go messages, one PR; plus the Go site's
+   testing page with the same sections.
 5. Later: stateful fake acquiring server in testkit, after #14. Medium.
 6. Later: a live check by the maintainer of the unverified items above; only then decide
    whether a `verify` call is worth having.
@@ -150,3 +220,6 @@ touches split.
    build the client in `Mode::Test`. Anything that refunds also needs an opt-in variable
    with an exact value, as Go's `MONO_ALLOW_REFUND` does.
 5. No `verify` call until the live check of the unverified items (issue 6) is done.
+6. A refused call explains how to test it anyway and links the testing guide, with the
+   wording in "Error messages"; the guide has matching sections with runnable steps in
+   Ukrainian and English.
