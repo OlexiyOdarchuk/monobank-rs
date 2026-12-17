@@ -419,7 +419,7 @@ describe('caching', () => {
         });
       },
     };
-    const font = await worker.fetch(new Request(`${HOST}/fonts/FixelDisplay-Medium.woff2`), e);
+    const font = await worker.fetch(new Request(`${HOST}/fonts/Geologica-wght400-600.woff2`), e);
     assert.equal(font.status, 200);
     assert.equal(font.headers.get('cache-control'), 'public, max-age=604800');
     assert.equal(await font.text(), 'font');

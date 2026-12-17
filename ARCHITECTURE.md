@@ -907,13 +907,18 @@ motion lines, the name, one line; the site picks `og-<sites.current>.png`) and
 `og-pair-uk.png` and `og-pair-en.png` for the "Rust and Go" page (`ogImage: pair` in its front
 matter), the same on both sites.
 
-Type (maintainer, 2026-12-17): Fixel by MacPaw for headings (Fixel Display) and text
-(Fixel Text), IBM Plex Mono for code. Fixel was drawn in Ukraine for Ukrainian and Latin,
-which suits an SDK for a Ukrainian bank, and it has character without being a trend font;
-Plex Mono has Cyrillic and tells 0 from O and 1, l and I apart, which matters for ids,
-order codes and tokens. Both are SIL OFL 1.1 and self-hosted from `assets/fonts/` (sources,
-versions and licence texts in its README); no page loads a font from another host. Only the
-hub uses them today; the two docs sites are still to take the same files at build time.
+Type (maintainer, 2026-12-17): Geologica for headings, text and interface, Roboto Mono for
+code. Geologica is the family monobank.ua sets its own pages in, so the SDK's pages feel
+familiar to people who know the bank. They do not pass as the bank's site: the palette, the
+couriers and the "unofficial" line in the footer say whose they are. Geologica has full
+Cyrillic (`ґ є і ї` and both apostrophes), and Roboto Mono has Cyrillic, a slashed zero
+and a clear 1, l and I, which matters for ids, order codes and tokens. Geologica is wide and
+heavy in running text, so the hub sets text and headings in 400 and small labels and links in
+500; nothing is 600. Both are SIL OFL 1.1 without a Reserved Font Name and self-hosted from
+`assets/fonts/` (sources, versions, hashes and how the files were cut in its README); the
+Worker serves their licence texts next to them at `/fonts/`. No page loads a font from
+another host. Only the hub uses them today; the two docs sites are still to take the same
+files at build time.
 
 `llms.txt` and its siblings are English whatever the default language is, so they are built
 by `site/scripts/build-llms.mjs` from the English page sources, not by the

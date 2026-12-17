@@ -19,4 +19,4 @@ The `*-bare` files (`rust-courier`, `go-courier`, `passing-air`) are the same dr
 
 ## Fonts
 
-The typefaces are in `assets/fonts/`, with their licences and sources in its README: Fixel by MacPaw (SIL OFL 1.1, Copyright (c) 2023 MacPaw Way Ltd., <https://github.com/macpaw/fixel>) for headings and text, and IBM Plex Mono by IBM (SIL OFL 1.1, Copyright 2017 IBM Corp. with Reserved Font Name "Plex", <https://github.com/IBM/plex>) for code.
+The typefaces are in `assets/fonts/`, with their licences, sources and hashes in its README: Geologica (SIL OFL 1.1, Copyright 2020 The Geologisk Project Authors per the licence file in `google/fonts`, "The Geologica Project Authors" per the font's own metadata, <https://github.com/googlefonts/geologica>; designed by Monokrom, Sindre Bremnes and Frode Helland) for headings and text, and Roboto Mono (SIL OFL 1.1, Copyright 2015 The Roboto Mono Project Authors, <https://github.com/googlefonts/robotomono>) for code. Neither declares a Reserved Font Name; both files are subsets cut from the `google/fonts` repository.

@@ -2,9 +2,10 @@
  * The hub at monobank.ishawyha.dev: one screen that leads to the Rust and the Go site.
  *
  * Tokens are the docs' (site/theme/tokens.css and starlight.css): warm paper and the
- * card's black, Ferris orange for Rust and the gopher's blue for Go. Type: Fixel (MacPaw,
- * drawn in Ukraine for Ukrainian and Latin) for headings and text, IBM Plex Mono for code;
- * both are self-hosted (assets/fonts, copied to fonts/). The readable text variants of the
+ * card's black, Ferris orange for Rust and the gopher's blue for Go. Type: Geologica, the
+ * family monobank.ua uses, for everything, in 400 for text and headings and 500 for small
+ * labels and links (it is wide, so nothing is heavier), and Roboto Mono for code; both are
+ * self-hosted (assets/fonts, copied to fonts/). The readable text variants of the
  * two accents are written out as hex; every text colour keeps at least 4.5:1 on what it
  * sits on, in both themes.
  *
@@ -20,48 +21,22 @@
  */
 
 /* Self-hosted, the files in fonts/ with their licence texts next to them (sources:
-   assets/fonts/README.md). The mono file is IBM's own split by script, so each is fetched
-   only when its letters appear. */
+   assets/fonts/README.md). Geologica is one variable file for weights 400 to 600 (Latin
+   and Cyrillic); Roboto Mono is the regular weight only, the code of the install lines. */
 @font-face {
-  font-family: 'Fixel Text';
+  font-family: 'Geologica';
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url('/fonts/Geologica-wght400-600.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Roboto Mono';
   font-style: normal;
   font-weight: 400;
   font-display: swap;
-  src: url('/fonts/FixelText-Regular.woff2') format('woff2');
-}
-
-@font-face {
-  font-family: 'Fixel Text';
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url('/fonts/FixelText-SemiBold.woff2') format('woff2');
-}
-
-@font-face {
-  font-family: 'Fixel Display';
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url('/fonts/FixelDisplay-Medium.woff2') format('woff2');
-}
-
-@font-face {
-  font-family: 'IBM Plex Mono';
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url('/fonts/IBMPlexMono-Regular-Latin1.woff2') format('woff2');
-  unicode-range: U+0020-007E, U+00A0-00FF, U+0131, U+0152-0153, U+02C6, U+02DA, U+02DC, U+2013-2014, U+2018-201A, U+201C-201E, U+2020-2022, U+2026, U+2030, U+2039-203A, U+2044, U+20AC, U+2122, U+2212, U+FB01-FB02;
-}
-
-@font-face {
-  font-family: 'IBM Plex Mono';
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url('/fonts/IBMPlexMono-Regular-Cyrillic.woff2') format('woff2');
-  unicode-range: U+0400-045F, U+0462-0463, U+046A-046B, U+0472-0475, U+0490-04C2, U+04CF-04D9, U+04DC-04E9, U+04EE-04F9, U+0524-0525;
+  src: url('/fonts/RobotoMono-Regular.woff2') format('woff2');
 }
 
 :root {
@@ -95,9 +70,8 @@
   --shadow-opacity: 1;
   --lift: 0 18px 40px -24px rgb(20 22 25 / 0.45);
 
-  --font: 'Fixel Text', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', 'Helvetica Neue', Arial, sans-serif;
-  --font-display: 'Fixel Display', 'Fixel Text', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', 'Helvetica Neue', Arial, sans-serif;
-  --font-mono: 'IBM Plex Mono', ui-monospace, 'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+  --font: 'Geologica', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: 'Roboto Mono', ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
 
   --page: 70rem;
@@ -179,7 +153,7 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font);
-  font-size: 1.0625rem;
+  font-size: 1rem;
   line-height: 1.6;
   font-feature-settings: 'kern', 'liga';
   /* Figures share one width wherever they appear (versions, licences). */
@@ -228,7 +202,7 @@ a {
   min-height: 2.75rem;
   color: var(--text-strong);
   font-size: 1.0625rem;
-  font-weight: 600;
+  font-weight: 500;
   text-decoration: none;
   white-space: nowrap;
 }
@@ -288,9 +262,8 @@ a {
   border-radius: 999px;
   background: var(--bg-raised);
   font-size: 0.8125rem;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1;
-  letter-spacing: 0.02em;
 }
 
 .langs > * {
@@ -348,8 +321,7 @@ a {
   border-radius: 999px;
   background: var(--bg-raised);
   color: var(--text-strong);
-  font: 600 0.8125rem/1 var(--font);
-  letter-spacing: 0.02em;
+  font: 500 0.8125rem/1 var(--font);
   cursor: pointer;
   transition: border-color 140ms var(--ease);
 }
@@ -417,9 +389,8 @@ main {
 h1 {
   margin: 0;
   color: var(--text-strong);
-  font-family: var(--font-display);
   font-size: clamp(2.25rem, 1.2rem + 2.8vw, 3.5rem);
-  font-weight: 500;
+  font-weight: 400;
   line-height: 1.08;
   letter-spacing: 0;
   text-wrap: balance;
@@ -528,9 +499,8 @@ h1 {
 
 .choice .language {
   color: var(--accent-text);
-  font-family: var(--font-display);
   font-size: clamp(1.75rem, 1.4rem + 1.2vw, 2.25rem);
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .choice .package {
@@ -572,8 +542,7 @@ h1 {
   overflow-wrap: break-word;
 }
 
-/* The hidden label is Ukrainian text: in the text font, so the mono file for Cyrillic is
-   not fetched for words nobody sees. */
+/* The hidden label is words for a screen reader, not code: the text font, not the chip's. */
 .install .visually-hidden {
   font-family: var(--font);
 }
@@ -600,7 +569,7 @@ h1 {
 /* The whole card is the link: the link's box is stretched over it. */
 .choice .open {
   color: var(--accent-text);
-  font-weight: 600;
+  font-weight: 500;
   text-decoration: none;
 }
 
@@ -638,7 +607,7 @@ h1 {
   border-radius: 0.5rem;
   background: transparent;
   color: var(--text-soft);
-  font: 600 0.875rem/1 var(--font);
+  font: 500 0.875rem/1 var(--font);
   cursor: pointer;
   transition: background-color 140ms var(--ease), color 140ms var(--ease);
 }

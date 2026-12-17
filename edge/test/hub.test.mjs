@@ -1,6 +1,7 @@
 // Checks of the hub pages (edge/hub): the picture is the approved one, and the parts that
 // search engines and link previews read are there and point at files that exist.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -172,7 +173,7 @@ for (const p of pages) {
     });
 
     test('the heading font is preloaded from this origin', () => {
-      assert.ok(html.includes('<link rel="preload" href="/fonts/FixelDisplay-Medium.woff2" as="font" type="font/woff2" crossorigin>'));
+      assert.ok(html.includes('<link rel="preload" href="/fonts/Geologica-wght400-600.woff2" as="font" type="font/woff2" crossorigin>'));
     });
 
     test('the favicon is the passing picture: SVG, a 32px PNG and an apple-touch-icon', () => {
@@ -514,23 +515,30 @@ describe('hub/hub.css themes', () => {
     });
   }
 
-  test('type: Fixel and IBM Plex Mono, weights 400 to 600, no negative tracking below 40px, tabular figures', () => {
+  test('type: Geologica for everything and Roboto Mono for code, nothing heavier than 500, no tracking that opens, tabular figures', () => {
+    // Geologica is wide and its heavier weights are heavy: 400 for text and headings, 500 for
+    // small labels and links (maintainer, 2026-12-17). The shipped file reaches 600, unused.
     const weights = [...css.matchAll(/font-weight:\s*(\d+)/g)].map((m) => Number(m[1]));
-    assert.ok(weights.length > 0 && weights.every((w) => w >= 400 && w <= 600), weights.join(' '));
-    assert.ok([...css.matchAll(/font:\s*(\d+)/g)].every((m) => Number(m[1]) <= 600));
-    // Negative letter-spacing only on the h1, and only from 48rem (40px) up.
+    assert.ok(weights.length > 0 && weights.every((w) => w === 400 || w === 500), weights.join(' '));
+    assert.ok([...css.matchAll(/font:\s*(\d+)/g)].every((m) => Number(m[1]) === 500));
+    // Negative letter-spacing only on the h1, and only from 48rem (40px) up; nothing opens it.
     const negatives = [...css.matchAll(/letter-spacing:\s*(-[^;]+);/g)];
     assert.equal(negatives.length, 2, 'the h1 at two sizes, nothing else');
     for (const m of negatives) assert.ok(/@media \(min-width: (?:48|82)rem\) \{\s*h1 \{\s*$/.test(css.slice(0, m.index)), m[0]);
+    assert.deepEqual([...css.matchAll(/letter-spacing:\s*(\d[^;]*|0\.[^;]*);/g)].filter((m) => Number.parseFloat(m[1]) !== 0).map((m) => m[0]), [], 'no positive tracking');
+    // The headline and the card titles are 400 or 500: the ones that read lighter.
+    assert.equal(rule('h1').find(([n]) => n === 'font-weight')[1], '400');
     assert.match(rule('body').map((d) => d.join(': ')).join('; '), /font-variant-numeric: tabular-nums/);
-    assert.match(css, /--font: 'Fixel Text'/);
-    assert.match(css, /--font-display: 'Fixel Display'/);
-    assert.match(css, /--font-mono: 'IBM Plex Mono'/);
+    assert.match(css, /--font: 'Geologica'/);
+    assert.match(css, /--font-mono: 'Roboto Mono'/);
+    assert.doesNotMatch(css, /--font-display|Fixel|Plex/, 'one family for text; the old families are gone');
   });
 
   test('the fonts are self-hosted, swap, and every file named exists', () => {
     const faces = [...css.matchAll(/@font-face \{([\s\S]*?)\n\}/g)].map((m) => m[1]);
-    assert.equal(faces.length, 5);
+    assert.equal(faces.length, 2);
+    assert.match(faces[0], /font-family: 'Geologica';[\s\S]*font-weight: 400 600;/, 'one variable file for 400 to 600');
+    assert.match(faces[1], /font-family: 'Roboto Mono';[\s\S]*font-weight: 400;/);
     for (const face of faces) {
       assert.match(face, /font-display: swap;/);
       const url = /url\('(\/fonts\/[^']+\.woff2)'\) format\('woff2'\)/.exec(face);
@@ -551,7 +559,7 @@ describe('hub/404.html', () => {
     assert.ok(html.includes('<link rel="apple-touch-icon" href="/apple-touch-icon.png">'));
     assert.ok(html.includes('<script src="/theme.js"></script>'));
     assert.deepEqual([...html.matchAll(/<script(?![^>]*\bsrc=)/g)], []);
-    assert.ok(html.includes('<link rel="preload" href="/fonts/FixelDisplay-Medium.woff2" as="font" type="font/woff2" crossorigin>'));
+    assert.ok(html.includes('<link rel="preload" href="/fonts/Geologica-wght400-600.woff2" as="font" type="font/woff2" crossorigin>'));
     assert.match(html, /<p class="lead" lang="en">Page not found\./);
     assert.doesNotMatch(html, /<(?:script|img|iframe)[^>]+src="(?:https?:)?\/\//);
   });
@@ -560,17 +568,14 @@ describe('hub/404.html', () => {
 describe('fonts', () => {
   const fonts = join(edge, '..', 'assets', 'fonts');
   const files = {
-    'fixel/FixelDisplay-Medium.woff2': 'Fixel Display (headings)',
-    'fixel/FixelText-Regular.woff2': 'Fixel Text',
-    'fixel/FixelText-SemiBold.woff2': 'Fixel Text',
-    'ibm-plex-mono/IBMPlexMono-Regular-Latin1.woff2': 'IBM Plex Mono',
-    'ibm-plex-mono/IBMPlexMono-Regular-Cyrillic.woff2': 'IBM Plex Mono',
+    'geologica/Geologica-wght400-600.woff2': 'Geologica',
+    'roboto-mono/RobotoMono-Regular.woff2': 'Roboto Mono',
   };
 
   // The OFL asks that the licence text travels with the fonts, so the hub serves it next to them.
   const licences = {
-    'fixel/OFL.txt': 'Fixel-OFL.txt',
-    'ibm-plex-mono/LICENSE.txt': 'IBMPlexMono-LICENSE.txt',
+    'geologica/OFL.txt': 'Geologica-OFL.txt',
+    'roboto-mono/OFL.txt': 'RobotoMono-OFL.txt',
   };
 
   test('the hub serves the same files as assets/fonts, and they are woff2', () => {
@@ -592,25 +597,31 @@ describe('fonts', () => {
       [...Object.keys(files).map((p) => p.split('/')[1]), ...Object.values(licences)].sort(),
       'hub/fonts holds only the fonts and their licences',
     );
+    assert.deepEqual(readdirSync(fonts).sort(), ['README.md', 'geologica', 'roboto-mono'], 'the families of the earlier choice are gone');
   });
 
-  test('each family comes with its licence text, SIL OFL 1.1, and assets/fonts/README.md says where from', () => {
-    for (const licence of ['fixel/OFL.txt', 'ibm-plex-mono/LICENSE.txt']) {
+  test('each family comes with its licence text, SIL OFL 1.1 without a Reserved Font Name, and the README says where from and the hash', () => {
+    for (const licence of Object.keys(licences)) {
       const text = readFileSync(join(fonts, licence), 'utf8');
       assert.match(text, /SIL OPEN FONT LICENSE Version 1\.1/);
+      // A declaration reads "with Reserved Font Name X" in the copyright line; the licence's
+      // own definition of the term is not one. Subsetting is allowed only without it.
+      assert.doesNotMatch(text.split('-----')[0], /Reserved Font Name/i, `${licence} declares one`);
     }
-    assert.match(readFileSync(join(fonts, 'fixel/OFL.txt'), 'utf8'), /MacPaw/);
-    assert.match(readFileSync(join(fonts, 'ibm-plex-mono/LICENSE.txt'), 'utf8'), /IBM Corp\./);
+    assert.match(readFileSync(join(fonts, 'geologica/OFL.txt'), 'utf8'), /^Copyright 2020 The Geologisk Project Authors/);
+    assert.match(readFileSync(join(fonts, 'roboto-mono/OFL.txt'), 'utf8'), /^Copyright 2015 The Roboto Mono Project Authors/);
     const readme = readFileSync(join(fonts, 'README.md'), 'utf8');
-    for (const word of ['github.com/macpaw/fixel', 'github.com/IBM/plex', 'Reserved Font Name']) assert.ok(readme.includes(word), word);
+    for (const word of ['github.com/google/fonts', 'github.com/googlefonts/geologica', 'github.com/googlefonts/robotomono', 'monobank.ua']) assert.ok(readme.includes(word), word);
+    for (const path of [...Object.keys(files), ...Object.keys(licences)]) {
+      const sha = createHash('sha256').update(readFileSync(join(fonts, path))).digest('hex');
+      assert.ok(readme.includes(`\`${sha}\``), `${path}: its SHA-256 is not in assets/fonts/README.md`);
+    }
   });
 
-  test('the total stays small (Fixel 3 files, Plex Mono 2)', () => {
+  test('the total stays small (one variable file for the text, one for code)', () => {
     const size = (path) => readFileSync(join(fonts, path)).length;
-    const fixel = Object.keys(files).filter((p) => p.startsWith('fixel/')).reduce((n, p) => n + size(p), 0);
-    const plex = Object.keys(files).filter((p) => p.startsWith('ibm')).reduce((n, p) => n + size(p), 0);
-    assert.ok(fixel < 100_000, `Fixel is ${fixel} bytes`);
-    assert.ok(plex < 40_000, `Plex Mono is ${plex} bytes`);
+    assert.ok(size('geologica/Geologica-wght400-600.woff2') < 40_000, 'Geologica');
+    assert.ok(size('roboto-mono/RobotoMono-Regular.woff2') < 25_000, 'Roboto Mono');
   });
 });
 
