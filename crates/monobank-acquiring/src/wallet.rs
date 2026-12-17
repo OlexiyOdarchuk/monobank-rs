@@ -85,7 +85,7 @@ impl fmt::Debug for WalletPaymentSource {
 ///     Money::new(99_00, Currency::UAH),
 ///     InitiationKind::Merchant,
 /// )
-/// .webhook_url("https://shop.example/mono/webhook");
+/// .webhook_url("https://shop.example/webhooks/monobank/acquiring/secret-from-config");
 /// # let _ = request;
 /// ```
 ///

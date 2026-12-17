@@ -52,8 +52,9 @@
 //!     Ok::<_, std::convert::Infallible>(())
 //! });
 //! // An `axum::Router`: GET answers 200 (the bank's check of the URL), POST checks
-//! // the signature and runs the closure once per event. Mount it with
-//! // `Router::new().nest("/monobank/webhook", webhook)`.
+//! // the signature and runs the closure once per event. Mount it at a path with a
+//! // secret segment from config, such as
+//! // `Router::new().nest("/webhooks/monobank/personal/<secret>", webhook)`.
 //! # let _ = webhook;
 //! ```
 //!
@@ -75,7 +76,8 @@
 //!     Ok::<_, std::convert::Infallible>(())
 //! });
 //! // An `axum::Router`: POST checks the signature and runs the closure once per state
-//! // of an invoice. Mount it with `Router::new().nest("/monobank/acquiring", webhook)`.
+//! // of an invoice. Mount it at a path with a secret segment from config, such as
+//! // `Router::new().nest("/webhooks/monobank/acquiring/<secret>", webhook)`.
 //! # let _ = webhook;
 //! ```
 //!

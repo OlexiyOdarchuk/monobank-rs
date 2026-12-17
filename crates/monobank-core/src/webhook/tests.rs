@@ -327,7 +327,11 @@ fn delivery_helpers() {
     let stale = Delivery::<u8, &str>::Stale("old");
     assert!(stale.is_stale() && !stale.is_duplicate());
     assert_eq!(stale.into_new(), None);
-    // With the default `S`, `Stale` cannot occur and a match needs no arm for it.
+    let other = Delivery::<u8, &str, &str>::OtherAccount("not ours");
+    assert!(other.is_other_account() && !other.is_stale() && !other.is_duplicate());
+    assert_eq!(other.into_new(), None);
+    // With the default `S` and `O`, `Stale` and `OtherAccount` cannot occur and a match
+    // needs no arm for them.
     match Delivery::<u8>::Duplicate {
         Delivery::New(_) | Delivery::Duplicate => {}
     }

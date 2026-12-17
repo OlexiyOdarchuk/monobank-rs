@@ -14,7 +14,10 @@
 //! 2. Verifies the signature with the bank's key from a [`KeyCache`], fetching the key
 //!    again when the bank rotated it: [`WebhookError::Signature`] if it does not
 //!    verify, [`WebhookError::KeyUnavailable`] if there is no key to verify with.
-//! 3. Parses the body: [`WebhookError::InvalidBody`].
+//! 3. Parses the body: [`WebhookError::InvalidBody`]. A receiver may then set an
+//!    event aside without claiming it: one too old ([`Delivery::Stale`]), or one for
+//!    an account it was not told to handle ([`Delivery::OtherAccount`]). Both are
+//!    answered 200.
 //! 4. Claims the event's [`DedupKey`] in the [`Deduper`] for a lease (default
 //!    [`DEFAULT_LEASE`], 30 s; from [`MIN_LEASE`] to [`MAX_LEASE`], 1 to 59 s):
 //!    [`Delivery::Duplicate`] if the event was processed
@@ -178,8 +181,9 @@ pub fn check_body_size(body: &[u8], max: usize) -> Result<(), WebhookError> {
     }
 }
 
-/// What a webhook receiver got: a new event, one already processed, or (a receiver
-/// with an age limit) one too old to process as new.
+/// What a webhook receiver got: a new event, one already processed, (a receiver with
+/// an age limit) one too old to process as new, or (a receiver with a set of accounts)
+/// one for another account.
 ///
 /// Answer all with HTTP 200: a duplicate is the bank delivering again what it thinks
 /// you did not get, and anything but 200 makes it try again. (A delivery of an event
@@ -196,9 +200,14 @@ pub fn check_body_size(body: &[u8], max: usize) -> Result<(), WebhookError> {
 /// receiver, whose `max_age` sets deliveries aside, uses
 /// `Delivery<Pending<Invoice>, Invoice>`: a stale event is never claimed, so it comes
 /// as the bare event, with nothing to confirm or release.
+///
+/// `O` is what `OtherAccount` holds, [`Infallible`] in the same way unless the
+/// receiver can be limited to some accounts. The personal receiver, whose `accounts`
+/// sets the accounts it handles, uses
+/// `Delivery<Pending<WebhookEvent>, WebhookEvent, WebhookEvent>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
-pub enum Delivery<T, S = Infallible> {
+pub enum Delivery<T, S = Infallible, O = Infallible> {
     /// A webhook not seen before (by the receiver's [`Deduper`]): process it.
     New(T),
     /// A redelivery of a webhook that was already processed: do nothing.
@@ -207,15 +216,19 @@ pub enum Delivery<T, S = Infallible> {
     /// not claimed in the deduper, and not processed as new. Reconcile it with the
     /// bank's current state, or ignore it.
     Stale(S),
+    /// A verified event for an account outside the set the receiver was given
+    /// (personal's `accounts`): not claimed in the deduper, and not processed. Answer
+    /// 200.
+    OtherAccount(O),
 }
 
-impl<T, S> Delivery<T, S> {
+impl<T, S, O> Delivery<T, S, O> {
     /// The event, if it is new.
     #[must_use]
     pub fn into_new(self) -> Option<T> {
         match self {
             Self::New(event) => Some(event),
-            Self::Duplicate | Self::Stale(_) => None,
+            Self::Duplicate | Self::Stale(_) | Self::OtherAccount(_) => None,
         }
     }
 
@@ -229,6 +242,12 @@ impl<T, S> Delivery<T, S> {
     #[must_use]
     pub fn is_stale(&self) -> bool {
         matches!(self, Self::Stale(_))
+    }
+
+    /// Whether it was set aside as an event for another account.
+    #[must_use]
+    pub fn is_other_account(&self) -> bool {
+        matches!(self, Self::OtherAccount(_))
     }
 }
 

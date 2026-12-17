@@ -85,7 +85,11 @@ balance, and nothing that identifies you. Do the same.
 your accounts and jars to `url`. The rules of the bank, as the SDK documents them:
 
 - `url` must be `https` (plain `http` only to this machine, for local tests): every
-  transaction travels to it. A query string is allowed, and it is the place for a secret.
+  transaction travels to it. Serve the webhook at a path with a secret segment, not in the
+  query: `/webhooks/monobank/personal/<secret>`, the secret from
+  `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`, at least 32 characters of `A-Z a-z 0-9 - _`
+  (`openssl rand -base64 32 | tr '+/' '-_' | tr -d '='` makes one). To change it, serve
+  the new path and call `set_webhook` with the new address.
 - Before it answers, the bank sends a `GET` to `url`, which must answer `200`.
 - Each event is then a `POST` that must be answered `200` **within 5 seconds**. The bank
   tries again after 60 and after 600 seconds, and after the third failure turns the
@@ -99,6 +103,11 @@ Never act on a webhook you did not verify: the bank signs every event, and anyon
 to your URL. `monobank::personal::webhook::Receiver` does the checking for you: it verifies
 the signature, limits the body, filters redelivered events and hands your code a
 `WebhookEvent` (with the `axum` feature, `Receiver::into_router` is a ready `axum::Router`).
+The bank signs the events of every customer with one key, so a signed event can be about
+an account that is not yours. An app that handles only some accounts names them with
+`ReceiverBuilder::accounts`: events of other accounts are answered `200` and do not reach
+the handler. Cards others shared with you and auxiliary jars send events under ids that
+`client_info()` does not list, so add those ids if you need their events.
 A complete receiver is in the guide [Payments into a jar](/rust/en/guides/personal/jar-payments/).
 For another framework or API, `monobank::webhook` has the pieces a receiver is built from:
 `KeyCache` for the bank's key, `Deduper` (with `MemoryDeduper`), `check_body_size`,

@@ -1,5 +1,8 @@
 //! Tickets for a charity event, paid into a jar: each buyer gets a link with the price
 //! and a short code, and the order is confirmed when a top-up with that code arrives.
+//! The ticket is a thank-you for a donation. Selling goods or services through payments
+//! to a jar is not an official use of jars, is regulated by the NBU, and should not be
+//! done: that is what acquiring is for.
 //!
 //! Without a public address, the program reads the jar's statement once a minute:
 //!
@@ -9,11 +12,14 @@
 //! ```
 //!
 //! With a public `https` address that reaches port 8080 here, the bank's webhook brings
-//! each top-up within seconds. This replaces the webhook address the token had:
+//! each top-up within seconds. The program serves it at
+//! `/webhooks/monobank/personal/<secret>` and sets the webhook to that path under the
+//! address given, which replaces the webhook address the token had:
 //!
 //! ```sh
+//! export MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
 //! MONO_TOKEN=... cargo run -p monobank --features axum --example jar_payments -- \
-//!     webhook https://send.monobank.ua/jar/<id> 250 https://tickets.example.com/monobank/webhook
+//!     webhook https://send.monobank.ua/jar/<id> 250 https://tickets.example.com
 //! ```
 //!
 //! The jar must be one of the token owner's jars. The program makes one order, prints
@@ -271,36 +277,40 @@ mod webhook {
     use monobank::personal::webhook::{Receiver, WebhookEvent};
     use monobank::types::MoneyError;
 
-    use super::{Orders, Outcome, report};
+    use super::{Orders, report};
 
     // region: webhook
-    /// The bank's webhook, at `/monobank/webhook`. The receiver checks the bank's
-    /// signature on every event, so a stranger who learns the address cannot report a
-    /// payment that did not happen.
-    pub(crate) fn router(orders: Arc<Orders>, jar: AccountId, currency: Currency) -> axum::Router {
-        let webhook = Receiver::new().into_router(move |event: WebhookEvent| {
+    /// The path of the webhook: a secret segment from config, so that only the bank
+    /// knows the full address. At least 32 characters of `A-Z a-z 0-9 - _`.
+    pub(crate) fn path(secret: &str) -> Result<String, &'static str> {
+        let allowed = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        if secret.len() < 32 || !secret.chars().all(allowed) {
+            return Err("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET: 32 or more of A-Z a-z 0-9 - _");
+        }
+        Ok(format!("/webhooks/monobank/personal/{secret}"))
+    }
+
+    /// The bank's webhook at `path`. The receiver checks the bank's signature on every
+    /// event, and hands the handler only the jar's events: the token's other accounts
+    /// and jars send theirs here too, and are answered 200 and set aside.
+    pub(crate) fn router(
+        path: &str,
+        orders: Arc<Orders>,
+        jar: AccountId,
+        currency: Currency,
+    ) -> monobank::Result<axum::Router> {
+        let receiver = Receiver::builder().accounts([jar]).build()?;
+        let webhook = receiver.into_router(move |event: WebhookEvent| {
             let orders = Arc::clone(&orders);
-            let jar = jar.clone();
             async move {
-                report(&on_event(&orders, &jar, currency, &event)?);
+                if let Some(event) = event.as_statement_item() {
+                    report(&orders.record(&event.statement_item, currency)?);
+                }
                 Ok::<_, MoneyError>(())
             }
         });
-        // `/monobank/webhook`, without a trailing slash.
-        axum::Router::new().nest("/monobank/webhook", webhook)
-    }
-
-    /// One signed event. The token's other accounts and jars send their events here too.
-    pub(crate) fn on_event(
-        orders: &Orders,
-        jar: &AccountId,
-        currency: Currency,
-        event: &WebhookEvent,
-    ) -> Result<Outcome, MoneyError> {
-        match event.as_statement_item() {
-            Some(event) if event.account == *jar => orders.record(&event.statement_item, currency),
-            _ => Ok(Outcome::NoOrder),
-        }
+        // Without a trailing slash.
+        Ok(axum::Router::new().nest(path, webhook))
     }
     // endregion
 }
@@ -308,7 +318,7 @@ mod webhook {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: jar_payments poll|webhook <jar link> <price in UAH> [webhook URL]";
+    let usage = "usage: jar_payments poll|webhook <jar link> <price in UAH> [public https address]";
     let (mode, link, price) = match args.as_slice() {
         [mode, link, price, ..] => (mode.as_str(), link.as_str(), price.as_str()),
         _ => return Err(usage.into()),
@@ -346,14 +356,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "poll" => poll(&client, jar, &orders, &code, expires).await?,
         #[cfg(feature = "axum")]
         "webhook" => {
-            let url = args.get(3).ok_or(usage)?;
+            let address = args.get(3).ok_or(usage)?.trim_end_matches('/');
+            let path = webhook::path(&std::env::var("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET")?)?;
+            let url = format!("{address}{path}");
             let account = AccountId::from(jar.id.clone());
-            let app = webhook::router(Arc::clone(&orders), account, jar.currency_code);
+            let app = webhook::router(&path, Arc::clone(&orders), account, jar.currency_code)?;
             // Listening before the webhook is set: the bank sends a GET to the address
             // first and sets it only if the answer is 200.
             let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
             let server = tokio::spawn(async move { axum::serve(listener, app).await });
-            client.set_webhook(url).await?;
+            client.set_webhook(&url).await?;
             while !orders.is_paid(&code) && Timestamp::now() <= expires {
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
@@ -535,11 +547,12 @@ mod tests {
     mod webhook {
         use std::sync::Arc;
 
-        use monobank::personal::webhook::parse;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        use super::super::webhook::{on_event, router};
+        use super::super::webhook::{path, router};
         use super::*;
+
+        const SECRET: &str = "kV2x9Qm4Tz7Lp0Rs8Wn3Yb6Hc1Jd5Fg-";
 
         fn event(account: &str) -> String {
             let item = serde_json::to_value(top_up("a", 25_000, CODE, Timestamp::now())).unwrap();
@@ -551,28 +564,24 @@ mod tests {
         }
 
         #[test]
-        fn an_event_of_another_account_is_ignored() {
-            let orders = orders(25_000, Timestamp::now() + Duration::from_secs(60));
-            let jar = AccountId::new("mine");
-            let other = parse(event("other").as_bytes()).unwrap();
-            let outcome = on_event(&orders, &jar, Currency::UAH, &other).unwrap();
-            assert!(matches!(outcome, Outcome::NoOrder));
-            let mine = parse(event("mine").as_bytes()).unwrap();
-            let outcome = on_event(&orders, &jar, Currency::UAH, &mine).unwrap();
-            assert!(matches!(outcome, Outcome::Paid { .. }));
+        fn the_path_needs_a_long_secret_of_safe_characters() {
+            assert_eq!(
+                path(SECRET).unwrap(),
+                format!("/webhooks/monobank/personal/{SECRET}")
+            );
+            assert!(path("short").is_err());
+            assert!(path(&format!("{SECRET}/x")).is_err());
+            assert!(path(&format!("{SECRET}?x")).is_err());
         }
 
-        #[tokio::test]
-        async fn an_unsigned_post_gets_401_and_counts_nothing() {
-            let orders = Arc::new(orders(25_000, Timestamp::now() + Duration::from_secs(60)));
-            let app = router(Arc::clone(&orders), AccountId::new("mine"), Currency::UAH);
+        /// POSTs `body`, unsigned, to `path` of `app`, and returns the answer's status
+        /// line.
+        async fn post(app: axum::Router, path: &str, body: &str) -> String {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let server = tokio::spawn(async move { axum::serve(listener, app).await });
-
-            let body = event("mine");
             let request = format!(
-                "POST /monobank/webhook HTTP/1.1\r\nHost: localhost\r\n\
+                "POST {path} HTTP/1.1\r\nHost: localhost\r\n\
                  Content-Type: application/json\r\nContent-Length: {}\r\n\
                  Connection: close\r\n\r\n{body}",
                 body.len()
@@ -582,9 +591,32 @@ mod tests {
             let mut answer = String::new();
             stream.read_to_string(&mut answer).await.unwrap();
             server.abort();
+            answer.lines().next().unwrap_or_default().to_owned()
+        }
 
+        #[tokio::test]
+        async fn an_unsigned_post_gets_401_and_counts_nothing() {
+            let orders = Arc::new(orders(25_000, Timestamp::now() + Duration::from_secs(60)));
+            let path = path(SECRET).unwrap();
+            let app = router(
+                &path,
+                Arc::clone(&orders),
+                AccountId::new("mine"),
+                Currency::UAH,
+            )
+            .unwrap();
+            let answer = post(app, &path, &event("mine")).await;
             assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
             assert!(!orders.is_paid(CODE));
+        }
+
+        #[tokio::test]
+        async fn only_the_secret_path_is_served() {
+            let orders = Arc::new(orders(25_000, Timestamp::now() + Duration::from_secs(60)));
+            let path = path(SECRET).unwrap();
+            let app = router(&path, orders, AccountId::new("mine"), Currency::UAH).unwrap();
+            let answer = post(app, "/webhooks/monobank/personal", &event("mine")).await;
+            assert!(answer.starts_with("HTTP/1.1 404"), "{answer}");
         }
     }
 }

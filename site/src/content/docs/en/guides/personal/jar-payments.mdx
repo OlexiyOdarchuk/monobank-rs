@@ -29,6 +29,9 @@ the fundraiser fits that. To sell goods or services you need acquiring (plata by
 the `acquiring` feature): there every payment has its own invoice, status, signed callback
 and refund. See [Choosing an API](/rust/en/start/choosing-an-api/) and the
 [`monobank::acquiring`](https://docs.rs/monobank/latest/monobank/acquiring/) module.
+
+Selling goods or services through payments to a jar is not an official use of jars. The
+NBU regulates such payments, so do not do it.
 :::
 
 The whole program is in the repository as
@@ -41,9 +44,10 @@ belong to the token's owner.
 MONO_TOKEN=... cargo run -p monobank --example jar_payments -- \
     poll https://send.monobank.ua/jar/<id> 250
 
-# A public https address that reaches port 8080: the webhook
+# A public https address that reaches port 8080: the webhook, at a secret path
+export MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
 MONO_TOKEN=... cargo run -p monobank --features axum --example jar_payments -- \
-    webhook https://send.monobank.ua/jar/<id> 250 https://tickets.example.com/monobank/webhook
+    webhook https://send.monobank.ua/jar/<id> 250 https://tickets.example.com
 ```
 
 ## 1. The order code
@@ -103,8 +107,11 @@ jar without your link at all. So every top-up goes through all the checks:
 - **A signed event.** Take top-ups only from the `Receiver`, which checks the bank's
   signature, or from a statement you requested yourself. A request body you only parsed
   can be forged by anyone who knows your address.
-- **Your jar, and money in.** Events of the token's other accounts and withdrawals from
-  the jar (`amount <= 0`) do not count.
+- **Your jar, and money in.** Events of the token's other accounts do not reach the
+  handler (the receiver's `accounts`, below), and withdrawals from the jar
+  (`amount <= 0`) do not count. The bank signs the events of every customer with one key,
+  so a signed event proves that the bank sent it, not that it is about your jar: check
+  the account, as here, and match the amount and the code to your own order.
 - **The code in the comment, ignoring case.** The comment is lowercased and split into
   words: "Taras K7QF3M9T" finds the order `k7qf3m9t`.
 - **On time.** A top-up after the order's deadline neither confirms it nor adds to what was
@@ -161,16 +168,28 @@ person to review.
 
 The `Receiver` checks the bank's signature on every event, drops repeated deliveries and
 runs the handler in a task of its own, so it finishes even if the bank hangs up after 5
-seconds. One token gets the events of all its accounts and jars, so the handler skips
-everything that is not your jar.
+seconds. One token gets the events of all its accounts and jars, so
+`Receiver::builder().accounts([jar])` hands the handler only the jar's events. The others
+are answered `200` and set aside: they never reach the handler and never take a place in
+the deduper. They are not an error: the bank turns a webhook off after three failed
+deliveries. Without `accounts` the handler gets every account's events.
+
+Cards others shared with you and auxiliary jars send events under ids that `client_info()`
+does not list. This example needs only its own jar; an app that needs such events adds
+their ids to `accounts`.
+
+The webhook lives at `/webhooks/monobank/personal/<secret>`, with the secret from
+`MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`: at least 32 characters of `A-Z a-z 0-9 - _`, so
+outsiders cannot guess the address. Keep the secret in the path, not in the query. To
+change it, start serving the new path and call `set_webhook` with the new address.
 
 `Client::set_webhook(url)` sets the webhook:
 
 - The server must already be running: before it saves the address, the bank sends it a
   `GET` and expects `200`.
 - A token has one webhook address, and a new call replaces the old one.
-- The address is `https`, with no trailing slash: the router answers `/monobank/webhook`,
-  not `/monobank/webhook/`.
+- The address is `https`, with no trailing slash: the router answers
+  `/webhooks/monobank/personal/<secret>`, not the same path with `/` at the end.
 
 The bank's rules for the webhook (5 seconds to answer, retries after 60 and 600 seconds)
 are in the guide [Accounts and balance](/rust/en/guides/personal/client-info/).

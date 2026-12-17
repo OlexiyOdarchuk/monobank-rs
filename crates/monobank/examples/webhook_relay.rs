@@ -6,7 +6,10 @@
 //!
 //! Builds a receiver that passes events on to three programs, answers a POST the bank
 //! never signed (401, nothing relayed), stops the relay and prints its targets. With
-//! `MONO_RELAY_KEY` set it also registers with a relay at `MONO_RELAY_API`.
+//! `MONO_RELAY_KEY` set it also registers with a relay at `MONO_RELAY_API`, at
+//! `/webhooks/monobank/personal/<secret>`, the secret from
+//! `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET` (make one with
+//! `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`).
 
 use std::time::Duration;
 
@@ -40,6 +43,9 @@ fn receiver(token: &str) -> monobank::personal::Result<Receiver> {
         .relay_to_with("https://alerts.example/big", |event| {
             event.statement_item.amount.unsigned_abs() >= 1_000_000 // kopiyky
         })
+        // What this app's own handler gets: one jar. The relay still passes on what its
+        // own rules above let through.
+        .accounts(["jar-id-from-client-info"])
         .build()
 }
 // endregion
@@ -71,7 +77,11 @@ async fn on_post(receiver: Receiver, headers: HeaderMap, body: Vec<u8>) -> u16 {
 // region: source
 /// A program that gets its events from a relay: it registers there with the key the
 /// relay issued, and checks every event with the bank's own key, as always.
-async fn register_with_relay(api_url: String, key: String) -> monobank::personal::Result<()> {
+async fn register_with_relay(
+    api_url: String,
+    key: String,
+    webhook_url: &str,
+) -> monobank::personal::Result<()> {
     let receiver = Receiver::builder()
         .source(Source::Relay {
             api_url,
@@ -79,10 +89,7 @@ async fn register_with_relay(api_url: String, key: String) -> monobank::personal
         })
         .build()?;
     receiver
-        .register_filtered(
-            "https://this-app.example/mono/s3cret",
-            &Filter::default().direction(Direction::Credit),
-        )
+        .register_filtered(webhook_url, &Filter::default().direction(Direction::Credit))
         .await
 }
 // endregion
@@ -98,7 +105,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if let Ok(key) = std::env::var("MONO_RELAY_KEY") {
         let api_url = std::env::var("MONO_RELAY_API")?;
-        register_with_relay(api_url, key).await?;
+        // The path's secret segment keeps the URL to you and the relay.
+        let secret = std::env::var("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET")?;
+        let url = format!("https://this-app.example/webhooks/monobank/personal/{secret}");
+        register_with_relay(api_url, key, &url).await?;
     }
 
     // region: shutdown

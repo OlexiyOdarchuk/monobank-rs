@@ -28,6 +28,16 @@
 //!   frameworks then drop the request's future. See `monobank-personal`'s webhook
 //!   docs for why, and for 503 answers while the same event is being processed.
 //!
+//! To hand your handler only some clients' accounts, give their ids to
+//! [`ReceiverBuilder::accounts`]: an event of any other account is answered 200 and
+//! does not reach the handler ([`Delivery::OtherAccount`] from `receive`). The
+//! callbacks of monoКЕП ([`parse_callback`](crate::signature::parse_callback)) come to
+//! their own URL, carry no account and are not filtered.
+//!
+//! Mount the receiver at a path with a secret segment that outsiders cannot guess,
+//! such as `/webhooks/monobank/corporate/<secret>` (see `monobank-personal`'s webhook
+//! docs), and set that URL with `set_webhook`.
+//!
 //! ```no_run
 //! use monobank_corporate::webhook::{HeaderMap, Receiver, WebhookError, WebhookEvent};
 //!

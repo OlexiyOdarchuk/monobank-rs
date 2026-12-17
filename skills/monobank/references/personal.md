@@ -153,8 +153,10 @@ match client.by_long_id(&long_id).await {
 
 ## Payments into a jar (order code in the comment)
 
-For fundraising, such as tickets to a charity event; goods and services need acquiring. The
-whole pattern, with tests, is `crates/monobank/examples/jar_payments.rs`.
+For fundraising, such as tickets to a charity event (a ticket for a donation); goods and
+services need acquiring. Selling goods or services through payments to a jar is not an
+official use, is regulated by the NBU, and should not be done. The whole pattern, with tests,
+is `crates/monobank/examples/jar_payments.rs`.
 
 - Per order, a random code of 8 characters from `abcdefghijkmnpqrstuvwxyz23456789`: lowercase
   and without lookalikes, because the payer may retype it, and the match ignores case
@@ -162,7 +164,8 @@ whole pattern, with tests, is `crates/monobank/examples/jar_payments.rs`.
   order number.
 - The link: `ShortJarId::pay_link().amount(price).comment(code).to_url()?` (UAH only; the page
   ignores an amount outside 10 to 29 999 UAH; `to_url` refuses a comment over 160 UTF-16 units).
-- Top-ups come from the signed webhook (`webhook::Receiver`) or from `Client::statement` with
+- Top-ups come from the signed webhook (`webhook::Receiver` with `ReceiverBuilder::accounts`
+  set to the jar, served at `/webhooks/monobank/personal/<secret>`) or from `Client::statement` with
   `AccountId::from(jar.id)` (one call per 60 s). Find the jar in `ClientInfo::jars` by `send_id`;
   refuse a jar whose `currency_code` is not UAH.
 - The payer can edit the amount and the comment: check the account, `amount > 0`, the code in
@@ -254,4 +257,7 @@ loop {
 `set_webhook(url)`: the URL must be `https` (plain `http` only to this machine). The bank first
 sends a `GET` that must answer 200, then a `POST` per transaction that must be answered 200 within
 5 s; it retries after 60 s and 600 s and then turns the webhook off (call `set_webhook` again).
-The call is not retried. Verifying the events you receive: see `webhooks.md`.
+The call is not retried. Serve the URL at a path with a secret segment
+(`/webhooks/monobank/personal/<secret>`, the secret from `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`),
+not in the query. Verifying the events you receive, and `ReceiverBuilder::accounts`: see
+`webhooks.md`.

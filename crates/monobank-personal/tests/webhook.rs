@@ -811,6 +811,239 @@ async fn the_deduper_is_pluggable_and_shared_by_clones() {
     assert_eq!(seen.len(), 1);
 }
 
+/// The account of [`BODY`].
+const ACCOUNT: &str = "kKGVoZuHWzqVoZuH";
+
+/// [`BODY`] on another account, with another transaction id.
+fn body_of_account(account: &str, id: &str) -> String {
+    BODY.replace(ACCOUNT, account).replace("ZuHWzqkKGVo=", id)
+}
+
+#[tokio::test]
+async fn accounts_hands_the_handler_only_its_accounts_and_others_get_200_without_the_deduper() {
+    let server = bank(&key_one(), ID_ONE).await;
+    let seen = Arc::new(MemoryDeduper::new());
+    let other_seen = Arc::new(AtomicUsize::new(0));
+    let hook_count = Arc::clone(&other_seen);
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .deduper(Arc::clone(&seen))
+        .accounts([monobank_personal::AccountId::new("jar-1")])
+        .accounts([ACCOUNT])
+        .on_other_account(move |event| {
+            let event = event.as_statement_item().unwrap();
+            assert_eq!(event.account.as_str(), "someone-else");
+            hook_count.fetch_add(1, Ordering::SeqCst);
+        })
+        .build()
+        .unwrap();
+    let runs = &AtomicUsize::new(0);
+
+    // A listed account (the second call added to the first): handled once, recorded.
+    receiver
+        .handle(
+            &signed(&key_one(), ID_ONE, BODY),
+            BODY.as_bytes(),
+            |_| async {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, std::convert::Infallible>(())
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert_eq!(seen.len(), 1);
+
+    // Another account: `Ok` (200) without the handler, twice, and never in the deduper.
+    let other = body_of_account("someone-else", "tx-other");
+    let headers = signed(&key_one(), ID_ONE, &other);
+    for _ in 0..2 {
+        receiver
+            .handle(&headers, other.as_bytes(), |_| async {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .await
+            .unwrap();
+    }
+    let delivery = receiver.receive(&headers, other.as_bytes()).await.unwrap();
+    let Delivery::OtherAccount(event) = &delivery else {
+        panic!("{delivery:?}");
+    };
+    assert!(delivery.is_other_account() && !delivery.is_duplicate());
+    assert_eq!(
+        event
+            .as_statement_item()
+            .unwrap()
+            .statement_item
+            .id
+            .as_str(),
+        "tx-other"
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert_eq!(seen.len(), 1, "no event of another account in the deduper");
+    assert_eq!(other_seen.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn an_event_of_another_account_never_reaches_the_deduper() {
+    // A deduper that is down answers 503 to anything it is asked: the other account's
+    // event still gets 200, so it never asked.
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .deduper(Down)
+        .accounts(["jar-1"])
+        .build()
+        .unwrap();
+    let delivery = receiver
+        .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
+        .await
+        .unwrap();
+    assert!(delivery.is_other_account(), "{delivery:?}");
+    receiver
+        .handle(
+            &signed(&key_one(), ID_ONE, BODY),
+            BODY.as_bytes(),
+            |_| async { Err::<(), _>("never runs") },
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn accounts_checks_the_signature_first_and_lets_unknown_types_through() {
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .accounts(["jar-1"])
+        .build()
+        .unwrap();
+    // A forged event of another account is still 401: the check comes after the
+    // signature.
+    let other = body_of_account("someone-else", "tx-other");
+    let error = receiver
+        .receive(&signed(&key_one(), ID_ONE, BODY), other.as_bytes())
+        .await
+        .unwrap_err();
+    assert_eq!(status(&error), StatusCode::UNAUTHORIZED);
+    // A type the SDK does not know yet names no account it can read: not checked.
+    let body = r#"{"type":"CardBlocked","data":{"account":"someone-else"}}"#;
+    let delivery = receiver
+        .receive(&signed(&key_one(), ID_ONE, body), body.as_bytes())
+        .await
+        .unwrap();
+    assert!(matches!(delivery, Delivery::New(_)), "{delivery:?}");
+    // An empty `account` is in no set.
+    let empty = body_of_account("", "tx-empty");
+    let delivery = receiver
+        .receive(&signed(&key_one(), ID_ONE, &empty), empty.as_bytes())
+        .await
+        .unwrap();
+    assert!(delivery.is_other_account(), "{delivery:?}");
+}
+
+#[tokio::test]
+async fn an_event_accounts_leaves_out_is_still_relayed_once_and_not_handled() {
+    // The relay decides what is forwarded, `accounts` what the handler gets. A body of
+    // now: relaying turns on the age check.
+    let server = bank(&key_one(), ID_ONE).await;
+    let target = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&target)
+        .await;
+    let others = Arc::new(AtomicUsize::new(0));
+    let seen_others = Arc::clone(&others);
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .relay_accounts([ACCOUNT])
+        .relay_to(
+            target.uri(),
+            monobank_personal::webhook::relay::Filter::default(),
+        )
+        .accounts(["jar-1"])
+        .on_other_account(move |_| {
+            seen_others.fetch_add(1, Ordering::SeqCst);
+        })
+        .build()
+        .unwrap();
+    let now = monobank_personal::Timestamp::now().as_second().to_string();
+    let body = BODY.replace("1554466347", &now);
+    let runs = &AtomicUsize::new(0);
+    for _ in 0..2 {
+        receiver
+            .handle(
+                &signed(&key_one(), ID_ONE, &body),
+                body.as_bytes(),
+                |_| async {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, std::convert::Infallible>(())
+                },
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    assert_eq!(others.load(Ordering::SeqCst), 2);
+    // Relayed once: the relay's own record knows the second delivery.
+    let mut delivered = 0;
+    for _ in 0..500 {
+        delivered = receiver.relay().targets().remove(0).delivered;
+        if delivered > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(delivered, 1);
+    let posts = target.received_requests().await.unwrap();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].body, body.as_bytes());
+}
+
+#[tokio::test]
+async fn a_panicking_on_other_account_hook_keeps_the_answer_200() {
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .accounts(["jar-1"])
+        .on_other_account(|_| panic!("the hook failed"))
+        .build()
+        .unwrap();
+    receiver
+        .handle(
+            &signed(&key_one(), ID_ONE, BODY),
+            BODY.as_bytes(),
+            |_| async { Ok::<_, std::convert::Infallible>(()) },
+        )
+        .await
+        .unwrap();
+}
+
+#[test]
+fn accounts_needs_at_least_one_id_and_no_empty_ones() {
+    let message = |builder: monobank_personal::webhook::ReceiverBuilder| {
+        let Err(Error::InvalidRequest(error)) = builder.build() else {
+            panic!("refused");
+        };
+        error.to_string()
+    };
+    let empty = message(Receiver::builder().accounts(Vec::<String>::new()));
+    assert!(empty.contains("empty"), "{empty}");
+    let blank = message(Receiver::builder().accounts(["jar-1", ""]));
+    assert!(blank.contains("empty"), "{blank}");
+    // Not set: every account. An empty call followed by ids is fine.
+    Receiver::builder().build().unwrap();
+    Receiver::builder()
+        .accounts(Vec::<String>::new())
+        .accounts(["jar-1"])
+        .build()
+        .unwrap();
+    let shown = format!("{:?}", Receiver::builder().accounts(["secret-id"]));
+    assert!(!shown.contains("secret-id"), "{shown}");
+}
+
 #[test]
 fn the_key_comes_from_the_bank_by_default_and_debug_shows_nothing_private() {
     let shown = format!("{:?}", Receiver::new());
@@ -918,6 +1151,41 @@ mod router {
             *rejected.lock().unwrap(),
             vec![StatusCode::UNAUTHORIZED, StatusCode::INTERNAL_SERVER_ERROR]
         );
+    }
+
+    #[tokio::test]
+    async fn the_router_answers_200_to_another_account_without_the_handler() {
+        let server = bank(&key_one(), ID_ONE).await;
+        let handled = Arc::new(AtomicUsize::new(0));
+        let runs = Arc::clone(&handled);
+        let rejected = Arc::new(AtomicUsize::new(0));
+        let seen_rejected = Arc::clone(&rejected);
+        let router = Receiver::builder()
+            .key_client(key_client(&server))
+            .accounts(["jar-1"])
+            .on_rejected(move |_| {
+                seen_rejected.fetch_add(1, Ordering::SeqCst);
+            })
+            .build()
+            .unwrap()
+            .into_router(move |_: WebhookEvent| {
+                let runs = Arc::clone(&runs);
+                async move {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, std::convert::Infallible>(())
+                }
+            });
+        let url = serve(router).await;
+        let answer = http()
+            .post(&url)
+            .headers(signed(&key_one(), ID_ONE, BODY))
+            .body(BODY)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        assert_eq!(handled.load(Ordering::SeqCst), 0);
+        assert_eq!(rejected.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

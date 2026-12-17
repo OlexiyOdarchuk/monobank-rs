@@ -42,6 +42,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | A statement over any period (token) | `Client` | `statement_stream()` |
 | Where the bank sends events (token) | `Client` | `set_webhook()` |
 | Pass the events on to other programs, each with its own filter | `webhook::Receiver` | `relay_to()` (module `webhook::relay`) |
+| Handle only the events of your own accounts or jars | `webhook::Receiver` | `accounts()` |
+
+Serve the webhook at a path with a secret segment: `/webhooks/monobank/personal/<secret>`,
+the secret from `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`, at least 32 characters of
+`A-Z a-z 0-9 - _` (for example `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`).
 
 The bank allows one `client_info` and one statement call per 60 s; `statement_stream`
 waits 60 s between its own calls.

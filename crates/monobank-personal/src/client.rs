@@ -154,7 +154,10 @@ impl Client {
     /// `url` must be `https`: every transaction of the client travels to it. It is
     /// checked like a base URL: absolute, with a host, no user name or password, no
     /// fragment, and plain `http` only to this machine (for local tests). A query is
-    /// allowed. The SDK sends it as you wrote it. Removing the webhook is not offered:
+    /// allowed. The SDK sends it as you wrote it. Serve the webhook at a path with a
+    /// secret segment, such as `/webhooks/monobank/personal/<secret>` (see
+    /// [`webhook`](crate::webhook#the-url)); to change the secret, call this again with
+    /// the new URL. Removing the webhook is not offered:
     /// the spec does not say how, and an empty URL is not confirmed to do it.
     ///
     /// # Errors
@@ -176,7 +179,10 @@ impl Client {
     /// ```no_run
     /// # async fn run() -> monobank_personal::Result<()> {
     /// let client = monobank_personal::Client::new("token");
-    /// client.set_webhook("https://example.com/monobank/s3cret").await?;
+    /// // The secret segment from config: `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`.
+    /// # let secret = "kV2x9Qm4Tz7Lp0Rs8Wn3Yb6Hc1Jd5Fg-";
+    /// let url = format!("https://example.com/webhooks/monobank/personal/{secret}");
+    /// client.set_webhook(&url).await?;
     /// # Ok(())
     /// # }
     /// ```

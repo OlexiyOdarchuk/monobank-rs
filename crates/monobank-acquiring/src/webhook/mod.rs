@@ -2,7 +2,13 @@
 //! status.
 //!
 //! 1. Make a [`Receiver`] with the merchant's [`Client`](crate::Client) when the app
-//!    starts, and serve it at an `https` URL.
+//!    starts, and serve it at an `https` URL with a secret segment that outsiders
+//!    cannot guess: `/webhooks/monobank/acquiring/<secret>`, the secret read from
+//!    `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET` (the name the Laravel packages use). Make
+//!    it at least 32 characters of `A-Z a-z 0-9 - _`, for example with
+//!    `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`, and keep it in the path,
+//!    not the query. To change it, serve the new path too and give the new URL to new
+//!    invoices; keep the old path until the invoices that carry it are final.
 //! 2. Give that URL as `webHookUrl` when you create an invoice
 //!    ([`InvoiceRequest::webhook_url`](crate::invoice::InvoiceRequest::webhook_url)).
 //! 3. At each change of the invoice's status the bank POSTs the invoice, in the form of
@@ -54,7 +60,8 @@
 //!     }
 //!     Ok::<_, std::convert::Infallible>(())
 //! });
-//! let app = axum::Router::new().nest("/monobank/acquiring", webhook);
+//! let secret = std::env::var("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET")?;
+//! let app = axum::Router::new().nest(&format!("/webhooks/monobank/acquiring/{secret}"), webhook);
 //! # let _ = app;
 //! # Ok(())
 //! # }
@@ -92,12 +99,16 @@
 //!     Ok(StatusCode::OK)
 //! }
 //!
+//! # fn run() -> Result<(), std::env::VarError> {
 //! let receiver = Receiver::new(Client::new("merchant token"));
+//! let secret = std::env::var("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET")?;
 //! let app: axum::Router = axum::Router::new()
-//!     .route("/monobank/acquiring", post(monobank))
+//!     .route(&format!("/webhooks/monobank/acquiring/{secret}"), post(monobank))
 //!     .layer(DefaultBodyLimit::max(monobank_acquiring::webhook::DEFAULT_MAX_BODY_BYTES))
 //!     .with_state(receiver);
 //! # let _ = app;
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! # Laravel for Rust
@@ -117,7 +128,9 @@
 //! use monobank_acquiring::webhook::{Receiver, WebhookError};
 //!
 //! pub fn routes(route: &mut Router) {
-//!     route.post("/monobank/acquiring", monobank);
+//!     // The secret segment from config (see step 1 above).
+//!     let secret = std::env::var("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET").unwrap_or_default();
+//!     route.post(&format!("/webhooks/monobank/acquiring/{secret}"), monobank);
 //! }
 //!
 //! async fn monobank(
