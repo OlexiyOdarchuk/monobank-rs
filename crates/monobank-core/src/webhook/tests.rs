@@ -268,6 +268,7 @@ fn statuses() {
             StatusCode::PAYLOAD_TOO_LARGE,
         ),
         (WebhookError::InProgress, StatusCode::SERVICE_UNAVAILABLE),
+        (WebhookError::ShuttingDown, StatusCode::SERVICE_UNAVAILABLE),
         (
             WebhookError::Deduper(Error::Deduper("redis down".into())),
             StatusCode::SERVICE_UNAVAILABLE,
@@ -572,6 +573,38 @@ async fn a_handler_that_outlives_its_lease_does_not_release_the_next_claim() {
             .unwrap()
             .is_duplicate()
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pending_event_handled_later_confirms_or_releases() {
+    let dedup: Arc<dyn Deduper> = Arc::new(MemoryDeduper::new());
+    let runs = AtomicUsize::new(0);
+
+    // Claimed first, handled after other work (a relay queueing it): a failure
+    // releases the claim, so the redelivery is processed.
+    let Delivery::New(pending) = claim(Arc::clone(&dedup), Event(Some("tx1")), LEASE)
+        .await
+        .unwrap()
+    else {
+        panic!("new");
+    };
+    let err = pending.handle(counting(&runs, true)).await.unwrap_err();
+    assert_eq!(err.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let Delivery::New(pending) = claim(Arc::clone(&dedup), Event(Some("tx1")), LEASE)
+        .await
+        .unwrap()
+    else {
+        panic!("released, so new again");
+    };
+    pending.handle(counting(&runs, false)).await.unwrap();
+    assert!(
+        claim(&*dedup, Event(Some("tx1")), LEASE)
+            .await
+            .unwrap()
+            .is_duplicate()
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

@@ -28,8 +28,11 @@ thiserror = { workspace = true }
 base64 = { workspace = true }
 k256 = { workspace = true }
 futures-util = { workspace = true }
-tokio = { workspace = true, features = ["time"] }
+# `rt` and `sync`: the relay's delivery tasks (`webhook::relay`), the one place the SDK
+# runs work in the background.
+tokio = { workspace = true, features = ["time", "rt", "sync"] }
 http = { workspace = true }
+tracing = { workspace = true }
 axum = { workspace = true, optional = true }
 
 [dev-dependencies]

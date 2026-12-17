@@ -1,0 +1,605 @@
+//! The webhook relay: passing the bank's verified events on to other programs, and
+//! registering a receiver with a relay instead of with the bank (protocol `relay/1`,
+//! the same as go-monobank-sdk's relay).
+//!
+//! monobank keeps one webhook URL per personal token, and people run more than one
+//! program on one account. A [`Receiver`](super::Receiver) with relay targets forwards
+//! each new event it verified to other URLs, each with its own [`Filter`]:
+//!
+//! ```no_run
+//! use std::time::Duration;
+//!
+//! use monobank_personal::webhook::relay::{Direction, Filter};
+//! use monobank_personal::webhook::{Receiver, WebhookEvent};
+//!
+//! # async fn run() -> monobank_personal::Result<()> {
+//! let receiver = Receiver::builder()
+//!     // Money in, to the budget app.
+//!     .relay_to(
+//!         "https://budget.example/mono",
+//!         Filter::default().direction(Direction::Credit),
+//!     )
+//!     // Spending over 1000 UAH, to a notifier, chosen in code.
+//!     .relay_to_with("https://notifier.example/hook", |event| {
+//!         event.statement_item.amount <= -1000_00
+//!     })
+//!     .build()?;
+//!
+//! // In the webhook's POST handler, as without a relay: the event is queued for the
+//! // targets, then your handler runs.
+//! # let (headers, body) = (monobank_personal::webhook::HeaderMap::new(), Vec::<u8>::new());
+//! receiver
+//!     .handle(&headers, &body, |event: WebhookEvent| async move {
+//!         let _ = event;
+//!         Ok::<_, std::convert::Infallible>(())
+//!     })
+//!     .await
+//!     .ok();
+//!
+//! // When the app stops: no more events, and the queued deliveries get 10 s.
+//! receiver.relay().shutdown(Duration::from_secs(10)).await;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # What a target gets
+//!
+//! The bank's request **as it came**: the body byte for byte, with the bank's `X-Sign`
+//! and `X-Key-Id`, so every target checks the event against the bank's own key, exactly
+//! as if the bank had sent it, and any receiver that checks the bank's signature works
+//! as a target unchanged. The relay cannot forge or change an event. It adds
+//! `X-Mono-Relay-Hops` ([`HOPS_HEADER`]), `Content-Type: application/json` and
+//! `User-Agent: monobank-relay/<version>`. A target that receives through a relay must
+//! still fetch the bank's key from `https://api.monobank.ua`, never from the relay,
+//! which is what [`Receiver`](super::Receiver) does whatever its [`Source`].
+//!
+//! The targets see the personal data in the events their filter lets through: say so
+//! to whoever runs them.
+//!
+//! # Delivery
+//!
+//! - A POST with a 5 s timeout ([`DELIVERY_TIMEOUT`]) for the connection, TLS and the
+//!   status line; the answer's body is read up to 4 KiB and dropped.
+//! - `2xx` is delivered. A network error, a timeout, `408`, `429` or `5xx` is tried
+//!   again: each event has its own schedule, the second attempt 60 s after the first
+//!   ended and the third 600 s after the second ([`RETRY_DELAYS`], the bank's own
+//!   timing). Any other answer, or a third failure, drops the event for that target
+//!   (a `warn` event names the host only).
+//! - At most 4 deliveries in flight per target ([`MAX_IN_FLIGHT`]), in no particular
+//!   order (the bank promises none either), and at most 1024 waiting
+//!   ([`MAX_QUEUED`]); past that the oldest is dropped.
+//! - Redirects are never followed, and the proxies of the environment (`HTTP_PROXY`,
+//!   `HTTPS_PROXY`) are never used.
+//! - Targets are trusted (they are in your code): any address, `https`, or plain `http`
+//!   to this machine or with
+//!   [`allow_insecure_relay_targets`](super::ReceiverBuilder::allow_insecure_relay_targets)
+//!   (a container network like `http://budget:8080/hook`).
+//!
+//! The queue is in memory: deliveries not sent when the process stops are lost.
+//!
+//! # Background work
+//!
+//! The rest of the SDK starts no tasks. A relay does: each target has one task that
+//! sends its deliveries, started on the tokio runtime the receiver is called from by
+//! the first event for it (and again if that runtime has gone away). Stop them with
+//! [`Relay::shutdown`]: the receiver then answers every delivery 503
+//! ([`WebhookError::ShuttingDown`](super::WebhookError::ShuttingDown)), so the bank
+//! delivers again later, and the queued deliveries get until the timeout.
+//!
+//! # Events relayed once
+//!
+//! - Forged events, duplicates, and the bank's validation GET are never relayed.
+//! - If your handler fails, the receiver releases the event so the bank's redelivery
+//!   runs it again; that redelivery is not relayed again. The relay keeps its own
+//!   record of events it queued, with the same key as the receiver's deduper prefixed
+//!   with `relay|`, in a [`Deduper`](super::Deduper)
+//!   ([`relay_record`](super::ReceiverBuilder::relay_record); a
+//!   [`MemoryDeduper`](super::MemoryDeduper) unless you give one).
+//! - With relay targets, or registered with a relay, the receiver ignores events whose
+//!   `statementItem.time` is older than [`max_event_age`](super::ReceiverBuilder::max_event_age)
+//!   (24 h): answered 200, not processed, not relayed. So someone who captured a signed
+//!   event cannot replay it after the deduper has forgotten it. Keep your deduper's and
+//!   the relay record's confirmed keys at least that long; the in-memory ones are
+//!   bounded by count, not time, so in production give persistent ones.
+//! - `X-Mono-Relay-Hops` counts the relays an event went through: absent is 0, and a
+//!   relay sends the value it got plus 1. A malformed value, or one of
+//!   [`MAX_HOPS`] (4) or more, means the event is processed here and not relayed, so
+//!   relays pointed at each other cannot loop.
+//!
+//! # Registering with a relay
+//!
+//! A receiver whose [`Source`] is [`Source::Relay`] registers with the relay's API
+//! instead of with the bank ([`Receiver::register`](super::Receiver::register)): the
+//! same `POST /personal/webhook`, with its relay key in `X-Token`. The relay validates
+//! the URL with a GET, as the bank does.
+
+mod deliver;
+mod filter;
+#[cfg(test)]
+mod tests;
+
+use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use http::{HeaderMap, HeaderValue};
+use monobank_core::reqwest::Url;
+use monobank_core::webhook::{DedupKey, Deduper, Delivery, WebhookError, claim};
+use monobank_core::{Error, InvalidRequest, Result, Secret, ensure_secure_url};
+use tokio::runtime::Handle;
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+pub use filter::{Direction, Filter, FilterError};
+
+pub(crate) use self::deliver::Sender;
+use super::{StatementEvent, WebhookEvent};
+use crate::client::Client;
+
+/// The header that counts the relays an event went through: `X-Mono-Relay-Hops`.
+pub const HOPS_HEADER: &str = "x-mono-relay-hops";
+
+/// The hop limit: an event that has been through this many relays is processed but
+/// not relayed again.
+pub const MAX_HOPS: u32 = 4;
+
+/// How old an event may be before a receiver with relay targets, or registered with a
+/// relay, ignores it: 24 h. See [`max_event_age`](super::ReceiverBuilder::max_event_age).
+pub const DEFAULT_MAX_EVENT_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The longest a target has to accept a connection, finish TLS and send its status
+/// line: 5 s, as the bank gives its webhooks.
+pub const DELIVERY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// When a failed delivery is tried again: the second attempt 60 s after the first one
+/// ended, the third 600 s after the second. Then the event is dropped for the target.
+pub const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(60), Duration::from_secs(600)];
+
+/// Deliveries to one target at the same time.
+pub const MAX_IN_FLIGHT: usize = 4;
+
+/// Deliveries waiting for one target (new ones and retries); past it the oldest is
+/// dropped.
+pub const MAX_QUEUED: usize = 1024;
+
+/// The `User-Agent` of deliveries: `monobank-relay/<version>`.
+const RELAY_USER_AGENT: &str = concat!("monobank-relay/", env!("CARGO_PKG_VERSION"));
+
+/// Where a [`Receiver`](super::Receiver) registers its URL with
+/// [`register`](super::Receiver::register).
+///
+/// Registering with a relay differs from registering with the bank only by the address
+/// and the credential. Either way the receiver checks events with the bank's key from
+/// `https://api.monobank.ua` (its [`key_client`](super::ReceiverBuilder::key_client)),
+/// never with anything the source serves.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum Source {
+    /// The bank: `POST /personal/webhook` with this client and its account token.
+    Bank(Client),
+    /// A relay: `POST /personal/webhook` at the relay's API base URL, with a relay key
+    /// it issued (or the account token) in `X-Token`.
+    Relay {
+        /// The relay's API base URL, such as `https://relay-api.example`: the
+        /// bank-compatible endpoints are at the root of its host. `https`, or plain
+        /// `http` to this machine.
+        api_url: String,
+        /// The relay key (`mrk_...`) or the account token.
+        key: Secret,
+    },
+}
+
+/// What [`Source`] became when the receiver was built: the client that registers.
+#[derive(Debug, Clone)]
+pub(crate) struct Registration {
+    pub(crate) client: Client,
+    pub(crate) to_relay: bool,
+}
+
+impl Source {
+    pub(crate) fn into_registration(self) -> Result<Registration> {
+        match self {
+            Self::Bank(client) => Ok(Registration {
+                client,
+                to_relay: false,
+            }),
+            Self::Relay { api_url, key } => Ok(Registration {
+                client: Client::builder(key).base_url(api_url).build()?,
+                to_relay: true,
+            }),
+        }
+    }
+}
+
+/// Which events a static target gets.
+#[derive(Clone)]
+pub(crate) enum Rule {
+    Filter(Filter),
+    Predicate(Arc<dyn Fn(&StatementEvent) -> bool + Send + Sync>),
+}
+
+impl Rule {
+    fn wants(&self, event: &WebhookEvent) -> bool {
+        match self {
+            Self::Filter(filter) => filter.matches(event),
+            // A code predicate reads transactions; other types go only to empty filters.
+            Self::Predicate(wants) => event.as_statement_item().is_some_and(|e| wants(e)),
+        }
+    }
+}
+
+/// A target's URL. `Debug` shows only the scheme, host and port: the path and the query
+/// of a webhook URL are often its secret.
+#[derive(Clone)]
+pub(crate) struct TargetUrl(Url);
+
+impl TargetUrl {
+    /// Checks a static target's URL: absolute, with a host, no user name or password, no
+    /// fragment; `https`, or `http` to this machine or when `allow_insecure`.
+    pub(crate) fn parse(url: &str, allow_insecure: bool) -> Result<Self> {
+        let parsed = Url::parse(url).map_err(|_| invalid("a relay target is not a valid URL"))?;
+        if parsed.host_str().is_none_or(str::is_empty) {
+            return Err(invalid("a relay target has no host"));
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(invalid(
+                "a relay target must not carry a user name or password",
+            ));
+        }
+        if parsed.fragment().is_some() {
+            return Err(invalid("a relay target must not have a fragment"));
+        }
+        ensure_secure_url(&parsed, allow_insecure)?;
+        Ok(Self(parsed))
+    }
+
+    fn host(&self) -> &str {
+        self.0.host_str().unwrap_or("")
+    }
+}
+
+impl fmt::Debug for TargetUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/***", self.0.origin().ascii_serialization())
+    }
+}
+
+/// One event to forward, shared by the targets that get it.
+pub(crate) struct Forward {
+    body: Vec<u8>,
+    x_sign: HeaderValue,
+    x_key_id: Option<HeaderValue>,
+    /// The value of `X-Mono-Relay-Hops` to send: what came in plus one.
+    hops: u32,
+}
+
+/// A delivery of one event to one target.
+struct Job {
+    forward: Arc<Forward>,
+    /// Attempts made so far.
+    attempts: u8,
+    not_before: Instant,
+}
+
+#[derive(Default)]
+struct TargetState {
+    waiting: VecDeque<Job>,
+    in_flight: usize,
+    delivered: u64,
+    dropped: u64,
+    worker: Option<JoinHandle<()>>,
+}
+
+/// A static target with its queue.
+pub(crate) struct Target {
+    url: TargetUrl,
+    rule: Rule,
+    state: Mutex<TargetState>,
+    /// Wakes the target's task: a new delivery, or shutdown.
+    wake: Notify,
+}
+
+impl Target {
+    pub(crate) fn new(url: TargetUrl, rule: Rule) -> Self {
+        Self {
+            url,
+            rule,
+            state: Mutex::new(TargetState::default()),
+            wake: Notify::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, TargetState> {
+        // Nothing panics while the lock is held; if something ever did, the counters
+        // are still usable.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Queues a job, dropping the oldest waiting one when the queue is full.
+    fn push(&self, state: &mut TargetState, job: Job) {
+        if state.waiting.len() >= MAX_QUEUED && state.waiting.pop_front().is_some() {
+            state.dropped += 1;
+            tracing::warn!(
+                host = self.url.host(),
+                "monobank relay: the queue of a target is full; its oldest delivery was dropped"
+            );
+        }
+        state.waiting.push_back(job);
+    }
+}
+
+impl fmt::Debug for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let rule = match &self.rule {
+            Rule::Filter(filter) => format!("{filter:?}"),
+            Rule::Predicate(_) => "<code>".to_owned(),
+        };
+        f.debug_struct("Target")
+            .field("url", &self.url)
+            .field("rule", &rule)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How one relay target is doing, from [`Relay::targets`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TargetStatus {
+    /// The target's host (never its path or query, which may be secret).
+    pub host: String,
+    /// Deliveries waiting: new ones and retries not due yet.
+    pub queued: usize,
+    /// Deliveries being sent now (at most [`MAX_IN_FLIGHT`]).
+    pub in_flight: usize,
+    /// Events the target accepted with `2xx` since the receiver was built.
+    pub delivered: u64,
+    /// Events dropped for the target: failed three times, refused with an answer that
+    /// is not retried, pushed out of a full queue, or not sent by
+    /// [`shutdown`](Relay::shutdown) in time.
+    pub dropped: u64,
+}
+
+/// The relay of a [`Receiver`](super::Receiver): its targets, their queues, and
+/// [`shutdown`](Self::shutdown). Get it with
+/// [`Receiver::relay`](super::Receiver::relay).
+///
+/// `Debug` shows each target's scheme, host and port, never its path or query.
+pub struct Relay {
+    targets: Vec<Arc<Target>>,
+    /// `None` only without targets.
+    sender: Option<Sender>,
+    /// Set once by `shutdown`; read on every delivery and by the target tasks.
+    stopping: Arc<AtomicBool>,
+    record: Arc<dyn Deduper>,
+}
+
+impl fmt::Debug for Relay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Relay")
+            .field("targets", &self.targets)
+            .field("shutting_down", &self.is_shutting_down())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Relay {
+    pub(crate) fn new(
+        targets: Vec<Target>,
+        sender: Option<Sender>,
+        record: Arc<dyn Deduper>,
+    ) -> Self {
+        Self {
+            targets: targets.into_iter().map(Arc::new).collect(),
+            sender,
+            stopping: Arc::new(AtomicBool::new(false)),
+            record,
+        }
+    }
+
+    /// Whether the relay has any targets.
+    pub(crate) fn has_targets(&self) -> bool {
+        !self.targets.is_empty()
+    }
+
+    /// Whether [`shutdown`](Self::shutdown) has been called: the receiver then answers
+    /// every delivery 503.
+    #[must_use]
+    pub fn is_shutting_down(&self) -> bool {
+        // SeqCst: a plain flag, and the target tasks are also woken through `Notify`
+        // after it is set; nothing else is published through it.
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// How each target is doing, in the order the targets were added.
+    #[must_use]
+    pub fn targets(&self) -> Vec<TargetStatus> {
+        self.targets
+            .iter()
+            .map(|target| {
+                let state = target.lock();
+                TargetStatus {
+                    host: target.url.host().to_owned(),
+                    queued: state.waiting.len(),
+                    in_flight: state.in_flight,
+                    delivered: state.delivered,
+                    dropped: state.dropped,
+                }
+            })
+            .collect()
+    }
+
+    /// Stops the relay: the receiver answers every delivery from now on with 503
+    /// ([`WebhookError::ShuttingDown`]), so the bank delivers it again later (to the
+    /// next instance of your app), and the deliveries already queued get up to
+    /// `timeout` to be sent. What is not sent by then is dropped (counted in
+    /// [`TargetStatus::dropped`], with a `warn` event per target). Retries due after
+    /// the timeout are not hurried: they are dropped too.
+    ///
+    /// Call it when your app stops, before the tokio runtime goes away. Calling it
+    /// again only waits again. A receiver without relay targets stops accepting
+    /// events too.
+    pub async fn shutdown(&self, timeout: Duration) {
+        self.stopping.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + timeout;
+        let workers: Vec<_> = self
+            .targets
+            .iter()
+            .map(|target| {
+                target.wake.notify_one();
+                target.lock().worker.take()
+            })
+            .collect();
+        for (target, worker) in self.targets.iter().zip(workers) {
+            if let Some(mut worker) = worker
+                && tokio::time::timeout_at(deadline, &mut worker)
+                    .await
+                    .is_err()
+            {
+                worker.abort();
+            }
+            // Whatever is left was not sent: the task ran out of time, or its runtime
+            // went away before it could.
+            let mut state = target.lock();
+            let lost = state.waiting.len() + state.in_flight;
+            state.waiting.clear();
+            state.in_flight = 0;
+            if lost > 0 {
+                state.dropped += u64::try_from(lost).unwrap_or(u64::MAX);
+                tracing::warn!(
+                    host = target.url.host(),
+                    lost,
+                    "monobank relay: deliveries not sent before the shutdown timeout were dropped"
+                );
+            }
+        }
+    }
+
+    /// Queues `event` for every target that wants it, once per event: what a receiver
+    /// does with a new event before its handler runs.
+    ///
+    /// `headers` and `body` are the bank's request, already verified.
+    pub(crate) async fn relay(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        event: &WebhookEvent,
+        lease: Duration,
+    ) -> std::result::Result<(), WebhookError> {
+        if self.targets.is_empty() {
+            return Ok(());
+        }
+        let Some(hops) = incoming_hops(headers).filter(|&hops| hops < MAX_HOPS) else {
+            tracing::debug!(
+                "monobank relay: an event at the hop limit, or with a malformed hop count, \
+                 was processed but not relayed"
+            );
+            return Ok(());
+        };
+        let targets: Vec<&Arc<Target>> = self
+            .targets
+            .iter()
+            .filter(|target| target.rule.wants(event))
+            .collect();
+        if targets.is_empty() {
+            return Ok(());
+        }
+        // The receiver checked the signature, so `X-Sign` is there.
+        let Some(x_sign) = headers.get("x-sign").cloned() else {
+            return Ok(());
+        };
+        let runtime = Handle::try_current().map_err(|_| WebhookError::handler(NoRuntime))?;
+        if self.is_shutting_down() {
+            return Err(WebhookError::ShuttingDown);
+        }
+        // Recorded so that a redelivery after a failed handler is not relayed again.
+        let record = match claim(&*self.record, Relayed(event), lease).await {
+            Ok(Delivery::New(record)) => record,
+            // Relayed already, or being relayed by another delivery right now.
+            Ok(Delivery::Duplicate) | Err(WebhookError::InProgress) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let forward = Arc::new(Forward {
+            body: body.to_vec(),
+            x_sign,
+            x_key_id: headers.get("x-key-id").cloned(),
+            hops: hops + 1,
+        });
+        for target in targets {
+            self.enqueue(target, &forward, &runtime);
+        }
+        record.confirm().await;
+        Ok(())
+    }
+
+    fn enqueue(&self, target: &Arc<Target>, forward: &Arc<Forward>, runtime: &Handle) {
+        let Some(sender) = &self.sender else {
+            return;
+        };
+        let job = Job {
+            forward: Arc::clone(forward),
+            attempts: 0,
+            not_before: Instant::now(),
+        };
+        let mut state = target.lock();
+        target.push(&mut state, job);
+        // A task whose runtime went away (or that ended) is started again.
+        if state.worker.as_ref().is_none_or(JoinHandle::is_finished) {
+            state.worker = Some(runtime.spawn(deliver::run(
+                Arc::clone(target),
+                sender.clone(),
+                Arc::clone(&self.stopping),
+            )));
+        }
+        drop(state);
+        target.wake.notify_one();
+    }
+}
+
+/// The relay's record key of an event: the receiver's dedup key prefixed with
+/// `relay|`, so one store can hold both.
+struct Relayed<'a>(&'a WebhookEvent);
+
+impl DedupKey for Relayed<'_> {
+    fn dedup_key(&self) -> Option<Cow<'_, str>> {
+        self.0
+            .dedup_key()
+            .map(|key| Cow::Owned(format!("relay|{key}")))
+    }
+}
+
+/// `X-Mono-Relay-Hops` as it came: absent is 0; `None` when it is malformed (not
+/// decimal digits, repeated, too large).
+fn incoming_hops(headers: &HeaderMap) -> Option<u32> {
+    let mut values = headers.get_all(HOPS_HEADER).iter();
+    let Some(value) = values.next() else {
+        return Some(0);
+    };
+    if values.next().is_some() {
+        return None;
+    }
+    let text = value.to_str().ok()?;
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+fn invalid(message: &'static str) -> Error {
+    Error::InvalidRequest(InvalidRequest::new(message))
+}
+
+/// The relay was called outside a tokio runtime, so it cannot start its tasks.
+#[derive(Debug)]
+struct NoRuntime;
+
+impl fmt::Display for NoRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the webhook relay needs a tokio runtime to deliver events")
+    }
+}
+
+impl std::error::Error for NoRuntime {}

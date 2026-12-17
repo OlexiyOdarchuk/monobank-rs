@@ -35,6 +35,12 @@ Rules, whichever framework you use:
   for the exact signatures. Other APIs (acquiring) and other frameworks: look for a `webhook`
   module before you write one, use only what you find there and do not invent an API; if there is
   none, say so and build the receiver by hand from `monobank::webhook` and the rules above.
+- Several programs on one account (the bank keeps one webhook URL per token): do not share the
+  token. Add relay targets to the personal receiver: `ReceiverBuilder::relay_to` with a `Filter`,
+  or `relay_to_with` with a function (`monobank::personal::webhook::relay`). Targets get the
+  bank's request byte for byte and check its signature themselves; call `Relay::shutdown` when the
+  app stops. A program can register with a relay instead of the bank: `Source::Relay` and
+  `Receiver::register`.
 - A receiver must read the bank's public key (and refresh it when `X-Key-Id` changes, at most once
   per 30 s, so forged requests cannot make you call the bank), check the signature over the exact
   body bytes, limit the body size, and record handled events. In-memory records are lost on

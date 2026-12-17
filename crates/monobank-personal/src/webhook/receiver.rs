@@ -5,15 +5,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http::HeaderMap;
+use jiff::{SignedDuration, Timestamp};
 use k256::ecdsa::VerifyingKey;
 use monobank_core::webhook::{
     BankKey, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL, Deduper,
     Delivery, KeyCache, KeyUnavailable, MemoryDeduper, Pending, WebhookError, check_body_size,
-    check_lease, claim, handle_with,
+    check_lease, claim,
 };
-use monobank_core::{InvalidRequest, Result, SignatureError};
+use monobank_core::{Error, InvalidRequest, Result, SignatureError};
 
-use super::event::{WebhookEvent, parse};
+use super::event::{StatementEvent, WebhookEvent, parse};
+use super::relay::{
+    DEFAULT_MAX_EVENT_AGE, Filter, Registration, Relay, Rule, Sender, Source, Target, TargetUrl,
+};
 use super::verify::XSign;
 use crate::public::PublicClient;
 use crate::server_key::ServerKey;
@@ -76,6 +80,7 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 ///
 /// | Step | Fails with | Status |
 /// |---|---|---|
+/// | The receiver is not shut down ([`Relay::shutdown`]) | [`WebhookError::ShuttingDown`] | 503 |
 /// | The body is at most [`max_body_bytes`](ReceiverBuilder::max_body_bytes) | [`WebhookError::TooLarge`] | 413 |
 /// | `X-Sign` is there and is a signature | [`WebhookError::Signature`] | 401 |
 /// | The bank's key, fetched with `GET /bank/sync` the first time and again when `X-Key-Id` names another key | [`WebhookError::KeyUnavailable`] | 503 |
@@ -83,7 +88,14 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// | The body is an event | [`WebhookError::InvalidBody`] | 400 |
 /// | No other delivery of the event is being processed ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
 /// | The deduper's store answers | [`WebhookError::Deduper`] | 503 |
+/// | With [relay targets](ReceiverBuilder::relay_to): the event is queued for them (its record in the relay's deduper answers; a tokio runtime is there) | [`WebhookError::Deduper`], [`WebhookError::Handler`] | 503, 500 |
 /// | Your handler (in `handle`) | [`WebhookError::Handler`] | 500 |
+///
+/// With relay targets or a relay [`source`](ReceiverBuilder::source), an event older
+/// than [`max_event_age`](ReceiverBuilder::max_event_age) (24 h) is answered 200
+/// without being processed or relayed (`handle` returns `Ok`, `receive`
+/// [`Delivery::Duplicate`]). See [`relay`](super::relay) for passing events on to other
+/// programs.
 ///
 /// The key: anyone can POST to the URL and name any key id, so the receiver fetches
 /// the key at most once per 30 s ([`min_key_refresh_interval`](ReceiverBuilder::min_key_refresh_interval)),
@@ -162,6 +174,10 @@ struct Inner {
     lease: Duration,
     max_body: usize,
     key_timeout: Duration,
+    relay: Relay,
+    /// Events older than this are ignored; `None`: no age check.
+    max_event_age: Option<Duration>,
+    source: Option<Registration>,
 }
 
 impl Default for Receiver {
@@ -178,6 +194,9 @@ impl fmt::Debug for Receiver {
             .field("dedup_lease", &self.inner.lease)
             .field("max_body_bytes", &self.inner.max_body)
             .field("key_timeout", &self.inner.key_timeout)
+            .field("relay", &self.inner.relay)
+            .field("max_event_age", &self.inner.max_event_age)
+            .field("source", &self.inner.source.as_ref().map(|s| s.to_relay))
             .finish_non_exhaustive()
     }
 }
@@ -188,7 +207,11 @@ impl Receiver {
     /// first delivery.
     #[must_use]
     pub fn new() -> Self {
-        Self::from_builder(Self::builder())
+        Self::from_builder(
+            Self::builder(),
+            Relay::new(Vec::new(), None, memory()),
+            None,
+        )
     }
 
     /// A builder to change the defaults: the deduper and its lease, the body limit, the
@@ -216,10 +239,21 @@ impl Receiver {
             max_body: DEFAULT_MAX_BODY_BYTES,
             min_refresh: DEFAULT_MIN_REFRESH_INTERVAL,
             key_timeout: DEFAULT_KEY_TIMEOUT,
+            targets: Vec::new(),
+            allow_insecure_targets: false,
+            relay_record: None,
+            max_event_age: None,
+            source: None,
         }
     }
 
-    fn from_builder(builder: ReceiverBuilder) -> Self {
+    fn from_builder(builder: ReceiverBuilder, relay: Relay, source: Option<Registration>) -> Self {
+        // The age check guards relayed events against replays: on with relay targets
+        // or a relay as the source, or when set explicitly.
+        let max_event_age = builder.max_event_age.or_else(|| {
+            (relay.has_targets() || source.as_ref().is_some_and(|s| s.to_relay))
+                .then_some(DEFAULT_MAX_EVENT_AGE)
+        });
         let key_client = builder.key_client.unwrap_or_default();
         let fetch_client = key_client.clone();
         let keys = KeyCache::new(move || {
@@ -242,6 +276,9 @@ impl Receiver {
                 lease: builder.lease,
                 max_body: builder.max_body,
                 key_timeout: builder.key_timeout,
+                relay,
+                max_event_age,
+                source,
             }),
         }
     }
@@ -308,8 +345,15 @@ impl Receiver {
         Fut: Future<Output = std::result::Result<(), E>>,
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
     {
-        let event = self.verified_event(headers, body).await?;
-        handle_with(&*self.inner.dedup, event, self.inner.lease, handler).await
+        let Some(event) = self.accepted_event(headers, body).await? else {
+            return Ok(());
+        };
+        let Delivery::New(pending) = claim(&*self.inner.dedup, event, self.inner.lease).await?
+        else {
+            return Ok(());
+        };
+        let pending = self.relay_or_release(headers, body, pending).await?;
+        pending.handle(handler).await
     }
 
     /// Checks a delivery and returns its event, for full control over what follows.
@@ -365,14 +409,142 @@ impl Receiver {
         headers: &HeaderMap,
         body: &[u8],
     ) -> std::result::Result<Delivery<Pending<WebhookEvent>>, WebhookError> {
-        let event = self.verified_event(headers, body).await?;
-        claim(Arc::clone(&self.inner.dedup), event, self.inner.lease).await
+        let Some(event) = self.accepted_event(headers, body).await? else {
+            return Ok(Delivery::Duplicate);
+        };
+        match claim(Arc::clone(&self.inner.dedup), event, self.inner.lease).await? {
+            Delivery::New(pending) => Ok(Delivery::New(
+                self.relay_or_release(headers, body, pending).await?,
+            )),
+            Delivery::Duplicate => Ok(Delivery::Duplicate),
+        }
     }
 
     /// The bank's key the receiver holds now, if it has fetched one. Does no I/O.
     #[must_use]
     pub fn cached_key(&self) -> Option<ServerKey> {
         self.inner.keys.cached().map(|key| key.key().clone())
+    }
+
+    /// The relay of this receiver: its targets and [`shutdown`](Relay::shutdown). A
+    /// receiver without targets has one too, with none.
+    #[must_use]
+    pub fn relay(&self) -> &Relay {
+        &self.inner.relay
+    }
+
+    /// Registers `url` as where events go, with the receiver's
+    /// [`source`](ReceiverBuilder::source): the bank, or a relay.
+    ///
+    /// `POST /personal/webhook` with `{"webHookUrl": url}`, at the bank
+    /// ([`Source::Bank`], as [`Client::set_webhook`](crate::Client::set_webhook) does)
+    /// or at the relay's API base URL with the relay key ([`Source::Relay`]).
+    /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Kliyentski-personalni-dani/paths/~1personal~1webhook/post).
+    /// Either one first sends a GET to `url`, which must answer 200. The bank's key
+    /// that checks the events comes from the bank whichever the source is.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`]: no source was set, or `url` is not an absolute
+    ///   `https` URL (plain `http` only to this machine); nothing is sent.
+    /// - The errors of [`Client::set_webhook`](crate::Client::set_webhook): the bank or
+    ///   the relay refused (a relay answers the protocol's `errCode`s, such as `403
+    ///   FORBIDDEN` for a key it does not accept), no answer, and so on.
+    #[doc(alias = "/personal/webhook")]
+    pub async fn register(&self, url: &str) -> Result<()> {
+        self.registration()?.client.set_webhook(url).await
+    }
+
+    /// Registers `url` with a relay, asking only for the events that pass `filter`:
+    /// [`register`](Self::register) with the protocol's `"filter"` field. The relay
+    /// narrows it further by the scope of the key; a filter outside that scope is
+    /// refused (`403 OUT_OF_SCOPE`). Registering the same URL again without a filter
+    /// keeps the filter it has.
+    ///
+    /// # Errors
+    ///
+    /// As [`register`](Self::register), and [`Error::InvalidRequest`] when the source
+    /// is the bank, which filters nothing, or the filter is out of the protocol's
+    /// ranges.
+    #[doc(alias = "/personal/webhook")]
+    pub async fn register_filtered(&self, url: &str, filter: &Filter) -> Result<()> {
+        let registration = self.registration()?;
+        if !registration.to_relay {
+            return Err(invalid(
+                "only a relay filters webhooks: register with the bank without a filter",
+            ));
+        }
+        filter
+            .check()
+            .map_err(|_| invalid("the relay filter is out of the protocol's ranges"))?;
+        registration
+            .client
+            .set_webhook_filtered(url, Some(filter))
+            .await
+    }
+
+    fn registration(&self) -> Result<&Registration> {
+        self.inner.source.as_ref().ok_or_else(|| {
+            invalid("the receiver has no source to register with: set one with `source`")
+        })
+    }
+
+    /// Everything before the deduper: shutdown, size, signature, parsing, and the age
+    /// check. `None`: an event too old, answered 200 and not processed.
+    async fn accepted_event(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> std::result::Result<Option<WebhookEvent>, WebhookError> {
+        if self.inner.relay.is_shutting_down() {
+            return Err(WebhookError::ShuttingDown);
+        }
+        let event = self.verified_event(headers, body).await?;
+        if self.is_too_old(&event) {
+            tracing::warn!(
+                "monobank: a webhook event older than max_event_age was ignored (a replay, \
+                 or a delivery that took that long)"
+            );
+            return Ok(None);
+        }
+        Ok(Some(event))
+    }
+
+    fn is_too_old(&self, event: &WebhookEvent) -> bool {
+        let (Some(max_age), WebhookEvent::StatementItem(event)) = (self.inner.max_event_age, event)
+        else {
+            return false;
+        };
+        let age = Timestamp::now().duration_since(event.statement_item.time);
+        SignedDuration::try_from(max_age).is_ok_and(|max_age| age > max_age)
+    }
+
+    /// Queues a new event for the relay targets; on failure releases its claim, so the
+    /// bank's redelivery is processed.
+    async fn relay_or_release<D: Deduper>(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        pending: Pending<WebhookEvent, D>,
+    ) -> std::result::Result<Pending<WebhookEvent, D>, WebhookError> {
+        let relayed = self
+            .inner
+            .relay
+            .relay(headers, body, pending.event(), self.inner.lease)
+            .await;
+        match relayed {
+            Ok(()) => Ok(pending),
+            Err(error) => {
+                if let Err(release_error) = pending.release().await {
+                    tracing::warn!(
+                        error = %release_error,
+                        "monobank: the event could not be relayed and its claim could not \
+                         be released; the redelivery will be processed once the lease runs out"
+                    );
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Size, signature and parsing; everything but the deduper.
@@ -434,6 +606,15 @@ impl Receiver {
     }
 }
 
+/// The relay record a receiver keeps unless given one.
+fn memory() -> Arc<dyn Deduper> {
+    Arc::new(MemoryDeduper::new())
+}
+
+fn invalid(message: &'static str) -> Error {
+    Error::InvalidRequest(InvalidRequest::new(message))
+}
+
 /// A header as text: `None` if it is absent or empty.
 fn header<'a>(
     headers: &'a HeaderMap,
@@ -458,6 +639,12 @@ pub struct ReceiverBuilder {
     max_body: usize,
     min_refresh: Duration,
     key_timeout: Duration,
+    /// Static relay targets, checked by `build`.
+    targets: Vec<(String, Rule)>,
+    allow_insecure_targets: bool,
+    relay_record: Option<Arc<dyn Deduper>>,
+    max_event_age: Option<Duration>,
+    source: Option<Source>,
 }
 
 impl fmt::Debug for ReceiverBuilder {
@@ -468,6 +655,10 @@ impl fmt::Debug for ReceiverBuilder {
             .field("max_body_bytes", &self.max_body)
             .field("min_key_refresh_interval", &self.min_refresh)
             .field("key_timeout", &self.key_timeout)
+            .field("relay_targets", &self.targets.len())
+            .field("allow_insecure_relay_targets", &self.allow_insecure_targets)
+            .field("max_event_age", &self.max_event_age)
+            .field("source", &self.source)
             .finish_non_exhaustive()
     }
 }
@@ -553,6 +744,83 @@ impl ReceiverBuilder {
         self
     }
 
+    /// Passes every new event that `filter` lets through on to `url`, byte for byte with
+    /// the bank's signature (see [`relay`](super::relay)). Add as many targets as you
+    /// need; each has its own queue.
+    ///
+    /// `url` must be `https`, or plain `http` to this machine or with
+    /// [`allow_insecure_relay_targets`](Self::allow_insecure_relay_targets); no user name
+    /// or password, no fragment. It is checked by [`build`](Self::build), with the
+    /// filter's ranges. `Debug` never shows its path or query.
+    ///
+    /// Relaying turns on the age check ([`max_event_age`](Self::max_event_age), 24 h).
+    pub fn relay_to(mut self, url: impl Into<String>, filter: Filter) -> Self {
+        self.targets.push((url.into(), Rule::Filter(filter)));
+        self
+    }
+
+    /// Passes every new transaction for which `wants` returns `true` on to `url`: as
+    /// [`relay_to`](Self::relay_to), with a choice made in code instead of a
+    /// [`Filter`]. Events of a `type` other than `StatementItem` are not sent to it.
+    ///
+    /// `wants` runs inside the receiver's call, before your handler: keep it quick and
+    /// do not block in it.
+    pub fn relay_to_with<F>(mut self, url: impl Into<String>, wants: F) -> Self
+    where
+        F: Fn(&StatementEvent) -> bool + Send + Sync + 'static,
+    {
+        self.targets
+            .push((url.into(), Rule::Predicate(Arc::new(wants))));
+        self
+    }
+
+    /// Lets relay targets use plain `http` to other machines, such as
+    /// `http://budget:8080/hook` on a container network. Default: `false`, `http` only
+    /// to this machine. The events then cross that network unencrypted.
+    pub fn allow_insecure_relay_targets(mut self, allow: bool) -> Self {
+        self.allow_insecure_targets = allow;
+        self
+    }
+
+    /// Where the relay records the events it queued, so that the bank's redelivery of
+    /// an event whose handler failed is not relayed again. Default: a
+    /// [`MemoryDeduper`] of the last 10 000 events, lost when the process restarts.
+    ///
+    /// The keys are the receiver's dedup keys prefixed with `relay|`, so this may be
+    /// the same store as the [`deduper`](Self::deduper). Keep its confirmed keys at
+    /// least [`max_event_age`](Self::max_event_age) (Redis `SET key done EX 86400`).
+    pub fn relay_record(mut self, record: impl Deduper + 'static) -> Self {
+        self.relay_record = Some(Arc::new(record));
+        self
+    }
+
+    /// Ignores events whose `statementItem.time` is older than this: answered 200, not
+    /// processed, not relayed. Default: [`DEFAULT_MAX_EVENT_AGE`] (24 h) when the
+    /// receiver has relay targets or a relay [`source`](Self::source), otherwise no
+    /// check. Setting it turns the check on in any case.
+    ///
+    /// Someone who captured a signed event can replay it once the deduper has
+    /// forgotten it; this bounds how old such a replay can be. Keep the deduper's
+    /// confirmed keys at least this long. The bank redelivers within about 11 minutes,
+    /// so its own redeliveries are never this old.
+    pub fn max_event_age(mut self, max_age: Duration) -> Self {
+        self.max_event_age = Some(max_age);
+        self
+    }
+
+    /// Where [`Receiver::register`] registers the receiver's URL: the bank
+    /// ([`Source::Bank`]) or a relay ([`Source::Relay`]). Default: none, and `register`
+    /// returns an error (call [`Client::set_webhook`](crate::Client::set_webhook)
+    /// yourself).
+    ///
+    /// The bank's key is fetched with the [`key_client`](Self::key_client) whatever the
+    /// source is: a relay never supplies it. A relay source turns on the age check
+    /// ([`max_event_age`](Self::max_event_age), 24 h).
+    pub fn source(mut self, source: Source) -> Self {
+        self.source = Some(source);
+        self
+    }
+
     /// Makes the receiver. Does no I/O: the key is fetched by the first delivery.
     ///
     /// # Errors
@@ -564,7 +832,15 @@ impl ReceiverBuilder {
     /// - `dedup_lease` plus [`key_timeout`](Self::key_timeout) is 60 s or more. The
     ///   claim is made after the key, which can take up to `key_timeout`, and must end
     ///   before the bank's redelivery 60 s after the first delivery.
-    pub fn build(self) -> Result<Receiver> {
+    /// - a relay target's URL is not valid (see [`relay_to`](Self::relay_to)), or its
+    ///   filter is out of the protocol's ranges;
+    /// - a [`Source::Relay`] whose `api_url` is not a valid base URL.
+    ///
+    /// [`Error::InsecureUrl`](monobank_core::Error::InsecureUrl) for a target or relay
+    /// source with plain `http` to another machine, and
+    /// [`Error::Transport`](monobank_core::Error::Transport) if the HTTP client of the
+    /// relay could not be built (the TLS library did not start).
+    pub fn build(mut self) -> Result<Receiver> {
         check_lease(self.lease)?;
         if self.lease.saturating_add(self.key_timeout) >= BANK_REDELIVERY {
             return Err(InvalidRequest::new(
@@ -574,7 +850,31 @@ impl ReceiverBuilder {
             )
             .into());
         }
-        Ok(Receiver::from_builder(self))
+        let mut targets = Vec::with_capacity(self.targets.len());
+        for (url, rule) in std::mem::take(&mut self.targets) {
+            if let Rule::Filter(filter) = &rule {
+                filter.check().map_err(|_| {
+                    invalid("a relay target's filter is out of the protocol's ranges")
+                })?;
+            }
+            targets.push(Target::new(
+                TargetUrl::parse(&url, self.allow_insecure_targets)?,
+                rule,
+            ));
+        }
+        let sender = if targets.is_empty() {
+            None
+        } else {
+            Some(Sender::http()?)
+        };
+        let record = self.relay_record.take().unwrap_or_else(memory);
+        let relay = Relay::new(targets, sender, record);
+        let source = self
+            .source
+            .take()
+            .map(Source::into_registration)
+            .transpose()?;
+        Ok(Receiver::from_builder(self, relay, source))
     }
 }
 

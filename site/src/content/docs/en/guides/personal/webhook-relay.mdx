@@ -1,0 +1,88 @@
+---
+title: "One monobank webhook for several programs: the relay"
+description: "Pass a monobank personal webhook on to several programs in Rust, each with its own filter, without sharing the token: byte-exact forwarding, retries, replays and shutdown."
+sidebar:
+  order: 5
+  label: "One webhook, several programs"
+counterpart: guides/personal/webhook-relay
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** monobank keeps one webhook URL per personal token, but you run more than one
+program on the account: a budget app, a notifier for the family, a dashboard. Giving each
+of them the token is worse than it looks: the token reads the whole statement at any time,
+while most of them only need new events, often only some of them.
+
+The webhook receiver can pass every event it verified on to other URLs, each with its own
+filter. This is the relay of protocol `relay/1`, the same as in go-monobank-sdk.
+
+## Add targets
+
+<Example example="monobank/webhook_relay#targets" />
+
+A `Filter` has the fields of the protocol: `accounts`, `direction`, `minAmount` and
+`maxAmount` (the absolute amount in minor units), `currencyCodes`, `mcc` (codes and
+`[from, to]` ranges), `categories` (names of the MCC table, such as `Groceries`) and
+`hold`. Values of one field are alternatives; the fields you set must all match.
+`relay_to_with` takes a function instead, for a choice a filter cannot express.
+
+Targets are in your code, so they are trusted: `https`, plain `http` to this machine, or
+any `http` with `allow_insecure_relay_targets(true)` (a container network). `build()`
+checks each URL and filter.
+
+## Handle the webhook as before
+
+<Example example="monobank/webhook_relay#handle" />
+
+For each new event the receiver queues a delivery for every target whose filter matches,
+then runs your closure. The bank's answer never waits for the targets.
+
+What a target gets is the bank's request **as it came**: the body byte for byte, with the
+bank's `X-Sign` and `X-Key-Id`. The target checks the signature with the bank's own key,
+exactly as if the bank had sent it, so any receiver that checks the signature works as a
+target unchanged, and the relay cannot forge or change an event. It adds
+`X-Mono-Relay-Hops`, which stops relays pointed at each other from looping (at 4).
+
+## Retries, limits and replays
+
+| What | What happens |
+|---|---|
+| A target answers `2xx` | Delivered. |
+| Network error, timeout (5 s), `408`, `429`, `5xx` | Tried again 60 s after, then 600 s after that, then dropped for that target. |
+| Any other answer, including a redirect | Dropped for that target, not followed. |
+| More than 4 deliveries to one target at once | The rest wait; at most 1024 wait, then the oldest is dropped. |
+| Your closure fails | The bank delivers again and the closure runs again; the event is **not** sent to the targets a second time. |
+| An event older than 24 h comes in (a replay) | Answered 200, not processed, not relayed (`max_event_age`). |
+| Forged or duplicate events | Never relayed. |
+
+Proxies from the environment (`HTTP_PROXY`, `HTTPS_PROXY`) are never used. Dropped
+deliveries are logged with the host only, never the path, which is often the target's
+secret.
+
+The queue is in memory. Keep the record of relayed events and your deduper in a
+persistent store in production (`relay_record`, `deduper`), with confirmed keys kept at
+least 24 h.
+
+## Stop cleanly
+
+<Example example="monobank/webhook_relay#shutdown" />
+
+This is the one place the SDK runs work in the background: one task per target, on your
+tokio runtime. `shutdown` stops it: the receiver answers `503` from then on, so the bank
+delivers again later, and the queued deliveries get until the timeout.
+
+## Register with a relay instead of the bank
+
+<Example example="monobank/webhook_relay#source" />
+
+Registering with a relay is the bank's own request, `POST /personal/webhook`, sent to the
+relay's API with the key it issued. The receiver still fetches the bank's key from
+`api.monobank.ua`, never from the relay. Running a relay that issues keys to other
+programs over HTTP is the next step of the relay and is not in the SDK yet.
+
+## Personal data
+
+The targets see the transactions their filter lets through: the amounts, the
+descriptions (often a person's name) and the comments. Relay only what each program
+needs, and tell whoever runs a target what it receives.

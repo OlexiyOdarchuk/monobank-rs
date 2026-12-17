@@ -15,6 +15,7 @@ use crate::client_info::{AccountId, ClientInfo};
 use crate::pages::{self, MAX_WINDOW_SECONDS, ROUTE};
 use crate::public::API_BASE_URL;
 use crate::statement::StatementItem;
+use crate::webhook::relay::Filter;
 
 /// How long [`Client::statement_stream`] waits between its own calls by default: the
 /// bank allows one statement call per 60 s.
@@ -182,13 +183,29 @@ impl Client {
     #[doc(alias = "/personal/webhook")]
     #[doc(alias = "webHookUrl")]
     pub async fn set_webhook(&self, url: &str) -> Result<()> {
+        self.set_webhook_filtered(url, None).await
+    }
+
+    /// `set_webhook` with the relay protocol's optional `filter` field, for registering
+    /// with a relay (`webhook::Receiver::register_filtered`).
+    pub(crate) async fn set_webhook_filtered(
+        &self,
+        url: &str,
+        filter: Option<&Filter>,
+    ) -> Result<()> {
         check_webhook_url(url)?;
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Body<'a> {
             web_hook_url: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            filter: Option<&'a Filter>,
         }
-        let request = ApiRequest::post("/personal/webhook").json(&Body { web_hook_url: url })?;
+        let body = Body {
+            web_hook_url: url,
+            filter,
+        };
+        let request = ApiRequest::post("/personal/webhook").json(&body)?;
         self.transport.execute_bytes(request, &self.auth).await?;
         Ok(())
     }

@@ -318,7 +318,8 @@ For targets registered over HTTP and adopted targets, and for their validation `
   name. No redirects, no environment proxies.
 
 Static targets from code are trusted: any address, and plain `http` when the code says
-`.allow_insecure()` (docker-compose networks like `http://budget:8080/hook`). An
+so (Rust: `.allow_insecure_relay_targets(true)`; docker-compose networks like
+`http://budget:8080/hook`). An
 operator switch can let the account and admin register private addresses over HTTP.
 
 ## Behaviour
@@ -484,7 +485,8 @@ let receiver = Receiver::builder()
     .source(Source::Relay { api_url: "https://relay-api.example".into(), key: relay_key })
     // where to send
     .relay_to("https://budget.example/mono", Filter::default().direction(Direction::Credit))
-    .relay_to_with("http://notifier:8080/hook", |e: &StatementEvent| e.amount().is_negative())
+    .relay_to_with("http://notifier:8080/hook", |e: &StatementEvent| e.statement_item.amount < 0)
+    .allow_insecure_relay_targets(true)                             // the http target above
     // the HTTP API: registration, keys, removal
     .relay_api(RelayApi::new("https://relay.example/mono/hook")      // the ingress URL
         .account_token_check(personal_client.clone())                // explicit, off by default
@@ -503,7 +505,11 @@ receiver.relay().shutdown(Duration::from_secs(10)).await;
 ## Order (Rust)
 
 1. After #7: relaying to static targets with filters, `max_event_age`, the `source`
-   option, `register`.
+   option, `register`. Done in #55: `Source::Bank(client)` or `Source::Relay { api_url,
+   key }` (no source: `register` is an error), `register_filtered(url, &filter)` for the
+   `"filter"` field, `relay_record(deduper)` for the record of relayed events,
+   `Relay::targets()` for counters; a filter list with no values matches nothing.
+   ARCHITECTURE.md ("Per-API notes", personal) has the details.
 2. Then: the HTTP API (credentials, keys, targets, address rules), `adopt_existing`, the
    file store.
 

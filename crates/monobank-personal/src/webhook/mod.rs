@@ -149,6 +149,13 @@
 //! }
 //! ```
 //!
+//! # Passing events on to other programs
+//!
+//! The bank sends the events of a token to one URL. To give them to several programs,
+//! each with its own filter, add relay targets to the receiver
+//! ([`ReceiverBuilder::relay_to`]); a program can also register with a relay instead of
+//! the bank ([`relay::Source`]). See [`relay`].
+//!
 //! # Other frameworks, and your own receiver
 //!
 //! Give [`Receiver::handle`] (recommended: one call) or [`Receiver::receive`] (then
@@ -161,6 +168,7 @@
 
 mod event;
 mod receiver;
+pub mod relay;
 mod verify;
 
 pub use event::{StatementEvent, UnknownEvent, WebhookEvent, parse};

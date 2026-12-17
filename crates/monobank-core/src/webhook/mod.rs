@@ -358,6 +358,49 @@ impl<T, D: Deduper> Pending<T, D> {
             None => Ok(()),
         }
     }
+
+    /// Runs `handler` on the event, then confirms the claim if the handler succeeded or
+    /// releases it if it failed: the rest of [`handle_with`], for a receiver that does
+    /// something between claiming an event and handling it (the personal receiver's
+    /// relay queues the event for its targets there).
+    ///
+    /// A failed confirm or release is logged and handled as in [`handle_with`].
+    ///
+    /// # Errors
+    ///
+    /// [`WebhookError::Handler`] with the handler's error.
+    pub async fn handle<F, Fut, E>(self, handler: F) -> Result<(), WebhookError>
+    where
+        F: FnOnce(T) -> Fut,
+        Fut: Future<Output = Result<(), E>>,
+        E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
+    {
+        let Self {
+            event,
+            claim,
+            dedup,
+        } = self;
+        let result = handler(event).await;
+        let Some((key, token)) = claim else {
+            return result.map_err(WebhookError::handler);
+        };
+        match result {
+            Ok(()) => {
+                confirm_or_warn(&dedup, &key).await;
+                Ok(())
+            }
+            Err(error) => {
+                if let Err(release_error) = dedup.release(&key, &token).await {
+                    tracing::warn!(
+                        error = %release_error,
+                        "monobank: the webhook handler failed and its claim could not be \
+                         released; the redelivery will be processed once the lease runs out"
+                    );
+                }
+                Err(WebhookError::handler(error))
+            }
+        }
+    }
 }
 
 impl<T: fmt::Debug, D> fmt::Debug for Pending<T, D> {
@@ -461,29 +504,9 @@ where
     Fut: Future<Output = Result<(), E>>,
     E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
 {
-    let Delivery::New(pending) = claim(dedup, event, lease).await? else {
-        return Ok(());
-    };
-    let Pending { event, claim, .. } = pending;
-    let result = handler(event).await;
-    let Some((key, token)) = claim else {
-        return result.map_err(WebhookError::handler);
-    };
-    match result {
-        Ok(()) => {
-            confirm_or_warn(dedup, &key).await;
-            Ok(())
-        }
-        Err(error) => {
-            if let Err(release_error) = dedup.release(&key, &token).await {
-                tracing::warn!(
-                    error = %release_error,
-                    "monobank: the webhook handler failed and its claim could not be \
-                     released; the redelivery will be processed once the lease runs out"
-                );
-            }
-            Err(WebhookError::handler(error))
-        }
+    match claim(dedup, event, lease).await? {
+        Delivery::New(pending) => pending.handle(handler).await,
+        Delivery::Duplicate => Ok(()),
     }
 }
 
@@ -510,6 +533,7 @@ async fn confirm_or_warn<D: Deduper + ?Sized>(dedup: &D, key: &str) {
 /// | [`KeyUnavailable`](Self::KeyUnavailable) | 503 | The bank's key could not be fetched yet. |
 /// | [`InProgress`](Self::InProgress) | 503 | Another delivery of the webhook is being processed now. |
 /// | [`Deduper`](Self::Deduper) | 503 | Your [`Deduper`]'s store failed. |
+/// | [`ShuttingDown`](Self::ShuttingDown) | 503 | The receiver is shutting down. |
 /// | [`Handler`](Self::Handler) | 500 | Your handler failed. |
 ///
 /// Every answer other than 200 makes the bank deliver the webhook again later (the
@@ -557,6 +581,11 @@ pub enum WebhookError {
     #[error(transparent)]
     Deduper(Error),
 
+    /// The receiver is shutting down and takes no more events; the bank delivers again
+    /// later. (The personal receiver's relay, after its `shutdown`.)
+    #[error("the webhook receiver is shutting down")]
+    ShuttingDown,
+
     /// Your handler of the event failed. The receivers' closure form (`handle`,
     /// [`handle_with`]) has released the event's claim (or logged a `warn` if the
     /// deduper could not), so the bank's next delivery is processed. Made by you with
@@ -574,7 +603,7 @@ impl WebhookError {
             Self::Signature(_) => StatusCode::UNAUTHORIZED,
             Self::InvalidBody(_) => StatusCode::BAD_REQUEST,
             Self::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::KeyUnavailable(_) | Self::InProgress | Self::Deduper(_) => {
+            Self::KeyUnavailable(_) | Self::InProgress | Self::Deduper(_) | Self::ShuttingDown => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
             Self::Handler(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -598,6 +627,7 @@ impl axum::response::IntoResponse for WebhookError {
             Self::TooLarge { .. } => "body too large",
             Self::KeyUnavailable(_) | Self::Deduper(_) => "temporarily unavailable",
             Self::InProgress => "being processed",
+            Self::ShuttingDown => "shutting down",
             Self::Handler(_) => "handler failed",
         };
         (self.status(), text).into_response()
