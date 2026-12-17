@@ -35,6 +35,9 @@ fn key_one() -> SigningKey {
 }
 
 /// A transaction of now, as the bank writes it: one line, its own spacing.
+/// The account of the events below: the relayed one.
+const ACCOUNT: &str = "kKGVoZuHWzqVoZuH";
+
 fn body(id: &str, amount: i64) -> String {
     body_at(id, amount, Timestamp::now().as_second())
 }
@@ -118,6 +121,7 @@ async fn a_target_gets_the_banks_request_byte_for_byte_and_verifies_it() {
     let bank = bank().await;
     let target = target(200).await;
     let relay = Receiver::builder()
+        .relay_accounts([ACCOUNT])
         .key_client(key_client(&bank))
         .relay_to(
             format!("{}/hook/s3cret?x=1", target.uri()),
@@ -216,6 +220,7 @@ async fn forged_duplicate_and_unwanted_events_are_not_relayed() {
     let bank = bank().await;
     let target = target(200).await;
     let relay = Receiver::builder()
+        .relay_accounts([ACCOUNT])
         .key_client(key_client(&bank))
         .relay_to(target.uri(), Filter::default().direction(Direction::Credit))
         .build()
@@ -250,6 +255,7 @@ async fn a_redelivery_after_a_failed_handler_is_processed_but_not_relayed_again(
     let bank = bank().await;
     let target = target(200).await;
     let relay = Receiver::builder()
+        .relay_accounts([ACCOUNT])
         .key_client(key_client(&bank))
         .relay_to(target.uri(), Filter::default())
         .build()
@@ -296,6 +302,7 @@ async fn hops_count_up_and_stop_relaying_at_four() {
     let bank = bank().await;
     let target = target(200).await;
     let relay = Receiver::builder()
+        .relay_accounts([ACCOUNT])
         .key_client(key_client(&bank))
         .relay_to(target.uri(), Filter::default())
         .build()
@@ -329,6 +336,7 @@ async fn an_old_event_is_answered_200_and_neither_processed_nor_relayed() {
     let bank = bank().await;
     let target = target(200).await;
     let relay = Receiver::builder()
+        .relay_accounts([ACCOUNT])
         .key_client(key_client(&bank))
         .relay_to(target.uri(), Filter::default())
         .build()
@@ -434,6 +442,7 @@ async fn shutdown_in_the_middle_of_a_delivery_loses_nothing_silently() {
     let bank = bank().await;
     let target = target(200).await;
     let receiver = Receiver::builder()
+        .relay_accounts([ACCOUNT])
         .key_client(key_client(&bank))
         .relay_to(target.uri(), Filter::default())
         .relay_record(SlowRecord(MemoryDeduper::new()))
@@ -484,6 +493,7 @@ async fn redirects_are_not_followed_nor_retried() {
         .mount(&redirecting)
         .await;
     let relay = Receiver::builder()
+        .relay_accounts([ACCOUNT])
         .key_client(key_client(&bank))
         .relay_to(redirecting.uri(), Filter::default())
         .build()
@@ -503,6 +513,7 @@ async fn after_shutdown_every_delivery_is_answered_503() {
     let bank = bank().await;
     let target = target(200).await;
     let relay = Receiver::builder()
+        .relay_accounts([ACCOUNT])
         .key_client(key_client(&bank))
         .relay_to(target.uri(), Filter::default())
         .build()
@@ -654,22 +665,26 @@ fn build_checks_targets_and_masks_them() {
     ];
     for url in bad {
         let err = Receiver::builder()
+            .relay_accounts([ACCOUNT])
             .relay_to(url, Filter::default())
             .build()
             .unwrap_err();
         assert!(matches!(err, Error::InvalidRequest(_)), "{url}: {err:?}");
     }
     let err = Receiver::builder()
+        .relay_accounts([ACCOUNT])
         .relay_to("http://budget:8080/hook", Filter::default())
         .build()
         .unwrap_err();
     assert!(matches!(err, Error::InsecureUrl(_)), "{err:?}");
     Receiver::builder()
+        .relay_accounts([ACCOUNT])
         .relay_to("http://budget:8080/hook", Filter::default())
         .allow_insecure_relay_targets(true)
         .build()
         .unwrap();
     let err = Receiver::builder()
+        .relay_accounts([ACCOUNT])
         .relay_to(
             "https://t.example/",
             Filter::default().mcc_range(5814u16, 5811u16),
@@ -679,6 +694,7 @@ fn build_checks_targets_and_masks_them() {
     assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
 
     let receiver = Receiver::builder()
+        .relay_accounts([ACCOUNT])
         .relay_to("https://t.example/s3cret?token=abc", Filter::default())
         .relay_to_with("https://u.example/p4th", |_| true)
         .build()
@@ -745,6 +761,7 @@ async fn proxy_child() {
 
     let bank = bank().await;
     let relay = Receiver::builder()
+        .relay_accounts([ACCOUNT])
         .key_client(key_client(&bank))
         .relay_to(target, Filter::default())
         .allow_insecure_relay_targets(true)
@@ -761,4 +778,131 @@ async fn proxy_child() {
 
 fn reqwest_client() -> monobank_personal::reqwest::Client {
     monobank_personal::reqwest::Client::new()
+}
+
+/// A bank that also answers client-info with one account and one jar.
+async fn bank_with_client_info() -> MockServer {
+    let server = bank().await;
+    Mock::given(method("GET"))
+        .and(path("/personal/client-info"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "clientId": "c1",
+            "name": "N",
+            "permissions": "psfj",
+            "accounts": [{
+                "id": ACCOUNT, "sendId": "s", "balance": 0, "creditLimit": 0,
+                "type": "black", "currencyCode": 980, "cashbackType": "UAH",
+                "maskedPan": [], "iban": "UA733220010000026201234567890"
+            }],
+            "jars": [{
+                "id": "jar-1", "sendId": "s", "title": "t", "description": "d",
+                "currencyCode": 980, "balance": 0, "goal": 0
+            }],
+            "managedClients": [{
+                "clientId": "m1", "name": "M",
+                "accounts": [{
+                    "id": "managed-1", "balance": 0, "creditLimit": 0, "type": "fop",
+                    "currencyCode": 980, "iban": "UA733220010000026201234567891"
+                }]
+            }]
+        })))
+        .mount(&server)
+        .await;
+    server
+}
+
+fn body_of(account: &str, id: &str) -> String {
+    body(id, -100).replace(ACCOUNT, account)
+}
+
+async fn client_info_calls(bank: &MockServer) -> usize {
+    posts(bank)
+        .await
+        .iter()
+        .filter(|r| r.url.path() == "/personal/client-info")
+        .count()
+}
+
+#[tokio::test]
+async fn only_the_owners_accounts_and_listed_ones_are_relayed() {
+    let bank = bank_with_client_info().await;
+    let target = target(200).await;
+    let client = monobank_personal::Client::builder("token")
+        .base_url(bank.uri())
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let receiver = Receiver::builder()
+        .key_client(key_client(&bank))
+        .source(Source::Bank(client))
+        .relay_accounts(["shared-card"])
+        .relay_to(target.uri(), Filter::default())
+        .build()
+        .unwrap();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let handler = |runs: Arc<AtomicUsize>| {
+        move |_: WebhookEvent| async move {
+            runs.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, std::convert::Infallible>(())
+        }
+    };
+    // The owner's account and jar from client-info, and the listed shared card: relayed.
+    // A managed client's account, a stranger's card, and an unknown event type: 200
+    // and processed here, but not relayed.
+    let cases = [
+        (body_of(ACCOUNT, "t1"), true),
+        (body_of("jar-1", "t2"), true),
+        (body_of("shared-card", "t3"), true),
+        (body_of("managed-1", "t4"), false),
+        (body_of("someone-else", "t5"), false),
+        (
+            r#"{"type":"AccountUpdate","data":{"id":"u1"}}"#.to_owned(),
+            false,
+        ),
+    ];
+    for (body, _) in &cases {
+        receiver
+            .handle(&signed(body), body.as_bytes(), handler(Arc::clone(&runs)))
+            .await
+            .unwrap();
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), cases.len());
+    settled(&receiver).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let relayed: Vec<Vec<u8>> = posts(&target).await.into_iter().map(|r| r.body).collect();
+    for (body, wanted) in &cases {
+        assert_eq!(
+            relayed.contains(&body.as_bytes().to_vec()),
+            *wanted,
+            "{body}"
+        );
+    }
+    // One read of client-info: the bank allows one a minute, so the strangers' events
+    // after it did not read it again.
+    assert_eq!(client_info_calls(&bank).await, 1);
+}
+
+#[tokio::test]
+async fn relay_targets_need_an_account_set_or_any_account() {
+    let bank = bank().await;
+    let target = target(200).await;
+    let err = Receiver::builder()
+        .key_client(key_client(&bank))
+        .relay_to(target.uri(), Filter::default())
+        .build()
+        .unwrap_err();
+    assert!(err.to_string().contains("relay_any_account"), "{err}");
+
+    let receiver = Receiver::builder()
+        .key_client(key_client(&bank))
+        .relay_any_account()
+        .relay_to(target.uri(), Filter::default())
+        .build()
+        .unwrap();
+    let stranger = body_of("someone-else", "t1");
+    receiver
+        .handle(&signed(&stranger), stranger.as_bytes(), ok)
+        .await
+        .unwrap();
+    assert_eq!(settled(&receiver).await.delivered, 1);
 }

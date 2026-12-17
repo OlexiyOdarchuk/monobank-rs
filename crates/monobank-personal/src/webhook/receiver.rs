@@ -4,6 +4,8 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::time::Instant;
+
 use http::HeaderMap;
 use jiff::{SignedDuration, Timestamp};
 use k256::ecdsa::VerifyingKey;
@@ -16,9 +18,11 @@ use monobank_core::{Error, InvalidRequest, Result, SignatureError};
 
 use super::event::{StatementEvent, WebhookEvent, parse};
 use super::relay::{
-    DEFAULT_MAX_EVENT_AGE, Filter, Registration, Relay, Rule, Sender, Source, Target, TargetUrl,
+    Accounts, DEFAULT_MAX_EVENT_AGE, Filter, Registration, Relay, Rule, Sender, Source, Target,
+    TargetUrl,
 };
 use super::verify::XSign;
+use crate::client_info::AccountId;
 use crate::public::PublicClient;
 use crate::server_key::ServerKey;
 
@@ -106,13 +110,14 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// Only the bank's current key is accepted (no grace period for a retired one). When
 /// `X-Key-Id` names a key other than the one held, the receiver fetches the key again:
 ///
-/// - if a fetch finished during the delivery, the held key is what the bank serves
-///   now, and a signature it does not verify is 401 (a forgery, or an event signed with
-///   a key the bank has retired);
-/// - if no fetch could run (inside the 30 s throttle, the fetch failed, or it took
-///   longer than [`key_timeout`](ReceiverBuilder::key_timeout)), the named key may be
-///   the bank's new one: 503, so the bank tries again a minute later, when the receiver
-///   can fetch. So requests naming made-up key ids, sent faster than one per 30 s,
+/// - if the key it was checked with was fetched by a fetch that started after the
+///   delivery arrived, it is what the bank served then, and a signature it does not
+///   verify is 401 (a forgery, or an event signed with a key the bank has retired);
+/// - otherwise (inside the 30 s throttle, the fetch failed, it took longer than
+///   [`key_timeout`](ReceiverBuilder::key_timeout), or it had started before the
+///   delivery arrived and may predate a change of key), the named key may be the bank's
+///   new one: 503, so the bank tries again a minute later, when the receiver can
+///   fetch. So requests naming made-up key ids, sent faster than one per 30 s,
 ///   show up as 503 in your monitoring, not only as 401.
 ///
 /// A delivery waits for the key at most [`key_timeout`](ReceiverBuilder::key_timeout)
@@ -167,7 +172,7 @@ pub struct Receiver {
 }
 
 struct Inner {
-    keys: KeyCache<ServerKey>,
+    keys: KeyCache<StampedKey>,
     /// Only for `Debug`: the key cache holds its own clone inside the fetch closure.
     key_client: PublicClient,
     dedup: Arc<dyn Deduper>,
@@ -178,7 +183,13 @@ struct Inner {
     /// Events older than this are ignored; `None`: no age check.
     max_event_age: Option<Duration>,
     source: Option<Registration>,
+    #[cfg(feature = "axum")]
+    on_rejected: Option<RejectedHook>,
 }
+
+/// What [`ReceiverBuilder::on_rejected`] keeps.
+#[cfg(feature = "axum")]
+type RejectedHook = Arc<dyn Fn(&WebhookError) + Send + Sync>;
 
 impl Default for Receiver {
     fn default() -> Self {
@@ -244,6 +255,10 @@ impl Receiver {
             relay_record: None,
             max_event_age: None,
             source: None,
+            relay_accounts: Vec::new(),
+            relay_any_account: false,
+            #[cfg(feature = "axum")]
+            on_rejected: None,
         }
     }
 
@@ -258,10 +273,13 @@ impl Receiver {
         let fetch_client = key_client.clone();
         let keys = KeyCache::new(move || {
             let client = fetch_client.clone();
+            // Taken when the cache starts the fetch, not when it ends: a key whose fetch
+            // started after a request arrived is the bank's key of that moment.
+            let fetch_started = Instant::now();
             Box::pin(async move {
                 let key = client.server_key().await?;
                 let id = key.key_id.as_str().to_owned();
-                Ok(BankKey::new(key).with_id(id))
+                Ok(BankKey::new(StampedKey { key, fetch_started }).with_id(id))
             })
         })
         .min_refresh_interval(builder.min_refresh);
@@ -279,6 +297,8 @@ impl Receiver {
                 relay,
                 max_event_age,
                 source,
+                #[cfg(feature = "axum")]
+                on_rejected: builder.on_rejected,
             }),
         }
     }
@@ -429,7 +449,7 @@ impl Receiver {
     /// The bank's key the receiver holds now, if it has fetched one. Does no I/O.
     #[must_use]
     pub fn cached_key(&self) -> Option<ServerKey> {
-        self.inner.keys.cached().map(|key| key.key().clone())
+        self.inner.keys.cached().map(|key| key.key().key.clone())
     }
 
     /// The relay of this receiver: its targets and [`shutdown`](Relay::shutdown). A
@@ -584,13 +604,16 @@ impl Receiver {
         let x_sign = header(headers, "x-sign")?.ok_or(SignatureError::Missing)?;
         let x_sign = XSign::parse(x_sign)?;
         let key_id = header(headers, "x-key-id")?;
-        let (key, fresh) = self.key(key_id).await?;
-        if let Err(error) = x_sign.verify(&VerifyingKey::from(&key.key().public_key), body) {
-            // Only the bank's current key is accepted (maintainer, 2026-12-16). If a
-            // fetch finished during this delivery, the held key is the current one and
-            // a webhook naming another is 401, whether forged or signed with a retired
-            // key. If no fetch could run (throttled, failed), the named key may be the
-            // bank's new one: 503, so the redelivery is checked after the throttle.
+        let arrived = Instant::now();
+        let key = self.key(key_id).await?;
+        if let Err(error) = x_sign.verify(&VerifyingKey::from(&key.key().key.public_key), body) {
+            // Only the bank's current key is accepted (maintainer, 2026-12-16). A key
+            // whose fetch started after this delivery arrived is the bank's key of that
+            // moment, so a webhook naming another is 401, whether forged or signed with
+            // a retired key. An older key (the fetch was throttled, failed, or had
+            // started before the delivery arrived and may predate a rotation) proves
+            // nothing: 503, so the redelivery is checked with a newer key.
+            let fresh = key.key().fetch_started >= arrived;
             if !fresh && key_id.is_some_and(|id| key.id() != Some(id)) {
                 return Err(KeyUnavailable::new().into());
             }
@@ -602,17 +625,12 @@ impl Receiver {
         Ok(parse(body)?)
     }
 
-    /// The key named `key_id`, or the cached one; waits at most `key_timeout`. The
-    /// flag says whether a fetch finished during this call (by this delivery or another
-    /// one it waited for): then the key is what the bank serves now.
+    /// The key named `key_id`, or the cached one; waits at most `key_timeout`.
     async fn key(
         &self,
         key_id: Option<&str>,
-    ) -> std::result::Result<(Arc<BankKey<ServerKey>>, bool), WebhookError> {
+    ) -> std::result::Result<Arc<BankKey<StampedKey>>, WebhookError> {
         let keys = &self.inner.keys;
-        // Every successful fetch makes a new `Arc`: a different one afterwards means a
-        // fetch finished in between.
-        let before = keys.cached();
         let wait = async {
             match key_id {
                 Some(id) => keys.refresh_if(id).await,
@@ -622,14 +640,18 @@ impl Receiver {
         // A fetch this delivery stops waiting for stays in the cache, and the next
         // delivery carries it on.
         match tokio::time::timeout(self.inner.key_timeout, wait).await {
-            Ok(key) => {
-                let key = key?;
-                let fresh = before.is_none_or(|before| !Arc::ptr_eq(&before, &key));
-                Ok((key, fresh))
-            }
+            Ok(key) => Ok(key?),
             Err(_elapsed) => Err(KeyUnavailable::new().into()),
         }
     }
+}
+
+/// The bank's key and when the fetch that got it started: a key fetched after a
+/// webhook arrived is the bank's key of that moment, so a signature that fails with it
+/// is not the bank's.
+struct StampedKey {
+    key: ServerKey,
+    fetch_started: Instant,
 }
 
 /// A verified event, by the age check.
@@ -678,6 +700,11 @@ pub struct ReceiverBuilder {
     relay_record: Option<Arc<dyn Deduper>>,
     max_event_age: Option<Duration>,
     source: Option<Source>,
+    /// Accounts relayed besides the owner's.
+    relay_accounts: Vec<AccountId>,
+    relay_any_account: bool,
+    #[cfg(feature = "axum")]
+    on_rejected: Option<RejectedHook>,
 }
 
 impl fmt::Debug for ReceiverBuilder {
@@ -692,6 +719,8 @@ impl fmt::Debug for ReceiverBuilder {
             .field("allow_insecure_relay_targets", &self.allow_insecure_targets)
             .field("max_event_age", &self.max_event_age)
             .field("source", &self.source)
+            .field("relay_accounts", &self.relay_accounts.len())
+            .field("relay_any_account", &self.relay_any_account)
             .finish_non_exhaustive()
     }
 }
@@ -849,6 +878,47 @@ impl ReceiverBuilder {
         self
     }
 
+    /// Calls `hook` with every error [`Receiver::into_router`] answers a POST with (a
+    /// bad signature or body, no key, the deduper, your handler, shutting down), for
+    /// metrics or alerts. The router also logs each one (`debug` for what a stranger
+    /// can cause, `warn` otherwise), naming the kind only, never the body, URL or ids.
+    /// The error's `Display` carries none of them either.
+    ///
+    /// The hook runs in the request's task; keep it quick and do not panic in it.
+    #[cfg(feature = "axum")]
+    pub fn on_rejected<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(&WebhookError) + Send + Sync + 'static,
+    {
+        self.on_rejected = Some(Arc::new(hook));
+        self
+    }
+
+    /// Also relays the events of these accounts or jars (`AccountId::from(jar_id)`):
+    /// the cards others shared with you and the jars of others you follow, which
+    /// client-info does not list. Adds to the ids given before.
+    ///
+    /// By default a relay passes on only the events of the owner's own accounts and
+    /// jars, read from client-info with a [`Source::Bank`] client, plus these. Events of
+    /// any other account are processed here as usual but not relayed.
+    pub fn relay_accounts<I>(mut self, accounts: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: Into<AccountId>,
+    {
+        self.relay_accounts
+            .extend(accounts.into_iter().map(Into::into));
+        self
+    }
+
+    /// Relays the events of every account the webhook carries, the owner's or not, and
+    /// events of types the SDK does not know yet (which name no account it can check).
+    /// Without it, see [`relay_accounts`](Self::relay_accounts).
+    pub fn relay_any_account(mut self) -> Self {
+        self.relay_any_account = true;
+        self
+    }
+
     /// Where [`Receiver::register`] registers the receiver's URL: the bank
     /// ([`Source::Bank`]) or a relay ([`Source::Relay`]). Default: none, and `register`
     /// returns an error (call [`Client::set_webhook`](crate::Client::set_webhook)
@@ -876,6 +946,9 @@ impl ReceiverBuilder {
     /// - a relay target's URL is not valid (see [`relay_to`](Self::relay_to)), or its
     ///   filter breaks the protocol's rules (a value out of range, a list with no values,
     ///   `minAmount` above `maxAmount`);
+    /// - relay targets with no way to tell whose events to relay: none of a
+    ///   [`Source::Bank`], [`relay_accounts`](Self::relay_accounts) and
+    ///   [`relay_any_account`](Self::relay_any_account);
     /// - a [`Source::Relay`] whose `api_url` is not a valid base URL.
     ///
     /// [`Error::InsecureUrl`](monobank_core::Error::InsecureUrl) for a target or relay
@@ -910,7 +983,23 @@ impl ReceiverBuilder {
             Some(Sender::http()?)
         };
         let record = self.relay_record.take().unwrap_or_else(memory);
-        let relay = Relay::new(targets, sender, record);
+        let owner = match &self.source {
+            Some(Source::Bank(client)) => Some(client.clone()),
+            _ => None,
+        };
+        let accounts = if self.relay_any_account {
+            Accounts::Any
+        } else {
+            if !targets.is_empty() && owner.is_none() && self.relay_accounts.is_empty() {
+                return Err(invalid(
+                    "relay targets need the accounts whose events they get: a \
+                     Source::Bank client (the owner's accounts and jars), relay_accounts, or \
+                     relay_any_account",
+                ));
+            }
+            Accounts::listed(&self.relay_accounts, owner)
+        };
+        let relay = Relay::new(targets, sender, record).with_accounts(accounts);
         let source = self
             .source
             .take()
@@ -932,6 +1021,42 @@ mod with_axum {
     use crate::webhook::{WebhookError, WebhookEvent};
 
     type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
+
+    /// Logs a POST the router answers with an error: the kind only, never the body,
+    /// URL or ids. `debug` for what anyone who can reach the URL can cause (a bad
+    /// signature or body, a redelivery while the first is processed, shutting down),
+    /// `warn` for what needs a look (no key, the deduper, the handler).
+    fn rejected(error: &WebhookError) {
+        let status = error.status().as_u16();
+        match error {
+            WebhookError::Signature(_) => {
+                tracing::debug!(status, kind = "signature", "monobank webhook rejected");
+            }
+            WebhookError::InvalidBody(_) => {
+                tracing::debug!(status, kind = "invalid_body", "monobank webhook rejected");
+            }
+            WebhookError::InProgress => {
+                tracing::debug!(status, kind = "in_progress", "monobank webhook rejected");
+            }
+            WebhookError::ShuttingDown => {
+                tracing::debug!(status, kind = "shutting_down", "monobank webhook rejected");
+            }
+            WebhookError::KeyUnavailable(_) => {
+                tracing::warn!(
+                    status,
+                    kind = "key_unavailable",
+                    "monobank webhook rejected"
+                );
+            }
+            WebhookError::Deduper(_) => {
+                tracing::warn!(status, kind = "deduper", "monobank webhook rejected");
+            }
+            WebhookError::Handler(_) => {
+                tracing::warn!(status, kind = "handler", "monobank webhook rejected");
+            }
+            _ => tracing::warn!(status, kind = "other", "monobank webhook rejected"),
+        }
+    }
 
     impl Receiver {
         /// A ready [`axum::Router`] for the webhook URL: GET answers 200 (the bank's
@@ -992,13 +1117,24 @@ mod with_axum {
                                 Err(join_error) => Err(BoxError::from(join_error)),
                             }
                         };
-                        receiver.handle(&headers, &body, handler).await
+                        let result = receiver.handle(&headers, &body, handler).await;
+                        if let Err(error) = &result {
+                            rejected(error);
+                            if let Some(hook) = &receiver.inner.on_rejected {
+                                hook(error);
+                            }
+                        }
+                        result
                     });
                     match task.await {
                         Ok(result) => result.map(|()| StatusCode::OK),
                         // Only a panic outside the handler gets here (the handler's own
                         // comes back above); the claim then runs out with its lease.
-                        Err(join_error) => Err(WebhookError::handler(join_error)),
+                        Err(join_error) => {
+                            let error = WebhookError::handler(join_error);
+                            rejected(&error);
+                            Err(error)
+                        }
                     }
                 }
             };

@@ -371,6 +371,22 @@ Rust, kept
 `max_event_age`). This applies to `handle` and to `receive` + `Pending::release`
 alike.
 
+Whose events are relayed (maintainer, 2026-12-17; a local policy of the relaying
+process, not part of the wire protocol): only the owner's accounts plus those listed
+explicitly. A token's webhook also carries cards others shared with the owner and jars
+of others the owner follows; those never appear in client-info.
+
+- The default set is the account and jar ids from `/personal/client-info` (not
+  `managedClients`, which are other people's accounts), read with the bank source's
+  client when an event names an account not in the set and the bank's 60 s limit allows
+  a call. When the set cannot be read (an error, or the last read was under 60 s ago),
+  the event is not relayed.
+- Ids added explicitly (Rust: `relay_accounts`) are relayed too; an explicit opt-out
+  (Rust: `relay_any_account`) relays every account and event types without an account.
+- An event outside the set is answered 200 and processed by the local handler as
+  before, but not relayed; logged at `debug` with no ids.
+- Static targets with neither a bank source, a list nor the opt-out are a build error.
+
 ### Targets that keep failing
 
 `failingSince` is the time of the first failed attempt after the last success. At each

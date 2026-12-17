@@ -31,6 +31,22 @@ Targets are in your code, so they are trusted: `https`, plain `http` to this mac
 any `http` with `allow_insecure_relay_targets(true)` (a container network). `build()`
 checks each URL and filter.
 
+## Only your own accounts
+
+A token's webhook also carries events of accounts that are not yours: cards others shared
+with you, jars of others you follow. The relay passes on only:
+
+- your own accounts and jars, read from client-info with the `Source::Bank` client (at
+  most once a minute, when an event names an account it does not know yet);
+- the ids you list with `relay_accounts` (a shared card, someone else's jar).
+
+Events of any other account, and of event types the SDK does not know yet, still reach
+your closure and get 200; they are just not relayed. `relay_any_account()` relays them
+all. Without a bank source, a list or `relay_any_account()`, `build()` refuses the
+targets. When the list cannot be read (client-info fails, or was read under a minute ago
+and the account is new), the event is not relayed, so the first events of a brand-new
+jar can be missed: list ids you know.
+
 ## Handle the webhook as before
 
 <Example example="monobank/webhook_relay#handle" />
@@ -54,7 +70,9 @@ target unchanged, and the relay cannot forge or change an event. It adds
 | More than 4 deliveries to one target at once | The rest wait; at most 1024 wait, then the oldest is dropped. |
 | Your closure fails | The bank delivers again and the closure runs again; the event is **not** sent to the targets a second time. |
 | An event older than 24 h comes in (a replay) | Answered 200, not processed, not relayed (`max_event_age`). |
-| Forged or duplicate events | Never relayed. |
+| A request that fails the bank's signature | Never relayed. |
+| The bank delivers an event again after it was relayed | Not relayed again while the relay's record remembers it (`relay_record`; the in-memory one forgets on a restart). |
+| An event of an account that is not yours or listed | Processed by your closure, not relayed. |
 
 Proxies from the environment (`HTTP_PROXY`, `HTTPS_PROXY`) are never used. Dropped
 deliveries are logged with the host only, never the path, which is often the target's

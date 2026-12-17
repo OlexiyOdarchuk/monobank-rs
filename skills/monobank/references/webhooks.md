@@ -39,8 +39,13 @@ Rules, whichever framework you use:
   token. Add relay targets to the personal receiver: `ReceiverBuilder::relay_to` with a `Filter`,
   or `relay_to_with` with a function (`monobank::personal::webhook::relay`). Targets get the
   bank's request byte for byte and check its signature themselves; call `Relay::shutdown` when the
-  app stops. A program can register with a relay instead of the bank: `Source::Relay` and
-  `Receiver::register`.
+  app stops. Only the owner's accounts and jars are relayed: give `ReceiverBuilder::source` a
+  `Source::Bank` client (they are read from client-info), add shared cards or others' jars with
+  `ReceiverBuilder::relay_accounts`, or relay everything with `ReceiverBuilder::relay_any_account`;
+  with none of these `build()` fails. Other accounts' events still reach the handler, just not
+  the targets. A program can register with a relay instead of the bank: `Source::Relay` and
+  `Receiver::register`. With the `axum` feature, `ReceiverBuilder::on_rejected` sees every error
+  `into_router` answers.
 - A receiver must read the bank's public key (and refresh it when `X-Key-Id` changes, at most once
   per 30 s, so forged requests cannot make you call the bank), check the signature over the exact
   body bytes, limit the body size, and record handled events. In-memory records are lost on

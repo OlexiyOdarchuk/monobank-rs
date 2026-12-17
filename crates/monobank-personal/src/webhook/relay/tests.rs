@@ -489,6 +489,24 @@ fn without_a_runtime_relaying_is_an_error_not_a_panic() {
 }
 
 #[test]
+fn a_relay_source_shows_only_its_origin() {
+    let source = Source::Relay {
+        api_url: "https://relay.example/s3cret/path?token=abc".to_owned(),
+        key: "mrk_abcdefghij_secret".into(),
+    };
+    let debug = format!("{source:?}");
+    assert!(debug.contains("https://relay.example/***"), "{debug}");
+    for hidden in ["s3cret", "token", "abc", "mrk_"] {
+        assert!(!debug.contains(hidden), "{debug}");
+    }
+    let broken = Source::Relay {
+        api_url: "not a url s3cret".to_owned(),
+        key: "k".into(),
+    };
+    assert!(!format!("{broken:?}").contains("s3cret"));
+}
+
+#[test]
 fn target_urls_are_checked_and_masked() {
     for bad in [
         "not a url",

@@ -608,9 +608,10 @@ Rust package (service provider, config section, webhook routes) is its own issue
   for at most 3 s, `key_timeout`; then 503), the signature (401), the body (400), the
   deduper. Only the bank's current key is accepted, with no grace period for a retired
   one (maintainer, 2026-12-16). A signature that fails while `X-Key-Id` names a key
-  other than the one held is 401 if a fetch finished during the delivery (the held key
-  is what the bank serves now; told by a new `Arc` from the cache), and 503 if none
-  could (throttled, failed or timed out), so the bank's redelivery a minute later is
+  other than the one held is 401 if the key came from a fetch that started after the
+  delivery arrived (each key is stamped with its fetch's start, as in acquiring), and
+  503 otherwise (throttled, failed, timed out, or a fetch that started before the
+  delivery arrived, which may predate a change of key), so the bank's redelivery a minute later is
   verified with the new key (go-monobank-sdk answers 401 in both cases). The key
   client is the receiver's own `PublicClient` (default `https://api.monobank.ua`,
   replaceable only explicitly with `key_client`), never derived from the client the
@@ -619,7 +620,9 @@ Rust package (service provider, config section, webhook routes) is its own issue
   bank's exact bytes, `X-Sign` and `X-Key-Id`, for a relay to forward. `build()` returns
   `Result` although nothing can fail yet, so the relay's checked options fit later. The
   `axum` feature adds `into_router(handler)`: GET 200, POST `handle`, body limit set on
-  the router. Each POST runs `handle` in `tokio::spawn`: when the bank hangs up after
+  the router. Every POST it answers with an error is logged with its kind only (`debug`
+  for signature, body, in progress and shutting down; `warn` for key, deduper and
+  handler) and passed to the optional `ReceiverBuilder::on_rejected` hook. Each POST runs `handle` in `tokio::spawn`: when the bank hangs up after
   5 s, axum drops the request future, and a handler dropped after the claim would
   leave its claim until the lease runs out. A panicking handler answers 500 and the
   claim is released by its token. The docs tell users of `handle` and `receive` in
@@ -678,7 +681,14 @@ Rust package (service provider, config section, webhook routes) is its own issue
   last); there is no public way in from a `serde_json::Value`, which has already lost
   them (#56's HTTP API deserializes `Filter` directly). Filters built in code are
   checked by the same `check` when the receiver is built; `is_disjoint` for the scope check of
-  #56. The bank's key always comes from the receiver's `key_client`, whatever the
+  #56. Only the owner's accounts are relayed (maintainer, 2026-12-17): the account
+  and jar ids of client-info, read with the `Source::Bank` client when an event names an
+  unknown account and the 60 s limit allows (one read at a time, 3 s at most; an error or a
+  throttled read means not relayed), plus `relay_accounts`; `relay_any_account` turns
+  it off. Other accounts' events, and event types without an account, are processed and
+  answered 200 but not relayed (`debug`, no ids); targets with neither a bank source, a
+  list nor the opt-out do not build. `Source`'s `Debug` shows only the origin of a
+  relay's `api_url`. The bank's key always comes from the receiver's `key_client`, whatever the
   source; a test checks the relay API is never asked for `/bank/sync`.
 - **corporate**: key from PEM, SEC1 (`EC PRIVATE KEY`) or PKCS#8 (`PRIVATE KEY`),
   secp256k1 only (a P-256 key is refused, go-monobank-sdk loads it silently); its

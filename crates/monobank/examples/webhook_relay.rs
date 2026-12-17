@@ -15,8 +15,14 @@ use monobank::personal::webhook::relay::{Direction, Filter, Source};
 use monobank::personal::webhook::{HeaderMap, Receiver, WebhookEvent};
 
 // region: targets
-fn receiver() -> monobank::personal::Result<Receiver> {
+fn receiver(token: &str) -> monobank::personal::Result<Receiver> {
     Receiver::builder()
+        // Only the events of your own accounts and jars are relayed: the receiver reads
+        // them from client-info with this client when an event names an account it does
+        // not know yet.
+        .source(Source::Bank(monobank::personal::Client::new(token)))
+        // A card someone shared with you is not in client-info: list it.
+        .relay_accounts(["shared-card-account-id"])
         // Money in, to a budget app. The path is the target's secret: the SDK never
         // logs it.
         .relay_to(
@@ -83,7 +89,8 @@ async fn register_with_relay(api_url: String, key: String) -> monobank::personal
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let receiver = receiver()?;
+    let token = std::env::var("MONO_TOKEN").unwrap_or_else(|_| "token".to_owned());
+    let receiver = receiver(&token)?;
 
     // A POST the bank never signed: 401 before anything else, nothing relayed.
     let status = on_post(receiver.clone(), HeaderMap::new(), b"{}".to_vec()).await;

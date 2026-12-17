@@ -9,11 +9,14 @@
 //! ```no_run
 //! use std::time::Duration;
 //!
-//! use monobank_personal::webhook::relay::{Direction, Filter};
+//! use monobank_personal::Client;
+//! use monobank_personal::webhook::relay::{Direction, Filter, Source};
 //! use monobank_personal::webhook::{Receiver, WebhookEvent};
 //!
 //! # async fn run() -> monobank_personal::Result<()> {
 //! let receiver = Receiver::builder()
+//!     // The account's client: only events of its own accounts and jars are relayed.
+//!     .source(Source::Bank(Client::new(std::env::var("MONO_TOKEN").unwrap_or_default())))
 //!     // Money in, to the budget app.
 //!     .relay_to(
 //!         "https://budget.example/mono",
@@ -55,6 +58,23 @@
 //!
 //! The targets see the personal data in the events their filter lets through: say so
 //! to whoever runs them.
+//!
+//! # Whose events
+//!
+//! The webhook of a token also carries events of accounts that are not the owner's:
+//! cards others shared with the owner, jars of others the owner follows. A relay passes
+//! on only the owner's own accounts and jars (read from client-info with the
+//! [`Source::Bank`] client, at most once a minute, when an event names an account it does
+//! not know yet) and the ids listed with
+//! [`relay_accounts`](super::ReceiverBuilder::relay_accounts). An event of any other
+//! account, or of a type the SDK does not know yet, is processed by your handler as
+//! usual and answered 200, but not relayed (a `debug` event without ids says so).
+//! [`relay_any_account`](super::ReceiverBuilder::relay_any_account) relays all of them.
+//! A receiver with targets and none of the three does not build.
+//!
+//! When the list cannot be read (client-info fails, or was read under a minute ago and
+//! the account is new), the event is not relayed. The first events of a brand-new
+//! account or jar can be missed that way; list ids you know with `relay_accounts`.
 //!
 //! # Delivery
 //!
@@ -122,6 +142,7 @@
 //! same `POST /personal/webhook`, with its relay key in `X-Token`. The relay validates
 //! the URL with a GET, as the bank does.
 
+mod accounts;
 mod deliver;
 mod filter;
 #[cfg(test)]
@@ -143,6 +164,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+pub(crate) use accounts::Accounts;
 pub use filter::{Direction, Filter, FilterError};
 
 pub(crate) use self::deliver::Sender;
@@ -185,7 +207,10 @@ const RELAY_USER_AGENT: &str = concat!("monobank-relay/", env!("CARGO_PKG_VERSIO
 /// and the credential. Either way the receiver checks events with the bank's key from
 /// `https://api.monobank.ua` (its [`key_client`](super::ReceiverBuilder::key_client)),
 /// never with anything the source serves.
-#[derive(Debug, Clone)]
+///
+/// `Debug` shows only the origin of a relay's `api_url` (its path may carry a secret)
+/// and never the key.
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum Source {
     /// The bank: `POST /personal/webhook` with this client and its account token.
@@ -207,6 +232,24 @@ pub enum Source {
 pub(crate) struct Registration {
     pub(crate) client: Client,
     pub(crate) to_relay: bool,
+}
+
+impl fmt::Debug for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bank(client) => f.debug_tuple("Bank").field(client).finish(),
+            Self::Relay { api_url, .. } => {
+                let origin = Url::parse(api_url).map_or_else(
+                    |_| "<not a URL>".to_owned(),
+                    |url| format!("{}/***", url.origin().ascii_serialization()),
+                );
+                f.debug_struct("Relay")
+                    .field("api_url", &format_args!("{origin}"))
+                    .field("key", &"***")
+                    .finish()
+            }
+        }
+    }
 }
 
 impl Source {
@@ -381,6 +424,8 @@ pub struct Relay {
     targets: Vec<Arc<Target>>,
     /// `None` only without targets.
     sender: Option<Sender>,
+    /// Whose events are passed on.
+    accounts: Accounts,
     /// Set by `shutdown`; read on every delivery and by the target tasks.
     stop: Arc<Stop>,
     /// Read from the stop check of a delivery to its last `enqueue` (synchronous code
@@ -437,11 +482,18 @@ impl Relay {
         Self {
             targets: targets.into_iter().map(Arc::new).collect(),
             sender,
+            accounts: Accounts::Any,
             stop: Arc::new(Stop::default()),
             gate: tokio::sync::RwLock::new(()),
             shutting_down: tokio::sync::Mutex::new(()),
             record,
         }
+    }
+
+    /// The relay with `accounts` as the accounts whose events it passes on.
+    pub(crate) fn with_accounts(mut self, accounts: Accounts) -> Self {
+        self.accounts = accounts;
+        self
     }
 
     /// Whether the relay has any targets.
@@ -571,6 +623,13 @@ impl Relay {
         let Some(x_sign) = headers.get("x-sign").cloned() else {
             return Ok(());
         };
+        if !self.accounts.allow(event).await {
+            tracing::debug!(
+                "monobank relay: an event of an account outside the relayed accounts was \
+                 processed but not relayed"
+            );
+            return Ok(());
+        }
         let runtime = Handle::try_current().map_err(|_| WebhookError::handler(NoRuntime))?;
         if self.is_shutting_down() {
             return Err(WebhookError::ShuttingDown);
