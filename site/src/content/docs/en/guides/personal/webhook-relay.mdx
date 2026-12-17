@@ -2,7 +2,7 @@
 title: "One monobank webhook for several programs: the relay"
 description: "Pass a monobank personal webhook on to several programs in Rust, each with its own filter, without sharing the token: byte-exact forwarding, retries, replays and shutdown."
 sidebar:
-  order: 5
+  order: 6
   label: "One webhook, several programs"
 counterpart: guides/personal/webhook-relay
 ---
@@ -60,9 +60,12 @@ Proxies from the environment (`HTTP_PROXY`, `HTTPS_PROXY`) are never used. Dropp
 deliveries are logged with the host only, never the path, which is often the target's
 secret.
 
-The queue is in memory. Keep the record of relayed events and your deduper in a
-persistent store in production (`relay_record`, `deduper`), with confirmed keys kept at
-least 24 h.
+The queue is in memory. The record of relayed events protects against repeats; it does
+not guarantee delivery: if the process dies while an event is queued and the targets have
+not got it yet, they may never get it. A persistent store for the record and the deduper
+(`relay_record`, `deduper`, confirmed keys kept at least 24 h) keeps repeats and replays
+out across restarts, but does not undo that loss. Before a planned stop, call `shutdown`:
+it lets the queue reach the targets.
 
 ## Stop cleanly
 
