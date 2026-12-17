@@ -36,6 +36,15 @@ monobank = { workspace = true }
 laravel-rust = { version = "0.4", default-features = false }
 tracing = { workspace = true }
 
+[dev-dependencies]
+# The webhook tests: a fake bank that serves the keys, and the keys that sign the
+# deliveries (personal secp256k1, acquiring P-256).
+wiremock = { workspace = true }
+k256 = { workspace = true }
+p256 = { workspace = true, features = ["pkcs8"] }
+base64 = { workspace = true }
+serde_json = { workspace = true }
+
 [package.metadata.docs.rs]
 all-features = true
 

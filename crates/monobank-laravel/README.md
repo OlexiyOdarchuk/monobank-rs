@@ -62,12 +62,62 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
   Під час запуску пакет не звертається до банку.
 - Токени зберігаються як `Secret`, тож `Debug` показує `***`.
 
+## Вебхуки
+
+Маршрути кожного API додає своя функція, у `routing.routes(..)`, поза групами `web` і
+`api` (у групі `web` перевірка CSRF відповіла б банку 403):
+
+```rust
+.with_routing(|routing, _| {
+    routing.routes(monobank_laravel::webhook::acquiring_routes);
+})
+```
+
+| Feature | Функція | Маршрут | Подія |
+|---|---|---|---|
+| `personal` | `personal_routes` | `GET`, `POST /webhooks/monobank/personal` | `PersonalWebhook` |
+| `acquiring` | `acquiring_routes` | `POST /webhooks/monobank/acquiring` | `AcquiringWebhook` |
+| `installment` | `installment_routes` | `POST /webhooks/monobank/installment` | `InstallmentCallback` |
+
+`monobank_laravel::webhooks` додає маршрути всіх увімкнених API. Кожну доставку
+перевіряє приймач свого API: підпис, розмір (до 1 MiB; обмеження стоїть на маршруті й
+діє ще до читання тіла), повтори. Нова подія йде слухачам застосунку:
+
+```rust
+use laravel::event::{Event, listener};
+use monobank::acquiring::invoice::InvoiceStatus;
+use monobank_laravel::AcquiringWebhook;
+
+#[listener(queued)]
+pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
+    if event.invoice.status == InvoiceStatus::Success {
+        // Позначити замовлення оплаченим.
+    }
+    Ok(())
+}
+```
+
+- Відповіді банку: 200 (оброблено або повтор), 401 (немає підпису чи він не банку), 400,
+  413, 503, а 500, якщо слухач повернув помилку чи запанікував. Після 500 банк надішле
+  подію ще раз, і виконаються всі слухачі, також ті, що вже спрацювали, тож роблять їх
+  такими, що їх можна повторити.
+- Слухач із чергою (`queued`) вважається виконаним, щойно його завдання в черзі: пізнішу
+  помилку обробляють повтори черги й `failed_jobs`, а не банк. Завдання зберігає подію з
+  особистими даними в сховищі черги й у `failed_jobs`.
+- Застосунок не запуститься, якщо маршрут додано, а його приймачу бракує клієнта
+  (еквайринг і Покупка частинами: їхні змінні або власний клієнт застосунку в
+  `with_services`) чи в його події немає слухача: інакше банк отримував би 200, а події
+  губилися б.
+- Повтори розпізнаються в пам'яті процесу, тож після перезапуску повтор може виконати
+  слухачів удруге.
+- `PersonalWebhook` не можна поставити в чергу; дві інші події можна.
+
 Feature, по одній на API, жодна не ввімкнена за замовчуванням: `personal`, `acquiring`,
-`business`, `installment`; TLS `rustls` (за замовчуванням) або `native-tls`. Потрібен Rust 1.99, як і для
-`laravel-rust` 0.4.
+`business`, `installment`; TLS `rustls` (за замовчуванням) або `native-tls`. Потрібен
+Rust 1.99, як і для `laravel-rust` 0.4.
 
 Версія пакета йде за мінорною версією `laravel-rust`: `monobank-laravel` 0.4.x працює з
-`laravel-rust` 0.4. Маршрути вебхуків і події додає [#86](https://github.com/OlexiyOdarchuk/monobank-rs/issues/86).
+`laravel-rust` 0.4.
 
 Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust
 SDK для API monobank.

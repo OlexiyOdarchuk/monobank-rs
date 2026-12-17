@@ -16,7 +16,7 @@ With it:
 // src/app.rs
 Application::configure()
     .with_providers(|p| { p.add(monobank_laravel::MonobankServiceProvider); })
-    .with_routing(|routing, _| { routing.routes(monobank_laravel::webhooks); })
+    .with_routing(|routing, _| { routing.routes(monobank_laravel::webhook::acquiring_routes); })
 
 // a handler and a listener
 pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Result<String> { .. }
@@ -45,9 +45,13 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   `MONOBANK_ACQUIRING_TEST_TOKEN` with the acquiring test mode (decision 2, #94). Tokens are held as
   `Secret`, so `Debug` stays masked; this needs `impl FromStr for Secret` in
   `monobank-core` (`Section` parses through `FromStr`).
-- **Clients and receivers** as `app.singleton`s, each only when all its variables are set.
-  The app can replace any of them in `with_services` (tests do, see 4).
-- **Webhook routes**, one line in `app.rs` as above: `POST /webhooks/monobank/personal`
+- **Clients** as `app.singleton`s, each only when all its variables are set.
+  **Receivers** whenever their feature is on, built from the client in the container
+  (review of #97), so an app's own client serves the routes. The app can replace any of
+  them in `with_services` (tests do, see 4).
+- **Webhook routes**, one line in `app.rs`: a function per API (`acquiring_routes`
+  and the rest; `webhooks` mounts every enabled API's), each route with a 1 MiB
+  `LimitBody`: `POST /webhooks/monobank/personal`
   (plus `GET`, which the bank calls before it accepts the URL), `/acquiring`,
   `/installment`. They go in `routing.routes(..)`, the group-less route file, not in
   `api`: no session, no CSRF, and none of the app's own `api` middleware (Laravel's

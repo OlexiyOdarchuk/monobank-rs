@@ -85,22 +85,24 @@ impl ServiceProvider for MonobankServiceProvider {
         if let Some(config) = app.config().get::<MonobankConfig>().cloned() {
             register_clients(app, &config);
         }
+        #[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+        register_receivers(app);
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
-        let Some(config) = app.config().get::<MonobankConfig>() else {
-            return Ok(());
-        };
-        // Not an error: one `.env` may serve builds with different features.
-        for (variable, feature) in config.unused() {
-            tracing::warn!(
-                variable,
-                feature,
-                "{variable} is set, but monobank-laravel is built without its `{feature}` \
-                 feature, so no client uses it"
-            );
+        if let Some(config) = app.config().get::<MonobankConfig>() {
+            // Not an error: one `.env` may serve builds with different features.
+            for (variable, feature) in config.unused() {
+                tracing::warn!(
+                    variable,
+                    feature,
+                    "{variable} is set, but monobank-laravel is built without its \
+                     `{feature}` feature, so no client uses it"
+                );
+            }
+            config.check().map_err(laravel::Error::msg)?;
         }
-        config.check().map_err(laravel::Error::msg)
+        check_webhooks(app).await
     }
 }
 
@@ -151,6 +153,33 @@ fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
     }
 }
 
+/// The receivers, whenever their feature is on. Acquiring and installment build theirs
+/// from the client the container holds when it is first asked for, so a client the app
+/// registers itself in `with_services`, with or without the variables, serves the
+/// routes too.
+#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+fn register_receivers(app: &mut Registrar) {
+    // Needs no token: the bank's key comes from its public `/bank/sync`.
+    #[cfg(feature = "personal")]
+    app.singleton(|_: Container| ready(Ok(monobank::personal::webhook::Receiver::new())));
+
+    #[cfg(feature = "acquiring")]
+    app.singleton(|app: Container| async move {
+        let client = app.resolve::<monobank::acquiring::Client>().await?;
+        Ok(monobank::acquiring::webhook::Receiver::new(
+            monobank::acquiring::Client::clone(&client),
+        ))
+    });
+
+    #[cfg(feature = "installment")]
+    app.singleton(|app: Container| async move {
+        let client = app.resolve::<monobank::installment::Client>().await?;
+        Ok(crate::InstallmentReceiver::new(
+            monobank::installment::Client::clone(&client),
+        ))
+    });
+}
+
 /// The secret, when it is more than spaces.
 #[cfg(any(
     feature = "personal",
@@ -162,4 +191,87 @@ fn usable_secret(secret: Option<&monobank::Secret>) -> Option<monobank::Secret> 
     secret
         .filter(|secret| usable(Some(secret.expose_secret())))
         .cloned()
+}
+
+/// For each mounted webhook route: its receiver can be built, and its event has a
+/// listener. A route counts as mounted when its handler has a route, at any path.
+#[cfg_attr(
+    not(any(feature = "personal", feature = "acquiring", feature = "installment")),
+    expect(clippy::unused_async, reason = "awaits only with an API's routes")
+)]
+async fn check_webhooks(app: &Container) -> laravel::Result<()> {
+    #[cfg(feature = "personal")]
+    if mounted(crate::webhook::personal) {
+        receiver::<monobank::personal::webhook::Receiver, ()>(app, "personal", "").await?;
+        listener::<crate::PersonalWebhook>()?;
+    }
+    #[cfg(feature = "acquiring")]
+    if mounted(crate::webhook::acquiring) {
+        receiver::<monobank::acquiring::webhook::Receiver, monobank::acquiring::Client>(
+            app,
+            "acquiring",
+            "MONOBANK_ACQUIRING_TOKEN is not set",
+        )
+        .await?;
+        listener::<crate::AcquiringWebhook>()?;
+    }
+    #[cfg(feature = "installment")]
+    if mounted(crate::webhook::installment) {
+        receiver::<crate::InstallmentReceiver, monobank::installment::Client>(
+            app,
+            "installment",
+            "MONOBANK_INSTALLMENT_STORE_ID and MONOBANK_INSTALLMENT_SECRET are not set",
+        )
+        .await?;
+        listener::<crate::InstallmentCallback>()?;
+    }
+    let _ = app;
+    Ok(())
+}
+
+#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+fn mounted<H, T>(handler: H) -> bool
+where
+    H: laravel::routing::RouteHandler<T>,
+{
+    // `url::route` also fails for a handler that is mounted but has no one URL: at two
+    // paths, or at a path with a parameter. Only "no route at all" means not mounted;
+    // laravel-rust 0.4 gives the route table no public way in from a provider.
+    match laravel::url::route(handler, ()) {
+        Ok(_) => true,
+        Err(error) => !error.to_string().contains("doesn't handle any route"),
+    }
+}
+
+#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+async fn receiver<R: Send + Sync + 'static, C: Send + Sync + 'static>(
+    app: &Container,
+    api: &str,
+    missing: &str,
+) -> laravel::Result<()> {
+    let Err(error) = app.resolve::<R>().await else {
+        return Ok(());
+    };
+    // The variables are the cause only when the receiver's client is not there either
+    // (`C = ()`: a receiver that needs no client).
+    let no_client = !missing.is_empty() && app.resolve::<C>().await.is_err();
+    Err(laravel::Error::msg(if no_client {
+        format!("{missing}, which the mounted {api} webhook route needs ({error})")
+    } else {
+        format!("the {api} webhook route is mounted, but its receiver cannot be built: {error}")
+    }))
+}
+
+/// Without a listener the deliveries would be answered 200 and recorded as done, and
+/// the events lost.
+#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+fn listener<E: Send + Sync + 'static>() -> laravel::Result<()> {
+    if laravel::event::has_listeners::<E>() {
+        return Ok(());
+    }
+    Err(laravel::Error::msg(format!(
+        "{} has no listener, so its webhook deliveries would be confirmed and lost: add a \
+         #[listener] for it, or do not mount its route",
+        std::any::type_name::<E>()
+    )))
 }
