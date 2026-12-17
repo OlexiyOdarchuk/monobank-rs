@@ -565,6 +565,14 @@ fn each_field_matches_as_the_protocol_says() {
 }
 
 #[test]
+fn the_amount_of_i64_min_is_two_to_the_63() {
+    let e = event_with("acc", "t", i64::MIN, 980, 5411, false);
+    let max = i64::MAX.unsigned_abs();
+    assert!(Filter::default().min_amount(max).matches(&e));
+    assert!(!Filter::default().max_amount(max).matches(&e));
+}
+
+#[test]
 fn an_amount_of_zero_has_no_direction() {
     let zero = event_with("acc", "t", 0, 980, 5411, false);
     assert!(
@@ -690,6 +698,12 @@ fn bad_filters_are_refused_with_bad_filter() {
         br#"{"mcc":[5411],"mcc":[[5811,5814]]}"#,
         br#"{"mcc":[{"from":1,"from":2}]}"#,
         br#"{"mcc":[[{"a":1,"a":1}, 5814]]}"#,
+        // Edge cases written into the plan, so Go matches.
+        br#"{"MinAmount":1}"#,
+        br#"{"minAmount":100.0}"#,
+        br#"{"minAmount":1e2}"#,
+        br#"{"minAmount":-0}"#,
+        br#"{"hold":true,"hold":true}"#,
     ];
     for json in bad {
         let err = Filter::from_json(json).unwrap_err();
@@ -1054,12 +1068,13 @@ async fn a_second_shutdown_waits_for_the_first_and_drops_nothing() {
 #[tokio::test(start_paused = true)]
 async fn a_delivery_past_the_stop_check_is_queued_before_shutdown_takes_the_queues() {
     // The record's claim takes 200 ms; shutdown starts 50 ms in. The event must be
-    // delivered by the time shutdown returns, by one task.
+    // delivered by the time shutdown returns (by one task), or refused with nothing
+    // sent.
     let script = Script::new(Outcome::Delivered);
     let relay = Arc::new(Relay::new(
         vec![target("https://t.example/a", Filter::default())],
         Some(script.sender()),
-        Arc::new(SlowRecord(MemoryDeduper::new())),
+        Arc::new(SlowRecord(MemoryDeduper::new(), Duration::from_millis(200))),
     ));
     let relaying = {
         let relay = Arc::clone(&relay);
@@ -1073,13 +1088,16 @@ async fn a_delivery_past_the_stop_check_is_queued_before_shutdown_takes_the_queu
     relay.shutdown(Duration::from_secs(5)).await;
     let status = &relay.targets()[0];
     match relaying.await.unwrap() {
-        Ok(()) => assert_eq!((status.delivered, status.dropped), (1, 0)),
+        Ok(()) => {
+            assert_eq!((status.delivered, status.dropped), (1, 0));
+            assert_eq!(script.most.load(Ordering::SeqCst), 1);
+        }
         Err(err) => {
             assert!(matches!(err, WebhookError::ShuttingDown), "{err:?}");
             assert_eq!(status.delivered + status.dropped, 0);
+            assert_eq!(script.attempts(), 0);
         }
     }
-    assert_eq!(script.most.load(Ordering::SeqCst), 1);
     // After shutdown, nothing more gets in.
     let err = relay
         .relay(&signed_headers(), b"{}", &event("tx2"), LEASE)
@@ -1088,8 +1106,8 @@ async fn a_delivery_past_the_stop_check_is_queued_before_shutdown_takes_the_queu
     assert!(matches!(err, WebhookError::ShuttingDown), "{err:?}");
 }
 
-/// A record whose claim takes 200 ms.
-struct SlowRecord(MemoryDeduper);
+/// A record whose claim takes the given time.
+struct SlowRecord(MemoryDeduper, Duration);
 
 impl Deduper for SlowRecord {
     fn claim<'a>(
@@ -1098,7 +1116,7 @@ impl Deduper for SlowRecord {
         lease: Duration,
     ) -> monobank_core::BoxFuture<'a, Result<monobank_core::webhook::Claim>> {
         Box::pin(async move {
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            tokio::time::sleep(self.1).await;
             self.0.claim(key, lease).await
         })
     }
@@ -1114,6 +1132,39 @@ impl Deduper for SlowRecord {
     ) -> monobank_core::BoxFuture<'a, Result<()>> {
         self.0.release(key, token)
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hung_record_does_not_hold_shutdown_past_its_timeout() {
+    let script = Script::new(Outcome::Delivered);
+    let record = Arc::new(SlowRecord(MemoryDeduper::new(), Duration::from_secs(600)));
+    let relay = Arc::new(Relay::new(
+        vec![target("https://t.example/a", Filter::default())],
+        Some(script.sender()),
+        Arc::<SlowRecord>::clone(&record),
+    ));
+    let relaying = {
+        let relay = Arc::clone(&relay);
+        tokio::spawn(async move {
+            relay
+                .relay(&signed_headers(), b"{}", &event("tx1"), LEASE)
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let start = Instant::now();
+    relay.shutdown(Duration::from_secs(1)).await;
+    assert!(Instant::now() - start <= Duration::from_secs(1));
+    // When the claim comes back, the event is refused and its record freed, so the
+    // bank's redelivery (to the next instance) is relayed.
+    let err = relaying.await.unwrap().unwrap_err();
+    assert!(matches!(err, WebhookError::ShuttingDown), "{err:?}");
+    assert_eq!(script.attempts(), 0);
+    let again = record.0.claim("relay|acc|tx1", LEASE).await.unwrap();
+    assert!(
+        matches!(again, monobank_core::webhook::Claim::Claimed(_)),
+        "{again:?}"
+    );
 }
 
 /// The plan's filter table, read straight from the filter's JSON, for comparison

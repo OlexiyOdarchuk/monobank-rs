@@ -184,6 +184,13 @@ Rules both implementations follow:
     `BAD_FILTER`. The last one does not win, so two readers can never pick different
     values.
   - A filter built in code goes through the same rules when it is used.
+  - Edge cases, as the Rust reader behaves (2026-12-17), for Go to match: `null`, for
+    the filter or any field, is `BAD_FILTER` (leave a field out to unset it); field
+    names are case-sensitive, so `MinAmount` is an unknown field; amounts and codes are
+    JSON integers, so `100.0`, `1e2` and `-0` are refused; keys are compared after
+    unescaping, so `"\u0068old"` repeats `hold`; the amount compared is the magnitude
+    as an unsigned integer, so an event amount of `i64::MIN` is 2^63 (above every
+    allowed `maxAmount`).
 - An event without the field a filter tests never matches that filter.
 - An event whose `type` is not `StatementItem` goes only to targets whose scope and
   filter are both empty.

@@ -94,8 +94,8 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// With relay targets or a relay [`source`](ReceiverBuilder::source), an event older
 /// than [`max_event_age`](ReceiverBuilder::max_event_age) (24 h) is answered 200
 /// without being processed or relayed (`handle` returns `Ok`, `receive`
-/// [`Delivery::Stale`] with the event, not claimed). See [`relay`](super::relay) for passing events on to other
-/// programs.
+/// [`Delivery::Stale`] with the event, not claimed). See [`relay`](super::relay) for
+/// passing events on to other programs.
 ///
 /// The key: anyone can POST to the URL and name any key id, so the receiver fetches
 /// the key at most once per 30 s ([`min_key_refresh_interval`](ReceiverBuilder::min_key_refresh_interval)),
@@ -395,7 +395,9 @@ impl Receiver {
     ///     body: &[u8],
     /// ) -> Result<(), WebhookError> {
     ///     let Delivery::New(pending) = receiver.receive(headers, body).await? else {
-    ///         return Ok(()); // a redelivery: already processed
+    ///         // A redelivery (already processed), or an event older than
+    ///         // `max_event_age` (`Delivery::Stale`, with relaying on): answer 200.
+    ///         return Ok(());
     ///     };
     ///     if let Err(error) = save(pending.event()).await {
     ///         pending.release().await?;
@@ -833,9 +835,10 @@ impl ReceiverBuilder {
 
     /// Ignores events older than this, by `statementItem.time` (for a type the SDK does
     /// not know yet, `data.statementItem.time` or `data.time` if it has one): answered
-    /// 200, not processed, not relayed; `receive` gives them as [`Delivery::Stale`]. Default: [`DEFAULT_MAX_EVENT_AGE`] (24 h) when the
-    /// receiver has relay targets or a relay [`source`](Self::source), otherwise no
-    /// check. Setting it turns the check on in any case.
+    /// 200, not processed, not relayed; `receive` gives them as [`Delivery::Stale`].
+    /// Default: [`DEFAULT_MAX_EVENT_AGE`] (24 h) when the receiver has relay targets
+    /// or a relay [`source`](Self::source), otherwise no check. Setting it turns the
+    /// check on in any case.
     ///
     /// Someone who captured a signed event can replay it once the deduper has
     /// forgotten it; this bounds how old such a replay can be. Keep the deduper's

@@ -439,10 +439,11 @@ combines them. Its main way in is the closure form (maintainer, 2026-12-16):
 claims the dedup key, runs the closure, confirms the key on success, and on an error
 releases the claim and answers 500, so the bank's redelivery is processed; the user
 never sees a token (the recommended path). `receiver.receive(&headers, &body).await ->
-Result<Delivery<Pending<Event>>, WebhookError>` is for full control: `Delivery` is
-`New(pending)` or `Duplicate` (or, for acquiring with `max_age`, `Stale(event)`: its
-`Delivery<Pending<Invoice>, Invoice>` holds the bare event, never claimed; `Stale`'s
-type is `Infallible` by default, so other receivers need no arm for it), and the caller then calls `pending.confirm()` after its
+Result<Delivery<Pending<Event>, Event>, WebhookError>` is for full control: `Delivery` is
+`New(pending)`, `Duplicate` or `Stale(event)`: an event older than the receiver's age
+limit (acquiring's `max_age`; personal's `max_event_age`, on by default with relaying
+or a relay source), the bare event, never claimed. `Stale`'s type is `Infallible` by
+default, so a receiver without an age limit needs no arm for it. The caller then calls `pending.confirm()` after its
 processing succeeded or `pending.release()` after it failed; without either, the claim
 holds until the lease runs out (deliveries until then get 503, the next one is
 processed). `WebhookError::status()` gives the
@@ -648,10 +649,12 @@ Rust package (service provider, config section, webhook routes) is its own issue
   returns `WebhookError::Handler` (500), never panics. `Relay::shutdown(timeout)` (one
   at a time, behind a `tokio::sync::Mutex`) sets the deadline and a flag (the receiver
   then answers `ShuttingDown`, 503), takes the write side of a `tokio::sync::RwLock`
-  whose read side each delivery holds from its stop check to its last enqueue (so no
-  event lands in a queue nobody drains), wakes the tasks, waits for them until the
-  deadline (a task ends early when what is left is due after it), aborts the rest and
-  counts what was left as dropped. The record is replay protection, not
+  whose read side each delivery holds from its stop check to its last enqueue, after
+  the record's claim and with no await inside (so no event lands in a queue nobody
+  drains, and a hung record store cannot hold `shutdown` past its timeout; a delivery
+  that finds the flag set there releases its record claim and answers 503), wakes the tasks, waits for them until the
+  deadline (a task ends early when what is left is due after it), aborts the rest (and
+  awaits the abort) and counts what was left as dropped. The record is replay protection, not
   at-least-once delivery: an event is recorded once queued and the queue is in
   memory, so a crash before the targets got it loses it for them (a persistent record
   keeps the redelivery from being relayed).
@@ -672,7 +675,8 @@ Rust package (service provider, config section, webhook routes) is its own issue
   maxAmount`, a key repeated in any object: `FilterError`, `BAD_FILTER`, whose message
   names the field and never a value). Text is read through a `Deserialize` that
   builds the `serde_json::Value` and refuses a repeated key (serde_json keeps the
-  last); `from_value` cannot see repeats and says so. Filters built in code are
+  last); there is no public way in from a `serde_json::Value`, which has already lost
+  them (#56's HTTP API deserializes `Filter` directly). Filters built in code are
   checked by the same `check` when the receiver is built; `is_disjoint` for the scope check of
   #56. The bank's key always comes from the receiver's `key_client`, whatever the
   source; a test checks the relay API is never asked for `/bank/sync`.

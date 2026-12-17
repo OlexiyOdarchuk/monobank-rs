@@ -383,9 +383,9 @@ pub struct Relay {
     sender: Option<Sender>,
     /// Set by `shutdown`; read on every delivery and by the target tasks.
     stop: Arc<Stop>,
-    /// Read from the stop check of a delivery to its last `enqueue`; written by
-    /// `shutdown` once the flag is set, so it knows every delivery that got past the
-    /// check is queued before it takes the target tasks.
+    /// Read from the stop check of a delivery to its last `enqueue` (synchronous code
+    /// only); written by `shutdown` once the flag is set, so it knows every delivery
+    /// that got past the check is queued before it takes the target tasks.
     gate: tokio::sync::RwLock<()>,
     /// One `shutdown` at a time: a second one waits for the first, instead of
     /// counting the queue the first is still draining as lost.
@@ -519,6 +519,8 @@ impl Relay {
                     .is_err()
             {
                 worker.abort();
+                // Wait for the abort to land, so the task no longer touches the counts.
+                let _ = worker.await;
             }
             // Whatever is left was not sent: the task ran out of time, or its runtime
             // went away before it could.
@@ -571,13 +573,12 @@ impl Relay {
             return Ok(());
         };
         let runtime = Handle::try_current().map_err(|_| WebhookError::handler(NoRuntime))?;
-        // Held to the last `enqueue`: `shutdown` waits for it before it takes the target
-        // tasks, so an event never lands in a queue nobody drains.
-        let gate = self.gate.read().await;
         if self.is_shutting_down() {
             return Err(WebhookError::ShuttingDown);
         }
         // Recorded so that a redelivery after a failed handler is not relayed again.
+        // Claimed outside the gate: the record's store may hang, and `shutdown` must not
+        // wait for it past its timeout.
         let record = match claim(&*self.record, Relayed(event), lease).await {
             Ok(Delivery::New(record)) => record,
             // Relayed already, or being relayed by another delivery right now.
@@ -590,6 +591,23 @@ impl Relay {
             x_key_id: headers.get("x-key-id").cloned(),
             hops: hops + 1,
         });
+        // Held from the stop check to the last `enqueue`, with no await in between:
+        // `shutdown` takes the write side after setting the flag, so an event never
+        // lands in a queue nobody drains, and it waits only for synchronous code.
+        let gate = self.gate.read().await;
+        if self.is_shutting_down() {
+            drop(gate);
+            // Not queued: free the record, so the bank's redelivery is relayed.
+            if let Err(error) = record.release().await {
+                tracing::warn!(
+                    %error,
+                    "monobank relay: the relay record of an event refused while shutting \
+                     down could not be released; its redelivery is relayed once the lease \
+                     runs out"
+                );
+            }
+            return Err(WebhookError::ShuttingDown);
+        }
         for target in targets {
             self.enqueue(target, &forward, &runtime);
         }

@@ -389,16 +389,11 @@ impl Filter {
         Self::from_value(&value.0)
     }
 
-    /// Reads a filter from a JSON value, with the rules of [`from_json`](Self::from_json)
-    /// but one: a [`Value`] keeps one of each repeated key, so the repeat the protocol
-    /// refuses cannot be seen here. Read the text with [`from_json`](Self::from_json),
-    /// or deserialize a `Filter` directly (which checks for repeats), when it comes
-    /// from outside.
-    ///
-    /// # Errors
-    ///
-    /// [`FilterError`], as for [`from_json`](Self::from_json).
-    pub fn from_value(value: &Value) -> Result<Self, FilterError> {
+    /// Reads a filter from a JSON value already checked for repeated keys (a [`Value`]
+    /// keeps one of each, so the repeat the protocol refuses cannot be seen here).
+    /// Not public for that reason: text from outside goes through
+    /// [`from_json`](Self::from_json) or `Deserialize`, which check for repeats.
+    pub(crate) fn from_value(value: &Value) -> Result<Self, FilterError> {
         let Value::Object(fields) = value else {
             return Err(FilterError::new("the filter must be a JSON object"));
         };

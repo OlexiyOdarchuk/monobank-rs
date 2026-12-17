@@ -193,6 +193,9 @@ pub(crate) async fn run(target: Arc<Target>, sender: Sender, stop: Arc<Stop>) {
 /// Records what came of an attempt: done, queued again for later, or dropped.
 fn finish(target: &Target, mut job: Job, outcome: Outcome) {
     let mut state = target.lock();
+    // The attempt is over: the count is right even if the task ends before its next
+    // turn of the loop.
+    state.in_flight = state.in_flight.saturating_sub(1);
     let failure = match outcome {
         Outcome::Delivered => {
             state.delivered += 1;
