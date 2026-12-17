@@ -7,9 +7,8 @@ use std::time::Duration;
 use http::HeaderMap;
 use jiff::Timestamp;
 use monobank_core::webhook::{
-    BankKey, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL, Deduper, Delivery, InvalidBody,
-    KeyCache, KeyUnavailable, MemoryDeduper, WebhookError, check_body_size, claim, forget,
-    handle_with,
+    BankKey, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL, Deduper, Delivery, KeyCache,
+    KeyUnavailable, MemoryDeduper, WebhookError, check_body_size, claim, forget, handle_with,
 };
 use monobank_core::{BoxFuture, Result, SignatureError};
 use tokio::time::Instant;
@@ -35,8 +34,8 @@ struct StampedKey {
 }
 
 /// Receives acquiring webhooks: checks the size and the bank's signature, reads the
-/// invoice, optionally checks its age, filters the bank's redeliveries, and says what
-/// to answer.
+/// invoice, optionally sets aside old ones, filters the bank's redeliveries, and says
+/// what to answer.
 ///
 /// The bank posts the invoice to the `webHookUrl` given with
 /// [`InvoiceRequest::webhook_url`](crate::invoice::InvoiceRequest::webhook_url) (and the
@@ -85,7 +84,7 @@ struct StampedKey {
 /// | The bank's key, fetched with `GET /api/merchant/pubkey` the first time | [`WebhookError::KeyUnavailable`] | 503 |
 /// | The signature matches the body | [`WebhookError::Signature`], or [`WebhookError::KeyUnavailable`] (see below) | 401 or 503 |
 /// | The body is an invoice | [`WebhookError::InvalidBody`] | 400 |
-/// | Its `modifiedDate` is within [`max_age`](ReceiverBuilder::max_age), if set | [`WebhookError::InvalidBody`] | 400 |
+/// | Its `modifiedDate` is within [`max_age`](ReceiverBuilder::max_age), if set; an older one is [`Delivery::Stale`] (not recorded, the handler of `handle` does not run) | none | 200 |
 /// | The state was not seen before ([`Deduper`]) | [`WebhookError::Deduper`] | 503 |
 /// | Your handler (in `handle`) | [`WebhookError::Handler`] | 500 |
 ///
@@ -256,8 +255,10 @@ impl Receiver {
     /// to receive.
     ///
     /// `headers` and `body` are those of the bank's POST, the body as it came. Returns
-    /// `Ok` for a new state your handler processed and for a redelivery of one already
-    /// processed (the handler does not run): answer both with 200. If the handler
+    /// `Ok` for a new state your handler processed, for a redelivery of one already
+    /// processed, and for a state older than [`max_age`](ReceiverBuilder::max_age)
+    /// (in the last two the handler does not run): answer all with 200. To see old
+    /// states, use [`receive`](Self::receive). If the handler
     /// fails, the state is forgotten by the deduper and the result is
     /// [`WebhookError::Handler`] (500), so the bank's redelivery runs the handler
     /// again. The handler runs inside the request: answer quickly and put long work on a
@@ -284,13 +285,26 @@ impl Receiver {
     ///     body: Vec<u8>,
     /// ) -> Result<(), WebhookError> {
     ///     // A task of its own: it runs to the end even if this request is cancelled.
-    ///     tokio::spawn(async move {
-    ///         receiver
-    ///             .handle(&headers, &body, |invoice| async move { store(&invoice).await })
-    ///             .await
-    ///     })
-    ///     .await
-    ///     .map_err(WebhookError::handler)?
+    ///     let task = {
+    ///         let (receiver, body) = (receiver.clone(), body.clone());
+    ///         tokio::spawn(async move {
+    ///             receiver
+    ///                 .handle(&headers, &body, |invoice| async move { store(&invoice).await })
+    ///                 .await
+    ///         })
+    ///     };
+    ///     match task.await {
+    ///         Ok(result) => result,
+    ///         Err(panicked) => {
+    ///             // The handler panicked after the state was recorded: forget it, so
+    ///             // the bank's redelivery runs the handler again (`into_router` does
+    ///             // this for you).
+    ///             if let Ok(invoice) = monobank_acquiring::webhook::parse(&body) {
+    ///                 receiver.forget(&invoice).await?;
+    ///             }
+    ///             Err(WebhookError::handler(panicked))
+    ///         }
+    ///     }
     /// }
     /// ```
     pub async fn handle<F, Fut, E>(
@@ -305,14 +319,18 @@ impl Receiver {
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
     {
         let invoice = self.verified_invoice(headers, body).await?;
+        if self.is_stale(&invoice) {
+            return Ok(());
+        }
         handle_with(&*self.inner.dedup, invoice, handler).await
     }
 
     /// Checks a delivery and returns its invoice, for full control over what follows.
     ///
     /// [`Delivery::New`] holds a verified invoice whose state the deduper has now
-    /// recorded; [`Delivery::Duplicate`] is a redelivery of a state already received.
-    /// Answer both with 200. **If processing a new state fails, call
+    /// recorded; [`Delivery::Duplicate`] is a redelivery of a state already received;
+    /// [`Delivery::Stale`] is a state older than [`max_age`](ReceiverBuilder::max_age),
+    /// not recorded, to reconcile or ignore. Answer all with 200. **If processing a new state fails, call
     /// [`forget`](Self::forget) with it before answering with an error**, or the bank's
     /// redelivery comes back as a duplicate and the state is lost.
     /// [`handle`](Self::handle) does that for you.
@@ -340,7 +358,7 @@ impl Receiver {
     ///     body: &[u8],
     /// ) -> Result<(), WebhookError> {
     ///     let Delivery::New(invoice) = receiver.receive(headers, body).await? else {
-    ///         return Ok(()); // a redelivery: already processed
+    ///         return Ok(()); // a redelivery (already processed), or too old
     ///     };
     ///     if let Err(error) = save(&invoice).await {
     ///         receiver.forget(&invoice).await?;
@@ -355,6 +373,9 @@ impl Receiver {
         body: &[u8],
     ) -> std::result::Result<Delivery<Invoice>, WebhookError> {
         let invoice = self.verified_invoice(headers, body).await?;
+        if self.is_stale(&invoice) {
+            return Ok(Delivery::Stale(invoice));
+        }
         claim(&*self.inner.dedup, invoice).await
     }
 
@@ -375,7 +396,14 @@ impl Receiver {
         self.inner.keys.cached().map(|key| key.key().key)
     }
 
-    /// Size, signature, parsing and age; everything but the deduper.
+    /// Whether `invoice` is older than `max_age`, if one is set.
+    fn is_stale(&self, invoice: &Invoice) -> bool {
+        self.inner
+            .max_age
+            .is_some_and(|max_age| is_stale(invoice, max_age))
+    }
+
+    /// Size, signature and parsing; everything but the age and the deduper.
     async fn verified_invoice(
         &self,
         headers: &HeaderMap,
@@ -386,7 +414,8 @@ impl Receiver {
         // Before the key: a request that cannot verify must not cause a fetch.
         let x_sign = header(headers, "x-sign")?.ok_or(SignatureError::Missing)?;
         let x_sign = XSign::parse(x_sign)?;
-        let deadline = arrived + self.inner.key_timeout;
+        // `None`: a `key_timeout` past what `Instant` holds, which means no limit.
+        let deadline = arrived.checked_add(self.inner.key_timeout);
         let keys = &self.inner.keys;
 
         let key = within(deadline, keys.get()).await?;
@@ -410,33 +439,33 @@ impl Receiver {
             }
         }
         // The same bytes that verified.
-        let invoice = parse(body)?;
-        if let Some(max_age) = self.inner.max_age {
-            check_age(&invoice, max_age)?;
-        }
-        Ok(invoice)
+        Ok(parse(body)?)
     }
 }
 
 /// Waits for the key until `deadline`; a fetch this delivery stops waiting for stays
 /// in the cache, and the next delivery carries it on.
 async fn within<K>(
-    deadline: Instant,
+    deadline: Option<Instant>,
     wait: impl Future<Output = std::result::Result<Arc<K>, KeyUnavailable>>,
 ) -> std::result::Result<Arc<K>, WebhookError> {
+    let Some(deadline) = deadline else {
+        return Ok(wait.await?);
+    };
     match tokio::time::timeout_at(deadline, wait).await {
         Ok(key) => Ok(key?),
         Err(_elapsed) => Err(KeyUnavailable::new().into()),
     }
 }
 
-/// Refuses an invoice whose `modifiedDate` is older than `max_age`, or missing.
-fn check_age(invoice: &Invoice, max_age: Duration) -> std::result::Result<(), WebhookError> {
+/// Whether `invoice`'s `modifiedDate` is older than `max_age`. One without the date
+/// is not: it is let through, with a `warn`.
+fn is_stale(invoice: &Invoice, max_age: Duration) -> bool {
     let Some(modified) = invoice.modified_date else {
-        tracing::warn!("monobank: an acquiring webhook without modifiedDate was refused (max_age)");
-        return Err(
-            InvalidBody::new("modifiedDate is missing, and the receiver has a max_age").into(),
+        tracing::warn!(
+            "monobank: an acquiring webhook without modifiedDate was let through (max_age)"
         );
+        return false;
     };
     let age = Timestamp::now()
         .as_second()
@@ -446,11 +475,11 @@ fn check_age(invoice: &Invoice, max_age: Duration) -> std::result::Result<(), We
         tracing::warn!(
             age_seconds = age,
             max_age_seconds = limit,
-            "monobank: an acquiring webhook older than max_age was refused"
+            "monobank: an acquiring webhook older than max_age was set aside as stale"
         );
-        return Err(InvalidBody::new("modifiedDate is older than the receiver's max_age").into());
+        return true;
     }
-    Ok(())
+    false
 }
 
 /// A header as text: `None` if it is absent or empty.
@@ -537,20 +566,24 @@ impl ReceiverBuilder {
         self
     }
 
-    /// Refuses (400) a signed invoice whose `modifiedDate` is older than `max_age` by
-    /// this machine's clock, or that has no `modifiedDate`. Off by default.
+    /// Sets aside a signed invoice whose `modifiedDate` is older than `max_age` by this
+    /// machine's clock: it is answered 200, not recorded by the deduper, and comes out
+    /// of [`receive`](Receiver::receive) as [`Delivery::Stale`]; the handler of
+    /// [`handle`](Receiver::handle) does not run for it. An invoice without
+    /// `modifiedDate` is let through as usual. Both are logged as a `warn` event, with
+    /// the age only. Off by default.
     ///
     /// A signature proves the body came from the bank, not when: someone who captured
     /// a webhook can send it again. With a persistent deduper and states ordered by
     /// `modifiedDate` a replay changes nothing, so most receivers do not need this.
     ///
-    /// **A genuine webhook delivered late is refused too, and every later attempt of
-    /// the bank with it, so it is lost**: `modifiedDate` is when the invoice changed,
-    /// not when the webhook was sent, and the bank's attempts are not timed in the
-    /// docs. Use it only with a generous limit (hours, not minutes) and with
-    /// reconciliation ([`Client::statement`](crate::Client::statement),
-    /// [`Client::invoice_status`](crate::Client::invoice_status)) that catches what it
-    /// refused. Each refusal is logged as a `warn` event with the age (no ids).
+    /// **A genuine webhook delivered late is set aside too**: `modifiedDate` is when
+    /// the invoice changed, not when the webhook was sent, and the bank's attempts are
+    /// not timed in the docs. The 200 ends the bank's attempts, so check a stale state
+    /// against [`Client::invoice_status`](crate::Client::invoice_status) (with
+    /// `receive`), or catch it with reconciliation
+    /// ([`Client::statement`](crate::Client::statement)). Use a generous limit (hours,
+    /// not minutes).
     #[doc(alias = "modifiedDate")]
     pub fn max_age(mut self, max_age: Duration) -> Self {
         self.max_age = Some(max_age);
@@ -1052,7 +1085,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn max_age_refuses_old_and_undated_invoices_only_when_set() {
+    async fn max_age_sets_old_invoices_aside_with_200_and_lets_undated_ones_through() {
         let bank_key = signer(1);
         let bank = FakeBank::new(&bank_key);
         let runs = AtomicUsize::new(0);
@@ -1068,14 +1101,25 @@ mod tests {
         let undated = br#"{"invoiceId":"p2_9ZgpZVsl3","status":"failure","amount":4200,"ccy":980}"#;
 
         let strict = receiver_with(&bank, |b| b.max_age(Duration::from_secs(3600)));
-        for (body, status) in [
-            (&old[..], StatusCode::BAD_REQUEST),
-            (&undated[..], StatusCode::BAD_REQUEST),
-            (&fresh[..], StatusCode::OK),
-        ] {
+        for body in [&old[..], &undated[..], &fresh[..]] {
             let headers = signed(&bank_key, body);
-            assert_eq!(deliver(&strict, &headers, body, &runs).await, status);
+            assert_eq!(
+                deliver(&strict, &headers, body, &runs).await,
+                StatusCode::OK
+            );
         }
+        assert_eq!(runs.load(Ordering::SeqCst), 2, "the old one did not run");
+
+        // `receive` shows it, every time: the deduper does not record a stale state.
+        let headers = signed(&bank_key, &old);
+        for _ in 0..2 {
+            let delivery = strict.receive(&headers, &old).await.unwrap();
+            let Delivery::Stale(invoice) = delivery else {
+                panic!("{delivery:?}");
+            };
+            assert_eq!(invoice.status, InvoiceStatus::Success);
+        }
+
         let lenient = receiver(&bank);
         for body in [&old[..], &undated[..]] {
             let headers = signed(&bank_key, body);
@@ -1084,7 +1128,7 @@ mod tests {
                 StatusCode::OK
             );
         }
-        assert_eq!(runs.load(Ordering::SeqCst), 3);
+        assert_eq!(runs.load(Ordering::SeqCst), 4);
     }
 
     #[tokio::test(start_paused = true)]

@@ -422,6 +422,33 @@ mod tests {
         }
 
         #[test]
+        fn any_line_up_to_the_limits_is_a_total_or_too_large(
+            thousandths in prop_oneof![1_u64..2000, 999_999_000_000_000_u64..=999_999_999_999_999],
+            sum in prop_oneof![0_i64..1000, (i64::MAX - 1000)..=i64::MAX],
+            given in proptest::option::of(prop_oneof![0_i64..1000, (i64::MAX - 1000)..=i64::MAX]),
+        ) {
+            let qty = Decimal::from_thousandths(thousandths).unwrap();
+            let mut item = BasketItem::new("n", qty, sum, "c");
+            item.total = given;
+            let exact = i128::from(thousandths) * i128::from(sum);
+            let half_up = (exact + 500) / 1000;
+            let floor = exact / 1000;
+            let ceil = floor + i128::from(exact % 1000 != 0);
+            match (checked_line(item), given) {
+                (Ok(line), None) => prop_assert_eq!(i128::from(line.total.unwrap()), half_up),
+                (Ok(line), Some(total)) => {
+                    prop_assert_eq!(line.total, Some(total));
+                    prop_assert!(i128::from(total) == floor || i128::from(total) == ceil);
+                }
+                (Err(BasketProblem::TooLarge), None) => prop_assert!(half_up > i128::from(i64::MAX)),
+                (Err(BasketProblem::WrongTotal), Some(total)) => {
+                    prop_assert!(i128::from(total) != floor && i128::from(total) != ceil);
+                }
+                (other, _) => prop_assert!(false, "{other:?}"),
+            }
+        }
+
+        #[test]
         fn any_other_amount_is_refused(
             thousandths in 1_u64..10_000_000,
             sum in 0_i64..10_000_000,

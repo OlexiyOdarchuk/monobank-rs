@@ -54,6 +54,11 @@ impl WebhookKey {
             .map_err(|_| InvalidWebhookKey("the key is not base64"))?;
         let pem =
             std::str::from_utf8(&pem).map_err(|_| InvalidWebhookKey("the key is not a PEM"))?;
+        // The PEM parser skips text before the armour; the bank sends none, so any is a
+        // sign of something else answering.
+        if !pem.starts_with("-----BEGIN PUBLIC KEY-----") {
+            return Err(InvalidWebhookKey("the key is not a PEM public key"));
+        }
         // `from_public_key_pem` checks the label, the algorithm (`id-ecPublicKey`) and
         // the curve (`prime256v1`), and that the point is on the curve.
         VerifyingKey::from_public_key_pem(pem)
@@ -167,6 +172,14 @@ mod tests {
             b64(k256),
             b64(p384),
             STANDARD.encode([0xff_u8, 0xfe]),
+            // A good key after other text: the PEM parser alone would take it.
+            STANDARD.encode(
+                [
+                    &b"<html>proxy</html>\n"[..],
+                    &STANDARD.decode(PORTAL_KEY).unwrap(),
+                ]
+                .concat(),
+            ),
         ] {
             let err = WebhookKey::from_base64_pem(&bad).unwrap_err();
             assert!(err.to_string().starts_with("invalid acquiring webhook key"));

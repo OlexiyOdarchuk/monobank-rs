@@ -720,7 +720,9 @@ pub enum SubscriptionHealth {
     /// The charge was paid or is still being made, and the card is fine.
     Active,
     /// The charge failed, the card is fine: give a grace period rather than cutting
-    /// access at once.
+    /// access at once. [`retain_access`](SubscriptionHealth::retain_access) stays
+    /// `true`: the SDK does not count failed charges or time, so how long the grace
+    /// period lasts and when it ends is up to you.
     ChargeFailed,
     /// The card could not be saved (`walletData.status` is `failed`): the subscription
     /// cannot charge it. The docs say only that tokenizing the card failed; read
@@ -759,7 +761,8 @@ impl SubscriptionHealth {
 ///
 /// | Card | Charge | Health |
 /// |---|---|---|
-/// | `failed` | any | [`WalletFailed`](SubscriptionHealth::WalletFailed) |
+/// | any | `success` | [`Active`](SubscriptionHealth::Active): the money came |
+/// | `failed` | any other | [`WalletFailed`](SubscriptionHealth::WalletFailed) |
 /// | other or not known | `failed` | [`ChargeFailed`](SubscriptionHealth::ChargeFailed) |
 /// | other or not known | `success`, `new` | [`Active`](SubscriptionHealth::Active) |
 /// | other or not known | unknown | [`Unknown`](SubscriptionHealth::Unknown) |
@@ -779,6 +782,10 @@ pub fn classify_charge(
     payment: &SubscriptionPaymentStatus,
     wallet: Option<&WalletStatus>,
 ) -> SubscriptionHealth {
+    // A charge that went through is paid, whatever is said about the card.
+    if *payment == SubscriptionPaymentStatus::Success {
+        return SubscriptionHealth::Active;
+    }
     if wallet == Some(&WalletStatus::Failed) {
         return SubscriptionHealth::WalletFailed;
     }
@@ -813,7 +820,8 @@ mod tests {
             (P::New, Some(&created), H::Active),
             (P::Failed, None, H::ChargeFailed),
             (P::Failed, Some(&created), H::ChargeFailed),
-            (P::Success, Some(&failed), H::WalletFailed),
+            (P::Success, Some(&failed), H::Active),
+            (P::New, Some(&failed), H::WalletFailed),
             (P::Failed, Some(&failed), H::WalletFailed),
             (unknown.clone(), None, H::Unknown),
             (unknown, Some(&failed), H::WalletFailed),

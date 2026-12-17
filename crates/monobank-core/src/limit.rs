@@ -12,6 +12,9 @@ use tokio::time::Instant;
 
 use crate::error::Result;
 
+/// About 30 years: a slot that far away is "never" for a client.
+const FAR_FUTURE: Duration = Duration::from_secs(86_400 * 365 * 30);
+
 /// A boxed future that is `Send`, as the object-safe traits of the SDK return.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -211,7 +214,13 @@ impl IntervalLimiter {
         // A key whose next slot has passed behaves exactly like an absent one.
         state.next.retain(|_, next| *next > now);
         let slot = state.next.get(&key).map_or(now, |next| (*next).max(now));
-        state.next.insert(key, slot + self.interval);
+        // An interval past what `Instant` holds (`Duration::MAX`) means "not again":
+        // the furthest slot tokio's own timers use, about 30 years, stands in for it.
+        let next = slot
+            .checked_add(self.interval)
+            .or_else(|| slot.checked_add(FAR_FUTURE))
+            .unwrap_or(slot);
+        state.next.insert(key, next);
         slot
     }
 
@@ -266,6 +275,14 @@ mod tests {
         assert_eq!(start.elapsed(), MINUTE);
         limiter.acquire(call(Some("b"))).await.unwrap();
         assert_eq!(start.elapsed(), 2 * MINUTE);
+    }
+
+    #[test]
+    fn an_interval_past_any_instant_does_not_panic() {
+        let limiter = IntervalLimiter::new(Duration::MAX);
+        let first = limiter.reserve(None);
+        let second = limiter.reserve(None);
+        assert!(second >= first + FAR_FUTURE);
     }
 
     #[tokio::test(start_paused = true)]

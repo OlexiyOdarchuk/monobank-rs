@@ -40,7 +40,7 @@ pub fn parse(body: &[u8]) -> Result<Invoice, InvalidBody> {
 /// same state is filtered and a new state is not.
 ///
 /// `invoiceId|modifiedDate|status|walletData.status|finalAmount|` and then, for each
-/// refund in `cancelList`, `status@modifiedDate,`. The bank's own advice is to tell
+/// refund in `cancelList`, `status@modifiedDate,`, sorted. The bank's own advice is to tell
 /// webhooks apart by `invoiceId` and `modifiedDate`, but `modifiedDate` has whole
 /// seconds: `processing` and `success`, or a payment and the saved card's new status,
 /// can share one, and a refund changes `cancelList` and `finalAmount` while the date of
@@ -68,8 +68,15 @@ impl DedupKey for Invoice {
             let _ = write!(key, "{final_amount}");
         }
         key.push('|');
-        for refund in &self.cancel_list {
-            let _ = write!(key, "{}@{},", refund.status, refund.modified_date);
+        // Sorted: the same refunds listed in another order are the same state.
+        let mut refunds: Vec<String> = self
+            .cancel_list
+            .iter()
+            .map(|refund| format!("{}@{},", refund.status, refund.modified_date))
+            .collect();
+        refunds.sort_unstable();
+        for refund in refunds {
+            key.push_str(&refund);
         }
         Some(Cow::Owned(key))
     }
@@ -130,6 +137,14 @@ mod tests {
         }
         // A redelivery is the same state: the same key.
         assert_eq!(success, at("success", ""));
+
+        // The same refunds in another order are the same state.
+        let one = r#"{"status":"success","amount":1,"ccy":980,"createdDate":"2026-12-16T10:00:00Z","modifiedDate":"2026-12-16T10:00:00Z"}"#;
+        let two = r#"{"status":"processing","amount":2,"ccy":980,"createdDate":"2026-12-16T10:00:00Z","modifiedDate":"2026-12-16T10:00:01Z"}"#;
+        assert_eq!(
+            at("success", &format!(r#","cancelList":[{one},{two}]"#)),
+            at("success", &format!(r#","cancelList":[{two},{one}]"#)),
+        );
     }
 
     #[test]

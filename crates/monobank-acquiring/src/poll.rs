@@ -106,7 +106,8 @@ impl Client {
     ///
     /// Every read goes through the client's rate limiter and retries; waiting for them
     /// counts against the timeout. A 429 the retries did not get past is waited out
-    /// (its `Retry-After`, or twice the interval) and the poll goes on. The poll returns
+    /// (its `Retry-After`, or twice the interval) and the poll goes on; so does a
+    /// transport error or a 5xx, after one interval. The poll returns
     /// as soon as no further read fits before the deadline, and drops a read still
     /// running at the deadline; it then answers [`PollOutcome::TimedOut`] with the last
     /// state read, never an error. Nothing runs in the background: dropping the future
@@ -117,9 +118,12 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// As [`invoice_status`](Self::invoice_status), except a 429: the first such error
-    /// ends the poll. [`Error::InvalidRequest`] if `invoice` is blank, before anything
-    /// is sent.
+    /// The first error of [`invoice_status`](Self::invoice_status) that will not pass by
+    /// waiting ends the poll: [`Error::Api`] with a 4xx other than 429 (an unknown
+    /// invoice, a bad token), [`Error::Decode`] and the like. [`Error::InvalidRequest`]
+    /// if `invoice` is blank, before anything is sent. A 429, a 5xx or
+    /// [`Error::Transport`] is not returned: the poll reads again, and if the time runs
+    /// out first the answer is [`PollOutcome::TimedOut`] with the last state read.
     ///
     /// # Examples
     ///
@@ -173,13 +177,17 @@ where
                 .retry_after()
                 .unwrap_or_else(|| options.interval.saturating_mul(2))
                 .max(options.interval),
+            // The client's own retries are spent, but the poll still has time: a
+            // network failure or a 5xx may pass, so it waits and reads again.
+            Ok(Err(Error::Transport(_))) => options.interval,
+            Ok(Err(Error::Api(error))) if error.status().is_server_error() => options.interval,
             Ok(Err(error)) => return Err(error),
         };
-        let next = Instant::now() + pause;
-        if next >= deadline {
-            return Ok(PollOutcome::TimedOut(last));
+        // `Retry-After` is the bank's number: it may be past anything `Instant` holds.
+        match Instant::now().checked_add(pause) {
+            Some(next) if next < deadline => tokio::time::sleep_until(next).await,
+            _ => return Ok(PollOutcome::TimedOut(last)),
         }
-        tokio::time::sleep_until(next).await;
     }
 }
 
