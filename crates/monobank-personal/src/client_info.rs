@@ -143,6 +143,18 @@ monobank_core::string_enum! {
         Yellow = "yellow",
         /// An account for state aid (єПідтримка).
         EAid = "eAid",
+        /// A `rebuilding` account. Only the corporate spec `v261113` lists it, without
+        /// saying what product it is.
+        Rebuilding = "rebuilding",
+        /// An `atb` account. Only the corporate spec `v261113` lists it, without saying
+        /// what product it is.
+        Atb = "atb",
+        /// A `madeInUkraine` account. Only the corporate spec `v261113` lists it,
+        /// without saying what product it is.
+        MadeInUkraine = "madeInUkraine",
+        /// A Diia card (Дія.Картка). Only the corporate spec `v261113` lists it; the
+        /// personal spec `v250818` does not.
+        Diia = "diia",
     }
 }
 
@@ -456,6 +468,33 @@ mod tests {
         assert_eq!(account.cashback_type.unwrap().as_str(), "Stars");
         assert_eq!(account.iban, None);
         assert!(account.masked_pan.is_empty());
+    }
+
+    /// Every value of `Account.type` in the corporate spec `v261113`, in its order.
+    #[test]
+    fn every_account_type_of_the_corporate_spec_has_a_variant() {
+        let spec = [
+            ("black", AccountType::Black),
+            ("white", AccountType::White),
+            ("platinum", AccountType::Platinum),
+            ("iron", AccountType::Iron),
+            ("yellow", AccountType::Yellow),
+            ("fop", AccountType::Fop),
+            ("eAid", AccountType::EAid),
+            ("rebuilding", AccountType::Rebuilding),
+            ("atb", AccountType::Atb),
+            ("madeInUkraine", AccountType::MadeInUkraine),
+            ("diia", AccountType::Diia),
+        ];
+        for (wire, variant) in spec {
+            let account: Account = serde_json::from_str(&format!(
+                r#"{{"id":"a","balance":1,"creditLimit":0,"type":"{wire}","currencyCode":980}}"#
+            ))
+            .unwrap();
+            assert_eq!(account.account_type, variant, "{wire}");
+            assert_eq!(variant.as_str(), wire);
+            assert_eq!(AccountType::from(wire), variant);
+        }
     }
 
     #[test]

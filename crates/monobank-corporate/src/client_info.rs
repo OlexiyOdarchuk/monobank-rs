@@ -246,6 +246,33 @@ mod tests {
         }
     }
 
+    /// The spec's `Account.type` enum (`v261113`) has eleven values; the four newest
+    /// were `Unknown` before.
+    #[test]
+    fn an_account_of_each_type_of_the_spec_decodes() {
+        let spec = [
+            "black",
+            "white",
+            "platinum",
+            "iron",
+            "yellow",
+            "fop",
+            "eAid",
+            "rebuilding",
+            "atb",
+            "madeInUkraine",
+            "diia",
+        ];
+        for wire in spec {
+            let json =
+                SPEC_EXAMPLE.replacen(r#""type": "black""#, &format!(r#""type": "{wire}""#), 1);
+            let info: ClientInfo = serde_json::from_str(&json).unwrap();
+            let kind = &info.accounts[0].account_type;
+            assert_eq!(kind.as_str(), wire);
+            assert!(!matches!(kind, AccountType::Unknown(_)), "{wire}");
+        }
+    }
+
     #[test]
     fn list_permissions_give_no_balance_not_zero() {
         // With `S` or `F` only (go-audit C10: go-monobank-sdk shows 0).
