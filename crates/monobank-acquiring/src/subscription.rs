@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::client::{Client, require_id, require_positive};
 use crate::common::{CardToken, WalletId};
 use crate::invoice::WalletStatus;
+use crate::redact::origin_opt;
 
 const CREATE: &str = "/api/merchant/subscription/create";
 const STATUS: &str = "/api/merchant/subscription/status";
@@ -86,7 +87,9 @@ impl Serialize for Interval {
 /// The bank documents neither the body of these posts nor a signature on them: treat
 /// one only as a sign to read [`Client::subscription_status`] and
 /// [`Client::subscription_payments`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+///
+/// `Debug` shows only the origin of each URL.
+#[derive(Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SubscriptionWebhooks {
@@ -96,6 +99,15 @@ pub struct SubscriptionWebhooks {
     /// Told about the subscription's status (`statusUrl`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status_url: Option<String>,
+}
+
+impl fmt::Debug for SubscriptionWebhooks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SubscriptionWebhooks")
+            .field("charge_url", &origin_opt(self.charge_url.as_ref()))
+            .field("status_url", &origin_opt(self.status_url.as_ref()))
+            .finish()
+    }
 }
 
 impl SubscriptionWebhooks {
@@ -130,7 +142,9 @@ impl SubscriptionWebhooks {
 ///     .redirect_url("https://shop.example/account");
 /// # let _ = monthly;
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+///
+/// `Debug` shows only the origin of each URL.
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[must_use]
 #[doc(alias = "SubscriptionCreateRequest")]
@@ -144,6 +158,19 @@ pub struct SubscriptionRequest {
     interval: Interval,
     #[serde(skip_serializing_if = "Option::is_none")]
     validity: Option<u64>,
+}
+
+impl fmt::Debug for SubscriptionRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SubscriptionRequest")
+            .field("amount", &self.amount)
+            .field("ccy", &self.ccy)
+            .field("redirect_url", &origin_opt(self.redirect_url.as_ref()))
+            .field("web_hook_urls", &self.web_hook_urls)
+            .field("interval", &self.interval)
+            .field("validity", &self.validity)
+            .finish()
+    }
 }
 
 impl SubscriptionRequest {

@@ -14,6 +14,8 @@
 //!
 //! - **The webhook, not the redirect, says what happened.** The buyer may never come
 //!   back to `redirectUrl`, and anyone can open it.
+//! - Before acting on a webhook, match its `invoiceId`, amount, currency and
+//!   `reference` to an invoice your app created.
 //! - Webhooks may come out of order: keep the state with the later
 //!   [`modified_date`](crate::invoice::Invoice::modified_date).
 //! - **No webhook comes when an invoice expires**: only
@@ -26,6 +28,8 @@
 //!   webhook (developer chat; noted 2026-12-17).
 //! - A delivery the bank gave up on is not sent again: reconcile with the statement
 //!   ([`reconcile`](crate::reconcile)).
+//! - A rejected delivery is logged (variant and status only); give
+//!   [`ReceiverBuilder::on_rejected`] to count or alert on them.
 //!
 //! The receiver takes the request's [`HeaderMap`] and its body as bytes, which every
 //! framework gives, and returns [`WebhookError`], whose
@@ -155,6 +159,7 @@ mod key;
 mod receiver;
 mod verify;
 
+pub(crate) use event::BodyDigest;
 pub use event::parse;
 pub use key::{InvalidWebhookKey, WebhookKey};
 pub use receiver::{DEFAULT_KEY_TIMEOUT, Receiver, ReceiverBuilder};

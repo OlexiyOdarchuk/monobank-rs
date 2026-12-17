@@ -15,6 +15,7 @@ use crate::client::{Client, require_id, require_positive};
 use crate::common::{CardToken, InitiationKind, MaskedPan, PaymentType, WalletId};
 use crate::invoice::PaymentResult;
 use crate::order::MerchantPaymInfo;
+use crate::redact::origin_opt;
 
 const WALLET: &str = "/api/merchant/wallet";
 const CARD: &str = "/api/merchant/wallet/card";
@@ -87,7 +88,10 @@ impl fmt::Debug for WalletPaymentSource {
 /// .webhook_url("https://shop.example/mono/webhook");
 /// # let _ = request;
 /// ```
-#[derive(Debug, Clone)]
+///
+/// `Debug` hides the card token, shows only the origin of each URL, and the order data
+/// as [`MerchantPaymInfo`]'s `Debug` does.
+#[derive(Clone)]
 #[must_use]
 #[doc(alias = "MerchantWalletPaymentRequest")]
 pub struct WalletPaymentRequest {
@@ -98,6 +102,20 @@ pub struct WalletPaymentRequest {
     redirect_url: Option<String>,
     webhook_url: Option<String>,
     payment_type: Option<PaymentType>,
+}
+
+impl fmt::Debug for WalletPaymentRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WalletPaymentRequest")
+            .field("source", &self.source)
+            .field("amount", &self.amount)
+            .field("initiation_kind", &self.initiation_kind)
+            .field("merchant_paym_info", &self.merchant_paym_info)
+            .field("redirect_url", &origin_opt(self.redirect_url.as_ref()))
+            .field("webhook_url", &origin_opt(self.webhook_url.as_ref()))
+            .field("payment_type", &self.payment_type)
+            .finish()
+    }
 }
 
 impl WalletPaymentRequest {

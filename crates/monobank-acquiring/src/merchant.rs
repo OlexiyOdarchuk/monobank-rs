@@ -14,7 +14,7 @@ use crate::common::{
 };
 use crate::invoice::InvoiceStatus;
 use crate::qr::ShortQrId;
-use crate::redact::{Redacted, redact_opt};
+use crate::redact::{KeysOnly, Redacted, redact_opt};
 
 const DETAILS: &str = "/api/merchant/details";
 const PUBKEY: &str = "/api/merchant/pubkey";
@@ -147,8 +147,9 @@ impl StatementRefund {
 
 /// An operation of the statement, from [`Client::statement`].
 ///
-/// `Debug` hides the card mask.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `Debug` hides the card mask, the free text of `reference` and `destination`, which
+/// may name the buyer, and the values of `metadata` (its keys are shown).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "MerchantStatementItem")]
@@ -200,6 +201,31 @@ pub struct StatementItem {
     pub metadata: serde_json::Map<String, serde_json::Value>,
 }
 
+impl fmt::Debug for StatementItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StatementItem")
+            .field("invoice_id", &self.invoice_id)
+            .field("status", &self.status)
+            .field("masked_pan", &self.masked_pan)
+            .field("date", &self.date)
+            .field("payment_scheme", &self.payment_scheme)
+            .field("amount", &self.amount)
+            .field("profit_amount", &self.profit_amount)
+            .field("ccy", &self.ccy)
+            .field("approval_code", &self.approval_code)
+            .field("rrn", &self.rrn)
+            .field("reference", &redact_opt(self.reference.as_ref()))
+            .field("short_qr_id", &self.short_qr_id)
+            .field("destination", &redact_opt(self.destination.as_ref()))
+            .field("cancel_list", &self.cancel_list)
+            .field(
+                "metadata",
+                &KeysOnly(self.metadata.keys().map(String::as_str).collect()),
+            )
+            .finish()
+    }
+}
+
 impl StatementItem {
     /// The amount as [`Money`].
     #[must_use]
@@ -245,7 +271,7 @@ impl fmt::Debug for Submerchant {
 
 /// An employee who can get tips, from [`Client::employees`].
 ///
-/// `Debug` hides the name.
+/// `Debug` hides the name and the free text of `extRef`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -265,7 +291,7 @@ impl fmt::Debug for Employee {
         f.debug_struct("Employee")
             .field("id", &self.id)
             .field("name", &Redacted)
-            .field("ext_ref", &self.ext_ref)
+            .field("ext_ref", &redact_opt(self.ext_ref.as_ref()))
             .finish()
     }
 }
