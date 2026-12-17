@@ -1,0 +1,706 @@
+//! Types more than one part of corp-api uses: ids, people's identifiers, pages,
+//! decimal amounts.
+
+use std::fmt;
+
+use jiff::Timestamp;
+use monobank_core::{Error, InvalidRequest, Result, id_type};
+use monobank_types::{Currency, Money, ParseMoneyError};
+use serde::de::{self, Deserialize, Deserializer};
+use serde::ser::{Serialize, SerializeMap, Serializer};
+use serde_json::value::RawValue;
+
+use crate::redact::{Ends, PanMask, Redacted, redact_opt};
+
+id_type! {
+    #[no_debug]
+    /// An IBAN (`iban`, `senderIban`, `counterIban`, `companyIban`). A company's own
+    /// account or a person's: `Debug` shows only the country and the last 4
+    /// characters; `Display` and [`as_str`](Self::as_str) give the number.
+    #[doc(alias = "iban")]
+    pub struct Iban;
+}
+
+impl fmt::Debug for Iban {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let masked = Ends {
+            value: self.as_str(),
+            head: 2,
+        };
+        write!(f, "Iban({masked:?})")
+    }
+}
+
+id_type! {
+    #[no_debug]
+    /// A person's tax number, РНОКПП or ІПН (`inn`): ten digits. Personal data:
+    /// `Debug` prints `Inn(***)`; `Display` and [`as_str`](Self::as_str) give it.
+    #[doc(alias = "inn")]
+    #[doc(alias = "РНОКПП")]
+    pub struct Inn;
+}
+
+impl fmt::Debug for Inn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Inn(***)")
+    }
+}
+
+id_type! {
+    #[no_debug]
+    /// A full card number (`pan` of a new salary contact). `Debug` shows the first 6
+    /// and the last 4 digits, as a receipt does; `Display` and
+    /// [`as_str`](Self::as_str) give the number.
+    #[doc(alias = "pan")]
+    pub struct CardNumber;
+}
+
+impl fmt::Debug for CardNumber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CardNumber({:?})", PanMask(self.as_str()))
+    }
+}
+
+id_type! {
+    #[no_debug]
+    /// A card number as the bank masks it in answers (`pan`, such as `4444****18`).
+    /// `Debug` prints `MaskedPan(***)`.
+    #[doc(alias = "pan")]
+    pub struct MaskedPan;
+}
+
+impl fmt::Debug for MaskedPan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MaskedPan(***)")
+    }
+}
+
+id_type! {
+    /// The bank's id of a payment (`id`): of a prepared payment and of a statement
+    /// row, such as `ea4f9218-d134-431a-9169-88acab4454c9`.
+    #[doc(alias = "id")]
+    pub struct PaymentId;
+}
+
+id_type! {
+    /// Your own id of a payment (`externalReference`, 3 to 256 characters), set in
+    /// [`PaymentRequest::external_reference`](crate::payments::PaymentRequest::external_reference)
+    /// to find the payment again in the statement.
+    #[doc(alias = "externalReference")]
+    pub struct ExternalReference;
+}
+
+monobank_core::string_enum! {
+    /// The kind of a person's document (`documentType`), used instead of the tax number.
+    #[doc(alias = "documentType")]
+    pub enum DocumentType {
+        /// A passport booklet, with a series (`АБ`) and a number.
+        OldPassport = "OLD_PASSPORT",
+        /// An ID card; it has no series.
+        IdCard = "ID_CARD",
+        /// A passport for travel abroad.
+        ForeignPassport = "FOREIGN_PASSPORT",
+    }
+}
+
+/// A person's document: its kind, number and series (`documentType`,
+/// `documentNumber`, `documentSeries`).
+///
+/// `Debug` hides the number and the series.
+///
+/// ```
+/// use monobank_business::{Document, DocumentType};
+///
+/// let passport = Document::new(DocumentType::OldPassport, "123456").series("АБ");
+/// # let _ = passport;
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+#[must_use]
+pub struct Document {
+    kind: DocumentType,
+    number: String,
+    series: Option<String>,
+}
+
+impl Document {
+    /// A document of `kind` with `number` (`documentNumber`).
+    pub fn new(kind: DocumentType, number: impl Into<String>) -> Self {
+        Self {
+            kind,
+            number: number.into(),
+            series: None,
+        }
+    }
+
+    /// The series (`documentSeries`), such as `АБ`. The bank recommends it for
+    /// [`OldPassport`](DocumentType::OldPassport) and
+    /// [`ForeignPassport`](DocumentType::ForeignPassport), whose numbers without the
+    /// series may not be unique, and ignores it for
+    /// [`IdCard`](DocumentType::IdCard).
+    pub fn series(mut self, series: impl Into<String>) -> Self {
+        self.series = Some(series.into());
+        self
+    }
+
+    /// The kind of the document.
+    #[must_use]
+    pub fn kind(&self) -> &DocumentType {
+        &self.kind
+    }
+
+    /// The number.
+    #[must_use]
+    pub fn number(&self) -> &str {
+        &self.number
+    }
+
+    /// The series, if one was given.
+    #[must_use]
+    pub fn series_text(&self) -> Option<&str> {
+        self.series.as_deref()
+    }
+}
+
+impl fmt::Debug for Document {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Document")
+            .field("kind", &self.kind)
+            .field("number", &Redacted)
+            .field("series", &redact_opt(self.series.as_ref()))
+            .finish()
+    }
+}
+
+/// How the bank identifies a person: by tax number or by a document, never both.
+///
+/// corp-api takes either `inn` or the document fields; with both, a salary recipient
+/// is stored with an error and never paid (the spec, `SalaryRegistryBatchRecipientModel`),
+/// and the recipient search answers 400 `INCORRECT_RECIPIENT_IDENTIFIERS`. One enum
+/// makes "both" and "neither" impossible to send. `Debug` hides the values.
+///
+/// ```
+/// use monobank_business::{Document, DocumentType, Inn, PersonId};
+///
+/// let by_tax_number = PersonId::Inn(Inn::new("3096889974"));
+/// let by_id_card = PersonId::Document(Document::new(DocumentType::IdCard, "000123456"));
+/// # let _ = (by_tax_number, by_id_card);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PersonId {
+    /// The tax number (`inn`).
+    Inn(Inn),
+    /// A document (`documentType`, `documentNumber`, `documentSeries`).
+    Document(Document),
+}
+
+impl PersonId {
+    /// Refuses an empty tax number or document number: the bank reads an empty string
+    /// as "not given" and answers with a vague 400.
+    pub(crate) fn check(&self) -> Result<()> {
+        let value = match self {
+            Self::Inn(inn) => inn.as_str(),
+            Self::Document(document) => &document.number,
+        };
+        if value.trim().is_empty() {
+            return Err(invalid("a person's tax number or document number is empty"));
+        }
+        Ok(())
+    }
+}
+
+impl From<Inn> for PersonId {
+    fn from(inn: Inn) -> Self {
+        Self::Inn(inn)
+    }
+}
+
+impl From<Document> for PersonId {
+    fn from(document: Document) -> Self {
+        Self::Document(document)
+    }
+}
+
+/// Written as the fields of the object around it (`#[serde(flatten)]`): `inn`, or
+/// `documentType`, `documentNumber` and, if given and not empty, `documentSeries`.
+impl Serialize for PersonId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        match self {
+            Self::Inn(inn) => map.serialize_entry("inn", inn)?,
+            Self::Document(document) => {
+                map.serialize_entry("documentType", &document.kind)?;
+                map.serialize_entry("documentNumber", &document.number)?;
+                if let Some(series) = document.series.as_deref().filter(|s| !s.is_empty()) {
+                    map.serialize_entry("documentSeries", series)?;
+                }
+            }
+        }
+        map.end()
+    }
+}
+
+/// Which part of a list to read: `limit` rows from `offset` on.
+///
+/// The default is the bank's: 100 rows from the start.
+///
+/// ```
+/// use monobank_business::Page;
+///
+/// let second = Page::new(500, 500);
+/// # let _ = second;
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub struct Page {
+    pub(crate) limit: u16,
+    pub(crate) offset: u32,
+}
+
+impl Page {
+    /// The most rows a page may have (`limit`, maximum 500).
+    pub const MAX_LIMIT: u16 = 500;
+
+    /// `limit` rows (1 to [`MAX_LIMIT`](Self::MAX_LIMIT)) from `offset` on. A limit
+    /// out of range is refused by the call, before anything is sent.
+    pub fn new(limit: u16, offset: u32) -> Self {
+        Self { limit, offset }
+    }
+
+    pub(crate) fn check(self) -> Result<()> {
+        if (1..=Self::MAX_LIMIT).contains(&self.limit) {
+            Ok(())
+        } else {
+            Err(invalid("a page limit must be 1 to 500"))
+        }
+    }
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        Self::new(100, 0)
+    }
+}
+
+/// An amount in whole currency units with a fraction, exactly as the bank wrote it: a
+/// balance (`balance`), such as `42.00`.
+///
+/// corp-api writes balances as JSON decimal numbers, not in kopiyky. They are read
+/// from their text, never through a floating-point number, so nothing is rounded.
+/// [`to_money`](Self::to_money) gives a [`Money`] once you know the currency. An
+/// exponent (`1E+3`), which some JSON writers use, is spelled out (`1000`).
+///
+/// Reading it needs `serde_json` (the SDK decodes with it); `Serialize` writes the
+/// same number back.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct DecimalAmount(Box<str>);
+
+/// The largest exponent spelled out: no balance needs more, and a bigger one would
+/// only make a long string of zeros.
+const MAX_EXPONENT: i64 = 64;
+
+impl DecimalAmount {
+    /// The number as plain decimal text: an optional `-`, digits, and an optional
+    /// point with digits.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The amount in `currency`, in minor units.
+    ///
+    /// # Errors
+    ///
+    /// - [`AmountError::UnknownCurrency`] if `currency` is not in the ISO 4217 table
+    ///   of the SDK: its number of decimals is unknown, so no scale is invented.
+    /// - [`AmountError::Parse`] with [`ParseMoneyError::TooManyDecimals`] if the
+    ///   number has a non-zero digit past the currency's decimals (`1.505` UAH), or
+    ///   [`ParseMoneyError::Overflow`] if it does not fit `i64` minor units.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use monobank_business::DecimalAmount;
+    /// use monobank_business::{Currency, Money};
+    ///
+    /// let balance: DecimalAmount = serde_json::from_str("42.50").unwrap();
+    /// assert_eq!(balance.to_money(Currency::UAH).unwrap(), Money::new(4250, Currency::UAH));
+    /// ```
+    pub fn to_money(&self, currency: Currency) -> std::result::Result<Money, AmountError> {
+        if currency.alpha3().is_none() {
+            return Err(AmountError::UnknownCurrency(currency));
+        }
+        Money::parse_major(&self.0, currency).map_err(AmountError::Parse)
+    }
+
+    /// Reads a JSON number's text (or a number written as a JSON string).
+    fn from_json(raw: &str) -> Option<Self> {
+        let text = if raw.starts_with('"') {
+            serde_json::from_str::<String>(raw).ok()?
+        } else {
+            raw.to_owned()
+        };
+        plain_decimal(&text).map(|plain| Self(plain.into_boxed_str()))
+    }
+}
+
+/// `text` as a plain decimal (no exponent), if it is a JSON number.
+fn plain_decimal(text: &str) -> Option<String> {
+    let (negative, unsigned) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
+        Some(at) => {
+            let (m, e) = unsigned.split_at(at);
+            let e = e.get(1..)?;
+            let e = e.strip_prefix('+').unwrap_or(e);
+            if e.is_empty()
+                || !e
+                    .trim_start_matches('-')
+                    .bytes()
+                    .all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            (m, Some(e.parse::<i64>().ok()?))
+        }
+        None => (unsigned, None),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits_ok = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty() || !digits_ok(whole) || !digits_ok(fraction) {
+        return None;
+    }
+    if mantissa.contains('.') && fraction.is_empty() {
+        return None;
+    }
+    let sign = if negative { "-" } else { "" };
+    let Some(exponent) = exponent else {
+        return Some(text.to_owned());
+    };
+    if exponent.abs() > MAX_EXPONENT {
+        return None;
+    }
+    // The digits with the point moved by the exponent.
+    let digits: String = whole.chars().chain(fraction.chars()).collect();
+    let point = i64::try_from(whole.len()).ok()?.checked_add(exponent)?;
+    let len = i64::try_from(digits.len()).ok()?;
+    let (int_part, frac_part) = if point <= 0 {
+        let zeros = usize::try_from(-point).ok()?;
+        (String::from("0"), format!("{}{digits}", "0".repeat(zeros)))
+    } else if point >= len {
+        let zeros = usize::try_from(point - len).ok()?;
+        (format!("{digits}{}", "0".repeat(zeros)), String::new())
+    } else {
+        let at = usize::try_from(point).ok()?;
+        let (i, f) = digits.split_at(at);
+        (i.to_owned(), f.to_owned())
+    };
+    let int_part = match int_part.trim_start_matches('0') {
+        "" => "0",
+        trimmed => trimmed,
+    };
+    Some(if frac_part.is_empty() {
+        format!("{sign}{int_part}")
+    } else {
+        format!("{sign}{int_part}.{frac_part}")
+    })
+}
+
+impl fmt::Display for DecimalAmount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl fmt::Debug for DecimalAmount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "DecimalAmount({})", self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for DecimalAmount {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let raw = <Box<RawValue>>::deserialize(deserializer)?;
+        Self::from_json(raw.get())
+            .ok_or_else(|| de::Error::custom("expected a decimal number of currency units"))
+    }
+}
+
+impl Serialize for DecimalAmount {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let raw = RawValue::from_string(self.0.to_string()).map_err(serde::ser::Error::custom)?;
+        raw.serialize(serializer)
+    }
+}
+
+/// Why a [`DecimalAmount`] could not become [`Money`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AmountError {
+    /// The currency is not in the SDK's ISO 4217 table, so its number of decimals is
+    /// unknown. Use [`DecimalAmount::as_str`] and the bank's docs for that currency.
+    UnknownCurrency(Currency),
+    /// The number does not fit the currency: too many decimals or too large.
+    Parse(ParseMoneyError),
+}
+
+impl fmt::Display for AmountError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownCurrency(currency) => write!(
+                f,
+                "currency {currency} is not in the ISO 4217 table, so its decimals are unknown"
+            ),
+            Self::Parse(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for AmountError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Parse(e) => Some(e),
+            Self::UnknownCurrency(_) => None,
+        }
+    }
+}
+
+/// An RFC 3339 time (`createTimestamp`, `updatedAt`), or `None` if it is missing or
+/// in another form. These times are not worth failing an answer for: the answer to a
+/// salary registry upload carries its id, which matters more.
+pub(crate) mod lenient_time {
+    use jiff::Timestamp;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    #[allow(clippy::ref_option, reason = "the signature serde's `with` requires")]
+    pub(crate) fn serialize<S: Serializer>(
+        value: &Option<Timestamp>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(time) => serializer.collect_str(time),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Timestamp>, D::Error> {
+        let text = Option::<String>::deserialize(deserializer)?;
+        Ok(text.and_then(|t| t.parse::<Timestamp>().ok()))
+    }
+}
+
+/// A code the spec types as a string but shows as a number in its examples
+/// (`counterEdrpou: 21133352`): either is read as text.
+pub(crate) fn text_or_number<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    match Option::<serde_json::Value>::deserialize(deserializer)? {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(s)) => Ok(Some(s)),
+        Some(serde_json::Value::Number(n)) => Ok(Some(n.to_string())),
+        Some(_) => Err(de::Error::custom("expected a string or a number")),
+    }
+}
+
+/// Whether `s` is a UUID in the 8-4-4-4-12 hex form, as `format: uuid` asks.
+pub(crate) fn is_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// A request rejected before sending.
+pub(crate) fn invalid(message: &'static str) -> Error {
+    Error::InvalidRequest(InvalidRequest::new(message))
+}
+
+/// Refuses an id or a text that is empty or blank: in a path or a query the bank would
+/// answer a vague 400 or another endpoint.
+pub(crate) fn require_text(value: &str, what: &'static str) -> Result<()> {
+    if value.trim().is_empty() {
+        Err(invalid(what))
+    } else {
+        Ok(())
+    }
+}
+
+/// A timestamp of whole Unix seconds; a second that is not a time is refused.
+pub(crate) fn second(at: i64) -> Result<Timestamp> {
+    Timestamp::from_second(at).map_err(|_| invalid("a statement bound is not a time"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decimal(json: &str) -> Option<String> {
+        serde_json::from_str::<DecimalAmount>(json)
+            .ok()
+            .map(|d| d.as_str().to_owned())
+    }
+
+    #[test]
+    fn decimal_keeps_the_text() {
+        assert_eq!(decimal("42.00").as_deref(), Some("42.00"));
+        assert_eq!(decimal("-0.5").as_deref(), Some("-0.5"));
+        assert_eq!(decimal("47.42").as_deref(), Some("47.42"));
+        assert_eq!(decimal("0").as_deref(), Some("0"));
+        assert_eq!(decimal("\"12.30\"").as_deref(), Some("12.30"));
+        // Past 2^53 an f64 would lose the last digits.
+        assert_eq!(
+            decimal("92233720368547.75").as_deref(),
+            Some("92233720368547.75")
+        );
+    }
+
+    #[test]
+    fn decimal_spells_out_exponents() {
+        assert_eq!(decimal("1E+3").as_deref(), Some("1000"));
+        assert_eq!(decimal("1.5e2").as_deref(), Some("150"));
+        assert_eq!(decimal("4.2E1").as_deref(), Some("42"));
+        assert_eq!(decimal("12345e-2").as_deref(), Some("123.45"));
+        assert_eq!(decimal("0E-8").as_deref(), Some("0.00000000"));
+        assert_eq!(decimal("-5e-1").as_deref(), Some("-0.5"));
+        assert_eq!(decimal("1e65"), None);
+    }
+
+    #[test]
+    fn decimal_refuses_what_is_not_a_number() {
+        for json in [
+            "true", "null", "{}", "[]", "\"abc\"", "\"1,5\"", "\"\"", "\"1.\"",
+        ] {
+            assert_eq!(decimal(json), None, "{json}");
+        }
+    }
+
+    #[test]
+    fn decimal_to_money_is_exact_and_strict() {
+        let d: DecimalAmount = serde_json::from_str("92233720368547.75").unwrap();
+        assert_eq!(
+            d.to_money(Currency::UAH).unwrap(),
+            Money::new(9_223_372_036_854_775, Currency::UAH)
+        );
+        let d: DecimalAmount = serde_json::from_str("1.505").unwrap();
+        assert_eq!(
+            d.to_money(Currency::UAH),
+            Err(AmountError::Parse(ParseMoneyError::TooManyDecimals {
+                max: 2
+            }))
+        );
+        assert_eq!(
+            d.to_money(Currency::BHD).unwrap(),
+            Money::new(1505, Currency::BHD)
+        );
+        let d: DecimalAmount = serde_json::from_str("12.34").unwrap();
+        assert_eq!(
+            d.to_money(Currency::new(1)),
+            Err(AmountError::UnknownCurrency(Currency::new(1)))
+        );
+        assert_eq!(
+            d.to_money(Currency::new(0)),
+            Err(AmountError::UnknownCurrency(Currency::new(0)))
+        );
+        let d: DecimalAmount = serde_json::from_str("92233720368547758.08").unwrap();
+        assert_eq!(
+            d.to_money(Currency::UAH),
+            Err(AmountError::Parse(ParseMoneyError::Overflow))
+        );
+        assert_eq!(serde_json::to_string(&d).unwrap(), "92233720368547758.08");
+    }
+
+    #[test]
+    fn person_id_serializes_as_fields() {
+        #[derive(serde::Serialize)]
+        struct Wrap<'a> {
+            #[serde(flatten)]
+            person: &'a PersonId,
+            iban: &'a str,
+        }
+        let inn = PersonId::Inn(Inn::new("3096889974"));
+        assert_eq!(
+            serde_json::to_value(Wrap {
+                person: &inn,
+                iban: "UA1"
+            })
+            .unwrap(),
+            serde_json::json!({"inn": "3096889974", "iban": "UA1"})
+        );
+        let doc =
+            PersonId::Document(Document::new(DocumentType::OldPassport, "123456").series("АБ"));
+        assert_eq!(
+            serde_json::to_value(Wrap {
+                person: &doc,
+                iban: "UA1"
+            })
+            .unwrap(),
+            serde_json::json!({"documentType": "OLD_PASSPORT", "documentNumber": "123456",
+                "documentSeries": "АБ", "iban": "UA1"})
+        );
+        let no_series = PersonId::Document(Document::new(DocumentType::IdCard, "1").series(""));
+        assert_eq!(
+            serde_json::to_value(&no_series).unwrap(),
+            serde_json::json!({"documentType": "ID_CARD", "documentNumber": "1"})
+        );
+        assert!(PersonId::Inn(Inn::new(" ")).check().is_err());
+        assert!(inn.check().is_ok());
+    }
+
+    #[test]
+    fn debug_hides_personal_data() {
+        let doc =
+            PersonId::Document(Document::new(DocumentType::OldPassport, "123456").series("АБ"));
+        let inn = PersonId::Inn(Inn::new("3096889974"));
+        let debug = format!(
+            "{doc:?} {inn:?} {:?}",
+            Iban::new("UA213223130000026007233566001")
+        );
+        for secret in ["123456", "АБ", "3096889974", "2132231300000260072335"] {
+            assert!(!debug.contains(secret), "{debug}");
+        }
+        assert!(debug.contains("UA***6001"), "{debug}");
+        assert_eq!(
+            format!("{:?}", CardNumber::new("4149499324892051")),
+            "CardNumber(\"414949******2051\")"
+        );
+        assert_eq!(
+            format!("{:?}", MaskedPan::new("4444****18")),
+            "MaskedPan(***)"
+        );
+    }
+
+    #[test]
+    fn uuid_form() {
+        assert!(is_uuid("123e4567-e89b-12d3-a456-426614174000"));
+        assert!(!is_uuid("123e4567e89b12d3a456426614174000"));
+        assert!(!is_uuid("order-1042"));
+        assert!(!is_uuid("123e4567-e89b-12d3-a456-42661417400g"));
+    }
+
+    #[test]
+    fn lenient_time_reads_rfc3339_or_nothing() {
+        #[derive(serde::Deserialize)]
+        struct T {
+            #[serde(default, with = "lenient_time")]
+            at: Option<Timestamp>,
+        }
+        let t: T = serde_json::from_str(r#"{"at":"2025-08-15T10:30:00Z"}"#).unwrap();
+        assert_eq!(t.at, Some("2025-08-15T10:30:00Z".parse().unwrap()));
+        let t: T = serde_json::from_str(r#"{"at":"2025-08-15T10:30:00"}"#).unwrap();
+        assert_eq!(t.at, None);
+        let t: T = serde_json::from_str("{}").unwrap();
+        assert_eq!(t.at, None);
+    }
+
+    #[test]
+    fn page_limits() {
+        assert!(Page::default().check().is_ok());
+        assert!(Page::new(500, 0).check().is_ok());
+        assert!(Page::new(0, 0).check().is_err());
+        assert!(Page::new(501, 0).check().is_err());
+    }
+}

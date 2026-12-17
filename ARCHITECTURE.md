@@ -10,7 +10,7 @@ Status: approved by the maintainer on 2026-12-16. Implemented: the transport of
 of `monobank-personal` (#5), its personal API and statement stream (#6), its webhook
 receiver (#7); the `/api/merchant` endpoints and models of `monobank-acquiring` (#10),
 its webhook receiver, polling, basket and reconciliation (#11); the whole of
-`monobank-installment` (#12).
+`monobank-installment` (#12); the corp-api calls of `monobank-business` (#9).
 
 ## What this is
 
@@ -91,7 +91,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 |---|---|
 | `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler on the build machine (CMake only for special builds such as FIPS). |
 | `tokio` (`time`, `sync`) | Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. |
-| `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). |
+| `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). `monobank-business` turns it on too: corp-api sends balances as decimal JSON numbers, and reading their text keeps every digit, where `f64` would not. |
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. |
 | `thiserror` 2 | Error enums. |
 | `http` 1 | `HeaderMap`/`StatusCode` in framework-agnostic webhook APIs. |
@@ -314,8 +314,10 @@ refreshes, and webhook handlers serving requests in parallel.
 Paginators return `impl Stream<Item = Result<T, Error>>` (lazy, stop on drop, no
 background task). Personal and corporate statements: 31-day windows, at most 500 rows per
 answer, newest first, no cursor; the stream re-anchors `to` at the oldest row and drops
-duplicates by id (behaviour found by the Go SDK, not in the spec). corp-api statements,
-salary contacts, subscriptions: their own cursors.
+duplicates by id (behaviour found by the Go SDK, not in the spec). corp-api statements
+have no cursor either: the stream narrows the period past each full answer (see
+`monobank-business` below). Salary contacts follow offsets and `hasMore`;
+subscriptions have their own cursors.
 
 The personal statement stream (`monobank-personal`, `pages.rs`) works in whole Unix
 seconds, both ends included, and walks windows of at most 31 days (an hour under the
@@ -594,8 +596,53 @@ Rust package (service provider, config section, webhook routes) is its own issue
   hex(SHA-1(uncompressed public point)); signature = base64(DER ECDSA(SHA-256(...))).
   Auth pending is HTTP 401 "Request is unauthorized yet": modelled as
   `AuthStatus::Pending`, not an error. Five new endpoints of `v261113`.
-- **business**: every mutating call takes an `IdempotencyKey` (UUID v4); no
-  key, no send. Two new endpoints, and the webhook format, from the current spec.
+- **business**: all 27 calls of spec `1.0.2`. Idempotency (maintainer, 2026-12-17): an
+  `IdempotencyKey` is required only on the three operations whose spec declares
+  `idempotency-key`: `POST /ext/v1/payment/prepare` (any 3 to 256 characters),
+  `POST /ext/v1/payments/salary/registries` and `POST /ext/v2/payments/salary/registries`
+  (`format: uuid`, checked before sending). Those are repeated with the same key; after
+  a transport error, a 5xx that outlived the retries or an unreadable answer the
+  caller calls again with the same key. No other changing call has a key, and none is
+  ever repeated, even where the spec calls a repeat harmless (payslip upload and
+  delete, webhook settings); the recipient search is a `POST` that only reads and is
+  repeated like a `GET`.
+  Balances are decimal JSON numbers kept as their exact text (`DecimalAmount`, read
+  through `serde_json`'s `RawValue`), never `f64`; requests take `Money` and refuse
+  amounts outside 1..=10 000 000 000 minor units and amounts not in UAH. An empty or
+  `{}` 200 answer to a call that returns an id is a decode error. Ids that the spec
+  types as UUIDs are checked, so a value like `search` cannot turn
+  `/salary-contacts/{id}` into another endpoint. A statement row needs only `id`,
+  `time` and `amount`; an unknown or missing `currencyCode` or `status` is `None`, so
+  one odd row cannot fail a page.
+  `statement_stream` has no cursor to follow: it narrows the period past each full
+  page of 500, re-asks the boundary second and drops ids it has yielded, and reads the
+  order (oldest or newest first) from the answers rather than from `direction`
+  (deprecated). No call spans more than 31 days, the two extra seconds included (the
+  spec gives no limit; personal's is 31 days and 1 hour); a longer period is read in
+  parts, oldest first. Whether `{from}` and `{to}` are included is not documented
+  (the spec's example suggests `{to}` is), so the stream sends `from - 1` (0 stays 0)
+  and `to + 1` and drops rows outside the period, which is right either way; a row at
+  such a second shows the bank includes that bound, and from then on it is sent
+  exactly (a full answer with such rows is asked again). It never sends `from == to`
+  (go-monobank-sdk's B8: the bank answers 400): one second goes out with a
+  neighbouring second whose rows are dropped; when a full answer holds only the
+  neighbour and the bank's order is not known yet, the other neighbour is tried, and
+  if that one fills the answer too the second is empty. A full answer within one
+  second (500 or more rows there) makes it read both sides of that second and end
+  with `PageOverflow` naming the first such second; later ones may be incomplete too.
+  Not checked: an answer short of 500 is taken as all the bank has, and a bank that
+  left out `{from}` would never return second 0. A property test against fake banks
+  (either order, each bound included or not, rows of a second shuffled) checks that
+  every row comes once, rows are missing only at seconds holding a page, and then
+  the stream ends with `PageOverflow`.
+  Contact streams follow `hasMore`, or without it go on while pages are full, and
+  yield each contact id once.
+  `Debug` masks IBANs (country + last 4), tax numbers, documents, names (first
+  letter), card numbers, salary amounts, payment purposes, decline reasons and the
+  webhook URLs' paths and secrets. Payslip calls send `X-Token` though the spec lists
+  none for them. Webhook URLs must be `https` (the bank calls them; no loopback
+  exception). Registering the webhook is implemented; verifying its events
+  (HMAC-SHA256 `X-Bank-Signature`, Bearer token, ±5 min) is not, until a live check.
 - **acquiring**: invoices, holds, QR, wallet/tokens, subscriptions, monopay keys, split,
   T2P, POS, statement, receipts. `poll_invoice` (the only way to see `expired`), basket
   builder with sum checks, statement reconciliation, subscription health

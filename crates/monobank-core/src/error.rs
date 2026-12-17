@@ -44,7 +44,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// | [`Signature`](Error::Signature) | A webhook or callback did not carry a valid signature. | Answer the sender with an error; do not act on the content. |
 /// | [`RateLimiter`](Error::RateLimiter) | Your own [`RateLimiter`](crate::RateLimiter) failed (its store is down); nothing was sent. | See its error; the call is safe to repeat later. |
 /// | [`Deduper`](Error::Deduper) | Your own webhook [`Deduper`](crate::webhook::Deduper) failed (its store is down). | See its error; a webhook receiver answers 503 and the bank delivers again. |
-/// | [`PageOverflow`](Error::PageOverflow) | A paginator met a whole answer's worth of rows (or more) at one second, which no request can split; some rows of that second may be missing. It ends the stream; the rows before it are correct. | Start a new range that ends a second before [`PageOverflow::at`] to get the older rows. |
+/// | [`PageOverflow`](Error::PageOverflow) | A paginator met a whole answer's worth of rows (or more) at one second, which no request can split; some rows of that second may be missing. It ends the stream; the rows before it are correct. | The stream's docs say what it read: the personal statement stops at [`PageOverflow::at`] (for older rows, start a new range that ends a second before it); the corp-api statement has read the rest of its period. |
 ///
 /// It implements `std::error::Error + Send + Sync + 'static`, so it goes into `anyhow`,
 /// `Box<dyn Error>` and the error types of web frameworks as is.
@@ -140,8 +140,8 @@ pub enum Error {
     /// A paginator cannot be sure it got all the data: a whole answer's worth of rows
     /// (or more) share the smallest step it can move by (one second of a statement),
     /// and the API has no cursor to go past them, so some rows of that second may be
-    /// missing. The rows it yielded before are correct; everything older was not
-    /// fetched (see [`PageOverflow::at`]).
+    /// missing. The rows it yielded before are correct; which other rows it read
+    /// depends on the stream (see its docs).
     #[error(transparent)]
     PageOverflow(PageOverflow),
 }
@@ -807,8 +807,12 @@ impl PageOverflow {
         self.0.route
     }
 
-    /// The second that holds a whole answer's worth of rows or more. The stream ended
-    /// there: to get the older rows, start a new range `(from, at - 1 s)`.
+    /// A second that holds a whole answer's worth of rows or more. The personal
+    /// statement stream ended there: to get the older rows, start a new range
+    /// `(from, at - 1 s)`. The corp-api statement stream read the rest of its period
+    /// first, and `at` is the first such second it met. At second 0
+    /// (1970-01-01T00:00:00Z), which can only be asked together with second 1, `at`
+    /// may hold less than a page: it and second 1 hold a page together.
     #[must_use]
     pub fn at(&self) -> jiff::Timestamp {
         self.0.at

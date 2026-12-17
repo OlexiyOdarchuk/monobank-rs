@@ -1,0 +1,696 @@
+//! Payslips: upload the month's payslips, send them to the employees' app, and read
+//! them back as PDF.
+
+use std::fmt;
+use std::str::FromStr;
+
+use jiff::Timestamp;
+use jiff::civil::Date;
+use monobank_core::reqwest::StatusCode;
+use monobank_core::reqwest::header::{ACCEPT, HeaderValue};
+use monobank_core::{ApiRequest, Error, Result, id_type};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::client::Client;
+use crate::common::{invalid, lenient_time, require_text};
+use crate::redact::Redacted;
+
+const BATCH: &str = "/ext/v1/payslips/batch";
+const IMPORT_STATUS: &str = "/ext/v1/payslip-imports/status";
+const IMPORT: &str = "/ext/v1/payslip-imports";
+const SEND: &str = "/ext/v1/payslip-imports/send";
+const PDF: &str = "/ext/v1/payslips/pdf";
+
+/// The spec answers a delete with 204; go-monobank-sdk also takes 200, which carries
+/// no body either.
+const DELETED: &[StatusCode] = &[StatusCode::NO_CONTENT, StatusCode::OK];
+
+/// The most employees one upload may have (`maxItems` of the spec).
+pub const MAX_BATCH_EMPLOYEES: usize = 1000;
+
+/// A month of payslips (`period`, written `YYYY-MM`).
+///
+/// ```
+/// use monobank_business::payslips::Period;
+///
+/// let january: Period = "2026-01".parse()?;
+/// assert_eq!(january, Period::new(2026, 1)?);
+/// assert_eq!(january.to_string(), "2026-01");
+/// assert_eq!(Period::from(jiff::civil::date(2026, 1, 31)), january);
+/// # Ok::<(), monobank_business::Error>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[doc(alias = "YearMonth")]
+pub struct Period {
+    year: i16,
+    month: i8,
+}
+
+impl Period {
+    /// The month `month` (1 to 12) of `year` (1 to 9999).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`] for a month or year out of range.
+    pub fn new(year: i16, month: i8) -> Result<Self> {
+        if (1..=9999).contains(&year) && (1..=12).contains(&month) {
+            Ok(Self { year, month })
+        } else {
+            Err(invalid(
+                "a payslip period is a month 1 to 12 of a year 1 to 9999",
+            ))
+        }
+    }
+
+    /// The year.
+    #[must_use]
+    pub fn year(self) -> i16 {
+        self.year
+    }
+
+    /// The month, 1 to 12.
+    #[must_use]
+    pub fn month(self) -> i8 {
+        self.month
+    }
+}
+
+impl From<Date> for Period {
+    /// The month of `date`.
+    fn from(date: Date) -> Self {
+        Self {
+            year: date.year(),
+            month: date.month(),
+        }
+    }
+}
+
+impl fmt::Display for Period {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:04}-{:02}", self.year, self.month)
+    }
+}
+
+impl FromStr for Period {
+    type Err = Error;
+
+    /// Reads `YYYY-MM`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`] for other text.
+    fn from_str(s: &str) -> Result<Self> {
+        let bad = || invalid("a payslip period is written YYYY-MM");
+        let (year, month) = s.split_once('-').ok_or_else(bad)?;
+        if year.len() != 4 || month.len() != 2 {
+            return Err(bad());
+        }
+        let digits = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
+        if !digits(year) || !digits(month) {
+            return Err(bad());
+        }
+        Self::new(
+            year.parse().map_err(|_| bad())?,
+            month.parse().map_err(|_| bad())?,
+        )
+    }
+}
+
+impl Serialize for Period {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Period {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse()
+            .map_err(|_| serde::de::Error::custom("expected a period YYYY-MM"))
+    }
+}
+
+id_type! {
+    #[no_debug]
+    /// How the bank finds an employee for a payslip (`identification`): the tax
+    /// number (ІПН) or the passport number. Personal data: `Debug` prints
+    /// `Identification(***)`.
+    #[doc(alias = "identification")]
+    pub struct Identification;
+}
+
+impl fmt::Debug for Identification {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Identification(***)")
+    }
+}
+
+/// One line of a payslip (`BatchAttribute`): a name and a value, such as
+/// "Базова зарплата" and "50000" with the suffix "грн".
+///
+/// `Debug` hides the value.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[must_use]
+#[doc(alias = "BatchAttribute")]
+pub struct PayslipAttribute {
+    attribute_name: String,
+    value: String,
+    sort_order: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attribute_suffix: Option<String>,
+}
+
+impl PayslipAttribute {
+    /// A line named `name` (`attributeName`) with `value` (`value`, always text), shown
+    /// in the order of `sort_order` (`sortOrder`, lower first).
+    pub fn new(name: impl Into<String>, value: impl Into<String>, sort_order: u32) -> Self {
+        Self {
+            attribute_name: name.into(),
+            value: value.into(),
+            sort_order,
+            attribute_suffix: None,
+        }
+    }
+
+    /// A unit after the value (`attributeSuffix`, such as "грн", "днів").
+    pub fn suffix(mut self, suffix: impl Into<String>) -> Self {
+        self.attribute_suffix = Some(suffix.into());
+        self
+    }
+}
+
+impl fmt::Debug for PayslipAttribute {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PayslipAttribute")
+            .field("attribute_name", &self.attribute_name)
+            .field("value", &Redacted)
+            .field("sort_order", &self.sort_order)
+            .field("attribute_suffix", &self.attribute_suffix)
+            .finish()
+    }
+}
+
+/// One employee's payslip (`BatchEmployee`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[must_use]
+#[doc(alias = "BatchEmployee")]
+pub struct PayslipEmployee {
+    identification: Identification,
+    attributes: Vec<PayslipAttribute>,
+}
+
+impl PayslipEmployee {
+    /// The payslip of the employee `identification` (tax number or passport number,
+    /// 1 to 50 characters), with at least one line.
+    pub fn new(identification: Identification, attributes: Vec<PayslipAttribute>) -> Self {
+        Self {
+            identification,
+            attributes,
+        }
+    }
+}
+
+/// Payslips of one month to upload with [`Client::upload_payslips`]
+/// (`BatchPayslipRequest`).
+///
+/// ```
+/// use monobank_business::payslips::{
+///     Identification, PayslipAttribute, PayslipBatch, PayslipEmployee, Period,
+/// };
+///
+/// # fn run() -> monobank_business::Result<()> {
+/// let batch = PayslipBatch::new(
+///     Period::new(2026, 1)?,
+///     vec![PayslipEmployee::new(
+///         Identification::new("3262002039"),
+///         vec![
+///             PayslipAttribute::new("Базова зарплата", "50000", 1).suffix("грн"),
+///             PayslipAttribute::new("Премія", "10000", 2).suffix("грн"),
+///         ],
+///     )],
+/// );
+/// # let _ = batch;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[must_use]
+#[doc(alias = "BatchPayslipRequest")]
+pub struct PayslipBatch {
+    period: Period,
+    employees: Vec<PayslipEmployee>,
+}
+
+impl PayslipBatch {
+    /// 1 to [`MAX_BATCH_EMPLOYEES`] employees' payslips for `period`.
+    pub fn new(period: Period, employees: Vec<PayslipEmployee>) -> Self {
+        Self { period, employees }
+    }
+
+    fn check(&self) -> Result<()> {
+        if !(1..=MAX_BATCH_EMPLOYEES).contains(&self.employees.len()) {
+            return Err(invalid("a payslip upload has 1 to 1000 employees"));
+        }
+        for employee in &self.employees {
+            require_text(
+                employee.identification.as_str(),
+                "an employee's identification is empty",
+            )?;
+            if employee.attributes.is_empty() {
+                return Err(invalid("a payslip needs at least one line"));
+            }
+        }
+        Ok(())
+    }
+}
+
+monobank_core::string_enum! {
+    /// Where the payslips of a month are (`status`).
+    pub enum ImportStatus {
+        /// Being loaded.
+        Loading = "LOADING",
+        /// Loaded.
+        Loaded = "LOADED",
+        /// Failed.
+        Failed = "FAILED",
+        /// Sent to the employees' app.
+        Sent = "SENT",
+        /// Deleted.
+        Deleted = "DELETED",
+    }
+}
+
+monobank_core::string_enum! {
+    /// Why an employee's payslip was not taken (`reason`).
+    pub enum FailureReason {
+        /// No salary contact with this identification: add one first
+        /// ([`Client::create_salary_contact`]).
+        ContactNotFound = "CONTACT_NOT_FOUND",
+    }
+}
+
+/// An employee whose payslip was not taken (`FailedEmployee`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FailedEmployee {
+    /// Who (`identification`).
+    pub identification: Identification,
+    /// Why (`reason`).
+    pub reason: FailureReason,
+}
+
+/// Counts of one upload (`BatchStats`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct BatchStats {
+    /// Distinct employees in this upload (`employeesInBatch`).
+    pub employees_in_batch: u32,
+    /// Taken (`successInBatch`).
+    pub success_in_batch: u32,
+    /// Not taken (`failedInBatch`).
+    pub failed_in_batch: u32,
+}
+
+/// Counts of every upload of the month (`OverallStats`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct OverallStats {
+    /// Distinct employees (`totalEmployees`).
+    pub total_employees: u32,
+    /// Taken (`totalSuccessEmployees`).
+    pub total_success_employees: u32,
+    /// Not taken (`totalFailedEmployees`).
+    pub total_failed_employees: u32,
+}
+
+/// The answer to [`Client::upload_payslips`] (`BatchPayslipResponse`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "BatchPayslipResponse")]
+pub struct PayslipUpload {
+    /// The month (`period`).
+    pub period: Period,
+    /// Its status (`status`, always `LOADED` here).
+    pub status: ImportStatus,
+    /// Counts of this upload (`batchStats`).
+    pub batch_stats: BatchStats,
+    /// Counts of every upload of the month (`overallStats`).
+    pub overall_stats: OverallStats,
+    /// Employees of this upload not taken (`failedEmployees`).
+    #[serde(default)]
+    pub failed_employees: Vec<FailedEmployee>,
+    /// When the month's first upload came (`createdAt`); `None` if not RFC 3339.
+    #[serde(
+        default,
+        with = "lenient_time",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub created_at: Option<Timestamp>,
+    /// When this upload came (`updatedAt`); `None` if not RFC 3339.
+    #[serde(
+        default,
+        with = "lenient_time",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub updated_at: Option<Timestamp>,
+}
+
+/// The payslips of a month (`ImportStatusResponse`), from
+/// [`Client::payslip_import_status`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "ImportStatusResponse")]
+pub struct PayslipImport {
+    /// The month (`period`).
+    pub period: Period,
+    /// Where it is (`status`).
+    pub status: ImportStatus,
+    /// Employees (`totalEmployees`).
+    pub total_employees: u32,
+    /// Taken (`totalSuccessEmployees`).
+    pub total_success_employees: u32,
+    /// Not taken (`totalFailedEmployees`).
+    pub total_failed_employees: u32,
+    /// Who was not taken (`failedEmployees`).
+    #[serde(default)]
+    pub failed_employees: Vec<FailedEmployee>,
+    /// When the first upload came (`createdAt`); `None` if not RFC 3339.
+    #[serde(
+        default,
+        with = "lenient_time",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub created_at: Option<Timestamp>,
+    /// When it last changed (`updatedAt`); `None` if not RFC 3339.
+    #[serde(
+        default,
+        with = "lenient_time",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub updated_at: Option<Timestamp>,
+}
+
+/// The answer to [`Client::send_payslips`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PayslipsSent {
+    /// The month (`period`).
+    pub period: Period,
+    /// Its status (`status`, `SENT`).
+    pub status: ImportStatus,
+    /// To how many employees they were sent (`employeesSent`). The spec does not say
+    /// they were delivered or read.
+    pub employees_sent: u32,
+}
+
+/// The `{"result": ...}` around the payslip answers.
+#[derive(Deserialize)]
+struct Wrapped<T> {
+    result: T,
+}
+
+impl Client {
+    /// Uploads a month's payslips, all at once or in parts of up to 1000 employees.
+    ///
+    /// `POST /ext/v1/payslips/batch`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/payslips/operation/batchUploadPayslips).
+    ///
+    /// Every upload of one month goes into one import: an employee already there is
+    /// updated, a new one added; within one upload the last duplicate wins. The answer
+    /// comes when the upload is processed. An employee needs a salary contact first
+    /// ([`FailureReason::ContactNotFound`]).
+    ///
+    /// Sent once, never repeated by the SDK: it changes data and the spec gives it no
+    /// idempotency key. A repeat would update the same employees with the same data,
+    /// so after [`Error::Transport`] or a 5xx you may send the same upload again, or
+    /// read [`payslip_import_status`](Self::payslip_import_status) first.
+    ///
+    /// The spec lists no `X-Token` for the payslip endpoints; the SDK sends it as for
+    /// every corp-api call (so does go-monobank-sdk).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`]: no employees or more than 1000, an empty
+    ///   identification, or a payslip without lines; nothing was sent.
+    /// - [`Error::Api`]: 400 for data the bank refuses; 401 for a wrong token (the spec
+    ///   says 401 here, not 403); 500.
+    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank_business::payslips::{
+    ///     Identification, PayslipAttribute, PayslipBatch, PayslipEmployee, Period,
+    /// };
+    ///
+    /// # async fn run() -> monobank_business::Result<()> {
+    /// let client = monobank_business::Client::new("token");
+    /// let january = Period::new(2026, 1)?;
+    /// let batch = PayslipBatch::new(
+    ///     january,
+    ///     vec![PayslipEmployee::new(
+    ///         Identification::new("3262002039"),
+    ///         vec![PayslipAttribute::new("Базова зарплата", "50000", 1).suffix("грн")],
+    ///     )],
+    /// );
+    /// let upload = client.upload_payslips(&batch).await?;
+    /// println!("{} not taken", upload.batch_stats.failed_in_batch);
+    /// client.send_payslips(january).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/ext/v1/payslips/batch")]
+    #[doc(alias = "batchUploadPayslips")]
+    pub async fn upload_payslips(&self, batch: &PayslipBatch) -> Result<PayslipUpload> {
+        batch.check()?;
+        let request = ApiRequest::post(BATCH).json(batch)?;
+        Ok(self.send::<Wrapped<PayslipUpload>>(request).await?.result)
+    }
+
+    /// Deletes the payslips of some employees from a month's import. Employees not in
+    /// it are ignored.
+    ///
+    /// `DELETE /ext/v1/payslips/batch` with `{"period": "YYYY-MM", "identifications":
+    /// [...]}`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/payslips/operation/batchDeletePayslips).
+    ///
+    /// Sent once, never repeated by the SDK: it changes data and the spec gives it no
+    /// idempotency key. The spec says employees that are not in the import are
+    /// ignored, but not whether an import left empty still exists; a repeat after a
+    /// delete that worked might answer 404 (not checked). After [`Error::Transport`]
+    /// or a 5xx, read [`payslip_import_status`](Self::payslip_import_status).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`]: `identifications` is empty or has an empty one;
+    ///   nothing was sent.
+    /// - [`Error::Api`]: 404 for a month with no import; 400, 401, 500 as the spec
+    ///   lists them.
+    /// - [`Error::Transport`], [`Error::ResponseTooLarge`].
+    #[doc(alias = "/ext/v1/payslips/batch")]
+    #[doc(alias = "batchDeletePayslips")]
+    pub async fn delete_payslips(
+        &self,
+        period: Period,
+        identifications: &[Identification],
+    ) -> Result<()> {
+        if identifications.is_empty() {
+            return Err(invalid("no employees to delete payslips of"));
+        }
+        for id in identifications {
+            require_text(id.as_str(), "an employee's identification is empty")?;
+        }
+        #[derive(Serialize)]
+        struct Body<'a> {
+            period: Period,
+            identifications: &'a [Identification],
+        }
+        let request = ApiRequest::delete(BATCH)
+            .json(&Body {
+                period,
+                identifications,
+            })?
+            .expect(DELETED);
+        self.send_empty(request).await
+    }
+
+    /// The status and counts of a month's payslips, without the payslips.
+    ///
+    /// `GET /ext/v1/payslip-imports/status?period=YYYY-MM`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/payslips/operation/getImportStatus).
+    ///
+    /// Retried after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`]: 404 for a month with no import; 400, 401, 500 as the spec
+    ///   lists them.
+    /// - [`Error::InvalidRequest`]: the token cannot be sent; nothing was sent.
+    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    #[doc(alias = "/ext/v1/payslip-imports/status")]
+    #[doc(alias = "getImportStatus")]
+    pub async fn payslip_import_status(&self, period: Period) -> Result<PayslipImport> {
+        let request = ApiRequest::get(IMPORT_STATUS).query("period", period.to_string());
+        Ok(self.send::<Wrapped<PayslipImport>>(request).await?.result)
+    }
+
+    /// Deletes a month's import with every payslip in it. It cannot be undone.
+    ///
+    /// `DELETE /ext/v1/payslip-imports?period=YYYY-MM`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/payslips/operation/deleteImport).
+    ///
+    /// Sent once: had the bank deleted it and a proxy answered 502, a repeat would get
+    /// 404 for a delete that worked. After [`Error::Transport`] or a 5xx, read
+    /// [`payslip_import_status`](Self::payslip_import_status).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`]: 404 for a month with no import; 401, 500 as the spec lists
+    ///   them.
+    /// - [`Error::InvalidRequest`]: the token cannot be sent; nothing was sent.
+    /// - [`Error::Transport`], [`Error::ResponseTooLarge`].
+    #[doc(alias = "/ext/v1/payslip-imports")]
+    #[doc(alias = "deleteImport")]
+    pub async fn delete_payslip_import(&self, period: Period) -> Result<()> {
+        let request = ApiRequest::delete(IMPORT)
+            .query("period", period.to_string())
+            .expect(DELETED);
+        self.send_empty(request).await
+    }
+
+    /// Makes a month's payslips visible to the employees in the mobile app; the import
+    /// becomes [`ImportStatus::Sent`].
+    ///
+    /// `POST /ext/v1/payslip-imports/send?period=YYYY-MM`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/payslips/operation/sendToMobile).
+    ///
+    /// Sent once: the spec does not say what a repeat does. After
+    /// [`Error::Transport`], read [`payslip_import_status`](Self::payslip_import_status).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`]: 404 for a month with no import; 400, 401, 500 as the spec
+    ///   lists them.
+    /// - [`Error::InvalidRequest`]: the token cannot be sent; nothing was sent.
+    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`]: the
+    ///   payslips may have been sent.
+    #[doc(alias = "/ext/v1/payslip-imports/send")]
+    #[doc(alias = "sendToMobile")]
+    pub async fn send_payslips(&self, period: Period) -> Result<PayslipsSent> {
+        let request = ApiRequest::post(SEND).query("period", period.to_string());
+        Ok(self.send::<Wrapped<PayslipsSent>>(request).await?.result)
+    }
+
+    /// One employee's payslip for a month, as a PDF document.
+    ///
+    /// `GET /ext/v1/payslips/pdf?identification=...&period=YYYY-MM` with `Accept:
+    /// application/pdf`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/payslips/operation/generatePayslipPdfByIdentification).
+    ///
+    /// The identification travels in the URL but never reaches errors or logs.
+    /// Retried after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`]: `identification` is empty; nothing was sent.
+    /// - [`Error::Api`]: 404 when there is no such payslip; 400, 401, 500 as the spec
+    ///   lists them.
+    /// - [`Error::Transport`]; [`Error::ResponseTooLarge`] for a document past 8 MiB.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank_business::payslips::{Identification, Period};
+    ///
+    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    /// let client = monobank_business::Client::new("token");
+    /// let pdf = client
+    ///     .payslip_pdf(&Identification::new("3262002039"), Period::new(2026, 1)?)
+    ///     .await?;
+    /// std::fs::write("payslip-2026-01.pdf", pdf)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/ext/v1/payslips/pdf")]
+    #[doc(alias = "generatePayslipPdfByIdentification")]
+    pub async fn payslip_pdf(
+        &self,
+        identification: &Identification,
+        period: Period,
+    ) -> Result<Vec<u8>> {
+        require_text(
+            identification.as_str(),
+            "the employee's identification is empty",
+        )?;
+        let request = ApiRequest::get(PDF)
+            .query("identification", identification.as_str())
+            .query("period", period.to_string())
+            .header(ACCEPT, HeaderValue::from_static("application/pdf"));
+        self.send_bytes(request).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn periods() {
+        assert_eq!(
+            "2026-01".parse::<Period>().unwrap(),
+            Period::new(2026, 1).unwrap()
+        );
+        assert_eq!(Period::new(2026, 12).unwrap().to_string(), "2026-12");
+        assert_eq!(Period::new(987, 3).unwrap().to_string(), "0987-03");
+        for bad in [
+            "2026-1",
+            "2026-13",
+            "2026-00",
+            "26-01",
+            "2026/01",
+            "+026-01",
+            "2026-01-01",
+            "",
+        ] {
+            assert!(bad.parse::<Period>().is_err(), "{bad}");
+        }
+        assert!(Period::new(2026, 0).is_err());
+        assert_eq!(
+            serde_json::to_string(&Period::new(2026, 1).unwrap()).unwrap(),
+            "\"2026-01\""
+        );
+    }
+
+    #[test]
+    fn batches_are_checked() {
+        let p = Period::new(2026, 1).unwrap();
+        assert!(PayslipBatch::new(p, Vec::new()).check().is_err());
+        let line = PayslipAttribute::new("Премія", "1", 1);
+        let ok = PayslipEmployee::new(Identification::new("1"), vec![line.clone()]);
+        assert!(PayslipBatch::new(p, vec![ok.clone()]).check().is_ok());
+        let no_lines = PayslipEmployee::new(Identification::new("1"), Vec::new());
+        assert!(PayslipBatch::new(p, vec![no_lines]).check().is_err());
+        let no_id = PayslipEmployee::new(Identification::new(" "), vec![line]);
+        assert!(PayslipBatch::new(p, vec![no_id]).check().is_err());
+        assert!(PayslipBatch::new(p, vec![ok; 1001]).check().is_err());
+    }
+
+    #[test]
+    fn debug_hides_salaries_and_ids() {
+        let employee = PayslipEmployee::new(
+            Identification::new("3262002039"),
+            vec![PayslipAttribute::new("Базова зарплата", "50000", 1)],
+        );
+        let debug = format!("{employee:?}");
+        assert!(
+            !debug.contains("3262002039") && !debug.contains("50000"),
+            "{debug}"
+        );
+    }
+}

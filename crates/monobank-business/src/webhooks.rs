@@ -1,0 +1,264 @@
+//! The company's payment webhook: where the bank sends payment events, and how it
+//! gets a token to send them.
+//!
+//! Only the registration is here. Checking the events the bank sends (the
+//! `X-Bank-Signature` HMAC, the Bearer token, the time window) is not yet: it needs a
+//! check against real events first.
+
+use std::fmt;
+
+use monobank_core::reqwest::Url;
+use monobank_core::{ApiRequest, Error, Result, Secret};
+use serde::ser::SerializeStruct;
+use serde::{Serialize, Serializer};
+
+use crate::client::Client;
+use crate::common::{invalid, require_text};
+use crate::redact::UrlOrigin;
+
+const WEBHOOKS: &str = "/ext/v1/webhooks";
+
+/// The company's webhook settings for [`Client::save_webhook`] (`WebhookRequest`).
+///
+/// Before it saves them the bank calls `token_url` with `login` and `token_secret`
+/// as `client_id` and `client_secret`, and wants a non-empty `access_token` back; it
+/// sends that token as `Authorization: Bearer ...` with every event to `hook_url`,
+/// signed with `signing_secret`.
+///
+/// `Debug` hides both secrets, the login and the paths of the URLs.
+///
+/// ```
+/// use monobank_business::Secret;
+/// use monobank_business::webhooks::WebhookSettings;
+///
+/// let settings = WebhookSettings::new(
+///     "monobusiness-client-id",
+///     Secret::new(std::env::var("WEBHOOK_TOKEN_SECRET").unwrap_or_default()),
+///     Secret::new(std::env::var("WEBHOOK_SIGNING_SECRET").unwrap_or_default()),
+///     "https://api.company.example/webhooks/token",
+///     "https://api.company.example/webhooks/payments",
+/// );
+/// # let _ = settings;
+/// ```
+#[derive(Clone)]
+#[must_use]
+#[doc(alias = "WebhookRequest")]
+pub struct WebhookSettings {
+    login: String,
+    token_secret: Secret,
+    signing_secret: Secret,
+    token_url: String,
+    hook_url: String,
+}
+
+impl WebhookSettings {
+    /// The settings:
+    ///
+    /// - `login` (`login`): the `client_id` your token endpoint takes;
+    /// - `token_secret` (`tokenSecret`): the `client_secret` it takes;
+    /// - `signing_secret` (`signingSecret`): the key of the events' HMAC-SHA256
+    ///   signature; it must differ from `token_secret`, and the spec recommends at
+    ///   least 32 cryptographically random bytes;
+    /// - `token_url` (`tokenUrl`): the full HTTPS URL of your token endpoint;
+    /// - `hook_url` (`hookUrl`): the full HTTPS URL that takes the events.
+    pub fn new(
+        login: impl Into<String>,
+        token_secret: Secret,
+        signing_secret: Secret,
+        token_url: impl Into<String>,
+        hook_url: impl Into<String>,
+    ) -> Self {
+        Self {
+            login: login.into(),
+            token_secret,
+            signing_secret,
+            token_url: token_url.into(),
+            hook_url: hook_url.into(),
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        require_text(&self.login, "the webhook login is empty")?;
+        if self.token_secret.expose_secret().trim().is_empty() {
+            return Err(invalid("the webhook token secret is empty"));
+        }
+        if self.signing_secret.expose_secret().trim().is_empty() {
+            return Err(invalid("the webhook signing secret is empty"));
+        }
+        if self.signing_secret.expose_secret() == self.token_secret.expose_secret() {
+            return Err(invalid(
+                "the webhook signing secret must differ from the token secret",
+            ));
+        }
+        check_url(&self.token_url, "the webhook token URL is not a URL")?;
+        check_url(&self.hook_url, "the webhook URL is not a URL")
+    }
+}
+
+/// The bank calls these URLs and takes HTTPS only; a loopback address would be the
+/// bank's own machine, so it gets no exception.
+fn check_url(text: &str, what: &'static str) -> Result<()> {
+    let url = Url::parse(text).map_err(|_| invalid(what))?;
+    if !url.has_host() {
+        return Err(invalid(what));
+    }
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" => Err(Error::InsecureUrl(url.origin().ascii_serialization())),
+        _ => Err(invalid("a webhook URL must use https")),
+    }
+}
+
+impl fmt::Debug for WebhookSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebhookSettings")
+            .field("login", &crate::redact::Redacted)
+            .field("token_secret", &self.token_secret)
+            .field("signing_secret", &self.signing_secret)
+            .field("token_url", &UrlOrigin(&self.token_url))
+            .field("hook_url", &UrlOrigin(&self.hook_url))
+            .finish()
+    }
+}
+
+impl Serialize for WebhookSettings {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        // `Secret` has no `Serialize` on purpose; this is the one place the secrets
+        // leave the process, in the body to the bank.
+        let mut s = serializer.serialize_struct("WebhookRequest", 5)?;
+        s.serialize_field("login", &self.login)?;
+        s.serialize_field("tokenSecret", self.token_secret.expose_secret())?;
+        s.serialize_field("signingSecret", self.signing_secret.expose_secret())?;
+        s.serialize_field("tokenUrl", &self.token_url)?;
+        s.serialize_field("hookUrl", &self.hook_url)?;
+        s.end()
+    }
+}
+
+impl Client {
+    /// Creates or replaces the company's payment webhook.
+    ///
+    /// `POST /ext/v1/webhooks`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/webhooks/operation/save-webhook).
+    ///
+    /// The bank first calls your token endpoint (see [`WebhookSettings`]) and saves the
+    /// settings only if it returns a token; otherwise the old settings stay. That
+    /// check can take about 20 seconds.
+    ///
+    /// Sent once, never repeated by the SDK: it changes settings and the spec gives it
+    /// no idempotency key. After a timeout or a 5xx the settings may have been saved;
+    /// the spec says a repeat is safe, as it overwrites them, so you may call again.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the login or a secret
+    ///   is empty, the two secrets are equal, or a URL is not an `https://` URL;
+    ///   nothing was sent.
+    /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl): a URL is plain `http://`
+    ///   (to any host: the bank calls it, not this machine); nothing was sent.
+    /// - [`Error::Api`](crate::Error::Api): 400 with one of these
+    ///   [`code`](crate::ApiError::code)s ([`error_code`](crate::error_code)):
+    ///   [`VALIDATION_ERROR`](crate::error_code::VALIDATION_ERROR),
+    ///   [`BAD_REQUEST`](crate::error_code::BAD_REQUEST),
+    ///   [`WEBHOOK_TOKEN_UNAUTHORIZED`](crate::error_code::WEBHOOK_TOKEN_UNAUTHORIZED)
+    ///   (your endpoint answered 401 or 403),
+    ///   [`WEBHOOK_TOKEN_INVALID_RESPONSE`](crate::error_code::WEBHOOK_TOKEN_INVALID_RESPONSE)
+    ///   (2xx without `access_token`),
+    ///   [`WEBHOOK_TOKEN_UNREACHABLE`](crate::error_code::WEBHOOK_TOKEN_UNREACHABLE)
+    ///   (no answer in time, or another status); 403, 406, 500.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank_business::Secret;
+    /// use monobank_business::Client;
+    /// use monobank_business::webhooks::WebhookSettings;
+    ///
+    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    /// let client = Client::new(std::env::var("MONO_BUSINESS_TOKEN")?);
+    /// let settings = WebhookSettings::new(
+    ///     "monobusiness-client-id",
+    ///     Secret::new(std::env::var("WEBHOOK_TOKEN_SECRET")?),
+    ///     Secret::new(std::env::var("WEBHOOK_SIGNING_SECRET")?),
+    ///     "https://api.company.example/webhooks/token",
+    ///     "https://api.company.example/webhooks/payments",
+    /// );
+    /// client.save_webhook(&settings).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/ext/v1/webhooks")]
+    #[doc(alias = "save-webhook")]
+    pub async fn save_webhook(&self, settings: &WebhookSettings) -> Result<()> {
+        settings.check()?;
+        let request = ApiRequest::post(WEBHOOKS).json(settings)?;
+        self.send_empty(request).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(token: &str, signing: &str, url: &str) -> WebhookSettings {
+        WebhookSettings::new(
+            "client-id",
+            Secret::new(token),
+            Secret::new(signing),
+            url,
+            "https://api.company.example/webhooks/payments",
+        )
+    }
+
+    #[test]
+    fn settings_are_checked() {
+        let ok = "https://api.company.example/webhooks/token";
+        assert!(settings("a", "b", ok).check().is_ok());
+        assert!(settings("same", "same", ok).check().is_err());
+        assert!(settings("", "b", ok).check().is_err());
+        assert!(settings("a", " ", ok).check().is_err());
+        assert!(settings("a", "b", "not a url").check().is_err());
+        assert!(settings("a", "b", "ftp://example.com/x").check().is_err());
+        assert!(matches!(
+            settings("a", "b", "http://example.com/x").check(),
+            Err(Error::InsecureUrl(_))
+        ));
+        assert!(matches!(
+            settings("a", "b", "http://127.0.0.1:8080/token").check(),
+            Err(Error::InsecureUrl(_))
+        ));
+    }
+
+    #[test]
+    fn debug_hides_secrets_and_paths() {
+        let debug = format!(
+            "{:?}",
+            settings(
+                "token-s3cret",
+                "sign-s3cret",
+                "https://h.example/t0ken-path"
+            )
+        );
+        for secret in ["token-s3cret", "sign-s3cret", "t0ken-path", "client-id"] {
+            assert!(!debug.contains(secret), "{debug}");
+        }
+        assert!(debug.contains("https://h.example"), "{debug}");
+    }
+
+    #[test]
+    fn body_has_the_spec_names() {
+        let body = serde_json::to_value(settings("t", "s", "https://h.example/t")).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "login": "client-id",
+                "tokenSecret": "t",
+                "signingSecret": "s",
+                "tokenUrl": "https://h.example/t",
+                "hookUrl": "https://api.company.example/webhooks/payments",
+            })
+        );
+    }
+}

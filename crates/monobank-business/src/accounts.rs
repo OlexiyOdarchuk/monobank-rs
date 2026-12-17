@@ -1,0 +1,188 @@
+//! The company's accounts and their balances.
+
+use jiff::civil::Date;
+use monobank_core::{ApiRequest, Result};
+use monobank_types::{Currency, Money};
+use serde::{Deserialize, Serialize};
+
+use crate::client::Client;
+use crate::common::{AmountError, DecimalAmount, Iban, invalid, require_text};
+
+const ACCOUNTS: &str = "/ext/v1/accounts";
+const ACCOUNT: &str = "/ext/v1/accounts/{IBAN}";
+const BALANCES: &str = "/ext/v1/accounts/{iban}/balances";
+
+/// One of the company's accounts (`Account`), from [`Client::accounts`] and
+/// [`Client::account`].
+///
+/// `Debug` shows the IBAN as its country and last 4 characters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Account {
+    /// The account's IBAN (`iban`).
+    pub iban: Iban,
+    /// The account's currency (`currency`, an ISO 4217 number such as 980).
+    pub currency: Currency,
+    /// The current balance in whole currency units with a fraction (`balance`, such as
+    /// `42.00`), exactly as the bank wrote it; see
+    /// [`balance_money`](Self::balance_money).
+    pub balance: DecimalAmount,
+}
+
+impl Account {
+    /// The balance as [`Money`] in the account's currency.
+    ///
+    /// # Errors
+    ///
+    /// [`AmountError`]: the currency is not in the SDK's ISO 4217 table (its decimals
+    /// are unknown), or the balance has more decimals than the currency or does not fit
+    /// `i64` minor units.
+    pub fn balance_money(&self) -> std::result::Result<Money, AmountError> {
+        self.balance.to_money(self.currency)
+    }
+}
+
+/// The balance of an account at the end of one day (`BalancesResponse`), from
+/// [`Client::account_balances`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "BalancesResponse")]
+pub struct DailyBalance {
+    /// The day (`date`).
+    pub date: Date,
+    /// The balance on that day in whole currency units (`balance`), exactly as the
+    /// bank wrote it; the currency is the account's. See
+    /// [`balance_in`](Self::balance_in).
+    pub balance: DecimalAmount,
+    /// Whether the balance is final (`isFinal`): every operation of the day is done.
+    /// `false` while operations of the day may still come.
+    #[serde(default)]
+    pub is_final: bool,
+}
+
+impl DailyBalance {
+    /// The balance as [`Money`] in `currency`, the account's
+    /// ([`Account::currency`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Account::balance_money`].
+    pub fn balance_in(&self, currency: Currency) -> std::result::Result<Money, AmountError> {
+        self.balance.to_money(currency)
+    }
+}
+
+impl Client {
+    /// Every account of the company, one row per account (a company may hold several in
+    /// one currency).
+    ///
+    /// `GET /ext/v1/accounts`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/account-details/operation/get-all-accounts).
+    ///
+    /// Retried after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 403 for a wrong or revoked token; 429 when
+    ///   the company's limit is spent; also 400, 404 and 406, which the spec lists
+    ///   without saying when.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token is empty or
+    ///   not a valid header; nothing was sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode) (an empty body included),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    /// let client = monobank_business::Client::new("token");
+    /// for account in client.accounts().await? {
+    ///     println!("{}", account.balance_money()?);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/ext/v1/accounts")]
+    #[doc(alias = "get-all-accounts")]
+    pub async fn accounts(&self) -> Result<Vec<Account>> {
+        self.send(ApiRequest::get(ACCOUNTS)).await
+    }
+
+    /// One account by its IBAN.
+    ///
+    /// `GET /ext/v1/accounts/{IBAN}`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/account-details/operation/get-account).
+    ///
+    /// Retried after a temporary failure (it only reads). The IBAN travels in the path
+    /// but never reaches errors or logs, which carry the path template only.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 404 for an IBAN that is not the company's;
+    ///   otherwise as [`accounts`](Self::accounts).
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `iban` is empty;
+    ///   nothing was sent.
+    /// - As [`accounts`](Self::accounts).
+    #[doc(alias = "/ext/v1/accounts/{IBAN}")]
+    #[doc(alias = "get-account")]
+    pub async fn account(&self, iban: &Iban) -> Result<Account> {
+        require_text(iban.as_str(), "the IBAN is empty")?;
+        self.send(ApiRequest::get(ACCOUNT).param("IBAN", iban.as_str()))
+            .await
+    }
+
+    /// The account's balance at the end of each day from `from` to `to`, both
+    /// included.
+    ///
+    /// `GET /ext/v1/accounts/{iban}/balances?dateFrom=YYYY-MM-DD&dateTo=YYYY-MM-DD`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/account-details/operation/get-account-balances).
+    ///
+    /// The spec states no longest period. Retried after a temporary failure (it only
+    /// reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `iban` is empty or
+    ///   `to` is before `from`; nothing was sent.
+    /// - As [`account`](Self::account).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use jiff::civil::date;
+    /// use monobank_business::{Client, Iban};
+    ///
+    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    /// let client = Client::new("token");
+    /// let iban = Iban::new("UA293220010000026002700000002");
+    /// let account = client.account(&iban).await?;
+    /// for day in client
+    ///     .account_balances(&iban, date(2025, 1, 1), date(2025, 1, 31))
+    ///     .await?
+    /// {
+    ///     println!("{} {} final: {}", day.date, day.balance_in(account.currency)?, day.is_final);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/ext/v1/accounts/{iban}/balances")]
+    #[doc(alias = "get-account-balances")]
+    pub async fn account_balances(
+        &self,
+        iban: &Iban,
+        from: Date,
+        to: Date,
+    ) -> Result<Vec<DailyBalance>> {
+        require_text(iban.as_str(), "the IBAN is empty")?;
+        if to < from {
+            return Err(invalid("the balance period ends before it starts"));
+        }
+        let request = ApiRequest::get(BALANCES)
+            .param("iban", iban.as_str())
+            .query("dateFrom", from.to_string())
+            .query("dateTo", to.to_string());
+        self.send(request).await
+    }
+}
