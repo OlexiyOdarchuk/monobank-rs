@@ -75,12 +75,70 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
 
 | Feature | Функція | Маршрут | Подія |
 |---|---|---|---|
-| `personal` | `personal_routes` | `GET`, `POST /webhooks/monobank/personal` | `PersonalWebhook` |
-| `acquiring` | `acquiring_routes` | `POST /webhooks/monobank/acquiring` | `AcquiringWebhook` |
+| `personal` | `personal_routes` | `GET`, `POST /webhooks/monobank/personal/<secret>` | `PersonalWebhook` |
+| `acquiring` | `acquiring_routes` | `POST /webhooks/monobank/acquiring/<secret>` | `AcquiringWebhook` |
 | `installment` | `installment_routes` | `POST /webhooks/monobank/installment` | `InstallmentCallback` |
 
-`monobank_laravel::webhooks` додає маршрути всіх увімкнених API. Кожну доставку
-перевіряє приймач свого API: підпис, розмір (до 1 MiB; обмеження стоїть на маршруті й
+`monobank_laravel::webhooks` додає маршрути всіх увімкнених API.
+
+Маршрути особистого API й еквайрингу закінчуються секретним сегментом, тож адресу
+вебхука стороннім не вгадати. Створіть по секрету на маршрут, щонайменше 32 символи з
+`A-Z a-z 0-9 - _`:
+
+```sh
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
+```
+
+і запишіть їх у `.env`:
+
+```sh
+MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET=...
+MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET=...
+```
+
+Тоді дайте банку повну адресу: `webhook::personal_path(secret)` для `set_webhook`
+(перевірка банку через `GET` іде на ту саму адресу), `webhook::acquiring_path(secret)`
+як `webHookUrl` кожного рахунку. Обидві повертають шлях як `Secret`, тож `Debug`
+показує `***`:
+
+```rust
+use laravel::OrAbort;
+use monobank_laravel::{MonobankConfig, webhook};
+
+let config = laravel::config();
+let secret = config
+    .get::<MonobankConfig>()
+    .and_then(|monobank| monobank.personal_webhook_path_secret.as_ref())
+    .or_abort(500)?;
+let path = webhook::personal_path(secret);
+mono.set_webhook(&laravel::url::to(path.expose_secret()))
+    .await?;
+```
+
+- Інший останній сегмент отримує 404, однакову відповідь для будь-якого хибного
+  сегмента.
+- Застосунок не запуститься, якщо маршрут додано, а його змінної немає або вона не
+  такого вигляду, а також якщо змінну задано не такого вигляду, хай навіть маршрут не
+  додано (як і для порожнього токена). Повідомлення називає змінну й ніколи її значення. Секрет зберігається
+  як `Secret`, а `route:list` показує `{secret}`, не значення.
+- laravel-rust 0.4 записує шлях запиту разом із секретом у кожен рядок журналу,
+  написаний під час запиту (`request.path`, у тексті й у JSON): також у звіт про помилку
+  5xx, наприклад слухача, що не спрацював, і в журнали слухачів, які виконуються в
+  межах запиту. Він є і в рядку доступу (`debug` поза `local`), і в `url.path` спану
+  OpenTelemetry. Проксі перед застосунком теж його записує. Звіти про помилки й
+  трасування часто йдуть до стороннього сервісу: захищайте все це так само, як `.env`,
+  або вирізайте шлях, перш ніж дані покинуть застосунок.
+- Щоб змінити адресу, задайте новий секрет і вкажіть банку нову адресу: ще раз
+  `set_webhook`, а нові рахунки отримають новий `webHookUrl`. Рахунки, створені раніше,
+  і далі надсилають на стару адресу, яка тоді отримує 404.
+- Обробник на власному шляху застосунку
+  (`route.post("/pay/mono/...", webhook::acquiring).middleware(webhook::body_limit())`)
+  стоїть на адресі, яку ви обрали, і секрет там не перевіряється: дайте й цьому шляху
+  випадковий останній сегмент.
+- Маршрут Покупки частинами лишається `/webhooks/monobank/installment`: свій callback
+  банк підписує секретом самого магазину.
+
+Кожну доставку перевіряє приймач свого API: підпис, розмір (до 1 MiB; обмеження стоїть на маршруті й
 діє ще до читання тіла), повтори. Нова подія йде слухачам застосунку:
 
 ```rust
@@ -91,12 +149,15 @@ use monobank_laravel::AcquiringWebhook;
 #[listener(queued)]
 pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
     if event.invoice.status == InvoiceStatus::Success {
-        // Позначити замовлення оплаченим.
+        // Знайти замовлення за `invoice_id`, звірити суму й валюту, тоді позначити
+        // його оплаченим.
     }
     Ok(())
 }
 ```
 
+- Перш ніж діяти за вебхуком еквайрингу, звірте його `invoiceId`, суму, валюту й
+  `reference` з рахунком, який створив ваш застосунок.
 - Відповіді банку: 200 (оброблено або повтор), 401 (немає підпису чи він не банку), 400,
   413, 503, а 500, якщо слухач повернув помилку чи запанікував. Після 500 банк надішле
   подію ще раз, і виконаються всі слухачі, також ті, що вже спрацювали, тож роблять їх

@@ -19,6 +19,13 @@ use monobank::Secret;
 /// | [`business_token`](Self::business_token) | `MONOBANK_BUSINESS_TOKEN` | `monobank::business::Client` |
 /// | [`installment_store_id`](Self::installment_store_id), [`installment_secret`](Self::installment_secret) | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `monobank::installment::Client` |
 ///
+/// and the last path segment of two webhook routes:
+///
+/// | Field | Variable | Route |
+/// |---|---|---|
+/// | [`personal_webhook_path_secret`](Self::personal_webhook_path_secret) | `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET` | `/webhooks/monobank/personal/<secret>` |
+/// | [`acquiring_webhook_path_secret`](Self::acquiring_webhook_path_secret) | `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET` | `/webhooks/monobank/acquiring/<secret>` |
+///
 /// Secrets are [`Secret`]s, so `Debug` prints `***` for them. Laravel reads the section
 /// when the app starts; the app may change it in `with_config`:
 ///
@@ -61,6 +68,18 @@ pub struct MonobankConfig {
     /// The secret of Покупка частинами that signs requests and the bank's callbacks.
     #[env("MONOBANK_INSTALLMENT_SECRET")]
     pub installment_secret: Option<Secret>,
+
+    /// The last segment of the personal webhook route's path, so its address is one
+    /// outsiders cannot guess: at least 32 characters of `A-Z a-z 0-9 - _`. Needed when
+    /// [`webhook::personal_routes`](crate::webhook::personal_routes) is mounted.
+    #[env("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET")]
+    pub personal_webhook_path_secret: Option<Secret>,
+
+    /// The last segment of the acquiring webhook route's path, as
+    /// [`personal_webhook_path_secret`](Self::personal_webhook_path_secret). Needed when
+    /// [`webhook::acquiring_routes`](crate::webhook::acquiring_routes) is mounted.
+    #[env("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET")]
+    pub acquiring_webhook_path_secret: Option<Secret>,
 }
 
 // The names again, for the messages of the startup checks: `#[env(..)]` takes only
@@ -70,6 +89,25 @@ pub(crate) const ACQUIRING_TOKEN: &str = "MONOBANK_ACQUIRING_TOKEN";
 pub(crate) const BUSINESS_TOKEN: &str = "MONOBANK_BUSINESS_TOKEN";
 pub(crate) const INSTALLMENT_STORE_ID: &str = "MONOBANK_INSTALLMENT_STORE_ID";
 pub(crate) const INSTALLMENT_SECRET: &str = "MONOBANK_INSTALLMENT_SECRET";
+pub(crate) const PERSONAL_WEBHOOK_PATH_SECRET: &str = "MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET";
+pub(crate) const ACQUIRING_WEBHOOK_PATH_SECRET: &str = "MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET";
+
+/// The shortest path secret: `openssl rand -base64 32` gives 43 characters without its
+/// padding, `openssl rand -hex 16` gives 32.
+pub(crate) const MIN_PATH_SECRET_CHARS: usize = 32;
+
+/// How to make a path secret, for the messages of the startup checks.
+pub(crate) const PATH_SECRET_HINT: &str = "at least 32 characters of A-Z a-z 0-9 - _, for \
+     example from `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`";
+
+/// Whether a path secret has the form the routes accept. Only these characters, so the
+/// segment needs no percent-encoding and holds no `/`.
+pub(crate) fn valid_path_secret(secret: &str) -> bool {
+    secret.len() >= MIN_PATH_SECRET_CHARS
+        && secret
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
 
 /// Whether a credential is there and not only spaces. Laravel already reads an empty
 /// variable as unset; spaces pass its check and would fail every call to the bank.
@@ -119,6 +157,27 @@ impl MonobankConfig {
                 return Err(format!(
                     "{name} is set but blank: set the credential, or remove the variable"
                 ));
+            }
+        }
+
+        // Checked when set even if the route is not mounted, as a blank token is: the value
+        // is wrong either way (maintainer, 2026-12-17; go-monobank-sdk does the same). A
+        // missing one is checked only for a mounted route (boot).
+        let path_secrets = [
+            (
+                cfg!(feature = "personal"),
+                PERSONAL_WEBHOOK_PATH_SECRET,
+                exposed(self.personal_webhook_path_secret.as_ref()),
+            ),
+            (
+                cfg!(feature = "acquiring"),
+                ACQUIRING_WEBHOOK_PATH_SECRET,
+                exposed(self.acquiring_webhook_path_secret.as_ref()),
+            ),
+        ];
+        for (compiled_in, name, value) in path_secrets {
+            if compiled_in && value.is_some_and(|value| !valid_path_secret(value)) {
+                return Err(format!("{name} must be {PATH_SECRET_HINT}"));
             }
         }
 
@@ -185,6 +244,18 @@ impl MonobankConfig {
                 "installment",
                 self.installment_secret.is_some(),
             ),
+            (
+                cfg!(feature = "personal"),
+                PERSONAL_WEBHOOK_PATH_SECRET,
+                "personal",
+                self.personal_webhook_path_secret.is_some(),
+            ),
+            (
+                cfg!(feature = "acquiring"),
+                ACQUIRING_WEBHOOK_PATH_SECRET,
+                "acquiring",
+                self.acquiring_webhook_path_secret.is_some(),
+            ),
         ]
         .into_iter()
         .filter(|(compiled_in, _, _, set)| *set && !compiled_in)
@@ -207,9 +278,19 @@ mod tests {
             (BUSINESS_TOKEN, "b"),
             (INSTALLMENT_STORE_ID, "store"),
             (INSTALLMENT_SECRET, "s"),
+            (PERSONAL_WEBHOOK_PATH_SECRET, "pp"),
+            (ACQUIRING_WEBHOOK_PATH_SECRET, "ap"),
         ]);
         let config = MonobankConfig::from_env(&env);
         assert_eq!(exposed(config.personal_token.as_ref()), Some("p"));
+        assert_eq!(
+            exposed(config.personal_webhook_path_secret.as_ref()),
+            Some("pp")
+        );
+        assert_eq!(
+            exposed(config.acquiring_webhook_path_secret.as_ref()),
+            Some("ap")
+        );
         assert_eq!(exposed(config.acquiring_token.as_ref()), Some("a"));
         assert_eq!(exposed(config.business_token.as_ref()), Some("b"));
         assert_eq!(config.installment_store_id.as_deref(), Some("store"));
@@ -232,9 +313,17 @@ mod tests {
             (PERSONAL_TOKEN, "personal-secret"),
             (ACQUIRING_TOKEN, "acquiring-secret"),
             (INSTALLMENT_SECRET, "installment-secret"),
+            (PERSONAL_WEBHOOK_PATH_SECRET, "personal-path-secret"),
+            (ACQUIRING_WEBHOOK_PATH_SECRET, "acquiring-path-secret"),
         ]);
         let shown = format!("{:?}", MonobankConfig::from_env(&env));
-        for value in ["personal-secret", "acquiring-secret", "installment-secret"] {
+        for value in [
+            "personal-secret",
+            "acquiring-secret",
+            "installment-secret",
+            "personal-path-secret",
+            "acquiring-path-secret",
+        ] {
             assert!(!shown.contains(value), "{shown}");
         }
         assert!(shown.contains("***"), "{shown}");
@@ -278,6 +367,36 @@ mod tests {
         assert_eq!(MonobankConfig::from_env(&env).check(), Ok(()));
     }
 
+    #[test]
+    fn a_path_secret_needs_32_characters_of_the_allowed_set() {
+        assert!(valid_path_secret(&"a".repeat(32)));
+        assert!(valid_path_secret(
+            "AZaz09-_AZaz09-_AZaz09-_AZaz09-_AZaz09-_xyz"
+        ));
+        assert!(!valid_path_secret(&"a".repeat(31)));
+        assert!(!valid_path_secret(""));
+        for forbidden in ['/', '{', '}', '%', '+', '=', '.', ' ', 'ї'] {
+            let secret = format!("{}{forbidden}", "a".repeat(32));
+            assert!(!valid_path_secret(&secret), "{secret}");
+        }
+    }
+
+    #[cfg(feature = "personal")]
+    #[test]
+    fn a_wrong_path_secret_is_named_and_not_quoted() {
+        for value in ["short-path-secret", &format!("{}/", "a".repeat(40))] {
+            let env = Env::from_iter([(PERSONAL_WEBHOOK_PATH_SECRET, value)]);
+            let error = MonobankConfig::from_env(&env).check().unwrap_err();
+            assert!(
+                error.starts_with("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET must be at least 32"),
+                "{error}"
+            );
+            assert!(!error.contains(value), "{error}");
+        }
+        let env = Env::from_iter([(PERSONAL_WEBHOOK_PATH_SECRET, "a".repeat(32))]);
+        assert_eq!(MonobankConfig::from_env(&env).check(), Ok(()));
+    }
+
     #[cfg(feature = "installment")]
     #[test]
     fn half_of_the_installment_pair_is_named() {
@@ -312,6 +431,8 @@ mod tests {
             (BUSINESS_TOKEN, "b"),
             (INSTALLMENT_STORE_ID, "s"),
             (INSTALLMENT_SECRET, "x"),
+            (PERSONAL_WEBHOOK_PATH_SECRET, "pp"),
+            (ACQUIRING_WEBHOOK_PATH_SECRET, "ap"),
         ]);
         let mut expected = Vec::new();
         if !cfg!(feature = "personal") {
@@ -326,6 +447,12 @@ mod tests {
         if !cfg!(feature = "installment") {
             expected.push((INSTALLMENT_STORE_ID, "installment"));
             expected.push((INSTALLMENT_SECRET, "installment"));
+        }
+        if !cfg!(feature = "personal") {
+            expected.push((PERSONAL_WEBHOOK_PATH_SECRET, "personal"));
+        }
+        if !cfg!(feature = "acquiring") {
+            expected.push((ACQUIRING_WEBHOOK_PATH_SECRET, "acquiring"));
         }
         assert_eq!(MonobankConfig::from_env(&env).unused(), expected);
     }

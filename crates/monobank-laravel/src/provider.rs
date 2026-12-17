@@ -44,8 +44,8 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// }
 /// ```
 ///
-/// What it registers, by feature (each API is a feature of this crate, `personal` is on
-/// by default):
+/// What it registers, by feature (each API is a feature of this crate, none on by
+/// default):
 ///
 /// | Feature | Singleton | When |
 /// |---|---|---|
@@ -61,10 +61,12 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// server).
 ///
 /// The app does not start (its `boot` fails, with no call to the bank) when a variable of
-/// a compiled-in API is set but blank, only one of the installment pair is set, or
-/// `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`. The message names the
-/// variable and never its value. A variable set while its API's feature is off is not an
-/// error: the boot logs a warning that names the variable and the feature.
+/// a compiled-in API is set but blank, only one of the installment pair is set,
+/// `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`, or a webhook path secret
+/// is set but not at least 32 characters of `A-Z a-z 0-9 - _` (or is missing while its
+/// route is mounted; see [`webhook`](crate::webhook#the-path-secret)). The message names
+/// the variable and never its value. A variable set while its API's feature is off is
+/// not an error: the boot logs a warning that names the variable and the feature.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MonobankServiceProvider;
 
@@ -87,6 +89,8 @@ impl ServiceProvider for MonobankServiceProvider {
         }
         #[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
         register_receivers(app);
+        #[cfg(any(feature = "personal", feature = "acquiring"))]
+        register_path_secrets(app);
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
@@ -97,7 +101,7 @@ impl ServiceProvider for MonobankServiceProvider {
                     variable,
                     feature,
                     "{variable} is set, but monobank-laravel is built without its \
-                     `{feature}` feature, so no client uses it"
+                     `{feature}` feature, so nothing uses it"
                 );
             }
             config.check().map_err(laravel::Error::msg)?;
@@ -180,6 +184,31 @@ fn register_receivers(app: &mut Registrar) {
     });
 }
 
+/// The path secrets the personal and acquiring routes compare with, the valid ones only.
+#[cfg(any(feature = "personal", feature = "acquiring"))]
+fn register_path_secrets(app: &mut Registrar) {
+    use crate::config::valid_path_secret;
+    use crate::webhook::PathSecrets;
+
+    let valid = |secret: Option<&monobank::Secret>| {
+        secret
+            .filter(|secret| valid_path_secret(secret.expose_secret()))
+            .cloned()
+    };
+    let mut secrets = PathSecrets::default();
+    if let Some(config) = app.config().get::<MonobankConfig>() {
+        #[cfg(feature = "personal")]
+        {
+            secrets.personal = valid(config.personal_webhook_path_secret.as_ref());
+        }
+        #[cfg(feature = "acquiring")]
+        {
+            secrets.acquiring = valid(config.acquiring_webhook_path_secret.as_ref());
+        }
+    }
+    app.singleton(move |_: Container| ready(Ok(secrets.clone())));
+}
+
 /// The secret, when it is more than spaces.
 #[cfg(any(
     feature = "personal",
@@ -193,27 +222,50 @@ fn usable_secret(secret: Option<&monobank::Secret>) -> Option<monobank::Secret> 
         .cloned()
 }
 
-/// For each mounted webhook route: its receiver can be built, and its event has a
-/// listener. A route counts as mounted when its handler has a route, at any path.
+/// For each mounted webhook route: its path secret, for the routes the package mounts;
+/// its receiver can be built, and its event has a listener. A route counts as mounted
+/// when its handler has a route, at any path.
 #[cfg_attr(
     not(any(feature = "personal", feature = "acquiring", feature = "installment")),
     expect(clippy::unused_async, reason = "awaits only with an API's routes")
 )]
 async fn check_webhooks(app: &Container) -> laravel::Result<()> {
     #[cfg(feature = "personal")]
-    if mounted(crate::webhook::personal) {
-        receiver::<monobank::personal::webhook::Receiver, ()>(app, "personal", "").await?;
-        listener::<crate::PersonalWebhook>()?;
+    {
+        let with_secret = mounted(crate::webhook::personal_at_secret_path);
+        if with_secret {
+            path_secret(
+                app,
+                "personal",
+                crate::config::PERSONAL_WEBHOOK_PATH_SECRET,
+                |config| config.personal_webhook_path_secret.as_ref(),
+            )?;
+        }
+        if with_secret || mounted(crate::webhook::personal) {
+            receiver::<monobank::personal::webhook::Receiver, ()>(app, "personal", "").await?;
+            listener::<crate::PersonalWebhook>()?;
+        }
     }
     #[cfg(feature = "acquiring")]
-    if mounted(crate::webhook::acquiring) {
-        receiver::<monobank::acquiring::webhook::Receiver, monobank::acquiring::Client>(
-            app,
-            "acquiring",
-            "MONOBANK_ACQUIRING_TOKEN is not set",
-        )
-        .await?;
-        listener::<crate::AcquiringWebhook>()?;
+    {
+        let with_secret = mounted(crate::webhook::acquiring_at_secret_path);
+        if with_secret {
+            path_secret(
+                app,
+                "acquiring",
+                crate::config::ACQUIRING_WEBHOOK_PATH_SECRET,
+                |config| config.acquiring_webhook_path_secret.as_ref(),
+            )?;
+        }
+        if with_secret || mounted(crate::webhook::acquiring) {
+            receiver::<monobank::acquiring::webhook::Receiver, monobank::acquiring::Client>(
+                app,
+                "acquiring",
+                "MONOBANK_ACQUIRING_TOKEN is not set",
+            )
+            .await?;
+            listener::<crate::AcquiringWebhook>()?;
+        }
     }
     #[cfg(feature = "installment")]
     if mounted(crate::webhook::installment) {
@@ -240,6 +292,31 @@ where
     match laravel::url::route(handler, ()) {
         Ok(_) => true,
         Err(error) => !error.to_string().contains("doesn't handle any route"),
+    }
+}
+
+/// The path secret of a route that [`crate::webhook::personal_routes`] or
+/// [`crate::webhook::acquiring_routes`] mounted: set, and of the form the route takes.
+/// The message names the variable, never the value.
+#[cfg(any(feature = "personal", feature = "acquiring"))]
+fn path_secret(
+    app: &Container,
+    api: &str,
+    variable: &str,
+    secret: impl FnOnce(&MonobankConfig) -> Option<&monobank::Secret>,
+) -> laravel::Result<()> {
+    use crate::config::{PATH_SECRET_HINT, valid_path_secret};
+
+    let config = app.config().get::<MonobankConfig>();
+    match config.and_then(secret) {
+        Some(secret) if valid_path_secret(secret.expose_secret()) => Ok(()),
+        Some(_) => Err(laravel::Error::msg(format!(
+            "{variable} must be {PATH_SECRET_HINT}"
+        ))),
+        None => Err(laravel::Error::msg(format!(
+            "{variable} is not set, which the mounted {api} webhook route needs: set it to \
+             {PATH_SECRET_HINT}"
+        ))),
     }
 }
 
