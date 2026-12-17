@@ -529,29 +529,7 @@ Result<Delivery<Pending<Event>, Event>, WebhookError>` is for full control: `Del
 `New(pending)`, `Duplicate` or `Stale(event)`: an event older than the receiver's age
 limit (acquiring's `max_age`; personal's `max_event_age`, on by default with relaying
 or a relay source), the bare event, never claimed. `Stale`'s type is `Infallible` by
-default, so a receiver without an age limit needs no arm for it.
-
-The personal receiver (and corporate's, the same type) can hand the handler only some
-accounts: `ReceiverBuilder::accounts(ids)` (maintainer, 2026-12-17, #96; the same rules as
-go-monobank-sdk's `Options.Accounts`). Unset means every account; an empty list or an
-empty id fails `build()`. After the signature, parsing and the age check, and before the
-deduper, an event whose `account` is not in the set is answered 200 (never an error status:
-the bank switches the webhook off after three failed deliveries), never claimed and never
-handled: `handle` returns `Ok`, `receive` returns `Delivery::OtherAccount(event)` (so its
-type is `Delivery<Pending<WebhookEvent>, WebhookEvent, WebhookEvent>`), and
-`on_other_account(hook)` sees it (any way in; a panic in the hook is caught). It is logged
-at debug with no ids. Events of a type the SDK does not know yet are not checked, as in Go.
-The check is a separate rule from the relay's (`relay_accounts`, a bank source,
-`relay_any_account`): the relay decides what targets get, `accounts` what the handler gets,
-so an event left out here is still relayed when the relay's rule wants it; a relay failure
-then answers as it does for any event. A variant of `Delivery`, not only a hook, because
-`receive` must say what it got; a third type parameter defaulting to `Infallible`, so
-acquiring's `Delivery<Pending<Invoice>, Invoice>` and every `match` on it are unchanged.
-monoКЕП callbacks (corporate) come through `parse_callback`, carry no account and are not
-filtered. Docs and examples serve the webhook at `/webhooks/monobank/personal/<secret>`
-(`MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`) and `/webhooks/monobank/acquiring/<secret>`
-(`MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`), the names of the Laravel packages; the secret
-is at least 32 characters of `A-Z a-z 0-9 - _`, in the path, not the query. The caller then calls `pending.confirm()` after its
+default, so a receiver without an age limit needs no arm for it. The caller then calls `pending.confirm()` after its
 processing succeeded or `pending.release()` after it failed; without either, the claim
 holds until the lease runs out (deliveries until then get 503, the next one is
 processed). `WebhookError::status()` gives the
@@ -562,6 +540,28 @@ deduper (maintainer, 2026-12-16). With the `axum` feature,
 runs the handler (the call that makes its future, and the future) in a spawned task of
 its own, so a panic comes back as a `JoinError`, a handler error, and the claim is
 released by its token like any failure.
+
+The personal receiver (and corporate's, the same type) can hand the handler only some
+accounts: `ReceiverBuilder::accounts(ids)` (maintainer, 2026-12-17, #96; the same rules as
+go-monobank-sdk's `Options.Accounts`). Unset means every account; an empty list or an
+empty id fails `build()`. After the signature, parsing and the age check, and before the
+deduper, an event whose `account` is not in the set is answered 200 (never an error status:
+the bank switches the webhook off after three failed deliveries), never claimed and never
+handled: `handle` returns `Ok`, `receive` returns `Delivery::OtherAccount(event)` (so its
+type is `Delivery<Pending<WebhookEvent>, WebhookEvent, WebhookEvent>`), and
+`on_other_account(hook)` sees it from `handle` and `into_router` only, as with
+`on_rejected` (a panic in the hook is caught). It is logged at debug with no ids. Events of a type the SDK does not know yet are not checked, as in Go.
+The check is a separate rule from the relay's (`relay_accounts`, a bank source,
+`relay_any_account`): the relay decides what targets get, `accounts` what the handler gets,
+so an event left out here is still relayed when the relay's rule wants it; a relay failure
+then answers 503/500 as it does for any event (as in Go), the one exception to the 200.
+A variant of `Delivery`, not only a hook, because `receive` must say what it got; a third type parameter defaulting to `Infallible`, so
+acquiring's `Delivery<Pending<Invoice>, Invoice>` and every `match` on it are unchanged.
+monoКЕП callbacks (corporate) come through `parse_callback`, carry no account and are not
+filtered. Docs and examples serve the webhook at `/webhooks/monobank/personal/<secret>`
+(`MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`) and `/webhooks/monobank/acquiring/<secret>`
+(`MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`), the names of the Laravel packages; the secret
+is at least 32 characters of `A-Z a-z 0-9 - _`, in the path, not the query.
 
 ### Fitting into applications and frameworks
 

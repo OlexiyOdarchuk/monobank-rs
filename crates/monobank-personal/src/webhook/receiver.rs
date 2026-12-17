@@ -92,7 +92,7 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// | The bank's key, fetched with `GET /bank/sync` the first time and again when `X-Key-Id` names another key | [`WebhookError::KeyUnavailable`] | 503 |
 /// | The signature matches the body; a mismatch while `X-Key-Id` names a key that could not be fetched yet is 503 (below) | [`WebhookError::Signature`] | 401 |
 /// | The body is an event | [`WebhookError::InvalidBody`] | 400 |
-/// | With [`accounts`](ReceiverBuilder::accounts): the event's account is one of them; otherwise it is answered 200 without the deduper or your handler ([`Delivery::OtherAccount`]) | none | 200 |
+/// | With [`accounts`](ReceiverBuilder::accounts): the event's account is one of them; otherwise it is answered 200 without the deduper or your handler ([`Delivery::OtherAccount`]), unless relaying it fails, as for any event (the relay row below) | none | 200 |
 /// | No other delivery of the event is being processed ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
 /// | The deduper's store answers | [`WebhookError::Deduper`] | 503 |
 /// | With [relay targets](ReceiverBuilder::relay_to): the event is queued for them (its record in the relay's deduper answers; a tokio runtime is there) | [`WebhookError::Deduper`], [`WebhookError::Handler`] | 503, 500 |
@@ -386,7 +386,10 @@ impl Receiver {
             Accepted::Fresh(event) => event,
             Accepted::Stale(_) => return Ok(()),
             Accepted::OtherAccount(event) => {
-                return self.other_account(headers, body, &event, arrived).await;
+                self.relay_other_account(headers, body, &event, arrived)
+                    .await?;
+                self.call_on_other_account(&event);
+                return Ok(());
             }
         };
         let Delivery::New(pending) = claim(&*self.inner.dedup, event, self.inner.lease).await?
@@ -468,7 +471,8 @@ impl Receiver {
             Accepted::Fresh(event) => event,
             Accepted::Stale(event) => return Ok(Delivery::Stale(event)),
             Accepted::OtherAccount(event) => {
-                self.other_account(headers, body, &event, arrived).await?;
+                self.relay_other_account(headers, body, &event, arrived)
+                    .await?;
                 return Ok(Delivery::OtherAccount(event));
             }
         };
@@ -596,9 +600,9 @@ impl Receiver {
     }
 
     /// An event `accounts` left out: relayed if the relay's own rules want it (the
-    /// relay decides what is forwarded, `accounts` what the handler gets), then given
-    /// to `on_other_account`. Never claimed in the deduper.
-    async fn other_account(
+    /// relay decides what is forwarded, `accounts` what the handler gets). Never
+    /// claimed in the deduper. A failed relay is answered as for any event.
+    async fn relay_other_account(
         &self,
         headers: &HeaderMap,
         body: &[u8],
@@ -610,7 +614,12 @@ impl Receiver {
         self.inner
             .relay
             .relay(headers, body, event, self.inner.lease, arrived)
-            .await?;
+            .await
+    }
+
+    /// Gives an event `accounts` left out to `on_other_account`, for `handle` (and so
+    /// `into_router`); `receive` returns it as `Delivery::OtherAccount` instead.
+    fn call_on_other_account(&self, event: &WebhookEvent) {
         if let Some(hook) = &self.inner.on_other_account {
             // A panicking hook must not turn the 200 into an error: the bank switches
             // the webhook off after three failed deliveries. AssertUnwindSafe: the hook
@@ -622,7 +631,6 @@ impl Receiver {
                 );
             }
         }
-        Ok(())
     }
 
     /// Whether the event is older than `max_event_age`, by the time it carries: a
@@ -1023,11 +1031,12 @@ impl ReceiverBuilder {
     /// An event whose `account` is not among them is answered 200 and never reaches
     /// your handler: [`handle`](Receiver::handle) and `into_router` return `Ok` without
     /// running it, [`receive`](Receiver::receive) returns [`Delivery::OtherAccount`]
-    /// with the event, and [`on_other_account`](Self::on_other_account) gets it. The
-    /// check runs after the signature and before the deduper, so such an event never
-    /// takes a place in the deduper. It is logged at `debug`, without ids. It is never
-    /// answered with an error status: the bank switches the webhook off after three
-    /// failed deliveries.
+    /// with the event, and with `handle` [`on_other_account`](Self::on_other_account)
+    /// gets it. The check runs after the signature and before the deduper, so such an
+    /// event never takes a place in the deduper. It is logged at `debug`, without ids.
+    /// It is never answered with an error status, unless relaying it fails, as for any
+    /// event (see below): the bank switches the webhook off after three failed
+    /// deliveries.
     ///
     /// Take the ids from client-info ([`ClientInfo::accounts`](crate::ClientInfo::accounts)
     /// and [`ClientInfo::jars`](crate::ClientInfo::jars)). Cards others shared with you
@@ -1047,7 +1056,8 @@ impl ReceiverBuilder {
     /// The relay has its own rule: [`relay_accounts`](Self::relay_accounts) decides
     /// which events are passed on to relay targets, `accounts` which ones your handler
     /// gets. An event left out here is still relayed when the relay's rules let it
-    /// through.
+    /// through; if relaying it fails, the answer is that error (503 or 500), as for any
+    /// event, so the bank delivers it again.
     ///
     /// [`build`](Self::build) refuses an empty list (`accounts([])`) and an empty id:
     /// to handle every account, do not call it.
@@ -1078,8 +1088,9 @@ impl ReceiverBuilder {
 
     /// Calls `hook` with every event that [`accounts`](Self::accounts) leaves out,
     /// before the answer 200: for metrics, or a log of your own. Called from
-    /// [`handle`](Receiver::handle), `into_router` and [`receive`](Receiver::receive)
-    /// alike; never without `accounts`.
+    /// [`handle`](Receiver::handle) and `into_router`, as `on_rejected` is; never
+    /// without `accounts`. [`receive`](Receiver::receive) does not call it: it returns
+    /// such an event as [`Delivery::OtherAccount`].
     ///
     /// Such events are not recorded in the deduper, so one event can come to the hook
     /// more than once. The hook runs inside the request: keep it quick. A panic in it

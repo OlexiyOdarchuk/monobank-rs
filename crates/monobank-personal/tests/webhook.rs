@@ -882,7 +882,8 @@ async fn accounts_hands_the_handler_only_its_accounts_and_others_get_200_without
     );
     assert_eq!(runs.load(Ordering::SeqCst), 1);
     assert_eq!(seen.len(), 1, "no event of another account in the deduper");
-    assert_eq!(other_seen.load(Ordering::SeqCst), 3);
+    // The hook: from `handle` only; `receive` gave the variant instead.
+    assert_eq!(other_seen.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
@@ -1005,10 +1006,15 @@ async fn an_event_accounts_leaves_out_is_still_relayed_once_and_not_handled() {
 #[tokio::test]
 async fn a_panicking_on_other_account_hook_keeps_the_answer_200() {
     let server = bank(&key_one(), ID_ONE).await;
+    let ran = Arc::new(AtomicUsize::new(0));
+    let hook_ran = Arc::clone(&ran);
     let receiver = Receiver::builder()
         .key_client(key_client(&server))
         .accounts(["jar-1"])
-        .on_other_account(|_| panic!("the hook failed"))
+        .on_other_account(move |_| {
+            hook_ran.fetch_add(1, Ordering::SeqCst);
+            panic!("the hook failed")
+        })
         .build()
         .unwrap();
     receiver
@@ -1019,6 +1025,71 @@ async fn a_panicking_on_other_account_hook_keeps_the_answer_200() {
         )
         .await
         .unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn an_old_event_of_another_account_is_stale_and_the_hook_does_not_run() {
+    // The age check comes first. `BODY` is from 2019.
+    let server = bank(&key_one(), ID_ONE).await;
+    let ran = Arc::new(AtomicUsize::new(0));
+    let hook_ran = Arc::clone(&ran);
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .max_event_age(Duration::from_secs(3600))
+        .accounts(["jar-1"])
+        .on_other_account(move |_| {
+            hook_ran.fetch_add(1, Ordering::SeqCst);
+        })
+        .build()
+        .unwrap();
+    let headers = signed(&key_one(), ID_ONE, BODY);
+    receiver
+        .handle(&headers, BODY.as_bytes(), |_| async {
+            Err::<(), _>("never runs")
+        })
+        .await
+        .unwrap();
+    let delivery = receiver.receive(&headers, BODY.as_bytes()).await.unwrap();
+    assert!(delivery.is_stale(), "{delivery:?}");
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_failed_relay_of_an_event_of_another_account_is_503() {
+    // The one non-200 for such an event, as for any event: the relay's record is down,
+    // so the bank should deliver it again.
+    let server = bank(&key_one(), ID_ONE).await;
+    let target = MockServer::start().await;
+    let ran = Arc::new(AtomicUsize::new(0));
+    let hook_ran = Arc::clone(&ran);
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .relay_accounts([ACCOUNT])
+        .relay_to(
+            target.uri(),
+            monobank_personal::webhook::relay::Filter::default(),
+        )
+        .relay_record(Down)
+        .accounts(["jar-1"])
+        .on_other_account(move |_| {
+            hook_ran.fetch_add(1, Ordering::SeqCst);
+        })
+        .build()
+        .unwrap();
+    let now = monobank_personal::Timestamp::now().as_second().to_string();
+    let body = BODY.replace("1554466347", &now);
+    let error = receiver
+        .handle(
+            &signed(&key_one(), ID_ONE, &body),
+            body.as_bytes(),
+            |_| async { Ok::<_, std::convert::Infallible>(()) },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(status(&error), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(ran.load(Ordering::SeqCst), 0, "no 200, so no hook");
+    assert!(target.received_requests().await.unwrap().is_empty());
 }
 
 #[test]

@@ -117,8 +117,11 @@
 //! 1, as the SDK does. Register the receiver once (`app.instance(Receiver::new(client))`
 //! in `src/app.rs`), route the URL in a route file without the `web` group (no session,
 //! no CSRF check), and give the receiver `request.headers()` and `request.content()`,
-//! the body as sent. With the `axum` feature `WebhookError` is a response. Not compiled
-//! here (it needs the `laravel` crate):
+//! the body as sent. With the `axum` feature `WebhookError` is a response.
+//!
+//! The `monobank-laravel` package does all of this: its `webhook::acquiring_routes`
+//! mounts the receiver at the secret path from `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`.
+//! By hand, not compiled here (it needs the `laravel` crate):
 //!
 //! ```ignore
 //! // src/routes/webhooks.rs, registered with `routing.routes(routes::webhooks::routes)`
@@ -128,8 +131,11 @@
 //! use monobank_acquiring::webhook::{Receiver, WebhookError};
 //!
 //! pub fn routes(route: &mut Router) {
-//!     // The secret segment from config (see step 1 above).
-//!     let secret = std::env::var("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET").unwrap_or_default();
+//!     // The secret segment from config (see step 1 above). Stop at boot without it:
+//!     // an empty segment would leave the webhook at a path anyone can guess.
+//!     let Ok(secret) = std::env::var("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET") else {
+//!         panic!("set MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET (32+ characters of A-Z a-z 0-9 - _)");
+//!     };
 //!     route.post(&format!("/webhooks/monobank/acquiring/{secret}"), monobank);
 //! }
 //!

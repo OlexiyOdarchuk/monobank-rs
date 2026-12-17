@@ -21,12 +21,14 @@ Rules, whichever framework you use:
    `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`, and `/webhooks/monobank/acquiring/<secret>` with
    `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET` (the names the Laravel packages use). The secret is at
    least 32 characters of `A-Z a-z 0-9 - _`, for example
-   `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`. To change it, serve the new path and call
-   `set_webhook` with the new URL. `Debug` of the SDK's types shows only the origin. Never log the
-   URL.
+   `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`. To change the personal one, serve the new
+   path, call `set_webhook` with the new URL, and keep the old path for about 11 minutes (the bank
+   redelivers after 60 and 600 s). Acquiring has no `set_webhook`: each invoice carries its own
+   `webHookUrl`, so give new invoices the new URL and keep the old path until the invoices that
+   carry it are final. `Debug` of the SDK's types shows only the origin. Never log the URL.
 7. A new event field or status must not crash the handler: unknown values are `Unknown(..)`.
-8. **A signed event is not necessarily about your account.** One bank key signs the events of
-   every customer, so whoever points their own webhook at your URL sends genuine events. An app
+8. **A signed event is not necessarily about your account.** One key signs every customer's
+   events, so a signed event can be about an account that is not yours. An app
    that acts on money arriving checks that the account is its own, matches the amount and
    comment to its own order, and deduplicates. `ReceiverBuilder::accounts` does the first part
    (below).
@@ -61,7 +63,8 @@ Rules, whichever framework you use:
   `ReceiverBuilder::accounts` with the ids of the accounts and jars from client-info
   (`AccountId::from(jar_id)` for a jar). An event of any other account is answered 200, never
   reaches the handler and never takes a place in the deduper; `Receiver::receive` returns it as
-  `Delivery::OtherAccount`, and `ReceiverBuilder::on_other_account` is called with it. Unset means
+  `Delivery::OtherAccount`, and with `handle` or `into_router` `ReceiverBuilder::on_other_account`
+  is called with it. The only non-200 is a failed relay of it, as for any event. Unset means
   every account; `build()` refuses an empty list or an empty id. Cards others shared with you and
   auxiliary jars send events under ids that client-info does not list: add them if needed. Events
   of a type the SDK does not know yet are not checked. The relay is separate: `relay_accounts`

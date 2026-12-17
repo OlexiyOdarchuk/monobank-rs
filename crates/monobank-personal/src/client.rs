@@ -384,8 +384,9 @@ impl Client {
     }
 }
 
-/// The rule of base URLs, but with a query allowed: a webhook URL often carries its
-/// secret there. Messages never quote the URL, which holds that secret.
+/// The rule of base URLs, but with a query allowed, as the bank takes one. A webhook
+/// URL's path holds its secret (the docs advise the path, not the query), so messages
+/// never quote the URL.
 fn check_webhook_url(url: &str) -> Result<()> {
     let parsed =
         Url::parse(url).map_err(|_| invalid("the webhook URL is not a valid absolute URL"))?;

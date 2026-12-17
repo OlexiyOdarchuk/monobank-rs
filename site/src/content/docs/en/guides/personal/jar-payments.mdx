@@ -31,7 +31,7 @@ and refund. See [Choosing an API](/rust/en/start/choosing-an-api/) and the
 [`monobank::acquiring`](https://docs.rs/monobank/latest/monobank/acquiring/) module.
 
 Selling goods or services through payments to a jar is not an official use of jars. The
-NBU regulates such payments, so do not do it.
+NBU regulates such payments, and it should not be done.
 :::
 
 The whole program is in the repository as
@@ -171,8 +171,11 @@ runs the handler in a task of its own, so it finishes even if the bank hangs up 
 seconds. One token gets the events of all its accounts and jars, so
 `Receiver::builder().accounts([jar])` hands the handler only the jar's events. The others
 are answered `200` and set aside: they never reach the handler and never take a place in
-the deduper. They are not an error: the bank turns a webhook off after three failed
-deliveries. Without `accounts` the handler gets every account's events.
+the deduper. They are answered 200, not an error status, because the bank switches a
+webhook off after three failed deliveries. The one exception is a program that also
+relays events (see [One webhook, several programs](/rust/en/guides/personal/webhook-relay/)):
+if relaying such an event fails, the answer is that error, as for any event. Without
+`accounts` the handler gets every account's events.
 
 Cards others shared with you and auxiliary jars send events under ids that `client_info()`
 does not list. This example needs only its own jar; an app that needs such events adds
@@ -181,7 +184,8 @@ their ids to `accounts`.
 The webhook lives at `/webhooks/monobank/personal/<secret>`, with the secret from
 `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`: at least 32 characters of `A-Z a-z 0-9 - _`, so
 outsiders cannot guess the address. Keep the secret in the path, not in the query. To
-change it, start serving the new path and call `set_webhook` with the new address.
+change it, start serving the new path, call `set_webhook` with the new address, and keep
+the old path for about 11 minutes, since the bank redelivers after 60 and 600 seconds.
 
 `Client::set_webhook(url)` sets the webhook:
 
