@@ -937,7 +937,8 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   from Workers static assets, and writes `/robots.txt` and `/llms.txt`, which only the root
   of a host can serve. Every response carries HSTS, `nosniff`, `Referrer-Policy`,
   `Permissions-Policy`, `X-Frame-Options: DENY` and a CSP that Starlight and Pagefind work
-  under. Caching: `/_astro/` a year, pages five minutes, the rest as GitHub Pages says;
+  under. Caching: `/_astro/` a year, pages five minutes, the hub's `/fonts/` a week, the rest
+  as GitHub Pages says;
   upstream requests carry no query, `Range` or conditional headers, so the edge caches whole
   responses only and a random query cannot bypass it.
 - The hub has a theme switch (Auto, Light, Dark) like the docs'. `edge/hub/theme.js`, a
@@ -945,7 +946,9 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   stays as it is. The choice is kept in `localStorage` under Starlight's key
   `starlight-theme` (`light`, `dark`, or an empty string for Auto) and `data-theme` on
   `<html>` holds the resolved theme, so a choice made on the hub also applies under `/rust/`
-  and the other way round. Without script the page follows the system theme. The favicons
+  and the other way round. Without script the page follows the system theme and offers no
+  switch; with it, the select keeps its place in the header but is shown only once `hub.js`
+  has wired it. The favicons
   tell the three places apart (maintainer, 2026-12-17): the hub shows the passing picture
   (Ferris, the card, the gopher; `assets/brand/passing-air-favicon.svg`, the black card in
   every browser theme), the Rust site Ferris, the Go site the gopher.

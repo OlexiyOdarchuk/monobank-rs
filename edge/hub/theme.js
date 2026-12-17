@@ -10,16 +10,18 @@
 (() => {
   const KEY = 'starlight-theme';
   const light = matchMedia('(prefers-color-scheme: light)');
-  // Where the choice is kept when the browser blocks site data (storage then throws).
-  let kept = 'auto';
+  // A choice the browser would not save (storage blocked, or full): it holds until the page
+  // is closed, and wins over whatever storage still says.
+  let unsaved = null;
   // What the visitor chose: 'light', 'dark' or 'auto'. Anything else (an empty string, a
   // value written by another tool) is 'auto'.
   const choice = () => {
+    if (unsaved) return unsaved;
     try {
       const value = localStorage.getItem(KEY);
       return value === 'light' || value === 'dark' ? value : 'auto';
     } catch {
-      return kept;
+      return 'auto';
     }
   };
   const apply = () => {
@@ -43,11 +45,12 @@
   window.monoTheme = {
     get: choice,
     set(value) {
-      kept = value === 'light' || value === 'dark' ? value : 'auto';
+      const chosen = value === 'light' || value === 'dark' ? value : 'auto';
+      unsaved = null;
       try {
-        localStorage.setItem(KEY, kept === 'auto' ? '' : kept);
+        localStorage.setItem(KEY, chosen === 'auto' ? '' : chosen);
       } catch {
-        // Only `kept` holds it, until the page is closed.
+        unsaved = chosen;
       }
       apply();
     },

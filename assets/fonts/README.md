@@ -2,8 +2,9 @@
 
 Self-hosted web fonts, both under the SIL Open Font License 1.1, which allows
 redistribution and bundling. The licence text sits next to each family. Pages load them
-from their own origin only (never from a CDN), and the hub's copies in `edge/hub/fonts/`
-must stay byte-identical to these (a test checks).
+from their own origin only (never from a CDN), and the hub's copies in `edge/hub/fonts/`,
+licence texts included (the OFL asks that they travel with the fonts, so the Worker serves
+them at `/fonts/`), must stay byte-identical to these (a test checks).
 
 | Family | Used for | Weights shipped | Source |
 |---|---|---|---|

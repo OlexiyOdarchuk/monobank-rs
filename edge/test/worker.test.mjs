@@ -406,6 +406,34 @@ describe('caching', () => {
     assert.equal(res.headers.get('cache-control'), 'max-age=600');
   });
 
+  test('the hub\'s fonts and their licence texts: a week in the browser, nothing asked of GitHub', async () => {
+    const e = env();
+    const assets = e.ASSETS;
+    e.ASSETS = {
+      async fetch(request) {
+        assets.seen.push(new URL(request.url).pathname);
+        const missing = request.url.endsWith('/gone.woff2');
+        return new Response(missing ? 'nope' : 'font', {
+          status: missing ? 404 : 200,
+          headers: { 'content-type': 'font/woff2', 'cache-control': 'public, max-age=0, must-revalidate' },
+        });
+      },
+    };
+    const font = await worker.fetch(new Request(`${HOST}/fonts/FixelDisplay-Medium.woff2`), e);
+    assert.equal(font.status, 200);
+    assert.equal(font.headers.get('cache-control'), 'public, max-age=604800');
+    assert.equal(await font.text(), 'font');
+    const head = await worker.fetch(new Request(`${HOST}/fonts/OFL.txt`, { method: 'HEAD' }), e);
+    assert.equal(head.headers.get('cache-control'), 'public, max-age=604800');
+    const gone = await worker.fetch(new Request(`${HOST}/fonts/gone.woff2`), e);
+    assert.equal(gone.status, 404);
+    assert.equal(gone.headers.get('cache-control'), 'public, max-age=0, must-revalidate', 'an error is not kept for a week');
+    assert.equal(calls.length, 0);
+    // Other hub files keep what the assets binding says, so a new page shows at once.
+    const page = await worker.fetch(new Request(`${HOST}/hub.css`), e);
+    assert.equal(page.headers.get('cache-control'), 'public, max-age=0, must-revalidate');
+  });
+
   test('a 404 from /_astro/ is not marked immutable', async () => {
     reply = () => new Response('nope', { status: 404, headers: { 'content-type': 'text/html' } });
     const res = await get('/rust/_astro/gone.js');

@@ -11,7 +11,7 @@
 // For each picture X it writes:
 //   X-bare.svg        custom properties with black-card defaults; for inlining into a page
 //                     that sets them (--card-bg, --card-fg, --card-chip, --card-edge,
-//                     --ink-lines, --shadow)
+//                     --ink-lines, --shadow, --shadow-opacity)
 //   X-bare-light.svg  fixed colours, black card, for an <img> on a light page
 //   X-bare-dark.svg   fixed colours, white card, for an <img> on a dark page
 // and, for passing-air only, passing-air-favicon.svg (see favicon() below).
@@ -26,10 +26,12 @@ const pictures = ['rust-courier', 'go-courier', 'passing-air'];
 // face, a light edge so it does not melt into the white of the page around a picture, the
 // card's black for the text and the contactless mark. Every effect around the characters is
 // white on the dark page, the motion lines and the dotted flight path at full strength, and
-// the gopher's ground shadow a translucent white (a black one would vanish on the page).
+// the gopher's ground shadow a translucent white (a black one would vanish on the page). The
+// translucency is a fill-opacity beside a plain colour, not an 8-digit hex colour, which
+// older SVG renderers do not read.
 export const themes = {
-  light: { 'card-bg': '#141619', 'card-fg': '#FFFFFF', 'card-chip': '#E0B95E', 'card-edge': '#3A4048', 'ink-lines': '#1E2329', shadow: '#000000' },
-  dark: { 'card-bg': '#F7F5F0', 'card-fg': '#141619', 'card-chip': '#E0B95E', 'card-edge': '#C9C4B8', 'ink-lines': '#FFFFFF', shadow: '#FFFFFF4D' },
+  light: { 'card-bg': '#141619', 'card-fg': '#FFFFFF', 'card-chip': '#E0B95E', 'card-edge': '#3A4048', 'ink-lines': '#1E2329', shadow: '#000000', 'shadow-opacity': '1' },
+  dark: { 'card-bg': '#F7F5F0', 'card-fg': '#141619', 'card-chip': '#E0B95E', 'card-edge': '#C9C4B8', 'ink-lines': '#FFFFFF', shadow: '#FFFFFF', 'shadow-opacity': '0.3' },
 };
 
 function replaceAll(svg, pattern, replacement, file, what) {
@@ -53,7 +55,7 @@ export function bare(file, svg) {
   // The gopher's ground shadow in passing-air is an ellipse without a fill (so black). The
   // other drawings' ellipses are the gopher's nose and the highlights in its eyes.
   if (file === 'passing-air.svg') {
-    s = replaceAll(s, /<ellipse cx="321\.182" cy="529\.551" rx="66\.961" ry="7\.9"\/>/g, '<ellipse cx="321.182" cy="529.551" rx="66.961" ry="7.9" style="fill:var(--shadow,#000000)"/>', file, 'ground shadow');
+    s = replaceAll(s, /<ellipse cx="321\.182" cy="529\.551" rx="66\.961" ry="7\.9"\/>/g, '<ellipse cx="321.182" cy="529.551" rx="66.961" ry="7.9" style="fill:var(--shadow,#000000);fill-opacity:var(--shadow-opacity,1)"/>', file, 'ground shadow');
   }
   // passing-air places Ferris at x=-40, so the picture's own frame cuts off the tip of
   // his left claw. The bare variant widens the frame to the left to show the whole crab.
@@ -66,7 +68,7 @@ export function bare(file, svg) {
 }
 
 export function fixed(svg, theme) {
-  return svg.replace(/var\(--([a-z-]+),(#[0-9A-Fa-f]+)\)/g, (_, name) => {
+  return svg.replace(/var\(--([a-z-]+),([#0-9A-Za-z.]+)\)/g, (_, name) => {
     const value = themes[theme][name];
     if (!value) throw new Error(`no ${theme} value for --${name}`);
     return value;

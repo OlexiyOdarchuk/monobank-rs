@@ -35,8 +35,10 @@ for (const button of document.querySelectorAll('.copy')) {
   });
 }
 
-// The theme switch (the select is shown by hub.css once theme.js has run). It shows the
-// saved choice and saves a new one; theme.js applies it and keeps it where the docs read it.
+// The theme switch. hub.css keeps its place in the header but hides it; it is shown here,
+// after it holds the saved choice and listens for a change, so it is never a control that
+// does nothing (this script is deferred, and may be slow or fail). theme.js applies the
+// choice and keeps it where the docs read it.
 const theme = document.querySelector('#theme');
 if (theme && window.monoTheme) {
   const show = () => {
@@ -48,4 +50,5 @@ if (theme && window.monoTheme) {
   // browser kept it in memory) after a change there.
   addEventListener('storage', show);
   addEventListener('pageshow', show);
+  theme.closest('.theme')?.classList.add('ready');
 }

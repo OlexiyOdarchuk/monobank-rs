@@ -45,6 +45,14 @@ for (const p of pages) {
       assert.ok(description.length >= 120 && description.length <= 170, `description is ${description.length} characters`);
     });
 
+    test('the English page has no Ukrainian in its title or og:title (the Ukrainian name stays in the description and the data)', { skip: p.lang !== 'en' }, () => {
+      for (const re of [/<title>([^<]+)<\/title>/, /<meta property="og:title" content="([^"]+)">/]) {
+        assert.doesNotMatch(attr(html, re), /[\u0400-\u04FF]/);
+      }
+      assert.match(attr(html, /<meta name="description" content="([^"]+)">/), /монобанк API/);
+      assert.match(html, /"description": "[^"]*монобанк API/);
+    });
+
     test('og:image is the pair picture, 1200x630, and the file exists', () => {
       assert.equal(attr(html, /property="og:image" content="([^"]+)"/), `https://monobank.ishawyha.dev/${p.og}`);
       assert.equal(attr(html, /name="twitter:image" content="([^"]+)"/), `https://monobank.ishawyha.dev/${p.og}`);
@@ -103,7 +111,7 @@ for (const p of pages) {
       const lead = attr(html, /<p class="lead">([^<]+)<\/p>/);
       assert.doesNotMatch(lead, /pay in parts/i);
       if (p.lang === 'en') {
-        assert.ok(lead.includes('acquiring, installments and signed webhooks'), lead);
+        assert.ok(lead.includes('acquiring, installments and webhooks with signature checks'), lead);
       } else {
         assert.ok(lead.includes('Покупка частинами'), lead);
       }
@@ -137,9 +145,9 @@ for (const p of pages) {
       );
       // The same pill row as the language switch: right after it, before the GitHub link.
       assert.match(html, /<\/nav>\s*<div class="theme">[\s\S]*?<\/select>\s*<\/div>\s*<a class="github"/);
-      // Not hidden by an attribute that script would have to remove: hub.css shows it once
-      // theme.js has set data-theme, so nothing jumps and nothing shows without script.
-      assert.doesNotMatch(html, /<div class="theme"[^>]* hidden/);
+      // Not hidden by an attribute that script would have to remove (that would move the
+      // header when it goes): hub.css keeps its place once theme.js has run, hub.js reveals it.
+      assert.doesNotMatch(html, /<div class="theme"[^>]*(?: hidden|\bready\b)/);
     });
 
     test('theme.js is a blocking script of this origin in <head>, after the theme-color tags', () => {
@@ -204,7 +212,7 @@ describe('pictures', () => {
   test('hub.css sets every card variable of the picture in both themes', () => {
     const css = readFileSync(join(hub, 'hub.css'), 'utf8');
     const dark = css.slice(css.indexOf('@media (prefers-color-scheme: dark)'));
-    for (const name of ['--card-bg', '--card-fg', '--card-edge', '--ink-lines', '--shadow']) {
+    for (const name of ['--card-bg', '--card-fg', '--card-edge', '--ink-lines', '--shadow', '--shadow-opacity']) {
       assert.match(css, new RegExp(`${name}:`), name);
       assert.match(dark, new RegExp(`${name}:`), `${name} in the dark theme`);
     }
@@ -228,6 +236,8 @@ function rule(selector, raw = css) {
 
 describe('hub/theme.js', () => {
   // Runs the script against stubs of the few browser parts it touches.
+  // `blocked`: true (storage throws on every use) or 'write' (only setItem throws, as in old
+  // private modes).
   function load({ stored, system = 'dark', blocked = false } = {}) {
     const store = new Map(stored === undefined ? [] : [['starlight-theme', stored]]);
     const listeners = { media: [], window: {} };
@@ -239,9 +249,16 @@ describe('hub/theme.js', () => {
         assert.equal(q, '(prefers-color-scheme: light)');
         return { get matches() { return sandbox.system === 'light'; }, addEventListener: (type, fn) => listeners.media.push([type, fn]) };
       },
-      localStorage: blocked
-        ? { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); } }
-        : { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, v) },
+      localStorage: {
+        getItem(k) {
+          if (blocked === true) throw new Error('blocked');
+          return store.has(k) ? store.get(k) : null;
+        },
+        setItem(k, v) {
+          if (blocked) throw new Error('blocked');
+          store.set(k, v);
+        },
+      },
       addEventListener: (type, fn) => { (listeners.window[type] ??= []).push(fn); },
       system,
     };
@@ -281,7 +298,8 @@ describe('hub/theme.js', () => {
   test('"auto" follows the system as it changes, an explicit choice does not', () => {
     const auto = load({ system: 'dark' });
     auto.sandbox.system = 'light';
-    for (const [type, fn] of auto.listeners.media) assert.equal(type, 'change') || fn();
+    assert.deepEqual(auto.listeners.media.map(([type]) => type), ['change']);
+    for (const [, fn] of auto.listeners.media) fn();
     assert.equal(auto.root.dataset.theme, 'light');
     const fixed = load({ stored: 'dark', system: 'dark' });
     fixed.sandbox.system = 'light';
@@ -315,10 +333,30 @@ describe('hub/theme.js', () => {
     page.sandbox.monoTheme.set('dark');
     assert.equal(page.root.dataset.theme, 'dark');
     assert.equal(page.sandbox.monoTheme.get(), 'dark');
+    page.sandbox.monoTheme.set('auto');
+    assert.equal(page.root.dataset.theme, 'light', 'auto is a choice too');
+    assert.equal(page.sandbox.monoTheme.get(), 'auto');
+  });
+
+  test('when only saving fails, the choice still holds for the page over what was saved before', () => {
+    const page = load({ stored: 'light', system: 'light', blocked: 'write' });
+    assert.equal(page.root.dataset.theme, 'light');
+    page.sandbox.monoTheme.set('dark');
+    assert.equal(page.root.dataset.theme, 'dark');
+    assert.equal(page.sandbox.monoTheme.get(), 'dark');
+    assert.equal(page.store.get('starlight-theme'), 'light', 'nothing was written');
+    // A later change of the system theme or a pageshow re-reads the choice, and it stays.
+    page.sandbox.system = 'dark';
+    for (const [, fn] of page.listeners.media) fn();
+    for (const fn of page.listeners.window.pageshow) fn({});
+    assert.equal(page.root.dataset.theme, 'dark');
+    page.sandbox.monoTheme.set('auto');
+    assert.equal(page.sandbox.monoTheme.get(), 'auto');
+    assert.equal(page.root.dataset.theme, 'dark', 'auto follows the system, which is dark now');
   });
 
   test('is small, and the Worker\'s CSP lets a script of this origin run (it is not loosened)', async () => {
-    assert.ok(readHub('theme.js').length < 2500, 'a blocking script stays tiny');
+    assert.ok(readHub('theme.js').length < 3000, 'a blocking script stays tiny');
     const response = await worker.fetch(new Request('https://monobank.ishawyha.dev/'), {
       ASSETS: { fetch: async () => new Response('<!doctype html>', { headers: { 'content-type': 'text/html' } }) },
     });
@@ -326,6 +364,70 @@ describe('hub/theme.js', () => {
     assert.ok(csp['script-src'].includes("'self'"));
     assert.deepEqual(csp['script-src'].filter((t) => /[*:]/.test(t)), [], 'no other host in script-src');
     assert.deepEqual(csp['font-src'], ["'self'"]);
+  });
+});
+
+describe('hub/hub.js: the theme select', () => {
+  // Runs the script against a stub of the page: no copy buttons, the select and its box.
+  function load({ monoTheme, select = true } = {}) {
+    const log = [];
+    const box = { classList: { add: (name) => log.push(`box.${name}`) } };
+    const field = {
+      value: '',
+      closest: (q) => (q === '.theme' ? box : null),
+      addEventListener: (type, fn) => {
+        log.push(`select.${type}`);
+        field.handlers[type] = fn;
+      },
+      handlers: {},
+    };
+    const listeners = {};
+    const sandbox = {
+      document: {
+        querySelectorAll: () => [],
+        querySelector: (q) => (q === '#theme' && select ? field : null),
+      },
+      addEventListener: (type, fn) => {
+        log.push(`window.${type}`);
+        (listeners[type] ??= []).push(fn);
+      },
+      monoTheme,
+    };
+    sandbox.window = sandbox;
+    vm.runInNewContext(readHub('hub.js'), sandbox);
+    return { log, field, listeners };
+  }
+
+  const stub = (saved) => {
+    const sets = [];
+    return { sets, get: () => saved.value, set: (v) => { sets.push(v); saved.value = v; } };
+  };
+
+  test('shows the saved choice, listens, and only then reveals the select', () => {
+    const saved = { value: 'dark' };
+    const page = load({ monoTheme: stub(saved) });
+    assert.equal(page.field.value, 'dark');
+    assert.ok(page.log.includes('box.ready'));
+    for (const step of ['select.change', 'window.storage', 'window.pageshow']) {
+      assert.ok(page.log.indexOf(step) !== -1 && page.log.indexOf(step) < page.log.indexOf('box.ready'), `${step} comes before the reveal`);
+    }
+  });
+
+  test('a change saves the choice through theme.js; a change made elsewhere updates the select', () => {
+    const saved = { value: 'auto' };
+    const theme = stub(saved);
+    const page = load({ monoTheme: theme });
+    page.field.value = 'light';
+    page.field.handlers.change();
+    assert.deepEqual(theme.sets, ['light']);
+    saved.value = 'dark';
+    for (const fn of [...page.listeners.storage, ...page.listeners.pageshow]) fn({});
+    assert.equal(page.field.value, 'dark');
+  });
+
+  test('without theme.js (it failed to load) or without the select, nothing is revealed', () => {
+    assert.deepEqual(load({ monoTheme: undefined }).log, []);
+    assert.deepEqual(load({ monoTheme: stub({ value: 'auto' }), select: false }).log, []);
   });
 });
 
@@ -354,9 +456,12 @@ describe('hub/hub.css themes', () => {
     assert.equal(d['--card-bg'], '#f7f5f0');
     assert.equal(d['--card-fg'], '#141619');
     assert.equal(d['--ink-lines'], '#ffffff', 'the flight path and the motion lines');
-    assert.match(d['--shadow'], /^#ffffff[0-9a-f]{2}$/, 'the gopher\'s shadow is a translucent white');
+    // A plain colour and a separate opacity: an 8-digit hex colour is not read by older SVG renderers.
+    assert.equal(d['--shadow'], '#ffffff', 'the gopher\'s shadow is white');
+    assert.equal(d['--shadow-opacity'], '0.3', 'and translucent');
     assert.equal(l['--shadow'], '#000000');
-    for (const name of ['--card-bg', '--card-fg', '--card-edge', '--ink-lines', '--shadow']) assert.ok(name in d, name);
+    assert.equal(l['--shadow-opacity'], '1');
+    for (const name of ['--card-bg', '--card-fg', '--card-edge', '--ink-lines', '--shadow', '--shadow-opacity']) assert.ok(name in d, name);
   });
 
   test('the header icons: both are in the page and the theme hides one', () => {
@@ -366,9 +471,15 @@ describe('hub/hub.css themes', () => {
     assert.match(css, /:root\[data-theme='dark'\] \.couriers \.on-dark \{\s*display: block;/);
   });
 
-  test('the select shows only once theme.js has set data-theme', () => {
-    assert.deepEqual(rule('.theme').find(([n]) => n === 'display'), ['display', 'none']);
-    assert.deepEqual(rule(":root[data-theme] .theme").find(([n]) => n === 'display'), ['display', 'inline-flex']);
+  test('the select has its place once theme.js has run, and is seen only once hub.js has wired it', () => {
+    const value = (selector, name) => rule(selector).find(([n]) => n === name)?.[1];
+    // No script: nothing is offered. Script: the place is kept but invisible, so the header
+    // does not shift when the select appears, and a select that does nothing is never seen.
+    assert.equal(value('.theme', 'display'), 'none');
+    assert.equal(value(':root[data-theme] .theme', 'display'), 'inline-flex');
+    assert.equal(value(':root[data-theme] .theme', 'visibility'), 'hidden');
+    assert.equal(value(':root[data-theme] .theme.ready', 'visibility'), 'visible');
+    assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ''), /\.theme\.ready\s*\{[^}]*display/, 'showing it must not move anything');
   });
 
   // WCAG 2.x contrast of two opaque hex colours.
@@ -456,6 +567,12 @@ describe('fonts', () => {
     'ibm-plex-mono/IBMPlexMono-Regular-Cyrillic.woff2': 'IBM Plex Mono',
   };
 
+  // The OFL asks that the licence text travels with the fonts, so the hub serves it next to them.
+  const licences = {
+    'fixel/OFL.txt': 'Fixel-OFL.txt',
+    'ibm-plex-mono/LICENSE.txt': 'IBMPlexMono-LICENSE.txt',
+  };
+
   test('the hub serves the same files as assets/fonts, and they are woff2', () => {
     for (const path of Object.keys(files)) {
       const name = path.split('/')[1];
@@ -463,10 +580,17 @@ describe('fonts', () => {
       assert.equal(source.subarray(0, 4).toString('latin1'), 'wOF2', path);
       assert.ok(source.equals(readFileSync(join(hub, 'fonts', name))), `hub/fonts/${name} differs from assets/fonts/${path}`);
     }
+  });
+
+  test('each licence text is served next to the fonts, and hub/fonts holds nothing else', () => {
+    for (const [path, name] of Object.entries(licences)) {
+      assert.ok(readFileSync(join(fonts, path)).equals(readFileSync(join(hub, 'fonts', name))), `hub/fonts/${name} differs from assets/fonts/${path}`);
+      assert.match(readFileSync(join(hub, 'fonts', name), 'utf8'), /SIL OPEN FONT LICENSE Version 1\.1/);
+    }
     assert.deepEqual(
       readdirSync(join(hub, 'fonts')).sort(),
-      Object.keys(files).map((p) => p.split('/')[1]).sort(),
-      'hub/fonts holds only these',
+      [...Object.keys(files).map((p) => p.split('/')[1]), ...Object.values(licences)].sort(),
+      'hub/fonts holds only the fonts and their licences',
     );
   });
 
@@ -496,9 +620,11 @@ describe('brand effects on the dark theme', () => {
   test('the motion lines, the flight path and the shadow are white in the dark files and unchanged in the light ones', async () => {
     const { themes } = await import('../../scripts/brand-bare.mjs');
     assert.equal(themes.dark['ink-lines'], '#FFFFFF');
-    assert.equal(themes.dark.shadow, '#FFFFFF4D');
+    assert.equal(themes.dark.shadow, '#FFFFFF');
+    assert.equal(themes.dark['shadow-opacity'], '0.3');
     assert.equal(themes.light['ink-lines'], '#1E2329');
     assert.equal(themes.light.shadow, '#000000');
+    assert.equal(themes.light['shadow-opacity'], '1');
     for (const name of ['rust-courier', 'go-courier', 'passing-air']) {
       const dark = brand(`${name}-bare-dark.svg`);
       const light = brand(`${name}-bare-light.svg`);
@@ -507,9 +633,13 @@ describe('brand effects on the dark theme', () => {
       assert.match(light, /style="stroke:#1E2329" stroke-width/, `${name}: dark lines on paper`);
       assert.match(brand(`${name}-bare.svg`), /stroke:var\(--ink-lines,#1E2329\)/, `${name}: the variable file reads --ink-lines`);
     }
-    assert.match(brand('passing-air-bare-dark.svg'), /<ellipse cx="321\.182" cy="529\.551" rx="66\.961" ry="7\.9" style="fill:#FFFFFF4D"\/>/);
-    assert.match(brand('passing-air-bare-light.svg'), /<ellipse cx="321\.182" cy="529\.551" rx="66\.961" ry="7\.9" style="fill:#000000"\/>/);
-    assert.match(brand('passing-air-bare.svg'), /style="fill:var\(--shadow,#000000\)"/);
+    assert.match(brand('passing-air-bare-dark.svg'), /<ellipse cx="321\.182" cy="529\.551" rx="66\.961" ry="7\.9" style="fill:#FFFFFF;fill-opacity:0\.3"\/>/);
+    assert.match(brand('passing-air-bare-light.svg'), /<ellipse cx="321\.182" cy="529\.551" rx="66\.961" ry="7\.9" style="fill:#000000;fill-opacity:1"\/>/);
+    assert.match(brand('passing-air-bare.svg'), /style="fill:var\(--shadow,#000000\);fill-opacity:var\(--shadow-opacity,1\)"/);
+    // No 8-digit hex colour anywhere in the written pictures.
+    for (const name of ['passing-air-bare.svg', 'passing-air-bare-dark.svg', 'passing-air-bare-light.svg', 'passing-air-favicon.svg']) {
+      assert.doesNotMatch(brand(name), /#[0-9A-Fa-f]{8}\b/, name);
+    }
   });
 });
 

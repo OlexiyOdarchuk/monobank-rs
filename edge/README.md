@@ -29,7 +29,9 @@ redirects five minutes; everything else as GitHub Pages says (`max-age=600`). Th
 fetches only whole responses: the query string, `Range` and the conditional headers are not
 sent upstream, so a random query cannot bypass the cache (the query is put back onto a
 redirect). Error answers of the Worker itself (502, 405, 404) are `no-store`. `/en`,
-`/index.html` and `/en/index.html` get a 301 to their canonical address.
+`/index.html` and `/en/index.html` get a 301 to their canonical address. The fonts and
+their licence texts under `/fonts/` are kept a week (`max-age=604800`): their names do not
+change with their content, so not a year; the rest of the hub is revalidated on every visit.
 
 ## Files
 
@@ -37,9 +39,9 @@ redirect). Error answers of the Worker itself (502, 405, 404) are `no-store`. `/
 |---|---|
 | `src/worker.js` | The Worker. Plain JavaScript, no build step, no dependencies. |
 | `wrangler.toml` | Name, custom domain, static assets (`hub/`), and the variables below. |
-| `hub/` | The hub: two HTML pages, a 404 page, one CSS file, `theme.js` (the theme, applied before the first paint) and `hub.js` (the theme select and the copy buttons), the courier icons (`*-bare-light.svg`, `*-bare-dark.svg`, copies from `assets/brand`), the fonts in `hub/fonts/` (copies from `assets/fonts`, which has their licences), link previews. |
+| `hub/` | The hub: two HTML pages, a 404 page, one CSS file, `theme.js` (the theme, applied before the first paint) and `hub.js` (the theme select and the copy buttons), the courier icons (`*-bare-light.svg`, `*-bare-dark.svg`, copies from `assets/brand`), the fonts in `hub/fonts/` with their licence texts (copies from `assets/fonts`), link previews. |
 | `hub/og-pair-uk.png`, `og-pair-en.png` | Link previews, copied from the site's `site/public/` (rendered there by `npm run make-og`). |
-| `hub/theme.js` | Sets `data-theme` on `<html>` before the first paint from the saved choice (`localStorage` key `starlight-theme`: `light`, `dark`, or an empty string for Auto, the same as the docs) or the system theme. Auto follows the system as it changes. The select in the header (hidden until this script has run) saves the choice through it. |
+| `hub/theme.js` | Sets `data-theme` on `<html>` before the first paint from the saved choice (`localStorage` key `starlight-theme`: `light`, `dark`, or an empty string for Auto, the same as the docs) or the system theme. Auto follows the system as it changes. The select in the header (hidden until `hub.js` has wired it, and its place kept meanwhile) saves the choice through it. |
 | `hub/favicon.svg`, `favicon-32.png`, `favicon.ico`, `apple-touch-icon.png` | The favicon: the passing picture (Ferris, the card and the gopher) cut square. `favicon.svg` is `assets/brand/passing-air-favicon.svg` (written by `scripts/brand-bare.mjs`): the black card in every browser theme, no plate. The raster files are on a paper-coloured plate, so that the black card does not vanish on a dark tab strip. |
 | `scripts/make-favicons.mjs` | Renders the raster icons with headless Chrome and copies the SVG: `node scripts/make-favicons.mjs` from `edge/`, after the picture changes, then commit the files. |
 | `scripts/inline-art.mjs` | Pastes `assets/brand/passing-air-bare.svg` into both hub pages. Run it after that picture changes (first `node scripts/brand-bare.mjs` from the repository root, which writes the bare files from the originals). |

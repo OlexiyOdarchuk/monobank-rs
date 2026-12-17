@@ -94,6 +94,9 @@ const SECURITY_HEADERS = {
 
 const YEAR = 31536000;
 const HTML_TTL = 300;
+// The hub's fonts are not renamed when their content changes (a new family gets new
+// names), so a week, not a year; the assets binding alone says max-age=0, must-revalidate.
+const FONT_TTL = 604800;
 
 export default {
   async fetch(request, env) {
@@ -144,7 +147,13 @@ async function route(request, env) {
   if (canonical) return redirect(`${origin}${canonical}${url.search}`, 301);
 
   if (!env.ASSETS) return notFound();
-  return env.ASSETS.fetch(request);
+  const asset = await env.ASSETS.fetch(request);
+  if (path.startsWith('/fonts/') && asset.status === 200) {
+    const font = new Response(asset.body, asset);
+    font.headers.set('cache-control', `public, max-age=${FONT_TTL}`);
+    return font;
+  }
+  return asset;
 }
 
 function goLive(env) {
