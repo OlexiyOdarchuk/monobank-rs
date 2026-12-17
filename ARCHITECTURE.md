@@ -744,6 +744,32 @@ pages are not the bank's documentation.
   (committed).
 - Licence: MIT OR Apache-2.0; LICENSE-MIT keeps the Go SDK's copyright lines.
 
+## Site address and edge
+
+The documentation lives at one host, `https://monobank.ishawyha.dev` (decided
+2026-12-16): the Rust site under `/rust/`, the Go site (go-monobank-sdk) under `/go/`, and
+a small shared hub page at `/` (Ukrainian) and `/en/` (English). This belongs with the
+site's own section ("Site and Agent Skill"); it is apart only until that section is on
+main.
+
+- Each site is built with base `/rust/` or `/go/` and published to its repository's GitHub
+  Pages (`olexiyodarchuk.github.io/monobank-rs/`, `…/go-monobank-sdk/`). Opened there
+  directly, its links point at the host above.
+- A Cloudflare Worker, `monobank-docs` (`edge/`, plain JavaScript, no dependencies), owns
+  the host through a Workers custom domain. It proxies `/rust/*` and `/go/*` to GitHub
+  Pages (GET and HEAD only; no cookies or `Authorization` upstream; redirects rewritten so
+  a visitor never lands on github.io; the sites' own 404 pages pass through), serves the hub
+  from Workers static assets, and writes `/robots.txt` and `/llms.txt`, which only the root
+  of a host can serve. Every response carries HSTS, `nosniff`, `Referrer-Policy`,
+  `Permissions-Policy`, `X-Frame-Options: DENY` and a CSP that Starlight and Pagefind work
+  under. Caching: `/_astro/` a year, pages five minutes, the rest as GitHub Pages says.
+- The switch `GO_SITE_LIVE` (a variable in `edge/wrangler.toml`, `"false"` until the Go
+  site is published) decides whether `/go/` is proxied or redirects to the Go repository's
+  README, and whether robots.txt and llms.txt name the Go site.
+- The maintainer deploys the Worker by hand from `edge/` with wrangler. CI runs only its
+  tests (`.github/workflows/edge.yml`); no Cloudflare token or other secret is in either
+  repository. Deploy, the Go switch and rollback: `edge/README.md`.
+
 ## How the work is done
 
 Issues first (template: What and why / Design / Acceptance criteria / Where to look /
