@@ -583,8 +583,11 @@ and acquiring routes end in a secret segment (`/webhooks/monobank/personal/<secr
 `/webhooks/monobank/acquiring/<secret>`, from `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET` and
 `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`, at least 32 characters of `A-Z a-z 0-9 - _`),
 so the address is one outsiders cannot guess: mounted as a `{secret}` parameter that a
-route middleware compares, answering 404 as for an unknown path, so route listings show
-no value; boot fails, naming the variable, when it is missing for a mounted route or not
+route middleware compares (time set by the expected length only), answering the same 404
+for every wrong segment, so route listings show no value; `personal_path` and
+`acquiring_path` return the full path as a `Secret`; laravel-rust 0.4 still records the
+request's path in every log line of the request (5xx error reports included), the
+access line and the OTel span; boot fails, naming the variable, when it is missing for a mounted route or not
 of that form. A handler the app mounts at its own path has the address the app chose.
 Installment's route has no secret segment (the store's secret signs the callback). The
 receivers are singletons whenever their feature is on, built from the client in the

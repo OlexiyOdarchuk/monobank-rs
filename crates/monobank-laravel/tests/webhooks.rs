@@ -47,10 +47,14 @@ const OTHER_SECRET: &str = "another-path-secret_0123456789abcdefgh";
 
 fn personal_path() -> String {
     monobank_laravel::webhook::personal_path(&monobank::Secret::from(PERSONAL_SECRET))
+        .expose_secret()
+        .to_owned()
 }
 
 fn acquiring_path() -> String {
     monobank_laravel::webhook::acquiring_path(&monobank::Secret::from(ACQUIRING_SECRET))
+        .expose_secret()
+        .to_owned()
 }
 
 /// The spec's example of a personal `StatementItem` event.
@@ -461,6 +465,22 @@ async fn a_mounted_route_without_a_listener_stops_the_start() {
     );
 }
 
+#[laravel::test]
+async fn the_personal_route_without_a_listener_stops_the_start() {
+    let bank = bank().await;
+    let error = base(&bank)
+        .with_routing(|routing, _| {
+            routing.routes(monobank_laravel::webhook::personal_routes);
+        })
+        .create()
+        .boot()
+        .await
+        .expect_err("booting should fail");
+    let error = format!("{error:#}");
+    assert!(error.contains("PersonalWebhook has no listener"), "{error}");
+    assert!(!error.contains(PERSONAL_SECRET), "{error}");
+}
+
 /// `url::route` fails for these too ("more than one route", a missing parameter), so
 /// they must not count as unmounted.
 #[laravel::test]
@@ -691,29 +711,42 @@ async fn a_wrong_path_secret_is_404() {
     assert_eq!(runs.count(), 2);
 }
 
-/// The answer to a wrong secret is the router's own: the same as for a path no route
-/// has.
+/// Every wrong segment gets the same answer: status, body and headers (but the request
+/// id), so the answer tells nothing about a guess.
 #[laravel::test]
-async fn a_wrong_path_secret_answers_as_an_unknown_path() {
+async fn every_wrong_path_secret_gets_the_same_answer() {
     let bank = bank().await;
     let runs = Runs::failing_first(0);
     let app = app(&bank, &runs);
 
-    let unknown = app
-        .post("/no/such/path")
-        .header("sec-fetch-site", "cross-site")
-        .header("accept", "application/json")
-        .body(ACQUIRING_BODY)
-        .await;
-    let wrong = app
-        .post(format!("{ACQUIRING_PATH_PREFIX}/{OTHER_SECRET}"))
-        .header("sec-fetch-site", "cross-site")
-        .header("accept", "application/json")
-        .body(ACQUIRING_BODY)
-        .await;
-    unknown.assert_status(404);
-    wrong.assert_status(404);
-    assert_eq!(wrong.text(), unknown.text());
+    let mut answers = Vec::new();
+    for path in [
+        format!("{ACQUIRING_PATH_PREFIX}/{OTHER_SECRET}"),
+        format!("{ACQUIRING_PATH_PREFIX}/{}", &ACQUIRING_SECRET[1..]),
+        format!("{ACQUIRING_PATH_PREFIX}/{ACQUIRING_SECRET}x"),
+        format!("{ACQUIRING_PATH_PREFIX}/x"),
+    ] {
+        let response = app
+            .post(path)
+            .header("sec-fetch-site", "cross-site")
+            .header("accept", "application/json")
+            .header("x-sign", acquiring_sign(&acquiring_key(), ACQUIRING_BODY))
+            .body(ACQUIRING_BODY)
+            .await;
+        response.assert_status(404);
+        let mut headers: Vec<_> = response
+            .headers()
+            .iter()
+            .filter(|(name, _)| name.as_str() != "x-request-id")
+            .map(|(name, value)| (name.to_string(), value.as_bytes().to_vec()))
+            .collect();
+        headers.sort();
+        answers.push((response.status(), response.text(), headers));
+    }
+    for answer in &answers[1..] {
+        assert_eq!(answer, &answers[0]);
+    }
+    assert_eq!(runs.count(), 0);
 }
 
 #[laravel::test]

@@ -44,8 +44,8 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// }
 /// ```
 ///
-/// What it registers, by feature (each API is a feature of this crate, `personal` is on
-/// by default):
+/// What it registers, by feature (each API is a feature of this crate, none on by
+/// default):
 ///
 /// | Feature | Singleton | When |
 /// |---|---|---|

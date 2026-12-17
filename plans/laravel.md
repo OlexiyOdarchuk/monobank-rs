@@ -63,12 +63,15 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`, at least 32 characters of
   `A-Z a-z 0-9 - _`, held as `Secret`. There is no second way to set the address. The
   route is mounted as `.../{secret}` with a route middleware that compares the segment
-  (every byte) and answers 404, the router's answer to an unknown path, before the body
-  is read; so `route:list` and the route pattern in logs show `{secret}`. Laravel's
-  request log and span still record the request's path, as any proxy does. Boot fails
+  (the time depends only on the expected length) and answers 404, the same for every
+  wrong segment, before the body is read; so `route:list` and the route pattern show
+  `{secret}`. laravel-rust 0.4 still records the request's path, secret included, in
+  every log line written during the request (`request.path`; also 5xx error reports and
+  sync listeners' logs), in the `debug` access line and in OTel's `url.path`, as any
+  proxy does; the docs name these places. Boot fails
   when the variable is set but not of that form, or missing while the route is mounted,
   naming the variable. `webhook::personal_path(&secret)` and `acquiring_path` give the
-  full path for `set_webhook` and `webHookUrl`. Installment keeps
+  full path, as a `Secret`, for `set_webhook` and `webHookUrl`. Installment keeps
   `/webhooks/monobank/installment`: its callback is signed with the store's own secret.
   A handler the app mounts at a path of its own is at the address the app chose: no
   secret is checked there, and the docs recommend a random segment. The mount functions

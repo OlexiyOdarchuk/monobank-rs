@@ -44,8 +44,9 @@
 //! ```
 //!
 //! and give the bank the full address: [`personal_path`] for `set_webhook`,
-//! [`acquiring_path`] for each invoice's `webHookUrl`. A request with another last
-//! segment gets 404, as an unknown path does. The app does not start when a route is
+//! [`acquiring_path`] for each invoice's `webHookUrl`. Both return the path as a
+//! [`monobank::Secret`], so `Debug` does not show it. A request with another last
+//! segment gets 404, the same answer for every wrong segment. The app does not start when a route is
 //! mounted and its variable is missing or not of that form, and the message names the
 //! variable, never the value. The secret is a [`monobank::Secret`] in
 //! [`MonobankConfig`](crate::MonobankConfig), and the route is mounted as
@@ -53,10 +54,22 @@
 //! address, set a new secret and point the bank at the new path (`set_webhook` again;
 //! the new `webHookUrl` for new invoices, while invoices already made keep the old one).
 //!
-//! Laravel's request log and traces, and any proxy in front of the app, record each
-//! request's path, so they hold the address: keep them as protected as `.env`.
 //! Installment's route has no secret segment: the bank signs its callback with the
 //! store's own secret.
+//!
+//! # Where the address is recorded
+//!
+//! laravel-rust 0.4 records the request's path, the secret included, in:
+//!
+//! - every log line written while the request runs (the `request.path` field, in text
+//!   and in JSON), which includes the error report of a 5xx answer, such as a failed
+//!   listener's, and the logs of listeners that run within the request;
+//! - the access line of each request (`debug` outside the `local` environment);
+//! - the `url.path` attribute of the request's OpenTelemetry span.
+//!
+//! A proxy or load balancer in front of the app records it too. Error reports and
+//! traces often go to an outside service: keep all of these as protected as `.env`, or
+//! filter the path out before they leave the app.
 //!
 //! # A path of your own
 //!
@@ -159,28 +172,34 @@ const SECRET_PARAMETER: &str = "secret";
 ///         .get::<MonobankConfig>()
 ///         .and_then(|monobank| monobank.personal_webhook_path_secret.as_ref())
 ///         .or_abort(500)?;
-///     mono.set_webhook(&laravel::url::to(&webhook::personal_path(secret)))
+///     let path = webhook::personal_path(secret);
+///     mono.set_webhook(&laravel::url::to(path.expose_secret()))
 ///         .await?;
 ///     Ok(())
 /// }
 /// ```
 ///
-/// The path holds the secret: do not log it.
+/// The path holds the secret, so it is a [`Secret`]: `Debug` shows `***`. Expose it
+/// only to build the URL, and do not log that.
 #[cfg(feature = "personal")]
 #[must_use]
-pub fn personal_path(secret: &Secret) -> String {
-    format!("{PERSONAL_PATH_PREFIX}/{}", secret.expose_secret())
+pub fn personal_path(secret: &Secret) -> Secret {
+    Secret::from(format!("{PERSONAL_PATH_PREFIX}/{}", secret.expose_secret()))
 }
 
 /// The full path of the acquiring webhook route, `/webhooks/monobank/acquiring/<secret>`.
 /// Give the app's URL with it as `webHookUrl` of each invoice:
-/// `InvoiceRequest::webhook_url(laravel::url::to(&webhook::acquiring_path(secret)))`,
-/// with the secret read as in [`personal_path`]. The path holds the secret: do not log
-/// it. The invoice request's `Debug` shows only the URL's origin.
+/// `InvoiceRequest::webhook_url(laravel::url::to(webhook::acquiring_path(secret).expose_secret()))`,
+/// with the secret read as in [`personal_path`]. The path holds the secret, so it is a
+/// [`Secret`]: `Debug` shows `***`. The invoice request's `Debug` shows only the URL's
+/// origin.
 #[cfg(feature = "acquiring")]
 #[must_use]
-pub fn acquiring_path(secret: &Secret) -> String {
-    format!("{ACQUIRING_PATH_PREFIX}/{}", secret.expose_secret())
+pub fn acquiring_path(secret: &Secret) -> Secret {
+    Secret::from(format!(
+        "{ACQUIRING_PATH_PREFIX}/{}",
+        secret.expose_secret()
+    ))
 }
 
 /// The body limit of the webhook routes: the receivers' own, so Laravel stops reading
@@ -208,8 +227,8 @@ pub fn routes(route: &mut Router) {
 /// Mounts `GET` and `POST` `/webhooks/monobank/personal/<secret>`, with the secret from
 /// `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET` ([`personal_path`]). Set the webhook to this
 /// URL with `monobank::personal::Client::set_webhook`; the bank sends the `GET` first
-/// and sets the webhook only when it gets 200. Another last segment gets 404, as an
-/// unknown path does.
+/// and sets the webhook only when it gets 200. Another last segment gets 404, the same
+/// answer for every wrong segment.
 #[cfg(feature = "personal")]
 pub fn personal_routes(route: &mut Router) {
     route
@@ -223,8 +242,8 @@ pub fn personal_routes(route: &mut Router) {
 
 /// Mounts `POST` `/webhooks/monobank/acquiring/<secret>`, with the secret from
 /// `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET` ([`acquiring_path`]). Give its URL as
-/// `webHookUrl` when you create an invoice. Another last segment gets 404, as an unknown
-/// path does.
+/// `webHookUrl` when you create an invoice. Another last segment gets 404, the same
+/// answer for every wrong segment.
 #[cfg(feature = "acquiring")]
 pub fn acquiring_routes(route: &mut Router) {
     route
@@ -255,8 +274,8 @@ pub(crate) struct PathSecrets {
 }
 
 /// The route middleware that answers 404 unless the route's last segment is the API's
-/// path secret. It runs before the body is read, so a wrong address gets the same answer
-/// as an unknown path, whatever the body.
+/// path secret. It runs before the body is read, so every wrong segment gets the same
+/// 404, whatever the body.
 #[cfg(any(feature = "personal", feature = "acquiring"))]
 #[derive(Debug, Clone, Copy)]
 enum PathSecret {
@@ -283,23 +302,24 @@ impl Middleware for PathSecret {
             _ => false,
         };
         if !allowed {
-            // The router's own answer to an unknown path.
+            // What the router answers an unknown path with, though the headers of the two
+            // differ (an unknown path also lists the methods it allows).
             return Err(laravel::abort(404));
         }
         Ok(next.run(request).await)
     }
 }
 
-/// Compares every byte, so the time taken does not tell how much of a guess was right.
+/// Compares the whole expected secret, with no early return, so the time taken depends
+/// only on the expected length: not on how much of a guess was right, nor on the guess's
+/// length.
 #[cfg(any(feature = "personal", feature = "acquiring"))]
 fn same_secret(expected: &[u8], given: &[u8]) -> bool {
-    expected.len() == given.len()
-        && std::hint::black_box(
-            expected
-                .iter()
-                .zip(given)
-                .fold(0_u8, |difference, (a, b)| difference | (a ^ b)),
-        ) == 0
+    let mut difference = expected.len() ^ given.len();
+    for (index, byte) in expected.iter().enumerate() {
+        difference |= usize::from(byte ^ given.get(index).copied().unwrap_or(0));
+    }
+    std::hint::black_box(difference) == 0
 }
 
 /// [`personal`] as [`personal_routes`] mounts it: its own handler, so the startup checks
@@ -505,6 +525,11 @@ mod tests {
         assert!(!same_secret(b"abcdef", b"abcde"));
         assert!(!same_secret(b"abcdef", b"abcdefg"));
         assert!(!same_secret(b"abcdef", b""));
+        assert!(!same_secret(b"", b"a"));
+        assert!(same_secret(b"", b""));
+        // A guess that is the secret padded with zero bytes is not the secret.
+        assert!(!same_secret(b"ab", b"ab\0"));
+        assert!(!same_secret(b"ab\0", b"ab"));
     }
 
     #[cfg(feature = "personal")]
@@ -515,10 +540,12 @@ mod tests {
             format!("{PERSONAL_PATH_PREFIX}/{{{SECRET_PARAMETER}}}")
         );
         let secret = Secret::from("s".repeat(32));
+        let path = personal_path(&secret);
         assert_eq!(
-            personal_path(&secret),
+            path.expose_secret(),
             format!("/webhooks/monobank/personal/{}", "s".repeat(32))
         );
+        assert_eq!(format!("{path:?}"), "***");
     }
 
     #[cfg(feature = "acquiring")]
@@ -529,9 +556,11 @@ mod tests {
             format!("{ACQUIRING_PATH_PREFIX}/{{{SECRET_PARAMETER}}}")
         );
         let secret = Secret::from("s".repeat(32));
+        let path = acquiring_path(&secret);
         assert_eq!(
-            acquiring_path(&secret),
+            path.expose_secret(),
             format!("/webhooks/monobank/acquiring/{}", "s".repeat(32))
         );
+        assert_eq!(format!("{path:?}"), "***");
     }
 }

@@ -98,7 +98,8 @@ MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET=...
 
 Then give the bank the full address: `webhook::personal_path(secret)` for `set_webhook`
 (the bank's `GET` check uses the same address), `webhook::acquiring_path(secret)` as
-the `webHookUrl` of each invoice:
+the `webHookUrl` of each invoice. Both return the path as a `Secret`, so `Debug` shows
+`***`:
 
 ```rust
 use laravel::OrAbort;
@@ -109,16 +110,22 @@ let secret = config
     .get::<MonobankConfig>()
     .and_then(|monobank| monobank.personal_webhook_path_secret.as_ref())
     .or_abort(500)?;
-mono.set_webhook(&laravel::url::to(&webhook::personal_path(secret)))
+let path = webhook::personal_path(secret);
+mono.set_webhook(&laravel::url::to(path.expose_secret()))
     .await?;
 ```
 
-- Another last segment gets 404, as an unknown path does.
+- Another last segment gets 404, the same answer for every wrong segment.
 - The app does not start when a route is mounted and its variable is missing or not of
   that form. The message names the variable, never the value. The secret is held as
   `Secret`, and `route:list` shows `{secret}`, not the value.
-- Laravel's request log and traces, and any proxy in front of the app, record the
-  path, so they hold the address: keep them as protected as `.env`.
+- laravel-rust 0.4 records the request's path, the secret included, in every log line
+  written during the request (`request.path`, in text and JSON): also in the error
+  report of a 5xx, such as a failed listener's, and in the logs of listeners that run
+  within the request. It is also in the access line (`debug` outside `local`) and in
+  the `url.path` of the OpenTelemetry span. A proxy in front records it too. Error
+  reports and traces often go to an outside service: keep all of these as protected as
+  `.env`, or filter the path out before they leave the app.
 - To change the address, set a new secret and point the bank at it: `set_webhook`
   again, and new invoices get the new `webHookUrl`. Invoices made before still send to
   the old address, which then gets 404.
