@@ -16,9 +16,22 @@ Rules, whichever framework you use:
    not record an event as handled before it is.
 5. **Limit the body** you read (1 MiB is `DEFAULT_MAX_BODY_BYTES`) in your framework, so a huge
    body is not read into memory.
-6. **The URL is a secret too.** Put a random token in its path or query. `set_webhook` accepts a
-   query; `Debug` of the SDK's types shows only its origin. Never log the URL.
+6. **The URL is a secret too.** Serve the webhook at a path with a secret segment read from
+   config, not in the query: `/webhooks/monobank/personal/<secret>` with the secret from
+   `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`, and `/webhooks/monobank/acquiring/<secret>` with
+   `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET` (the names the Laravel packages use). The secret is at
+   least 32 characters of `A-Z a-z 0-9 - _`, for example
+   `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`. To change the personal one, serve the new
+   path, call `set_webhook` with the new URL, and keep the old path for about 11 minutes (the bank
+   redelivers after 60 and 600 s). Acquiring has no `set_webhook`: each invoice carries its own
+   `webHookUrl`, so give new invoices the new URL and keep the old path until the invoices that
+   carry it are final. `Debug` of the SDK's types shows only the origin. Never log the URL.
 7. A new event field or status must not crash the handler: unknown values are `Unknown(..)`.
+8. **A signed event is not necessarily about your account.** One key signs every customer's
+   events, so a signed event can be about an account that is not yours. An app
+   that acts on money arriving checks that the account is its own, matches the amount and
+   comment to its own order, and deduplicates. `ReceiverBuilder::accounts` does the first part
+   (below).
 
 ## What the SDK gives you
 
@@ -46,6 +59,20 @@ Rules, whichever framework you use:
   the targets. A program can register with a relay instead of the bank: `Source::Relay` and
   `Receiver::register`. With the `axum` feature, `ReceiverBuilder::on_rejected` sees every error
   `into_router` answers.
+- Only some accounts in the handler (personal and corporate receivers):
+  `ReceiverBuilder::accounts` with the ids of the accounts and jars from client-info
+  (`AccountId::from(jar_id)` for a jar). An event of any other account is answered 200, never
+  reaches the handler and never takes a place in the deduper; `Receiver::receive` returns it as
+  `Delivery::OtherAccount`, and with `handle` or `into_router` `ReceiverBuilder::on_other_account`
+  is called with it. The only non-200 is a failed relay of it, as for any event. Unset means
+  every account; `build()` refuses an empty list or an empty id. Cards others shared with you and
+  auxiliary jars send events under ids that client-info does not list: add them if needed. Events
+  of a type the SDK does not know yet are not checked. The relay is separate: `relay_accounts`
+  decides what is passed on to relay targets, `accounts` what your handler gets. monoКЕП callbacks
+  (corporate) carry no account and are not filtered.
+- Payments into a jar are for fundraising: a ticket for a donation to a charity event fits.
+  Selling goods or services through payments to a jar is not an official use, is regulated by
+  the NBU, and should not be done; use acquiring for sales.
 - A receiver must read the bank's public key (and refresh it when `X-Key-Id` changes, at most once
   per 30 s, so forged requests cannot make you call the bank), check the signature over the exact
   body bytes, limit the body size, and record handled events. In-memory records are lost on

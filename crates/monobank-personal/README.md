@@ -41,6 +41,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Виписка за будь-який період (токен) | `Client` | `statement_stream()` |
 | Куди банк надсилає події (токен) | `Client` | `set_webhook()` |
 | Передати події іншим програмам, кожній зі своїм фільтром | `webhook::Receiver` | `relay_to()` (модуль `webhook::relay`) |
+| Обробляти події лише своїх рахунків чи банок | `webhook::Receiver` | `accounts()` |
+
+Вебхук обслуговуйте на шляху із секретною частиною: `/webhooks/monobank/personal/<секрет>`,
+секрет із `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`, щонайменше 32 символи з
+`A-Z a-z 0-9 - _` (наприклад, `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`).
 
 Банк дозволяє один виклик `client_info` і один виклик виписки на 60 с; `statement_stream`
 чекає 60 с між власними викликами.

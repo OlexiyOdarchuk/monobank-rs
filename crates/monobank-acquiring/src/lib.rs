@@ -45,6 +45,8 @@
 //!
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 //! let client = Client::new(std::env::var("MONO_ACQUIRING_TOKEN")?);
+//! // The webhook's path has a secret segment (see `webhook`).
+//! let secret = std::env::var("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET")?;
 //!
 //! let order = MerchantPaymInfo::new()
 //!     .reference("order-1042")
@@ -55,7 +57,7 @@
 //!         &InvoiceRequest::new(Money::new(42_00, Currency::UAH))
 //!             .merchant_paym_info(order)
 //!             .redirect_url("https://shop.example/orders/1042")
-//!             .webhook_url("https://shop.example/mono/webhook"),
+//!             .webhook_url(format!("https://shop.example/webhooks/monobank/acquiring/{secret}")),
 //!     )
 //!     .await?;
 //! println!("send the buyer to {}", invoice.page_url);

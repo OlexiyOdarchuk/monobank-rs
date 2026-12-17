@@ -19,6 +19,28 @@
 //! These are observations, not a documented contract. The receiver requires the
 //! signature ([`verify`]), so a stranger who learns the URL cannot make up events.
 //!
+//! # The URL
+//!
+//! Serve the webhook at a path with a secret segment that outsiders cannot guess, read
+//! from config: `/webhooks/monobank/personal/<secret>`, the secret from
+//! `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET` (the name the Laravel packages use). Make
+//! it at least 32 characters of `A-Z a-z 0-9 - _`, for example with
+//! `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`. Put it in the path, not the
+//! query. To change it, serve the new path and call
+//! [`Client::set_webhook`](crate::Client::set_webhook) with the new URL; keep the old
+//! path for about 11 minutes after that call succeeded, since the bank redelivers
+//! events after 60 and 600 s.
+//!
+//! The signature shows that the bank sent an event, but one key signs every
+//! customer's events, so a signed event can be about an account that is not yours. A
+//! secret path keeps the URL to you, and
+//! [`accounts`](ReceiverBuilder::accounts) hands your handler only the accounts and
+//! jars you name; the others are answered 200 and set aside. An app that acts on money
+//! arriving also matches the amount and comment to its own order, and deduplicates
+//! (the receiver's deduper drops the bank's redeliveries). Cards others shared with you
+//! and auxiliary jars send events under ids that client-info does not list: add them to
+//! `accounts` if you need them.
+//!
 //! The receiver takes the request's [`HeaderMap`] and its body as bytes, which every
 //! framework gives, and returns [`WebhookError`], whose
 //! [`status`](WebhookError::status) is the answer (with the `axum` feature it is an
@@ -50,15 +72,15 @@
 //! use monobank_personal::webhook::{Receiver, WebhookEvent};
 //!
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+//! let secret = std::env::var("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET")?;
 //! let webhook = Receiver::new().into_router(|event: WebhookEvent| async move {
 //!     if let WebhookEvent::StatementItem(event) = event {
 //!         println!("{} kopiyky", event.statement_item.amount);
 //!     }
 //!     Ok::<_, std::convert::Infallible>(())
 //! });
-//! // Answers `/monobank/webhook`, not `/monobank/webhook/`: set the URL without the
-//! // trailing slash.
-//! let app = axum::Router::new().nest("/monobank/webhook", webhook);
+//! // Answers the path without a trailing slash: set the URL without it.
+//! let app = axum::Router::new().nest(&format!("/webhooks/monobank/personal/{secret}"), webhook);
 //! # let _ = app;
 //! # Ok(())
 //! # }
@@ -97,11 +119,18 @@
 //!     Ok(StatusCode::OK)
 //! }
 //!
+//! # fn run() -> Result<(), std::env::VarError> {
+//! let secret = std::env::var("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET")?;
 //! let app: axum::Router = axum::Router::new()
-//!     .route("/monobank/webhook", post(monobank).get(async || StatusCode::OK))
+//!     .route(
+//!         &format!("/webhooks/monobank/personal/{secret}"),
+//!         post(monobank).get(async || StatusCode::OK),
+//!     )
 //!     .layer(DefaultBodyLimit::max(monobank_personal::webhook::DEFAULT_MAX_BODY_BYTES))
 //!     .with_state(Receiver::new());
 //! # let _ = app;
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! # Laravel for Rust
@@ -110,8 +139,11 @@
 //! 1, as the SDK does. Register the receiver once (`app.instance(Receiver::new())` in
 //! `src/app.rs`), route the URL in a route file without the `web` group (no session,
 //! no CSRF check), and give the receiver `request.headers()` and `request.content()`,
-//! the body as sent. With the `axum` feature `WebhookError` is a response. Not compiled
-//! here (it needs the `laravel` crate):
+//! the body as sent. With the `axum` feature `WebhookError` is a response.
+//!
+//! The `monobank-laravel` package does all of this: its `webhook::personal_routes`
+//! mounts the receiver at the secret path from `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`.
+//! By hand, not compiled here (it needs the `laravel` crate):
 //!
 //! ```ignore
 //! // src/routes/webhooks.rs, registered with `routing.routes(routes::webhooks::routes)`
@@ -120,8 +152,14 @@
 //! use monobank_personal::webhook::{Receiver, WebhookError, WebhookEvent};
 //!
 //! pub fn routes(route: &mut Router) {
-//!     route.get("/monobank/webhook", async || StatusCode::OK);
-//!     route.post("/monobank/webhook", monobank);
+//!     // The secret segment from config (see "The URL" above). Stop at boot without
+//!     // it: an empty segment would leave the webhook at a path anyone can guess.
+//!     let Ok(secret) = std::env::var("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET") else {
+//!         panic!("set MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET (32+ characters of A-Z a-z 0-9 - _)");
+//!     };
+//!     let path = format!("/webhooks/monobank/personal/{secret}");
+//!     route.get(&path, async || StatusCode::OK);
+//!     route.post(&path, monobank);
 //! }
 //!
 //! async fn monobank(

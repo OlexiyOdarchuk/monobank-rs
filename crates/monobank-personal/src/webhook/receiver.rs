@@ -1,6 +1,8 @@
 //! The receiver: key, signature, body, redeliveries, in one call.
 
+use std::collections::HashSet;
 use std::fmt;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -90,6 +92,7 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// | The bank's key, fetched with `GET /bank/sync` the first time and again when `X-Key-Id` names another key | [`WebhookError::KeyUnavailable`] | 503 |
 /// | The signature matches the body; a mismatch while `X-Key-Id` names a key that could not be fetched yet is 503 (below) | [`WebhookError::Signature`] | 401 |
 /// | The body is an event | [`WebhookError::InvalidBody`] | 400 |
+/// | With [`accounts`](ReceiverBuilder::accounts): the event's account is one of them; otherwise it is answered 200 without the deduper or your handler ([`Delivery::OtherAccount`]), unless relaying it fails, as for any event (the relay row below) | none | 200 |
 /// | No other delivery of the event is being processed ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
 /// | The deduper's store answers | [`WebhookError::Deduper`] | 503 |
 /// | With [relay targets](ReceiverBuilder::relay_to): the event is queued for them (its record in the relay's deduper answers; a tokio runtime is there) | [`WebhookError::Deduper`], [`WebhookError::Handler`] | 503, 500 |
@@ -183,9 +186,15 @@ struct Inner {
     /// Events older than this are ignored; `None`: no age check.
     max_event_age: Option<Duration>,
     source: Option<Registration>,
+    /// The accounts whose events reach the handler; `None`: every account.
+    accounts: Option<HashSet<AccountId>>,
+    on_other_account: Option<OtherAccountHook>,
     #[cfg(feature = "axum")]
     on_rejected: Option<RejectedHook>,
 }
+
+/// What [`ReceiverBuilder::on_other_account`] keeps.
+type OtherAccountHook = Arc<dyn Fn(&WebhookEvent) + Send + Sync>;
 
 /// What [`ReceiverBuilder::on_rejected`] keeps.
 #[cfg(feature = "axum")]
@@ -208,6 +217,7 @@ impl fmt::Debug for Receiver {
             .field("relay", &self.inner.relay)
             .field("max_event_age", &self.inner.max_event_age)
             .field("source", &self.inner.source.as_ref().map(|s| s.to_relay))
+            .field("accounts", &self.inner.accounts.as_ref().map(HashSet::len))
             .finish_non_exhaustive()
     }
 }
@@ -257,6 +267,8 @@ impl Receiver {
             source: None,
             relay_accounts: Vec::new(),
             relay_any_account: false,
+            accounts: None,
+            on_other_account: None,
             #[cfg(feature = "axum")]
             on_rejected: None,
         }
@@ -297,6 +309,8 @@ impl Receiver {
                 relay,
                 max_event_age,
                 source,
+                accounts: builder.accounts.map(|ids| ids.into_iter().collect()),
+                on_other_account: builder.on_other_account,
                 #[cfg(feature = "axum")]
                 on_rejected: builder.on_rejected,
             }),
@@ -309,7 +323,9 @@ impl Receiver {
     /// `headers` and `body` are those of the bank's POST, the body as it came. Returns
     /// `Ok` for a new event your handler processed (the event is then confirmed) and
     /// for a redelivery of one already processed (the handler does not run): answer
-    /// both with 200. If the handler fails, the event is released and the result is
+    /// both with 200. So does an event that [`accounts`](ReceiverBuilder::accounts)
+    /// leaves out: the handler does not run for it. If the handler fails, the event is
+    /// released and the result is
     /// [`WebhookError::Handler`] (500), so the bank's redelivery runs the handler
     /// again. A delivery that comes while another delivery of the event is being
     /// handled gets [`WebhookError::InProgress`] (503). The handler runs inside the
@@ -366,8 +382,15 @@ impl Receiver {
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
     {
         let arrived = Instant::now();
-        let Accepted::Fresh(event) = self.accepted_event(headers, body, arrived).await? else {
-            return Ok(());
+        let event = match self.accepted_event(headers, body, arrived).await? {
+            Accepted::Fresh(event) => event,
+            Accepted::Stale(_) => return Ok(()),
+            Accepted::OtherAccount(event) => {
+                self.relay_other_account(headers, body, &event, arrived)
+                    .await?;
+                self.call_on_other_account(&event);
+                return Ok(());
+            }
         };
         let Delivery::New(pending) = claim(&*self.inner.dedup, event, self.inner.lease).await?
         else {
@@ -387,8 +410,10 @@ impl Receiver {
     /// [`Delivery::Duplicate`] is a redelivery of one already processed.
     /// [`Delivery::Stale`] holds an event older than
     /// [`max_event_age`](ReceiverBuilder::max_event_age) (only with an age check, which
-    /// relaying turns on): it was not claimed and must not be processed as new. Answer
-    /// all three with 200. Then:
+    /// relaying turns on): it was not claimed and must not be processed as new.
+    /// [`Delivery::OtherAccount`] holds an event for an account outside
+    /// [`accounts`](ReceiverBuilder::accounts) (only when that is set): not claimed,
+    /// not for your processing. Answer all four with 200. Then:
     ///
     /// - when your processing of the event succeeded, call
     ///   [`pending.confirm()`](Pending::confirm), so later deliveries are duplicates;
@@ -418,8 +443,9 @@ impl Receiver {
     ///     body: &[u8],
     /// ) -> Result<(), WebhookError> {
     ///     let Delivery::New(pending) = receiver.receive(headers, body).await? else {
-    ///         // A redelivery (already processed), or an event older than
-    ///         // `max_event_age` (`Delivery::Stale`, with relaying on): answer 200.
+    ///         // A redelivery (already processed), an event older than
+    ///         // `max_event_age` (`Delivery::Stale`, with relaying on), or one for an
+    ///         // account outside `accounts` (`Delivery::OtherAccount`): answer 200.
     ///         return Ok(());
     ///     };
     ///     if let Err(error) = save(pending.event()).await {
@@ -436,11 +462,19 @@ impl Receiver {
         &self,
         headers: &HeaderMap,
         body: &[u8],
-    ) -> std::result::Result<Delivery<Pending<WebhookEvent>, WebhookEvent>, WebhookError> {
+    ) -> std::result::Result<
+        Delivery<Pending<WebhookEvent>, WebhookEvent, WebhookEvent>,
+        WebhookError,
+    > {
         let arrived = Instant::now();
         let event = match self.accepted_event(headers, body, arrived).await? {
             Accepted::Fresh(event) => event,
             Accepted::Stale(event) => return Ok(Delivery::Stale(event)),
+            Accepted::OtherAccount(event) => {
+                self.relay_other_account(headers, body, &event, arrived)
+                    .await?;
+                return Ok(Delivery::OtherAccount(event));
+            }
         };
         match claim(Arc::clone(&self.inner.dedup), event, self.inner.lease).await? {
             Delivery::New(pending) => Ok(Delivery::New(
@@ -523,8 +557,8 @@ impl Receiver {
         })
     }
 
-    /// Everything before the deduper: shutdown, size, signature, parsing, and the age
-    /// check. `arrived`: when the delivery came in.
+    /// Everything before the deduper: shutdown, size, signature, parsing, the age check
+    /// and the account check. `arrived`: when the delivery came in.
     async fn accepted_event(
         &self,
         headers: &HeaderMap,
@@ -542,7 +576,61 @@ impl Receiver {
             );
             return Ok(Accepted::Stale(event));
         }
+        if self.is_other_account(&event) {
+            tracing::debug!(
+                "monobank: a webhook event of an account outside `accounts` was answered \
+                 200 without the handler"
+            );
+            return Ok(Accepted::OtherAccount(event));
+        }
         Ok(Accepted::Fresh(event))
+    }
+
+    /// Whether `accounts` is set and the event's account is not in it. A type the SDK
+    /// does not know yet names no account it can read, and is not checked (as in
+    /// go-monobank-sdk); an empty `account` is in no set.
+    fn is_other_account(&self, event: &WebhookEvent) -> bool {
+        let Some(accounts) = &self.inner.accounts else {
+            return false;
+        };
+        match event {
+            WebhookEvent::StatementItem(event) => !accounts.contains(&event.account),
+            WebhookEvent::Unknown(_) => false,
+        }
+    }
+
+    /// An event `accounts` left out: relayed if the relay's own rules want it (the
+    /// relay decides what is forwarded, `accounts` what the handler gets). Never
+    /// claimed in the deduper. A failed relay is answered as for any event.
+    async fn relay_other_account(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        event: &WebhookEvent,
+        arrived: Instant,
+    ) -> std::result::Result<(), WebhookError> {
+        // No claim to release on failure: the relay's own record keeps the bank's
+        // redelivery from being relayed twice.
+        self.inner
+            .relay
+            .relay(headers, body, event, self.inner.lease, arrived)
+            .await
+    }
+
+    /// Gives an event `accounts` left out to `on_other_account`, for `handle` (and so
+    /// `into_router`); `receive` returns it as `Delivery::OtherAccount` instead.
+    fn call_on_other_account(&self, event: &WebhookEvent) {
+        if let Some(hook) = &self.inner.on_other_account {
+            // A panicking hook must not turn the 200 into an error: the bank switches
+            // the webhook off after three failed deliveries. AssertUnwindSafe: the hook
+            // only sees `event`, and nothing of ours is used after a panic in it.
+            if std::panic::catch_unwind(AssertUnwindSafe(|| hook(event))).is_err() {
+                tracing::warn!(
+                    "monobank webhook: the on_other_account hook panicked; the answer is \
+                     unchanged"
+                );
+            }
+        }
     }
 
     /// Whether the event is older than `max_event_age`, by the time it carries: a
@@ -661,11 +749,13 @@ struct StampedKey {
     fetch_started: Instant,
 }
 
-/// A verified event, by the age check.
+/// A verified event, by the age and account checks.
 enum Accepted {
     Fresh(WebhookEvent),
     /// Older than `max_event_age`: answered 200, neither processed nor relayed.
     Stale(WebhookEvent),
+    /// Of an account outside `accounts`: answered 200, not handled, not claimed.
+    OtherAccount(WebhookEvent),
 }
 
 /// The relay record a receiver keeps unless given one.
@@ -710,6 +800,9 @@ pub struct ReceiverBuilder {
     /// Accounts relayed besides the owner's.
     relay_accounts: Vec<AccountId>,
     relay_any_account: bool,
+    /// `None`: every account; `Some`, even empty: the ones listed (checked by `build`).
+    accounts: Option<Vec<AccountId>>,
+    on_other_account: Option<OtherAccountHook>,
     #[cfg(feature = "axum")]
     on_rejected: Option<RejectedHook>,
 }
@@ -728,6 +821,7 @@ impl fmt::Debug for ReceiverBuilder {
             .field("source", &self.source)
             .field("relay_accounts", &self.relay_accounts.len())
             .field("relay_any_account", &self.relay_any_account)
+            .field("accounts", &self.accounts.as_ref().map(Vec::len))
             .finish_non_exhaustive()
     }
 }
@@ -930,6 +1024,85 @@ impl ReceiverBuilder {
         self
     }
 
+    /// Hands your handler only the events of these accounts and jars
+    /// (`AccountId::from(jar_id)`). Adds to the ids given before. Default: not set,
+    /// every account.
+    ///
+    /// An event whose `account` is not among them is answered 200 and never reaches
+    /// your handler: [`handle`](Receiver::handle) and `into_router` return `Ok` without
+    /// running it, [`receive`](Receiver::receive) returns [`Delivery::OtherAccount`]
+    /// with the event, and with `handle` [`on_other_account`](Self::on_other_account)
+    /// gets it. The check runs after the signature and before the deduper, so such an
+    /// event never takes a place in the deduper. It is logged at `debug`, without ids.
+    /// It is never answered with an error status, unless relaying it fails, as for any
+    /// event (see below): the bank switches the webhook off after three failed
+    /// deliveries.
+    ///
+    /// Take the ids from client-info ([`ClientInfo::accounts`](crate::ClientInfo::accounts)
+    /// and [`ClientInfo::jars`](crate::ClientInfo::jars)). Cards others shared with you
+    /// and auxiliary jars send events under ids that client-info does not list: add
+    /// them here if the app needs their events. [`AccountId::DEFAULT`] (`"0"`) is not an
+    /// id that events carry.
+    ///
+    /// When to use it: an app that handles one jar or a few accounts. The bank signs the
+    /// events of every customer with one key, so the signature shows that the bank sent
+    /// an event, not whose account it is about; an app that acts on money arriving
+    /// checks that the account is its own (here, or in the handler), matches the amount
+    /// and comment to its own order, and deduplicates.
+    ///
+    /// Events of a type the SDK does not know yet ([`WebhookEvent::Unknown`]) are not
+    /// checked, as in go-monobank-sdk: they name no account the SDK can read.
+    ///
+    /// The relay has its own rule: [`relay_accounts`](Self::relay_accounts) decides
+    /// which events are passed on to relay targets, `accounts` which ones your handler
+    /// gets. An event left out here is still relayed when the relay's rules let it
+    /// through; if relaying it fails, the answer is that error (503 or 500), as for any
+    /// event, so the bank delivers it again.
+    ///
+    /// [`build`](Self::build) refuses an empty list (`accounts([])`) and an empty id:
+    /// to handle every account, do not call it.
+    ///
+    /// ```
+    /// use monobank_personal::AccountId;
+    /// use monobank_personal::webhook::Receiver;
+    ///
+    /// # fn run() -> monobank_personal::Result<()> {
+    /// // The id of the jar from client-info, not the short id of its link.
+    /// let receiver = Receiver::builder()
+    ///     .accounts([AccountId::new("jar id from client-info")])
+    ///     .build()?;
+    /// # let _ = receiver;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn accounts<I>(mut self, accounts: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: Into<AccountId>,
+    {
+        self.accounts
+            .get_or_insert_with(Vec::new)
+            .extend(accounts.into_iter().map(Into::into));
+        self
+    }
+
+    /// Calls `hook` with every event that [`accounts`](Self::accounts) leaves out,
+    /// before the answer 200: for metrics, or a log of your own. Called from
+    /// [`handle`](Receiver::handle) and `into_router`, as `on_rejected` is; never
+    /// without `accounts`. [`receive`](Receiver::receive) does not call it: it returns
+    /// such an event as [`Delivery::OtherAccount`].
+    ///
+    /// Such events are not recorded in the deduper, so one event can come to the hook
+    /// more than once. The hook runs inside the request: keep it quick. A panic in it
+    /// is caught and logged, and the answer stays 200.
+    pub fn on_other_account<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(&WebhookEvent) + Send + Sync + 'static,
+    {
+        self.on_other_account = Some(Arc::new(hook));
+        self
+    }
+
     /// Where [`Receiver::register`] registers the receiver's URL: the bank
     /// ([`Source::Bank`]) or a relay ([`Source::Relay`]). Default: none, and `register`
     /// returns an error (call [`Client::set_webhook`](crate::Client::set_webhook)
@@ -960,7 +1133,8 @@ impl ReceiverBuilder {
     /// - relay targets with no way to tell whose events to relay: none of a
     ///   [`Source::Bank`], [`relay_accounts`](Self::relay_accounts) and
     ///   [`relay_any_account`](Self::relay_any_account);
-    /// - a [`Source::Relay`] whose `api_url` is not a valid base URL.
+    /// - a [`Source::Relay`] whose `api_url` is not a valid base URL;
+    /// - [`accounts`](Self::accounts) with no ids, or with an empty id.
     ///
     /// [`Error::InsecureUrl`](monobank_core::Error::InsecureUrl) for a target or relay
     /// source with plain `http` to another machine, and
@@ -968,6 +1142,17 @@ impl ReceiverBuilder {
     /// relay could not be built (the TLS library did not start).
     pub fn build(mut self) -> Result<Receiver> {
         check_lease(self.lease)?;
+        if let Some(accounts) = &self.accounts {
+            if accounts.is_empty() {
+                return Err(invalid(
+                    "webhook accounts: the list is empty, so no event would reach the \
+                     handler; to handle every account, do not set accounts",
+                ));
+            }
+            if accounts.iter().any(|id| id.as_str().is_empty()) {
+                return Err(invalid("webhook accounts: an account id is empty"));
+            }
+        }
         if self.lease.saturating_add(self.key_timeout) >= BANK_REDELIVERY {
             return Err(InvalidRequest::new(
                 "the webhook dedup lease plus the key timeout must be under 60 seconds: \
@@ -1076,9 +1261,10 @@ mod with_axum {
         /// check of the URL), POST runs [`handle`](Self::handle) with `handler`.
         ///
         /// The route is `/`: mount it where the webhook URL points with
-        /// [`Router::nest`]. `nest("/monobank/webhook", ..)` answers
-        /// `/monobank/webhook` but not `/monobank/webhook/`, so set the webhook's URL
-        /// without the trailing slash. Bodies over
+        /// [`Router::nest`], at a path with a secret segment (see
+        /// [the module docs](super::super#the-url)).
+        /// `nest("/webhooks/monobank/personal/<secret>", ..)` answers that path but not
+        /// the path with a trailing slash, so set the webhook's URL without one. Bodies over
         /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused
         /// with 413 while they are read. A handler error answers 500 and the event is
         /// released, so the bank delivers it again; other failures answer
@@ -1096,13 +1282,15 @@ mod with_axum {
         /// use monobank_personal::webhook::{Receiver, WebhookEvent};
         ///
         /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+        /// let secret = std::env::var("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET")?;
         /// let webhook = Receiver::new().into_router(|event: WebhookEvent| async move {
         ///     if let Some(event) = event.as_statement_item() {
         ///         println!("{} kopiyky", event.statement_item.amount);
         ///     }
         ///     Ok::<_, std::convert::Infallible>(())
         /// });
-        /// let app = axum::Router::new().nest("/monobank/webhook", webhook);
+        /// let app =
+        ///     axum::Router::new().nest(&format!("/webhooks/monobank/personal/{secret}"), webhook);
         /// # let _ = app;
         /// # Ok(())
         /// # }

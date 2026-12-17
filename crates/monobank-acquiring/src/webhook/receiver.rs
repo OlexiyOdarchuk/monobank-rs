@@ -825,9 +825,9 @@ mod with_axum {
         /// [`WebhookError::status`] with a short fixed text (503 for a delivery of a
         /// state another one is processing). A state older than
         /// [`max_age`](super::ReceiverBuilder::max_age) answers 200 without running the
-        /// handler. Other methods get 405. `nest("/monobank/acquiring", ..)` answers
-        /// `/monobank/acquiring` but not `/monobank/acquiring/`, so give `webHookUrl`
-        /// without the trailing slash.
+        /// handler. Other methods get 405.
+        /// `nest("/webhooks/monobank/acquiring/<secret>", ..)` answers that path but
+        /// not the path with a trailing slash, so give `webHookUrl` without one.
         ///
         /// Each POST runs in a task of its own (`tokio::spawn`), so the handler finishes
         /// even when the bank stops waiting and axum drops the request, and is not
@@ -853,7 +853,10 @@ mod with_axum {
         ///     println!("{} is {}", invoice.invoice_id, invoice.status);
         ///     Ok::<_, std::convert::Infallible>(())
         /// });
-        /// let app = axum::Router::new().nest("/monobank/acquiring", webhook);
+        /// // A path with a secret segment (see the module docs).
+        /// let secret = std::env::var("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET")?;
+        /// let app =
+        ///     axum::Router::new().nest(&format!("/webhooks/monobank/acquiring/{secret}"), webhook);
         /// # let _ = app;
         /// # Ok(())
         /// # }

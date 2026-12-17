@@ -40,8 +40,9 @@ with you, jars of others you follow. The relay passes on only:
   most once a minute, when an event names an account it does not know yet);
 - the ids you list with `relay_accounts` (a shared card, someone else's jar).
 
-Events of any other account, and of event types the SDK does not know yet, still reach
-your closure and get 200; they are just not relayed. `relay_any_account()` relays them
+Events of any other account, and of event types the SDK does not know yet, still get 200
+and reach your closure (unless `accounts` leaves them out, below); they are just not
+relayed. `relay_any_account()` relays them
 all. Without a bank source, a list or `relay_any_account()`, `build()` refuses the
 targets.
 
@@ -54,6 +55,14 @@ be missed the same way. When no event may be missed, list your own ids with
 a clone that shares a rate limiter with your app. An id a read did not list is
 remembered as someone else's, so a shared card does not cause a read a minute. Several
 receivers built from one token each read client-info on their own.
+
+## What is relayed and what your app handles
+
+The two account rules are separate. The relay's rule (`relay_accounts`, a bank source,
+`relay_any_account`) decides what is passed on to the targets. `accounts` decides which
+events reach your own closure; the example hands it one jar. An event `accounts` leaves out
+is answered `200` and never takes a place in the deduper, and it is still relayed when the
+relay's rule lets it through. Without `accounts` your closure gets every account's events.
 
 ## Handle the webhook as before
 
@@ -104,6 +113,10 @@ delivers again later, and the queued deliveries get until the timeout.
 ## Register with a relay instead of the bank
 
 <Example example="monobank/webhook_relay#source" />
+
+Give the relay the same kind of address as the bank: a path with a secret segment, such
+as `/webhooks/monobank/personal/<secret>` with the secret from
+`MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET` (at least 32 characters of `A-Z a-z 0-9 - _`).
 
 Registering with a relay is the bank's own request, `POST /personal/webhook`, sent to the
 relay's API with the key it issued. The receiver still fetches the bank's key from

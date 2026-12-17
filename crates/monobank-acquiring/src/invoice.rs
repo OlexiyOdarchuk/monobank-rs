@@ -103,7 +103,8 @@ monobank_core::string_enum! {
 /// let request = InvoiceRequest::new(Money::new(42_00, Currency::UAH))
 ///     .merchant_paym_info(MerchantPaymInfo::new().reference("order-1042"))
 ///     .redirect_url("https://shop.example/orders/1042")
-///     .webhook_url("https://shop.example/mono/webhook")
+///     // A secret path segment (see `webhook`), here a stand-in.
+///     .webhook_url("https://shop.example/webhooks/monobank/acquiring/secret-from-config")
 ///     .validity(Duration::from_secs(3600));
 /// # let _ = request;
 /// ```
