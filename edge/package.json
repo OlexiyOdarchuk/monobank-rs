@@ -1,0 +1,9 @@
+{
+  "name": "monobank-docs-edge",
+  "private": true,
+  "type": "module",
+  "description": "The Cloudflare Worker in front of monobank.ishawyha.dev. No dependencies.",
+  "scripts": {
+    "test": "node --test"
+  }
+}

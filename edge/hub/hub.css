@@ -1,0 +1,558 @@
+/*
+ * The hub at monobank.ishawyha.dev: one screen that leads to the Rust and the Go site.
+ *
+ * Tokens are the docs' (site/theme/tokens.css and starlight.css): warm paper and the
+ * card's black, the system type stack, Ferris orange for Rust and the gopher's blue for
+ * Go. The readable text variants of the two accents are written out as hex; every text
+ * colour keeps at least 4.5:1 on what it sits on, in both themes.
+ *
+ * The composition: the picture of the pass spans the page, and each SDK's card stands
+ * under its own character (Ferris on the left, the gopher on the right), so the picture
+ * is the header of the two choices.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  --rust: #f74c00;
+  --go: #61e0ee;
+  --card: #141619;
+
+  --bg: #fbf9f5;
+  --bg-raised: #f4f1ea;
+  --hairline: #e1dccf;
+  --text-strong: #14171b;
+  --text: #2c3238;
+  --text-soft: #545a62;
+  --rust-text: #ad411e;
+  --go-text: #006e7c;
+  --chip-bg: #141619;
+  --chip-text: #f4f1ea;
+  --chip-soft: #a2a6ac;
+  --chip-border: #141619;
+  /* The picture (assets/brand/passing-air-bare.svg) reads these: a black mono card on
+     paper, a white one on the dark page (the bank issues both). Values from
+     scripts/brand-bare.mjs. */
+  --card-bg: #141619;
+  --card-fg: #ffffff;
+  --card-chip: #e0b95e;
+  --card-edge: #3a4048;
+  --ink-lines: #1e2329;
+  --lift: 0 18px 40px -24px rgb(20 22 25 / 0.45);
+
+  --font: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, 'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+
+  --page: 70rem;
+  --gutter: clamp(1.25rem, 4vw, 2.5rem);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141619;
+    --bg-raised: #1b1e22;
+    --hairline: #2b2f35;
+    --text-strong: #f4f1ea;
+    --text: #d3d0c8;
+    --text-soft: #a2a6ac;
+    --rust-text: #ff7e57;
+    --go-text: #61e0ee;
+    --chip-bg: #101215;
+    --chip-border: #2b2f35;
+    --card-bg: #f7f5f0;
+    --card-fg: #141619;
+    --card-edge: #c9c4b8;
+    /* The flight path is drawn in ink for paper; on the dark page it would vanish. */
+    --ink-lines: #7d838a;
+    --lift: 0 18px 40px -24px rgb(0 0 0 / 0.8);
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 1.0625rem;
+  line-height: 1.6;
+  font-feature-settings: 'kern', 'liga';
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+a {
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--text-strong);
+  outline-offset: 3px;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--rust) 28%, transparent);
+}
+
+.wrap {
+  width: 100%;
+  max-width: calc(var(--page) + 2 * var(--gutter));
+  margin: 0 auto;
+  padding: 0 var(--gutter);
+}
+
+/* --- Header: the mark, the language, GitHub --------------------------------------- */
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 4.25rem;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 2.75rem;
+  color: var(--text-strong);
+  font-size: 1.0625rem;
+  font-weight: 750;
+  letter-spacing: -0.015em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+/* Ferris and the gopher, as on the two sites' headers; each theme loads its own file
+   (black card or white card, no plate). */
+.couriers {
+  display: inline-flex;
+  align-items: center;
+}
+
+.couriers picture {
+  display: block;
+}
+
+.couriers img {
+  display: block;
+  width: auto;
+  height: 1.75rem;
+}
+
+.couriers img + img {
+  margin-left: 0.125rem;
+}
+
+.tools {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+/* The language switch: the same pill as the docs' Rust | Go switch. */
+.langs {
+  display: inline-flex;
+  padding: 3px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--bg-raised);
+  font-size: 0.8125rem;
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: 0.02em;
+}
+
+.langs > * {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  padding: 0 0.8rem;
+  border-radius: 999px;
+  color: var(--text-soft);
+  text-decoration: none;
+}
+
+/* A thumb-sized target around the small segment. */
+.langs a::after {
+  content: '';
+  position: absolute;
+  inset: -6px -2px;
+}
+
+.langs [aria-current] {
+  background: var(--text-strong);
+  color: var(--bg);
+}
+
+.langs a:hover {
+  color: var(--text-strong);
+}
+
+.github {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  margin-right: -0.6rem;
+  border-radius: 999px;
+  color: var(--text-soft);
+}
+
+.github:hover {
+  color: var(--text-strong);
+}
+
+.github svg {
+  width: 1.375rem;
+  height: 1.375rem;
+  fill: currentColor;
+}
+
+/* --- Heading ----------------------------------------------------------------------- */
+
+main {
+  flex: 1;
+}
+
+.head {
+  max-width: 66rem;
+  margin: clamp(1.75rem, 4vh, 3rem) auto 0;
+  text-align: center;
+}
+
+h1 {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: clamp(2.125rem, 1.2rem + 2.8vw, 3.5rem);
+  font-weight: 800;
+  line-height: 1.04;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+
+.lead {
+  max-width: 36rem;
+  margin: 1rem auto 0;
+  color: var(--text-soft);
+  font-size: clamp(1.0625rem, 1rem + 0.35vw, 1.1875rem);
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+/* --- The picture and the two choices under it ------------------------------------ */
+
+.stage {
+  max-width: 66rem;
+  margin: clamp(0.5rem, 2vh, 1.5rem) auto 0;
+}
+
+.art {
+  max-width: 54rem;
+  margin: 0 auto;
+}
+
+.art svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+
+.choices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+@media (min-width: 46rem) {
+  .choices {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: clamp(1.25rem, 3vw, 2.5rem);
+    /* Tuck the cards up under the characters' feet. */
+    margin-top: -1.25rem;
+  }
+}
+
+.choice {
+  --accent: var(--rust);
+  --accent-text: var(--rust-text);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+  padding: 1.25rem 1.375rem 1.125rem;
+  border: 1px solid var(--hairline);
+  border-radius: 1rem;
+  background: var(--bg-raised);
+  transition: transform 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.choice.go {
+  --accent: var(--go);
+  --accent-text: var(--go-text);
+}
+
+.choice:hover,
+.choice:focus-within {
+  border-color: var(--accent);
+  box-shadow: var(--lift);
+  transform: translateY(-3px);
+}
+
+.choice h2 {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  margin: 0;
+  line-height: 1.1;
+}
+
+.choice .language {
+  color: var(--accent-text);
+  font-size: clamp(1.75rem, 1.4rem + 1.2vw, 2.25rem);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+
+.choice .package {
+  color: var(--text-strong);
+  font-family: var(--font-mono);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.choice p {
+  margin: 0.5rem 0 1rem;
+  color: var(--text);
+}
+
+.choice p code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+
+/* The install line: a dark chip like the docs' code blocks. Above the card's stretched
+   link, so the command can be selected; a click on the rest of the card opens the docs. */
+.install {
+  position: relative;
+  z-index: 1;
+  margin: 0 0 1rem;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--chip-border);
+  border-radius: 0.5rem;
+  background: var(--chip-bg);
+  color: var(--chip-text);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.install code {
+  font: inherit;
+  /* A long command breaks only where the page allows it (<wbr> after a slash). */
+  overflow-wrap: break-word;
+}
+
+.install .nowrap {
+  white-space: nowrap;
+}
+
+.install code::before {
+  content: '$ ';
+  color: var(--chip-soft);
+  user-select: none;
+}
+
+/* Open the docs (the card's link) and copy the command, on one line. */
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-top: auto;
+}
+
+/* The whole card is the link: the link's box is stretched over it. */
+.choice .open {
+  color: var(--accent-text);
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.choice .open::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.choice .open:focus-visible {
+  outline: none;
+}
+
+.choice .open:focus-visible::after {
+  outline: 2px solid var(--text-strong);
+  outline-offset: 3px;
+}
+
+.choice:hover .open {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.25em;
+}
+
+/* Above the stretched link, so it copies instead of opening the docs. */
+.copy {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  min-height: 2.75rem;
+  margin: -0.5rem -0.5rem -0.5rem 0;
+  padding: 0 0.75rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--text-soft);
+  font: 600 0.875rem/1 var(--font);
+  cursor: pointer;
+}
+
+.copy:hover {
+  background: var(--bg);
+  color: var(--text-strong);
+}
+
+.copy:focus-visible {
+  outline: 2px solid var(--text-strong);
+  outline-offset: 0;
+}
+
+/* --- Footer ----------------------------------------------------------------------- */
+
+footer {
+  margin-top: clamp(2.5rem, 6vh, 4rem);
+  border-top: 1px solid var(--hairline);
+  color: var(--text-soft);
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+
+footer .wrap {
+  padding-top: 1.125rem;
+  padding-bottom: 1.5rem;
+}
+
+footer p {
+  margin: 0;
+}
+
+footer .credits {
+  margin-top: 0.375rem;
+  font-size: 0.8125rem;
+}
+
+footer a {
+  color: var(--text);
+  text-underline-offset: 0.2em;
+}
+
+footer a:hover {
+  color: var(--text-strong);
+}
+
+/* --- Small screens ---------------------------------------------------------------- */
+
+@media (max-width: 30rem) {
+  /* The header holds the icons, the language switch and GitHub; the name is still read
+     aloud. The docs do the same on a phone. */
+  .mark-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .head {
+    text-align: left;
+  }
+
+  .lead {
+    margin-left: 0;
+  }
+
+  .stage {
+    margin-top: 1rem;
+  }
+
+  /* Short labels ("Docs", "Copy") so that both actions keep one line each. */
+  .choice .long {
+    display: none;
+  }
+
+  .choice .short {
+    display: inline;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .choice {
+    transition: none;
+  }
+
+  .choice:hover,
+  .choice:focus-within {
+    transform: none;
+  }
+}
+
+.short {
+  display: none;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* The 404 page: the heading and two lines of links, nothing else. */
+.missing {
+  margin-top: clamp(3rem, 12vh, 7rem);
+}
+
+.missing a {
+  color: var(--text-strong);
+  text-underline-offset: 0.2em;
+}

@@ -757,7 +757,7 @@ a shared hub page and `robots.txt` at `/` and proxies each path to the GitHub Pa
 its repository. The pages reference `/rust/...`, so the GitHub Pages address alone does not
 work, by design. Every address the site writes comes from `site/theme/sites.mjs`; the links
 inside the pages are written with the base (`/rust/...`) because the link validator wants
-absolute paths.
+absolute paths. The Worker is described under "Address and edge" below.
 
 npm packages (all build-time; the published site ships no JavaScript of its own beyond
 Starlight's):
@@ -782,6 +782,35 @@ by `site/scripts/build-llms.mjs` from the English page sources, not by the
 a small subset of MDX and fails on anything else (see its header), and the text says that the
 pages are not the bank's documentation.
 
+### Address and edge
+
+The documentation lives at one host, `https://monobank.ishawyha.dev` (decided
+2026-12-16): the Rust site under `/rust/`, the Go site (go-monobank-sdk) under `/go/`, and
+a small shared hub page at `/` (Ukrainian) and `/en/` (English).
+
+- Each site is built with base `/rust/` or `/go/` and published to its repository's GitHub
+  Pages (`olexiyodarchuk.github.io/monobank-rs/`, `…/go-monobank-sdk/`). Opened there
+  directly, its links point at the host above.
+- A Cloudflare Worker, `monobank-docs` (`edge/`, plain JavaScript, no dependencies), owns
+  the host through a Workers custom domain. It proxies `/rust/*` and `/go/*` to GitHub
+  Pages (GET and HEAD only; no cookies or `Authorization` upstream; redirects rewritten so
+  a visitor never lands on github.io; the sites' own 404 pages pass through), serves the hub
+  from Workers static assets, and writes `/robots.txt` and `/llms.txt`, which only the root
+  of a host can serve. Every response carries HSTS, `nosniff`, `Referrer-Policy`,
+  `Permissions-Policy`, `X-Frame-Options: DENY` and a CSP that Starlight and Pagefind work
+  under. Caching: `/_astro/` a year, pages five minutes, the rest as GitHub Pages says;
+  upstream requests carry no query, `Range` or conditional headers, so the edge caches whole
+  responses only and a random query cannot bypass it.
+- The switch `GO_SITE_LIVE` (a variable in `edge/wrangler.toml`, `"false"` until the Go
+  site is published) decides whether `/go/` is proxied or redirects to the Go repository's
+  README, and whether robots.txt and llms.txt name the Go site.
+- `mono.ishawyha.dev` (maintainer, 2026-12-17) is a second custom domain of the same
+  Worker: every request there, whatever the method, gets a 301 to the same path and query on
+  `monobank.ishawyha.dev`, so nothing is served twice.
+- The maintainer deploys the Worker by hand from `edge/` with wrangler. CI runs only its
+  tests (`.github/workflows/edge.yml`); no Cloudflare token or other secret is in either
+  repository. Deploy, the Go switch and rollback: `edge/README.md`.
+
 ### Search and link previews
 
 - Every page has its own title and description (120 to 160 characters, written for what a
@@ -796,8 +825,9 @@ pages are not the bank's documentation.
   files); and, on the home pages, JSON-LD (`SoftwareSourceCode`). The Rust site says it is
   `isBasedOn` the Go SDK; the Go site says `relatedLink` to the Rust one, because the original
   is not based on its rewrite (`basedOn` in `sites.mjs`).
-- `robots.txt` is served at the root of the host by the edge Worker and lists both sitemaps,
-  `https://monobank.ishawyha.dev/rust/sitemap-index.xml` and `/go/sitemap-index.xml`. The
+- `robots.txt` is served at the root of the host by the edge Worker and lists
+  `https://monobank.ishawyha.dev/rust/sitemap-index.xml`, and `/go/sitemap-index.xml` once
+  `GO_SITE_LIVE` is on (see "Address and edge"). The
   sitemap is also submitted by hand in Google Search Console. To prove ownership there, set
   the repository variable `GOOGLE_SITE_VERIFICATION` to the token Search Console gives;
   `site.yml` passes it into the build and the pages then carry

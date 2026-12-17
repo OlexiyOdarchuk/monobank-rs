@@ -153,7 +153,8 @@ answers "how do I …" from the docs; not now.
 - Deployment: GitHub Actions builds on every pull request touching `site/`, `examples/`
   or crate docs (build and link check only), and deploys to GitHub Pages from `main`.
   Addresses: `https://monobank.ishawyha.dev/rust/` and `https://monobank.ishawyha.dev/go/`
-  (decided 2026-12-16, see the last section).
+  (decided 2026-12-16, see the last section), with `mono.ishawyha.dev` redirecting there
+  (2026-12-17).
 
 ## Languages
 
@@ -289,5 +290,10 @@ Facts that turned out different from the plan; the decisions above are otherwise
   it. The addresses are in `site/theme/sites.mjs`; the Go repository copies the folder and
   changes only `current`. The shared "Rust and Go" page and its link-preview picture are the
   same on both sites; its text says which side is the rewrite through `<Only site="...">`.
+- **Short alias** (maintainer, 2026-12-17): `mono.ishawyha.dev` is a second custom domain of
+  the same Worker. Every request there, whatever the method, gets a 301 to the same path and
+  query on `https://monobank.ishawyha.dev` (`robots.txt` and `llms.txt` included); nothing is
+  served on the alias, so search engines see one site. The Worker is `edge/`
+  (`edge/README.md`); it is deployed by hand with wrangler.
 - **The skill is checked by `scripts/check-skill.mjs`** and packed as `monobank-skill.zip` by
   the site build.
