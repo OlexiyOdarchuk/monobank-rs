@@ -685,7 +685,7 @@ a shared hub page and `robots.txt` at `/` and proxies each path to the GitHub Pa
 its repository. The pages reference `/rust/...`, so the GitHub Pages address alone does not
 work, by design. Every address the site writes comes from `site/theme/sites.mjs`; the links
 inside the pages are written with the base (`/rust/...`) because the link validator wants
-absolute paths.
+absolute paths. The Worker is described under "Address and edge" below.
 
 npm packages (all build-time; the published site ships no JavaScript of its own beyond
 Starlight's):
@@ -710,47 +710,11 @@ by `site/scripts/build-llms.mjs` from the English page sources, not by the
 a small subset of MDX and fails on anything else (see its header), and the text says that the
 pages are not the bank's documentation.
 
-### Search and link previews
-
-- Every page has its own title and description (120 to 160 characters, written for what a
-  person searches: the API and the task), one `h1`, and headings that say what the section
-  covers. The sidebar keeps the short names (`sidebar.label`).
-- Starlight writes the canonical URL, the `hreflang` alternates for `uk` and `en` with
-  `x-default` (the Ukrainian root), `og:title`, `og:description`, `og:site_name` and the
-  sitemap link from `site`, `locales` and the front matter; `sitemap-index.xml` is built in
-  `dist/`. `site/theme/route-data.ts` adds `og:locale` as `uk_UA`/`en_US` with the other as
-  `og:locale:alternate`; `og:image`, `twitter:image` and their alt texts (the site's picture,
-  or the pair picture on a page with `ogImage: pair`; the alt texts are strings of the i18n
-  files); and, on the home pages, JSON-LD (`SoftwareSourceCode`). The Rust site says it is
-  `isBasedOn` the Go SDK; the Go site says `relatedLink` to the Rust one, because the original
-  is not based on its rewrite (`basedOn` in `sites.mjs`).
-- `robots.txt` is served at the root of the host by the edge Worker and lists both sitemaps,
-  `https://monobank.ishawyha.dev/rust/sitemap-index.xml` and `/go/sitemap-index.xml`. The
-  sitemap is also submitted by hand in Google Search Console. To prove ownership there, set
-  the repository variable `GOOGLE_SITE_VERIFICATION` to the token Search Console gives;
-  `site.yml` passes it into the build and the pages then carry
-  `<meta name="google-site-verification">`. Unset or empty, nothing is written.
-
-## Tooling
-
-- Rust edition 2024; MSRV the lowest the dependencies allow, checked in CI.
-- Lints for every crate (workspace `[lints]`): `unwrap_used`, `expect_used`,
-  `clone_on_ref_ptr` warn; `unsafe_code` forbid; `missing_docs` warn on public items. CI
-  runs clippy with `-D warnings`.
-- CI: fmt, clippy (all features and no default features), tests (Linux, macOS, Windows),
-  `cargo doc` with `-D warnings`, MSRV, `cargo deny` (licences, advisories), weekly spec
-  drift job. `scripts/spec-drift.py` downloads the specs into `specs/` (git-ignored, for
-  reading while working) and compares their hashes with `specs/checksums.json`
-  (committed).
-- Licence: MIT OR Apache-2.0; LICENSE-MIT keeps the Go SDK's copyright lines.
-
-## Site address and edge
+### Address and edge
 
 The documentation lives at one host, `https://monobank.ishawyha.dev` (decided
 2026-12-16): the Rust site under `/rust/`, the Go site (go-monobank-sdk) under `/go/`, and
-a small shared hub page at `/` (Ukrainian) and `/en/` (English). This belongs with the
-site's own section ("Site and Agent Skill"); it is apart only until that section is on
-main.
+a small shared hub page at `/` (Ukrainian) and `/en/` (English).
 
 - Each site is built with base `/rust/` or `/go/` and published to its repository's GitHub
   Pages (`olexiyodarchuk.github.io/monobank-rs/`, `…/go-monobank-sdk/`). Opened there
@@ -769,6 +733,41 @@ main.
 - The maintainer deploys the Worker by hand from `edge/` with wrangler. CI runs only its
   tests (`.github/workflows/edge.yml`); no Cloudflare token or other secret is in either
   repository. Deploy, the Go switch and rollback: `edge/README.md`.
+
+### Search and link previews
+
+- Every page has its own title and description (120 to 160 characters, written for what a
+  person searches: the API and the task), one `h1`, and headings that say what the section
+  covers. The sidebar keeps the short names (`sidebar.label`).
+- Starlight writes the canonical URL, the `hreflang` alternates for `uk` and `en` with
+  `x-default` (the Ukrainian root), `og:title`, `og:description`, `og:site_name` and the
+  sitemap link from `site`, `locales` and the front matter; `sitemap-index.xml` is built in
+  `dist/`. `site/theme/route-data.ts` adds `og:locale` as `uk_UA`/`en_US` with the other as
+  `og:locale:alternate`; `og:image`, `twitter:image` and their alt texts (the site's picture,
+  or the pair picture on a page with `ogImage: pair`; the alt texts are strings of the i18n
+  files); and, on the home pages, JSON-LD (`SoftwareSourceCode`). The Rust site says it is
+  `isBasedOn` the Go SDK; the Go site says `relatedLink` to the Rust one, because the original
+  is not based on its rewrite (`basedOn` in `sites.mjs`).
+- `robots.txt` is served at the root of the host by the edge Worker and lists
+  `https://monobank.ishawyha.dev/rust/sitemap-index.xml`, and `/go/sitemap-index.xml` once
+  `GO_SITE_LIVE` is on (see "Address and edge"). The
+  sitemap is also submitted by hand in Google Search Console. To prove ownership there, set
+  the repository variable `GOOGLE_SITE_VERIFICATION` to the token Search Console gives;
+  `site.yml` passes it into the build and the pages then carry
+  `<meta name="google-site-verification">`. Unset or empty, nothing is written.
+
+## Tooling
+
+- Rust edition 2024; MSRV the lowest the dependencies allow, checked in CI.
+- Lints for every crate (workspace `[lints]`): `unwrap_used`, `expect_used`,
+  `clone_on_ref_ptr` warn; `unsafe_code` forbid; `missing_docs` warn on public items. CI
+  runs clippy with `-D warnings`.
+- CI: fmt, clippy (all features and no default features), tests (Linux, macOS, Windows),
+  `cargo doc` with `-D warnings`, MSRV, `cargo deny` (licences, advisories), weekly spec
+  drift job. `scripts/spec-drift.py` downloads the specs into `specs/` (git-ignored, for
+  reading while working) and compares their hashes with `specs/checksums.json`
+  (committed).
+- Licence: MIT OR Apache-2.0; LICENSE-MIT keeps the Go SDK's copyright lines.
 
 ## How the work is done
 
