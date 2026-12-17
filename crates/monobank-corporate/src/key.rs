@@ -1,0 +1,537 @@
+//! The company's secp256k1 key: loading it, its id, its public half.
+
+use std::fmt;
+use std::path::Path;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use k256::ecdsa::signature::Signer as _;
+use k256::ecdsa::{Signature, SigningKey};
+use k256::elliptic_curve::ALGORITHM_OID;
+use k256::elliptic_curve::sec1::ToSec1Point as _;
+use k256::elliptic_curve::zeroize::Zeroizing;
+use k256::pkcs8::der::Decode as _;
+use k256::pkcs8::{AssociatedOid as _, ObjectIdentifier, PrivateKeyInfoRef};
+use k256::{PublicKey, Secp256k1, SecretKey};
+use sha1::{Digest as _, Sha1};
+
+monobank_core::id_type! {
+    /// The id of a company's key (`X-Key-Id`, `keyId`): hex SHA-1 of the uncompressed
+    /// public point, as the bank computes it.
+    ///
+    /// [`CorporateKey::key_id`] computes it from the key; the bank returns the same
+    /// value in [`RegistrationState::key_id`](crate::RegistrationState::key_id) once the
+    /// registration is approved, and in [`Settings::id`](crate::Settings::id).
+    #[doc(alias = "X-Key-Id")]
+    #[doc(alias = "keyId")]
+    pub struct KeyId;
+}
+
+/// The company's private key: signs every request of the API.
+///
+/// A secp256k1 key, as the spec's `openssl ecparam -name secp256k1 -genkey -noout`
+/// writes it (SEC1, `-----BEGIN EC PRIVATE KEY-----`), or in PKCS#8 (`-----BEGIN
+/// PRIVATE KEY-----`, what `openssl genpkey` and `openssl pkcs8 -topk8 -nocrypt`
+/// write). Other PEM blocks in the same text (such as `EC PARAMETERS`) are skipped. The
+/// key is checked: it must be on secp256k1, its scalar must be valid (not 0, below the
+/// group order), and a public key stored with it must be its own.
+///
+/// The key never leaves the process: `Debug` shows only its [`KeyId`], there is no
+/// `Display`, and its memory is cleared when it is dropped. Signing is deterministic
+/// (RFC 6979), so it needs no random numbers.
+///
+/// ```
+/// use monobank_corporate::CorporateKey;
+///
+/// # fn run() -> Result<(), monobank_corporate::KeyError> {
+/// let key = CorporateKey::from_pem(
+///     "-----BEGIN EC PRIVATE KEY-----
+/// MHQCAQEEILRmTjxr+CQlx738nebsA2oF19zDYdah2DUQ/LusIkfvoAcGBSuBBAAK
+/// oUQDQgAESD9xl/SigVh/Lmyca4mubQcHcIses7UW6q+J5kfkfBBtFHJIcCWWZWAe
+/// rpC1/deaqGYMVZ/LnMOaKO12rpD8og==
+/// -----END EC PRIVATE KEY-----",
+/// )?;
+/// assert_eq!(key.key_id().as_str(), "27be533dc9936c940c86dd8dcac89aaf67d9b92f");
+/// assert_eq!(format!("{key:?}"), r#"CorporateKey { key_id: "27be533dc9936c940c86dd8dcac89aaf67d9b92f" }"#);
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone)]
+pub struct CorporateKey {
+    signing: SigningKey,
+    key_id: KeyId,
+}
+
+impl fmt::Debug for CorporateKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CorporateKey")
+            .field("key_id", &self.key_id.as_str())
+            .finish()
+    }
+}
+
+/// PEM labels, as RFC 7468 writes them.
+const SEC1_LABEL: &str = "EC PRIVATE KEY";
+const PKCS8_LABEL: &str = "PRIVATE KEY";
+const ENCRYPTED_PKCS8_LABEL: &str = "ENCRYPTED PRIVATE KEY";
+
+impl CorporateKey {
+    /// Reads a private key from PEM text (SEC1 or PKCS#8, not encrypted).
+    ///
+    /// Other blocks (`EC PARAMETERS`, `PUBLIC KEY`) are skipped, but text with more
+    /// than one private key is refused rather than guessed. A SEC1 key that does not
+    /// name its curve is taken as secp256k1 (its value is checked against that curve,
+    /// and nothing else in the key can tell the curve); `openssl ecparam -genkey`
+    /// always names it.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError`], saying which check failed; it never contains key material.
+    #[doc(alias = "private.pem")]
+    pub fn from_pem(pem: &str) -> Result<Self, KeyError> {
+        let (label, block) = find_block(pem)?;
+        if block.contains("Proc-Type:") {
+            // A legacy OpenSSL key encrypted with a password.
+            return Err(KeyError::Encrypted);
+        }
+        let (_, der) =
+            k256::pkcs8::der::pem::decode_vec(block.as_bytes()).map_err(|_| KeyError::Malformed)?;
+        let der = Zeroizing::new(der);
+        let secret = if label == SEC1_LABEL {
+            from_sec1(&der)?
+        } else {
+            from_pkcs8(&der)?
+        };
+        Ok(Self::from_secret(&secret))
+    }
+
+    /// Reads a private key from a PEM file (see [`from_pem`](Self::from_pem)).
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError::Io`] if the file cannot be read; otherwise as
+    /// [`from_pem`](Self::from_pem).
+    pub fn from_pem_file(path: impl AsRef<Path>) -> Result<Self, KeyError> {
+        let text = Zeroizing::new(std::fs::read_to_string(path).map_err(KeyError::Io)?);
+        Self::from_pem(&text)
+    }
+
+    fn from_secret(secret: &SecretKey) -> Self {
+        let signing = SigningKey::from(secret);
+        let key_id = key_id_of(&secret.public_key());
+        Self { signing, key_id }
+    }
+
+    /// The key's id, sent as `X-Key-Id`: hex SHA-1 of the uncompressed public point
+    /// (lowercase, 40 characters), what the bank shows once the registration is
+    /// approved.
+    #[must_use]
+    #[doc(alias = "X-Key-Id")]
+    pub fn key_id(&self) -> &KeyId {
+        &self.key_id
+    }
+
+    /// The public key as a PEM `PUBLIC KEY` block (an X.509 `SubjectPublicKeyInfo` of
+    /// the uncompressed point), as `openssl ec -pubout` writes it.
+    ///
+    /// The registration calls send it themselves (base64 of this text in `pubkey`);
+    /// it is here for the bank's cabinet, which asks for the same thing.
+    #[must_use]
+    #[doc(alias = "pubkey")]
+    #[doc(alias = "public.pem")]
+    pub fn public_key_pem(&self) -> String {
+        // SubjectPublicKeyInfo { AlgorithmIdentifier { id-ecPublicKey, secp256k1 },
+        // BIT STRING (0 unused bits) 04 || X || Y }: a fixed header and the point. The
+        // uncompressed point keeps it identical to openssl's and go-monobank-sdk's.
+        const SPKI_HEADER: [u8; 23] = [
+            0x30, 0x56, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+            0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a, 0x03, 0x42, 0x00,
+        ];
+        let point = self.public_point();
+        let mut der = Vec::with_capacity(SPKI_HEADER.len() + point.len());
+        der.extend_from_slice(&SPKI_HEADER);
+        der.extend_from_slice(&point);
+        let encoded = STANDARD.encode(&der);
+        let mut pem = String::from("-----BEGIN PUBLIC KEY-----\n");
+        // RFC 7468: lines of 64 characters. Base64 is ASCII, so the byte chunks are
+        // whole characters.
+        for line in encoded.as_bytes().chunks(64) {
+            pem.push_str(std::str::from_utf8(line).unwrap_or_default());
+            pem.push('\n');
+        }
+        pem.push_str("-----END PUBLIC KEY-----\n");
+        pem
+    }
+
+    /// What the registration calls send as `pubkey`: base64 of the whole
+    /// [`public_key_pem`](Self::public_key_pem) text, on one line.
+    pub(crate) fn pubkey_field(&self) -> String {
+        STANDARD.encode(self.public_key_pem())
+    }
+
+    /// The uncompressed public point (65 bytes, `0x04 || X || Y`).
+    pub(crate) fn public_point(&self) -> Vec<u8> {
+        self.signing
+            .verifying_key()
+            .to_sec1_point(false)
+            .as_bytes()
+            .to_vec()
+    }
+
+    /// The public key, to check signatures with.
+    #[must_use]
+    pub fn public_key(&self) -> PublicKey {
+        PublicKey::from(self.signing.verifying_key())
+    }
+
+    /// `base64(DER(ECDSA-secp256k1(SHA-256(message))))`, as `X-Sign` carries it.
+    pub(crate) fn sign(&self, message: &[u8]) -> String {
+        let signature: Signature = self.signing.sign(message);
+        STANDARD.encode(signature.to_der().as_bytes())
+    }
+}
+
+/// `hex(SHA-1(uncompressed point))`.
+fn key_id_of(public: &PublicKey) -> KeyId {
+    let digest = Sha1::digest(public.to_sec1_point(false).as_bytes());
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = String::with_capacity(40);
+    for byte in digest {
+        for nibble in [byte >> 4, byte & 0x0f] {
+            hex.push(char::from(
+                HEX.get(usize::from(nibble)).copied().unwrap_or(b'0'),
+            ));
+        }
+    }
+    KeyId::new(hex)
+}
+
+/// The first private-key block of `pem`: its label and its text, from `-----BEGIN` to
+/// the end of `-----END ...-----`.
+fn find_block(pem: &str) -> Result<(&'static str, &str), KeyError> {
+    let count = [SEC1_LABEL, PKCS8_LABEL]
+        .iter()
+        .map(|label| pem.matches(&format!("-----BEGIN {label}-----")).count())
+        .sum::<usize>();
+    if count > 1 {
+        return Err(KeyError::Ambiguous);
+    }
+    for label in [SEC1_LABEL, PKCS8_LABEL] {
+        let begin = format!("-----BEGIN {label}-----");
+        let end = format!("-----END {label}-----");
+        let Some(start) = pem.find(&begin) else {
+            continue;
+        };
+        let rest = pem.get(start..).unwrap_or_default();
+        let Some(stop) = rest.find(&end) else {
+            return Err(KeyError::Malformed);
+        };
+        return Ok((label, rest.get(..stop + end.len()).unwrap_or_default()));
+    }
+    if pem.contains(&format!("-----BEGIN {ENCRYPTED_PKCS8_LABEL}-----")) {
+        return Err(KeyError::Encrypted);
+    }
+    Err(KeyError::NotFound)
+}
+
+/// A SEC1 `ECPrivateKey`: curve (when named), scalar, and the public key when stored.
+fn from_sec1(der: &[u8]) -> Result<SecretKey, KeyError> {
+    let key = sec1::EcPrivateKey::from_der(der).map_err(|_| KeyError::Malformed)?;
+    // No parameters (allowed by SEC1, and usual inside PKCS#8, which names the curve
+    // outside): taken as secp256k1, the only curve this API uses.
+    if let Some(curve) = key.parameters.and_then(sec1::EcParameters::named_curve)
+        && curve != Secp256k1::OID
+    {
+        return Err(KeyError::WrongCurve);
+    }
+    // `from_slice` refuses 0, values of the group order and above, and lengths other
+    // than 24 to 32 bytes; a shorter value is padded (SEC1 allows leading zeros to be
+    // dropped).
+    let secret = SecretKey::from_slice(key.private_key).map_err(|_| KeyError::InvalidScalar)?;
+    if let Some(stored) = key.public_key {
+        let stored = PublicKey::from_sec1_bytes(stored).map_err(|_| KeyError::Malformed)?;
+        if stored != secret.public_key() {
+            return Err(KeyError::PublicKeyMismatch);
+        }
+    }
+    Ok(secret)
+}
+
+/// A PKCS#8 `PrivateKeyInfo` of an EC key on secp256k1, holding a SEC1 key.
+fn from_pkcs8(der: &[u8]) -> Result<SecretKey, KeyError> {
+    let info = PrivateKeyInfoRef::from_der(der).map_err(|_| KeyError::Malformed)?;
+    if info.algorithm.oid != ALGORITHM_OID {
+        // Not an elliptic-curve key at all (RSA, Ed25519).
+        return Err(KeyError::WrongCurve);
+    }
+    let curve: ObjectIdentifier = info
+        .algorithm
+        .parameters_oid()
+        .map_err(|_| KeyError::WrongCurve)?;
+    if curve != Secp256k1::OID {
+        return Err(KeyError::WrongCurve);
+    }
+    let secret = from_sec1(info.private_key.as_bytes())?;
+    // PKCS#8 v2 (RFC 5958) may carry the public key outside the SEC1 structure too.
+    if let Some(outer) = info.public_key {
+        let outer = outer.as_bytes().ok_or(KeyError::Malformed)?;
+        let outer = PublicKey::from_sec1_bytes(outer).map_err(|_| KeyError::Malformed)?;
+        if outer != secret.public_key() {
+            return Err(KeyError::PublicKeyMismatch);
+        }
+    }
+    Ok(secret)
+}
+
+/// Why a private key could not be loaded. Never contains key material.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum KeyError {
+    /// The text has no `EC PRIVATE KEY` or `PRIVATE KEY` PEM block (a public key, or
+    /// not PEM at all).
+    #[error("no EC PRIVATE KEY or PRIVATE KEY block in the PEM text")]
+    NotFound,
+    /// The text has more than one private key (`EC PRIVATE KEY` or `PRIVATE KEY`
+    /// blocks): keep the one meant for the API in a file of its own.
+    #[error("the PEM text has more than one private key")]
+    Ambiguous,
+    /// The key is encrypted with a password; decrypt it first (`openssl ec -in
+    /// key.pem -out plain.pem`).
+    #[error("the private key is encrypted; decrypt it first")]
+    Encrypted,
+    /// The block is not valid PEM, or its contents are not a SEC1 or PKCS#8 key.
+    #[error("the private key is not valid PEM, SEC1 or PKCS#8")]
+    Malformed,
+    /// The key is not on secp256k1 (a P-256 key, or not an EC key at all).
+    #[error("the private key is not a secp256k1 key")]
+    WrongCurve,
+    /// The private scalar is 0, not below the group order, or of a wrong length.
+    #[error("the private key's value is not a valid secp256k1 scalar")]
+    InvalidScalar,
+    /// The public key stored with the private key is not its own.
+    #[error("the public key stored with the private key does not belong to it")]
+    PublicKeyMismatch,
+    /// The key file could not be read.
+    #[error("the key file could not be read")]
+    Io(#[source] std::io::Error),
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A test key made with the spec's command (`openssl ecparam -name secp256k1
+    /// -genkey -noout`). Its id and public PEM below came from go-monobank-sdk's
+    /// `auth.NewCorpAuthMaker(...).KeyID` and `PublicKeyPEM()` on 2026-12-17.
+    pub(crate) const SEC1: &str = "-----BEGIN EC PRIVATE KEY-----
+MHQCAQEEILRmTjxr+CQlx738nebsA2oF19zDYdah2DUQ/LusIkfvoAcGBSuBBAAK
+oUQDQgAESD9xl/SigVh/Lmyca4mubQcHcIses7UW6q+J5kfkfBBtFHJIcCWWZWAe
+rpC1/deaqGYMVZ/LnMOaKO12rpD8og==
+-----END EC PRIVATE KEY-----
+";
+    const GO_KEY_ID: &str = "27be533dc9936c940c86dd8dcac89aaf67d9b92f";
+    const GO_PUBLIC_PEM: &str = "-----BEGIN PUBLIC KEY-----\nMFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAESD9xl/SigVh/Lmyca4mubQcHcIses7UW\n6q+J5kfkfBBtFHJIcCWWZWAerpC1/deaqGYMVZ/LnMOaKO12rpD8og==\n-----END PUBLIC KEY-----\n";
+
+    /// The same key as `openssl pkcs8 -topk8 -nocrypt` writes it (go-monobank-sdk
+    /// refuses this form).
+    const PKCS8: &str = "-----BEGIN PRIVATE KEY-----
+MIGEAgEAMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQgtGZOPGv4JCXHvfyd5uwD
+agXX3MNh1qHYNRD8u6wiR++hRANCAARIP3GX9KKBWH8ubJxria5tBwdwix6ztRbq
+r4nmR+R8EG0UckhwJZZlYB6ukLX915qoZgxVn8ucw5oo7XaukPyi
+-----END PRIVATE KEY-----
+";
+
+    /// `openssl ecparam -name secp256k1 -genkey` without `-noout`: a parameters block
+    /// first. go-monobank-sdk gives this key the id below.
+    const WITH_PARAMS: &str = "-----BEGIN EC PARAMETERS-----
+BgUrgQQACg==
+-----END EC PARAMETERS-----
+-----BEGIN EC PRIVATE KEY-----
+MHQCAQEEIJOXcSN6Vqlnd4hDx+YmwulcHsmrgLd5NYpc0WxbDRwxoAcGBSuBBAAK
+oUQDQgAEt7aV4qzmC8SLJE3KIt+OCZYCfFde4mui7qgC/H3yUPvqndWmVx7QN3OY
+DDgbH7Gb504zVrkkzzRhOWvlZBqP5Q==
+-----END EC PRIVATE KEY-----
+";
+    const WITH_PARAMS_GO_KEY_ID: &str = "f76e02114b3b23a682908d4558985c018513447c";
+
+    /// A P-256 key. go-monobank-sdk loads it as if it were secp256k1 and gives it the
+    /// id `9049f4cf1cc3ec3b9d99364ca2d24a1d56734766` (go-audit C3).
+    const P256: &str = "-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEIOp7CaIzaY34oF8vIdgTGAPv0UTO1peWpFe6YYt0OmqhoAoGCCqGSM49
+AwEHoUQDQgAEcmZ4PLhIAz7DwkQ8GrB0/ZqTasLctZixKnC4KkDHsBwVfR8qJL3P
+DAtb5+k6KI86J84OSUtsAX1u0fntt/PBDg==
+-----END EC PRIVATE KEY-----
+";
+
+    fn sec1_of(scalar: &[u8], public: Option<&[u8]>) -> String {
+        sec1_with(scalar, true, public)
+    }
+
+    fn sec1_with(scalar: &[u8], named: bool, public: Option<&[u8]>) -> String {
+        use k256::pkcs8::der::Encode as _;
+        let key = sec1::EcPrivateKey {
+            private_key: scalar,
+            parameters: named.then_some(sec1::EcParameters::NamedCurve(Secp256k1::OID)),
+            public_key: public,
+        };
+        pem_of("EC PRIVATE KEY", &key.to_der().unwrap())
+    }
+
+    fn pem_of(label: &str, der: &[u8]) -> String {
+        let text = STANDARD.encode(der);
+        // RFC 7468: lines of at most 64 characters.
+        let lines: Vec<&str> = (0..text.len())
+            .step_by(64)
+            .map(|i| &text[i..text.len().min(i + 64)])
+            .collect();
+        format!(
+            "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+            lines.join("\n")
+        )
+    }
+
+    /// [`PKCS8`] as a v2 key (RFC 5958) with `public` as its outer public key.
+    fn pkcs8_v2_with(public: &[u8]) -> String {
+        use k256::pkcs8::der::Encode as _;
+        use k256::pkcs8::der::asn1::BitStringRef;
+        let (_, der) = k256::pkcs8::der::pem::decode_vec(PKCS8.as_bytes()).unwrap();
+        let mut info = PrivateKeyInfoRef::from_der(&der).unwrap();
+        info.public_key = Some(BitStringRef::from_bytes(public).unwrap());
+        pem_of("PRIVATE KEY", &info.to_der().unwrap())
+    }
+
+    #[test]
+    fn key_id_and_public_key_match_go_monobank_sdk() {
+        let key = CorporateKey::from_pem(SEC1).unwrap();
+        assert_eq!(key.key_id().as_str(), GO_KEY_ID);
+        assert_eq!(key.public_key_pem(), GO_PUBLIC_PEM);
+        assert_eq!(key.pubkey_field(), STANDARD.encode(GO_PUBLIC_PEM));
+        assert_eq!(key.public_point().len(), 65);
+    }
+
+    #[test]
+    fn pkcs8_and_extra_blocks_load_the_same_key() {
+        let key = CorporateKey::from_pem(PKCS8).unwrap();
+        assert_eq!(key.key_id().as_str(), GO_KEY_ID);
+        let key = CorporateKey::from_pem(WITH_PARAMS).unwrap();
+        assert_eq!(key.key_id().as_str(), WITH_PARAMS_GO_KEY_ID);
+        let crlf = SEC1.replace('\n', "\r\n");
+        assert_eq!(
+            CorporateKey::from_pem(&crlf).unwrap().key_id().as_str(),
+            GO_KEY_ID
+        );
+    }
+
+    #[test]
+    fn sec1_without_a_curve_and_pkcs8_v2_load() {
+        let mut one = [0u8; 32];
+        one[31] = 1;
+        let named = CorporateKey::from_pem(&sec1_of(&one, None)).unwrap();
+        let unnamed = CorporateKey::from_pem(&sec1_with(&one, false, None)).unwrap();
+        assert_eq!(named.key_id(), unnamed.key_id());
+        let own = CorporateKey::from_pem(SEC1).unwrap().public_point();
+        let v2 = CorporateKey::from_pem(&pkcs8_v2_with(&own)).unwrap();
+        assert_eq!(v2.key_id().as_str(), GO_KEY_ID);
+    }
+
+    #[test]
+    fn debug_shows_only_the_key_id() {
+        let key = CorporateKey::from_pem(SEC1).unwrap();
+        let debug = format!("{key:?}");
+        assert_eq!(debug, format!("CorporateKey {{ key_id: {GO_KEY_ID:?} }}"));
+    }
+
+    #[test]
+    fn wrong_keys_are_refused_with_the_reason() {
+        let err = |pem: &str| CorporateKey::from_pem(pem).unwrap_err();
+        assert!(matches!(err(P256), KeyError::WrongCurve));
+        assert!(matches!(err(GO_PUBLIC_PEM), KeyError::NotFound));
+        assert!(matches!(err("not a key"), KeyError::NotFound));
+        assert!(matches!(
+            err(
+                "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n"
+            ),
+            KeyError::Encrypted
+        ));
+        assert!(matches!(
+            err(
+                "-----BEGIN EC PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\nAAAA\n-----END EC PRIVATE KEY-----\n"
+            ),
+            KeyError::Encrypted
+        ));
+        assert!(matches!(
+            err("-----BEGIN EC PRIVATE KEY-----\n!!!!\n-----END EC PRIVATE KEY-----\n"),
+            KeyError::Malformed
+        ));
+        assert!(matches!(
+            err("-----BEGIN EC PRIVATE KEY-----\nAAAA\n"),
+            KeyError::Malformed
+        ));
+        // Zero, and the group order itself, are not keys (go-audit C3: Go takes 0).
+        assert!(matches!(
+            err(&sec1_of(&[0; 32], None)),
+            KeyError::InvalidScalar
+        ));
+        let order = hex("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
+        assert!(matches!(
+            err(&sec1_of(&order, None)),
+            KeyError::InvalidScalar
+        ));
+        // A stored public key of another key.
+        let other = CorporateKey::from_pem(WITH_PARAMS).unwrap().public_point();
+        let mut one = [0u8; 32];
+        one[31] = 1;
+        let mismatch = err(&sec1_of(&one, Some(&other)));
+        assert!(
+            matches!(mismatch, KeyError::PublicKeyMismatch),
+            "{mismatch:?}"
+        );
+        // The same scalar without a stored public key is fine.
+        assert!(CorporateKey::from_pem(&sec1_of(&one, None)).is_ok());
+        // Two private keys in one text: refused, not guessed.
+        assert!(matches!(
+            err(&format!("{SEC1}{PKCS8}")),
+            KeyError::Ambiguous
+        ));
+        assert!(matches!(
+            err(&format!("{SEC1}{WITH_PARAMS}")),
+            KeyError::Ambiguous
+        ));
+        // A PKCS#8 v2 key whose outer public key is another key's.
+        assert!(matches!(
+            err(&pkcs8_v2_with(&other)),
+            KeyError::PublicKeyMismatch
+        ));
+        let messages = [
+            err(P256).to_string(),
+            err(&sec1_of(&one, Some(&other))).to_string(),
+        ];
+        assert!(messages.iter().all(|m| !m.contains("MHQ")), "{messages:?}");
+    }
+
+    #[test]
+    fn a_missing_file_is_an_io_error() {
+        let err = CorporateKey::from_pem_file("/nonexistent/monobank/key.pem").unwrap_err();
+        assert!(matches!(err, KeyError::Io(_)));
+    }
+
+    #[test]
+    fn signatures_verify_with_the_public_key() {
+        use k256::ecdsa::VerifyingKey;
+        use k256::ecdsa::signature::Verifier as _;
+        let key = CorporateKey::from_pem(SEC1).unwrap();
+        let sign = key.sign(b"1797499417/personal/corp/settings");
+        let der = STANDARD.decode(sign).unwrap();
+        let signature = Signature::from_der(&der).unwrap();
+        VerifyingKey::from(&key.public_key())
+            .verify(b"1797499417/personal/corp/settings", &signature)
+            .unwrap();
+    }
+
+    pub(crate) fn hex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+}

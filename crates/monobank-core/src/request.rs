@@ -295,12 +295,37 @@ fn fill_route(route: &'static str, params: &[(&'static str, String)]) -> Result<
     Ok(out)
 }
 
-/// Percent-encodes everything but the unreserved characters of RFC 3986, so a value
-/// cannot add path segments, a query or a fragment.
+/// Percent-encodes what a path segment may not hold as it is (RFC 3986 `pchar`): `/`,
+/// `?`, `#`, `%`, space, other ASCII outside `pchar`, controls and non-ASCII, so a value
+/// cannot add path segments, a query or a fragment. The rest (unreserved, the
+/// sub-delims `! $ & ' ( ) * + , ; =`, and `:` `@`) stays as it is, so for such values
+/// the path sent and the decoded path are the same string. That matters for corporate
+/// signatures: the spec says the actual path is signed, go-monobank-sdk signs the
+/// decoded one, and which form the bank checks is not known.
 fn encode_segment(value: &str, out: &mut String) {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     for &b in value.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+        if b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'-' | b'.'
+                    | b'_'
+                    | b'~'
+                    | b'!'
+                    | b'$'
+                    | b'&'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b'*'
+                    | b'+'
+                    | b','
+                    | b';'
+                    | b'='
+                    | b':'
+                    | b'@'
+            )
+        {
             out.push(char::from(b));
         } else {
             out.push('%');
@@ -339,6 +364,34 @@ mod tests {
             .target(&base("http://h"))
             .unwrap();
         assert_eq!(t.path, "/x/%D0%84");
+    }
+
+    #[test]
+    fn keeps_pchar_and_encodes_the_rest() {
+        let path = |value: &str| {
+            ApiRequest::get("/x/{id}")
+                .param("id", value)
+                .target(&base("https://h"))
+                .unwrap()
+        };
+        // Sub-delims, `:` and `@` are sent as they are, and the URL keeps them too.
+        let kept = "aZ09-._~!$&'()*+,;=:@";
+        let t = path(kept);
+        assert_eq!(t.path, format!("/x/{kept}"));
+        assert_eq!(t.url.path(), t.path);
+        for (value, sent) in [
+            ("a/b", "a%2Fb"),
+            ("a?b", "a%3Fb"),
+            ("a#b", "a%23b"),
+            ("a%b", "a%25b"),
+            ("a b", "a%20b"),
+            ("a\"b<>`{}|\\^[]", "a%22b%3C%3E%60%7B%7D%7C%5C%5E%5B%5D"),
+            ("a\u{7f}\n", "a%7F%0A"),
+        ] {
+            let t = path(value);
+            assert_eq!(t.path, format!("/x/{sent}"), "{value:?}");
+            assert_eq!(t.url.path(), t.path, "{value:?}");
+        }
     }
 
     #[test]

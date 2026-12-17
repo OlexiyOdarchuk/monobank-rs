@@ -1,0 +1,347 @@
+//! Asking a client for access, and what the bank says about it.
+
+use std::fmt;
+
+use jiff::Timestamp;
+use monobank_core::Result;
+use monobank_personal::SendId;
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::check::{self, invalid};
+use crate::permission::{Permission, Permissions};
+use crate::redact::UrlOrigin;
+
+monobank_core::id_type! {
+    #[no_debug]
+    /// A client's access request (`tokenRequestId`), sent as `X-Request-Id` with every
+    /// call for that client's data.
+    ///
+    /// Keep it with the client's record: it is how the company reads their data for
+    /// 90 days. On its own it reads nothing (each request is signed with the company's
+    /// key), but it names one person's grant, so `Debug` shows only its last 4
+    /// characters.
+    ///
+    /// The client's calls refuse an id with spaces at its ends or control characters
+    /// before sending ([`Error::InvalidRequest`](crate::Error::InvalidRequest)): the
+    /// bank trims the header, so the signature would not match.
+    #[doc(alias = "tokenRequestId")]
+    #[doc(alias = "X-Request-Id")]
+    pub struct RequestId;
+}
+
+impl fmt::Debug for RequestId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.as_str().chars().count();
+        if count <= 8 {
+            return f.write_str("RequestId(***)");
+        }
+        let tail: String = self.as_str().chars().skip(count - 4).collect();
+        write!(f, "RequestId(***{tail})")
+    }
+}
+
+/// What [`Client::request_access`](crate::Client::request_access) asks the client
+/// for (`POST /personal/auth/request`).
+///
+/// [`AccessRequest::new`] asks for every permission the company has (no
+/// `X-Permissions` header, as the spec allows); [`permissions`](Self::permissions)
+/// narrows it. Checked before sending, as the bank would refuse:
+///
+/// - the permissions are not empty, and [`Permission::Other`]`('i')` is alone (the
+///   spec: `i` cannot be combined with others);
+/// - [`Permission::Jars`] needs [`send_ids`](Self::send_ids), and send ids need
+///   [`Permission::Jars`]; each is `jar/...` and given once;
+/// - the [`callback`](Self::callback) URL is `https` (plain `http` only to this
+///   machine), with a host, without user name, password or fragment.
+///
+/// ```
+/// use monobank_corporate::{AccessRequest, Permission};
+///
+/// let request = AccessRequest::new()
+///     .permissions([Permission::Name, Permission::PersonalAccounts])
+///     .callback("https://example.com/monobank/access");
+/// # let _ = request;
+/// ```
+#[derive(Clone, Default)]
+#[must_use]
+#[doc(alias = "CreateRequestParams")]
+pub struct AccessRequest {
+    pub(crate) permissions: Option<Permissions>,
+    pub(crate) callback: Option<String>,
+    pub(crate) send_ids: Vec<SendId>,
+    pub(crate) use_deeplink: Option<bool>,
+}
+
+impl fmt::Debug for AccessRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccessRequest")
+            .field("permissions", &self.permissions)
+            .field("callback", &self.callback.as_deref().map(UrlOrigin))
+            .field("send_ids", &self.send_ids)
+            .field("use_deeplink", &self.use_deeplink)
+            .finish()
+    }
+}
+
+impl AccessRequest {
+    /// A request for all the permissions of the company
+    /// ([`Settings::permission`](crate::Settings::permission)).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Asks only for these permissions (`X-Permissions`). They must be among the
+    /// company's.
+    #[doc(alias = "X-Permissions")]
+    pub fn permissions(mut self, permissions: impl Into<Permissions>) -> Self {
+        self.permissions = Some(permissions.into());
+        self
+    }
+
+    /// The URL the bank calls with a `GET` carrying the `X-Request-Id` header once the
+    /// client confirms (`X-Callback`). The client is not sent there.
+    ///
+    /// The spec says nothing of a signature on this call, so anyone who learns the URL
+    /// can call it: take it as a hint and confirm with
+    /// [`Client::access_status`](crate::Client::access_status).
+    #[doc(alias = "X-Callback")]
+    pub fn callback(mut self, url: impl Into<String>) -> Self {
+        self.callback = Some(url.into());
+        self
+    }
+
+    /// The client's jars to ask for with [`Permission::Jars`] (`sendIds`): the part
+    /// `jar/XXXXXXXXXX` of each jar's link `https://send.monobank.ua/jar/XXXXXXXXXX`,
+    /// which the client gives you. All of one person.
+    #[doc(alias = "sendIds")]
+    pub fn send_ids(mut self, ids: impl IntoIterator<Item = SendId>) -> Self {
+        self.send_ids = ids.into_iter().collect();
+        self
+    }
+
+    /// `false` stops the bank from taking the client back to the company's app by its
+    /// deeplink after they confirm or decline (`X-Use-Deeplink: false`). The deeplinks
+    /// are set up per key by the bank, on request.
+    #[doc(alias = "X-Use-Deeplink")]
+    pub fn use_deeplink(mut self, use_deeplink: bool) -> Self {
+        self.use_deeplink = Some(use_deeplink);
+        self
+    }
+
+    /// What the bank would refuse with 400, or what makes no request at all.
+    pub(crate) fn check(&self) -> Result<()> {
+        if let Some(permissions) = &self.permissions {
+            if permissions.is_empty() {
+                return Err(invalid(
+                    "the permission set is empty; AccessRequest::new() without permissions \
+                     asks for all of the company's",
+                ));
+            }
+            if permissions
+                .iter()
+                .any(|p| !p.letter().is_ascii_alphabetic())
+            {
+                return Err(invalid("a permission must be an ASCII letter"));
+            }
+            if permissions.contains(Permission::Other('i')) && permissions.len() > 1 {
+                return Err(invalid("permission 'i' cannot be combined with others"));
+            }
+            let jars = permissions.contains(Permission::Jars);
+            if jars && self.send_ids.is_empty() {
+                return Err(invalid(
+                    "permission 'j' needs the sendIds of the client's jars",
+                ));
+            }
+            if !jars && !self.send_ids.is_empty() {
+                return Err(invalid("sendIds need permission 'j'"));
+            }
+        }
+        for (i, id) in self.send_ids.iter().enumerate() {
+            let rest = id.as_str().strip_prefix("jar/").unwrap_or_default();
+            if rest.is_empty() || rest.contains('/') {
+                return Err(invalid("a sendId must look like jar/XXXXXXXXXX"));
+            }
+            if self.send_ids.iter().take(i).any(|other| other == id) {
+                return Err(invalid("a sendId is given twice"));
+            }
+        }
+        if let Some(callback) = &self.callback {
+            check::url(callback, "the callback URL")?;
+        }
+        Ok(())
+    }
+
+    /// The body: `{"sendIds": [...]}`, or none.
+    pub(crate) fn body(&self) -> Option<AccessBody<'_>> {
+        (!self.send_ids.is_empty()).then_some(AccessBody {
+            send_ids: &self.send_ids,
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AccessBody<'a> {
+    send_ids: &'a [SendId],
+}
+
+/// A new access request (`TokenRequest`): show [`accept_url`](Self::accept_url) to
+/// the client, keep [`request_id`](Self::request_id).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "TokenRequest")]
+pub struct AccessRequestCreated {
+    /// The request's id (`tokenRequestId`): `X-Request-Id` of every call for this
+    /// client.
+    #[serde(rename = "tokenRequestId")]
+    pub request_id: RequestId,
+    /// The link the client opens on their phone, or scans as a QR code with the
+    /// phone's camera (`acceptUrl`); the bank's app asks them to confirm. On iOS a
+    /// third-party scanner may open it in the browser instead of the app.
+    pub accept_url: String,
+}
+
+impl fmt::Debug for AccessRequestCreated {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccessRequestCreated")
+            .field("request_id", &self.request_id)
+            .field("accept_url", &UrlOrigin(&self.accept_url))
+            .finish()
+    }
+}
+
+/// Where an access request stands, from
+/// [`Client::access_status`](crate::Client::access_status).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AuthStatus {
+    /// The client has not confirmed yet (HTTP 401 `X-Request-Id unauthorized`). A
+    /// request not confirmed within 24 hours is deleted: then the call fails with 404
+    /// ([`AccessDenied::NotFound`](crate::AccessDenied::NotFound)).
+    Pending,
+    /// The client confirmed: the company may read their data.
+    Granted(Grant),
+}
+
+impl AuthStatus {
+    /// Whether the client confirmed.
+    #[must_use]
+    pub fn is_granted(&self) -> bool {
+        matches!(self, Self::Granted(_))
+    }
+}
+
+/// A confirmed access (`RequestStatus`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "RequestStatus")]
+pub struct Grant {
+    /// When the access ends (`validUntil`); `None` for an access without an end, or a
+    /// time the SDK could not read (the spec: RFC 3339). A confirmed access lasts 90
+    /// days; a day before the end the bank offers the client to prolong it.
+    #[serde(
+        default,
+        deserialize_with = "lenient_time",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub valid_until: Option<Timestamp>,
+    /// Whether the bank has offered the client to prolong it (`prolongStatus`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prolong_status: Option<ProlongStatus>,
+}
+
+monobank_core::string_enum! {
+    /// Whether the client was offered to prolong the access (`prolongStatus`).
+    pub enum ProlongStatus {
+        /// The offer was sent; the client has not answered yet.
+        WaitDecision = "waitDecision",
+    }
+}
+
+/// An RFC 3339 time, or `None` for a missing, empty or unreadable one: one odd value
+/// does not fail the whole answer.
+pub(crate) fn lenient_time<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Timestamp>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.and_then(|text| text.parse().ok()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn jar(id: &str) -> SendId {
+        SendId::new(id)
+    }
+
+    #[test]
+    fn checks_what_the_bank_refuses() {
+        let ok = |r: AccessRequest| r.check().is_ok();
+        assert!(ok(AccessRequest::new()));
+        assert!(ok(
+            AccessRequest::new().permissions(Permissions::from_letters("psf"))
+        ));
+        assert!(ok(AccessRequest::new()
+            .permissions([Permission::Jars])
+            .send_ids([jar("jar/9FbwRMoYJt")])));
+        assert!(!ok(AccessRequest::new().permissions(Permissions::new())));
+        assert!(!ok(
+            AccessRequest::new().permissions(Permissions::from_letters("is"))
+        ));
+        assert!(ok(
+            AccessRequest::new().permissions(Permissions::from_letters("i"))
+        ));
+        assert!(!ok(
+            AccessRequest::new().permissions(Permissions::from_letters("p\n"))
+        ));
+        assert!(!ok(
+            AccessRequest::new().permissions(Permissions::from_letters("p1"))
+        ));
+        assert!(!ok(AccessRequest::new().permissions([Permission::Jars])));
+        assert!(!ok(AccessRequest::new()
+            .permissions([Permission::Name])
+            .send_ids([jar("jar/9FbwRMoYJt")])));
+        for bad in ["9FbwRMoYJt", "jar/", "jar/a/b"] {
+            assert!(
+                !ok(AccessRequest::new()
+                    .permissions([Permission::Jars])
+                    .send_ids([jar(bad)])),
+                "{bad}"
+            );
+        }
+        assert!(!ok(AccessRequest::new()
+            .permissions([Permission::Jars])
+            .send_ids([jar("jar/a"), jar("jar/a")])));
+        assert!(!ok(AccessRequest::new().callback("http://example.com/cb")));
+        assert!(!ok(AccessRequest::new().callback("https:")));
+        assert!(ok(AccessRequest::new().callback("https://example.com/cb")));
+    }
+
+    #[test]
+    fn debug_hides_the_callback_path_and_most_of_the_id() {
+        let request = AccessRequest::new().callback("https://example.com/s3cret");
+        assert!(!format!("{request:?}").contains("s3cret"));
+        let id = RequestId::new("uLkwh3NzFAfEkj7urj5C7AU_");
+        assert_eq!(format!("{id:?}"), "RequestId(***7AU_)");
+        assert_eq!(format!("{:?}", RequestId::new("short")), "RequestId(***)");
+    }
+
+    #[test]
+    fn grant_reads_the_spec_example_and_an_empty_object() {
+        let grant: Grant = serde_json::from_str(
+            r#"{"prolongStatus":"waitDecision","validUntil":"2027-01-31T10:00:00Z"}"#,
+        )
+        .unwrap();
+        assert_eq!(grant.prolong_status, Some(ProlongStatus::WaitDecision));
+        assert_eq!(
+            grant.valid_until,
+            Some("2027-01-31T10:00:00Z".parse().unwrap())
+        );
+        let forever: Grant = serde_json::from_str("{}").unwrap();
+        assert_eq!(forever, Grant::default());
+        let odd: Grant = serde_json::from_str(r#"{"validUntil":"31.01.2027"}"#).unwrap();
+        assert_eq!(odd.valid_until, None);
+    }
+}

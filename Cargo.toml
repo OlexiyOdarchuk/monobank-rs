@@ -48,6 +48,7 @@ getrandom = "0.4"
 k256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "std"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "std"] }
 sha1 = "0.11"
+sec1 = { version = "0.8", default-features = false, features = ["der", "std"] }
 sha2 = "0.11"
 hmac = "0.13"
 axum = { version = "0.8", default-features = false }

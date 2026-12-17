@@ -5,6 +5,7 @@
 //! | Feature | Module | API |
 //! |---|---|---|
 //! | `personal` (default) | [`personal`] | Personal Open API: rates, jars, client info, statements, webhooks |
+//! | `corporate` | [`corporate`] | Providers API: clients' data with their consent, signed with the company's key; monoКЕП |
 //! | `acquiring` | [`acquiring`] | Internet acquiring: invoices, refunds, wallets, subscriptions, QR, POS, webhooks |
 //! | `installment` | [`installment`] | Покупка частинами: installment orders, QR carts, guarantee letters, signed callbacks |
 //! | `business` | [`business`] | corp-api for companies: accounts, statements, payments, salary, payslips |
@@ -98,6 +99,25 @@ pub use monobank_core::webhook;
 /// with a personal token client info, statements and webhooks.
 #[cfg(feature = "personal")]
 pub use monobank_personal as personal;
+
+/// Providers API (`api.monobank.ua`, corporate): with a client's consent, a company
+/// reads the client's accounts and statements and asks them to sign documents with
+/// monoКЕП. Every request is signed with the company's secp256k1 key.
+///
+/// ```no_run
+/// use monobank::corporate::{AccessRequest, Client, CorporateKey, Permission};
+///
+/// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+/// let client = Client::new(CorporateKey::from_pem_file("private.pem")?);
+/// let access = client
+///     .request_access(&AccessRequest::new().permissions([Permission::PersonalAccounts]))
+///     .await?;
+/// println!("show the client {}", access.accept_url);
+/// # Ok(())
+/// # }
+/// ```
+#[cfg(feature = "corporate")]
+pub use monobank_corporate as corporate;
 
 /// Internet acquiring (`api.monobank.ua/api/merchant`): invoices, holds, refunds, saved
 /// cards, subscriptions, QR and POS terminals.
