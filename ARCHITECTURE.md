@@ -88,7 +88,8 @@ Rules:
   every API crate). Everything else needs serde anyway.
 - The facade has a feature per API (`personal`, `corporate`, `business`, `acquiring`,
   `installment`, `openbanking`), `axum` for webhook handlers, `rustls` (default) or
-  `native-tls`. Default features: `personal` + `rustls`. Users write
+  `native-tls`, and `reqwest-0_13` (see "Public dependencies"). Default features:
+  `personal` + `rustls`. Users write
   `cargo add monobank --features acquiring` and `use monobank::acquiring::Client`.
   The facade is wired from the start (2026-12-16): a crate's own pull request adds its
   feature and re-export to `crates/monobank/` (and its `rustls`/`native-tls`/`axum`
@@ -111,19 +112,19 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 
 | Dependency | Why |
 |---|---|
-| `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler on the build machine (CMake only for special builds such as FIPS). |
+| `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. Only `monobank-core` depends on it (the personal webhook relay reaches it through core's hidden path), and no reqwest type is public unless the user turns on `reqwest-0_13` (see "Public dependencies"). The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler on the build machine (CMake only for special builds such as FIPS). |
 | `tokio` (`time`, `sync`) | Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"). |
 | `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). `monobank-business` turns it on too: corp-api sends balances as decimal JSON numbers, and reading their text keeps every digit, where `f64` would not. |
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. |
 | `thiserror` 2 | Error enums. |
-| `http` 1 | `HeaderMap`/`StatusCode` in framework-agnostic webhook APIs. |
+| `http` 1 | `Method`, `StatusCode`, `HeaderMap`: in errors, responses and the framework-agnostic webhook APIs. reqwest uses the same types, so nothing is converted. |
 | `futures-util` | `Stream` for paginators. |
 | `tracing` | One span per request; no tokens or bodies at any level. |
 | `k256` | secp256k1: corporate request signing, personal webhook verification. |
 | `p256` | P-256: acquiring webhook verification. |
 | `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate), installment HMAC with constant-time compare. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM. |
-| `url` | `Url` and its `Host` (loopback check of base URLs); reqwest is built on it, so it costs nothing. |
+| `url` | `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | Randomness for UUIDs, jitter and webhook claim tokens (`ClaimToken::random`) (already in the tree through the crypto crates). Corporate signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the corporate key's SEC1 structure, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` 0.4 (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
@@ -152,6 +153,36 @@ as is. Written by hand: UUID v4 (corp-api recommends v4 for `Idempotency-Key`), 
 backoff with jitter, interval rate limiter, bounded dedup set, string-or-number serde
 helpers, the redacting `Secret` type.
 
+## Public dependencies
+
+A type of another crate in a public signature makes that crate's version part of ours:
+its breaking release would be ours too. So the public API names only crates that are
+1.x (or as stable), decided by the maintainer on 2026-12-17 (#72):
+
+| Crate | Where it is public | Why it may be |
+|---|---|---|
+| `http` 1 | `Method`, `StatusCode`, `HeaderMap` in errors, responses and webhook receivers | The common vocabulary of Rust HTTP; 1.x since 2023. |
+| `bytes` 1 | `Bytes` of the installment PDF documents | 1.x; what HTTP bodies are made of. |
+| `serde` 1, `serde_json` 1 | `Serialize`/`Deserialize` of the models, `Value` in a few | 1.x; users interoperate with serde anyway. |
+| `jiff` 1 | `Timestamp`, `civil::Date` | 1.x; time in the API. |
+| `futures-core` 0.3 | `Stream` of the paginators | 0.x, but the ecosystem's stream trait, unchanged since 2019; there is no 1.x to use instead. |
+| `axum` 0.8 | `Router`, `IntoResponse`, only with the `axum` feature | Opt-in; the feature is what the user asks for. |
+| `k256` 0.14 | `PublicKey` of the personal webhook key and the corporate signing key | 0.x and public today; whether to hide it before 1.0 is open. |
+
+reqwest is 0.x, so it is not public: `Error::Transport` holds `TransportError` (opaque,
+`#[non_exhaustive]`, with `is_timeout`, `is_connect`, `is_request`, `is_body`; reqwest's
+error only as `source()`), and the client builders take timeouts, a proxy URL and PEM
+roots, not reqwest types. The feature `reqwest-0_13` adds `configure_reqwest_0_13` to
+every builder: a closure over reqwest 0.13's `ClientBuilder`. A later reqwest gets a
+feature of its own (`reqwest-0_14`), so upgrading reqwest is not a breaking change of
+the SDK. The same shape fits the blocking (ureq) and device transports of
+`plans/embedded-and-blocking.md`: their failures become a `TransportError` too.
+
+`scripts/public-deps.py` checks it: it builds rustdoc's JSON of every crate with all
+features but the `reqwest-*` ones (nightly), reads every path the public items name,
+and fails on a crate outside its list; the `public-deps` CI job runs it. Hidden items
+(`#[doc(hidden)]`, the glue between our crates) are not public API and are not read.
+
 ## monobank-core
 
 ### Clients
@@ -162,7 +193,9 @@ connection pool per client and its clones.
 ```rust
 let client = monobank::personal::Client::new(token);            // defaults
 let client = monobank::personal::Client::builder(token)
-    .http_client(my_reqwest_client)        // proxies, timeouts, own TLS
+    .timeout(Duration::from_secs(20))      // default 60 s; connect_timeout: 10 s
+    .proxy("http://proxy.internal:3128")   // else the environment's HTTPS_PROXY etc.
+    .root_certificate(pem)                 // extra trusted CA, PEM
     .base_url("http://127.0.0.1:9000")     // tests; plain http only for loopback
     .retry(RetryPolicy::default())
     .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
@@ -176,17 +209,23 @@ again. Anything else `new` could reject (a token a header cannot carry) is likew
 call's `Error::InvalidRequest`. `builder()...build()` returns `Result` only for what the
 user configured explicitly (an invalid or insecure base URL). Setters never fail:
 `base_url` stores the text and `build` checks it, as in reqwest, so a builder chain has
-one `?` (maintainer, 2026-12-16). No runtime is needed to
-make a client. To get a TLS start-up failure when the app starts, not on the first call,
-build the `reqwest::Client` yourself and pass it with `Client::builder(token)
-.http_client(..)`: then nothing is lazy, and the client can share a connection pool with
-the rest of the app.
+one `?` (maintainer, 2026-12-16); `build` also parses the proxy URL and the roots. No
+runtime is needed to make a client.
+
+With the `reqwest-0_13` feature, `configure_reqwest_0_13(|b| ..)` adjusts the reqwest
+client for what the builder does not offer. The SDK applies its own settings first
+(timeouts, TLS backend, proxy, roots, Open Banking's identity), then the closure, then
+turns redirects off: a redirect would carry the credential headers (`X-Token`,
+`X-Sign`, `PSU-*`...) to another host. It takes a builder rather than a finished client
+for that reason. With it the client is built by `build`, so a TLS start-up failure
+shows up when the app starts (`Error::Transport`). Whatever the client, the transport
+refuses an answer whose URL is not the request's (`TransportError`, not read, not
+repeated).
 
 ```rust
-let http = reqwest::Client::builder()
-    .redirect(reqwest::redirect::Policy::none())
-    .build()?;                                  // fails here, at start-up
-let client = monobank::personal::Client::builder(token).http_client(http).build()?;
+let client = monobank::personal::Client::builder(token)
+    .configure_reqwest_0_13(|http| http.pool_max_idle_per_host(4))
+    .build()?;                                  // the client is built here
 ```
 
 Internally every API crate calls one transport. A request is built from the route, the
@@ -205,12 +244,15 @@ transport.execute::<T>(request, &authorizer).await      // -> ApiResponse { stat
 transport.execute_bytes(request, &authorizer).await     // PDFs
 ```
 
-The `Client::builder` of each crate holds a `TransportBuilder` and gets `http_client`,
-`base_url`, `allow_insecure_base_url`, `retry` and `rate_limiter` from the
-`transport_builder_methods!` macro; its `new` uses the infallible `Transport::new`. A
-crate that needs more of the HTTP client uses `TransportBuilder::configure_default_client` (an `Fn`,
-run at the lazy build and again after a failed one), which keeps the timeouts, the TLS
-backend and redirects off. Open Banking's mTLS identity goes through
+The `Client::builder` of each crate holds a `TransportBuilder` and gets `base_url`,
+`allow_insecure_base_url`, `retry`, `rate_limiter`, `timeout`, `connect_timeout`,
+`proxy`, `root_certificate` (and `configure_reqwest_0_13` with the feature) from the
+`transport_builder_methods!` macro; its `new` uses the infallible `Transport::new`.
+Whether that last method exists is decided by `monobank-core`'s feature (the macro calls
+a helper macro of core defined per feature), not by the API crate's, which only passes
+the feature on. Inside core, settings of the HTTP client are `Fn` adjustments of
+reqwest's builder, run at the lazy build and again after a failed one; redirects are
+turned off after all of them. Open Banking's mTLS identity goes through
 `TransportBuilder::client_identity` and `root_certificate`, which build the
 `reqwest::Identity` and roots in `monobank-core`, where the features are known after
 unification. Whenever `rustls` is compiled in, the client with an identity uses rustls
@@ -255,7 +297,7 @@ One error type for the whole family, re-exported by each crate as `monobank_x::E
 #[non_exhaustive]
 pub enum Error {
     Api(ApiError),               // the bank answered with an unexpected status
-    Transport(reqwest::Error),   // connect, TLS, timeout
+    Transport(TransportError),   // connect, TLS, timeout, broken answer (opaque)
     Decode(DecodeError),         // success status, body of another shape
     ResponseTooLarge(ResponseTooLarge), // answer past the size limit; rest not read
     InvalidRequest(InvalidRequest), // rejected locally before sending
@@ -271,7 +313,9 @@ pub enum Error {
 path (filled in, no query; only through `path()`, as ids can identify a person), `description`
 (`errorDescription` / `errText` / `message`), `code` (`errorCode` / `errCode`),
 `trace_id` (the `Trace-Id` header; installment sends it), `retry_after`, and the raw body
-truncated to 4 KiB. Open Banking's spec (`2026.11.10`) sends `apiClientMessages`
+truncated to 4 KiB. `Display` shows `description` and `code` with control characters
+and invisible reordering marks escaped (`\n`, `\u{202e}`), so the bank's text stays one
+log line; the accessors return it as sent. Open Banking's spec (`2026.11.10`) sends `apiClientMessages`
 (`category`, `code`, `text`), not the Berlin Group `tppMessages`; both are read (first
 message). Helpers: `is_unauthorized()`, `is_forbidden()`, `is_not_found()`,
 `is_rate_limited()` (429, or code `TMR`), `is_edge_block()` (AWS edge 403 with an HTML
@@ -315,7 +359,8 @@ size, and the limit also counts what a user's HTTP client decompresses.
 ### Retries and rate limits
 
 - Retried: transport errors before a response, 429, 500, 502, 503, 504. Never 4xx
-  otherwise.
+  otherwise. A connection that breaks while the body is read is not retried
+  (`TransportError::is_body`): the host has the request.
 - Only when safe: GET/HEAD, or a request with an `Idempotency-Key`, or one marked
   idempotent by its crate. A POST without a key is not retried: a 502 can come after the
   bank already did the work. Nor is a DELETE, unless its crate opts in per endpoint
@@ -532,8 +577,8 @@ route" error means unmounted.
 - No `unsafe` (`#![forbid(unsafe_code)]` in every crate).
 - Logs: no tokens, no bodies, no query strings, no personal data. One span per call,
   `monobank.request`, with the method, the route template (no ids), status and attempt;
-  a `debug` event per retry. The `reqwest::Error` inside `Error::Transport` has its URL
-  removed.
+  a `debug` event per retry. The HTTP library's error inside `TransportError` has its
+  URL removed; `Display` and `Debug` of `TransportError` never show a URL.
 
 ### Money and time
 
@@ -571,8 +616,8 @@ route" error means unmounted.
   `/bank/jar`'s `jarId` is the short id of the share link; `send.monobank.ua` sends the
   long id as `extJarId` and the currency as text (`"980"`), and some errors with
   HTTP 200 (read as `ApiError` with status 200). `JarClient` holds two transports
-  made from one `TransportBuilder`: the clone shares the rate limiter and a client
-  given with `http_client`; without one, each transport builds its own HTTP client.
+  made from one `TransportBuilder`: the clone shares the rate limiter; each transport
+  builds its own HTTP client (two hosts, two pools).
   Jar calls give the jar's id as the limiter key. `/bank/jar` answered 429 `TMR` once
   on 2026-12-16, after two other `/bank/jar` calls about 12 minutes earlier (one for
   another id); its real limit is not measured yet.
