@@ -331,7 +331,12 @@ Size limit, signature, duplicates, as the receiver already does. The bank's vali
 With relaying on, the ingress also refuses events whose `statementItem.time` is older
 than `max_event_age` (default 24 h) with `200` and no processing, so a key holder cannot
 replay an old signed event after the deduper has forgotten it. The deduper must keep
-keys at least that long; with a relay, a persistent deduper is recommended.
+keys at least that long; with a relay, a persistent deduper is recommended. With core's
+lease-based `Deduper` (#61) that is the deduper's window for confirmed keys: a
+persistent one sets the record of a confirmed key to expire after 24 h or more (Redis
+`SET key done EX 86400`), while claims keep their short lease (`SET key <token> NX
+PX <lease>`, 1 to 59 s) and are released only by their own token. `MemoryDeduper` is
+bounded by count, not time.
 
 ### Relaying
 
@@ -339,11 +344,12 @@ For each new verified event: for every target whose effective filter matches, qu
 delivery; then the user's own handler runs, as without a relay. The bank's answer never
 waits for targets.
 
-If the user's handler fails (`500`; the receiver forgets the dedup key so the bank's
+If the user's handler fails (`500`; the receiver releases the dedup key so the bank's
 redelivery is processed), the redelivery must not be relayed again: the relay keeps its
 own bounded record of relayed event keys (same key as the dedup key, `account|id` in
 Rust, kept
-`max_event_age`). This applies to `handle` and to `receive` + `forget` alike.
+`max_event_age`). This applies to `handle` and to `receive` + `Pending::release`
+alike.
 
 ### Targets that keep failing
 

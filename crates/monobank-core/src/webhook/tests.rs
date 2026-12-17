@@ -267,6 +267,7 @@ fn statuses() {
             WebhookError::TooLarge { limit: 1 },
             StatusCode::PAYLOAD_TOO_LARGE,
         ),
+        (WebhookError::InProgress, StatusCode::SERVICE_UNAVAILABLE),
         (
             WebhookError::Deduper(Error::Deduper("redis down".into())),
             StatusCode::SERVICE_UNAVAILABLE,
@@ -329,6 +330,9 @@ fn blocks_are_send_sync_static() {
     fn check<T: Send + Sync + 'static>() {}
     check::<KeyCache<[u8; 65]>>();
     check::<MemoryDeduper>();
+    check::<Claim>();
+    check::<Pending<String>>();
+    check::<ClaimToken>();
     check::<Arc<dyn Deduper>>();
     check::<WebhookError>();
     check::<KeyUnavailable>();
@@ -343,6 +347,7 @@ fn into_response_has_the_status() {
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
+#[derive(Debug)]
 struct Event(Option<&'static str>);
 
 impl DedupKey for Event {
@@ -351,102 +356,507 @@ impl DedupKey for Event {
     }
 }
 
+const LEASE: Duration = DEFAULT_LEASE;
+
 /// A deduper whose store is down.
 struct Broken;
 
 impl Deduper for Broken {
-    fn first_seen<'a>(&'a self, _: &'a str) -> crate::BoxFuture<'a, crate::Result<bool>> {
+    fn claim<'a>(&'a self, _: &'a str, _: Duration) -> crate::BoxFuture<'a, crate::Result<Claim>> {
         Box::pin(async { Err(Error::Deduper("store down".into())) })
     }
 
-    fn forget<'a>(&'a self, _: &'a str) -> crate::BoxFuture<'a, crate::Result<()>> {
+    fn confirm<'a>(&'a self, _: &'a str) -> crate::BoxFuture<'a, crate::Result<()>> {
+        Box::pin(async { Err(Error::Deduper("store down".into())) })
+    }
+
+    fn release<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a ClaimToken,
+    ) -> crate::BoxFuture<'a, crate::Result<()>> {
         Box::pin(async { Err(Error::Deduper("store down".into())) })
     }
 }
 
-#[tokio::test]
-async fn a_failing_handler_forgets_so_the_redelivery_is_processed() {
-    let dedup = MemoryDeduper::new();
-    let runs = AtomicUsize::new(0);
-    let run = |fail: bool| {
-        let runs = &runs;
-        move |_: Event| async move {
+/// A deduper that claims, then cannot confirm or release.
+struct ClaimsOnly(MemoryDeduper);
+
+impl Deduper for ClaimsOnly {
+    fn claim<'a>(
+        &'a self,
+        key: &'a str,
+        lease: Duration,
+    ) -> crate::BoxFuture<'a, crate::Result<Claim>> {
+        self.0.claim(key, lease)
+    }
+
+    fn confirm<'a>(&'a self, key: &'a str) -> crate::BoxFuture<'a, crate::Result<()>> {
+        Box::pin(async move { Broken.confirm(key).await })
+    }
+
+    fn release<'a>(
+        &'a self,
+        key: &'a str,
+        token: &'a ClaimToken,
+    ) -> crate::BoxFuture<'a, crate::Result<()>> {
+        Box::pin(async move { Broken.release(key, token).await })
+    }
+}
+
+/// A handler that counts its runs and fails when told to.
+fn counting<'a>(runs: &'a AtomicUsize, fail: bool) -> impl FnOnce(Event) -> BoxResult<'a> + 'a {
+    move |_| {
+        Box::pin(async move {
             runs.fetch_add(1, Ordering::SeqCst);
             if fail { Err("database down") } else { Ok(()) }
-        }
-    };
+        })
+    }
+}
 
-    let err = handle_with(&dedup, Event(Some("tx1")), run(true))
+type BoxResult<'a> = std::pin::Pin<Box<dyn Future<Output = Result<(), &'static str>> + Send + 'a>>;
+
+#[tokio::test(start_paused = true)]
+async fn a_failing_handler_releases_so_the_redelivery_is_processed() {
+    let dedup = MemoryDeduper::new();
+    let runs = AtomicUsize::new(0);
+
+    let err = handle_with(&dedup, Event(Some("tx1")), LEASE, counting(&runs, true))
         .await
         .unwrap_err();
     assert_eq!(err.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(dedup.is_empty(), "the failed event was forgotten");
+    assert!(dedup.is_empty(), "the failed event was released");
 
     // The bank's redelivery runs the handler again, and now it works.
-    handle_with(&dedup, Event(Some("tx1")), run(false))
+    handle_with(&dedup, Event(Some("tx1")), LEASE, counting(&runs, false))
         .await
         .unwrap();
     assert_eq!(runs.load(Ordering::SeqCst), 2);
 
-    // A third delivery is a duplicate: answered Ok, the handler does not run.
-    handle_with(&dedup, Event(Some("tx1")), run(false))
+    // A third delivery is a duplicate: answered Ok, the handler does not run, also
+    // long after any lease.
+    tokio::time::advance(LEASE * 100).await;
+    handle_with(&dedup, Event(Some("tx1")), LEASE, counting(&runs, false))
         .await
         .unwrap();
     assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dropped_handler_is_run_again_by_the_redelivery_after_the_lease() {
+    let dedup = MemoryDeduper::new();
+    let runs = AtomicUsize::new(0);
+
+    // The bank hangs up after 5 s and the framework drops the request's future while
+    // the handler is still running.
+    let dropped = tokio::time::timeout(
+        Duration::from_secs(5),
+        handle_with(&dedup, Event(Some("tx1")), LEASE, |_| async {
+            runs.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<Result<(), &str>>().await
+        }),
+    )
+    .await;
+    assert!(dropped.is_err());
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    // Inside the lease the claim holds: 503, the handler does not run.
+    let err = handle_with(&dedup, Event(Some("tx1")), LEASE, counting(&runs, false))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, WebhookError::InProgress), "{err:?}");
+    assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+    // The bank's redelivery 60 s later: the lease ran out, the handler runs.
+    tokio::time::advance(Duration::from_secs(55)).await;
+    handle_with(&dedup, Event(Some("tx1")), LEASE, counting(&runs, false))
+        .await
+        .unwrap();
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+    let delivery = claim(&dedup, Event(Some("tx1")), LEASE).await.unwrap();
+    assert!(delivery.is_duplicate());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_concurrent_duplicate_gets_503_and_the_first_one_decides() {
+    for first_fails in [false, true] {
+        let dedup = Arc::new(MemoryDeduper::new());
+        let runs = Arc::new(AtomicUsize::new(0));
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let first = {
+            let dedup = Arc::clone(&dedup);
+            let runs = Arc::clone(&runs);
+            tokio::spawn(async move {
+                handle_with(&*dedup, Event(Some("tx1")), LEASE, |_| async move {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    let _ = finished.await;
+                    if first_fails {
+                        Err("database down")
+                    } else {
+                        Ok(())
+                    }
+                })
+                .await
+            })
+        };
+        // Let the first delivery claim the key and start its handler.
+        while runs.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+
+        let err = handle_with(&*dedup, Event(Some("tx1")), LEASE, counting(&runs, false))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, WebhookError::InProgress), "{err:?}");
+        assert!(matches!(
+            claim(&*dedup, Event(Some("tx1")), LEASE).await,
+            Err(WebhookError::InProgress)
+        ));
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "the duplicate did not run");
+
+        finish.send(()).unwrap();
+        assert_eq!(first.await.unwrap().is_err(), first_fails);
+
+        // The bank's next delivery: a duplicate after a success, run after a failure.
+        handle_with(&*dedup, Event(Some("tx1")), LEASE, counting(&runs, false))
+            .await
+            .unwrap();
+        let expected = if first_fails { 2 } else { 1 };
+        assert_eq!(runs.load(Ordering::SeqCst), expected);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_handler_that_outlives_its_lease_does_not_release_the_next_claim() {
+    let dedup = Arc::new(MemoryDeduper::new());
+    let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+    let slow = {
+        let dedup = Arc::clone(&dedup);
+        tokio::spawn(async move {
+            handle_with(&*dedup, Event(Some("tx1")), LEASE, |_| async move {
+                let _ = finished.await;
+                Err::<(), _>("too late anyway")
+            })
+            .await
+        })
+    };
+    tokio::task::yield_now().await;
+    tokio::time::advance(LEASE).await;
+
+    // The redelivery after the lease claims the key...
+    let pending = claim(&*dedup, Event(Some("tx1")), LEASE)
+        .await
+        .unwrap()
+        .into_new()
+        .unwrap();
+    // ...and the slow handler failing now releases only its own claim (by its token),
+    // which leaves the redelivery's alone.
+    finish.send(()).unwrap();
+    assert!(slow.await.unwrap().is_err());
+    assert!(matches!(
+        claim(&*dedup, Event(Some("tx1")), LEASE).await,
+        Err(WebhookError::InProgress)
+    ));
+    pending.confirm().await;
+    assert!(
+        claim(&*dedup, Event(Some("tx1")), LEASE)
+            .await
+            .unwrap()
+            .is_duplicate()
+    );
 }
 
 #[tokio::test]
 async fn an_event_without_a_key_always_runs() {
     let dedup = MemoryDeduper::new();
     let runs = AtomicUsize::new(0);
-    for _ in 0..2 {
-        handle_with(&dedup, Event(None), |_| async {
-            runs.fetch_add(1, Ordering::SeqCst);
-            Ok::<_, std::convert::Infallible>(())
-        })
-        .await
-        .unwrap();
+    for fail in [false, true, false] {
+        let _ = handle_with(&dedup, Event(None), LEASE, counting(&runs, fail)).await;
     }
-    assert_eq!(runs.load(Ordering::SeqCst), 2);
+    assert_eq!(runs.load(Ordering::SeqCst), 3);
     assert!(dedup.is_empty());
 }
 
 #[tokio::test]
 async fn a_broken_deduper_does_not_run_the_handler() {
-    let err = handle_with(&Broken, Event(Some("tx1")), |_| async {
-        panic!("must not run");
-        #[allow(unreachable_code)]
-        Ok::<_, std::convert::Infallible>(())
-    })
-    .await
-    .unwrap_err();
+    let runs = AtomicUsize::new(0);
+    let err = handle_with(&Broken, Event(Some("tx1")), LEASE, counting(&runs, false))
+        .await
+        .unwrap_err();
     assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
     assert!(matches!(
-        claim(&Broken, Event(Some("tx1"))).await,
+        claim(&Broken, Event(Some("tx1")), LEASE).await,
         Err(WebhookError::Deduper(_))
     ));
 }
 
-#[tokio::test]
-async fn claim_records_and_leaves_forget_to_the_caller() {
+#[tokio::test(start_paused = true)]
+async fn confirm_or_release_failing_keeps_the_handlers_result() {
+    let dedup = ClaimsOnly(MemoryDeduper::new());
+    let runs = AtomicUsize::new(0);
+    // Processed but not confirmed: still Ok, the bank must not deliver again.
+    handle_with(&dedup, Event(Some("ok")), LEASE, counting(&runs, false))
+        .await
+        .unwrap();
+    // Failed and not released: still the handler's 500.
+    let err = handle_with(&dedup, Event(Some("bad")), LEASE, counting(&runs, true))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, WebhookError::Handler(_)), "{err:?}");
+    // Both claims hold until the lease runs out, then the keys are free.
+    for key in ["ok", "bad"] {
+        assert!(matches!(
+            claim(&dedup, Event(Some(key)), LEASE).await,
+            Err(WebhookError::InProgress)
+        ));
+    }
+    tokio::time::advance(LEASE).await;
+    for key in ["ok", "bad"] {
+        assert!(
+            !claim(&dedup, Event(Some(key)), LEASE)
+                .await
+                .unwrap()
+                .is_duplicate()
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn claim_then_confirm_or_release_by_the_caller() {
     let dedup = MemoryDeduper::new();
-    let delivery = claim(&dedup, Event(Some("tx1"))).await.unwrap();
-    let event = delivery.into_new().unwrap();
+    let pending = claim(&dedup, Event(Some("tx1")), LEASE)
+        .await
+        .unwrap()
+        .into_new()
+        .unwrap();
+    assert_eq!(pending.event().0, Some("tx1"));
+    assert!(format!("{pending:?}").starts_with("Pending"));
+    assert!(matches!(
+        claim(&dedup, Event(Some("tx1")), LEASE).await,
+        Err(WebhookError::InProgress)
+    ));
+    // What `receive`'s caller does when its processing fails...
+    pending.release().await.unwrap();
+    let pending = claim(&dedup, Event(Some("tx1")), LEASE)
+        .await
+        .unwrap()
+        .into_new()
+        .unwrap();
+    // ...and when it succeeds.
+    pending.confirm().await;
     assert!(
-        claim(&dedup, Event(Some("tx1")))
+        claim(&dedup, Event(Some("tx1")), LEASE)
             .await
             .unwrap()
             .is_duplicate()
     );
-    // What `receive`'s caller must do when its processing fails.
-    dedup.forget(&event.dedup_key().unwrap()).await.unwrap();
+
+    // A pending event that is dropped, or turned into its event, holds the claim
+    // until the lease runs out.
+    let event = claim(&dedup, Event(Some("tx2")), LEASE)
+        .await
+        .unwrap()
+        .into_new()
+        .unwrap()
+        .into_event();
+    assert_eq!(event.0, Some("tx2"));
+    assert!(matches!(
+        claim(&dedup, Event(Some("tx2")), LEASE).await,
+        Err(WebhookError::InProgress)
+    ));
+    tokio::time::advance(LEASE).await;
     assert!(
-        !claim(&dedup, Event(Some("tx1")))
+        !claim(&dedup, Event(Some("tx2")), LEASE)
             .await
             .unwrap()
             .is_duplicate()
     );
-    assert!(!claim(&dedup, Event(None)).await.unwrap().is_duplicate());
+
+    // Without a key: always new, nothing recorded, nothing to confirm or release.
+    for _ in 0..2 {
+        let keyless = claim(&dedup, Event(None), LEASE).await.unwrap();
+        keyless.into_new().unwrap().confirm().await;
+    }
+    let keyless = claim(&dedup, Event(None), LEASE).await.unwrap();
+    keyless.into_new().unwrap().release().await.unwrap();
+    assert_eq!(dedup.len(), 2);
+
+    // A store that fails on confirm and release: confirm only logs (the claim then
+    // holds until its lease runs out), release reports it.
+    let broken = ClaimsOnly(MemoryDeduper::new());
+    let confirmed = claim(&broken, Event(Some("a")), LEASE)
+        .await
+        .unwrap()
+        .into_new()
+        .unwrap();
+    confirmed.confirm().await;
+    assert!(matches!(
+        claim(&broken, Event(Some("a")), LEASE).await,
+        Err(WebhookError::InProgress)
+    ));
+    let released = claim(&broken, Event(Some("b")), LEASE)
+        .await
+        .unwrap()
+        .into_new()
+        .unwrap();
+    let err = released.release().await.unwrap_err();
+    assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn an_empty_key_is_no_key() {
+    let dedup = MemoryDeduper::new();
+    for confirm in [true, false] {
+        let pending = claim(&dedup, Event(Some("")), LEASE)
+            .await
+            .unwrap()
+            .into_new()
+            .unwrap();
+        if confirm {
+            pending.confirm().await;
+        } else {
+            pending.release().await.unwrap();
+        }
+    }
+    assert!(dedup.is_empty());
+}
+
+#[cfg(feature = "axum")]
+#[test]
+fn in_progress_answers_503_with_a_fixed_text() {
+    use axum::response::IntoResponse;
+    let response = WebhookError::InProgress.into_response();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+mod interleavings {
+    //! Deliveries of one webhook, interleaved in any order with the clock: each claims,
+    //! then succeeds (confirm), fails (release with its token, whenever that is, also
+    //! after its lease ran out) or never finishes (a dropped future, a crash).
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    #[derive(Debug, Clone, Copy)]
+    enum Step {
+        Claim(usize),
+        Succeed(usize),
+        Fail(usize),
+        Wait(u64),
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Delivery {
+        NotYet,
+        Holding { since: u64 },
+        Over,
+    }
+
+    const DELIVERIES: usize = 4;
+
+    fn kind(claim: &Claim) -> &'static str {
+        match claim {
+            Claim::Claimed(_) => "claimed",
+            Claim::InProgress => "in progress",
+            Claim::Done => "done",
+        }
+    }
+    const LEASE_SECS: u64 = 30;
+
+    fn step() -> impl Strategy<Value = Step> {
+        prop_oneof![
+            (0..DELIVERIES).prop_map(Step::Claim),
+            (0..DELIVERIES).prop_map(Step::Succeed),
+            (0..DELIVERIES).prop_map(Step::Fail),
+            // Mostly around the lease's end, where the states change.
+            prop_oneof![Just(1_u64), Just(29), Just(30), Just(31), 0..45_u64].prop_map(Step::Wait),
+        ]
+    }
+
+    fn run(steps: &[Step]) -> Result<(), TestCaseError> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let lease = Duration::from_secs(LEASE_SECS);
+            let dedup = MemoryDeduper::with_capacity(8);
+            let mut deliveries = [Delivery::NotYet; DELIVERIES];
+            let mut tokens: [Option<ClaimToken>; DELIVERIES] = Default::default();
+            let mut confirmed = false;
+            let mut now = 0_u64;
+            let holds = |d: &Delivery, now: u64| {
+                matches!(d, Delivery::Holding { since } if now - since < LEASE_SECS)
+            };
+            for &step in steps {
+                match step {
+                    Step::Wait(secs) => {
+                        tokio::time::advance(Duration::from_secs(secs)).await;
+                        now += secs;
+                    }
+                    Step::Claim(i) => {
+                        if deliveries[i] != Delivery::NotYet {
+                            continue;
+                        }
+                        let others_hold = deliveries
+                            .iter()
+                            .enumerate()
+                            .any(|(j, d)| j != i && holds(d, now));
+                        let found = dedup.claim("tx", lease).await.unwrap();
+                        let expected = if confirmed {
+                            "done"
+                        } else if others_hold {
+                            "in progress"
+                        } else {
+                            "claimed"
+                        };
+                        prop_assert_eq!(kind(&found), expected, "{:?} at {}s", deliveries, now);
+                        deliveries[i] = if let Claim::Claimed(token) = found {
+                            tokens[i] = Some(token);
+                            Delivery::Holding { since: now }
+                        } else {
+                            Delivery::Over
+                        };
+                    }
+                    Step::Succeed(i) => {
+                        if let Delivery::Holding { .. } = deliveries[i] {
+                            dedup.confirm("tx").await.unwrap();
+                            confirmed = true;
+                            deliveries[i] = Delivery::Over;
+                        }
+                    }
+                    Step::Fail(i) => {
+                        if let (Delivery::Holding { .. }, Some(token)) = (deliveries[i], &tokens[i]) {
+                            dedup.release("tx", token).await.unwrap();
+                            deliveries[i] = Delivery::Over;
+                        }
+                    }
+                }
+            }
+            // Never lost: once every lease has run out, the next delivery is processed,
+            // unless one of them was.
+            tokio::time::advance(lease).await;
+            let last = dedup.claim("tx", lease).await.unwrap();
+            let expected = if confirmed { "done" } else { "claimed" };
+            prop_assert_eq!(kind(&last), expected);
+            Ok(())
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2_000))]
+
+        #[test]
+        fn deliveries_never_overlap_and_are_never_lost(
+            steps in proptest::collection::vec(step(), 1..40)
+        ) {
+            run(&steps)?;
+        }
+    }
 }
 
 /// A cache whose first fetch behaves as `first` says and whose later fetches return
@@ -522,34 +932,4 @@ async fn a_slow_fetch_finishes_with_a_short_interval() {
     }
     assert_eq!(key.unwrap().id(), Some("k1"));
     assert_eq!(bank.calls(), 1);
-}
-
-#[tokio::test]
-async fn an_empty_key_is_no_key() {
-    let dedup = MemoryDeduper::new();
-    for _ in 0..2 {
-        assert!(!claim(&dedup, Event(Some(""))).await.unwrap().is_duplicate());
-    }
-    forget(&dedup, &Event(Some(""))).await.unwrap();
-    assert!(dedup.is_empty());
-}
-
-#[tokio::test]
-async fn forget_helper_makes_an_event_new_again() {
-    let dedup = MemoryDeduper::new();
-    let event = claim(&dedup, Event(Some("tx1")))
-        .await
-        .unwrap()
-        .into_new()
-        .unwrap();
-    forget(&dedup, &event).await.unwrap();
-    assert!(
-        !claim(&dedup, Event(Some("tx1")))
-            .await
-            .unwrap()
-            .is_duplicate()
-    );
-    forget(&dedup, &Event(None)).await.unwrap();
-    let err = forget(&Broken, &event).await.unwrap_err();
-    assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
 }

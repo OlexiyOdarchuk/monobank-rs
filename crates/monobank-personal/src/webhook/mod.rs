@@ -24,13 +24,17 @@
 //! [`status`](WebhookError::status) is the answer (with the `axum` feature it is an
 //! `IntoResponse`). It is `Clone + Send + Sync + 'static`.
 //!
-//! Two things to know before writing your own handler:
+//! Three things to know before writing your own handler:
 //!
 //! - **Run the receiver in a task of its own** (`tokio::spawn`, then await it). The
-//!   bank hangs up after 5 s and frameworks then drop the request's future; if that
-//!   happens after the event was recorded and before your processing finished, the
-//!   redelivery is taken for a duplicate and the event is lost. The examples below do
-//!   this; `Receiver::into_router` does it for you.
+//!   bank hangs up after 5 s and frameworks then drop the request's future, which
+//!   stops your processing halfway. The event is not lost (its claim in the deduper
+//!   runs out after the [lease](ReceiverBuilder::dedup_lease) and the bank's
+//!   redelivery is processed), but a task of its own lets the processing finish.
+//!   The examples below do this; `Receiver::into_router` does it for you.
+//! - A delivery of an event that another delivery is processing right now is answered
+//!   503 ([`WebhookError::InProgress`]), so the bank tries again later, when the first
+//!   one has finished.
 //! - A request that names an unknown key id in `X-Key-Id` makes the receiver fetch the
 //!   bank's key again, at most once per 30 s. Only the current key is accepted: after
 //!   a fetch, a key id that is not the bank's is 401. Inside the throttle, or when the
@@ -77,7 +81,7 @@
 //! ) -> Result<StatusCode, WebhookError> {
 //!     // A task of its own: it finishes even if the bank hangs up and axum drops this
 //!     // handler. (A panic in it answers 500 here, but unlike `into_router` does not
-//!     // forget the event.)
+//!     // release the event: the redelivery runs it after the lease.)
 //!     tokio::spawn(async move {
 //!         receiver
 //!             .handle(&headers, &body, |event| async move {
@@ -147,8 +151,9 @@
 //!
 //! # Other frameworks, and your own receiver
 //!
-//! Give [`Receiver::handle`] or [`Receiver::receive`] the headers and the body bytes in
-//! a task of their own, answer 200 on `Ok` and [`WebhookError::status`] on `Err`, and
+//! Give [`Receiver::handle`] (recommended: one call) or [`Receiver::receive`] (then
+//! confirm or release the [`Pending`] event) the headers and the body bytes in a task
+//! of their own, answer 200 on `Ok` and [`WebhookError::status`] on `Err`, and
 //! answer GET with 200.
 //! The pieces are public too: [`verify`] checks a signature, [`parse`] reads an event;
 //! the deduper and the errors are re-exported here, and the key cache is in
@@ -165,6 +170,7 @@ pub use verify::verify;
 pub use http::HeaderMap;
 pub use monobank_core::SignatureError;
 pub use monobank_core::webhook::{
-    DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL, Deduper, Delivery, InvalidBody,
-    KeyUnavailable, MemoryDeduper, WebhookError,
+    Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL,
+    Deduper, Delivery, InvalidBody, KeyUnavailable, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending,
+    WebhookError,
 };

@@ -7,15 +7,20 @@ use std::time::Duration;
 use http::HeaderMap;
 use k256::ecdsa::VerifyingKey;
 use monobank_core::webhook::{
-    BankKey, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL, Deduper, Delivery, KeyCache,
-    KeyUnavailable, MemoryDeduper, WebhookError, check_body_size, claim, forget, handle_with,
+    BankKey, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL, Deduper,
+    Delivery, KeyCache, KeyUnavailable, MemoryDeduper, Pending, WebhookError, check_body_size,
+    check_lease, claim, handle_with,
 };
-use monobank_core::{Result, SignatureError};
+use monobank_core::{InvalidRequest, Result, SignatureError};
 
 use super::event::{WebhookEvent, parse};
 use super::verify::XSign;
 use crate::public::PublicClient;
 use crate::server_key::ServerKey;
+
+/// The bank's first redelivery of a webhook that got no 200: 60 s after the first
+/// delivery (the spec). A claim must end before it.
+const BANK_REDELIVERY: Duration = Duration::from_secs(60);
 
 /// How long a delivery waits for the bank's key unless told otherwise: 3 s.
 ///
@@ -32,20 +37,26 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// the bank then sends each new transaction as a POST there. Give the receiver the
 /// request's headers and its body **as it came** (the bytes, not re-encoded JSON):
 ///
-/// - [`handle`](Self::handle) runs your closure on a new event; if the closure fails,
-///   the event is forgotten and the answer is 500, so the bank's redelivery is
-///   processed. The main way in.
-/// - [`receive`](Self::receive) returns the event for you to process; if that fails,
-///   call [`forget`](Self::forget) before answering, or the redelivery is taken for a
-///   duplicate and the event is lost.
-/// - With the `axum` feature, `into_router` gives a ready axum router.
+/// - **Recommended:** [`handle`](Self::handle), one call that runs your closure on a
+///   new event; if the closure succeeds, the event is confirmed, and if it fails, the
+///   event is released and the answer is 500, so the bank's redelivery is processed.
+///   With the `axum` feature, `into_router` gives a ready axum router built on it.
+/// - [`receive`](Self::receive) returns a [`Pending`] event for you to process; then
+///   [`confirm`](Pending::confirm) it when that succeeded, or
+///   [`release`](Pending::release) it before answering with an error when it failed.
+///
+/// A new event is claimed in the deduper for a lease
+/// ([`dedup_lease`](ReceiverBuilder::dedup_lease), 30 s): a delivery of the same event
+/// while the lease holds is answered 503 ([`WebhookError::InProgress`]), and the bank
+/// tries again later. If the processing never ends (the process crashed, the request
+/// was dropped), the lease runs out and the bank's redelivery 60 s later is
+/// processed: the event is not lost.
 ///
 /// **Run `handle` and `receive` in a task of their own** (`tokio::spawn`, then await
 /// the handle), as `into_router` does. The bank hangs up after 5 s, and most
-/// frameworks then drop the request's future. If that happens after the event was
-/// recorded by the deduper and before your processing finished, nothing forgets it:
-/// the redelivery is a duplicate and the event is lost. A spawned task runs to the
-/// end whatever happens to the request.
+/// frameworks then drop the request's future, which stops your processing halfway;
+/// the event is processed again on the redelivery, after the lease. A spawned task
+/// runs to the end whatever happens to the request.
 ///
 /// Answer the bank with 200 when they succeed (a duplicate too), and with
 /// [`WebhookError::status`] when they fail. Answer a **GET** to the same URL with 200
@@ -70,7 +81,8 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// | The bank's key, fetched with `GET /bank/sync` the first time and again when `X-Key-Id` names another key | [`WebhookError::KeyUnavailable`] | 503 |
 /// | The signature matches the body; a mismatch while `X-Key-Id` names a key that could not be fetched yet is 503 (below) | [`WebhookError::Signature`] | 401 |
 /// | The body is an event | [`WebhookError::InvalidBody`] | 400 |
-/// | The event was not seen before ([`Deduper`]) | [`WebhookError::Deduper`] | 503 |
+/// | No other delivery of the event is being processed ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
+/// | The deduper's store answers | [`WebhookError::Deduper`] | 503 |
 /// | Your handler (in `handle`) | [`WebhookError::Handler`] | 500 |
 ///
 /// The key: anyone can POST to the URL and name any key id, so the receiver fetches
@@ -102,7 +114,8 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 ///
 /// Redeliveries are recognised by the account and the transaction id (`account|id`;
 /// see [`WebhookEvent`]'s `DedupKey`) with a [`MemoryDeduper`] of the last 10 000
-/// events unless you give another [`Deduper`]. Never use `X-Sign` for this: one event
+/// events unless you give another [`Deduper`]. A processed event is a
+/// [`Delivery::Duplicate`], answered 200. Never use `X-Sign` for this: one event
 /// has several valid signatures. It forgets everything when the
 /// process restarts; then a redelivery is processed twice, and an event someone
 /// captured can be replayed (events carry no one-time token). In production use a
@@ -146,6 +159,7 @@ struct Inner {
     /// Only for `Debug`: the key cache holds its own clone inside the fetch closure.
     key_client: PublicClient,
     dedup: Arc<dyn Deduper>,
+    lease: Duration,
     max_body: usize,
     key_timeout: Duration,
 }
@@ -161,6 +175,7 @@ impl fmt::Debug for Receiver {
         f.debug_struct("Receiver")
             .field("keys", &self.inner.keys)
             .field("key_client", &self.inner.key_client)
+            .field("dedup_lease", &self.inner.lease)
             .field("max_body_bytes", &self.inner.max_body)
             .field("key_timeout", &self.inner.key_timeout)
             .finish_non_exhaustive()
@@ -176,8 +191,8 @@ impl Receiver {
         Self::from_builder(Self::builder())
     }
 
-    /// A builder to change the defaults: the deduper, the body limit, the client the
-    /// key is fetched with, how the key is refreshed.
+    /// A builder to change the defaults: the deduper and its lease, the body limit, the
+    /// client the key is fetched with, how the key is refreshed.
     ///
     /// ```
     /// use std::sync::Arc;
@@ -197,6 +212,7 @@ impl Receiver {
         ReceiverBuilder {
             key_client: None,
             dedup: None,
+            lease: DEFAULT_LEASE,
             max_body: DEFAULT_MAX_BODY_BYTES,
             min_refresh: DEFAULT_MIN_REFRESH_INTERVAL,
             key_timeout: DEFAULT_KEY_TIMEOUT,
@@ -223,6 +239,7 @@ impl Receiver {
                 keys,
                 key_client,
                 dedup,
+                lease: builder.lease,
                 max_body: builder.max_body,
                 key_timeout: builder.key_timeout,
             }),
@@ -233,19 +250,21 @@ impl Receiver {
     /// to receive.
     ///
     /// `headers` and `body` are those of the bank's POST, the body as it came. Returns
-    /// `Ok` for a new event your handler processed and for a redelivery of one already
-    /// processed (the handler does not run): answer both with 200. If the handler
-    /// fails, the event is forgotten by the deduper and the result is
+    /// `Ok` for a new event your handler processed (the event is then confirmed) and
+    /// for a redelivery of one already processed (the handler does not run): answer
+    /// both with 200. If the handler fails, the event is released and the result is
     /// [`WebhookError::Handler`] (500), so the bank's redelivery runs the handler
-    /// again. The handler runs inside the request, within the bank's 5 s: put long work
-    /// on a queue.
+    /// again. A delivery that comes while another delivery of the event is being
+    /// handled gets [`WebhookError::InProgress`] (503). The handler runs inside the
+    /// request, within the bank's 5 s: put long work on a queue, and keep it well
+    /// inside the [lease](ReceiverBuilder::dedup_lease).
     ///
     /// **If the returned future is dropped after the event was claimed** (the bank hung
-    /// up after 5 s and the framework cancelled the request), the handler stops, the
-    /// event is not forgotten, and the redelivery is taken for a duplicate: the event is
-    /// lost. Run the call in a task of its own, as below and as `into_router` does. A
-    /// panic in the handler is not caught either; `into_router` forgets the event
-    /// then.
+    /// up after 5 s and the framework cancelled the request), the handler stops
+    /// halfway; the claim holds until its lease runs out, and the bank's redelivery
+    /// after that runs the handler again. Run the call in a task of its own, as below
+    /// and as `into_router` does, so it finishes. A panic in the handler is not caught
+    /// either; `into_router` releases the event then.
     ///
     /// # Errors
     ///
@@ -290,25 +309,32 @@ impl Receiver {
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>>,
     {
         let event = self.verified_event(headers, body).await?;
-        handle_with(&*self.inner.dedup, event, handler).await
+        handle_with(&*self.inner.dedup, event, self.inner.lease, handler).await
     }
 
     /// Checks a delivery and returns its event, for full control over what follows.
+    /// Prefer [`handle`](Self::handle), which does the rest in one call.
     ///
-    /// [`Delivery::New`] holds a verified event that the deduper has now recorded;
-    /// [`Delivery::Duplicate`] is a redelivery of one already received. Answer both
-    /// with 200. **If processing a new event fails, call [`forget`](Self::forget) with
-    /// it before answering with an error**, or the bank's redelivery comes back as a
-    /// duplicate and the event is lost. [`handle`](Self::handle) does that for you.
+    /// [`Delivery::New`] holds a verified event as a [`Pending`]: the deduper has
+    /// claimed it for the [lease](ReceiverBuilder::dedup_lease).
+    /// [`Delivery::Duplicate`] is a redelivery of one already processed. Answer both
+    /// with 200. Then:
     ///
-    /// The same holds if the future of your processing is dropped after this call (the
-    /// bank hung up and the framework cancelled the request): nothing forgets the event.
-    /// Run `receive` and the processing in a task of their own (`tokio::spawn`).
+    /// - when your processing of the event succeeded, call
+    ///   [`pending.confirm()`](Pending::confirm), so later deliveries are duplicates;
+    /// - when it failed, call [`pending.release()`](Pending::release) before
+    ///   answering with an error, so the bank's redelivery is processed.
+    ///
+    /// A `Pending` dropped without either is safe: the claim holds until the lease runs
+    /// out, deliveries until then are answered 503, and the one after is processed
+    /// again. Run `receive` and the processing in a task of their own
+    /// (`tokio::spawn`), so a request the framework drops does not stop them halfway.
     ///
     /// # Errors
     ///
     /// [`WebhookError`]; its [`status`](WebhookError::status) is the answer. See the
-    /// table on [`Receiver`].
+    /// table on [`Receiver`]. [`WebhookError::InProgress`] when another delivery of the
+    /// event holds its claim.
     ///
     /// # Examples
     ///
@@ -321,13 +347,16 @@ impl Receiver {
     ///     headers: &monobank_personal::webhook::HeaderMap,
     ///     body: &[u8],
     /// ) -> Result<(), WebhookError> {
-    ///     let Delivery::New(event) = receiver.receive(headers, body).await? else {
+    ///     let Delivery::New(pending) = receiver.receive(headers, body).await? else {
     ///         return Ok(()); // a redelivery: already processed
     ///     };
-    ///     if let Err(error) = save(&event).await {
-    ///         receiver.forget(&event).await?;
+    ///     if let Err(error) = save(pending.event()).await {
+    ///         pending.release().await?;
     ///         return Err(WebhookError::handler(error));
     ///     }
+    ///     // Saved: answer 200. A deduper that cannot record it now is logged, and
+    ///     // there is nothing else to do (see `Pending::confirm`).
+    ///     pending.confirm().await;
     ///     Ok(())
     /// }
     /// ```
@@ -335,20 +364,9 @@ impl Receiver {
         &self,
         headers: &HeaderMap,
         body: &[u8],
-    ) -> std::result::Result<Delivery<WebhookEvent>, WebhookError> {
+    ) -> std::result::Result<Delivery<Pending<WebhookEvent>>, WebhookError> {
         let event = self.verified_event(headers, body).await?;
-        claim(&*self.inner.dedup, event).await
-    }
-
-    /// Forgets an event [`receive`](Self::receive) returned as new, so the bank's
-    /// redelivery of it is processed: call it when processing the event failed.
-    ///
-    /// # Errors
-    ///
-    /// [`WebhookError::Deduper`] if the deduper's store fails; the redelivery is then
-    /// taken for a duplicate.
-    pub async fn forget(&self, event: &WebhookEvent) -> std::result::Result<(), WebhookError> {
-        forget(&*self.inner.dedup, event).await
+        claim(Arc::clone(&self.inner.dedup), event, self.inner.lease).await
     }
 
     /// The bank's key the receiver holds now, if it has fetched one. Does no I/O.
@@ -436,6 +454,7 @@ fn header<'a>(
 pub struct ReceiverBuilder {
     key_client: Option<PublicClient>,
     dedup: Option<Arc<dyn Deduper>>,
+    lease: Duration,
     max_body: usize,
     min_refresh: Duration,
     key_timeout: Duration,
@@ -445,6 +464,7 @@ impl fmt::Debug for ReceiverBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReceiverBuilder")
             .field("key_client", &self.key_client)
+            .field("dedup_lease", &self.lease)
             .field("max_body_bytes", &self.max_body)
             .field("min_key_refresh_interval", &self.min_refresh)
             .field("key_timeout", &self.key_timeout)
@@ -460,12 +480,34 @@ impl ReceiverBuilder {
     /// (`account|id` for a transaction), never `X-Sign`, which differs between
     /// deliveries of one event.
     ///
-    /// How long an event is remembered is the deduper's choice: the bank redelivers
-    /// within about 11 minutes, so it must hold at least that long. In production,
-    /// and with several instances of the service, give one over a store they share.
-    /// To keep a handle to it, pass an [`Arc`] (it implements [`Deduper`] too).
+    /// How long a processed event is remembered is the deduper's choice: the bank
+    /// redelivers within about 11 minutes, so it must hold at least that long. In
+    /// production, and with several instances of the service, give one over a store
+    /// they share. To keep a handle to it, pass an [`Arc`] (it implements
+    /// [`Deduper`] too).
     pub fn deduper(mut self, deduper: impl Deduper + 'static) -> Self {
         self.dedup = Some(Arc::new(deduper));
+        self
+    }
+
+    /// How long a new event is claimed while it is processed: from 1 to 59 s
+    /// ([`MIN_LEASE`](monobank_core::webhook::MIN_LEASE) to
+    /// [`MAX_LEASE`](monobank_core::webhook::MAX_LEASE)), checked by
+    /// [`build`](Self::build). Default: [`DEFAULT_LEASE`] (30 s).
+    ///
+    /// While the lease holds, another delivery of the event is answered 503
+    /// ([`WebhookError::InProgress`]). When processing ends, the event is confirmed or
+    /// released; if it never ends (a crash, a dropped request), the lease runs out and
+    /// the next delivery is processed. Keep it longer than your handler takes. It must
+    /// end before the bank's first redelivery, 60 s after the first delivery, or a
+    /// claim left by a crash makes that redelivery fail too: since the claim is made
+    /// after the key, which can take up to [`key_timeout`](Self::key_timeout),
+    /// `build` also refuses a lease plus key timeout of 60 s or more (the defaults,
+    /// 30 s + 3 s, are well inside). Under 1 s, a store's expiry (Redis `PX`) cannot
+    /// hold it.
+    #[doc(alias = "lease")]
+    pub fn dedup_lease(mut self, lease: Duration) -> Self {
+        self.lease = lease;
         self
     }
 
@@ -504,7 +546,8 @@ impl ReceiverBuilder {
 
     /// How long a delivery waits for the key to be fetched before it is answered 503.
     /// Default: [`DEFAULT_KEY_TIMEOUT`] (3 s). The fetch itself goes on for the next
-    /// delivery.
+    /// delivery. Together with [`dedup_lease`](Self::dedup_lease) it must stay under
+    /// 60 s (checked by [`build`](Self::build)).
     pub fn key_timeout(mut self, timeout: Duration) -> Self {
         self.key_timeout = timeout;
         self
@@ -514,19 +557,29 @@ impl ReceiverBuilder {
     ///
     /// # Errors
     ///
-    /// None of the options above can fail. The `Result` is there for options that
-    /// check a value (such as the URLs of the planned webhook relay), so they can be
-    /// added without changing this call.
+    /// [`Error::InvalidRequest`](monobank_core::Error::InvalidRequest), with a message
+    /// that names the limit and why:
+    ///
+    /// - [`dedup_lease`](Self::dedup_lease) is outside 1 to 59 s;
+    /// - `dedup_lease` plus [`key_timeout`](Self::key_timeout) is 60 s or more. The
+    ///   claim is made after the key, which can take up to `key_timeout`, and must end
+    ///   before the bank's redelivery 60 s after the first delivery.
     pub fn build(self) -> Result<Receiver> {
+        check_lease(self.lease)?;
+        if self.lease.saturating_add(self.key_timeout) >= BANK_REDELIVERY {
+            return Err(InvalidRequest::new(
+                "the webhook dedup lease plus the key timeout must be under 60 seconds: \
+                 the claim is made after the key is fetched and must end before the \
+                 bank's redelivery 60 s after the first delivery",
+            )
+            .into());
+        }
         Ok(Receiver::from_builder(self))
     }
 }
 
 #[cfg(feature = "axum")]
 mod with_axum {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     use axum::Router;
     use axum::body::Bytes;
     use axum::extract::DefaultBodyLimit;
@@ -534,7 +587,9 @@ mod with_axum {
     use http::{HeaderMap, StatusCode};
 
     use super::Receiver;
-    use crate::webhook::{WebhookError, WebhookEvent, parse};
+    use crate::webhook::{WebhookError, WebhookEvent};
+
+    type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
     impl Receiver {
         /// A ready [`axum::Router`] for the webhook URL: GET answers 200 (the bank's
@@ -546,13 +601,14 @@ mod with_axum {
         /// without the trailing slash. Bodies over
         /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused
         /// with 413 while they are read. A handler error answers 500 and the event is
-        /// forgotten, so the bank delivers it again; other failures answer
-        /// [`WebhookError::status`] with a short fixed text. Other methods get 405.
+        /// released, so the bank delivers it again; other failures answer
+        /// [`WebhookError::status`] with a short fixed text (503 for a delivery of an
+        /// event another one is processing). Other methods get 405.
         ///
         /// Each POST runs in a task of its own (`tokio::spawn`), so the handler finishes
-        /// even when the bank hangs up after 5 s and axum drops the request; the event
-        /// is not lost to a disconnect. If the handler panics, the answer is 500 and the
-        /// event is forgotten, so the redelivery runs it again.
+        /// even when the bank hangs up after 5 s and axum drops the request, and is not
+        /// stopped halfway. If the handler panics, the answer is 500 and the event is
+        /// released, so the redelivery runs it again.
         ///
         /// Needs the `axum` feature.
         ///
@@ -582,35 +638,25 @@ mod with_axum {
                 let receiver = self.clone();
                 let handler = handler.clone();
                 async move {
-                    // Set when the handler is called, which is after the event was
-                    // verified and claimed: only then is there anything to forget.
-                    let called = Arc::new(AtomicBool::new(false));
-                    let flag = Arc::clone(&called);
-                    let task = {
-                        let receiver = receiver.clone();
-                        let body = body.clone();
-                        tokio::spawn(async move {
-                            let handler = move |event| {
-                                // Relaxed: the join below orders it before the load.
-                                flag.store(true, Ordering::Relaxed);
-                                handler(event)
-                            };
-                            receiver.handle(&headers, &body, handler).await
-                        })
-                    };
+                    // A task of its own: axum dropping the request does not stop it.
+                    let task = tokio::spawn(async move {
+                        // The handler runs in a task of its own too, from the call that
+                        // makes its future: a panic there or while it runs comes back
+                        // as a `JoinError`, a handler error, so `handle` releases the
+                        // claim by its token, as for any failure.
+                        let handler = move |event| async move {
+                            match tokio::spawn(async move { handler(event).await }).await {
+                                Ok(result) => result.map_err(Into::into),
+                                Err(join_error) => Err(BoxError::from(join_error)),
+                            }
+                        };
+                        receiver.handle(&headers, &body, handler).await
+                    });
                     match task.await {
                         Ok(result) => result.map(|()| StatusCode::OK),
-                        Err(join_error) => {
-                            // The handler panicked: forget the event, as `handle` does
-                            // for an error. The answer is 500 either way; a deduper that
-                            // cannot forget leaves the redelivery taken for a duplicate.
-                            if called.load(Ordering::Relaxed)
-                                && let Ok(event) = parse(&body)
-                            {
-                                let _ = receiver.forget(&event).await;
-                            }
-                            Err(WebhookError::handler(join_error))
-                        }
+                        // Only a panic outside the handler gets here (the handler's own
+                        // comes back above); the claim then runs out with its lease.
+                        Err(join_error) => Err(WebhookError::handler(join_error)),
                     }
                 }
             };
