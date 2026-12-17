@@ -1,0 +1,694 @@
+//! Account-access consents: the customer's permission to read their accounts.
+//!
+//! The flow, from the spec:
+//!
+//! 1. [`Client::create_consent`] names the accounts and what to read on each
+//!    ([`AccountAccess`]); the consent starts as [`ConsentStatus::Received`].
+//! 2. [`Client::start_consent_authorisation`] opens the customer's confirmation; send
+//!    them to its `_links.scaRedirect` when it has one.
+//! 3. Poll [`Client::consent_status`] until [`ConsentStatus::Valid`] (or a final
+//!    refusal).
+//! 4. Read with the consent's id: [`Client::accounts`], [`Client::balances`],
+//!    [`Client::transactions`].
+//! 5. [`Client::revoke_consent`] when the customer leaves your service.
+//!
+//! `frequencyPerDay` is a budget of account calls a day that you commit to. The spec
+//! does not say how the bank answers when it is spent, nor which calls count against
+//! it: pace yourself (the account calls give the consent id to the client's rate
+//! limiter as its key).
+
+use std::fmt;
+
+use jiff::civil::Date;
+use monobank_core::reqwest::StatusCode;
+use monobank_core::{ApiRequest, InvalidRequest, Result};
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Serialize};
+
+use crate::Client;
+use crate::client::header_text;
+use crate::common::{
+    AuthorisationId, ConsentId, CurrencyCode, Href, Iban, Psu, ScaApproach, ScaStatus, UrlOrigin,
+    require,
+};
+
+pub(crate) const CONSENTS: &str = "/v2/consents/account-access";
+const CONSENT: &str = "/v2/consents/account-access/{consentId}";
+const CONSENT_AUTHORISATIONS: &str = "/v2/consents/account-access/{consentId}/authorisations";
+const CONSENT_STATUS: &str = "/v2/consents/account-access/{consentId}/status";
+
+const CREATED: &[StatusCode] = &[StatusCode::CREATED];
+const NO_CONTENT: &[StatusCode] = &[StatusCode::NO_CONTENT];
+
+/// The header of the customer's return URL.
+pub(crate) const TPP_REDIRECT_URI: &str = "TPP-Redirect-URI";
+
+monobank_core::string_enum! {
+    /// Where a consent is in its life (`consentStatus`).
+    #[doc(alias = "consentStatus")]
+    pub enum ConsentStatus {
+        /// Created; the customer has not confirmed it yet.
+        Received = "received",
+        /// The customer declined.
+        Rejected = "rejected",
+        /// Confirmed: the account calls work with it.
+        Valid = "valid",
+        /// Past its `validTo`.
+        Expired = "expired",
+        /// The customer withdrew it in the bank's app.
+        RevokedByPsu = "revokedByPsu",
+        /// You withdrew it ([`Client::revoke_consent`]).
+        TerminatedByTpp = "terminatedByTpp",
+        /// A newer consent of yours replaced it.
+        ReplacedByTpp = "replacedByTpp",
+    }
+}
+
+impl ConsentStatus {
+    /// Whether the account calls work with the consent: [`Valid`](Self::Valid).
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        matches!(self, Self::Valid)
+    }
+
+    /// Whether it can no longer become valid: every state but
+    /// [`Received`](Self::Received) and [`Valid`](Self::Valid). A state this version
+    /// does not know is not final, so polling goes on.
+    #[must_use]
+    pub fn is_final(&self) -> bool {
+        matches!(
+            self,
+            Self::Rejected
+                | Self::Expired
+                | Self::RevokedByPsu
+                | Self::TerminatedByTpp
+                | Self::ReplacedByTpp
+        )
+    }
+}
+
+monobank_core::string_enum! {
+    /// What a consent covers (`consentType`). A new consent is always
+    /// [`Detailed`](Self::Detailed); [`AccountList`](Self::AccountList) can come back
+    /// when reading one.
+    #[doc(alias = "consentType")]
+    pub enum ConsentType {
+        /// Only the list of accounts.
+        AccountList = "accountList",
+        /// The named accounts, with the named rights on each.
+        Detailed = "detailed",
+    }
+}
+
+monobank_core::string_enum! {
+    /// What may be read on an account (`accessRightsCodes`).
+    #[doc(alias = "accessRightsCodes")]
+    #[doc(alias = "rights")]
+    pub enum AccessRight {
+        /// The account's details (the spec does not say more).
+        AccountDetails = "accountDetails",
+        /// Its balances: [`Client::balances`].
+        Balances = "balances",
+        /// Its statement: [`Client::transactions`].
+        Transactions = "transactions",
+    }
+}
+
+/// Whether a consent may be used again until it expires (`recurringIndicator`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+#[doc(alias = "recurringIndicator")]
+pub enum Recurrence {
+    /// Usable until `validTo`, up to `frequencyPerDay` times a day (`true`).
+    Recurring,
+    /// For one reading (`false`).
+    OneOff,
+}
+
+impl Serialize for Recurrence {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_bool(matches!(self, Self::Recurring))
+    }
+}
+
+impl<'de> Deserialize<'de> for Recurrence {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        Ok(if bool::deserialize(d)? {
+            Self::Recurring
+        } else {
+            Self::OneOff
+        })
+    }
+}
+
+/// An account, by its IBAN and, optionally, currency (`account`,
+/// `accountReferencePayment`).
+///
+/// `Debug` masks the IBAN.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[doc(alias = "account")]
+#[doc(alias = "accountReferencePayment")]
+pub struct AccountReference {
+    /// The IBAN (`iban`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iban: Option<Iban>,
+    /// The currency, alpha-3 (`currency`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<CurrencyCode>,
+}
+
+impl AccountReference {
+    /// The account with `iban`.
+    #[must_use]
+    pub fn new(iban: Iban) -> Self {
+        Self {
+            iban: Some(iban),
+            currency: None,
+        }
+    }
+
+    /// Its currency, alpha-3 (`"UAH"`). The bank answers `CURRENCY_MISMATCH` when it is
+    /// not the account's.
+    #[must_use]
+    pub fn currency(mut self, currency: impl Into<CurrencyCode>) -> Self {
+        self.currency = Some(currency.into());
+        self
+    }
+
+    pub(crate) fn check(&self, what: &'static str) -> Result<()> {
+        require(self.iban.as_ref().map_or("", Iban::as_str), what)
+    }
+}
+
+/// An account and what may be read on it (`accountAccessRights`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[doc(alias = "accountAccessRights")]
+pub struct AccountRights {
+    /// The account (`account`).
+    pub account: AccountReference,
+    /// What may be read on it (`rights`).
+    pub rights: Vec<AccessRight>,
+}
+
+impl AccountRights {
+    /// `rights` on `account`.
+    #[must_use]
+    pub fn new(account: AccountReference, rights: impl IntoIterator<Item = AccessRight>) -> Self {
+        Self {
+            account,
+            rights: rights.into_iter().collect(),
+        }
+    }
+}
+
+/// The accounts a consent covers, by kind of account (`access`). Each kind is
+/// optional; [`Client::create_consent`] wants at least one account.
+///
+/// ```
+/// use monobank_openbanking::consent::{AccessRight, AccountAccess, AccountReference, AccountRights};
+/// use monobank_openbanking::Iban;
+///
+/// let access = AccountAccess::new().card(AccountRights::new(
+///     AccountReference::new(Iban::new("UA413220010000026206347644036")).currency("UAH"),
+///     [AccessRight::Balances, AccessRight::Transactions],
+/// ));
+/// # let _ = access;
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[doc(alias = "accountAccess")]
+pub struct AccountAccess {
+    /// Card accounts (`cards`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cards: Vec<AccountRights>,
+    /// Current accounts (`payments`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub payments: Vec<AccountRights>,
+    /// Savings accounts (`savings`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub savings: Vec<AccountRights>,
+    /// Credit accounts (`loans`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loans: Vec<AccountRights>,
+}
+
+impl AccountAccess {
+    /// No accounts yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a card account (`cards`).
+    #[must_use]
+    pub fn card(mut self, rights: AccountRights) -> Self {
+        self.cards.push(rights);
+        self
+    }
+
+    /// Adds a current account (`payments`).
+    #[must_use]
+    pub fn current(mut self, rights: AccountRights) -> Self {
+        self.payments.push(rights);
+        self
+    }
+
+    /// Adds a savings account (`savings`).
+    #[must_use]
+    pub fn savings(mut self, rights: AccountRights) -> Self {
+        self.savings.push(rights);
+        self
+    }
+
+    /// Adds a credit account (`loans`).
+    #[must_use]
+    pub fn loan(mut self, rights: AccountRights) -> Self {
+        self.loans.push(rights);
+        self
+    }
+
+    fn all(&self) -> impl Iterator<Item = &AccountRights> {
+        self.cards
+            .iter()
+            .chain(&self.payments)
+            .chain(&self.savings)
+            .chain(&self.loans)
+    }
+}
+
+/// A new consent: what [`Client::create_consent`] sends.
+///
+/// The constructor takes what the spec requires; [`redirect_uri`](Self::redirect_uri)
+/// adds where the bank returns the customer. `Debug` masks the customer and the URL's
+/// path.
+///
+/// ```
+/// use jiff::civil::date;
+/// use monobank_openbanking::consent::{
+///     AccessRight, AccountAccess, AccountReference, AccountRights, CreateConsentRequest, Recurrence,
+/// };
+/// use monobank_openbanking::{Iban, Psu};
+///
+/// let request = CreateConsentRequest::new(
+///     Psu::new("203.0.113.7".parse().unwrap()).person(Iban::new("UA413220010000026206347644036")),
+///     AccountAccess::new().card(AccountRights::new(
+///         AccountReference::new(Iban::new("UA413220010000026206347644036")),
+///         [AccessRight::Balances, AccessRight::Transactions],
+///     )),
+///     Recurrence::Recurring,
+///     date(2026, 12, 31),
+///     4,
+/// )
+/// .redirect_uri("https://tpp.example/consent/done");
+/// # let _ = request;
+/// ```
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[must_use]
+pub struct CreateConsentRequest {
+    access: AccountAccess,
+    #[serde(rename = "consentType")]
+    consent_type: ConsentType,
+    #[serde(rename = "recurringIndicator")]
+    recurrence: Recurrence,
+    #[serde(rename = "validTo")]
+    valid_to: Date,
+    #[serde(rename = "frequencyPerDay")]
+    frequency_per_day: u32,
+    #[serde(skip)]
+    psu: Psu,
+    #[serde(skip)]
+    redirect_uri: Option<String>,
+}
+
+impl fmt::Debug for CreateConsentRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreateConsentRequest")
+            .field("access", &self.access)
+            .field("recurrence", &self.recurrence)
+            .field("valid_to", &self.valid_to)
+            .field("frequency_per_day", &self.frequency_per_day)
+            .field("psu", &self.psu)
+            .field("redirect_uri", &self.redirect_uri.as_deref().map(UrlOrigin))
+            .finish()
+    }
+}
+
+impl CreateConsentRequest {
+    /// A consent for `psu` (the `PSU-*` headers; the customer's address is required)
+    /// to read `access` (`access`), `recurrence` (`recurringIndicator`), until
+    /// `valid_to` (`validTo`), at most `frequency_per_day` times a day
+    /// (`frequencyPerDay`, at least 1).
+    pub fn new(
+        psu: Psu,
+        access: AccountAccess,
+        recurrence: Recurrence,
+        valid_to: Date,
+        frequency_per_day: u32,
+    ) -> Self {
+        Self {
+            access,
+            consent_type: ConsentType::Detailed,
+            recurrence,
+            valid_to,
+            frequency_per_day,
+            psu,
+            redirect_uri: None,
+        }
+    }
+
+    /// Where the bank returns the customer after they confirm (`TPP-Redirect-URI`).
+    /// Optional in the spec, but a confirmation by redirect without it leaves the
+    /// customer in the bank's page.
+    pub fn redirect_uri(mut self, uri: impl Into<String>) -> Self {
+        self.redirect_uri = Some(uri.into());
+        self
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.frequency_per_day == 0 {
+            return Err(InvalidRequest::new("frequencyPerDay must be at least 1").into());
+        }
+        if self.access.all().next().is_none() {
+            return Err(InvalidRequest::new("a consent needs at least one account").into());
+        }
+        for rights in self.access.all() {
+            rights
+                .account
+                .check("an account of the consent has no IBAN")?;
+            if rights.rights.is_empty() {
+                return Err(InvalidRequest::new("an account of the consent has no rights").into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Adds `TPP-Redirect-URI` when there is one.
+pub(crate) fn with_redirect(request: ApiRequest, uri: Option<&str>) -> Result<ApiRequest> {
+    match uri {
+        Some(uri) => {
+            require(uri, "the redirect URI is empty")?;
+            request.try_header(TPP_REDIRECT_URI, uri)
+        }
+        None => Ok(request),
+    }
+}
+
+/// The links of a new consent (`_links`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConsentLinks {
+    /// Where its authorisation starts (`startAuthorisation`); the SDK builds that path
+    /// itself ([`Client::start_consent_authorisation`]).
+    #[serde(
+        rename = "startAuthorisation",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub start_authorisation: Option<Href>,
+}
+
+/// A new consent: what [`Client::create_consent`] returns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CreatedConsent {
+    /// Its id (`consentId`).
+    #[serde(rename = "consentId")]
+    pub consent_id: ConsentId,
+    /// Its state, [`ConsentStatus::Received`] for a new one (`consentStatus`).
+    #[serde(
+        rename = "consentStatus",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub consent_status: Option<ConsentStatus>,
+    /// Its links (`_links`).
+    #[serde(rename = "_links", default)]
+    pub links: ConsentLinks,
+    /// The URL of the new consent (the `Location` header).
+    #[serde(skip)]
+    pub location: Option<String>,
+}
+
+/// The links of an authorisation (`_links`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AuthorisationLinks {
+    /// Where to send the customer to confirm (`scaRedirect`). For a payment the spec
+    /// says it is there only with [`ScaApproach::Redirect`]; for a consent it gives no
+    /// rule, so check for it rather than infer the approach from it.
+    #[serde(
+        rename = "scaRedirect",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sca_redirect: Option<Href>,
+    /// The authorisation's status (`scaStatus`; payments only).
+    #[serde(rename = "scaStatus", default, skip_serializing_if = "Option::is_none")]
+    pub sca_status: Option<Href>,
+}
+
+/// A started authorisation (SCA) of a consent or a payment: what
+/// [`Client::start_consent_authorisation`] and
+/// [`Client::start_payment_authorisation`] return.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Authorisation {
+    /// Its id (`authorisationId`).
+    #[serde(rename = "authorisationId")]
+    pub authorisation_id: AuthorisationId,
+    /// Its state (`scaStatus`).
+    #[serde(rename = "scaStatus")]
+    pub sca_status: ScaStatus,
+    /// Where to send the customer (`_links`).
+    #[serde(rename = "_links", default)]
+    pub links: AuthorisationLinks,
+    /// How the customer confirms, as the bank chose (the `ASPSP-SCA-Approach`
+    /// header).
+    #[serde(skip)]
+    pub sca_approach: Option<ScaApproach>,
+    /// The URL of the authorisation (the `Location` header; payments only).
+    #[serde(skip)]
+    pub location: Option<String>,
+}
+
+/// A consent as the bank has it: what [`Client::consent`] returns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Consent {
+    /// The accounts and rights (`access`).
+    pub access: AccountAccess,
+    /// What it covers (`consentType`).
+    #[serde(rename = "consentType")]
+    pub consent_type: ConsentType,
+    /// Whether it may be used again (`recurringIndicator`).
+    #[serde(rename = "recurringIndicator")]
+    pub recurrence: Recurrence,
+    /// The last day it may be used (`validTo`).
+    #[serde(rename = "validTo")]
+    pub valid_to: Date,
+    /// The account calls a day you committed to (`frequencyPerDay`).
+    #[serde(rename = "frequencyPerDay")]
+    pub frequency_per_day: u32,
+    /// Its state (`consentStatus`).
+    #[serde(rename = "consentStatus")]
+    pub consent_status: ConsentStatus,
+}
+
+#[derive(Deserialize)]
+struct StatusBody {
+    #[serde(rename = "consentStatus")]
+    consent_status: ConsentStatus,
+}
+
+/// The `ASPSP-SCA-Approach` header.
+pub(crate) const ASPSP_SCA_APPROACH: &str = "ASPSP-SCA-Approach";
+
+impl Client {
+    /// Creates a consent to read the customer's accounts.
+    ///
+    /// `POST /v2/consents/account-access`, answered `201 Created`.
+    /// [Official docs](https://ob.mono.bank/#tag/Nadannya-i-vidklikannya-zgodi/paths/~1v2~1consents~1account-access/post).
+    ///
+    /// The consent starts as [`ConsentStatus::Received`] and is no use until the
+    /// customer confirms it: go on with
+    /// [`start_consent_authorisation`](Self::start_consent_authorisation). Sent once,
+    /// never repeated by the SDK: the API has no idempotency key, and a repeat makes a
+    /// second consent.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 (a wrong request; with
+    ///   [`CURRENCY_MISMATCH`](crate::CURRENCY_MISMATCH) when a currency is not the
+    ///   account's), 401 (the certificate is not accepted), 500.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent:
+    ///   `frequencyPerDay` of 0, no account, an account without an IBAN or without
+    ///   rights, a header value that cannot be sent.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer; the consent may
+    ///   exist. A certificate the bank refuses usually ends here too, as the bank drops
+    ///   the connection in the handshake.
+    /// - [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): created, but the
+    ///   answer (its id) cannot be read.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use jiff::civil::date;
+    /// use monobank_openbanking::consent::{
+    ///     AccessRight, AccountAccess, AccountReference, AccountRights, CreateConsentRequest,
+    ///     Recurrence,
+    /// };
+    /// use monobank_openbanking::{Client, Environment, Iban, Psu};
+    ///
+    /// # async fn run(client: Client) -> monobank_openbanking::Result<()> {
+    /// let iban = Iban::new("UA973220010000026204373247216");
+    /// let consent = client
+    ///     .create_consent(
+    ///         &CreateConsentRequest::new(
+    ///             Psu::new("203.0.113.7".parse().unwrap()).person(iban.clone()),
+    ///             AccountAccess::new().card(AccountRights::new(
+    ///                 AccountReference::new(iban).currency("UAH"),
+    ///                 [AccessRight::Balances, AccessRight::Transactions],
+    ///             )),
+    ///             Recurrence::Recurring,
+    ///             date(2026, 12, 31),
+    ///             4,
+    ///         )
+    ///         .redirect_uri("https://tpp.example/consent/done"),
+    ///     )
+    ///     .await?;
+    /// let authorisation = client.start_consent_authorisation(&consent.consent_id).await?;
+    /// if let Some(link) = authorisation.links.sca_redirect {
+    ///     // Send the customer to `link.href`.
+    /// #   let _ = link;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/v2/consents/account-access")]
+    #[doc(alias = "createConsent")]
+    pub async fn create_consent(&self, request: &CreateConsentRequest) -> Result<CreatedConsent> {
+        request.check()?;
+        let call = ApiRequest::post(CONSENTS).json(request)?.expect(CREATED);
+        let call = request.psu.apply(call)?;
+        let call = with_redirect(call, request.redirect_uri.as_deref())?;
+        let response = self.send::<CreatedConsent>(call).await?;
+        let mut created = response.body;
+        created.location = header_text(&response.headers, "location");
+        Ok(created)
+    }
+
+    /// Starts the customer's confirmation (SCA) of a consent.
+    ///
+    /// `POST /v2/consents/account-access/{consentId}/authorisations`, answered
+    /// `201 Created`.
+    /// [Official docs](https://ob.mono.bank/#tag/Nadannya-i-vidklikannya-zgodi/paths/~1v2~1consents~1account-access~1{consentId}~1authorisations/post).
+    ///
+    /// Send the customer to [`AuthorisationLinks::sca_redirect`] when it is there; the
+    /// bank's choice of approach is in [`Authorisation::sca_approach`]. Then poll
+    /// [`consent_status`](Self::consent_status). Sent once.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is empty;
+    ///   nothing sent.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer; read the consent's
+    ///   status before trying again.
+    /// - [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/v2/consents/account-access/{consentId}/authorisations")]
+    #[doc(alias = "startConsentAuthorisation")]
+    pub async fn start_consent_authorisation(&self, consent: &ConsentId) -> Result<Authorisation> {
+        let call = ApiRequest::post(CONSENT_AUTHORISATIONS)
+            .param("consentId", consent.as_str())
+            .expect(CREATED);
+        authorisation(self.send(call).await?)
+    }
+
+    /// Reads a consent: its accounts and rights, validity and state.
+    ///
+    /// `GET /v2/consents/account-access/{consentId}`.
+    /// [Official docs](https://ob.mono.bank/#tag/Nadannya-i-vidklikannya-zgodi/paths/~1v2~1consents~1account-access~1{consentId}/get).
+    ///
+    /// Repeated after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is empty;
+    ///   nothing sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/v2/consents/account-access/{consentId}")]
+    #[doc(alias = "getConsent")]
+    pub async fn consent(&self, consent: &ConsentId) -> Result<Consent> {
+        let call = ApiRequest::get(CONSENT).param("consentId", consent.as_str());
+        Ok(self.send(call).await?.body)
+    }
+
+    /// Reads only the state of a consent: what to poll while the customer confirms.
+    ///
+    /// `GET /v2/consents/account-access/{consentId}/status`.
+    /// [Official docs](https://ob.mono.bank/#tag/Nadannya-i-vidklikannya-zgodi/paths/~1v2~1consents~1account-access~1{consentId}~1status/get).
+    ///
+    /// Poll with a pause (the spec does not say whether it counts against
+    /// `frequencyPerDay`). Repeated after a temporary failure.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is empty;
+    ///   nothing sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/v2/consents/account-access/{consentId}/status")]
+    #[doc(alias = "getConsentStatus")]
+    pub async fn consent_status(&self, consent: &ConsentId) -> Result<ConsentStatus> {
+        let call = ApiRequest::get(CONSENT_STATUS).param("consentId", consent.as_str());
+        Ok(self.send::<StatusBody>(call).await?.body.consent_status)
+    }
+
+    /// Revokes a consent: call it when the customer leaves your service.
+    ///
+    /// `DELETE /v2/consents/account-access/{consentId}`, answered `204 No Content`.
+    /// [Official docs](https://ob.mono.bank/#tag/Nadannya-i-vidklikannya-zgodi/paths/~1v2~1consents~1account-access~1{consentId}/delete).
+    ///
+    /// The spec does not name the state it leaves the consent in
+    /// ([`ConsentStatus::TerminatedByTpp`] is the likely one). Sent once: if a proxy
+    /// answered 502 after the bank revoked it, a repeat would fail although the revoke
+    /// worked. After [`Error::Transport`](crate::Error::Transport) or a 5xx, read
+    /// [`consent_status`](Self::consent_status).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is empty;
+    ///   nothing sent.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer; it may be revoked.
+    #[doc(alias = "/v2/consents/account-access/{consentId}")]
+    #[doc(alias = "deleteConsent")]
+    pub async fn revoke_consent(&self, consent: &ConsentId) -> Result<()> {
+        let call = ApiRequest::delete(CONSENT)
+            .param("consentId", consent.as_str())
+            .expect(NO_CONTENT);
+        self.send::<IgnoredAny>(call).await?;
+        Ok(())
+    }
+}
+
+/// An authorisation with the data of its headers.
+pub(crate) fn authorisation(
+    response: monobank_core::ApiResponse<Authorisation>,
+) -> Result<Authorisation> {
+    let mut started = response.body;
+    started.sca_approach =
+        header_text(&response.headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
+    started.location = header_text(&response.headers, "location");
+    Ok(started)
+}

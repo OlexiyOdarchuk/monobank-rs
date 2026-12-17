@@ -1,0 +1,736 @@
+//! Payment initiation: a credit transfer from the customer's account, which they
+//! confirm in the bank.
+//!
+//! The flow, from the spec:
+//!
+//! 1. [`Client::create_payment`]: the payment is registered as
+//!    [`TransactionStatus::Received`]; no money moves yet.
+//! 2. [`Client::start_payment_authorisation`]: people and sole proprietors (ФОП)
+//!    confirm by redirect (send them to `_links.scaRedirect`), legal entities in their
+//!    own app ([`ScaApproach::Decoupled`], no link).
+//! 3. Poll [`Client::payment_authorisation_status`] or [`Client::payment_status`]:
+//!    [`TransactionStatus::AcceptedCreditSettlementCompleted`] is the money credited;
+//!    [`TransactionStatus::Rejected`] and [`TransactionStatus::Cancelled`] are final
+//!    failures.
+//! 4. [`Client::cancel_payment`] while it can still be cancelled.
+
+use std::fmt;
+
+use monobank_core::reqwest::StatusCode;
+use monobank_core::{ApiRequest, InvalidRequest, Result};
+use monobank_types::Money;
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Serialize};
+
+use crate::Client;
+use crate::client::header_text;
+use crate::common::{
+    Amount, AuthorisationId, Href, Initial, PaymentId, Psu, Redacted, ScaApproach, ScaStatus,
+    UrlOrigin, max_chars, require,
+};
+use crate::consent::{
+    ASPSP_SCA_APPROACH, AccountReference, Authorisation, authorisation, with_redirect,
+};
+
+const PAYMENTS: &str = "/v2/payments/{paymentProduct}";
+const PAYMENT: &str = "/v2/payments/{paymentProduct}/{paymentId}";
+const PAYMENT_STATUS: &str = "/v2/payments/{paymentProduct}/{paymentId}/status";
+const AUTHORISATIONS: &str = "/v2/payments/{paymentProduct}/{paymentId}/authorisations";
+const AUTHORISATION: &str =
+    "/v2/payments/{paymentProduct}/{paymentId}/authorisations/{authorisationId}";
+
+const CREATED: &[StatusCode] = &[StatusCode::CREATED];
+const NO_CONTENT: &[StatusCode] = &[StatusCode::NO_CONTENT];
+
+/// The rail a payment travels on (`paymentProduct`, a segment of the path).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+#[doc(alias = "paymentProduct")]
+pub enum PaymentProduct {
+    /// An ordinary credit transfer (`credit-transfers`).
+    CreditTransfers,
+    /// An instant credit transfer (`instant-credit-transfers`).
+    InstantCreditTransfers,
+}
+
+impl PaymentProduct {
+    /// The value as the API writes it.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CreditTransfers => "credit-transfers",
+            Self::InstantCreditTransfers => "instant-credit-transfers",
+        }
+    }
+}
+
+monobank_core::string_enum! {
+    /// Where a payment is (`transactionStatus`, ISO 20022).
+    #[doc(alias = "transactionStatus")]
+    pub enum TransactionStatus {
+        /// Received for processing (`RCVD`).
+        Received = "RCVD",
+        /// Refused; no money moved (`RJCT`).
+        Rejected = "RJCT",
+        /// Debited from the payer's account (`ACSC`).
+        AcceptedSettlementCompleted = "ACSC",
+        /// Credited to the payee's account: done (`ACCC`).
+        AcceptedCreditSettlementCompleted = "ACCC",
+        /// Cancelled (`CANC`).
+        Cancelled = "CANC",
+    }
+}
+
+impl TransactionStatus {
+    /// Whether the payment will not change any more: credited (`ACCC`), rejected or
+    /// cancelled. A status this version does not know is not final, so polling goes on.
+    #[must_use]
+    pub fn is_final(&self) -> bool {
+        matches!(
+            self,
+            Self::AcceptedCreditSettlementCompleted | Self::Rejected | Self::Cancelled
+        )
+    }
+}
+
+monobank_core::string_enum! {
+    /// What [`Creditor::creditor_id`] is (`creditorIdType`).
+    #[doc(alias = "creditorIdType")]
+    pub enum CreditorIdType {
+        /// РНОКПП, a person's tax number: exactly 10 digits, not all zeros.
+        Rnrct = "RNRCT",
+        /// A Ukrainian passport without separators: a booklet's two capital Ukrainian
+        /// letters and six digits (`АВ874562`), or an ID card's nine digits.
+        Pspt = "PSPT",
+        /// A passport for travel abroad without separators: two capital Latin letters
+        /// and six digits (`FE123456`).
+        Ot = "OT",
+        /// Unknown (the spec gives no form).
+        Unkn = "UNKN",
+        /// ЄДРПОУ, a legal entity's code: exactly 8 digits, not all zeros.
+        Usrc = "USRC",
+        /// A transit account (the spec gives no form).
+        Tran = "TRAN",
+        /// None applies (the spec gives no form).
+        Na = "NA",
+    }
+}
+
+/// The payee (`creditorPartyDescription`): name and identifier.
+///
+/// `Debug` shows the first letter of the name and hides the identifier.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[doc(alias = "creditorPartyDescription")]
+#[doc(alias = "creditor")]
+pub struct Creditor {
+    /// The name (`name`, at most 140 characters).
+    pub name: String,
+    /// The identifier, of the form [`creditor_id_type`](Self::creditor_id_type) says
+    /// (`creditorId`).
+    #[serde(rename = "creditorId")]
+    pub creditor_id: String,
+    /// What the identifier is (`creditorIdType`).
+    #[serde(rename = "creditorIdType")]
+    pub creditor_id_type: CreditorIdType,
+}
+
+impl fmt::Debug for Creditor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Creditor")
+            .field("name", &Initial(&self.name))
+            .field("creditor_id", &Redacted)
+            .field("creditor_id_type", &self.creditor_id_type)
+            .finish()
+    }
+}
+
+impl Creditor {
+    /// The payee `name`, identified by `id` of the kind `id_type`.
+    ///
+    /// [`Client::create_payment`] checks the forms the spec gives (ЄДРПОУ, РНОКПП and
+    /// the passports) before sending.
+    #[must_use]
+    pub fn new(name: impl Into<String>, id_type: CreditorIdType, id: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            creditor_id: id.into(),
+            creditor_id_type: id_type,
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        require(&self.name, "the creditor's name is empty")?;
+        max_chars(
+            &self.name,
+            140,
+            "the creditor's name is longer than 140 characters",
+        )?;
+        let id = self.creditor_id.as_str();
+        require(id, "the creditor's id is empty")?;
+        let digits = |n: usize| id.len() == n && id.bytes().all(|b| b.is_ascii_digit());
+        let not_all_zeros = id.bytes().any(|b| b != b'0');
+        let letters_and_six_digits = |letters: &str| {
+            let chars: Vec<char> = id.chars().collect();
+            chars.len() == 8
+                && chars.iter().take(2).all(|c| letters.contains(*c))
+                && chars.iter().skip(2).all(char::is_ascii_digit)
+        };
+        let ok = match self.creditor_id_type {
+            CreditorIdType::Usrc => digits(8) && not_all_zeros,
+            CreditorIdType::Rnrct => digits(10) && not_all_zeros,
+            CreditorIdType::Pspt => digits(9) || letters_and_six_digits(UKRAINIAN_CAPITALS),
+            CreditorIdType::Ot => letters_and_six_digits(LATIN_CAPITALS),
+            _ => true,
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(InvalidRequest::new(
+                "the creditor's id does not have the form its creditorIdType needs",
+            )
+            .into())
+        }
+    }
+}
+
+const UKRAINIAN_CAPITALS: &str = "АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯ";
+const LATIN_CAPITALS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+/// A new payment: what [`Client::create_payment`] sends (`singlePaymentCore`).
+///
+/// The constructor takes what the spec requires;
+/// [`remittance_information`](Self::remittance_information) adds the purpose and
+/// [`redirect_uri`](Self::redirect_uri) where the bank returns the customer. `Debug`
+/// masks the customer, the IBANs, the payee and the purpose.
+///
+/// ```
+/// use monobank_openbanking::consent::AccountReference;
+/// use monobank_openbanking::payment::{CreatePaymentRequest, Creditor, CreditorIdType};
+/// use monobank_openbanking::{Currency, Iban, Money, Psu};
+///
+/// let payment = CreatePaymentRequest::new(
+///     Psu::new("203.0.113.7".parse().unwrap()),
+///     AccountReference::new(Iban::new("UA973220010000026204373247216")).currency("UAH"),
+///     AccountReference::new(Iban::new("UA213223130000026007233566001")).currency("UAH"),
+///     Creditor::new("ТОВ \"Фінтех Сервіс\"", CreditorIdType::Usrc, "21133352"),
+///     Money::new(100_02, Currency::UAH),
+/// )
+/// .remittance_information("Оплата за послуги згідно рахунку 314415")
+/// .redirect_uri("https://tpp.example/payment/done");
+/// # let _ = payment;
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+#[must_use]
+pub struct CreatePaymentRequest {
+    psu: Psu,
+    debtor_account: AccountReference,
+    creditor_account: AccountReference,
+    creditor: Creditor,
+    amount: Money,
+    remittance: Option<String>,
+    redirect_uri: Option<String>,
+}
+
+impl fmt::Debug for CreatePaymentRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreatePaymentRequest")
+            .field("psu", &self.psu)
+            .field("debtor_account", &self.debtor_account)
+            .field("creditor_account", &self.creditor_account)
+            .field("creditor", &self.creditor)
+            .field("amount", &self.amount)
+            .field("remittance", &self.remittance.as_ref().map(|_| Redacted))
+            .field("redirect_uri", &self.redirect_uri.as_deref().map(UrlOrigin))
+            .finish()
+    }
+}
+
+impl CreatePaymentRequest {
+    /// `amount` (`instructedAmount`, more than zero) from `debtor_account`
+    /// (`debtorAccount`) to `creditor_account` (`creditorAccount`) of `creditor`
+    /// (`creditor`), for `psu` (the `PSU-*` headers; the customer's address is
+    /// required). The amount's currency must be the accounts'; otherwise the bank
+    /// answers `CURRENCY_MISMATCH`.
+    pub fn new(
+        psu: Psu,
+        debtor_account: AccountReference,
+        creditor_account: AccountReference,
+        creditor: Creditor,
+        amount: Money,
+    ) -> Self {
+        Self {
+            psu,
+            debtor_account,
+            creditor_account,
+            creditor,
+            amount,
+            remittance: None,
+            redirect_uri: None,
+        }
+    }
+
+    /// The payment's purpose (`remittanceInformationUnstructured`, one line of at most
+    /// 420 characters).
+    pub fn remittance_information(mut self, text: impl Into<String>) -> Self {
+        self.remittance = Some(text.into());
+        self
+    }
+
+    /// Where the bank returns the customer after they confirm (`TPP-Redirect-URI`).
+    pub fn redirect_uri(mut self, uri: impl Into<String>) -> Self {
+        self.redirect_uri = Some(uri.into());
+        self
+    }
+
+    fn body(&self) -> Result<PaymentBody<'_>> {
+        if self.amount.minor() <= 0 {
+            return Err(InvalidRequest::new("the payment amount must be more than zero").into());
+        }
+        let instructed_amount = Amount::from_money(self.amount)?;
+        self.debtor_account
+            .check("the debtor account has no IBAN")?;
+        self.creditor_account
+            .check("the creditor account has no IBAN")?;
+        self.creditor.check()?;
+        if let Some(text) = &self.remittance {
+            require(text, "the remittance information is empty")?;
+            max_chars(
+                text,
+                420,
+                "the remittance information is longer than 420 characters",
+            )?;
+        }
+        Ok(PaymentBody {
+            instructed_amount,
+            creditor_account: &self.creditor_account,
+            creditor: &self.creditor,
+            debtor_account: &self.debtor_account,
+            remittance: self.remittance.as_deref().map(|text| [text]),
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct PaymentBody<'a> {
+    #[serde(rename = "instructedAmount")]
+    instructed_amount: Amount,
+    #[serde(rename = "creditorAccount")]
+    creditor_account: &'a AccountReference,
+    creditor: &'a Creditor,
+    #[serde(rename = "debtorAccount")]
+    debtor_account: &'a AccountReference,
+    #[serde(
+        rename = "remittanceInformationUnstructured",
+        skip_serializing_if = "Option::is_none"
+    )]
+    remittance: Option<[&'a str; 1]>,
+}
+
+/// The links of a new payment (`_links`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PaymentLinks {
+    /// Where its authorisation starts (`startAuthorisation`); the SDK builds that path
+    /// itself ([`Client::start_payment_authorisation`]).
+    #[serde(
+        rename = "startAuthorisation",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub start_authorisation: Option<Href>,
+}
+
+/// A new payment: what [`Client::create_payment`] returns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CreatedPayment {
+    /// Its state, [`TransactionStatus::Received`] for a new one (`transactionStatus`).
+    #[serde(rename = "transactionStatus")]
+    pub transaction_status: TransactionStatus,
+    /// Its id (`paymentId`).
+    #[serde(rename = "paymentId")]
+    pub payment_id: PaymentId,
+    /// Its links (`_links`).
+    #[serde(rename = "_links", default)]
+    pub links: PaymentLinks,
+    /// How the customer will confirm, as the bank chose (the `ASPSP-SCA-Approach`
+    /// header).
+    #[serde(skip)]
+    pub sca_approach: Option<ScaApproach>,
+}
+
+/// A payment as the bank has it: what [`Client::payment`] returns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Payment {
+    /// Its state (`transactionStatus`).
+    #[serde(rename = "transactionStatus")]
+    pub transaction_status: TransactionStatus,
+    /// Its id (`paymentId`).
+    #[serde(rename = "paymentId")]
+    pub payment_id: PaymentId,
+    /// The amount (`instructedAmount`).
+    #[serde(
+        rename = "instructedAmount",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub instructed_amount: Option<Amount>,
+    /// The payee's account (`creditorAccount`).
+    #[serde(
+        rename = "creditorAccount",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub creditor_account: Option<AccountReference>,
+    /// The payee (`creditor`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creditor: Option<Creditor>,
+    /// The payer's account (`debtorAccount`).
+    #[serde(
+        rename = "debtorAccount",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub debtor_account: Option<AccountReference>,
+}
+
+#[derive(Deserialize)]
+struct StatusBody {
+    #[serde(rename = "transactionStatus")]
+    transaction_status: TransactionStatus,
+}
+
+#[derive(Deserialize)]
+struct AuthorisationsBody {
+    #[serde(rename = "authorisationIds")]
+    authorisation_ids: Vec<AuthorisationId>,
+}
+
+#[derive(Deserialize)]
+struct ScaStatusBody {
+    #[serde(rename = "scaStatus")]
+    sca_status: ScaStatus,
+}
+
+fn by_payment(route: &'static str, product: PaymentProduct, payment: &PaymentId) -> ApiRequest {
+    ApiRequest::get(route)
+        .param("paymentProduct", product.as_str())
+        .param("paymentId", payment.as_str())
+}
+
+impl Client {
+    /// Registers a payment from the customer's account. No money moves until they
+    /// confirm it.
+    ///
+    /// `POST /v2/payments/{paymentProduct}`, answered `201 Created`.
+    /// [Official docs](https://ob.mono.bank/#tag/Platizhni-poslugi/paths/~1v2~1payments~1{paymentProduct}/post).
+    ///
+    /// Go on with [`start_payment_authorisation`](Self::start_payment_authorisation).
+    /// Sent once, never repeated by the SDK: the API has no idempotency key, and a
+    /// repeat registers a second payment.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 (a wrong request; with
+    ///   [`CURRENCY_MISMATCH`](crate::CURRENCY_MISMATCH) when the amount's currency is
+    ///   not the accounts'), 401, 500.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: an
+    ///   amount of zero or less, a currency without an alpha-3 code, an account
+    ///   without an IBAN, a creditor without a name or with a name over 140
+    ///   characters, a creditor id not of the form its type needs, a purpose over 420
+    ///   characters, a header value that cannot be sent.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer; the payment may be
+    ///   registered.
+    /// - [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): registered, but
+    ///   the answer (its id) cannot be read.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank_openbanking::consent::AccountReference;
+    /// use monobank_openbanking::payment::{
+    ///     CreatePaymentRequest, Creditor, CreditorIdType, PaymentProduct,
+    /// };
+    /// use monobank_openbanking::{Client, Currency, Iban, Money, Psu, ScaApproach};
+    ///
+    /// # async fn run(client: Client) -> monobank_openbanking::Result<()> {
+    /// let product = PaymentProduct::CreditTransfers;
+    /// let created = client
+    ///     .create_payment(
+    ///         product,
+    ///         &CreatePaymentRequest::new(
+    ///             Psu::new("203.0.113.7".parse().unwrap()),
+    ///             AccountReference::new(Iban::new("UA973220010000026204373247216")),
+    ///             AccountReference::new(Iban::new("UA213223130000026007233566001")),
+    ///             Creditor::new("ТОВ \"Фінтех Сервіс\"", CreditorIdType::Usrc, "21133352"),
+    ///             Money::new(100_02, Currency::UAH),
+    ///         )
+    ///         .redirect_uri("https://tpp.example/payment/done"),
+    ///     )
+    ///     .await?;
+    /// let authorisation = client
+    ///     .start_payment_authorisation(product, &created.payment_id, None)
+    ///     .await?;
+    /// match authorisation.links.sca_redirect {
+    ///     Some(link) => { /* send the customer to link.href */ }
+    ///     None => { /* they confirm in their app: poll payment_status */ }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/v2/payments/{paymentProduct}")]
+    #[doc(alias = "initiatePayment")]
+    pub async fn create_payment(
+        &self,
+        product: PaymentProduct,
+        request: &CreatePaymentRequest,
+    ) -> Result<CreatedPayment> {
+        let body = request.body()?;
+        let call = ApiRequest::post(PAYMENTS)
+            .param("paymentProduct", product.as_str())
+            .json(&body)?
+            .expect(CREATED);
+        let call = request.psu.apply(call)?;
+        let call = with_redirect(call, request.redirect_uri.as_deref())?;
+        let response = self.send::<CreatedPayment>(call).await?;
+        let mut created = response.body;
+        created.sca_approach =
+            header_text(&response.headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
+        Ok(created)
+    }
+
+    /// Reads only the state of a payment: what to poll while the customer confirms.
+    ///
+    /// `GET /v2/payments/{paymentProduct}/{paymentId}/status`.
+    /// [Official docs](https://ob.mono.bank/#tag/Platizhni-poslugi/paths/~1v2~1payments~1{paymentProduct}~1{paymentId}~1status/get).
+    ///
+    /// Repeated after a temporary failure (it only reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): the spec lists no error answers for this
+    ///   call; expect those of the others (400, 401, 500).
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is empty;
+    ///   nothing sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}/status")]
+    #[doc(alias = "getPaymentInitiationStatus")]
+    pub async fn payment_status(
+        &self,
+        product: PaymentProduct,
+        payment: &PaymentId,
+    ) -> Result<TransactionStatus> {
+        let call = by_payment(PAYMENT_STATUS, product, payment);
+        Ok(self.send::<StatusBody>(call).await?.body.transaction_status)
+    }
+
+    /// Reads a payment: its state, amount and both sides.
+    ///
+    /// `GET /v2/payments/{paymentProduct}/{paymentId}`.
+    /// [Official docs](https://ob.mono.bank/#tag/Platizhni-poslugi/paths/~1v2~1payments~1{paymentProduct}~1{paymentId}/get).
+    ///
+    /// Repeated after a temporary failure.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is empty;
+    ///   nothing sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}")]
+    #[doc(alias = "getPaymentInformation")]
+    pub async fn payment(&self, product: PaymentProduct, payment: &PaymentId) -> Result<Payment> {
+        Ok(self.send(by_payment(PAYMENT, product, payment)).await?.body)
+    }
+
+    /// Cancels a payment, if the bank still can ([`TransactionStatus::Cancelled`]).
+    ///
+    /// `DELETE /v2/payments/{paymentProduct}/{paymentId}`, answered `204 No Content`.
+    /// [Official docs](https://ob.mono.bank/#tag/Platizhni-poslugi/paths/~1v2~1payments~1{paymentProduct}~1{paymentId}/delete).
+    ///
+    /// The spec states no condition; read the state afterwards. Sent once: if a proxy
+    /// answered 502 after the bank cancelled it, a repeat would fail although the
+    /// cancel worked. After [`Error::Transport`](crate::Error::Transport) or a 5xx,
+    /// read [`payment_status`](Self::payment_status).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400 (it cannot be cancelled any more, among
+    ///   others), 401, 500.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is empty;
+    ///   nothing sent.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer; it may be cancelled.
+    #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}")]
+    #[doc(alias = "cancelPayment")]
+    pub async fn cancel_payment(&self, product: PaymentProduct, payment: &PaymentId) -> Result<()> {
+        let call = ApiRequest::delete(PAYMENT)
+            .param("paymentProduct", product.as_str())
+            .param("paymentId", payment.as_str())
+            .expect(NO_CONTENT);
+        self.send::<IgnoredAny>(call).await?;
+        Ok(())
+    }
+
+    /// Starts the customer's confirmation (SCA) of a payment.
+    ///
+    /// `POST /v2/payments/{paymentProduct}/{paymentId}/authorisations`, answered
+    /// `201 Created`, with `TPP-SCA-Approach-Preference` if `preference` is given.
+    /// [Official docs](https://ob.mono.bank/#tag/Platizhni-poslugi/paths/~1v2~1payments~1{paymentProduct}~1{paymentId}~1authorisations/post).
+    ///
+    /// `preference` is only a wish: people and sole proprietors confirm by redirect,
+    /// legal entities in their app, whatever it says. With
+    /// [`ScaApproach::Redirect`], send the customer to
+    /// [`AuthorisationLinks::sca_redirect`](crate::consent::AuthorisationLinks::sca_redirect);
+    /// with [`ScaApproach::Decoupled`] there is no link: poll
+    /// [`payment_authorisation_status`](Self::payment_authorisation_status). Sent once.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is empty;
+    ///   nothing sent.
+    /// - [`Error::Transport`](crate::Error::Transport): no answer; list the payment's
+    ///   authorisations ([`payment_authorisations`](Self::payment_authorisations))
+    ///   before starting another.
+    /// - [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}/authorisations")]
+    #[doc(alias = "startPaymentAuthorisation")]
+    pub async fn start_payment_authorisation(
+        &self,
+        product: PaymentProduct,
+        payment: &PaymentId,
+        preference: Option<ScaApproach>,
+    ) -> Result<Authorisation> {
+        let call = ApiRequest::post(AUTHORISATIONS)
+            .param("paymentProduct", product.as_str())
+            .param("paymentId", payment.as_str())
+            .expect(CREATED);
+        let call = match &preference {
+            Some(approach) => call.try_header("TPP-SCA-Approach-Preference", approach.as_str())?,
+            None => call,
+        };
+        authorisation(self.send(call).await?)
+    }
+
+    /// The ids of the authorisations started for a payment.
+    ///
+    /// `GET /v2/payments/{paymentProduct}/{paymentId}/authorisations`.
+    /// [Official docs](https://ob.mono.bank/#tag/Platizhni-poslugi/paths/~1v2~1payments~1{paymentProduct}~1{paymentId}~1authorisations/get).
+    ///
+    /// The spec does not say when a payment has more than one. Repeated after a
+    /// temporary failure.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is empty;
+    ///   nothing sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}/authorisations")]
+    #[doc(alias = "getPaymentInitiationAuthorisation")]
+    pub async fn payment_authorisations(
+        &self,
+        product: PaymentProduct,
+        payment: &PaymentId,
+    ) -> Result<Vec<AuthorisationId>> {
+        let call = by_payment(AUTHORISATIONS, product, payment);
+        Ok(self
+            .send::<AuthorisationsBody>(call)
+            .await?
+            .body
+            .authorisation_ids)
+    }
+
+    /// The state of one authorisation of a payment: what to poll when the customer
+    /// confirms in their app ([`ScaApproach::Decoupled`]).
+    ///
+    /// `GET /v2/payments/{paymentProduct}/{paymentId}/authorisations/{authorisationId}`.
+    /// [Official docs](https://ob.mono.bank/#tag/Platizhni-poslugi/paths/~1v2~1payments~1{paymentProduct}~1{paymentId}~1authorisations~1{authorisationId}/get).
+    ///
+    /// Repeated after a temporary failure.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` or
+    ///   `authorisation` is empty; nothing sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/v2/payments/{paymentProduct}/{paymentId}/authorisations/{authorisationId}")]
+    #[doc(alias = "getPaymentInitiationScaStatus")]
+    pub async fn payment_authorisation_status(
+        &self,
+        product: PaymentProduct,
+        payment: &PaymentId,
+        authorisation: &AuthorisationId,
+    ) -> Result<ScaStatus> {
+        let call = by_payment(AUTHORISATION, product, payment)
+            .param("authorisationId", authorisation.as_str());
+        Ok(self.send::<ScaStatusBody>(call).await?.body.sca_status)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn creditor(kind: CreditorIdType, id: &str) -> Result<()> {
+        Creditor::new("Отримувач", kind, id).check()
+    }
+
+    #[test]
+    fn creditor_ids_have_the_spec_forms() {
+        for (kind, good) in [
+            (CreditorIdType::Usrc, "21133352"),
+            (CreditorIdType::Rnrct, "3096889974"),
+            (CreditorIdType::Pspt, "АВ874562"),
+            (CreditorIdType::Pspt, "ЄІ874562"),
+            (CreditorIdType::Pspt, "004992266"),
+            (CreditorIdType::Ot, "FE123456"),
+            (CreditorIdType::Unkn, "anything"),
+            (CreditorIdType::from("NEW"), "anything"),
+        ] {
+            assert!(creditor(kind.clone(), good).is_ok(), "{kind} {good}");
+        }
+        for (kind, bad) in [
+            (CreditorIdType::Usrc, "00000000"),
+            (CreditorIdType::Usrc, "2113335"),
+            (CreditorIdType::Usrc, "2113335a"),
+            (CreditorIdType::Rnrct, "0000000000"),
+            (CreditorIdType::Rnrct, "309688997"),
+            (CreditorIdType::Pspt, "AB874562"),
+            (CreditorIdType::Pspt, "ЭЫ874562"),
+            (CreditorIdType::Pspt, "ав874562"),
+            (CreditorIdType::Pspt, "00499226"),
+            (CreditorIdType::Ot, "АВ123456"),
+            (CreditorIdType::Ot, "fe123456"),
+            (CreditorIdType::Ot, "FE12345"),
+            (CreditorIdType::Na, ""),
+        ] {
+            assert!(creditor(kind.clone(), bad).is_err(), "{kind} {bad}");
+        }
+        let long = Creditor::new("x".repeat(141), CreditorIdType::Na, "1");
+        assert!(long.check().is_err());
+    }
+
+    #[test]
+    fn statuses_say_when_to_stop_polling() {
+        assert!(TransactionStatus::AcceptedCreditSettlementCompleted.is_final());
+        assert!(TransactionStatus::Rejected.is_final());
+        assert!(!TransactionStatus::AcceptedSettlementCompleted.is_final());
+        assert!(!TransactionStatus::from("PDNG").is_final());
+        assert!(ScaStatus::Failed.is_final());
+        assert!(!ScaStatus::Started.is_final());
+    }
+}

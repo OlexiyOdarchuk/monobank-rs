@@ -10,7 +10,29 @@ keywords.workspace = true
 categories.workspace = true
 readme = "README.md"
 
+[features]
+default = ["rustls"]
+rustls = ["monobank-core/rustls"]
+native-tls = ["monobank-core/native-tls"]
+
 [dependencies]
+monobank-core = { workspace = true }
+monobank-types = { workspace = true, features = ["serde"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+jiff = { workspace = true }
+futures-util = { workspace = true }
+# The certificate's SHA-256 fingerprint for `Debug`, and the test desk's base64 CSR.
+base64 = { workspace = true }
+sha2 = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "io-util"] }
+wiremock = { workspace = true }
+# A test CA, server and client certificates made in the test, and a local TLS server
+# that requires a client certificate (tests/identity.rs).
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 
 [lints]
 workspace = true

@@ -1,4 +1,162 @@
-//! monobank Open Banking (PSD2, Berlin Group) over mTLS: consents, accounts, payments.
+//! monobank Open Banking: the Ukrainian PSD2 API on the Berlin Group `NextGenPSD2`
+//! model, for licensed third parties (TPPs). With the customer's consent you read
+//! their accounts, balances and statements, and you initiate payments they confirm in
+//! the bank.
 //!
-//! Not implemented yet: see the issues of this crate in
-//! <https://github.com/OlexiyOdarchuk/monobank-rs/issues> and `ARCHITECTURE.md`.
+//! An unofficial SDK; most programs use it through the `monobank` crate. The official
+//! documentation is at <https://ob.mono.bank/>; how Open Banking works in Ukraine, at
+//! <https://bank.gov.ua/ua/payments/open-banking>.
+//!
+//! # What is here
+//!
+//! | Task | Calls |
+//! |---|---|
+//! | Get the customer's consent | [`create_consent`](Client::create_consent), [`start_consent_authorisation`](Client::start_consent_authorisation), [`consent_status`](Client::consent_status), [`consent`](Client::consent), [`revoke_consent`](Client::revoke_consent) |
+//! | Read their accounts | [`accounts`](Client::accounts), [`accounts_with_balances`](Client::accounts_with_balances), [`balances`](Client::balances), [`transactions`](Client::transactions), [`transactions_stream`](Client::transactions_stream) |
+//! | Initiate a payment | [`create_payment`](Client::create_payment), [`start_payment_authorisation`](Client::start_payment_authorisation), [`payment_status`](Client::payment_status), [`payment_authorisation_status`](Client::payment_authorisation_status), [`payment`](Client::payment), [`payment_authorisations`](Client::payment_authorisations), [`cancel_payment`](Client::cancel_payment) |
+//! | Get a test certificate | [`CertificateDesk::request_certificate`], [`CertificateDesk::certificate_status`] |
+//!
+//! The [`consent`], [`account`] and [`payment`] modules describe each flow; the
+//! [`certificate`] module, how to get a test certificate.
+//!
+//! # Credentials: a client certificate
+//!
+//! There is no token. The bank knows you by the qualified certificate for website
+//! authentication (QWAC) your client presents in the TLS handshake (mutual TLS). In
+//! production it comes from a qualified trust service provider; for the stage, the
+//! bank's [`CertificateDesk`] issues a test one. Give it to
+//! [`ClientBuilder::identity`] as PEM (the chain and the private key), or give your
+//! own `reqwest::Client` that presents it. A missing, expired or refused certificate
+//! usually ends the handshake, so the call fails with [`Error::Transport`], not with
+//! an HTTP status; the spec also lists 401 on most calls.
+//!
+//! ```no_run
+//! use jiff::civil::date;
+//! use monobank_openbanking::consent::{
+//!     AccessRight, AccountAccess, AccountReference, AccountRights, CreateConsentRequest,
+//!     Recurrence,
+//! };
+//! use monobank_openbanking::{Client, Environment, Iban, Psu};
+//!
+//! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+//! let client = Client::builder(Environment::Stage)
+//!     .identity(
+//!         std::fs::read_to_string("qwac.pem")?,
+//!         std::fs::read_to_string("qwac.key")?,
+//!     )
+//!     .build()?;
+//!
+//! // The customer, at their own device, agrees to show one account for a year.
+//! let iban = Iban::new("UA973220010000026204373247216");
+//! let consent = client
+//!     .create_consent(
+//!         &CreateConsentRequest::new(
+//!             Psu::new("203.0.113.7".parse()?).person(iban.clone()),
+//!             AccountAccess::new().card(AccountRights::new(
+//!                 AccountReference::new(iban).currency("UAH"),
+//!                 [AccessRight::Balances, AccessRight::Transactions],
+//!             )),
+//!             Recurrence::Recurring,
+//!             date(2027, 12, 1),
+//!             4,
+//!         )
+//!         .redirect_uri("https://tpp.example/consent/done"),
+//!     )
+//!     .await?;
+//! let authorisation = client.start_consent_authorisation(&consent.consent_id).await?;
+//! if let Some(link) = &authorisation.links.sca_redirect {
+//!     println!("send the customer to {}", link.href);
+//! }
+//!
+//! // Once consent_status says Valid:
+//! for account in client.accounts_with_balances(&consent.consent_id).await? {
+//!     println!("{}: {} balances", account.resource_id, account.balances.len());
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Environments
+//!
+//! [`Environment::Production`] (`https://openbanking.mono.bank/ext`) and
+//! [`Environment::Stage`] (`https://openbanking-ext.mono.st4g3.com/ext`), the servers of
+//! the spec; each needs its own certificate. The test-certificate desk has a host of
+//! its own ([`CERTIFICATE_DESK_URL`]) and its own client.
+//!
+//! # Request headers and answers
+//!
+//! The headers of the spec are typed parts of the calls: `Consent-ID` is the
+//! [`ConsentId`] the account calls take, the `PSU-*` headers are a [`Psu`],
+//! `TPP-Redirect-URI` is `redirect_uri` of a request, `TPP-SCA-Approach-Preference` an
+//! argument. Every call sends a fresh `X-Request-ID` (UUID v4), kept for the repeats of
+//! that call; pin your own with [`Client::with_request_id`]. What the bank answers in
+//! headers is in the returned types: `ASPSP-SCA-Approach` as `sca_approach`,
+//! `Location` as `location`.
+//!
+//! # Repeats and limits
+//!
+//! Reads (`GET`, and the desk's status) are repeated after a temporary failure, per the
+//! client's [`RetryPolicy`]. Nothing that creates or deletes is: the API has no
+//! idempotency key, so a repeat of a payment after a lost answer could make a second
+//! one. After [`Error::Transport`] on such a call, read the status before sending again.
+//! A consent's `frequencyPerDay` is your budget of account calls a day; the spec does
+//! not say how the bank enforces it, and the account calls give the consent id to the
+//! client's rate limiter as its key, so
+//! `IntervalLimiter::per_key(Duration::from_secs(86_400 / 4))` paces each consent of 4
+//! calls a day.
+//!
+//! # Errors
+//!
+//! Every call returns [`Error`], the one error type of the SDK. The bank's error
+//! answers are `{"apiClientMessages": [{"category", "code", "text"}]}`: the first
+//! message is in [`ApiError::code`] and [`ApiError::description`], all of them in
+//! [`client_messages`]. The one code the spec spells out is [`CURRENCY_MISMATCH`].
+//!
+//! # Private data
+//!
+//! The certificate's key is held as a [`Secret`] and then by the TLS library; `Debug`
+//! of the client and its builder shows the certificate's SHA-256 fingerprint, never
+//! the key. IBANs, the customer's address, names, the payee's tax or passport number
+//! and payment purposes are masked in `Debug`. Logs never carry a body.
+//!
+//! # Features
+//!
+//! - `rustls` (default): TLS through rustls. The key may be PKCS#8, SEC1 (EC) or
+//!   PKCS#1 (RSA).
+//! - `native-tls`: TLS through the platform's library, used whenever it is on. The key
+//!   must be PKCS#8, and on Windows RSA.
+//!
+//! A client certificate needs one of them: without, [`ClientBuilder::build`] says so.
+
+mod client;
+mod common;
+mod identity;
+
+pub mod account;
+pub mod certificate;
+pub mod consent;
+pub mod payment;
+
+pub use account::TransactionId;
+pub use certificate::{
+    CERTIFICATE_DESK_URL, CertificateDesk, CertificateDeskBuilder, CertificateRequest, Csr,
+};
+pub use client::{Client, ClientBuilder, Environment};
+pub use common::{
+    AccountId, Amount, AuthorisationId, CURRENCY_MISMATCH, ClientMessage, ConsentId, CurrencyCode,
+    Href, Iban, PageId, PaymentId, Psu, RequestId, ScaApproach, ScaStatus, client_messages,
+};
+
+pub use monobank_core::{
+    ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, RateLimitContext,
+    RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret,
+};
+pub use monobank_types::{Currency, Mcc, Money};
+
+/// Dates and times in the API: from `jiff`, re-exported so the version always matches.
+pub use jiff::Timestamp;
+pub use jiff::civil::Date;
+
+/// The HTTP client library of the SDK. A client you pass to `http_client(...)` of a
+/// client builder must come from this version.
+pub use monobank_core::reqwest;
