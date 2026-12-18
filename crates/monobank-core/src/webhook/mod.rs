@@ -210,7 +210,9 @@ pub fn check_body_size(body: &[u8], max: usize) -> Result<(), WebhookError> {
 pub enum Delivery<T, S = Infallible, O = Infallible> {
     /// A webhook not seen before (by the receiver's [`Deduper`]): process it.
     New(T),
-    /// A redelivery of a webhook that was already processed: do nothing.
+    /// A redelivery of a webhook that was already processed, or a request with no event
+    /// to process (the bank's empty test POST to a personal or corporate receiver): do
+    /// nothing. In both cases answer 200.
     Duplicate,
     /// A verified event older than the receiver's age limit (acquiring's `max_age`):
     /// not claimed in the deduper, and not processed as new. Reconcile it with the
@@ -232,7 +234,9 @@ impl<T, S, O> Delivery<T, S, O> {
         }
     }
 
-    /// Whether it is a redelivery.
+    /// Whether it is a redelivery of a webhook already processed, or a request with no
+    /// event to process (the bank's empty test POST to a personal or corporate
+    /// receiver). In both cases answer 200.
     #[must_use]
     pub fn is_duplicate(&self) -> bool {
         matches!(self, Self::Duplicate)

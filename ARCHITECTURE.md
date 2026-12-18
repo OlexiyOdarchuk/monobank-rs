@@ -564,8 +564,9 @@ A POST with an empty body is the bank's test of a new corporate webhook URL (spe
 `v261113`; the personal webhook is tested with a GET), unsigned, with 5 s. The receiver
 answers it 200 before the signature, the key fetch, the deduper, the relay and the
 handler (after the shutdown check, so a receiver shutting down still answers 503): `handle`
-returns `Ok`, and `receive` returns `Delivery::Duplicate`, no new variant (a variant would
-change every exhaustive `match` of acquiring's `Delivery` too). An empty body is never an
+returns `Ok`, and `receive` returns `Delivery::Duplicate`, no new variant (maintainer,
+2026-12-18: a variant would change every exhaustive `match` of acquiring's `Delivery` too;
+`Duplicate`'s docs say it also stands for a request with no event, answered 200). An empty body is never an
 event, so this lets through nothing that the signature check would stop; only a body of
 exactly zero bytes counts. It is logged at debug with no data, and `on_rejected` is not
 called. Docs and examples serve the webhook at `/webhooks/monobank/personal/<secret>`
@@ -880,9 +881,10 @@ route" error means unmounted.
   missing headers, copied from the client calls; the tests assert the header is
   absent). `delete_webhook` sends `{"webHookUrl": ""}`, which the spec documents as
   removal (`v261113`); `set_webhook` keeps refusing a URL that is not `https`.
-  `AccountType` has the eleven values of the spec's `Account.type`. The monoКЕП callback is parsed only: monobank staff said in
-  the developer chat on 2026-12-14 that it carries no `X-Key-Id`/`X-Sign` (the spec
-  `v261113` says it does), so it is unauthenticated and the docs say to confirm with
+  `AccountType` has the eleven values of the spec's `Account.type`.
+  The monoКЕП callback is parsed only: monobank staff said in the developer chat on
+  2026-12-14 that it carries no `X-Key-Id`/`X-Sign` (the spec `v261113` says it does),
+  so it is unauthenticated and the docs say to confirm with
   `GET /personal/signature/status`. Five new endpoints of `v261113`.
 - **business**: all 27 calls of spec `1.0.2`. Idempotency (maintainer, 2026-12-17): an
   `IdempotencyKey` is required only on the three operations whose spec declares

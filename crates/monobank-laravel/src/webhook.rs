@@ -91,7 +91,7 @@
 //!
 //! | Status | When |
 //! |---|---|
-//! | 200 | a new event the listeners handled, or a repeat of one already handled |
+//! | 200 | a new event the listeners handled, a repeat of one already handled, or (personal route) a POST with no body, the corporate bank's test of a new URL: the listeners do not run |
 //! | 400 | the body is not the API's event, or not JSON (Laravel parses an `application/json` body before the handler), or multipart |
 //! | 401 | no signature, or not the bank's |
 //! | 413 | the body is over 1 MiB |
