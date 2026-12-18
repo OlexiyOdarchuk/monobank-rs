@@ -5,11 +5,13 @@ name: Actions audit
 # actions not pinned to a commit. Workflows run with a token that can write issues, and
 # some react to events from forks, so a mistake here is a security hole, not a style issue.
 #
-# Runs when a workflow or the Dependabot config changes, and weekly: a new zizmor release
-# knows new mistakes, and a pinned action can turn out to be unsafe without a commit of
-# ours. The action takes the version of zizmor it was released with, so the pinned
-# action is the pinned zizmor. Findings are annotations on the files, not code scanning
-# alerts: uploading those needs a token that a pull request from a fork does not get.
+# Runs when a workflow or the Dependabot config changes, and weekly: an action pinned
+# here can turn out to be unsafe (a known vulnerability, a commit that left its
+# repository) without a commit of ours, and the online audits find that. The action runs
+# the version of zizmor it was released with, so new audits arrive when Dependabot bumps
+# the pinned action, not by themselves. Findings are annotations on the files, not code
+# scanning alerts: uploading those needs a token that a pull request from a fork does
+# not get.
 on:
   push:
     branches: [main]

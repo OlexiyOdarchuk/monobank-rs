@@ -75,6 +75,10 @@ MONO_TOKEN=... cargo test -p monobank-personal -- --ignored
 
 Never commit a token. `.env` is git-ignored.
 
+If you change a workflow or `.github/dependabot.yml`, CI audits it with
+[zizmor](https://docs.zizmor.sh); run `uvx zizmor .` first to see the findings (the
+details are in [AGENTS.md](AGENTS.md#commands)).
+
 ## Pull request description
 
 The template has these headings: **What changed**, **Why**, **How it was tested**, **AI

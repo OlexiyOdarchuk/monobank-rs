@@ -135,6 +135,15 @@ node scripts/check-skill.mjs           # the skill names only what exists in the
 (cd site && node scripts/check-translations.mjs)   # warns when one language lags behind
 ```
 
+If you changed a workflow or `.github/dependabot.yml`, also audit it with
+[zizmor](https://docs.zizmor.sh), as CI does. A finding is fixed; if it does not apply, a
+`# zizmor: ignore[rule]` comment on that line says why. A newer zizmor than CI's may
+report more:
+
+```sh
+uvx zizmor .   # or: pipx run zizmor .   (set GH_TOKEN for the online audits)
+```
+
 If you could not run a check, say which one in your report. Never say a check passed that
 you did not run. Say "CI is green" only after every job of every workflow has passed.
 

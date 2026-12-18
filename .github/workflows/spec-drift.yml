@@ -34,6 +34,8 @@ jobs:
         if: steps.drift.outputs.code != '0' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
+          # Named, so `gh` does not depend on finding the repository in the checkout.
+          GH_REPO: ${{ github.repository }}
         run: |
           body=$(printf 'The weekly check found a change in a published spec, or could not download or read one:\n\n```\n%s\n```\n\nCheck the affected crate against the new spec, then record the pins with `python3 scripts/spec-drift.py --update`.' "$(cat drift.txt)")
           open=$(gh issue list --label spec-drift --state open --json number --jq '.[0].number')
