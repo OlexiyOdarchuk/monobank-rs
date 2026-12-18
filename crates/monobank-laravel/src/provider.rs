@@ -116,6 +116,9 @@ impl ServiceProvider for MonobankServiceProvider {
         register_receivers(app);
         #[cfg(any(feature = "personal", feature = "acquiring"))]
         register_path_secrets(app);
+        // The `#[command]` functions of this crate: `monobank:webhook` (personal).
+        #[cfg(feature = "personal")]
+        app.discover(env!("CARGO_CRATE_NAME"));
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
@@ -403,7 +406,7 @@ async fn check_webhooks(app: &Container) -> laravel::Result<()> {
 }
 
 #[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
-fn mounted<H, T>(handler: H) -> bool
+pub(crate) fn mounted<H, T>(handler: H) -> bool
 where
     H: laravel::routing::RouteHandler<T>,
 {

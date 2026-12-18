@@ -210,6 +210,28 @@ pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
   the listeners a second time.
 - `PersonalWebhook` cannot be queued; the other two can.
 
+## Command
+
+With the `personal` feature, `monobank:webhook [url]` registers the personal webhook
+with monobank (`set_webhook`), so the app needs no separate script:
+
+```sh
+laravel monobank:webhook                                      # APP_URL and the mounted route
+laravel monobank:webhook https://shop.example.com/hooks/mono  # a URL of your own
+```
+
+- Without `url` the address is `APP_URL` plus the path of the personal webhook route the
+  app mounted, with its path secret (`MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`). A handler
+  mounted at a path of your own gives that path.
+- The command fails with a message that names what is missing, and sends nothing, when
+  there is no personal client (`MONOBANK_PERSONAL_TOKEN`) or, without `url`, the route is
+  not mounted. When the bank refuses (for example because the URL did not answer its
+  `GET` with 200), the command shows the bank's reason and exits with status 1.
+- It prints only the address's origin (`https://shop.example.com`), never the path, which
+  holds the secret; the path is also removed from the bank's messages.
+- The bank calls the URL with a `GET` before it accepts it, so the app must be running at
+  `APP_URL` with the route mounted when the command is run.
+
 Features, one per API, none on by default: `personal`, `acquiring`, `business`,
 `installment`, `corporate`, `openbanking`; TLS `rustls` (default) or `native-tls`. Needs
 Rust 1.99, as `laravel-rust` 0.4 does.
