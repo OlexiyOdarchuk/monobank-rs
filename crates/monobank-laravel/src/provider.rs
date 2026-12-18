@@ -51,8 +51,14 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// |---|---|---|
 /// | `personal` | `monobank::personal::Client` | `MONOBANK_PERSONAL_TOKEN` is set |
 /// | `acquiring` | `monobank::acquiring::Client` | `MONOBANK_ACQUIRING_TOKEN` is set |
+/// | `acquiring` | `monobank::acquiring::Client` built with `Mode::Test` | `MONOBANK_ACQUIRING_TEST_TOKEN` is set |
 /// | `business` | `monobank::business::Client` | `MONOBANK_BUSINESS_TOKEN` is set |
 /// | `installment` | `monobank::installment::Client` (production) | `MONOBANK_INSTALLMENT_STORE_ID` and `MONOBANK_INSTALLMENT_SECRET` are set |
+///
+/// The two acquiring variables give the same type, `monobank::acquiring::Client`; the
+/// test one declares [`Mode::Test`](monobank::acquiring::Mode::Test), so the client
+/// refuses the calls that go wrong on a test token (split payments, receipts). The webhook
+/// receiver works with either: the bank's webhook key is the same for both.
 ///
 /// A handler takes a client as `Inject<monobank::personal::Client>`. A client that is
 /// not registered fails the request that injects it with Laravel's 500, not the app's
@@ -62,11 +68,16 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 ///
 /// The app does not start (its `boot` fails, with no call to the bank) when a variable of
 /// a compiled-in API is set but blank, only one of the installment pair is set,
-/// `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`, or a webhook path secret
-/// is set but not at least 32 characters of `A-Z a-z 0-9 - _` (or is missing while its
-/// route is mounted; see [`webhook`](crate::webhook#the-path-secret)). The message names
-/// the variable and never its value. A variable set while its API's feature is off is
-/// not an error: the boot logs a warning that names the variable and the feature.
+/// `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`, both
+/// `MONOBANK_ACQUIRING_TOKEN` and `MONOBANK_ACQUIRING_TEST_TOKEN` are set, or a webhook
+/// path secret is set but not at least 32 characters of `A-Z a-z 0-9 - _` (or is missing
+/// while its route is mounted; see [`webhook`](crate::webhook#the-path-secret)). The
+/// message names the variable and never its value. A variable set while its API's
+/// feature is off is not an error: the boot logs a warning that names the variable and
+/// the feature. So does `MONOBANK_ACQUIRING_TEST_TOKEN` set while `APP_ENV` is
+/// `production` (the default): the app starts, because the variable may be there on
+/// purpose (a staging copy that kept the name), but invoices made with a test token take
+/// no money.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MonobankServiceProvider;
 
@@ -105,6 +116,15 @@ impl ServiceProvider for MonobankServiceProvider {
                 );
             }
             config.check().map_err(laravel::Error::msg)?;
+            if config.test_token_in_production(app.config().app.env.is_production()) {
+                tracing::warn!(
+                    variable = crate::config::ACQUIRING_TEST_TOKEN,
+                    "MONOBANK_ACQUIRING_TEST_TOKEN is set while APP_ENV is production: \
+                     invoices made with a test token take no money. Use \
+                     MONOBANK_ACQUIRING_TOKEN with the merchant token of the business \
+                     cabinet, or set APP_ENV to another environment"
+                );
+            }
         }
         check_webhooks(app).await
     }
@@ -126,10 +146,22 @@ fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
         });
     }
 
+    // At most one of the two is registered. If both are set the boot fails, and the
+    // production one wins until then, so a client in test mode is never the one that
+    // happens to be there.
     #[cfg(feature = "acquiring")]
     if let Some(token) = usable_secret(config.acquiring_token.as_ref()) {
         app.singleton(move |_: Container| {
             ready(Ok(monobank::acquiring::Client::new(token.clone())))
+        });
+    } else if let Some(token) = usable_secret(config.acquiring_test_token.as_ref()) {
+        app.singleton(move |_: Container| {
+            let token = token.clone();
+            async move {
+                Ok(monobank::acquiring::Client::builder(token)
+                    .mode(monobank::acquiring::Mode::Test)
+                    .build()?)
+            }
         });
     }
 
@@ -261,7 +293,7 @@ async fn check_webhooks(app: &Container) -> laravel::Result<()> {
             receiver::<monobank::acquiring::webhook::Receiver, monobank::acquiring::Client>(
                 app,
                 "acquiring",
-                "MONOBANK_ACQUIRING_TOKEN is not set",
+                "neither MONOBANK_ACQUIRING_TOKEN nor MONOBANK_ACQUIRING_TEST_TOKEN is set",
             )
             .await?;
             listener::<crate::AcquiringWebhook>()?;

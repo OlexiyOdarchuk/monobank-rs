@@ -31,6 +31,11 @@ makes invoices that take no money.
 3. Build the client with `Client::builder(token).mode(Mode::Test).build()?`. Both types
    are in `monobank::acquiring`. `client.mode()` reads the mode back.
 
+In a Laravel for Rust app that uses `monobank-laravel`, put the token in
+`MONOBANK_ACQUIRING_TEST_TOKEN` instead and the provider registers the client with
+`Mode::Test`. `MONOBANK_ACQUIRING_TOKEN` stays for the production token, the app does not
+start when both are set, and `MONOBANK_PERSONAL_TOKEN` is never read for acquiring.
+
 The token reads the owner's real statements too, so keep it as secret as a production
 token. Developers report that it is about twice as long as a production acquiring token.
 

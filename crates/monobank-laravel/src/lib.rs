@@ -31,17 +31,22 @@
 //!
 //! ```sh
 //! MONOBANK_PERSONAL_TOKEN=...
-//! MONOBANK_ACQUIRING_TOKEN=...
+//! MONOBANK_ACQUIRING_TOKEN=...      # or MONOBANK_ACQUIRING_TEST_TOKEN, not both
 //! MONOBANK_BUSINESS_TOKEN=...
 //! MONOBANK_INSTALLMENT_STORE_ID=...
 //! MONOBANK_INSTALLMENT_SECRET=...
 //! ```
 //!
 //! No variable falls back to another. The acquiring test token from
-//! <https://api.monobank.ua/> is your personal token: the app refuses to start when
-//! `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`, because a test token in
-//! the production slot takes no money. To test acquiring, set only
-//! `MONOBANK_ACQUIRING_TOKEN` to it; its own variable is issue #94.
+//! <https://api.monobank.ua/> is your personal token, and it has its own variable,
+//! `MONOBANK_ACQUIRING_TEST_TOKEN`: the acquiring client it gives is built with
+//! [`Mode::Test`](monobank::acquiring::Mode::Test), so it refuses, before sending, the
+//! calls that go wrong on a test token. The mode travels with the credential, so there
+//! is no flag to leave on in production. The app does not start when both
+//! `MONOBANK_ACQUIRING_TOKEN` and `MONOBANK_ACQUIRING_TEST_TOKEN` are set, nor when
+//! `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN` (a test token in the
+//! production slot takes no money). `MONOBANK_ACQUIRING_TEST_TOKEN` set while `APP_ENV`
+//! is `production` logs a warning at startup; the app still starts.
 //!
 //! A handler then takes a client by its type. A [`monobank::Error`] that reaches `?`
 //! answers [`502`](BANK_ERROR_STATUS):
