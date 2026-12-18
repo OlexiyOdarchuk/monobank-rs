@@ -6,7 +6,7 @@ name: Laravel watch
 # A pull request and a manual run only report what it finds and open nothing.
 on:
   schedule:
-    - cron: "23 7 * * 1"
+    - cron: "29 7 * * 1"
   workflow_dispatch:
     inputs:
       open_issue:
@@ -32,11 +32,15 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Test the script
         run: python3 -m unittest scripts/test_laravel_watch.py
       - name: Look for a new laravel-rust minor
         env:
           GH_TOKEN: ${{ github.token }}
+          # Named, so `gh` does not depend on finding the repository in the checkout.
+          GH_REPO: ${{ github.repository }}
           OPEN_ISSUE: ${{ github.event_name == 'schedule' || inputs.open_issue }}
         run: |
           if [ "$OPEN_ISSUE" = "true" ]; then
