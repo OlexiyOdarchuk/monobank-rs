@@ -1393,6 +1393,10 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
 ## Tooling
 
 - Rust edition 2024; MSRV the lowest the dependencies allow, checked in CI.
+- Coverage: `.github/workflows/coverage.yml` runs the workspace tests under `cargo llvm-cov` and
+  writes the coverage per crate, and the files with the most uncovered lines, to the job summary
+  (`scripts/coverage-summary.py`). No secret or outside service; not a required check, no minimum
+  yet. Doc examples are not counted.
 - Lints for every crate (workspace `[lints]`): `unwrap_used`, `expect_used`,
   `clone_on_ref_ptr` warn; `unsafe_code` forbid; `missing_docs` warn on public items. CI
   runs clippy with `-D warnings`.
