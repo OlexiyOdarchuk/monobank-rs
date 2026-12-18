@@ -4,12 +4,12 @@
 //!
 //! | Feature | Module | API |
 //! |---|---|---|
-//! | `personal` (default) | [`personal`] | Personal Open API: rates, jars, client info, statements, webhooks |
-//! | `corporate` | [`corporate`] | Providers API: clients' data with their consent, signed with the company's key; monoКЕП |
-//! | `acquiring` | [`acquiring`] | Internet acquiring: invoices, refunds, wallets, subscriptions, QR, POS, webhooks |
-//! | `installment` | [`installment`] | Покупка частинами: installment orders, QR carts, guarantee letters, signed callbacks |
-//! | `business` | [`business`] | corp-api for companies: accounts, statements, payments, salary, payslips |
-//! | `openbanking` | [`openbanking`] | Open Banking (PSD2) over mTLS: consents, accounts, statements, payments |
+//! | `personal` (default) | `monobank::personal` | Personal Open API: rates, jars, client info, statements, webhooks |
+//! | `corporate` | `monobank::corporate` | Providers API: clients' data with their consent, signed with the company's key; monoКЕП |
+//! | `acquiring` | `monobank::acquiring` | Internet acquiring: invoices, refunds, wallets, subscriptions, QR, POS, webhooks |
+//! | `installment` | `monobank::installment` | Покупка частинами: installment orders, QR carts, guarantee letters, signed callbacks |
+//! | `business` | `monobank::business` | corp-api for companies: accounts, statements, payments, salary, payslips |
+//! | `openbanking` | `monobank::openbanking` | Open Banking (PSD2) over mTLS: consents, accounts, statements, payments |
 //!
 //! ```sh
 //! cargo add monobank                        # personal
@@ -23,9 +23,13 @@
 //! to every client builder, to adjust the reqwest 0.13 client the SDK builds; without
 //! it no reqwest type is part of the API, so a new reqwest is not a breaking change.
 //!
-//! A first call, with no token:
+// The examples below name modules that exist only with their feature. The hidden `# #[cfg(..)]`
+// lines compile them to nothing without it, so `cargo test --doc` passes under every
+// feature set (`scripts/facade-features.py`). `ignore` would hide a broken example.
+//! A first call, with no token (feature `personal`):
 //!
 //! ```no_run
+//! # #[cfg(feature = "personal")]
 //! # async fn run() -> monobank::Result<()> {
 //! let rates = monobank::personal::PublicClient::new().rates().await?;
 //! println!("{} currency pairs", rates.len());
@@ -38,11 +42,12 @@
 //!
 //! Receiving the personal webhook (`cargo add monobank --features axum`): the bank
 //! POSTs each new transaction, signed, to the URL set with
-//! `monobank::personal::Client::set_webhook`; see [`personal::webhook`] for other
-//! frameworks.
+//! `monobank::personal::Client::set_webhook`; see `monobank::personal::webhook` for
+//! other frameworks.
 //!
-#![cfg_attr(all(feature = "personal", feature = "axum"), doc = "```no_run")]
-#![cfg_attr(not(all(feature = "personal", feature = "axum")), doc = "```ignore")]
+//! ```no_run
+//! # #[cfg(all(feature = "personal", feature = "axum"))]
+//! # {
 //! use monobank::personal::webhook::{Receiver, WebhookEvent};
 //!
 //! let webhook = Receiver::new().into_router(|event: WebhookEvent| async move {
@@ -56,14 +61,16 @@
 //! // secret segment from config, such as
 //! // `Router::new().nest("/webhooks/monobank/personal/<secret>", webhook)`.
 //! # let _ = webhook;
+//! # }
 //! ```
 //!
 //! Receiving acquiring webhooks (`cargo add monobank --features acquiring,axum`): the
 //! bank POSTs the invoice, signed, to its `webHookUrl` at each change of status; see
 //! `monobank::acquiring::webhook` for other frameworks.
 //!
-#![cfg_attr(all(feature = "acquiring", feature = "axum"), doc = "```no_run")]
-#![cfg_attr(not(all(feature = "acquiring", feature = "axum")), doc = "```ignore")]
+//! ```no_run
+//! # #[cfg(all(feature = "acquiring", feature = "axum"))]
+//! # {
 //! use monobank::acquiring::Client;
 //! use monobank::acquiring::invoice::{Invoice, InvoiceStatus};
 //! use monobank::acquiring::webhook::Receiver;
@@ -79,6 +86,7 @@
 //! // of an invoice. Mount it at a path with a secret segment from config, such as
 //! // `Router::new().nest("/webhooks/monobank/acquiring/<secret>", webhook)`.
 //! # let _ = webhook;
+//! # }
 //! ```
 //!
 //! Unofficial: this SDK is not made or endorsed by monobank.

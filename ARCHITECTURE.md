@@ -1191,6 +1191,17 @@ Checked in CI: `missing_docs` and `clippy::missing_errors_doc` are warnings and 
 warnings; `cargo doc` runs with `-D warnings` (broken intra-doc links fail); doc tests
 run with the tests.
 
+The facade's modules exist only with their features, so its docs must hold for every
+build of it, not only for `--all-features`. An example that names `monobank::personal`
+carries hidden `# #[cfg(feature = "personal")]` lines, which compile it to nothing without
+the feature (not `ignore`, which shows readers a warning mark and checks nothing). The
+crate docs name modules in code font, not as links: a link to a module that is not
+compiled in fails `cargo doc`. The `facade-features` CI job (`scripts/facade-features.py`)
+runs `cargo test --doc` and `cargo doc` with the defaults, with no features, with each
+feature alone, with the defaults plus each feature, and with all features (the one set that
+compiles the examples needing two optional features, such as `acquiring` and `axum`); it
+reads the features from the manifest, so a new one is covered.
+
 ### Languages
 
 The bank is Ukrainian, so the project's front doors are Ukrainian by default, with English
@@ -1357,10 +1368,10 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   `clone_on_ref_ptr` warn; `unsafe_code` forbid; `missing_docs` warn on public items. CI
   runs clippy with `-D warnings`.
 - CI: fmt, clippy (all features and no default features), tests (Linux, macOS, Windows),
-  `cargo doc` with `-D warnings`, MSRV, `cargo deny` (licences, advisories), weekly spec
-  drift job. `scripts/spec-drift.py` downloads the specs into `specs/` (git-ignored, for
-  reading while working) and compares their hashes with `specs/checksums.json`
-  (committed).
+  `cargo doc` with `-D warnings`, the facade's doc tests and docs under each feature set,
+  MSRV, `cargo deny` (licences, advisories), weekly spec drift job. `scripts/spec-drift.py`
+  downloads the specs into `specs/` (git-ignored, for reading while working) and compares
+  their hashes with `specs/checksums.json` (committed).
 - Licence: MIT OR Apache-2.0; LICENSE-MIT keeps the Go SDK's copyright lines.
 
 ## How the work is done
