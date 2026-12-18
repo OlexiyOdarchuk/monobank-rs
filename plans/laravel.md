@@ -120,7 +120,7 @@ above are fixed now so the later code does not rename anything.
   0.3.0 and 0.4.0 all did, within 17 days), and our public types implement its
   traits, so each new minor is a new minor of ours. Lockstep with the SDK would force
   monobank 2.0 at every Laravel minor. It is published by the same release run, right
-  after the facade. A weekly job (like spec-drift) opens an issue when a new
+  after the facade. A weekly job (like spec-drift, `.github/workflows/laravel-watch.yml`) opens an issue when a new
   `laravel-rust` minor appears, linking its `docs/upgrade.md`.
 - **Separate crate, no facade feature** (maintainer, 2026-12-17). The app adds
   `monobank-laravel = "0.4"`. While `laravel-rust` is 0.x, a `monobank = { features =
@@ -199,3 +199,23 @@ minor during the work costs a port of a few hours; the small surface above keeps
    Laravel registers providers explicitly so the startup stays visible; a provider that
    opens public URLs because a token is set would surprise.
 3. **Deduper in 1.0.** Recommendation: memory in 1.0, the cache-lock deduper in 1.x.
+
+## 7. As built (#88)
+
+- **Guide.** One page per language, `site/src/content/docs/guides/laravel/monobank-laravel.mdx` and
+  `en/guides/laravel/monobank-laravel.mdx`, in a sidebar group of its own. Its code is
+  `crates/monobank-laravel/examples/guide.rs` (regions `app`, `provider`, `routes`, `errors`,
+  `handler`, `listener_quick`, `listener_queued`), which CI compiles with the crate (`required-features`
+  = personal, acquiring, installment) and never runs. The text names the tested `laravel-rust`
+  version, 0.4.0. It tells about the acquiring test token as `MONOBANK_ACQUIRING_TEST_TOKEN` (#94), not as
+  `MONOBANK_ACQUIRING_TOKEN` as the issue said before that decision.
+- **Version watch.** `scripts/laravel-watch.py`, run weekly (Mondays) by `.github/workflows/laravel-watch.yml`: it
+  reads the line from the crate's `laravel-rust` requirement, takes the stable, not yanked
+  versions from crates.io, and for each newer line (0.N while the major is 0, the major from 1.0) opens one
+  issue titled "laravel-rust <line> is out: check monobank-laravel", unless an issue of that title exists,
+  open or closed. A pull request or a manual run reports and opens nothing; the schedule, or a manual run
+  with `open_issue`, opens. `scripts/test_laravel_watch.py` runs it with a fake `gh` and a crates.io answer
+  from a file.
+- **Where else.** The two READMEs of the crate and of the repository link the guide; the home page of the
+  site has a card for it; the Agent Skill (`SKILL.md`, `references/webhooks.md`) and `llms.txt`
+  (`site/llms.config.mjs`, and the page itself, which is in the English pages) name the crate.
