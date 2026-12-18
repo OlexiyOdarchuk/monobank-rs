@@ -37,6 +37,10 @@
 //! - A rejected delivery is logged (variant and status only); give
 //!   [`ReceiverBuilder::on_rejected`] to count or alert on them.
 //!
+//! A runnable program with a test token and a tunnel, that makes an invoice, receives its
+//! webhook and checks it against the invoice, is
+//! [`examples/acquiring_axum.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_axum.rs).
+//!
 //! The receiver takes the request's [`HeaderMap`] and its body as bytes, which every
 //! framework gives, and returns [`WebhookError`], whose
 //! [`status`](WebhookError::status) is the answer (with the `axum` feature it is an

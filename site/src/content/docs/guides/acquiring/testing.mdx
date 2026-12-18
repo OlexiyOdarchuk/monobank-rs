@@ -118,6 +118,37 @@ monobank не публікує списку тестових карток. На 
 на адресу `https`, до якої він дістанеться. Приймач є в
 [`monobank::acquiring::webhook`](https://docs.rs/monobank/latest/monobank/acquiring/webhook/index.html).
 
+### Із тунелем: весь потік в одній програмі
+
+[`examples/acquiring_axum.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_axum.rs)
+створює тестовий рахунок на 1 грн, приймає його вебхук на сервері axum, перевіряє його й друкує
+кожен статус. Банк шле вебхук на адресу `https`, тож програмі на вашому комп'ютері потрібен
+тунель до порту 8080 (наприклад, `cloudflared tunnel --url http://localhost:8080`). Адресу
+тунелю дайте в `MONO_PUBLIC_URL`, а таємний сегмент шляху в
+`MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`:
+
+```sh
+export MONO_ACQUIRING_TEST_TOKEN=...
+export MONO_PUBLIC_URL=https://example.trycloudflare.com
+export MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+cargo run -p monobank --features acquiring,axum --example acquiring_axum
+```
+
+Програма читає лише тестовий токен і будує клієнта з `Mode::Test`, тож робочий токен тут
+використати помилково не вийде. Рахунок створюється з адресою вебхука:
+
+<Example example="monobank/acquiring_axum#invoice" />
+
+А приймач і перевірка того, що вебхук стосується саме цього рахунку:
+
+<Example example="monobank/acquiring_axum#webhook" />
+
+Підпис каже, що вебхук надіслав банк, а не що він про рахунок цієї програми, тож програма
+звіряє `invoiceId`, суму, валюту й `reference`. Вебхук чужого рахунку вона відкладає й усе одно
+відповідає 200, щоб банк не слав його знову. Вебхука про прострочення рахунку банк не шле, а
+чи шле він вебхуки для тестових рахунків, не перевірено. Тому наприкінці програма ще раз питає
+в банку статус рахунку (`invoice_status`) і, якщо ніхто не заплатив, видаляє рахунок.
+
 <a id="split-payments"></a>
 
 ## Спліт-платежі
