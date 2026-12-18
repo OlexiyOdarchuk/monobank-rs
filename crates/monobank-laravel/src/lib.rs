@@ -31,17 +31,36 @@
 //!
 //! ```sh
 //! MONOBANK_PERSONAL_TOKEN=...
-//! MONOBANK_ACQUIRING_TOKEN=...
+//! MONOBANK_ACQUIRING_TOKEN=...      # or MONOBANK_ACQUIRING_TEST_TOKEN, not both
 //! MONOBANK_BUSINESS_TOKEN=...
 //! MONOBANK_INSTALLMENT_STORE_ID=...
 //! MONOBANK_INSTALLMENT_SECRET=...
+//! # The files: absolute, or relative to the app's base path (APP_BASE_PATH)
+//! MONOBANK_CORPORATE_KEY_FILE=storage/monobank/corporate.pem
+//! MONOBANK_OPENBANKING_CERT_FILE=storage/monobank/qwac.pem
+//! MONOBANK_OPENBANKING_KEY_FILE=storage/monobank/qwac.key
+//! MONOBANK_OPENBANKING_ENVIRONMENT=production   # or stage; optional
+//! MONOBANK_OPENBANKING_ROOT_CERT_FILE=...       # a private CA of a test host; optional
 //! ```
 //!
+//! The corporate key and the Open Banking certificate are files: the variables hold
+//! paths, absolute or relative to the app's base path (the directory it starts from, or
+//! `APP_BASE_PATH`, as laravel-rust reads its own files), and the app reads the files when
+//! it starts (no call to the bank). A file that
+//! is missing, unreadable or not a usable key or certificate stops the start with a
+//! message that names the variable and the path, never the file's content. The Open
+//! Banking client needs both the certificate and its key.
+//!
 //! No variable falls back to another. The acquiring test token from
-//! <https://api.monobank.ua/> is your personal token: the app refuses to start when
-//! `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`, because a test token in
-//! the production slot takes no money. To test acquiring, set only
-//! `MONOBANK_ACQUIRING_TOKEN` to it; its own variable is issue #94.
+//! <https://api.monobank.ua/> is your personal token, and it has its own variable,
+//! `MONOBANK_ACQUIRING_TEST_TOKEN`: the acquiring client it gives is built with
+//! [`Mode::Test`](monobank::acquiring::Mode::Test), so it refuses, before sending, the
+//! calls that go wrong on a test token. The mode travels with the credential, so there
+//! is no flag to leave on in production. The app does not start when both
+//! `MONOBANK_ACQUIRING_TOKEN` and `MONOBANK_ACQUIRING_TEST_TOKEN` are set, nor when
+//! `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN` (a test token in the
+//! production slot takes no money). `MONOBANK_ACQUIRING_TEST_TOKEN` set while `APP_ENV`
+//! is `production` logs a warning at startup; the app still starts.
 //!
 //! A handler then takes a client by its type. A [`monobank::Error`] that reaches `?`
 //! answers [`502`](BANK_ERROR_STATUS):
@@ -82,6 +101,8 @@
 //! | `acquiring` | `monobank::acquiring::Client`, the acquiring webhook route |
 //! | `business` | `monobank::business::Client` |
 //! | `installment` | `monobank::installment::Client`, the installment callback route |
+//! | `corporate` | `monobank::corporate::Client` |
+//! | `openbanking` | `monobank::openbanking::Client` |
 //! | `rustls` (the only default), `native-tls` | The TLS backend of the clients, as in `monobank` |
 //!
 //! The types are the `monobank` crate's, re-exported here as [`monobank`]: an app may
@@ -89,6 +110,7 @@
 
 mod config;
 mod events;
+mod files;
 mod provider;
 pub mod webhook;
 

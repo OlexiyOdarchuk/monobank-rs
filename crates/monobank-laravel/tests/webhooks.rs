@@ -10,6 +10,8 @@
     reason = "helpers outside #[test] functions: clippy.toml allows them only inside"
 )]
 
+mod support;
+
 use std::future::ready;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,18 +28,9 @@ use monobank_laravel::webhook::{ACQUIRING_PATH_PREFIX, INSTALLMENT_PATH, PERSONA
 use monobank_laravel::{
     AcquiringWebhook, InstallmentCallback, MonobankServiceProvider, PersonalWebhook,
 };
+use support::VARIABLES;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-const VARIABLES: [&str; 7] = [
-    "MONOBANK_PERSONAL_TOKEN",
-    "MONOBANK_ACQUIRING_TOKEN",
-    "MONOBANK_BUSINESS_TOKEN",
-    "MONOBANK_INSTALLMENT_STORE_ID",
-    "MONOBANK_INSTALLMENT_SECRET",
-    "MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET",
-    "MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET",
-];
 
 /// The path secrets of the test app, and the addresses they give.
 const PERSONAL_SECRET: &str = "personal-path-secret_0123456789abcdef";
@@ -593,7 +586,7 @@ async fn a_mounted_route_without_its_variables_stops_the_start() {
         .expect_err("booting should fail");
     let error = format!("{error:#}");
     assert!(
-        error.contains("MONOBANK_ACQUIRING_TOKEN is not set"),
+        error.contains("neither MONOBANK_ACQUIRING_TOKEN nor MONOBANK_ACQUIRING_TEST_TOKEN is set"),
         "{error}"
     );
 
@@ -615,6 +608,28 @@ async fn a_mounted_route_without_its_variables_stops_the_start() {
         error.contains("MONOBANK_INSTALLMENT_STORE_ID and MONOBANK_INSTALLMENT_SECRET are not set"),
         "{error}"
     );
+}
+
+/// The test token serves the acquiring route as the production one does: the bank's
+/// webhook key is the same for both, so the receiver needs nothing else.
+#[laravel::test]
+async fn the_test_token_serves_the_acquiring_route() {
+    let bank = bank().await;
+    let app = base_with(&bank, false)
+        .with_envs([
+            ("MONOBANK_ACQUIRING_TOKEN", "null"),
+            ("MONOBANK_ACQUIRING_TEST_TOKEN", "test-token"),
+        ])
+        .with_routing(|routing, _| {
+            routing.routes(monobank_laravel::webhook::acquiring_routes);
+        })
+        .with_events(|events, _| {
+            events.listen(async |_: Event<AcquiringWebhook>| {});
+        })
+        .create();
+    app.boot().await.unwrap();
+    app.resolve::<monobank::acquiring::webhook::Receiver>()
+        .await;
 }
 
 #[laravel::test]

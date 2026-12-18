@@ -33,6 +33,11 @@ import Example from '~/components/Example.astro';
 3. Створіть клієнт так: `Client::builder(token).mode(Mode::Test).build()?`. Обидва типи
    є в `monobank::acquiring`. `client.mode()` повертає режим назад.
 
+У застосунку на Laravel for Rust з `monobank-laravel` покладіть токен у
+`MONOBANK_ACQUIRING_TEST_TOKEN`: провайдер зареєструє клієнт із `Mode::Test`.
+`MONOBANK_ACQUIRING_TOKEN` лишається для робочого токена, застосунок не запуститься, якщо
+задано обидві змінні, а `MONOBANK_PERSONAL_TOKEN` для еквайрингу не читається ніколи.
+
 Токен читає й справжні виписки власника, тож зберігайте його так само суворо, як робочий.
 Розробники повідомляють, що він приблизно вдвічі довший за робочий токен еквайрингу.
 
