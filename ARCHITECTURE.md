@@ -11,7 +11,8 @@ of `monobank-personal` (#5), its personal API and statement stream (#6), its web
 receiver (#7) and the first step of its webhook relay (#55: static targets, the source
 option); the whole of `monobank-corporate` (#8); the `/api/merchant` endpoints
 and models of `monobank-acquiring` (#10), its webhook receiver, polling, basket and
-reconciliation (#11); the whole of `monobank-installment` (#12); the corp-api calls of
+reconciliation (#11); the whole of `monobank-installment` (#12), its webhook receiver
+(#103); the corp-api calls of
 `monobank-business` (#9); the whole of `monobank-openbanking` (#13); the provider,
 config and client singletons of `monobank-laravel` (#85), its webhook routes and events
 (#86).
@@ -113,14 +114,14 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | Dependency | Why |
 |---|---|
 | `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. Only `monobank-core` depends on it (the personal webhook relay reaches it through core's hidden path), and no reqwest type is public unless the user turns on `reqwest-0_13` (see "Public dependencies"). The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler on the build machine (CMake only for special builds such as FIPS). |
-| `tokio` (`time`, `sync`) | Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"). |
+| `tokio` (`time`, `sync`) | Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"). `monobank-acquiring` and `monobank-installment` take `rt` only with their `axum` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key). |
 | `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). `monobank-business` turns it on too: corp-api sends balances as decimal JSON numbers, and reading their text keeps every digit, where `f64` would not. |
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. |
 | `thiserror` 2 | Error enums. |
 | `http` 1 | `Method`, `StatusCode`, `HeaderMap`: in errors, responses and the framework-agnostic webhook APIs. reqwest uses the same types, so nothing is converted. |
 | `futures-util` | `Stream` for paginators. |
 | `h2` 0.4 (core) | Only to recognise the HTTP/2 refusals (`REFUSED_STREAM`, graceful `GOAWAY`) in reqwest's error chain, for the retry rule forced after `configure_reqwest_0_13`. Already in the tree through reqwest's `http2`. Not public. |
-| `tracing` | One span per request; no tokens or bodies at any level. |
+| `tracing` | One span per request; no tokens or bodies at any level. The webhook receivers log a rejected delivery by its variant and status only. |
 | `k256` | secp256k1: corporate request signing, personal webhook verification. |
 | `p256` | P-256: acquiring webhook verification. |
 | `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate), installment HMAC with constant-time compare. |
@@ -129,7 +130,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `getrandom` | Randomness for UUIDs, jitter and webhook claim tokens (`ClaimToken::random`) (already in the tree through the crypto crates). Corporate signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the corporate key's SEC1 structure, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` 0.4 (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
-| `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). A dev-dependency of `monobank-personal` and of the facade, whose `jar_payments` example serves the webhook with it. |
+| `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). Optional in `monobank-personal`, `monobank-acquiring` and `monobank-installment` for `Receiver::into_router`; a dev-dependency of those crates (the router's tests serve it) and of the facade, whose `jar_payments` example serves the webhook with it. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
 | `zeroize` (core, with `rustls`) | Wipes the temporary certificate-plus-key buffer `tls::backend_identity` builds for reqwest (not `Secret`, and not reqwest's own copy); already in the tree through rustls. |
@@ -541,6 +542,17 @@ runs the handler (the call that makes its future, and the future) in a spawned t
 its own, so a panic comes back as a `JoinError`, a handler error, and the claim is
 released by its token like any failure.
 
+Installment's receiver (`monobank_installment::webhook::Receiver`, #103; moved there from
+`monobank-laravel`'s `InstallmentReceiver`, which now re-exports it) has the same shape
+with less in it: no bank key (the store's own HMAC secret signs the callback, so it does
+no I/O and needs no `KeyCache`), no age limit (a callback carries no time), so its
+`receive` returns `Delivery<Pending<OrderStateInfo>>`. The builder has `deduper`,
+`dedup_lease` (1 to 59 s, `build()` checks it), `max_body_bytes` (default 1 MiB, applied by
+`Client::receive_callback_within`, which `receive_callback` calls with the default) and
+`on_rejected`. The dedup key is `OrderStateInfo`'s `order_id|state|order_sub_state`; a
+callback with an empty `order_id` has none, so it is always new and its handler runs on
+every delivery (as it did in `InstallmentReceiver`; documented on `Receiver`, pinned by a test).
+
 The personal receiver (and corporate's, the same type) can hand the handler only some
 accounts: `ReceiverBuilder::accounts(ids)` (maintainer, 2026-12-17, #96; the same rules as
 go-monobank-sdk's `Options.Accounts`). Unset means every account; an empty list or an
@@ -625,7 +637,10 @@ access line and the OTel span; boot fails, naming the variable, when it is missi
 of that form. A handler the app mounts at its own path has the address the app chose.
 Installment's route has no secret segment (the store's secret signs the callback). The
 receivers are singletons whenever their feature is on, built from the client in the
-container, so an app's own client serves the routes too. Each handler gives the raw body to the API's receiver and, for a new
+container, so an app's own client serves the routes too (installment's is
+`monobank::installment::webhook::Receiver`, exported by the package as
+`InstallmentReceiver`; to share a deduper, register one built with
+`Receiver::builder(client).deduper(..)` in `with_services`). Each handler gives the raw body to the API's receiver and, for a new
 delivery, dispatches `PersonalWebhook`, `AcquiringWebhook` or `InstallmentCallback`
 inside `laravel::task::spawn`, so a bank that hangs up does not cut the listeners off. A
 listener's error or panic answers 500 and releases the delivery for the redelivery. Boot
@@ -1047,7 +1062,17 @@ route" error means unmounted.
   converted), read leniently: an empty, `Z`/offset or unreadable value is `None`, so one
   odd row does not fail a report; dates likewise. Money stays strict. A callback is a
   hint (its signature covers only the body, so it can be replayed): the crate docs tell
-  stores to confirm with the bank before handing over goods. `create_order` takes 201
+  stores to confirm with the bank before handing over goods. `webhook::Receiver` (see
+  "Webhooks") is `receive_callback` plus a `Deduper`: size 413, `signature` 401, empty
+  secret 500, not an order state 400, a state another delivery holds 503, a failed
+  handler 500 (claim released, so the redelivery runs again). `monobank_installment::webhook`
+  is the crate's own module, with the core items a receiver's user needs re-exported
+  (as acquiring's); the rest of core's webhook module stays at `monobank::webhook`. The
+  `axum` feature adds `into_router(handler)`: GET 200 (the docs describe no such
+  request; it is for checking the URL), POST `handle` in `tokio::spawn`, the body limit
+  set on the router, a handler panic answered 500 with the claim released, every failure
+  logged by variant and status only (`debug` for 401, 413 and in progress, `warn` for the
+  rest) and passed once to `on_rejected` (a panic in the hook is caught). `create_order` takes 201
   or 200 (a repeat of a `store_order_id`); the PDF answer must be a PDF.
   Requests are checked before sending (phone `+` and 1 to 15 digits, positive UAH
   amounts, 3 to 25 parts, field lengths of the spec).

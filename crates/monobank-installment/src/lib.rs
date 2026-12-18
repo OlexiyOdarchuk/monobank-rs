@@ -11,7 +11,7 @@
 //! | Task | Calls |
 //! |---|---|
 //! | Sell in installments | [`create_order`](Client::create_order), [`order_state`](Client::order_state), [`confirm_order`](Client::confirm_order), [`reject_order`](Client::reject_order) |
-//! | Hear from the bank | [`receive_callback`](Client::receive_callback), [`verify_callback`](Client::verify_callback), [`parse_callback`] |
+//! | Hear from the bank | [`webhook::Receiver`], [`receive_callback`](Client::receive_callback), [`verify_callback`](Client::verify_callback), [`parse_callback`] |
 //! | Returns and details | [`return_order`](Client::return_order), [`order_data`](Client::order_data), [`check_paid`](Client::check_paid) |
 //! | Sell at a cash desk by QR code | [`create_qr_cart`](Client::create_qr_cart), [`cancel_qr_cart`](Client::cancel_qr_cart) |
 //! | Check a buyer first | [`validate_client`](Client::validate_client) |
@@ -81,8 +81,12 @@
 //! the state; its error's [`status`](monobank_core::webhook::WebhookError::status) is
 //! what to answer. The signature covers only the body, so a callback someone captured
 //! can be posted again later: take a callback as a hint to look, and act on what
-//! [`Client::order_state`] or [`Client::confirm_order`] answer, not on the callback. Treat the same state twice as one ([`OrderStateInfo`] has a
-//! [`DedupKey`](monobank_core::webhook::DedupKey)).
+//! [`Client::order_state`] or [`Client::confirm_order`] answer, not on the callback.
+//!
+//! To treat the same state twice as one, use the [`webhook::Receiver`]: it checks the
+//! callback as above and runs your handler once per state ([`OrderStateInfo`] has a
+//! [`DedupKey`](webhook::DedupKey)); with the `axum` feature `into_router` gives a
+//! ready axum router.
 //!
 //! # Money
 //!
@@ -123,6 +127,8 @@
 //! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the
 //!   reqwest 0.13 client the SDK builds. Without it no reqwest type is part of this
 //!   crate's API.
+//! - `axum`: `Receiver::into_router`, a ready axum router for the callback URL, and
+//!   `IntoResponse` for [`WebhookError`].
 
 mod callback;
 mod client;
@@ -134,6 +140,7 @@ pub mod qr;
 pub mod report;
 mod sign;
 pub mod validate;
+pub mod webhook;
 
 pub use callback::parse_callback;
 pub use client::{Client, ClientBuilder, Environment};
@@ -142,7 +149,6 @@ pub use money::{LetterAmount, ParsePercentError, Percent};
 pub use order::{OrderState, OrderStateInfo, OrderSubState};
 pub use sign::{SIGNATURE_HEADER, STORE_ID_HEADER};
 
-pub use monobank_core::webhook;
 pub use monobank_core::webhook::WebhookError;
 pub use monobank_core::{
     ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, RateLimitContext,

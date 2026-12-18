@@ -81,6 +81,10 @@ impl Client {
     /// (`IN_PROCESS/WAITING_FOR_STORE_CONFIRM`) and when an order fails (`FAIL/*`);
     /// for a QR cart also `SUCCESS/ACTIVE`.
     ///
+    /// This checks one delivery and keeps no state. To run a handler once per state,
+    /// use the [`Receiver`](crate::webhook::Receiver), which calls this and
+    /// deduplicates.
+    ///
     /// # Errors
     ///
     /// - [`WebhookError::TooLarge`] (413): the body is over 1 MiB.
@@ -126,7 +130,18 @@ impl Client {
         headers: &HeaderMap,
         body: &[u8],
     ) -> std::result::Result<OrderStateInfo, WebhookError> {
-        check_body_size(body, DEFAULT_MAX_BODY_BYTES)?;
+        self.receive_callback_within(headers, body, DEFAULT_MAX_BODY_BYTES)
+    }
+
+    /// [`receive_callback`](Self::receive_callback) with the body limit the
+    /// [`Receiver`](crate::webhook::Receiver) was given.
+    pub(crate) fn receive_callback_within(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        max_body: usize,
+    ) -> std::result::Result<OrderStateInfo, WebhookError> {
+        check_body_size(body, max_body)?;
         let signature = headers
             .get(SIGNATURE_HEADER)
             .ok_or(SignatureError::Missing)?;
@@ -142,6 +157,9 @@ impl Client {
 impl DedupKey for OrderStateInfo {
     /// `order_id|state|order_sub_state`: the whole of what a callback says, so each
     /// change of state is new and a redelivery of the same one is a duplicate.
+    ///
+    /// `None` when `order_id` is empty: such a callback is always new and never
+    /// recorded, so a receiver runs its handler on every delivery of it.
     fn dedup_key(&self) -> Option<Cow<'_, str>> {
         if self.order_id.as_str().is_empty() {
             return None;

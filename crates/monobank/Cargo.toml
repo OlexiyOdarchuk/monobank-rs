@@ -27,7 +27,7 @@ native-tls = ["monobank-core/native-tls", "monobank-personal?/native-tls", "mono
 # Without it no reqwest type is part of the API; a later reqwest gets its own feature.
 reqwest-0_13 = ["monobank-core/reqwest-0_13", "monobank-personal?/reqwest-0_13", "monobank-corporate?/reqwest-0_13", "monobank-acquiring?/reqwest-0_13", "monobank-installment?/reqwest-0_13", "monobank-business?/reqwest-0_13", "monobank-openbanking?/reqwest-0_13"]
 # Ready webhook handlers for axum.
-axum = ["monobank-core/axum", "monobank-personal?/axum", "monobank-corporate?/axum", "monobank-acquiring?/axum"]
+axum = ["monobank-core/axum", "monobank-personal?/axum", "monobank-corporate?/axum", "monobank-acquiring?/axum", "monobank-installment?/axum"]
 
 [dependencies]
 monobank-core = { workspace = true }

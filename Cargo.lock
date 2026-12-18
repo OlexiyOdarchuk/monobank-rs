@@ -2564,6 +2564,7 @@ dependencies = [
 name = "monobank-installment"
 version = "0.0.0"
 dependencies = [
+ "axum",
  "base64 0.23.1",
  "bytes",
  "hmac",
@@ -2572,10 +2573,12 @@ dependencies = [
  "monobank-core",
  "monobank-types",
  "proptest",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
+ "tracing",
  "wiremock",
 ]
 
