@@ -15,10 +15,8 @@
 //! What differs from the personal webhook (the spec):
 //!
 //! - When the webhook is set, the bank sends a test **POST without a body** (not a
-//!   GET), with a 5 s timeout. The receiver answers it 401 (no signature); the spec
-//!   says only a connection error or a timeout fails the call, so any answer will do.
-//!   To answer it 200 anyway, check for an empty body before calling the receiver, as
-//!   below.
+//!   GET), with a 5 s timeout. The receiver answers it 200 itself: see
+//!   [The bank's test POST](#the-banks-test-post).
 //! - A failed delivery is tried at most 3 times (at once, after 60 s and after 600 s),
 //!   and the webhook is never switched off. Delivery is not guaranteed: fetch the
 //!   statements now and then.
@@ -42,9 +40,8 @@
 //! use monobank_corporate::webhook::{HeaderMap, Receiver, WebhookError, WebhookEvent};
 //!
 //! async fn on_post(receiver: Receiver, headers: HeaderMap, body: Vec<u8>) -> u16 {
-//!     if body.is_empty() {
-//!         return 200; // the bank's test when the webhook is set
-//!     }
+//!     // The bank's test POST when the webhook is set has no body: `handle` answers it
+//!     // `Ok` without the handler.
 //!     // A task of its own: it finishes even if the bank hangs up after 5 s.
 //!     let result = tokio::spawn(async move {
 //!         receiver
@@ -64,6 +61,20 @@
 //!     }
 //! }
 //! ```
+//!
+//! # The bank's test POST
+//!
+//! [`Client::set_webhook`](crate::Client::set_webhook) makes the bank POST to the URL
+//! with no body (so no `X-Sign` either) and wait 5 s; the spec says the call fails only
+//! if that request cannot connect or times out. So serve the URL before you call
+//! `set_webhook`. [`Receiver::handle`] and [`Receiver::receive`] (and `into_router`)
+//! answer that POST 200 on their own, before the signature, so it costs no key fetch,
+//! and it never reaches the handler, the deduper or the relay: `handle` returns `Ok`,
+//! `receive` returns [`Delivery::Duplicate`] (answer 200 for both). It is neither a
+//! forgery to reject nor a rejection to log: `on_rejected` is not called, and the only
+//! trace is a `debug` event without data. No event has an empty body, so this lets
+//! nothing through that the signature check would stop. Do not test for an empty body
+//! yourself.
 
 // The same receiver, so everything of personal's webhook module, and nothing else.
 pub use monobank_personal::webhook::*;

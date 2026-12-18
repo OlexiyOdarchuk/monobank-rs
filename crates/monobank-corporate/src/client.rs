@@ -258,6 +258,10 @@ impl Client {
     /// [Official docs](https://api.monobank.ua/docs/corporate.html) ("Інформація про
     /// компанію"). Repeated after a temporary failure.
     ///
+    /// A call of the company, not of a client: it sends no `X-Request-Id` (the spec
+    /// `v261113` lists only `X-Key-Id`, `X-Time` and `X-Sign` here), and `X-Sign`
+    /// covers `X-Time` and the path.
+    ///
     /// # Errors
     ///
     /// - [`Error::Api`]: 403 when the bank refuses the key ([`KeyRefused`]: unknown
@@ -281,10 +285,14 @@ impl Client {
     /// вебхуку").
     ///
     /// Before it answers, the bank sends a test POST without a body to `url` (5 s
-    /// timeout); the call fails if that cannot connect or times out. Receive the events
-    /// with [`webhook::Receiver`](crate::webhook::Receiver). `url` must be `https`
-    /// (plain `http` only to this machine), with a host, without user name, password or
-    /// fragment; a query is allowed. Not repeated.
+    /// timeout); the call fails if that cannot connect or times out. The bank only
+    /// needs the connection: the receiver answers that empty POST 200
+    /// ([`webhook`](crate::webhook#the-banks-test-post)). Receive the events with
+    /// [`webhook::Receiver`](crate::webhook::Receiver). `url` must be `https` (plain
+    /// `http` only to this machine), with a host, without user name, password or
+    /// fragment; a query is allowed. To remove the webhook, use
+    /// [`delete_webhook`](Self::delete_webhook): an empty `url` is refused here. Like
+    /// [`settings`](Self::settings), the call sends no `X-Request-Id`. Not repeated.
     ///
     /// # Errors
     ///
@@ -301,13 +309,35 @@ impl Client {
         self.post_webhook(url).await
     }
 
-    /// Removes the company's webhook (`POST /personal/corp/webhook` with an empty
-    /// `webHookUrl`, which the spec documents as removal).
+    /// Removes the company's webhook: the bank stops sending events of every client
+    /// to it, and [`Settings::webhook`](crate::Settings::webhook) is `None` from then
+    /// on.
+    ///
+    /// `POST /personal/corp/webhook` with `{"webHookUrl": ""}`.
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html) ("Встановлення
+    /// вебхуку": "Якщо webHookUrl не передано або він порожній — вебхук видаляється").
+    /// [`set_webhook`](Self::set_webhook) refuses an empty URL, because it checks that
+    /// the URL is `https`; this call sends the empty one on purpose and checks
+    /// nothing, as there is no URL. The spec describes the bank's test POST only for
+    /// setting a URL. Like [`settings`](Self::settings), the call sends no
+    /// `X-Request-Id`. Not repeated.
+    ///
+    /// ```no_run
+    /// # async fn run(client: monobank_corporate::Client) -> monobank_corporate::Result<()> {
+    /// client.delete_webhook().await?;
+    /// assert_eq!(client.settings().await?.webhook, None);
+    /// # Ok(())
+    /// # }
+    /// ```
     ///
     /// # Errors
     ///
-    /// As [`set_webhook`](Self::set_webhook), without the URL checks.
+    /// - [`Error::Api`]: 403 ([`KeyRefused`](crate::KeyRefused)); 400 for a missing
+    ///   header or an `X-Time` off by more than 10 minutes.
+    /// - [`Error::Transport`], [`Error::ResponseTooLarge`]: the webhook may or may not
+    ///   be removed; read [`settings`](Self::settings).
     #[doc(alias = "/personal/corp/webhook")]
+    #[doc(alias = "webHookUrl")]
     pub async fn delete_webhook(&self) -> Result<()> {
         self.post_webhook("").await
     }

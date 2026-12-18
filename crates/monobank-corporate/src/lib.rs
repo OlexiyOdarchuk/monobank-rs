@@ -85,6 +85,29 @@
 //! the next call fails with 401 `X-Request-Id rejected`. [`AccessDenied::of`] reads
 //! these answers.
 //!
+//! # The company's webhook
+//!
+//! One webhook serves every client who gave access. Serve it first
+//! ([`webhook::Receiver`]), then set it: the bank POSTs to the URL with no body to test
+//! it, and the receiver answers that 200 by itself. A new URL replaces the old one.
+//! [`Client::settings`] returns the current URL (`webhook`), the only way to read it.
+//!
+//! ```no_run
+//! # async fn run(client: monobank_corporate::Client) -> monobank_corporate::Result<()> {
+//! # let secret = "kV2x9Qm4Tz7Lp0Rs8Wn3Yb6Hc1Jd5Fg-";
+//! let url = format!("https://example.com/webhooks/monobank/corporate/{secret}");
+//! client.set_webhook(&url).await?;
+//!
+//! // To stop the events of all clients: the bank deletes the webhook when `webHookUrl`
+//! // is empty (spec `v261113`), which `set_webhook` refuses, so there is a call for it.
+//! client.delete_webhook().await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! `settings` and the webhook calls are the company's own, not a client's: they send no
+//! `X-Request-Id`, and `X-Sign` covers `X-Time` and the path.
+//!
 //! # When the bank refuses the key
 //!
 //! An HTTP 403 means the bank refuses the key; [`KeyRefused::of`] says why. A key whose

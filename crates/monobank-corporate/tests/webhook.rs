@@ -98,3 +98,68 @@ async fn accounts_hands_the_handler_only_the_listed_clients_accounts() {
         "{delivery:?}"
     );
 }
+
+/// `set_webhook` makes the bank POST to the URL with no body and no signature (spec
+/// `v261113`, 5 s). The receiver answers 200 for it, without the bank's key or the
+/// handler, and does not mistake it for a forged event.
+#[tokio::test]
+async fn the_banks_empty_test_post_is_answered_200_without_a_key_or_the_handler() {
+    let server = bank().await;
+    let seen = Arc::new(MemoryDeduper::new());
+    let receiver = Receiver::builder()
+        .key_client(
+            PublicClient::builder()
+                .base_url(server.uri())
+                .retry(RetryPolicy::none())
+                .build()
+                .unwrap(),
+        )
+        .deduper(Arc::clone(&seen))
+        .accounts([AccountId::new("client-1-uah")])
+        .build()
+        .unwrap();
+    let runs = &AtomicUsize::new(0);
+
+    receiver
+        .handle(&HeaderMap::new(), b"", |_| async {
+            runs.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .await
+        .unwrap();
+    let delivery = receiver.receive(&HeaderMap::new(), b"").await.unwrap();
+    assert!(delivery.is_duplicate(), "{delivery:?}");
+    assert!(delivery.into_new().is_none());
+
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    assert_eq!(seen.len(), 0, "nothing was claimed");
+    assert!(receiver.cached_key().is_none());
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "no key fetch for a test"
+    );
+
+    // Only a body of no bytes is the test: anything else must still be signed.
+    for body in [" ", "{}", "null"] {
+        let error = receiver
+            .handle(&HeaderMap::new(), body.as_bytes(), |_| async {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.status().as_u16(), 401, "{body:?}");
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+
+    // A real event still goes through afterwards.
+    let body = event("client-1-uah", "t1");
+    receiver
+        .handle(&signed(&body), body.as_bytes(), |_| async {
+            runs.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}

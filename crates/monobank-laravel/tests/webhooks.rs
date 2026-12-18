@@ -359,6 +359,24 @@ async fn the_banks_get_on_the_personal_route_is_200() {
         .assert_status(200);
 }
 
+/// The corporate bank tests a new webhook URL with a POST that has no body and no
+/// signature; the receiver answers it 200 (before, it was 401) and no listener runs.
+#[laravel::test]
+async fn the_banks_empty_test_post_on_the_personal_route_is_200() {
+    let bank = bank().await;
+    let runs = Runs::failing_first(0);
+    let app = app(&bank, &runs);
+
+    app.post(personal_path())
+        .header("sec-fetch-site", "cross-site")
+        .await
+        .assert_status(200);
+    post_personal(&app, None, "").await.assert_status(200);
+    assert_eq!(runs.count(), 0);
+    // Only a body of no bytes is the test.
+    post_personal(&app, None, "{}").await.assert_status(401);
+}
+
 /// The control for the 401s above: the same handler in the `web` group never gets to
 /// check the signature, because the CSRF check answers a cross-site POST 403 first.
 #[laravel::test]
