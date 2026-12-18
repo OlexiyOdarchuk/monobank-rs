@@ -112,6 +112,39 @@ the bank's: the `Receiver` fetches the bank's key with the client, and the bank 
 the `webHookUrl` of an invoice, an `https` address that it can reach. The receiver is in
 [`monobank::acquiring::webhook`](https://docs.rs/monobank/latest/monobank/acquiring/webhook/index.html).
 
+### With a tunnel: the whole flow in one program
+
+[`examples/acquiring_axum.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_axum.rs)
+makes a test invoice of 1 UAH, receives its webhook on an axum server, checks it and prints
+every status. The bank POSTs the webhook to an `https` address, so a program on your machine
+needs a tunnel to port 8080 (for example `cloudflared tunnel --url http://localhost:8080`).
+Give the tunnel's address in `MONO_PUBLIC_URL` and the secret segment of the path in
+`MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`:
+
+```sh
+export MONO_ACQUIRING_TEST_TOKEN=...
+export MONO_PUBLIC_URL=https://example.trycloudflare.com
+export MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+cargo run -p monobank --features acquiring,axum --example acquiring_axum
+```
+
+The program reads only the test token and builds its client with `Mode::Test`, so a
+production token cannot be used here by mistake. The invoice is made with the webhook
+address:
+
+<Example example="monobank/acquiring_axum#invoice" />
+
+And here are the receiver and the check that a webhook is about this invoice:
+
+<Example example="monobank/acquiring_axum#webhook" />
+
+The signature says that the bank sent a webhook, not that it is about an invoice of this
+program, so the program compares `invoiceId`, the amount, the currency and `reference`. A
+webhook for another invoice is set aside and still answered 200, so that the bank does not
+send it again. The bank sends no webhook when an invoice expires, and whether it sends
+webhooks for test invoices has not been checked. So at the end the program asks the bank for
+the invoice's status (`invoice_status`) once more and, if nobody paid, removes the invoice.
+
 ## Split payments
 
 **What it is.** A split payment divides one payment among several receivers that are
