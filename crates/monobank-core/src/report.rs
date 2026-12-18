@@ -254,7 +254,11 @@ mod tests {
         // The form has those ids.
         let form = include_str!("../../../.github/ISSUE_TEMPLATE/undocumented.yml");
         for id in ["sdk", "platform", "kind", "where", "reason", "shape"] {
-            assert!(form.contains(&format!("id: {id}\n")), "{id}");
+            // By line: a Windows checkout has CRLF.
+            assert!(
+                form.lines().any(|line| line.trim() == format!("id: {id}")),
+                "{id}"
+            );
         }
     }
 

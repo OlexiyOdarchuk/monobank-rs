@@ -828,6 +828,31 @@ async fn accounts_and_the_age_check_read_an_unparsed_transaction_from_its_body()
             "{unreadable}: {delivery:?}"
         );
     }
+    // With `handle`: 200 without the handler, and `on_other_account` sees it.
+    let hooked = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&hooked);
+    let with_hook = Receiver::builder()
+        .key_client(key_client(&server))
+        .accounts([monobank_personal::AccountId::new("kKGVoZuHWzqVoZuH")])
+        .on_other_account(move |event| {
+            assert!(matches!(event, WebhookEvent::Unparsed(_)), "{event:?}");
+            seen.fetch_add(1, Ordering::SeqCst);
+        })
+        .build()
+        .unwrap();
+    with_hook
+        .handle(
+            &signed(&key_one(), ID_ONE, &other),
+            other.as_bytes(),
+            |event| async move {
+                panic!("the handler got another account's event: {event:?}");
+                #[allow(unreachable_code, reason = "gives the closure its error type")]
+                Ok::<_, std::convert::Infallible>(())
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(hooked.load(Ordering::SeqCst), 1);
     // Older than `max_event_age`, by the time in its body.
     let old = BODY.replace("\"mcc\":7997", "\"mcc\":null");
     let delivery = receive(&old).await;
