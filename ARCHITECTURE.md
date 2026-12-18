@@ -31,7 +31,7 @@ each one found is fixed in Rust, not carried over, and the pull request lists it
 | Personal Open API (X-Token) + webhooks | api.monobank.ua/docs (`v250818`) | `monobank-personal` |
 | Corporate / providers (ECDSA secp256k1) + monoКЕП | api.monobank.ua/docs/corporate.html (**`v261113`**, Go covers `v260831`) | `monobank-corporate` |
 | corp-api for legal entities | corp-api.monobank.ua (`1.0.2`, revised after Go's check) | `monobank-business` |
-| Acquiring `/api/merchant/*` + webhooks (ECDSA P-256) | monobank.ua/api-docs/acquiring (portal; ReDoc `v2410` lags) | `monobank-acquiring` |
+| Acquiring `/api/merchant/*` + webhooks (ECDSA P-256) | monobank.ua/api-docs/acquiring (portal, pinned page by page; ReDoc `v2410` lags) | `monobank-acquiring` |
 | Покупка частинами (HMAC-SHA256) | monobank.ua/api-docs/chast (`1`) | `monobank-installment` |
 | Open Banking PSD2 (mTLS, QWAC) | ob.mono.bank (`2026.11.10`) | `monobank-openbanking` |
 
@@ -1404,6 +1404,10 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   MSRV, `cargo deny` (licences, advisories), weekly spec drift job. `scripts/spec-drift.py`
   downloads the specs into `specs/` (git-ignored, for reading while working) and compares
   their hashes with `specs/checksums.json` (committed).
+  The acquiring pages of the portal, which are rendered from an unpublished
+  spec, are pinned one by one as `acquiring-portal/<page>`: their text (not the markup
+  around it) is saved in `specs/acquiring-portal/`, and a page that appears or disappears
+  in the portal's navigation counts as a change.
 - Licence: MIT OR Apache-2.0; LICENSE-MIT keeps the Go SDK's copyright lines.
 
 ## How the work is done
