@@ -1,0 +1,206 @@
+---
+title: "Testing monobank acquiring in Rust: test token, test cards, split payments and receipts"
+description: "Try an acquiring integration without taking money: a test token and Mode::Test, test card numbers, and how to test the split payments and receipts that a test token cannot do safely."
+sidebar:
+  order: 1
+  label: "Testing"
+counterpart: guides/acquiring/testing
+---
+
+import Example from '~/components/Example.astro';
+
+{/* The errors of the SDK link to #split-payments and #receipts: keep the headings of these two sections as they are. */}
+
+**The task:** try an acquiring integration before it takes real payments: create invoices,
+open the payment page, pay it, and test the calls that behave differently on a test token.
+The facts below come from monobank's acquiring docs and the bank's developer chat, read on
+2026-12-17. Where the bank documents nothing and the only source is other developers'
+reports, the page says so.
+
+## Test token
+
+monobank has no sandbox host. Test mode is chosen by the token alone: the host
+(`https://api.monobank.ua`), the paths and the requests are the same, and a test token
+makes invoices that take no money.
+
+1. Open [api.monobank.ua](https://api.monobank.ua/), sign in with the monobank app and copy the token. This
+   is the token of the personal API, so any bank client can get one, with no business
+   cabinet.
+2. Put it in `MONO_ACQUIRING_TEST_TOKEN`. The live tests and the example below read that
+   name.
+3. Build the client with `Client::builder(token).mode(Mode::Test).build()?`. Both types
+   are in `monobank::acquiring`. `client.mode()` reads the mode back.
+
+The token reads the owner's real statements too, so keep it as secret as a production
+token. Developers report that it is about twice as long as a production acquiring token.
+
+To check that the token works, run the two live tests that use it. They read the merchant
+details and the bank's public key, then create one invoice of 1 UAH, read it back and
+remove it unpaid. Run them from a clone of the repository (skip the first two lines if you
+already have one):
+
+```sh
+git clone https://github.com/OlexiyOdarchuk/monobank-rs
+cd monobank-rs
+MONO_ACQUIRING_TEST_TOKEN=... cargo test -p monobank-acquiring --all-features \
+    --test live -- --ignored live_merchant_details_and_pubkey live_invoice_create_status_remove
+```
+
+### What `Mode::Test` does
+
+- **Nothing on the wire.** The same request goes out byte for byte in both modes.
+- **It keeps the mode visible.** The `Debug` output of the client and the `mode` field
+  (`test` or `production`) of the `monobank.acquiring` tracing span of every call carry
+  it. Never the token.
+- **It refuses, before sending, the calls that go wrong on a test token:** the
+  [split payment calls](#split-payments) and the [receipt calls](#receipts). The error is
+  `Error::InvalidRequest`. Its text says what was refused and why, how to test it anyway,
+  and links the matching section of this page. Match on the variant, not on the text.
+
+### What `Mode::Test` cannot do
+
+The SDK cannot tell a test token from a production one. `/api/merchant/details` returns
+only `merchantId`, `merchantName` and `edrpou`, and the SDK does not guess from the length
+of the token. The mode is what you declare, and nothing checks it:
+
+- A test token declared `Production` makes invoices that take no money. A shop that hands
+  out goods for them gives them away. A production client refuses nothing.
+- A production token declared `Test` still moves real money.
+
+So keep each token next to its mode. Read `MONO_ACQUIRING_TEST_TOKEN` only where you build
+the `Mode::Test` client, and never put a test token in the variable that holds the
+production one.
+
+### What else is different on a test token
+
+- The payment page shows a test caption. Apple Pay and Google Pay appear only with a
+  production token (developer chat).
+- `GET /api/merchant/employee/list` returns a few test employees (bank's docs).
+- The webhook key is the same for test and production (developer chat).
+- Whether the bank sends webhooks for test invoices has not been checked.
+
+## Test cards
+
+monobank publishes no list of test cards. On the payment page of a test invoice any card
+number, expiry date and CVV pass, as long as the number passes the Luhn check. A sample
+number that does:
+
+```text
+4444 4444 4444 4448
+```
+
+The Luhn check, from the right: double every second digit (subtract 9 from a result above
+9), add all the digits, and the sum must divide by 10. For the number above, the eight
+doubled fours give 64, the other eight digits give 36, and 100 divides by 10.
+
+`create_invoice` returns `page_url`: open it in a browser and enter the number. A real card
+is accepted on a test invoice too, but no money is authorised, so there is no reason to use
+one.
+
+## Webhooks locally
+
+To try a webhook receiver without the bank, you need signed webhooks and a public key to
+check them with. `monobank-testkit` (issue
+[#14](https://github.com/OlexiyOdarchuk/monobank-rs/issues/14)) is planned to provide
+both: a signer that signs a body with a throwaway P-256 key, and a mock server that serves
+that key at `/api/merchant/pubkey`, so the real `Receiver` verifies a signed `success`
+from end to end. The crate is empty today, so there is nothing to run yet. This section
+gets its steps when #14 lands.
+
+Until then nothing in the SDK signs a test webhook for you. The only signed webhooks are
+the bank's: the `Receiver` fetches the bank's key with the client, and the bank POSTs to
+the `webHookUrl` of an invoice, an `https` address that it can reach. The receiver is in
+[`monobank::acquiring::webhook`](https://docs.rs/monobank/latest/monobank/acquiring/webhook/index.html).
+
+## Split payments
+
+**What it is.** A split payment divides one payment among several receivers that are
+registered with the bank, for example a marketplace where one order pays several sellers.
+`split_receivers` lists the receivers of the token, and a line of the basket names the
+receiver it is paid out to.
+
+**Why the SDK refuses it on a test token.** Several developers in monobank's developer chat
+report that split mode cannot be switched off on a test token: after one split invoice, or
+one call of `split-receiver/list`, every later invoice of the token needs `basketOrder`
+(a basket), and a new test token does not reset it. The bank documents nothing about it
+and has not confirmed it. If the reports are right, the effect is permanent, so a warning
+in the log would be too little. A client built with `Mode::Test` refuses, before sending
+anything:
+
+- `split_receivers` and `split_receiver`;
+- `create_invoice`, `payment_direct` and `wallet_payment` when a line of the basket has a
+  `split_receiver`.
+
+`sync_payment` is not on the list: its request has no basket, so it cannot name a split
+receiver. A production client refuses nothing.
+
+**How to test it anyway**, with the bank: say in the builder that you accept the risk, with
+`allow_split_on_test_token()`. The order of the builder calls does not matter. A second
+token does not keep the risk away from your real setup: the reports say that a new test
+token does not undo it. What you may lose is the test mode of that bank account, that is,
+test invoices that need no basket. Do it only if you can live with that.
+
+<Example example="monobank/acquiring_split_live#client" />
+
+The runnable example does this. Run it from a clone of the repository (skip the first two
+lines if you already have one):
+
+```sh
+git clone https://github.com/OlexiyOdarchuk/monobank-rs
+cd monobank-rs
+MONO_ACQUIRING_TEST_TOKEN=... MONO_ALLOW_SPLIT=yes-switch-split-on-for-good \
+    cargo run -p monobank --features acquiring --example acquiring_split_live
+```
+
+**If the reports are right, this switches split mode on for the token for good.** That is
+why it runs only with
+`MONO_ALLOW_SPLIT` set to exactly `yes-switch-split-on-for-good`. Without it the example
+says what it would do and exits with an error, and it does not read the token. The token
+must have split receivers registered with the bank: with none, the example only says so.
+
+The example asks for the split receivers of the token and prints how many there are (their
+names, tax numbers and IBANs are never read). Then it creates one invoice of 1 UAH with a
+basket line paid out to the first receiver, prints the payment page and removes the invoice
+unpaid. Nothing is charged.
+
+<Example example="monobank/acquiring_split_live#invoice" />
+
+Without the bank: a mock that answers `split-receiver/list` and accepts an invoice with
+split lines, plus a signed webhook, is planned in `monobank-testkit` (#14, see
+[Webhooks locally](#webhooks-locally)). It is not there yet.
+
+`split_receiver` (`split-receiver/get-by-id`) is refused too, because nobody has checked
+whether it switches split mode on. `Client::submerchants` (`submerchant/list`) is not
+refused; nobody has checked that call either.
+
+## Receipts
+
+**What it is.** `receipt` (`GET /api/merchant/invoice/receipt`) returns the receipt of a
+paid invoice as a base64 PDF, and `send_receipt` also has the bank e-mail it to the buyer.
+
+**Why the SDK refuses it on a test token.** monobank's docs say that this method does not
+work with a test token. A `Mode::Test` client refuses both calls and says why, instead of
+showing whatever the bank answers. There is no opt-out. If the bank changes this, a later
+release removes the refusal.
+
+**How to test it anyway:** with a production token, in a live test that pays 1 UAH and
+refunds it. `live_receipt` creates an invoice of 1 UAH and prints the payment page. You pay
+it within 5 minutes with a real card, and the test then asks for the receipt and refunds
+the payment. An invoice that nobody paid is removed. Run it from a clone of the repository
+(skip the first two lines if you already have one):
+
+```sh
+git clone https://github.com/OlexiyOdarchuk/monobank-rs
+cd monobank-rs
+MONO_ACQUIRING_TOKEN=... MONO_ALLOW_REFUND=yes-refund-real-money \
+    cargo test -p monobank-acquiring --all-features --test live -- --ignored live_receipt
+```
+
+**This moves real money.** It is the one live test that does, so it runs only with
+`MONO_ALLOW_REFUND` set to exactly `yes-refund-real-money`. It uses the production token,
+and a `Mode::Production` client. Whether the bank keeps its fee when it refunds is not
+checked, so assume that it may. If something fails after the payment, the test prints the
+invoice id so that you can check and refund it by hand.
+
+Without the bank: a mock of `GET /api/merchant/invoice/receipt` is planned in
+`monobank-testkit` (#14). It is not there yet.

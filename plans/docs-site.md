@@ -33,7 +33,7 @@ Four kinds of page, kept apart so each does one job (the Diátaxis split):
 - **Introduction**: what the SDK covers, which crate for what, unofficial status, how it
   relates to the Go SDK.
 - **Quick start**: install, get a token (personal: api.monobank.ua; acquiring: the test
-  token from the merchant portal), first call in five minutes.
+  token is the personal token from api.monobank.ua), first call in five minutes.
 - **Choosing an API**: personal vs corporate vs corp-api vs acquiring vs installment vs
   Open Banking, as a table of "you want to … → use …", with what each needs from the
   bank (token, contract, certificate).

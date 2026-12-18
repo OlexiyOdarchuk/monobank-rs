@@ -17,7 +17,7 @@ your task first, then check what you need to get from the bank for it.
 | Take payments into a jar and confirm each by a code in the comment | `personal`: `jar::JarPayLink` and `Client` | The jar owner's personal token |
 | Read your own accounts, balance and statements | `personal`: `Client` in `monobank::personal` | A personal token from <https://api.monobank.ua/> |
 | Get your new transactions pushed to your own server | `personal`: `Client::set_webhook` | The same token and an `https` address reachable from the internet |
-| Take card payments in a shop or on a website: invoices, refunds, holds, receipts | `acquiring`: `monobank::acquiring` | An acquiring contract and a merchant token (a test token is in the merchant portal) |
+| Take card payments in a shop or on a website: invoices, refunds, holds, receipts | `acquiring`: `monobank::acquiring` | An acquiring contract and a merchant token (the test token is the personal token from <https://api.monobank.ua/>, see [Testing acquiring](/rust/en/guides/acquiring/testing/)) |
 | A service that works with the accounts of many monobank clients, with their consent | `corporate`: `monobank::corporate` | Registration with the bank and your own signing key |
 | A company's business account: payments, statements, payroll | `business`: `monobank::business` | A corp-api token |
 | Instalments with Покупка частинами | `installment`: `monobank::installment` | A store id and its secret |
