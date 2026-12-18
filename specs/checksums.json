@@ -22,5 +22,278 @@
   "installment": {
     "sha256": "1fc05f5b5d538d0aa37942649802d1ad7b11e38ace44a48caad72772f5f277f9",
     "version": "1"
+  },
+  "acquiring-portal/dev/errors": {
+    "sha256": "408ebaea21279b6662bf6a37dfd2f039971c677e7922d78857f250f8fc5d291f"
+  },
+  "acquiring-portal/dev/errors/payment": {
+    "sha256": "858f99d7afdf693be7bcaa677a7f0575831be01f7a30f910dc3769bbdc8d49e4"
+  },
+  "acquiring-portal/dev/test": {
+    "sha256": "eb25482c47d8a2069b5a3de2c6c2ff168289e0d866f7e5bffd239c03725257d1"
+  },
+  "acquiring-portal/dev/test/docs--testing": {
+    "sha256": "ab98905ff12a60de9db1c53ffd2c0326ed4f5418b20d841224994f06fabc8bed"
+  },
+  "acquiring-portal/dev/webhooks": {
+    "sha256": "5874cb13b7c5a4fee93098ecb136e1875037f13de0548d73e04186ec3e9b3562"
+  },
+  "acquiring-portal/dev/webhooks/get--api--merchant--pubkey": {
+    "sha256": "3eebea0d47e72516543da3ce85a44a84a4f811014c41c9ad770dcddd02543907"
+  },
+  "acquiring-portal/dev/webhooks/verify": {
+    "sha256": "9910f97f6c1f9d730dc5084523bcd941013fa04710ae62c71e1fa45117637435"
+  },
+  "acquiring-portal/extras/prro": {
+    "sha256": "219656dc66aa7866b11ac50f6be4df7e795047801d1d8b8ce56728376c05c819"
+  },
+  "acquiring-portal/extras/prro/get--api--merchant--invoice--fiscal-checks": {
+    "sha256": "6052cff0a72f882f4691e5ca27b178ce9d5d436a115f27275de59c621a62fbcd"
+  },
+  "acquiring-portal/extras/statement": {
+    "sha256": "ad7a4966faa1980a6f327fba817a3a17e23a0f1da74ce62ec4f9e86699e58cc6"
+  },
+  "acquiring-portal/extras/statement/get--api--merchant--statement": {
+    "sha256": "a989e7f7dcc0f7f3fd7300058fd7e87e910c986ee69702c6de8f29b4006a164e"
+  },
+  "acquiring-portal/extras/tokens": {
+    "sha256": "02074424db05584a3789625e47bbf3a99c1cbeac24aa523dd07c0708f4a220e6"
+  },
+  "acquiring-portal/extras/tokens/delete--api--merchant--wallet--card": {
+    "sha256": "b28447196b759e83987739e424a62b75beac4f9f26e2df7bad7bd7e430ffde33"
+  },
+  "acquiring-portal/extras/tokens/get--api--merchant--invoice--status": {
+    "sha256": "43f490d27d91b234e606d8ebb19f1127c4bde372798c8d0ce38fd1667596d477"
+  },
+  "acquiring-portal/extras/tokens/get--api--merchant--wallet": {
+    "sha256": "7bce205173aeba231ddaf6162fb2213aa45617d11b25397dfac62936b5e6e4c4"
+  },
+  "acquiring-portal/extras/tokens/post--api--merchant--invoice--create": {
+    "sha256": "4b664ce6002f95e2332aebf07748c70f3c1ec51f54aa4b5b30e5b5ee52492bc6"
+  },
+  "acquiring-portal/extras/tokens/post--api--merchant--invoice--remove": {
+    "sha256": "be2b90712b1b1f7d5ccfe0766be1948016391b151657da8a70a0d2beeaa394d8"
+  },
+  "acquiring-portal/extras/tokens/post--api--merchant--wallet--payment": {
+    "sha256": "cfccd471cf996f8cc4174325b39f159359e6cf25ea3a1d82a69f1e8244df6a4c"
+  },
+  "acquiring-portal/index": {
+    "sha256": "d0ed0417127d22b42e7ca4593d0680b02c193e80b7ccf1bae4b1e6b0cb2ce10e"
+  },
+  "acquiring-portal/integrations/marketplace-and-agents": {
+    "sha256": "37855b37130d76a3bda15ef37b5d630a7e8ae5b31ad68bac65b177281f2851da"
+  },
+  "acquiring-portal/integrations/marketplace-and-agents/get--api--merchant--invoice--status": {
+    "sha256": "43f490d27d91b234e606d8ebb19f1127c4bde372798c8d0ce38fd1667596d477"
+  },
+  "acquiring-portal/integrations/marketplace-and-agents/get--api--merchant--statement": {
+    "sha256": "a989e7f7dcc0f7f3fd7300058fd7e87e910c986ee69702c6de8f29b4006a164e"
+  },
+  "acquiring-portal/integrations/marketplace-and-agents/get--api--merchant--submerchant--list": {
+    "sha256": "ae1cc8aeed8705bf4ec953387d79914d259c1bd2970a62240f486f4961d6308f"
+  },
+  "acquiring-portal/integrations/marketplace-and-agents/post--api--merchant--invoice--create": {
+    "sha256": "8d238c82fb104f3577eba37ee1f535f98d3a7fc4b413d94666e3f4145693147c"
+  },
+  "acquiring-portal/integrations/marketplace-and-agents/post--api--merchant--invoice--remove": {
+    "sha256": "be2b90712b1b1f7d5ccfe0766be1948016391b151657da8a70a0d2beeaa394d8"
+  },
+  "acquiring-portal/integrations/t2p-android": {
+    "sha256": "ca49fd82f74ac0653e0f44e1c7bcb1e6448881e343cc58b84efbe5bae9f8587c"
+  },
+  "acquiring-portal/integrations/t2p-android/docs--app-to-app": {
+    "sha256": "5fc21bc30259ef296d6650750eb4f20be54a70d504b32a979a64633c4824f798"
+  },
+  "acquiring-portal/integrations/t2p-android/docs--terminal-v-smartfoni-android": {
+    "sha256": "db295c232be4abc4bc88d8bf717fe5f26ed7aa098a4d73be02f45fb70f13ae4b"
+  },
+  "acquiring-portal/integrations/t2p-android/get--api--merchant--t2p--terminal--list": {
+    "sha256": "4940ece05190a3c06d36b167a7f55c094daab79c43f9b93d0fed3a7b047d2138"
+  },
+  "acquiring-portal/integrations/t2p-android/get--api--merchant--t2p--terminal--payment--external--status": {
+    "sha256": "c4118a3ef81259654552bf6111db3e1cf589d3232dcb8248fc4d4a77318166c2"
+  },
+  "acquiring-portal/integrations/t2p-ios": {
+    "sha256": "a36d3efb8cb12681ef9a17375eec526115c40d43eafd996a298407dd08997d53"
+  },
+  "acquiring-portal/integrations/t2p-ios/docs--terminal-v-smartfoni-ios": {
+    "sha256": "6e433f0293c954efb196f30f19cc0eb229062d309053ef80afcd7d94da0fc53f"
+  },
+  "acquiring-portal/integrations/t2p-ios/get--api--merchant--t2p--terminal--list": {
+    "sha256": "4940ece05190a3c06d36b167a7f55c094daab79c43f9b93d0fed3a7b047d2138"
+  },
+  "acquiring-portal/integrations/t2p-ios/get--api--merchant--t2p--terminal--payment--external--status": {
+    "sha256": "c4118a3ef81259654552bf6111db3e1cf589d3232dcb8248fc4d4a77318166c2"
+  },
+  "acquiring-portal/methods/ia": {
+    "sha256": "f32dde761f6ef4783cbaecb937e2f657d8475010d0cde6418f95fbd65f4dfe28"
+  },
+  "acquiring-portal/methods/ia/docs--apple-pay": {
+    "sha256": "932a3dc0c8de05b43c2eef53f35f414497e6cf292f050d08f7fab8474dac39b0"
+  },
+  "acquiring-portal/methods/ia/docs--google-pay": {
+    "sha256": "8cc6baf030488bff6f451ecb01f1680840dfb680530da4b28e2918507b72a4de"
+  },
+  "acquiring-portal/methods/ia/docs--widget-frame": {
+    "sha256": "d8d761e928c94bcd401f184add40121f19dfecea7026c754ecbac429577ec62b"
+  },
+  "acquiring-portal/methods/ia/get--api--merchant--details": {
+    "sha256": "1464f20b9cde109b605b30dc8d369054385f3e99a95bbd53e3a730f1edf6f22d"
+  },
+  "acquiring-portal/methods/ia/get--api--merchant--invoice--receipt": {
+    "sha256": "a0cdbe7fdd76d21fc590e2620c11dec316cd67a01a7bea4908da08ea9b034f68"
+  },
+  "acquiring-portal/methods/ia/get--api--merchant--invoice--status": {
+    "sha256": "43f490d27d91b234e606d8ebb19f1127c4bde372798c8d0ce38fd1667596d477"
+  },
+  "acquiring-portal/methods/ia/post--api--merchant--invoice--cancel": {
+    "sha256": "eeb382586bed75c1f6cb10e1600b6eb770cc8f5bed9590ea3e02c4559bfb85b9"
+  },
+  "acquiring-portal/methods/ia/post--api--merchant--invoice--create": {
+    "sha256": "816393610b4afba558ef2d82dd3de5d31cdaa7d857b09de02e1bd9163882498e"
+  },
+  "acquiring-portal/methods/ia/post--api--merchant--invoice--finalize": {
+    "sha256": "51c5c5367847e4976286a29e9f52c621fafdf08b7e6fd98042a07a39e88fae75"
+  },
+  "acquiring-portal/methods/ia/post--api--merchant--invoice--payment-direct": {
+    "sha256": "8bf7a776ee4f279fb7955a4b75a298a67e619bd2ea440b0f9a8f04f8158ed683"
+  },
+  "acquiring-portal/methods/ia/post--api--merchant--invoice--remove": {
+    "sha256": "be2b90712b1b1f7d5ccfe0766be1948016391b151657da8a70a0d2beeaa394d8"
+  },
+  "acquiring-portal/methods/in-app": {
+    "sha256": "5fbd95d4778690cb39833b3a5540bc3a0b3281017bfade8a38411448c3203020"
+  },
+  "acquiring-portal/methods/in-app/get--api--merchant--details": {
+    "sha256": "1464f20b9cde109b605b30dc8d369054385f3e99a95bbd53e3a730f1edf6f22d"
+  },
+  "acquiring-portal/methods/in-app/get--api--merchant--invoice--receipt": {
+    "sha256": "a0cdbe7fdd76d21fc590e2620c11dec316cd67a01a7bea4908da08ea9b034f68"
+  },
+  "acquiring-portal/methods/in-app/get--api--merchant--invoice--status": {
+    "sha256": "43f490d27d91b234e606d8ebb19f1127c4bde372798c8d0ce38fd1667596d477"
+  },
+  "acquiring-portal/methods/in-app/post--api--merchant--invoice--cancel": {
+    "sha256": "eeb382586bed75c1f6cb10e1600b6eb770cc8f5bed9590ea3e02c4559bfb85b9"
+  },
+  "acquiring-portal/methods/in-app/post--api--merchant--invoice--create": {
+    "sha256": "e377713f8cf6ccaf305bc3641855101cfdedcfe018e04a809323bc93f292cfd1"
+  },
+  "acquiring-portal/methods/in-app/post--api--merchant--invoice--finalize": {
+    "sha256": "51c5c5367847e4976286a29e9f52c621fafdf08b7e6fd98042a07a39e88fae75"
+  },
+  "acquiring-portal/methods/in-app/post--api--merchant--invoice--remove": {
+    "sha256": "be2b90712b1b1f7d5ccfe0766be1948016391b151657da8a70a0d2beeaa394d8"
+  },
+  "acquiring-portal/methods/monopay": {
+    "sha256": "bd66be4b36f504340199f1b5b1d2a92147fb36487498b649a5fe22948070543e"
+  },
+  "acquiring-portal/methods/monopay/docs--about-button": {
+    "sha256": "df29f2c9ad0dd53db138dd32d408a6a2df806a8dc3df6ce2b3512364715ceb63"
+  },
+  "acquiring-portal/methods/monopay/docs--guideline": {
+    "sha256": "32ede8f935470a1ba8c5f8131ea1f95c5888d8bbacce6701037e3e10f0148303"
+  },
+  "acquiring-portal/methods/monopay/docs--js-widget": {
+    "sha256": "0a95af82bef2df8052cdb76ce5fba4866f5c041bb22cb12de0cd1e5125c48786"
+  },
+  "acquiring-portal/methods/monopay/docs--signature-example": {
+    "sha256": "bfb3597e9a3aea88fb86bf88bcb758d72c5dbf29259c90b5ab3391bd43bc88ef"
+  },
+  "acquiring-portal/methods/monopay/get--api--merchant--monopay--pubkey-list": {
+    "sha256": "69ba71965d9d9332fa867b89de0de4bf28ca01221071f089fa798726b9b0d21e"
+  },
+  "acquiring-portal/methods/monopay/post--api--merchant--monopay--pubkey-delete": {
+    "sha256": "c7dae52a6f85cdd1b090d303ac42eb5db5050dc737ba26f0f1e76233bb59e7ee"
+  },
+  "acquiring-portal/methods/monopay/post--api--merchant--monopay--pubkey-import": {
+    "sha256": "7ec2ef9397ffe7017a24f11ee62be01959ddb224a973ef3efc3e9162b16140ac"
+  },
+  "acquiring-portal/methods/pos": {
+    "sha256": "7a788ac37ebe9a2d5e9602c3ea6428b425188091c4739d7de1a02a52a1393c89"
+  },
+  "acquiring-portal/methods/pos/get--api--merchant--pos-transaction-cancel--status": {
+    "sha256": "b3b9b6bf60264a023e0c71934314bea6d9c9120db6ffdaed328edb639e34cb92"
+  },
+  "acquiring-portal/methods/pos/post--api--merchant--pos-transaction-cancel": {
+    "sha256": "65745f3025edfce3f3647207e7fab08f602c794fe74ceb0482b444939d2e4a4a"
+  },
+  "acquiring-portal/methods/qr": {
+    "sha256": "c55270160d5b0dae9d237c6c6e0358ffa48f4c57c2b578bc60a140dcdc104b39"
+  },
+  "acquiring-portal/methods/qr/get--api--merchant--details": {
+    "sha256": "1464f20b9cde109b605b30dc8d369054385f3e99a95bbd53e3a730f1edf6f22d"
+  },
+  "acquiring-portal/methods/qr/get--api--merchant--invoice--status": {
+    "sha256": "43f490d27d91b234e606d8ebb19f1127c4bde372798c8d0ce38fd1667596d477"
+  },
+  "acquiring-portal/methods/qr/get--api--merchant--qr--details": {
+    "sha256": "9122d6b0eec1323c7a21e37e53a7574318fbf460125aeda4e9f16f8caae89400"
+  },
+  "acquiring-portal/methods/qr/get--api--merchant--qr--list": {
+    "sha256": "1b426d45122757fbe125536332dfd5ea609de98fdd619ee892d1f39548e25a3c"
+  },
+  "acquiring-portal/methods/qr/post--api--merchant--invoice--cancel": {
+    "sha256": "eeb382586bed75c1f6cb10e1600b6eb770cc8f5bed9590ea3e02c4559bfb85b9"
+  },
+  "acquiring-portal/methods/qr/post--api--merchant--invoice--create": {
+    "sha256": "9bdbaad830c9f6c198b9c574178957465365d70bdb5c9e46cbe3b2b7cfbd93b9"
+  },
+  "acquiring-portal/methods/qr/post--api--merchant--invoice--remove": {
+    "sha256": "be2b90712b1b1f7d5ccfe0766be1948016391b151657da8a70a0d2beeaa394d8"
+  },
+  "acquiring-portal/methods/qr/post--api--merchant--qr--reset-amount": {
+    "sha256": "27816a0c86cd1e8a25f54070d86aa4d82c3d64e9b75c683ab8503b57835806c7"
+  },
+  "acquiring-portal/methods/split": {
+    "sha256": "95b74ab6c9e0a5ccd75da5be4af8f74fe0ac249ace676bb80b5cbe5820a09dea"
+  },
+  "acquiring-portal/methods/split/get--api--merchant--invoice--receipt": {
+    "sha256": "32723e57fa57d7636db132ccd826019759d2f4399619cab5338789b42748dd99"
+  },
+  "acquiring-portal/methods/split/get--api--merchant--invoice--status": {
+    "sha256": "f19d36abb17ad58896955faaea384ee30224bdbed2e60471c7c1666cdd86c958"
+  },
+  "acquiring-portal/methods/split/get--api--merchant--pubkey": {
+    "sha256": "0cd6f0af129f26671347a1e81676ae0230a3d5903a2a824020c6f5ef51b7c06b"
+  },
+  "acquiring-portal/methods/split/get--api--merchant--split-receiver--get-by-id": {
+    "sha256": "08428f8fd12675ece34296bdcf6fdf049857dfb56a2ceb71dd88bca9b1ff23d6"
+  },
+  "acquiring-portal/methods/split/get--api--merchant--split-receiver--list": {
+    "sha256": "de843906062e5f1140a787d05050c081235fa44273de634ab0d31123b93a9cc9"
+  },
+  "acquiring-portal/methods/split/get--api--merchant--statement": {
+    "sha256": "1e8bbf6c5f7c3fa141eefb867dd9e3f11d26d14bb36e621aaf406099a99986a0"
+  },
+  "acquiring-portal/methods/split/post--api--merchant--invoice--cancel": {
+    "sha256": "a7cbde47784999f6ab86507ef545cc3fe84500d1d93889201a0de2168d327008"
+  },
+  "acquiring-portal/methods/split/post--api--merchant--invoice--create": {
+    "sha256": "95565ba9ed5615e0245367e5b3cafeaf00bfca6f8d8616a52e01b61d83d698b3"
+  },
+  "acquiring-portal/methods/split/post--api--merchant--invoice--remove": {
+    "sha256": "5a870f21a2247a8a3ebf633762e95e14dd6afc7635c661d06e42e0d16e0c15cf"
+  },
+  "acquiring-portal/methods/subscription": {
+    "sha256": "5077ec305b21a7136362e2825b841228e2be7ba439bd06739a663f5dadf2cebd"
+  },
+  "acquiring-portal/methods/subscription/get--api--merchant--subscription--list": {
+    "sha256": "eb194bd385da88b122d83d03802696335aa1edaedb25753d02da7079c4a73149"
+  },
+  "acquiring-portal/methods/subscription/get--api--merchant--subscription--payments": {
+    "sha256": "8e42e9430ef7dcd89f7551a8cc5157191d8f68650b3c4d139c2d81bd6fd25dcc"
+  },
+  "acquiring-portal/methods/subscription/get--api--merchant--subscription--status": {
+    "sha256": "1231269e2d892622a6f692304237570e04e26a2748cdd8a9d4342419b81ca941"
+  },
+  "acquiring-portal/methods/subscription/post--api--merchant--subscription--create": {
+    "sha256": "b20c313ffd32f6e5230aca935dc4cb85629308be70d075daec7f70de7db250a1"
+  },
+  "acquiring-portal/methods/subscription/post--api--merchant--subscription--edit": {
+    "sha256": "1964387716b1f2323893c16a000814bd1d2a8c7a84ba2da9840214c38a21266c"
+  },
+  "acquiring-portal/methods/subscription/post--api--merchant--subscription--remove": {
+    "sha256": "3c70cb024b0988458e20bff396c25c111150c507f53bfc002794bef08f374d04"
   }
 }
