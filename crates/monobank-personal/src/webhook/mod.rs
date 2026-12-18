@@ -137,15 +137,34 @@
 //!
 //! # Laravel for Rust
 //!
-//! [Laravel for Rust](https://laravel.com/rust/docs) runs on axum 0.8, http 1 and tokio
-//! 1, as the SDK does. Register the receiver once (`app.instance(Receiver::new())` in
-//! `src/app.rs`), route the URL in a route file without the `web` group (no session,
-//! no CSRF check), and give the receiver `request.headers()` and `request.content()`,
-//! the body as sent. With the `axum` feature `WebhookError` is a response.
+//! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.4.0)
+//! runs on axum 0.8, http 1 and tokio 1, as the SDK does. Four things differ from a
+//! plain axum handler:
+//!
+//! - **The handler returns `laravel::Result<StatusCode>`.** Laravel has its own
+//!   `IntoResponse`, which covers a fixed list of axum types, so `Result<_,
+//!   WebhookError>` is not a valid return type (the `axum` feature's `IntoResponse` is
+//!   axum's). Map the error with `laravel::Error::new(error.status(), error)`: a 4xx
+//!   (a forged or malformed delivery) is then an expected outcome that Laravel does not
+//!   report, and a 5xx (key unavailable, handler failed) is reported as a failure.
+//! - **`request.content()` is an `Option`**, `None` for a multipart body, which the bank
+//!   never sends: read the body, as sent, with `request.content().or_abort(400)?`.
+//! - **Run the receiver in `laravel::task::spawn`**, not `tokio::spawn`, which loses the
+//!   app's context (`resolve`, `event::dispatch`, logging). Register the receiver once,
+//!   in `with_services` in `src/app.rs` (`app.instance(receiver)`), and take it in the
+//!   handler as `Inject<Receiver>`.
+//! - **Mount the route where the bank is not turned away.** A route file without a
+//!   group (`routing.routes(..)`: no session, no CSRF check, none of the app's own
+//!   `api` middleware) is the best place; `routes/api.rs` works too (its routes are under
+//!   `/api`, with the `api` middleware). In the `web` group the CSRF check answers the
+//!   bank 403 (`TokenMismatch`, since `laravel-rust` 0.3.0), unless the route has
+//!   `.without_middleware::<PreventRequestForgery>()`.
 //!
 //! The `monobank-laravel` package does all of this: its `webhook::personal_routes`
 //! mounts the receiver at the secret path from `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`.
-//! By hand, not compiled here (it needs the `laravel` crate):
+//! By hand, not compiled here (it needs the `laravel` crate; `monobank-laravel`'s
+//! `tests/manual_pattern.rs` compiles and runs this handler, in each of the places
+//! above, against `laravel-rust` 0.4.0):
 //!
 //! ```ignore
 //! // src/routes/webhooks.rs, registered with `routing.routes(routes::webhooks::routes)`
@@ -164,16 +183,13 @@
 //!     route.post(&path, monobank);
 //! }
 //!
-//! async fn monobank(
-//!     receiver: Inject<Receiver>,
-//!     request: Request,
-//! ) -> Result<StatusCode, WebhookError> {
+//! async fn monobank(receiver: Inject<Receiver>, request: Request) -> laravel::Result<StatusCode> {
 //!     let receiver = Receiver::clone(&receiver);
 //!     let headers = request.headers().clone();
-//!     let body = request.content().unwrap_or_default().to_vec();
+//!     let body = request.content().or_abort(400)?.clone();
 //!     // A task of its own: it finishes even if the bank hangs up and the request is
 //!     // dropped.
-//!     tokio::spawn(async move {
+//!     laravel::task::spawn(async move {
 //!         receiver
 //!             .handle(&headers, &body, |event| async move {
 //!                 if let WebhookEvent::StatementItem(event) = event {
@@ -184,7 +200,8 @@
 //!             .await
 //!     })
 //!     .await
-//!     .map_err(WebhookError::handler)??;
+//!     .map_err(WebhookError::handler)?
+//!     .map_err(|error| laravel::Error::new(error.status(), error))?;
 //!     Ok(StatusCode::OK)
 //! }
 //! ```
