@@ -25,10 +25,11 @@ indent_size = 2
 [*.{md,mdx}]
 trim_trailing_whitespace = false
 
-# Brand pictures come out of a drawing tool as one line without a final newline, and
-# vendored font licences keep the trailing spaces of the originals.
+# The brand pictures (a drawing tool, then scripts/brand-bare.mjs) have no final newline and
+# some trailing spaces; "unset" leaves them as they are. The vendored font licences keep the
+# trailing spaces of the originals.
 [*.svg]
-insert_final_newline = false
+insert_final_newline = unset
 trim_trailing_whitespace = false
 
 [*OFL.txt]
