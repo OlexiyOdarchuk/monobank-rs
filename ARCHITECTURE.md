@@ -1197,8 +1197,10 @@ carries hidden `# #[cfg(feature = "personal")]` lines, which compile it to nothi
 the feature (not `ignore`, which shows readers a warning mark and checks nothing). The
 crate docs name modules in code font, not as links: a link to a module that is not
 compiled in fails `cargo doc`. The `facade-features` CI job (`scripts/facade-features.py`)
-runs `cargo test --doc` and `cargo doc` with the defaults, with no features, and with each
-feature alone; it reads the features from the manifest, so a new one is covered.
+runs `cargo test --doc` and `cargo doc` with the defaults, with no features, with each
+feature alone, with the defaults plus each feature, and with all features (the one set that
+compiles the examples needing two optional features, such as `acquiring` and `axum`); it
+reads the features from the manifest, so a new one is covered.
 
 ### Languages
 
