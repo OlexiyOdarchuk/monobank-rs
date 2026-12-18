@@ -20,6 +20,13 @@ use monobank::Secret;
 /// | [`acquiring_test_token`](Self::acquiring_test_token) | `MONOBANK_ACQUIRING_TEST_TOKEN` | `monobank::acquiring::Client` in `Mode::Test` |
 /// | [`business_token`](Self::business_token) | `MONOBANK_BUSINESS_TOKEN` | `monobank::business::Client` |
 /// | [`installment_store_id`](Self::installment_store_id), [`installment_secret`](Self::installment_secret) | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `monobank::installment::Client` |
+/// | [`corporate_key_file`](Self::corporate_key_file) | `MONOBANK_CORPORATE_KEY_FILE` | `monobank::corporate::Client` |
+/// | [`openbanking_cert_file`](Self::openbanking_cert_file), [`openbanking_key_file`](Self::openbanking_key_file), [`openbanking_environment`](Self::openbanking_environment), [`openbanking_root_cert_file`](Self::openbanking_root_cert_file) | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
+///
+/// The corporate key and the Open Banking certificate are files: the variable holds a
+/// path (relative to the directory the app runs in, or absolute), and the file is read
+/// when the app starts, with no call to the bank. The key itself never goes into the
+/// config, so `Debug` of it shows paths and no key material.
 ///
 /// and the last path segment of two webhook routes:
 ///
@@ -81,6 +88,31 @@ pub struct MonobankConfig {
     #[env("MONOBANK_INSTALLMENT_SECRET")]
     pub installment_secret: Option<Secret>,
 
+    /// The path of the company's private key for the corporate (providers) API: a PEM file
+    /// with a secp256k1 key, SEC1 (`EC PRIVATE KEY`) or PKCS#8, not encrypted. The key id
+    /// (`X-Key-Id`) is computed from the key, so it has no variable.
+    #[env("MONOBANK_CORPORATE_KEY_FILE")]
+    pub corporate_key_file: Option<String>,
+
+    /// The path of the Open Banking client certificate (QWAC): a PEM file with the chain,
+    /// the leaf first. Needs [`openbanking_key_file`](Self::openbanking_key_file) too.
+    #[env("MONOBANK_OPENBANKING_CERT_FILE")]
+    pub openbanking_cert_file: Option<String>,
+
+    /// The path of the Open Banking leaf certificate's private key: a PEM file, not
+    /// encrypted. Needs [`openbanking_cert_file`](Self::openbanking_cert_file) too.
+    #[env("MONOBANK_OPENBANKING_KEY_FILE")]
+    pub openbanking_key_file: Option<String>,
+
+    /// The Open Banking environment, `production` (when unset) or `stage`.
+    #[env("MONOBANK_OPENBANKING_ENVIRONMENT")]
+    pub openbanking_environment: Option<String>,
+
+    /// The path of a PEM file with a private CA to trust besides the system's, for a test
+    /// host. Production needs none.
+    #[env("MONOBANK_OPENBANKING_ROOT_CERT_FILE")]
+    pub openbanking_root_cert_file: Option<String>,
+
     /// The last segment of the personal webhook route's path, so its address is one
     /// outsiders cannot guess: at least 32 characters of `A-Z a-z 0-9 - _`. Needed when
     /// [`webhook::personal_routes`](crate::webhook::personal_routes) is mounted.
@@ -100,6 +132,11 @@ pub(crate) const PERSONAL_TOKEN: &str = "MONOBANK_PERSONAL_TOKEN";
 pub(crate) const ACQUIRING_TOKEN: &str = "MONOBANK_ACQUIRING_TOKEN";
 pub(crate) const ACQUIRING_TEST_TOKEN: &str = "MONOBANK_ACQUIRING_TEST_TOKEN";
 pub(crate) const BUSINESS_TOKEN: &str = "MONOBANK_BUSINESS_TOKEN";
+pub(crate) const CORPORATE_KEY_FILE: &str = "MONOBANK_CORPORATE_KEY_FILE";
+pub(crate) const OPENBANKING_CERT_FILE: &str = "MONOBANK_OPENBANKING_CERT_FILE";
+pub(crate) const OPENBANKING_KEY_FILE: &str = "MONOBANK_OPENBANKING_KEY_FILE";
+pub(crate) const OPENBANKING_ENVIRONMENT: &str = "MONOBANK_OPENBANKING_ENVIRONMENT";
+pub(crate) const OPENBANKING_ROOT_CERT_FILE: &str = "MONOBANK_OPENBANKING_ROOT_CERT_FILE";
 pub(crate) const INSTALLMENT_STORE_ID: &str = "MONOBANK_INSTALLMENT_STORE_ID";
 pub(crate) const INSTALLMENT_SECRET: &str = "MONOBANK_INSTALLMENT_SECRET";
 pub(crate) const PERSONAL_WEBHOOK_PATH_SECRET: &str = "MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET";
@@ -134,11 +171,13 @@ pub(crate) fn exposed(secret: Option<&Secret>) -> Option<&str> {
 
 impl MonobankConfig {
     /// Checks the variables of the APIs that are compiled in, and names the first wrong
-    /// one: blank, one half of the installment pair without the other, both acquiring
-    /// tokens, or the personal token in the production acquiring slot. It never quotes a
-    /// value.
+    /// one: blank, one half of the installment pair or of the Open Banking certificate
+    /// without the other, an unknown Open Banking environment, both acquiring tokens, or
+    /// the personal token in the production acquiring slot. It never quotes a value. The
+    /// files are not read here.
     pub(crate) fn check(&self) -> Result<(), String> {
         let installment = cfg!(feature = "installment");
+        let openbanking = cfg!(feature = "openbanking");
         let credentials = [
             (
                 cfg!(feature = "personal"),
@@ -170,11 +209,36 @@ impl MonobankConfig {
                 INSTALLMENT_SECRET,
                 exposed(self.installment_secret.as_ref()),
             ),
+            (
+                cfg!(feature = "corporate"),
+                CORPORATE_KEY_FILE,
+                self.corporate_key_file.as_deref(),
+            ),
+            (
+                openbanking,
+                OPENBANKING_CERT_FILE,
+                self.openbanking_cert_file.as_deref(),
+            ),
+            (
+                openbanking,
+                OPENBANKING_KEY_FILE,
+                self.openbanking_key_file.as_deref(),
+            ),
+            (
+                openbanking,
+                OPENBANKING_ENVIRONMENT,
+                self.openbanking_environment.as_deref(),
+            ),
+            (
+                openbanking,
+                OPENBANKING_ROOT_CERT_FILE,
+                self.openbanking_root_cert_file.as_deref(),
+            ),
         ];
         for (compiled_in, name, value) in credentials {
             if compiled_in && value.is_some() && !usable(value) {
                 return Err(format!(
-                    "{name} is set but blank: set the credential, or remove the variable"
+                    "{name} is set but blank: set a value, or remove the variable"
                 ));
             }
         }
@@ -227,6 +291,10 @@ impl MonobankConfig {
             ));
         }
 
+        if openbanking {
+            self.check_openbanking()?;
+        }
+
         if installment {
             let missing = match (&self.installment_store_id, &self.installment_secret) {
                 (Some(_), None) => Some((INSTALLMENT_SECRET, INSTALLMENT_STORE_ID)),
@@ -249,10 +317,59 @@ impl MonobankConfig {
         production && cfg!(feature = "acquiring") && self.acquiring_test_token.is_some()
     }
 
+    /// The Open Banking client needs the certificate and its key together; the
+    /// environment and the root certificate only change how it is built, so setting
+    /// either without them is a half of a config, not a client.
+    fn check_openbanking(&self) -> Result<(), String> {
+        if let Some(environment) = self.openbanking_environment.as_deref()
+            && !matches!(environment, "production" | "stage")
+        {
+            return Err(format!(
+                "{OPENBANKING_ENVIRONMENT} must be production or stage"
+            ));
+        }
+        let set = [
+            (OPENBANKING_CERT_FILE, self.openbanking_cert_file.is_some()),
+            (OPENBANKING_KEY_FILE, self.openbanking_key_file.is_some()),
+            (
+                OPENBANKING_ENVIRONMENT,
+                self.openbanking_environment.is_some(),
+            ),
+            (
+                OPENBANKING_ROOT_CERT_FILE,
+                self.openbanking_root_cert_file.is_some(),
+            ),
+        ];
+        let Some((present, _)) = set.iter().find(|(_, is_set)| *is_set) else {
+            return Ok(());
+        };
+        let missing = [
+            (OPENBANKING_CERT_FILE, self.openbanking_cert_file.is_none()),
+            (OPENBANKING_KEY_FILE, self.openbanking_key_file.is_none()),
+        ]
+        .into_iter()
+        .filter(|(_, is_missing)| *is_missing)
+        .map(|(name, _)| name)
+        .collect::<Vec<_>>();
+        match missing.as_slice() {
+            [] => Ok(()),
+            [one] => Err(format!(
+                "{one} is not set: {present} is, and the Open Banking client needs the \
+                 certificate and its key"
+            )),
+            _ => Err(format!(
+                "{OPENBANKING_CERT_FILE} and {OPENBANKING_KEY_FILE} are not set: \
+                 {present} is, and the Open Banking client needs the certificate and its \
+                 key"
+            )),
+        }
+    }
+
     /// The variables that are set while the feature that reads them is off, with that
     /// feature: the app may expect a client that is not there.
     pub(crate) fn unused(&self) -> Vec<(&'static str, &'static str)> {
         let installment = cfg!(feature = "installment");
+        let openbanking = cfg!(feature = "openbanking");
         [
             (
                 cfg!(feature = "personal"),
@@ -291,6 +408,36 @@ impl MonobankConfig {
                 self.installment_secret.is_some(),
             ),
             (
+                cfg!(feature = "corporate"),
+                CORPORATE_KEY_FILE,
+                "corporate",
+                self.corporate_key_file.is_some(),
+            ),
+            (
+                openbanking,
+                OPENBANKING_CERT_FILE,
+                "openbanking",
+                self.openbanking_cert_file.is_some(),
+            ),
+            (
+                openbanking,
+                OPENBANKING_KEY_FILE,
+                "openbanking",
+                self.openbanking_key_file.is_some(),
+            ),
+            (
+                openbanking,
+                OPENBANKING_ENVIRONMENT,
+                "openbanking",
+                self.openbanking_environment.is_some(),
+            ),
+            (
+                openbanking,
+                OPENBANKING_ROOT_CERT_FILE,
+                "openbanking",
+                self.openbanking_root_cert_file.is_some(),
+            ),
+            (
                 cfg!(feature = "personal"),
                 PERSONAL_WEBHOOK_PATH_SECRET,
                 "personal",
@@ -325,10 +472,23 @@ mod tests {
             (BUSINESS_TOKEN, "b"),
             (INSTALLMENT_STORE_ID, "store"),
             (INSTALLMENT_SECRET, "s"),
+            (CORPORATE_KEY_FILE, "corporate.pem"),
+            (OPENBANKING_CERT_FILE, "qwac.pem"),
+            (OPENBANKING_KEY_FILE, "qwac.key"),
+            (OPENBANKING_ENVIRONMENT, "stage"),
+            (OPENBANKING_ROOT_CERT_FILE, "root.pem"),
             (PERSONAL_WEBHOOK_PATH_SECRET, "pp"),
             (ACQUIRING_WEBHOOK_PATH_SECRET, "ap"),
         ]);
         let config = MonobankConfig::from_env(&env);
+        assert_eq!(config.corporate_key_file.as_deref(), Some("corporate.pem"));
+        assert_eq!(config.openbanking_cert_file.as_deref(), Some("qwac.pem"));
+        assert_eq!(config.openbanking_key_file.as_deref(), Some("qwac.key"));
+        assert_eq!(config.openbanking_environment.as_deref(), Some("stage"));
+        assert_eq!(
+            config.openbanking_root_cert_file.as_deref(),
+            Some("root.pem")
+        );
         assert_eq!(exposed(config.personal_token.as_ref()), Some("p"));
         assert_eq!(exposed(config.acquiring_test_token.as_ref()), Some("t"));
         assert_eq!(
@@ -519,6 +679,94 @@ mod tests {
         assert!(!error.contains("secret-value"));
     }
 
+    #[cfg(feature = "corporate")]
+    #[test]
+    fn a_blank_key_path_is_named() {
+        let env = Env::from_iter([(CORPORATE_KEY_FILE, "  ")]);
+        let error = MonobankConfig::from_env(&env).check().unwrap_err();
+        assert!(
+            error.starts_with("MONOBANK_CORPORATE_KEY_FILE is set but blank"),
+            "{error}"
+        );
+        let env = Env::from_iter([(CORPORATE_KEY_FILE, "storage/corporate.pem")]);
+        assert_eq!(MonobankConfig::from_env(&env).check(), Ok(()));
+    }
+
+    #[cfg(feature = "openbanking")]
+    #[test]
+    fn half_of_the_open_banking_config_is_named() {
+        let cases = [
+            (
+                vec![(OPENBANKING_CERT_FILE, "qwac.pem")],
+                "MONOBANK_OPENBANKING_KEY_FILE is not set: MONOBANK_OPENBANKING_CERT_FILE is",
+            ),
+            (
+                vec![(OPENBANKING_KEY_FILE, "qwac.key")],
+                "MONOBANK_OPENBANKING_CERT_FILE is not set: MONOBANK_OPENBANKING_KEY_FILE is",
+            ),
+            (
+                vec![(OPENBANKING_ENVIRONMENT, "stage")],
+                "MONOBANK_OPENBANKING_CERT_FILE and MONOBANK_OPENBANKING_KEY_FILE are not \
+                 set: MONOBANK_OPENBANKING_ENVIRONMENT is",
+            ),
+            (
+                vec![(OPENBANKING_ROOT_CERT_FILE, "root.pem")],
+                "MONOBANK_OPENBANKING_CERT_FILE and MONOBANK_OPENBANKING_KEY_FILE are not \
+                 set: MONOBANK_OPENBANKING_ROOT_CERT_FILE is",
+            ),
+        ];
+        for (variables, expected) in cases {
+            let error = MonobankConfig::from_env(&Env::from_iter(variables))
+                .check()
+                .unwrap_err();
+            assert!(error.starts_with(expected), "{error}");
+        }
+
+        let whole = [
+            (OPENBANKING_CERT_FILE, "qwac.pem"),
+            (OPENBANKING_KEY_FILE, "qwac.key"),
+        ];
+        assert_eq!(
+            MonobankConfig::from_env(&Env::from_iter(whole)).check(),
+            Ok(())
+        );
+        let with_options = [
+            (OPENBANKING_CERT_FILE, "qwac.pem"),
+            (OPENBANKING_KEY_FILE, "qwac.key"),
+            (OPENBANKING_ENVIRONMENT, "stage"),
+            (OPENBANKING_ROOT_CERT_FILE, "root.pem"),
+        ];
+        assert_eq!(
+            MonobankConfig::from_env(&Env::from_iter(with_options)).check(),
+            Ok(())
+        );
+    }
+
+    #[cfg(feature = "openbanking")]
+    #[test]
+    fn the_open_banking_environment_is_production_or_stage() {
+        for environment in ["production", "stage"] {
+            let env = Env::from_iter([
+                (OPENBANKING_CERT_FILE, "qwac.pem"),
+                (OPENBANKING_KEY_FILE, "qwac.key"),
+                (OPENBANKING_ENVIRONMENT, environment),
+            ]);
+            assert_eq!(MonobankConfig::from_env(&env).check(), Ok(()));
+        }
+        for wrong in ["prod", "Stage", "sandbox", "https://example.com"] {
+            let env = Env::from_iter([
+                (OPENBANKING_CERT_FILE, "qwac.pem"),
+                (OPENBANKING_KEY_FILE, "qwac.key"),
+                (OPENBANKING_ENVIRONMENT, wrong),
+            ]);
+            let error = MonobankConfig::from_env(&env).check().unwrap_err();
+            assert_eq!(
+                error, "MONOBANK_OPENBANKING_ENVIRONMENT must be production or stage",
+                "{error}"
+            );
+        }
+    }
+
     #[test]
     fn the_test_token_in_production_is_a_warning_not_an_error() {
         let env = Env::from_iter([(ACQUIRING_TEST_TOKEN, "test-token")]);
@@ -550,6 +798,11 @@ mod tests {
             (BUSINESS_TOKEN, "b"),
             (INSTALLMENT_STORE_ID, "s"),
             (INSTALLMENT_SECRET, "x"),
+            (CORPORATE_KEY_FILE, "c"),
+            (OPENBANKING_CERT_FILE, "o"),
+            (OPENBANKING_KEY_FILE, "k"),
+            (OPENBANKING_ENVIRONMENT, "stage"),
+            (OPENBANKING_ROOT_CERT_FILE, "r"),
             (PERSONAL_WEBHOOK_PATH_SECRET, "pp"),
             (ACQUIRING_WEBHOOK_PATH_SECRET, "ap"),
         ]);
@@ -567,6 +820,19 @@ mod tests {
         if !cfg!(feature = "installment") {
             expected.push((INSTALLMENT_STORE_ID, "installment"));
             expected.push((INSTALLMENT_SECRET, "installment"));
+        }
+        if !cfg!(feature = "corporate") {
+            expected.push((CORPORATE_KEY_FILE, "corporate"));
+        }
+        if !cfg!(feature = "openbanking") {
+            for name in [
+                OPENBANKING_CERT_FILE,
+                OPENBANKING_KEY_FILE,
+                OPENBANKING_ENVIRONMENT,
+                OPENBANKING_ROOT_CERT_FILE,
+            ] {
+                expected.push((name, "openbanking"));
+            }
         }
         if !cfg!(feature = "personal") {
             expected.push((PERSONAL_WEBHOOK_PATH_SECRET, "personal"));

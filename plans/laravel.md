@@ -104,9 +104,16 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   guide). Later a deduper on Laravel's cache locks, which already have leases and
   owner tokens: lock first, then check the done key under the lock.
 
-Corporate and Open Banking may come after 1.0 (see 5); until then apps register those
-clients with `app.singleton` themselves, as ARCHITECTURE.md shows. Their variable names
-above are fixed now so the later code does not rename anything.
+Corporate and Open Banking are in the provider too (#90), under the variable names above.
+Each client is made from files that the boot reads (no network): a client is registered
+when `MONOBANK_CORPORATE_KEY_FILE`, or both `MONOBANK_OPENBANKING_CERT_FILE` and
+`MONOBANK_OPENBANKING_KEY_FILE`, are set; the boot asks the container for it, so a file
+that is missing, unreadable or not a usable key or certificate stops the start with a
+message naming the variable (and the path) and never quoting the file. Setting
+`MONOBANK_OPENBANKING_ENVIRONMENT` or `MONOBANK_OPENBANKING_ROOT_CERT_FILE` without the
+certificate and key is a half of a config and stops the start like a lone certificate
+does; the environment is exactly `production` or `stage`. A client the app registers
+itself in `with_services` replaces ours, and its files are not read.
 
 ## 2. Packaging
 
@@ -191,7 +198,8 @@ Sizes are guesses in agent working days, without review rounds.
 
 Order: 1, 2, 3, then 4, 5 and 7 in parallel; 6 last. 1.0.0 needs 1, 2, 3 and 5. Can
 slip to 1.x: 6, 4, the business webhook route (monobank-business does not check
-incoming events yet), corporate and Open Banking in the provider. A new `laravel-rust`
+incoming events yet); corporate and Open Banking in the provider (#90) came after 1, 2
+and 3. A new `laravel-rust`
 minor during the work costs a port of a few hours; the small surface above keeps it so.
 
 ## 6. Open questions
