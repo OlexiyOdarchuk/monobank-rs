@@ -23,15 +23,6 @@
     "sha256": "1fc05f5b5d538d0aa37942649802d1ad7b11e38ace44a48caad72772f5f277f9",
     "version": "1"
   },
-  "acquiring-portal/dev/ai-tools": {
-    "sha256": "8e594db614ac602f88db72aa13dfe4e3d262b0f93bffb19f507a7b65be856ad9"
-  },
-  "acquiring-portal/dev/ai-tools/docs--ai-prompts": {
-    "sha256": "4d2a2f0a845cf2cdce9de59bbcaec459b19493cd2726927aece8d2a99d5e745e"
-  },
-  "acquiring-portal/dev/ai-tools/docs--ai-skills": {
-    "sha256": "32ab756b0e2dcd1c2ca2faa4f5142fbc885b5690359e510744d730c2abddbeee"
-  },
   "acquiring-portal/dev/errors": {
     "sha256": "408ebaea21279b6662bf6a37dfd2f039971c677e7922d78857f250f8fc5d291f"
   },

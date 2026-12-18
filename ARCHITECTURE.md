@@ -1407,7 +1407,8 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   The acquiring pages of the portal, which are rendered from an unpublished
   spec, are pinned one by one as `acquiring-portal/<page>`: their text (not the markup
   around it) is saved in `specs/acquiring-portal/`, and a page that appears or disappears
-  in the portal's navigation counts as a change.
+  in the portal's navigation counts as a change. The pages for AI tools (`dev/ai-tools`) are
+  not API documentation and are left out.
 - Licence: MIT OR Apache-2.0; LICENSE-MIT keeps the Go SDK's copyright lines.
 
 ## How the work is done
