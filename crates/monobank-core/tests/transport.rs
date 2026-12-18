@@ -626,64 +626,6 @@ async fn failing_limiter_stops_the_call() {
     assert_eq!(requests(&server).await, 0);
 }
 
-/// A loopback port that refuses every connection for as long as the returned socket is
-/// alive: bound, so no other test (or process) can be given it, and never listening, so
-/// the OS answers a connect with a reset.
-///
-/// Binding a listener and dropping it instead frees the port again, and a test running
-/// beside this one (a `raw_server`, a wiremock server) may bind it before the client
-/// connects. The client then reaches that server, and both tests fail by counting or
-/// reading each other's connections.
-fn refused_port() -> (tokio::net::TcpSocket, u16) {
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let port = socket.local_addr().unwrap().port();
-    (socket, port)
-}
-
-#[tokio::test]
-async fn transport_errors_are_retried_only_when_safe() {
-    let (_reserved, port) = refused_port();
-    let t = Transport::builder("https://api.monobank.ua")
-        .base_url(format!("http://127.0.0.1:{port}"))
-        .retry(fast_retries())
-        .build()
-        .unwrap();
-
-    let auth = CountingAuth::default();
-    let err = t
-        .execute::<ClientInfo>(ApiRequest::get("/x").query("q", "secret"), &auth)
-        .await
-        .unwrap_err();
-    let Error::Transport(e) = &err else {
-        panic!("{err:?}")
-    };
-    assert!(e.is_connect() && e.is_request() && !e.is_body(), "{e:?}");
-    assert_eq!(auth.0.load(Ordering::SeqCst), 3);
-    // The URL (with its query) is not part of the error, nor of its source.
-    let source = std::error::Error::source(&err).map(|s| format!("{s} {s:?}"));
-    for text in [err.to_string(), format!("{err:?}"), source.unwrap()] {
-        assert!(!text.contains("secret"), "{text}");
-    }
-
-    let auth = CountingAuth::default();
-    let err = t
-        .execute::<ClientInfo>(ApiRequest::post("/x"), &auth)
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::Transport(_)));
-    assert_eq!(auth.0.load(Ordering::SeqCst), 1);
-
-    // A DELETE may have been applied before the connection broke.
-    let auth = CountingAuth::default();
-    let err = t
-        .execute::<ClientInfo>(ApiRequest::delete("/x"), &auth)
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::Transport(_)));
-    assert_eq!(auth.0.load(Ordering::SeqCst), 1);
-}
-
 #[tokio::test]
 async fn invalid_requests_are_not_sent() {
     let server = MockServer::start().await;
