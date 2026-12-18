@@ -643,20 +643,32 @@ async fn an_oversized_body_is_413_before_anything_else() {
 }
 
 #[tokio::test]
-async fn a_signed_body_that_is_not_an_event_is_400_and_an_unknown_type_is_kept() {
+async fn a_signed_body_the_sdk_cannot_parse_is_unparsed_and_an_unknown_type_is_kept() {
     let server = bank(&key_one(), ID_ONE).await;
     let receiver = receiver(&server);
     for body in [
-        "not json",
-        r#"{"type":"StatementItem","data":{}}"#,
-        r#"{"data":{}}"#,
+        "not json".to_owned(),
+        r#"{"type":"StatementItem","data":{}}"#.to_owned(),
+        r#"{"data":{}}"#.to_owned(),
+        // A fractional amount, `mcc: null`, a field of another type.
+        BODY.replace("-95000,\"operationAmount\"", "-95000.5,\"operationAmount\""),
+        BODY.replace("\"mcc\":7997", "\"mcc\":null"),
+        BODY.replace("\"hold\":false", "\"hold\":\"false\""),
     ] {
-        let error = receiver
+        let body = body.as_str();
+        let delivery = receiver
             .receive(&signed(&key_one(), ID_ONE, body), body.as_bytes())
             .await
-            .unwrap_err();
-        assert!(matches!(error, WebhookError::InvalidBody(_)), "{error:?}");
-        assert_eq!(status(&error), StatusCode::BAD_REQUEST);
+            .unwrap();
+        let Delivery::New(pending) = delivery else {
+            panic!("{body}: {delivery:?}");
+        };
+        let WebhookEvent::Unparsed(event) = pending.event() else {
+            panic!("{body}: {pending:?}");
+        };
+        assert_eq!(event.body(), body.as_bytes());
+        assert!(!event.reason().is_empty());
+        pending.confirm().await;
     }
 
     let body = r#"{"type":"CardBlocked","data":{"x":1}}"#;
@@ -671,6 +683,183 @@ async fn a_signed_body_that_is_not_an_event_is_400_and_an_unknown_type_is_kept()
         panic!("{pending:?}");
     };
     assert_eq!(event.event_type(), "CardBlocked");
+
+    // The type is read before `data`: an unknown type with any `data`, before or after
+    // it, is `Unknown`, never `Unparsed`.
+    for body in [
+        r#"{"data":[1,"x"],"type":"AccountUpdate"}"#,
+        r#"{"data":"text","type":"AccountUpdate"}"#,
+        r#"{"data":{"account":1,"statementItem":{"amount":1.5}},"type":"AccountUpdate"}"#,
+    ] {
+        let delivery = receiver
+            .receive(&signed(&key_one(), ID_ONE, body), body.as_bytes())
+            .await
+            .unwrap();
+        let Delivery::New(pending) = delivery else {
+            panic!("{body}: {delivery:?}");
+        };
+        assert!(
+            matches!(pending.event(), WebhookEvent::Unknown(e) if e.event_type() == "AccountUpdate"),
+            "{body}: {pending:?}"
+        );
+        pending.confirm().await;
+    }
+}
+
+#[tokio::test]
+async fn an_unparsed_event_is_handled_once_answered_200_and_its_handler_error_is_500() {
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = receiver(&server);
+    let body = BODY.replace("\"mcc\":7997", "\"mcc\":null");
+    let body = body.as_str();
+    let headers = signed(&key_one(), ID_ONE, body);
+    let runs = AtomicUsize::new(0);
+    let runs = &runs;
+
+    // The handler fails: 500, and the redelivery runs it again.
+    let error = receiver
+        .handle(&headers, body.as_bytes(), |event| async move {
+            assert!(matches!(event, WebhookEvent::Unparsed(_)), "{event:?}");
+            runs.fetch_add(1, Ordering::SeqCst);
+            Err("storage down")
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(status(&error), StatusCode::INTERNAL_SERVER_ERROR);
+    // Then it succeeds once; the bank's redeliveries after that are duplicates.
+    for _ in 0..3 {
+        receiver
+            .handle(&headers, body.as_bytes(), |event| async move {
+                let WebhookEvent::Unparsed(event) = event else {
+                    panic!("{event:?}");
+                };
+                assert_eq!(event.body(), body.as_bytes());
+                assert_eq!(
+                    event.reason(),
+                    "data.statementItem.mcc: expected an integer, got null"
+                );
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+    // The same body with a valid signature of its own (another `X-Sign`) is still a
+    // repeat: the key is the body's digest, not the signature.
+    let delivery = receiver
+        .receive(&headers_der(body), body.as_bytes())
+        .await
+        .unwrap();
+    assert!(matches!(delivery, Delivery::Duplicate), "{delivery:?}");
+
+    // A body the bank did not sign is still 401, never Unparsed.
+    let mut unsigned = HeaderMap::new();
+    unsigned.insert("x-key-id", HeaderValue::from_static(ID_ONE));
+    let error = receiver
+        .handle(&unsigned, b"not json", |_| async {
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(status(&error), StatusCode::UNAUTHORIZED);
+    let error = receiver
+        .handle(&headers, b"not json", |_| async {
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(status(&error), StatusCode::UNAUTHORIZED);
+}
+
+/// A DER signature of `body` with [`key_one`]: valid, and another `X-Sign` than
+/// [`signed`] gives.
+fn headers_der(body: &str) -> HeaderMap {
+    let signature: Signature = key_one().sign(body.as_bytes());
+    headers(&STANDARD.encode(signature.to_der().as_bytes()), ID_ONE)
+}
+
+#[tokio::test]
+async fn accounts_and_the_age_check_read_an_unparsed_transaction_from_its_body() {
+    let server = bank(&key_one(), ID_ONE).await;
+    let receiver = Receiver::builder()
+        .key_client(key_client(&server))
+        .accounts([monobank_personal::AccountId::new("kKGVoZuHWzqVoZuH")])
+        .max_event_age(Duration::from_secs(3600))
+        .build()
+        .unwrap();
+    let now = jiff::Timestamp::now().as_second().to_string();
+    let fresh = BODY
+        .replace("1554466347", &now)
+        .replace("\"mcc\":7997", "\"mcc\":null");
+    let receive = async |body: &str| {
+        receiver
+            .receive(&signed(&key_one(), ID_ONE, body), body.as_bytes())
+            .await
+            .unwrap()
+    };
+    // One of `accounts`: the handler gets it.
+    let delivery = receive(&fresh).await;
+    assert!(
+        matches!(&delivery, Delivery::New(p) if matches!(p.event(), WebhookEvent::Unparsed(_))),
+        "{delivery:?}"
+    );
+    // Another account's, read from the body: left out, as any other account's event.
+    let other = fresh.replace("kKGVoZuHWzqVoZuH", "someone-else");
+    let delivery = receive(&other).await;
+    assert!(
+        matches!(&delivery, Delivery::OtherAccount(WebhookEvent::Unparsed(_))),
+        "{delivery:?}"
+    );
+    // An account that cannot be read (a number, missing, repeated), or no transaction
+    // at all: nothing tells whose it is, so the handler gets it.
+    for unreadable in [
+        fresh.replace("\"account\":\"kKGVoZuHWzqVoZuH\"", "\"account\":42"),
+        fresh.replace("\"account\":\"kKGVoZuHWzqVoZuH\",", ""),
+        fresh.replace(
+            "\"account\":\"kKGVoZuHWzqVoZuH\"",
+            "\"account\":\"someone-else\",\"account\":\"someone-else\"",
+        ),
+        "not json".to_owned(),
+    ] {
+        let delivery = receive(&unreadable).await;
+        assert!(
+            matches!(&delivery, Delivery::New(p) if matches!(p.event(), WebhookEvent::Unparsed(_))),
+            "{unreadable}: {delivery:?}"
+        );
+    }
+    // With `handle`: 200 without the handler, and `on_other_account` sees it.
+    let hooked = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&hooked);
+    let with_hook = Receiver::builder()
+        .key_client(key_client(&server))
+        .accounts([monobank_personal::AccountId::new("kKGVoZuHWzqVoZuH")])
+        .on_other_account(move |event| {
+            assert!(matches!(event, WebhookEvent::Unparsed(_)), "{event:?}");
+            seen.fetch_add(1, Ordering::SeqCst);
+        })
+        .build()
+        .unwrap();
+    with_hook
+        .handle(
+            &signed(&key_one(), ID_ONE, &other),
+            other.as_bytes(),
+            |event| async move {
+                panic!("the handler got another account's event: {event:?}");
+                #[allow(unreachable_code, reason = "gives the closure its error type")]
+                Ok::<_, std::convert::Infallible>(())
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(hooked.load(Ordering::SeqCst), 1);
+    // Older than `max_event_age`, by the time in its body.
+    let old = BODY.replace("\"mcc\":7997", "\"mcc\":null");
+    let delivery = receive(&old).await;
+    assert!(
+        matches!(&delivery, Delivery::Stale(WebhookEvent::Unparsed(_))),
+        "{delivery:?}"
+    );
 }
 
 #[tokio::test]

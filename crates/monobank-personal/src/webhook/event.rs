@@ -8,11 +8,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use sha2::{Digest as _, Sha256};
 
+use super::unparsed::UnparsedEvent;
 use crate::client_info::AccountId;
 use crate::statement::StatementItem;
 
 /// The value of `type` for a transaction.
-const STATEMENT_ITEM: &str = "StatementItem";
+pub(super) const STATEMENT_ITEM: &str = "StatementItem";
 
 /// An event the bank sent to the webhook, from [`parse`] or a
 /// [`Receiver`](super::Receiver).
@@ -21,7 +22,9 @@ const STATEMENT_ITEM: &str = "StatementItem";
 /// of the client's accounts or jars. A transfer between two of the client's own
 /// accounts gives two events, one per account (observed on 2026-12-16). Another type
 /// the bank may add later is [`Unknown`](Self::Unknown), not an error, so a new kind
-/// of event never makes the receiver answer 400.
+/// of event never makes the receiver answer 400. A signed body the SDK cannot parse
+/// reaches the handler as [`Unparsed`](Self::Unparsed): store it and alert, and send
+/// its [report](UnparsedEvent::report).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 #[allow(
@@ -33,15 +36,21 @@ pub enum WebhookEvent {
     StatementItem(StatementEvent),
     /// A `type` the SDK does not know yet, with its `data` as JSON.
     Unknown(UnknownEvent),
+    /// A signed body the SDK cannot parse (a value of another JSON type, a field
+    /// missing, not JSON at all), with its raw bytes and the reason. Only a
+    /// [`Receiver`](super::Receiver) gives it; [`parse`] returns an error instead.
+    Unparsed(UnparsedEvent),
 }
 
 impl WebhookEvent {
-    /// The `type` of the event as the bank sent it, such as `"StatementItem"`.
+    /// The `type` of the event as the bank sent it, such as `"StatementItem"`; empty
+    /// for [`Unparsed`](Self::Unparsed), whose type could not be read as such.
     #[must_use]
     pub fn event_type(&self) -> &str {
         match self {
             Self::StatementItem(_) => STATEMENT_ITEM,
             Self::Unknown(event) => event.event_type(),
+            Self::Unparsed(_) => "",
         }
     }
 
@@ -50,7 +59,7 @@ impl WebhookEvent {
     pub fn as_statement_item(&self) -> Option<&StatementEvent> {
         match self {
             Self::StatementItem(event) => Some(event),
-            Self::Unknown(_) => None,
+            Self::Unknown(_) | Self::Unparsed(_) => None,
         }
     }
 }
@@ -64,6 +73,8 @@ impl WebhookEvent {
 /// - an [`Unknown`](WebhookEvent::Unknown) event: `unknown|<type>|<hex SHA-256 of
 ///   its data as sent>`, so a replay of a type the SDK does not know yet is not
 ///   processed again. One without `data` has no key and is always new.
+/// - an [`Unparsed`](WebhookEvent::Unparsed) event: `body|<hex SHA-256 of the body>`,
+///   as nothing in it can be read reliably.
 ///
 /// Never use `X-Sign` as the key: one event has several valid signatures (raw or DER,
 /// either `s`).
@@ -80,6 +91,7 @@ impl DedupKey for WebhookEvent {
                 }
             }
             Self::Unknown(event) => event.dedup_key.as_deref().map(Cow::Borrowed),
+            Self::Unparsed(event) => Some(Cow::Owned(event.dedup_key())),
         }
     }
 }

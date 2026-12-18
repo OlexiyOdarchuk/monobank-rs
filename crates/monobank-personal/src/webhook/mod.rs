@@ -189,6 +189,50 @@
 //! }
 //! ```
 //!
+//! # Events this SDK cannot read
+//!
+//! When the bank changes its format (a fractional `amount`, `mcc: null`, a field of
+//! another type), the SDK may not be able to parse a signed event. The receiver does
+//! not refuse it: answering 400 would make the bank deliver it twice more and then
+//! switch the webhook off, for every program on the token. Your handler gets it as
+//! [`WebhookEvent::Unparsed`]: the bank's bytes ([`UnparsedEvent::body`]) and the
+//! reason ([`UnparsedEvent::reason`], such as `data.statementItem.amount: expected an
+//! integer, got a string`). The answer is 200 once the handler succeeds and 500 when
+//! it fails, as for any event, and a redelivery of the same body is a duplicate.
+//!
+//! Handle it by storing the body and alerting someone, and expect it after the bank
+//! changes its format. [`UnparsedEvent::report`] gives a ready message with a link to a
+//! new issue in the SDK's repository, prefilled with the SDK's version, the OS, the
+//! reason and the event's shape (every value replaced by its JSON type, and every key
+//! that is not a field name the SDK reads shown as `"?"`, so no personal data).
+//! Nothing is sent: the issue is made only if you submit it. A handler that returns
+//! `Ok` without looking at the event (a wildcard arm) gets that message logged at
+//! `warn` by [`Receiver::handle`], once per body. [`UnparsedEvent::from_body`] makes
+//! one for your tests.
+//!
+//! ```
+//! use monobank_personal::webhook::WebhookEvent;
+//!
+//! # async fn keep(_: &[u8]) -> Result<(), std::io::Error> { Ok(()) }
+//! async fn on_event(event: WebhookEvent) -> Result<(), std::io::Error> {
+//!     match event {
+//!         WebhookEvent::StatementItem(event) => println!("{}", event.statement_item.amount),
+//!         WebhookEvent::Unparsed(event) => {
+//!             // Keep the bytes first: an error here answers 500 and the bank retries.
+//!             keep(event.body()).await?;
+//!             tracing::error!("{}", event.report());
+//!         }
+//!         _ => {} // a type this SDK does not know yet
+//!     }
+//!     Ok(())
+//! }
+//! ```
+//!
+//! With [`accounts`](ReceiverBuilder::accounts), an unparsed event whose `data.account`
+//! can be read from the body and is not one of them is left out like any other
+//! account's event; one whose account cannot be read reaches your handler, since
+//! nothing tells whose it is. With an age check, its time is read from the body too.
+//!
 //! # Passing events on to other programs
 //!
 //! The bank sends the events of a token to one URL. To give them to several programs,
@@ -204,17 +248,22 @@
 //! answer GET with 200. Do not check for an empty body yourself: both calls answer the
 //! bank's test POST, which has none, with `Ok` (`handle`) or [`Delivery::Duplicate`]
 //! (`receive`), without the handler.
-//! The pieces are public too: [`verify`] checks a signature, [`parse`] reads an event;
+//! The pieces are public too: [`verify`] checks a signature, [`parse`] reads an event
+//! (an error for a body it cannot read; only the receiver gives `Unparsed`);
 //! the deduper and the errors are re-exported here, and the key cache is in
 //! [`monobank_core::webhook`].
 
 mod event;
 mod receiver;
 pub mod relay;
+mod unparsed;
 mod verify;
 
 pub use event::{StatementEvent, UnknownEvent, WebhookEvent, parse};
 pub use receiver::{DEFAULT_KEY_TIMEOUT, Receiver, ReceiverBuilder};
+pub use unparsed::UnparsedEvent;
+
+pub use monobank_core::report::Report;
 pub use verify::verify;
 
 pub use http::HeaderMap;

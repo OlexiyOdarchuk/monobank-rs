@@ -58,9 +58,9 @@
 //!
 //! Filters read that body too, not the SDK's typed event ([`Filter`]). An event the bank
 //! signed that the SDK cannot parse (a field missing or `null`, a fractional amount) is
-//! still relayed to the targets whose filter does not test the broken key, before the
-//! receiver answers it 400 as without a relay; the bank's redeliveries of it are not
-//! relayed again.
+//! still relayed to the targets whose filter does not test the broken key, and your
+//! handler gets it as [`WebhookEvent::Unparsed`]; the
+//! bank's redeliveries of it are not relayed again.
 //!
 //! The targets see the personal data in the events their filter lets through: say so
 //! to whoever runs them.
@@ -188,8 +188,8 @@ pub(crate) use accounts::Accounts;
 pub use filter::{Direction, Filter, FilterError};
 
 pub(crate) use self::deliver::Sender;
-use self::raw::RawEvent;
-pub(crate) use self::raw::event_time;
+pub(crate) use self::raw::RawEvent;
+pub(crate) use self::raw::{body_text, event_time};
 use super::{StatementEvent, WebhookEvent};
 use crate::client::Client;
 
@@ -669,9 +669,11 @@ impl Relay {
         // Recorded so that a redelivery after a failed handler is not relayed again.
         // Claimed outside the gate: the record's store may hang, and `shutdown` must not
         // wait for it past its timeout.
+        // An event the SDK could not parse keeps the record key it had before it reached
+        // the handler: one store may already hold it.
         let key = match event {
+            Some(WebhookEvent::Unparsed(_)) | None => Relayed::Unparsed(body),
             Some(event) => Relayed::Event(event),
-            None => Relayed::Unparsed(body),
         };
         let record = match claim(&*self.record, key, lease).await {
             Ok(Delivery::New(record)) => record,
@@ -735,9 +737,9 @@ impl Relay {
 }
 
 /// The relay's record key of an event: the receiver's dedup key prefixed with
-/// `relay|`, so one store can hold both. An event the SDK could not parse has no
-/// dedup key: `relay-body|<hex SHA-256 of the body>`, so the bank's redeliveries of
-/// it (the receiver answers it 400) are not relayed again.
+/// `relay|`, so one store can hold both. An event the SDK could not parse
+/// ([`WebhookEvent::Unparsed`]) is `relay-body|<hex SHA-256 of the body>`, so the bank's
+/// redeliveries of it are not relayed again.
 enum Relayed<'a> {
     Event(&'a WebhookEvent),
     Unparsed(&'a [u8]),

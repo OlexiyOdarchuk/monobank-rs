@@ -22,6 +22,10 @@
 //!   statements now and then.
 //! - The same transaction can come more than once (retries, several accesses of one
 //!   client); the receiver's deduper drops repeats.
+//! - A signed event the SDK cannot parse reaches your handler as
+//!   [`WebhookEvent::Unparsed`], answered 200 once the handler succeeds, as on the
+//!   personal webhook (see `monobank-personal`'s webhook docs, "Events this SDK cannot
+//!   read"). Store its body and send its report.
 //! - Run the receiver in a task of its own, as below: the bank hangs up after 5 s and
 //!   frameworks then drop the request's future. See `monobank-personal`'s webhook
 //!   docs for why, and for 503 answers while the same event is being processed.

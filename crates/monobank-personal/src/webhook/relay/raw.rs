@@ -100,6 +100,8 @@ impl<'a> RawEvent<'a> {
         match event {
             WebhookEvent::StatementItem(event) => Self::from_statement(event),
             WebhookEvent::Unknown(_) => Self::default(),
+            // Read from the body, as when the relay forwards it.
+            WebhookEvent::Unparsed(event) => RawEvent::from_body(event.unseen_body()),
         }
     }
 
@@ -166,7 +168,7 @@ const NOT_UTF8: &str = r"\u0000\ud800\u0000";
 /// skipped string with one changes nothing, and a read one is missing. That copy is at
 /// worst about 18 times the body (an 18-byte marker per invalid byte), linear in its
 /// size; a body that is UTF-8 is not copied.
-fn body_text(body: &[u8]) -> Option<Cow<'_, str>> {
+pub(crate) fn body_text(body: &[u8]) -> Option<Cow<'_, str>> {
     // Syntax only: skipping checks neither UTF-8, nor the code points of escapes,
     // nor the depth.
     let mut deserializer = serde_json::Deserializer::from_slice(body);

@@ -1,0 +1,58 @@
+name: Undocumented API behaviour
+description: monobank did something this SDK does not describe or handle. Opened from the link in a report the SDK gave you, such as UnparsedEvent::report().
+labels: ["undocumented behaviour"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The link from the SDK's report fills in the fields below. None of them holds a value from the request or the answer: the shape shows field names and JSON types only.
+        Do not paste bodies, tokens, ids, amounts, names or IBANs here: this issue is public.
+  - type: input
+    id: sdk
+    attributes:
+      label: SDK
+      description: The SDK and its version.
+      placeholder: monobank-rs 1.0.0
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: The OS and architecture.
+      placeholder: linux x86_64
+  - type: input
+    id: kind
+    attributes:
+      label: Kind
+      description: What kind of behaviour, such as unparsed.
+      placeholder: unparsed
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Where
+      description: Where the SDK saw it, such as webhook:statement.
+      placeholder: webhook:statement
+    validations:
+      required: true
+  - type: textarea
+    id: reason
+    attributes:
+      label: Reason
+      description: What the SDK expected and what came, such as the field path, the expected type and the type that came.
+      placeholder: "data.statementItem.amount: expected an integer, got a string"
+    validations:
+      required: true
+  - type: textarea
+    id: shape
+    attributes:
+      label: Shape
+      description: The body with every value replaced by its JSON type. Keys the SDK does not read are shown as "?".
+      render: json
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else
+      description: Optional. When it started, how often it comes.

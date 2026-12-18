@@ -23,8 +23,14 @@ use laravel::queue::Queueable;
 ///
 /// #[listener]
 /// pub async fn transaction(event: Event<PersonalWebhook>) -> laravel::Result<()> {
-///     if let WebhookEvent::StatementItem(item) = &event.event {
-///         println!("{} kopiyky", item.statement_item.amount);
+///     match &event.event {
+///         WebhookEvent::StatementItem(item) => {
+///             println!("{} kopiyky", item.statement_item.amount);
+///         }
+///         // A signed event the SDK could not read: store `unparsed.body()`, then
+///         // ask for the report (a listener that ignores it gets it logged).
+///         WebhookEvent::Unparsed(unparsed) => eprintln!("{}", unparsed.report()),
+///         _ => {}
 ///     }
 ///     Ok(())
 /// }

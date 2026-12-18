@@ -27,6 +27,9 @@ Rules, whichever framework you use:
    `webHookUrl`, so give new invoices the new URL and keep the old path until the invoices that
    carry it are final. `Debug` of the SDK's types shows only the origin. Never log the URL.
 7. A new event field or status must not crash the handler: unknown values are `Unknown(..)`.
+   A signed personal event the SDK cannot parse at all reaches the handler as
+   `WebhookEvent::Unparsed`: store `body()` and alert, and show the developer `report()` (a message
+   with a prefilled issue link, no personal data in it). Never drop it in a `_ => Ok(())` arm.
 8. **A signed event is not necessarily about your account.** One key signs every customer's
    events, so a signed event can be about an account that is not yours. An app
    that acts on money arriving checks that the account is its own, matches the amount and

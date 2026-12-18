@@ -59,6 +59,7 @@ mod error;
 mod id;
 mod id_type;
 mod limit;
+pub mod report;
 mod request;
 mod retry;
 mod secret;

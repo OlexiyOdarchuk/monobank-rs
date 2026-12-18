@@ -30,9 +30,10 @@ A `Filter` has the fields of the protocol: `accounts`, `direction`, `minAmount` 
 A filter reads the event's body as the bank sent it. When a field is missing, of another
 JSON type (`currencyCode` as text, a fractional amount, `null`) or repeated, the event
 fails only the filters that test that field. The empty filter and filters on other fields
-still get it, even when the SDK cannot parse it. Your handler does not get such an event,
-and the bank gets 400, as without a relay. A `relay_to_with` function sees only events the
-SDK parsed.
+still get it, even when the SDK cannot parse it. Your handler gets such an event as
+`WebhookEvent::Unparsed`, as without a relay (see
+[Events the SDK cannot read](/rust/en/guides/personal/client-info/#events-the-sdk-cannot-read)).
+A `relay_to_with` function sees only events the SDK parsed.
 
 Targets are in your code, so they are trusted: `https`, plain `http` to this machine, or
 any `http` with `allow_insecure_relay_targets(true)` (a container network). `build()`

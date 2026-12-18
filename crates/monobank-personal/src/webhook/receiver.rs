@@ -20,9 +20,10 @@ use monobank_core::{Error, InvalidRequest, Result, SignatureError};
 
 use super::event::{StatementEvent, WebhookEvent, parse};
 use super::relay::{
-    Accounts, DEFAULT_MAX_EVENT_AGE, Filter, Registration, Relay, Rule, Sender, Source, Target,
-    TargetUrl, event_time,
+    Accounts, DEFAULT_MAX_EVENT_AGE, Filter, RawEvent, Registration, Relay, Rule, Sender, Source,
+    Target, TargetUrl, event_time,
 };
+use super::unparsed::UnparsedEvent;
 use super::verify::XSign;
 use crate::client_info::AccountId;
 use crate::public::PublicClient;
@@ -89,8 +90,12 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 ///
 /// Every answer other than 200 within 5 s makes the bank deliver the event again after
 /// 60 and 600 s, and after the third failure it switches the webhook off until it is
-/// set again (the spec). That includes 401 and 400, which the bank's own events never
-/// get unless something is wrong.
+/// set again (the spec). That includes 401, which the bank's own events never get
+/// unless something is wrong. A signed body the SDK cannot parse (after the bank
+/// changed a field's type, say) is not refused: your handler gets it as
+/// [`WebhookEvent::Unparsed`], with the bank's bytes and the reason, and the answer is
+/// 200 once the handler succeeds (500 when it fails), as for any event. Repeats of it
+/// are recognised by the SHA-256 of the body.
 ///
 /// | Step | Fails with | Status |
 /// |---|---|---|
@@ -100,7 +105,8 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// | `X-Sign` is there and is a signature | [`WebhookError::Signature`] | 401 |
 /// | The bank's key, fetched with `GET /bank/sync` the first time and again when `X-Key-Id` names another key | [`WebhookError::KeyUnavailable`] | 503 |
 /// | The signature matches the body; a mismatch while `X-Key-Id` names a key that could not be fetched yet is 503 (below) | [`WebhookError::Signature`] | 401 |
-/// | The body is an event (with relay targets, a signed body the SDK cannot parse is first relayed to the targets whose filter matches it; see [`Filter`]) | [`WebhookError::InvalidBody`] | 400 |
+/// | The body is an event the SDK can parse; a signed body it cannot parse goes on as [`WebhookEvent::Unparsed`] through the steps below, never 400 | none | |
+/// | With an age check: the event is not older than [`max_event_age`](ReceiverBuilder::max_event_age); otherwise it is answered 200 and nothing else (see below) | none | 200 |
 /// | With [`accounts`](ReceiverBuilder::accounts): the event's account is one of them; otherwise it is answered 200 without the deduper or your handler ([`Delivery::OtherAccount`]), unless relaying it fails, as for any event (the relay row below) | none | 200 |
 /// | No other delivery of the event is being processed ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
 /// | The deduper's store answers | [`WebhookError::Deduper`] | 503 |
@@ -336,8 +342,12 @@ impl Receiver {
     /// leaves out: the handler does not run for it. An empty `body`, the bank's test
     /// of a corporate webhook's URL, is `Ok` too, without the handler. If the handler
     /// fails, the event is released and the result is [`WebhookError::Handler`] (500),
-    /// so the bank's redelivery runs the handler again. A delivery that comes while
-    /// another delivery of the event is being handled gets
+    /// so the bank's redelivery runs the handler again. A signed body the SDK cannot
+    /// parse comes to the handler as [`WebhookEvent::Unparsed`]; if the handler returns
+    /// `Ok` without looking at it (its body, reason or report), as a wildcard arm does,
+    /// `handle` logs its [report](super::UnparsedEvent::report) at `warn`, the first
+    /// time for that body in the process (later, a short line). A delivery that comes
+    /// while another delivery of the event is being handled gets
     /// [`WebhookError::InProgress`] (503). The handler runs inside the request, within
     /// the bank's 5 s: put long work on a queue, and keep it well inside the
     /// [lease](ReceiverBuilder::dedup_lease).
@@ -360,6 +370,7 @@ impl Receiver {
     /// use monobank_personal::webhook::{HeaderMap, Receiver, WebhookError, WebhookEvent};
     ///
     /// # async fn store(_: &monobank_personal::StatementItem) -> Result<(), std::io::Error> { Ok(()) }
+    /// # async fn keep(_: &[u8]) -> Result<(), std::io::Error> { Ok(()) }
     /// async fn on_post(
     ///     receiver: Receiver,
     ///     headers: HeaderMap,
@@ -371,6 +382,13 @@ impl Receiver {
     ///             .handle(&headers, &body, |event| async move {
     ///                 match event {
     ///                     WebhookEvent::StatementItem(event) => store(&event.statement_item).await,
+    ///                     // Signed, but this SDK could not read it: keep the bytes, and
+    ///                     // send the report (a link to a prefilled issue).
+    ///                     WebhookEvent::Unparsed(event) => {
+    ///                         keep(event.body()).await?;
+    ///                         tracing::error!("{}", event.report());
+    ///                         Ok(())
+    ///                     }
     ///                     _ => Ok(()), // a type this SDK does not know yet
     ///                 }
     ///             })
@@ -409,7 +427,17 @@ impl Receiver {
         let pending = self
             .relay_or_release(headers, body, pending, arrived)
             .await?;
-        pending.handle(handler).await
+        // A clone shares the "seen" flag: after the handler it says whether the app
+        // looked at the event, or dropped it in a wildcard arm.
+        let unparsed = match pending.event() {
+            WebhookEvent::Unparsed(event) => Some(event.clone()),
+            _ => None,
+        };
+        pending.handle(handler).await?;
+        if let Some(event) = unparsed.filter(|event| !event.was_seen()) {
+            tracing::warn!("{}", event.ignored_line(event.first_ignored()));
+        }
+        Ok(())
     }
 
     /// Checks a delivery and returns its event, for full control over what follows.
@@ -616,6 +644,12 @@ impl Receiver {
     /// Whether `accounts` is set and the event's account is not in it. A type the SDK
     /// does not know yet names no account it can read, and is not checked (as in
     /// go-monobank-sdk); an empty `account` is in no set.
+    ///
+    /// An unparsed body: its `data.account` is read from the body as the relay reads it
+    /// (a string, in a `StatementItem` event, not repeated). One that is read and not
+    /// in the set is another account's. One that cannot be read goes to the handler:
+    /// nothing tells whose it is, and leaving it out would lose it (maintainer,
+    /// 2026-12-18, the same in go-monobank-sdk).
     fn is_other_account(&self, event: &WebhookEvent) -> bool {
         let Some(accounts) = &self.inner.accounts else {
             return false;
@@ -623,6 +657,11 @@ impl Receiver {
         match event {
             WebhookEvent::StatementItem(event) => !accounts.contains(&event.account),
             WebhookEvent::Unknown(_) => false,
+            WebhookEvent::Unparsed(event) => {
+                let raw = RawEvent::from_body(event.unseen_body());
+                raw.account
+                    .is_some_and(|account| !accounts.contains(&AccountId::from(account.as_ref())))
+            }
         }
     }
 
@@ -661,7 +700,8 @@ impl Receiver {
     }
 
     /// Whether the event is older than `max_event_age`, by the time it carries: a
-    /// transaction's `statementItem.time`; for a type the SDK does not know yet,
+    /// transaction's `statementItem.time`; for a type the SDK does not know yet, and
+    /// for a body it cannot parse (read from the body as the relay reads it),
     /// `data.statementItem.time` or `data.time` in Unix seconds, if there is one. An
     /// event without a time cannot be checked; its dedup key still filters replays
     /// for as long as the deduper remembers it.
@@ -669,6 +709,8 @@ impl Receiver {
         let time = match event {
             WebhookEvent::StatementItem(event) => Some(event.statement_item.time),
             WebhookEvent::Unknown(event) => time_in(event.data()),
+            WebhookEvent::Unparsed(event) => event_time(event.unseen_body())
+                .and_then(|seconds| Timestamp::from_second(seconds).ok()),
         };
         self.is_older_than_allowed(time)
     }
@@ -681,33 +723,6 @@ impl Receiver {
         };
         let age = Timestamp::now().duration_since(time);
         SignedDuration::try_from(max_age).is_ok_and(|max_age| age > max_age)
-    }
-
-    /// An event the SDK cannot parse is still the bank's, and relay/1 selects by its
-    /// body: it goes to the targets whose filter does not test the key the SDK could
-    /// not read, after the same age check as other events (its time read as for a
-    /// type the SDK does not know). The bank still gets 400, as without a relay.
-    async fn relay_unparsed(
-        &self,
-        headers: &HeaderMap,
-        body: &[u8],
-        arrived: Instant,
-    ) -> std::result::Result<(), WebhookError> {
-        if !self.inner.relay.has_targets() {
-            return Ok(());
-        }
-        let time = event_time(body).and_then(|seconds| Timestamp::from_second(seconds).ok());
-        if self.is_older_than_allowed(time) {
-            tracing::warn!(
-                "monobank: a webhook event older than max_event_age was ignored (a replay, \
-                 or a delivery that took that long)"
-            );
-            return Ok(());
-        }
-        self.inner
-            .relay
-            .relay(headers, body, None, self.inner.lease, arrived)
-            .await
     }
 
     /// Queues a new event for the relay targets; on failure releases its claim, so the
@@ -774,13 +789,18 @@ impl Receiver {
         // `headers` and `body` are only borrowed: after this point they are still the
         // bank's exact bytes and its `X-Sign` and `X-Key-Id`, as a relay that forwards
         // the event unchanged needs them.
-        match parse(body) {
-            Ok(event) => Ok(event),
-            Err(invalid) => {
-                self.relay_unparsed(headers, body, arrived).await?;
-                Err(invalid.into())
-            }
-        }
+        // The bank signed it, so it is the bank's even when the SDK cannot read it: an
+        // error answer would only bring it back and, after three, switch the webhook
+        // off (maintainer, 2026-12-17). It goes on as any event, by its body.
+        Ok(parse(body).unwrap_or_else(|_| {
+            let event = UnparsedEvent::from_body(body);
+            tracing::warn!(
+                reason = event.unseen_reason(),
+                "monobank: a signed webhook event this SDK could not read is passed on as \
+                 WebhookEvent::Unparsed"
+            );
+            WebhookEvent::Unparsed(event)
+        }))
     }
 
     /// The key named `key_id`, or the cached one; waits at most `key_timeout`.
@@ -1040,7 +1060,8 @@ impl ReceiverBuilder {
     }
 
     /// Ignores events older than this, by `statementItem.time` (for a type the SDK does
-    /// not know yet, `data.statementItem.time` or `data.time` if it has one): answered
+    /// not know yet, or a body it cannot parse, `data.statementItem.time` or `data.time`
+    /// if it has one): answered
     /// 200, not processed, not relayed; `receive` gives them as [`Delivery::Stale`].
     /// Default: [`DEFAULT_MAX_EVENT_AGE`] (24 h) when the receiver has relay targets
     /// or a relay [`source`](Self::source), otherwise no check. Setting it turns the
@@ -1127,7 +1148,13 @@ impl ReceiverBuilder {
     /// and comment to its own order, and deduplicates.
     ///
     /// Events of a type the SDK does not know yet ([`WebhookEvent::Unknown`]) are not
-    /// checked, as in go-monobank-sdk: they name no account the SDK can read.
+    /// checked, as in go-monobank-sdk: they name no account the SDK can read. A
+    /// [`WebhookEvent::Unparsed`] body is checked by its `data.account`, read from the
+    /// body as the relay reads it: one outside the list is left out like any other
+    /// account's event ([`Delivery::OtherAccount`]); one that cannot be read (missing,
+    /// not a string, repeated, or a body that is not a `StatementItem` event) reaches
+    /// your handler as `Unparsed`, since nothing tells whose it is and leaving it out
+    /// would lose it. Check `data.account` in its body yourself if it matters.
     ///
     /// The relay has its own rule: [`relay_accounts`](Self::relay_accounts) decides
     /// which events are passed on to relay targets, `accounts` which ones your handler
