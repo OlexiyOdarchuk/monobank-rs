@@ -1,0 +1,42 @@
+# Keeps every editor consistent with rustfmt and with the files already in the repository.
+# https://editorconfig.org
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+# rustfmt's default is 4 spaces, and the helper scripts follow it.
+[*.{rs,py}]
+indent_size = 4
+
+[*.toml]
+indent_size = 4
+
+# The Cloudflare Worker is a JavaScript project: its config follows the 2 spaces of its code.
+[edge/wrangler.toml]
+indent_size = 2
+
+# Two trailing spaces are a line break in Markdown.
+[*.{md,mdx}]
+trim_trailing_whitespace = false
+
+# Brand pictures come out of a drawing tool as one line without a final newline, and
+# vendored font licences keep the trailing spaces of the originals.
+[*.svg]
+insert_final_newline = false
+trim_trailing_whitespace = false
+
+[*OFL.txt]
+trim_trailing_whitespace = false
+
+# Binary files: nothing here may be applied to their bytes.
+[*.{png,woff2,ico}]
+charset = unset
+end_of_line = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
