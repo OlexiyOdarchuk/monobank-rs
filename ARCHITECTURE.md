@@ -625,7 +625,8 @@ on a blank credential, half of the installment pair, `MONOBANK_ACQUIRING_TOKEN` 
 `MONOBANK_ACQUIRING_TEST_TOKEN` gives the acquiring client built with `Mode::Test` (the
 mode travels with the credential, so no flag can be left on in production; a test token
 equal to the personal token is what it is, and allowed); the app starts, but logs a
-warning, when it is set while `APP_ENV` is `production` (maintainer, 2026-12-17). `webhook::personal_routes`, `acquiring_routes` and `installment_routes` (or
+warning, when it is set while `APP_ENV` is `production` (maintainer, 2026-12-17).
+`webhook::personal_routes`, `acquiring_routes` and `installment_routes` (or
 `monobank_laravel::webhooks`, every enabled API's) mount the webhook routes outside the
 `web` and `api` groups (`web`'s CSRF check would answer the bank 403), with a 1 MiB
 `LimitBody` on each route so nothing reads more before the signature check. The personal

@@ -10,6 +10,8 @@
     reason = "helpers outside #[test] functions: clippy.toml allows them only inside"
 )]
 
+mod support;
+
 use std::future::ready;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,19 +28,9 @@ use monobank_laravel::webhook::{ACQUIRING_PATH_PREFIX, INSTALLMENT_PATH, PERSONA
 use monobank_laravel::{
     AcquiringWebhook, InstallmentCallback, MonobankServiceProvider, PersonalWebhook,
 };
+use support::VARIABLES;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-const VARIABLES: [&str; 8] = [
-    "MONOBANK_PERSONAL_TOKEN",
-    "MONOBANK_ACQUIRING_TOKEN",
-    "MONOBANK_ACQUIRING_TEST_TOKEN",
-    "MONOBANK_BUSINESS_TOKEN",
-    "MONOBANK_INSTALLMENT_STORE_ID",
-    "MONOBANK_INSTALLMENT_SECRET",
-    "MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET",
-    "MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET",
-];
 
 /// The path secrets of the test app, and the addresses they give.
 const PERSONAL_SECRET: &str = "personal-path-secret_0123456789abcdef";

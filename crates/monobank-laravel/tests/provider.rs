@@ -7,20 +7,12 @@
     reason = "helpers outside #[test] functions: clippy.toml allows them only inside"
 )]
 
+mod support;
+
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
 use monobank_laravel::{MonobankConfig, MonobankServiceProvider};
-
-const VARIABLES: [&str; 8] = [
-    "MONOBANK_PERSONAL_TOKEN",
-    "MONOBANK_ACQUIRING_TOKEN",
-    "MONOBANK_ACQUIRING_TEST_TOKEN",
-    "MONOBANK_BUSINESS_TOKEN",
-    "MONOBANK_INSTALLMENT_STORE_ID",
-    "MONOBANK_INSTALLMENT_SECRET",
-    "MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET",
-    "MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET",
-];
+use support::VARIABLES;
 
 /// A test app with the provider. Every `MONOBANK_*` variable starts unset (`null` reads
 /// as no value), so a developer's own environment does not change the results.

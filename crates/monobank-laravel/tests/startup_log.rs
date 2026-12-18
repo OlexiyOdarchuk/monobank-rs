@@ -11,12 +11,15 @@
     reason = "helpers outside #[test] functions: clippy.toml allows them only inside"
 )]
 
+mod support;
+
 use std::fmt::{self, Write as _};
 use std::sync::{Arc, Mutex};
 
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
 use monobank_laravel::MonobankServiceProvider;
+use support::VARIABLES;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
@@ -77,18 +80,7 @@ impl Capture {
 fn configure(app_env: &str) -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs(
-            [
-                "MONOBANK_PERSONAL_TOKEN",
-                "MONOBANK_ACQUIRING_TOKEN",
-                "MONOBANK_BUSINESS_TOKEN",
-                "MONOBANK_INSTALLMENT_STORE_ID",
-                "MONOBANK_INSTALLMENT_SECRET",
-                "MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET",
-                "MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET",
-            ]
-            .map(|name| (name, "null")),
-        )
+        .with_envs(VARIABLES.map(|name| (name, "null")))
         .with_envs([
             ("MONOBANK_ACQUIRING_TEST_TOKEN", "test-token-value"),
             ("APP_ENV", app_env),
