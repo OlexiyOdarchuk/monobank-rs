@@ -765,20 +765,26 @@ route" error means unmounted.
   `data.account` the relay's reader reads and that is not in the list is
   `OtherAccount`; one whose account cannot be read reaches the handler (maintainer,
   2026-12-18, as in go-monobank-sdk: nothing tells whose it is, and leaving it out
-  would lose it). The reason and `UnparsedEvent::report()` (a message and a link to
-  the issue form `.github/ISSUE_TEMPLATE/undocumented.yml`, "Undocumented API
-  behaviour", built by `monobank_core::report` for every kind of undocumented
-  behaviour (#127): fields `sdk`, `platform`, `kind` (`unparsed-event`), `where`
-  (`webhook:personal`), `reason`, `shape`, the same ids as in Go, at most 6144 bytes,
-  only `shape` cut) hold no value from
+  would lose it). `UnparsedEvent::from_body` builds one for an app's tests. The
+  reason and `UnparsedEvent::report()` (a message and a link to the issue form
+  `.github/ISSUE_TEMPLATE/undocumented.yml`, "Undocumented API behaviour", built by
+  `monobank_core::report` for every kind of undocumented behaviour (#127), with the
+  report rules shared with Go (maintainer, 2026-12-18): fields `sdk`
+  (`monobank-rs <version>`), `platform`, `kind` (`unparsed`), `where`
+  (`webhook:statement`, personal and corporate alike, as the receiver cannot tell
+  them apart), `reason`, `shape`, the same ids as in Go; the link at most 6144
+  bytes, the shape cut first, then other text, the reason last) hold no value from
   the body: the body is read again into a tree of its own and decoded from it with a
-  deserializer whose error keeps only the kind, the path of field names and the
-  visitor's `expecting` text, never `serde_json`'s message or a custom error's text;
-  the issue shows the body with every value replaced by its JSON type, keys only
-  when they are field names the models' derived `Deserialize` asks for (read once by a
-  probe deserializer, so no list to keep up; any other key is `?`, as a key can be an
-  account id) and `type` only when it is `StatementItem`. `handle` logs
-  the report at `warn` when the handler returned `Ok` without looking at the event. Only the bank's current key is accepted, with no grace period for a retired
+  deserializer whose error keeps only the kind, the path of known field names (it
+  stops before an unknown key) and the JSON types expected and found, never
+  `serde_json`'s message, a custom error's text or a model's type name. The shape is
+  JSON with JSON type names as leaves (`{"amount":"number"}`), keys only when they
+  are field names the models' derived `Deserialize` asks for (read once by a probe
+  deserializer, so no list to keep up; any other key is `"?"`, as a key can be an
+  account id) and the top-level `type` only when it is 1 to 32 of `[A-Za-z0-9_]`
+  with fewer than 5 digits. `handle` logs the report at `warn` when the handler
+  returned `Ok` without looking at the event, once per body in the process (a short
+  line after that). Only the bank's current key is accepted, with no grace period for a retired
   one (maintainer, 2026-12-16). A signature that fails while `X-Key-Id` names a key
   other than the one held is 401 if the key came from a fetch that started after the
   delivery arrived (each key is stamped with its fetch's start, as in acquiring), and

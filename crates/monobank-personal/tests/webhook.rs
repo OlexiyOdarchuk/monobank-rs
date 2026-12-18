@@ -736,7 +736,7 @@ async fn an_unparsed_event_is_handled_once_answered_200_and_its_handler_error_is
                 assert_eq!(event.body(), body.as_bytes());
                 assert_eq!(
                     event.reason(),
-                    "data.statementItem.mcc: expected an integer (u16), got null"
+                    "data.statementItem.mcc: expected an integer, got null"
                 );
                 runs.fetch_add(1, Ordering::SeqCst);
                 Ok::<_, std::convert::Infallible>(())

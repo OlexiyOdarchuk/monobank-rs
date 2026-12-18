@@ -884,8 +884,8 @@ async fn an_event_the_sdk_cannot_parse_is_relayed_by_its_body() {
     let float = body_with_fields(r#""amount":-95000.5,"currencyCode":980,"mcc":5411,"hold":false"#);
     let null_mcc =
         body_with_fields(r#""amount":-95000,"currencyCode":980,"mcc":null,"hold":false"#);
-    // Each twice: the bank delivers again after the receiver's 400, and the record
-    // keeps the second one from the targets.
+    // Each twice, as a redelivery comes: the record keeps the second one from the
+    // targets.
     for body in [&float, &float, &null_mcc, &null_mcc] {
         relay
             .relay(

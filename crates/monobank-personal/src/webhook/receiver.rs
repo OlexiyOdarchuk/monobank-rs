@@ -345,8 +345,9 @@ impl Receiver {
     /// so the bank's redelivery runs the handler again. A signed body the SDK cannot
     /// parse comes to the handler as [`WebhookEvent::Unparsed`]; if the handler returns
     /// `Ok` without looking at it (its body, reason or report), as a wildcard arm does,
-    /// `handle` logs its [report](super::UnparsedEvent::report) at `warn`. A delivery that comes while
-    /// another delivery of the event is being handled gets
+    /// `handle` logs its [report](super::UnparsedEvent::report) at `warn`, the first
+    /// time for that body in the process (later, a short line). A delivery that comes
+    /// while another delivery of the event is being handled gets
     /// [`WebhookError::InProgress`] (503). The handler runs inside the request, within
     /// the bank's 5 s: put long work on a queue, and keep it well inside the
     /// [lease](ReceiverBuilder::dedup_lease).
@@ -434,11 +435,21 @@ impl Receiver {
         };
         pending.handle(handler).await?;
         if let Some(event) = unparsed.filter(|event| !event.was_seen()) {
-            tracing::warn!(
-                "{} (the handler returned Ok without looking at WebhookEvent::Unparsed: \
-                 store its body)",
-                event.unseen_report()
-            );
+            // The bank redelivers and the relay repeats: the report, with its long
+            // link, once per body.
+            if event.first_ignored() {
+                tracing::warn!(
+                    "{} (the handler returned Ok without looking at \
+                     WebhookEvent::Unparsed: store its body)",
+                    event.unseen_report()
+                );
+            } else {
+                tracing::warn!(
+                    reason = event.unseen_reason(),
+                    "the handler returned Ok without looking at WebhookEvent::Unparsed \
+                     again for this body (its report was logged before): store its body"
+                );
+            }
         }
         Ok(())
     }
@@ -796,7 +807,7 @@ impl Receiver {
         // error answer would only bring it back and, after three, switch the webhook
         // off (maintainer, 2026-12-17). It goes on as any event, by its body.
         Ok(parse(body).unwrap_or_else(|_| {
-            let event = UnparsedEvent::new(body);
+            let event = UnparsedEvent::from_body(body);
             tracing::warn!(
                 reason = event.unseen_reason(),
                 "monobank: a signed webhook event this SDK could not read is passed on as \

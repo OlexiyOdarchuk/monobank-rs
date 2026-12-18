@@ -121,7 +121,7 @@ type), the SDK may fail to parse an event that the bank did sign. The receiver d
 refuse it: an error answer would bring the event back twice and then switch the webhook off,
 for every program on the token. Your handler gets it as `WebhookEvent::Unparsed`, with the
 bank's bytes (`body()`) and the reason (`reason()`, for example
-`data.statementItem.amount: expected an integer (i64), got a string`). The answer is `200`
+`data.statementItem.amount: expected an integer, got a string`). The answer is `200`
 once the handler succeeds and `500` when it fails, as for any event, and a repeat of the
 same body is recognised as one.
 
@@ -135,11 +135,12 @@ WebhookEvent::Unparsed(event) => {
 ```
 
 `report()` gives a message with a link to a new issue in the SDK's repository, with the
-crate version, the OS, the reason and the event's shape filled in. In the shape every value
-is replaced by its JSON type, and a key that is not a field name the SDK reads is shown as
-`?`, so no account, amount, name or IBAN gets into the issue.
+SDK version, the OS, the reason and the event's shape filled in. The shape is JSON with every
+value replaced by the name of its type (`{"amount":"number"}`), and a key that is not a field
+name the SDK reads is shown as `"?"`, so no account, amount, name or IBAN gets into the issue.
 Nothing is sent: the issue is created only if you submit it. If the handler returns `Ok`
-without looking at the event (a `_ => Ok(())` arm), `handle` logs that message at `warn`.
+without looking at the event (a `_ => Ok(())` arm), `handle` logs that message at `warn`,
+once per body. For tests of the `Unparsed` arm, `UnparsedEvent::from_body(bytes)` makes one.
 With `accounts`, an unparsed event whose `data.account` can be read and is not on the list
 does not reach the handler, like any other account's event. One whose account cannot be read
 does reach it: nothing tells whose it is, and leaving it out would lose it.

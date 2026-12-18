@@ -11,8 +11,8 @@ body:
     id: sdk
     attributes:
       label: SDK
-      description: The crate and its version.
-      placeholder: monobank-personal 1.0.0
+      description: The SDK and its version.
+      placeholder: monobank-rs 1.0.0
     validations:
       required: true
   - type: input
@@ -25,16 +25,16 @@ body:
     id: kind
     attributes:
       label: Kind
-      description: What kind of behaviour, such as unparsed-event.
-      placeholder: unparsed-event
+      description: What kind of behaviour, such as unparsed.
+      placeholder: unparsed
     validations:
       required: true
   - type: input
     id: where
     attributes:
       label: Where
-      description: Where the SDK saw it, such as webhook:personal.
-      placeholder: webhook:personal
+      description: Where the SDK saw it, such as webhook:statement.
+      placeholder: webhook:statement
     validations:
       required: true
   - type: textarea
@@ -42,7 +42,7 @@ body:
     attributes:
       label: Reason
       description: What the SDK expected and what came, such as the field path, the expected type and the type that came.
-      placeholder: "data.statementItem.amount: expected an integer (i64), got a string"
+      placeholder: "data.statementItem.amount: expected an integer, got a string"
     validations:
       required: true
   - type: textarea

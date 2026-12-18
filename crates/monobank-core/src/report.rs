@@ -19,57 +19,117 @@ const FORM: &str = "undocumented.yml";
 /// and GitHub take a few KiB of URL; a JSON shape is cut to stay within it.
 pub const MAX_ISSUE_URL: usize = 6144;
 
-/// What the SDK saw, described without a value from it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The form's `sdk` for every report: the SDK and its (workspace) version, never a
+/// crate's name.
+pub const SDK: &str = concat!("monobank-rs ", env!("CARGO_PKG_VERSION"));
+
+/// The form's `kind` for a body the SDK could not parse. The kinds are shared with
+/// go-monobank-sdk; the others will be `unknown-value`, `unexpected-status` and
+/// `new-field` (#127).
+pub const KIND_UNPARSED: &str = "unparsed";
+
+/// What the SDK saw, described without a value from it. Made with [`Undocumented::new`];
+/// more parts may come (the request, the answer), so it cannot be built by its fields.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct Undocumented<'a> {
-    /// The crate and its version, the form's `sdk`:
-    /// `concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"))`.
-    pub sdk: &'a str,
-    /// What kind of thing it is, the form's `kind`, such as `unparsed-event`.
+    /// What kind of thing it is, the form's `kind`, such as [`KIND_UNPARSED`].
     pub kind: &'a str,
-    /// Where it was seen, the form's `where`, such as `webhook:personal`.
+    /// Where it was seen, the form's `where`, such as `webhook:statement`.
     pub location: &'a str,
     /// The first sentence of the message, such as `monobank sent an event this SDK
     /// could not read`.
     pub headline: &'a str,
-    /// A short subject for the title, such as a field path.
+    /// A short subject for the title: the field path. The title shows it in
+    /// parentheses only when it is a path of JSON names, see [`is_path`]; anything else
+    /// (`body`, empty) is left out.
     pub subject: &'a str,
-    /// What happened, the form's `reason`: such as a field path, what was expected and
-    /// what came.
+    /// What happened, the form's `reason`: the field path, the JSON type expected and
+    /// the one that came. No model type names.
     pub reason: &'a str,
     /// The form's `shape`.
     pub shape: Shape<'a>,
 }
 
 /// The form's `shape` field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub enum Shape<'a> {
-    /// JSON with every value replaced by its type: cut, with a note, when the link would
-    /// be longer than [`MAX_ISSUE_URL`].
-    Json(&'a str),
+    /// JSON with a JSON type name as every leaf (`{"amount":"string"}`), written by the
+    /// function for at most the given number of bytes. It must stay valid JSON when it
+    /// has to stop early, and say so inside the JSON (a member or an element that says
+    /// it was cut). The report asks for less until the link fits in [`MAX_ISSUE_URL`].
+    Json(&'a dyn Fn(usize) -> String),
     /// A short text, kept whole, such as `(not JSON: 42 bytes)`.
     Text(&'a str),
 }
 
-impl Undocumented<'_> {
-    /// The message and the link. Every field but a [`Shape::Json`] is kept whole; that
-    /// one is cut until the link fits in [`MAX_ISSUE_URL`].
+impl fmt::Debug for Shape<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Json(_) => f.write_str("Json(..)"),
+            Self::Text(text) => f.debug_tuple("Text").field(text).finish(),
+        }
+    }
+}
+
+impl<'a> Undocumented<'a> {
+    /// A description from its parts; see the fields.
+    #[must_use]
+    pub fn new(
+        kind: &'a str,
+        location: &'a str,
+        headline: &'a str,
+        subject: &'a str,
+        reason: &'a str,
+        shape: Shape<'a>,
+    ) -> Self {
+        Self {
+            kind,
+            location,
+            headline,
+            subject,
+            reason,
+            shape,
+        }
+    }
+
+    /// The message and the link. The link never grows past [`MAX_ISSUE_URL`]: the
+    /// shape gets fewer bytes first; if that is not enough (long text), the shape's
+    /// text, the subject, the place, the kind and last the reason are cut in that
+    /// order, with `...`. The message keeps the reason whole.
     #[must_use]
     pub fn report(&self) -> Report {
-        let mut shape = match self.shape {
-            Shape::Json(text) | Shape::Text(text) => text.to_owned(),
+        let mut budget = MAX_ISSUE_URL;
+        let mut text = match self.shape {
+            Shape::Json(_) => String::new(),
+            Shape::Text(text) => text.to_owned(),
         };
-        let cuttable = matches!(self.shape, Shape::Json(_));
-        let mut cut = false;
+        // In the order they are cut; the reason, the most useful, last.
+        let mut fields = [self.subject, self.location, self.kind, self.reason].map(str::to_owned);
         loop {
-            let field = if cut {
-                format!("{shape}... (cut to fit the link)")
-            } else {
-                shape.clone()
+            let shape = match self.shape {
+                Shape::Json(write) => write(budget),
+                Shape::Text(_) => text.clone(),
             };
-            let issue_url = self.link(&field);
+            let [subject, location, kind, reason] = &fields;
+            let issue_url = link(kind, location, subject, reason, &shape);
             let over = issue_url.len().saturating_sub(MAX_ISSUE_URL);
-            if over == 0 || !cuttable || shape.is_empty() {
+            // A byte is at most 3 in the link (`%7B`): this cuts at least a third of
+            // what is needed; the loop goes on until it fits.
+            let less = over.div_ceil(3);
+            let cut = if over == 0 {
+                false
+            } else if matches!(self.shape, Shape::Json(_)) && budget > 0 {
+                budget = budget.saturating_sub(less);
+                true
+            } else {
+                std::iter::once(&mut text)
+                    .chain(fields.iter_mut())
+                    .find(|field| !field.is_empty())
+                    .map(|field| shorten(field, less))
+                    .is_some()
+            };
+            if !cut {
                 let message = format!(
                     "{}: {}.\nPlease report it so we can fix it (nothing is sent \
                      automatically):\n{issue_url}",
@@ -77,40 +137,78 @@ impl Undocumented<'_> {
                 );
                 return Report { message, issue_url };
             }
-            // A byte of the shape is at most 3 in the link (`%7B`): this cuts at least a
-            // third of what is needed; the loop cuts on until it fits.
-            let mut keep = shape.len().saturating_sub(over.div_ceil(3));
-            while !shape.is_char_boundary(keep) {
-                keep = keep.saturating_sub(1);
-            }
-            shape.truncate(keep);
-            cut = true;
         }
     }
+}
 
-    fn link(&self, shape: &str) -> String {
-        let title = format!(
-            "Undocumented behaviour: {} {} ({})",
-            self.kind, self.location, self.subject
-        );
-        let platform = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
-        let mut url = format!("{NEW_ISSUE}?template={FORM}");
-        for (name, value) in [
-            ("title", title.as_str()),
-            ("sdk", self.sdk),
-            ("platform", platform.as_str()),
-            ("kind", self.kind),
-            ("where", self.location),
-            ("reason", self.reason),
-            ("shape", shape),
-        ] {
-            url.push('&');
-            url.push_str(name);
-            url.push('=');
-            percent_encode(value, &mut url);
+/// Whether `subject` is a path of the SDK's JSON names, as go-monobank-sdk checks it:
+/// at most 100 bytes of ASCII names (letters, digits, `_`) joined by `.`, each name
+/// maybe followed by array positions (`[1]`). `body` is not one: no field has that name.
+#[must_use]
+pub fn is_path(subject: &str) -> bool {
+    subject.len() <= 100
+        && subject != "body"
+        && subject.split('.').all(|segment| {
+            let (name, positions) = segment.split_once('[').unwrap_or((segment, ""));
+            let named =
+                !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            named && (positions.is_empty() || are_positions(positions))
+        })
+}
+
+/// `1]` or `1][2]`: what follows a name's first `[`.
+fn are_positions(mut rest: &str) -> bool {
+    loop {
+        let Some((digits, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
         }
-        url
+        match after.strip_prefix('[') {
+            Some(next) => rest = next,
+            None => return after.is_empty(),
+        }
     }
+}
+
+/// Makes `text` at least `less` bytes (and at least one) shorter: cut on a char
+/// boundary and ended with `...`, or empty.
+fn shorten(text: &mut String, less: usize) {
+    let mut keep = text.len().saturating_sub(less.max(1) + 3);
+    while !text.is_char_boundary(keep) {
+        keep = keep.saturating_sub(1);
+    }
+    text.truncate(keep);
+    if !text.is_empty() {
+        text.push_str("...");
+    }
+}
+
+/// The link that opens the form with these fields.
+fn link(kind: &str, location: &str, subject: &str, reason: &str, shape: &str) -> String {
+    let title = if is_path(subject) {
+        format!("Undocumented behaviour: {kind} {location} ({subject})")
+    } else {
+        format!("Undocumented behaviour: {kind} {location}")
+    };
+    let platform = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
+    let mut url = format!("{NEW_ISSUE}?template={FORM}");
+    for (name, value) in [
+        ("title", title.as_str()),
+        ("sdk", SDK),
+        ("platform", platform.as_str()),
+        ("kind", kind),
+        ("where", location),
+        ("reason", reason),
+        ("shape", shape),
+    ] {
+        url.push('&');
+        url.push_str(name);
+        url.push('=');
+        percent_encode(value, &mut url);
+    }
+    url
 }
 
 /// Percent-encodes everything but RFC 3986's unreserved characters, so the text is one
@@ -195,20 +293,38 @@ mod tests {
     }
 
     fn sample(shape: Shape<'_>) -> Undocumented<'_> {
-        Undocumented {
-            sdk: "monobank-personal 1.2.3",
-            kind: "unparsed-event",
-            location: "webhook:personal",
-            headline: "monobank sent an event this SDK could not read",
-            subject: "data.amount",
-            reason: "data.amount: expected an integer (i64), got a string",
+        Undocumented::new(
+            KIND_UNPARSED,
+            "webhook:statement",
+            "monobank sent an event this SDK could not read",
+            "data.amount",
+            "data.amount: expected an integer, got a string",
             shape,
+        )
+    }
+
+    /// A shape of `count` members, valid JSON within `budget`.
+    fn members(count: usize) -> impl Fn(usize) -> String {
+        move |budget| {
+            let mut out = String::from("{");
+            for at in 0..count {
+                if at > 0 {
+                    out.push(',');
+                }
+                if out.len() + 40 > budget {
+                    out.push_str(r#""...":"cut to fit the link"}"#);
+                    return out;
+                }
+                out.push_str(r#""amount":"number""#);
+            }
+            out.push('}');
+            out
         }
     }
 
     #[test]
     fn the_link_fills_the_form_by_its_field_ids() {
-        let report = sample(Shape::Json(r#"{"amount":string}"#)).report();
+        let report = sample(Shape::Json(&members(1))).report();
         let params = params(report.issue_url());
         let names: Vec<&str> = params.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(
@@ -227,25 +343,28 @@ mod tests {
         assert_eq!(value("template"), "undocumented.yml");
         assert_eq!(
             value("title"),
-            "Undocumented behaviour: unparsed-event webhook:personal (data.amount)"
+            "Undocumented behaviour: unparsed webhook:statement (data.amount)"
         );
-        assert_eq!(value("sdk"), "monobank-personal 1.2.3");
+        assert_eq!(
+            value("sdk"),
+            concat!("monobank-rs ", env!("CARGO_PKG_VERSION"))
+        );
         assert_eq!(
             value("platform"),
             format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)
         );
-        assert_eq!(value("kind"), "unparsed-event");
-        assert_eq!(value("where"), "webhook:personal");
+        assert_eq!(value("kind"), "unparsed");
+        assert_eq!(value("where"), "webhook:statement");
         assert_eq!(
             value("reason"),
-            "data.amount: expected an integer (i64), got a string"
+            "data.amount: expected an integer, got a string"
         );
-        assert_eq!(value("shape"), r#"{"amount":string}"#);
+        assert_eq!(value("shape"), r#"{"amount":"number"}"#);
         assert_eq!(
             report.message(),
             format!(
                 "monobank sent an event this SDK could not read: data.amount: expected an \
-                 integer (i64), got a string.\nPlease report it so we can fix it (nothing \
+                 integer, got a string.\nPlease report it so we can fix it (nothing \
                  is sent automatically):\n{}",
                 report.issue_url()
             )
@@ -264,28 +383,80 @@ mod tests {
 
     #[test]
     fn only_a_json_shape_is_cut_to_fit_6_kib() {
-        let big = format!("[{}]", vec!["{\"amount\":number}"; 2000].join(","));
-        let report = sample(Shape::Json(&big)).report();
+        let write = members(2000);
+        let report = sample(Shape::Json(&write)).report();
         let url = report.issue_url();
         assert_eq!(MAX_ISSUE_URL, 6144);
         assert!(url.len() <= MAX_ISSUE_URL, "{}", url.len());
         assert!(
-            url.len() > MAX_ISSUE_URL - 100,
+            url.len() > MAX_ISSUE_URL - 200,
             "cut too much: {}",
             url.len()
         );
-        let params = params(url);
-        let shape = &params.last().unwrap().1;
-        assert!(shape.ends_with("... (cut to fit the link)"), "{shape}");
+        let shape = params_last(url);
+        assert!(
+            shape.ends_with(r#","...":"cut to fit the link"}"#),
+            "{shape}"
+        );
+        let _: serde_json::Value = serde_json::from_str(&shape).unwrap();
         assert_eq!(
-            params[6].1,
-            "data.amount: expected an integer (i64), got a string"
+            params(url)[6].1,
+            "data.amount: expected an integer, got a string"
         );
         // A text shape is kept whole, and a small JSON one is not cut.
         let report = sample(Shape::Text("(not JSON: 42 bytes)")).report();
         assert_eq!(params_last(report.issue_url()), "(not JSON: 42 bytes)");
-        let report = sample(Shape::Json("{}")).report();
-        assert_eq!(params_last(report.issue_url()), "{}");
+        let report = sample(Shape::Json(&members(2))).report();
+        assert_eq!(
+            params_last(report.issue_url()),
+            r#"{"amount":"number","amount":"number"}"#
+        );
+    }
+
+    #[test]
+    fn the_link_never_passes_6_kib() {
+        let long = "data.amount: ".to_owned() + &"й".repeat(4000);
+        let text = "ї".repeat(3000);
+        let write = members(2000);
+        for shape in [Shape::Json(&write), Shape::Text(&text)] {
+            let mut undocumented = sample(shape);
+            undocumented.reason = &long;
+            undocumented.subject = &long;
+            let report = undocumented.report();
+            let url = report.issue_url();
+            assert!(url.len() <= MAX_ISSUE_URL, "{}", url.len());
+            assert!(url.len() > MAX_ISSUE_URL - 100, "{}", url.len());
+            // Cut on a char boundary: every value decodes as UTF-8.
+            let params = params(url);
+            assert!(params[6].1.ends_with("..."), "{}", params[6].1);
+            assert!(report.message().contains(&long));
+        }
+    }
+
+    #[test]
+    fn only_a_path_goes_in_the_title() {
+        for path in [
+            "data",
+            "data.statementItem.amount",
+            "data.list[1].a",
+            "a_b[0][12]",
+        ] {
+            assert!(is_path(path), "{path}");
+        }
+        let long = "a".repeat(101);
+        for other in [
+            "", "body", "data.", ".a", "a[]", "a[x]", "a[1]b", "a[1", "a b", "й", "data.?", "[1]",
+            &long,
+        ] {
+            assert!(!is_path(other), "{other}");
+        }
+        let mut undocumented = sample(Shape::Text("(not JSON: 3 bytes)"));
+        undocumented.subject = "body";
+        let report = undocumented.report();
+        assert_eq!(
+            params(report.issue_url())[1].1,
+            "Undocumented behaviour: unparsed webhook:statement"
+        );
     }
 
     fn params_last(url: &str) -> String {

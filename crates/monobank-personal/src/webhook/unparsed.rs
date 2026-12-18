@@ -8,15 +8,16 @@
 //! nor from the messages of custom deserializers (jiff's error for a time out of range
 //! quotes the number). The body is read again into a tree of its own ([`Node`]) and
 //! decoded once more from that tree with a deserializer whose error type keeps only the
-//! kind of the failure, the JSON kind of what came, the visitor's `expecting` text
-//! (written in code, never taken from the input) and the path of field names.
+//! kind of the failure, the JSON type expected and the one that came, and the path of
+//! known field names. A visitor's own `expecting` text is not kept: it can name the
+//! SDK's types.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt::{self, Write as _};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde::Deserialize;
 use serde::de::value::BorrowedStrDeserializer;
@@ -26,18 +27,26 @@ use serde::de::{
 use serde_json::value::RawValue;
 use sha2::{Digest as _, Sha256};
 
-use monobank_core::report::{MAX_ISSUE_URL, Report, Shape as FormShape, Undocumented};
+use monobank_core::report::{KIND_UNPARSED, Report, Shape as FormShape, Undocumented};
 
 use super::StatementEvent;
 use super::event::{STATEMENT_ITEM, hex};
 use super::relay::body_text;
 
-/// The longest shape written before the report cuts it to fit its link.
-const MAX_URL: usize = MAX_ISSUE_URL;
+/// The note that ends a shape cut to fit the link: a member in an object, an element
+/// in an array, so the shape stays JSON.
+const CUT: &str = "cut to fit the link";
 
-/// The event types whose name the report shows; any other `type` value is data as far
-/// as the report knows.
-const KNOWN_TYPES: [&str; 1] = [STATEMENT_ITEM];
+/// Room the shape writer keeps free for a member (a known key and a type name), the
+/// note and the brackets it still has to close.
+const SHAPE_ROOM: usize = 128;
+
+/// How many bodies [`UnparsedEvent::first_ignored`] remembers, so a stream of new
+/// bodies cannot grow memory without end.
+const MAX_IGNORED: usize = 1024;
+
+/// What a JSON integer that fits no 64-bit type is called in the reason.
+const BIG: &str = "a number outside the 64-bit range";
 
 /// How deep the body is read, as deep as `serde_json` reads (128).
 const MAX_DEPTH: usize = 128;
@@ -70,8 +79,19 @@ pub struct UnparsedEvent {
 }
 
 impl UnparsedEvent {
-    /// The event of a signed `body` that [`parse`](super::parse) refused.
-    pub(crate) fn new(body: &[u8]) -> Self {
+    /// The event the receiver makes of a signed `body` that [`parse`](super::parse)
+    /// refused, with the [`reason`](Self::reason) found the same way. For tests of a
+    /// handler's `Unparsed` arm; a body that parses gets the reason `the body could not
+    /// be read`.
+    ///
+    /// ```
+    /// use monobank_personal::webhook::UnparsedEvent;
+    ///
+    /// let event = UnparsedEvent::from_body(br#"{"type":"StatementItem","data":{}}"#);
+    /// assert_eq!(event.reason(), "data.account: missing");
+    /// ```
+    #[must_use]
+    pub fn from_body(body: &[u8]) -> Self {
         Self {
             body: body.to_vec(),
             reason: reason_of(body),
@@ -89,9 +109,11 @@ impl UnparsedEvent {
         &self.body
     }
 
-    /// Why the SDK could not read the body: the field's path, what was expected and
-    /// what came, such as `data.statementItem.amount: expected an integer (i64), got a
-    /// number with a fraction or an exponent`. It never holds a value from the body.
+    /// Why the SDK could not read the body: the field's path, the JSON type expected and
+    /// the one that came, such as `data.statementItem.amount: expected an integer, got
+    /// a number with a fraction or an exponent`. The path is made of the field names
+    /// the SDK knows; it stops before a key it does not know. It never holds a value
+    /// from the body, nor a name of the SDK's types.
     #[must_use]
     pub fn reason(&self) -> &str {
         self.mark_seen();
@@ -102,16 +124,17 @@ impl UnparsedEvent {
     /// the issue form "Undocumented API behaviour" of the SDK's repository, filled in.
     /// Nothing is sent: the issue is created only if someone submits that form.
     ///
-    /// The form gets (see [`monobank_core::report`]) the crate's version, the OS and
-    /// architecture, the [`reason`](Self::reason), and the body with every value
-    /// replaced by its JSON
-    /// type. Keys are kept only when they are JSON field names the SDK's models read
-    /// (`account`, `statementItem`, `amount`, ...), other keys are shown as `?` (a key can
-    /// be data, such as an account id), and the top-level `type` is kept only when it is
-    /// a type the SDK knows (`StatementItem`). A body that is not
-    /// JSON is reported by its length only. The link stays within 6 KiB (6144 bytes), as
-    /// go-monobank-sdk's does: a larger
-    /// shape is cut, and the text says so.
+    /// The form gets (see [`monobank_core::report`]) `monobank-rs` and its version, the
+    /// OS and architecture, the kind `unparsed`, the [`reason`](Self::reason), and the
+    /// shape: the body as JSON with every value replaced by its JSON type
+    /// (`{"amount":"number"}`). Keys are kept only when they are JSON field names the
+    /// SDK's models read (`account`, `statementItem`, `amount`, ...), other keys are
+    /// `"?"` (a key can be data, such as an account id). The top-level `type` is kept
+    /// only when it is 1 to 32 ASCII letters, digits or `_` with fewer than 5 digits
+    /// (`StatementItem`), else it is `"?"`. A body that is not JSON is reported by its
+    /// length only. The link stays within 6 KiB (6144 bytes), as go-monobank-sdk's
+    /// does: a larger shape is cut, still JSON, and ends with a member or an element
+    /// that says so.
     ///
     /// ```
     /// # use monobank_personal::webhook::{WebhookEvent, UnparsedEvent};
@@ -146,27 +169,42 @@ impl UnparsedEvent {
 
     /// The report, without counting as the app's look at it.
     pub(crate) fn unseen_report(&self) -> Report {
-        let shape = shape_of(&self.body, MAX_URL);
+        let text = body_text(&self.body);
+        let root = text.as_deref().and_then(|text| Node::read(text, 0));
         let not_json = format!("(not JSON: {} bytes)", self.body.len());
-        // The path part of the reason, for the title: what comes before its first `: `.
-        let subject = match self.reason.split_once(": ") {
-            Some((path, _)) if !self.reason.starts_with("the body") => path,
-            _ => "body",
+        // The path part of the reason, for the title; the report leaves out one that
+        // is not a path (`body`, `the body is not JSON`).
+        let subject = self.reason.split_once(": ").map_or("", |(path, _)| path);
+        let write = |limit: usize| {
+            root.as_ref()
+                .map(|root| shape_of(root, limit))
+                .unwrap_or_default()
         };
-        Undocumented {
-            sdk: concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION")),
-            kind: "unparsed-event",
-            // The corporate webhook shares this receiver and cannot be told apart here.
-            location: "webhook:personal",
-            headline: "monobank sent an event this SDK could not read",
+        let shape = match &root {
+            Some(_) => FormShape::Json(&write),
+            None => FormShape::Text(&not_json),
+        };
+        // Personal and corporate statement webhooks share this receiver and cannot be
+        // told apart here, so both are `webhook:statement`.
+        Undocumented::new(
+            KIND_UNPARSED,
+            "webhook:statement",
+            "monobank sent an event this SDK could not read",
             subject,
-            reason: &self.reason,
-            shape: match &shape {
-                Some(shape) => FormShape::Json(shape),
-                None => FormShape::Text(&not_json),
-            },
-        }
+            &self.reason,
+            shape,
+        )
         .report()
+    }
+
+    /// Whether this is the first body of its kind the app ignored in this process:
+    /// `true` once per body, for up to [`MAX_IGNORED`] bodies, then `false`.
+    pub(crate) fn first_ignored(&self) -> bool {
+        static IGNORED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+        let ignored = IGNORED.get_or_init(Mutex::default);
+        // Nothing that holds the lock can panic midway: a poisoned set is still whole.
+        let mut ignored = ignored.lock().unwrap_or_else(PoisonError::into_inner);
+        ignored.len() < MAX_IGNORED && ignored.insert(self.digest.clone())
     }
 
     /// Whether the app looked at this event or a clone of it.
@@ -348,64 +386,104 @@ impl<'de> MapAccess<'de> for ProbeMap<'_> {
     }
 }
 
-/// The body with every value replaced by its JSON type (ASCII only), at most `limit`
-/// bytes of it; `None` when the body is not JSON. A shape of `limit` bytes never fits
-/// the link, so the report cuts it further and says so.
-fn shape_of(body: &[u8], limit: usize) -> Option<String> {
-    let text = body_text(body)?;
-    let root = Node::read(&text, 0)?;
-    let mut shape = String::new();
-    write_shape(&root, true, &mut shape, limit);
-    shape.truncate(limit.min(shape.len()));
-    Some(shape)
+/// The body with every value replaced by its JSON type, as JSON of at most `limit`
+/// bytes (ASCII only). A longer one is cut: its innermost open object or array gets a
+/// last member `"...":"cut to fit the link"` or element `"cut to fit the link"`, and
+/// every open bracket is closed.
+fn shape_of(root: &Node<'_>, limit: usize) -> String {
+    let mut shape = Shape {
+        out: String::new(),
+        limit,
+        open: 0,
+        cut: false,
+    };
+    shape.write(root, true);
+    shape.out
 }
 
-/// Writes the shape of `node`; `false` when it stopped at `limit`. `top`: the node is
-/// the body, whose `type` is kept when it is a type the SDK knows.
-fn write_shape(node: &Node<'_>, top: bool, out: &mut String, limit: usize) -> bool {
-    if out.len() > limit {
-        return false;
+/// Whether a `type` value may be shown: an identifier such as `StatementItem`, short,
+/// without a run of digits that could be an id or an amount.
+fn shown_value(value: &str) -> bool {
+    (1..=32).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && value.bytes().filter(u8::is_ascii_digit).count() < 5
+}
+
+struct Shape {
+    out: String,
+    limit: usize,
+    /// Brackets open, to be closed whatever happens.
+    open: usize,
+    cut: bool,
+}
+
+impl Shape {
+    /// Whether another member or element fits with room for the note and the brackets;
+    /// once one did not, none does.
+    fn fits(&mut self) -> bool {
+        if !self.cut && self.out.len() + self.open + SHAPE_ROOM > self.limit {
+            self.cut = true;
+        }
+        !self.cut
     }
-    match node {
-        Node::Object(members) => {
-            out.push('{');
-            for (at, (key, value)) in members.iter().enumerate() {
-                if at > 0 {
-                    out.push(',');
-                }
-                let key = key.as_deref().filter(|key| known_key(key));
-                let _ = write!(out, "\"{}\":", key.unwrap_or("?"));
-                match value {
-                    Node::Str(Some(kind))
-                        if top && key == Some("type") && KNOWN_TYPES.contains(&kind.as_ref()) =>
-                    {
-                        let _ = write!(out, "\"{kind}\"");
+
+    /// `top`: the node is the body, whose `type` may be shown.
+    fn write(&mut self, node: &Node<'_>, top: bool) {
+        match node {
+            Node::Object(members) => {
+                self.out.push('{');
+                self.open += 1;
+                for (at, (key, value)) in members.iter().enumerate() {
+                    let comma = if at > 0 { "," } else { "" };
+                    if !self.fits() {
+                        let _ = write!(self.out, r#"{comma}"...":"{CUT}""#);
+                        break;
                     }
-                    _ => {
-                        if !write_shape(value, false, out, limit) {
-                            return false;
+                    let key = key.as_deref().filter(|key| known_key(key));
+                    let _ = write!(self.out, r#"{comma}"{}":"#, key.unwrap_or("?"));
+                    match value {
+                        Node::Str(Some(text)) if top && key == Some("type") => {
+                            let shown = if shown_value(text) {
+                                text.as_ref()
+                            } else {
+                                "?"
+                            };
+                            let _ = write!(self.out, r#""{shown}""#);
                         }
+                        _ => self.write(value, false),
+                    }
+                    if self.cut {
+                        break;
                     }
                 }
+                self.open -= 1;
+                self.out.push('}');
             }
-            out.push('}');
-        }
-        Node::Array(items) => {
-            out.push('[');
-            for (at, item) in items.iter().enumerate() {
-                if at > 0 {
-                    out.push(',');
+            Node::Array(items) => {
+                self.out.push('[');
+                self.open += 1;
+                for (at, item) in items.iter().enumerate() {
+                    let comma = if at > 0 { "," } else { "" };
+                    if !self.fits() {
+                        let _ = write!(self.out, r#"{comma}"{CUT}""#);
+                        break;
+                    }
+                    self.out.push_str(comma);
+                    self.write(item, false);
+                    if self.cut {
+                        break;
+                    }
                 }
-                if !write_shape(item, false, out, limit) {
-                    return false;
-                }
+                self.open -= 1;
+                self.out.push(']');
             }
-            out.push(']');
+            scalar => {
+                let _ = write!(self.out, r#""{}""#, scalar.kind());
+            }
         }
-        Node::Deep => out.push_str("..."),
-        scalar => out.push_str(scalar.kind()),
     }
-    out.len() <= limit
 }
 
 /// A JSON value as read for the reason and the shape: numbers kept as their text (so
@@ -467,7 +545,7 @@ impl<'a> Node<'a> {
             Self::Str(_) => "string",
             Self::Array(_) => "array",
             Self::Object(_) => "object",
-            Self::Deep => "...",
+            Self::Deep => "nested too deep",
         }
     }
 
@@ -592,26 +670,70 @@ fn find(root: &Node<'_>) -> Option<Mismatch> {
 #[derive(Debug)]
 struct Mismatch {
     /// The path of field names, set by the innermost level that saw the error.
-    path: Option<String>,
+    path: Option<Path>,
     what: What,
+}
+
+/// Where a value is: known field names and indices (`data.statementItem.amount`,
+/// `[1]`). It stops at the first key the SDK does not know or that is not Unicode: such
+/// a key can be data (an account id), and a path that went on past it would name a
+/// place that is not there.
+#[derive(Debug, Clone)]
+struct Path {
+    text: String,
+    open: bool,
+}
+
+impl Path {
+    fn root() -> Self {
+        Self {
+            text: String::new(),
+            open: true,
+        }
+    }
+
+    fn key(&self, key: Option<&str>) -> Self {
+        match key.filter(|key| known_key(key)) {
+            Some(key) if self.open && self.text.is_empty() => Self {
+                text: key.to_owned(),
+                open: true,
+            },
+            Some(key) if self.open => Self {
+                text: format!("{}.{key}", self.text),
+                open: true,
+            },
+            _ => Self {
+                text: self.text.clone(),
+                open: false,
+            },
+        }
+    }
+
+    fn index(&self, at: usize) -> Self {
+        if self.open {
+            Self {
+                text: format!("{}[{at}]", self.text),
+                open: true,
+            }
+        } else {
+            self.clone()
+        }
+    }
 }
 
 #[derive(Debug)]
 enum What {
+    /// `expected` is a JSON type (`an integer`), or `None` when the visitor's
+    /// `expecting` is not one of serde's.
     Type {
-        expected: String,
+        expected: Option<&'static str>,
         got: &'static str,
     },
+    /// The JSON type was right, the value was not.
     Value {
-        expected: String,
         got: &'static str,
     },
-    Length {
-        expected: String,
-    },
-    Variant {
-        expected: String,
-    },
+    Length,
     Field,
     Missing(&'static str),
     Repeated(&'static str),
@@ -628,35 +750,45 @@ impl Mismatch {
     }
 
     /// Sets the path unless a deeper level did.
-    fn at(mut self, path: &str) -> Self {
+    fn at(mut self, path: &Path) -> Self {
         if self.path.is_none() {
-            self.path = Some(path.to_owned());
+            self.path = Some(path.clone());
+        }
+        self
+    }
+
+    /// Says what came was `got` (a fact the visitor could not know).
+    fn got(mut self, got: &'static str) -> Self {
+        if let What::Type { got: old, .. } | What::Value { got: old } = &mut self.what {
+            *old = got;
         }
         self
     }
 
     fn reason(&self) -> String {
-        let path = self.path.as_deref().unwrap_or_default();
-        let field = |name: &str| {
-            if path.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{path}.{name}")
-            }
+        let root = Path::root();
+        let at = self.path.as_ref().unwrap_or(&root);
+        let path = at.text.as_str();
+        // A missing or repeated field is named by the struct, so it is a known name;
+        // it is added only where the path still names real places.
+        let field = |name: &str| match path {
+            _ if !at.open => path.to_owned(),
+            "" => name.to_owned(),
+            _ => format!("{path}.{name}"),
         };
         let path = if path.is_empty() { "body" } else { path };
         let mut reason = match &self.what {
-            What::Type { expected, got } => format!("{path}: expected {expected}, got {got}"),
-            What::Value { expected, got } => {
-                format!("{path}: expected {expected}, got {got} it does not accept")
-            }
-            What::Length { expected } => {
-                format!("{path}: expected {expected}, got an array of another length")
-            }
-            What::Variant { expected } => {
-                format!("{path}: expected {expected}, got another string")
-            }
-            What::Field => format!("{path}: a field it does not accept"),
+            What::Type {
+                expected: Some(expected),
+                got,
+            } => format!("{path}: expected {expected}, got {got}"),
+            What::Type {
+                expected: None,
+                got,
+            } => format!("{path}: got {got}, a JSON type this SDK does not accept here"),
+            What::Value { got } => format!("{path}: {got} this SDK does not accept"),
+            What::Length => format!("{path}: an array of a length this SDK does not accept"),
+            What::Field => format!("{path}: a field this SDK does not accept"),
             What::Missing(name) => format!("{}: missing", field(name)),
             What::Repeated(name) => format!("{}: repeated", field(name)),
             What::OutOfRange => format!("{path}: a number out of range"),
@@ -664,7 +796,7 @@ impl Mismatch {
             What::Deep => format!("{path}: nested deeper than {MAX_DEPTH} levels"),
             What::Other => format!("{path}: a value this SDK does not accept"),
         };
-        // Paths are known field names, `?` and indices: ASCII.
+        // Paths are known field names and indices: ASCII.
         if reason.len() > 2 * MAX_PATH {
             let mut keep = 2 * MAX_PATH;
             while !reason.is_char_boundary(keep) {
@@ -692,33 +824,23 @@ impl de::Error for Mismatch {
 
     fn invalid_type(unexpected: Unexpected<'_>, expected: &dyn Expected) -> Self {
         Self::new(What::Type {
-            expected: expected_text(expected),
+            expected: json_type(expected),
             got: noun(&unexpected),
         })
     }
 
-    fn invalid_value(unexpected: Unexpected<'_>, expected: &dyn Expected) -> Self {
+    fn invalid_value(unexpected: Unexpected<'_>, _expected: &dyn Expected) -> Self {
         Self::new(What::Value {
-            expected: expected_text(expected),
             got: noun(&unexpected),
         })
     }
 
-    fn invalid_length(_len: usize, expected: &dyn Expected) -> Self {
-        Self::new(What::Length {
-            expected: expected_text(expected),
-        })
+    fn invalid_length(_len: usize, _expected: &dyn Expected) -> Self {
+        Self::new(What::Length)
     }
 
-    fn unknown_variant(_variant: &str, expected: &'static [&'static str]) -> Self {
-        let expected = if expected.is_empty() {
-            "no value".to_owned()
-        } else {
-            format!("one of {}", expected.join(", "))
-        };
-        Self::new(What::Variant {
-            expected: clean(expected),
-        })
+    fn unknown_variant(_variant: &str, _expected: &'static [&'static str]) -> Self {
+        Self::new(What::Value { got: "a string" })
     }
 
     fn unknown_field(_field: &str, _expected: &'static [&'static str]) -> Self {
@@ -734,26 +856,24 @@ impl de::Error for Mismatch {
     }
 }
 
-/// What the visitor expected, from its `expecting`, which is written in code. Names of
-/// Rust number types get a word in front.
-fn expected_text(expected: &dyn Expected) -> String {
+/// The JSON type a visitor expects, from serde's own `expecting` texts. Any other text
+/// (`struct StatementItem`, a custom visitor's) is not shown: it names the SDK's types,
+/// not JSON.
+fn json_type(expected: &dyn Expected) -> Option<&'static str> {
     let text = expected.to_string();
-    let text = match text.as_str() {
+    let json = match text.as_str() {
         "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128"
-        | "usize" => format!("an integer ({text})"),
-        "f32" | "f64" => format!("a number ({text})"),
-        _ => text,
+        | "usize" => "an integer",
+        "f32" | "f64" => "a number",
+        "a boolean" => "a boolean",
+        "a string" | "a borrowed string" | "a character" => "a string",
+        "a sequence" => "an array",
+        "a map" => "an object",
+        _ if text.starts_with("struct ") => "an object",
+        _ if text.starts_with("tuple") => "an array",
+        _ => return None,
     };
-    clean(text)
-}
-
-/// Code text only: short printable ASCII, or a fixed phrase.
-fn clean(text: String) -> String {
-    if text.len() <= 100 && text.bytes().all(|b| (b' '..=b'~').contains(&b)) {
-        text
-    } else {
-        "another value".to_owned()
-    }
+    Some(json)
 }
 
 /// The kind of what came, without its value.
@@ -778,27 +898,17 @@ fn noun(unexpected: &Unexpected<'_>) -> &'static str {
     }
 }
 
-/// The path of a member: plain keys by name, others as `?`.
-fn key_path(parent: &str, key: Option<&str>) -> String {
-    let key = key.filter(|key| known_key(key)).unwrap_or("?");
-    if parent.is_empty() {
-        key.to_owned()
-    } else {
-        format!("{parent}.{key}")
-    }
-}
-
 /// Decodes from a [`Node`], with [`Mismatch`] for errors.
 struct De<'n, 'a> {
     node: &'n Node<'a>,
-    path: String,
+    path: Path,
 }
 
 impl<'n, 'a> De<'n, 'a> {
     fn root(node: &'n Node<'a>) -> Self {
         Self {
             node,
-            path: String::new(),
+            path: Path::root(),
         }
     }
 }
@@ -817,6 +927,11 @@ fn number<'de, V: Visitor<'de>>(text: &str, visitor: V) -> Result<V::Value, Mism
         }
     }
     match text.parse::<f64>() {
+        // An integer without a fraction or an exponent that fits no 64-bit type:
+        // `serde_json` hands it over as `f64` too, but the reason says what it is.
+        Ok(number) if number.is_finite() && !float => visitor
+            .visit_f64(number)
+            .map_err(|mismatch: Mismatch| mismatch.got(BIG)),
         Ok(number) if number.is_finite() => visitor.visit_f64(number),
         _ => Err(Mismatch::new(What::OutOfRange)),
     }
@@ -890,7 +1005,7 @@ impl<'n, 'a: 'n> Deserializer<'n> for De<'n, 'a> {
 
 struct Seq<'n, 'a, 'p> {
     items: std::iter::Enumerate<std::slice::Iter<'n, Node<'a>>>,
-    path: &'p str,
+    path: &'p Path,
 }
 
 impl<'n, 'a: 'n> SeqAccess<'n> for Seq<'n, 'a, '_> {
@@ -903,7 +1018,7 @@ impl<'n, 'a: 'n> SeqAccess<'n> for Seq<'n, 'a, '_> {
         let Some((at, node)) = self.items.next() else {
             return Ok(None);
         };
-        let path = format!("{}[{at}]", self.path);
+        let path = self.path.index(at);
         seed.deserialize(De {
             node,
             path: path.clone(),
@@ -916,8 +1031,8 @@ impl<'n, 'a: 'n> SeqAccess<'n> for Seq<'n, 'a, '_> {
 struct Map<'n, 'a, 'p> {
     members: std::slice::Iter<'n, (Option<Cow<'a, str>>, Node<'a>)>,
     /// The value of the key just read, and its path.
-    value: Option<(&'n Node<'a>, String)>,
-    path: &'p str,
+    value: Option<(&'n Node<'a>, Path)>,
+    path: &'p Path,
 }
 
 impl<'n, 'a: 'n> MapAccess<'n> for Map<'n, 'a, '_> {
@@ -930,7 +1045,7 @@ impl<'n, 'a: 'n> MapAccess<'n> for Map<'n, 'a, '_> {
         let Some((key, value)) = self.members.next() else {
             return Ok(None);
         };
-        let path = key_path(self.path, key.as_deref());
+        let path = self.path.key(key.as_deref());
         let Some(key) = key else {
             return Err(Mismatch::new(What::NotUnicode).at(&path));
         };
@@ -957,6 +1072,7 @@ impl<'n, 'a: 'n> MapAccess<'n> for Map<'n, 'a, '_> {
 mod tests {
     use super::*;
     use crate::webhook::WebhookEvent;
+    use monobank_core::report::MAX_ISSUE_URL;
 
     /// A transaction with `fields` in `statementItem` after the required ones, or in
     /// their place where `fields` names them.
@@ -1007,21 +1123,20 @@ mod tests {
     fn the_reason_names_the_path_and_the_kinds() {
         assert_eq!(
             reason(&item(r#""amount":-95000.5"#)),
-            "data.statementItem.amount: expected an integer (i64), got a number with a \
+            "data.statementItem.amount: expected an integer, got a number with a \
              fraction or an exponent"
         );
         assert_eq!(
             reason(&item(r#""amount":"-95000""#)),
-            "data.statementItem.amount: expected an integer (i64), got a string"
+            "data.statementItem.amount: expected an integer, got a string"
         );
         assert_eq!(
             reason(&item(r#""mcc":null"#)),
-            "data.statementItem.mcc: expected an integer (u16), got null"
+            "data.statementItem.mcc: expected an integer, got null"
         );
         assert_eq!(
             reason(&item(r#""mcc":70000"#)),
-            "data.statementItem.mcc: expected an integer (u16), got an integer it does not \
-             accept"
+            "data.statementItem.mcc: an integer this SDK does not accept"
         );
         assert_eq!(
             reason(&item(r#""hold":"no""#)),
@@ -1058,11 +1173,11 @@ mod tests {
         );
         assert_eq!(
             reason(r#"{"type":"Other","data":{"list":[1,{"amount":1e400}]}}"#),
-            "data.?[1].amount: a number out of range"
+            "data: a number out of range"
         );
         assert_eq!(
             reason(r#"{"type":"Other","data":{"UA213223130000026007233566001":1e400}}"#),
-            "data.?: a number out of range"
+            "data: a number out of range"
         );
         assert_eq!(
             reason(r#"{"type":"StatementItem","data":{"account":"\ud800"}}"#),
@@ -1070,8 +1185,17 @@ mod tests {
         );
         assert_eq!(
             reason(&item(r#""currencyCode":"XYZ""#)),
-            "data.statementItem.currencyCode: expected an ISO 4217 currency: a number (980) \
-             or text (\"UAH\", \"980\"), got a string it does not accept"
+            "data.statementItem.currencyCode: a string this SDK does not accept"
+        );
+        // A struct's name is not shown, only the JSON type.
+        assert_eq!(
+            reason(r#"{"type":"StatementItem","data":{"account":"a","statementItem":7}}"#),
+            "data.statementItem: expected an object, got an integer"
+        );
+        assert_eq!(
+            reason(&item(r#""amount":99999999999999999999"#)),
+            "data.statementItem.amount: expected an integer, got a number outside the \
+             64-bit range"
         );
     }
 
@@ -1088,46 +1212,87 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_shape_keeps_keys_and_the_type_only() {
-        let shape = shape_of(item(r#""amount":1.5"#).as_bytes(), MAX_URL).unwrap();
+    /// The shape of `body` within `limit` bytes, checked to be JSON; `None` when the
+    /// body is not JSON.
+    fn shape(body: &[u8], limit: usize) -> Option<String> {
+        let text = body_text(body)?;
+        let root = Node::read(&text, 0)?;
+        let shape = shape_of(&root, limit);
         assert!(
-            shape.starts_with(
-                r#"{"type":"StatementItem","data":{"account":string,"statementItem":{"#
-            )
+            serde_json::from_str::<serde_json::Value>(&shape).is_ok(),
+            "{shape}"
         );
-        assert!(shape.contains(r#""amount":number"#), "{}", shape);
-        assert!(shape.contains(r#""hold":boolean"#), "{}", shape);
-        // The type only when the SDK knows it, and only at the top.
-        let shape = shape_of(
-            br#"{"type":"UA21 3223","data":{"type":"StatementItem"}}"#,
-            MAX_URL,
-        )
-        .unwrap();
-        assert_eq!(shape, r#"{"type":string,"data":{"type":string}}"#);
-        let shape = shape_of(br#"{"type":"CardBlocked","x":[null,true,[],{}]}"#, MAX_URL).unwrap();
-        assert_eq!(shape, r#"{"type":string,"?":[null,boolean,[],{}]}"#);
+        Some(shape)
+    }
+
+    #[test]
+    fn the_shape_is_json_with_the_keys_and_the_type_only() {
+        let full = MAX_ISSUE_URL;
+        let s = shape(item(r#""amount":1.5"#).as_bytes(), full).unwrap();
+        assert!(s.starts_with(
+            r#"{"type":"StatementItem","data":{"account":"string","statementItem":{"#
+        ));
+        assert!(s.contains(r#""amount":"number""#), "{s}");
+        assert!(s.contains(r#""hold":"boolean""#), "{s}");
+        // The type only when it looks like a name, and only at the top.
+        for (value, shown) in [
+            ("CardBlocked", "CardBlocked"),
+            ("card_blocked_2", "card_blocked_2"),
+            ("Item1234", "Item1234"),
+            ("Item12345", "?"),
+            ("1a2b3c4d5e", "?"),
+            ("UA21 3223", "?"),
+            ("Тип", "?"),
+            ("", "?"),
+            (
+                "Abcdefghijklmnopqrstuvwxyz_ABCD1",
+                "Abcdefghijklmnopqrstuvwxyz_ABCD1",
+            ),
+            ("Abcdefghijklmnopqrstuvwxyz_ABCD1E", "?"),
+        ] {
+            let body = format!(r#"{{"type":"{value}","data":{{"type":"StatementItem"}}}}"#);
+            assert_eq!(
+                shape(body.as_bytes(), full).unwrap(),
+                format!(r#"{{"type":"{shown}","data":{{"type":"string"}}}}"#),
+                "{value}"
+            );
+        }
+        let s = shape(br#"{"type":7,"x":[null,true,[],{}]}"#, full).unwrap();
+        assert_eq!(s, r#"{"type":"number","?":["null","boolean",[],{}]}"#);
         // A key that is data, even one of plain letters, is `?`.
-        let shape = shape_of(
+        let s = shape(
             br#"{"type":"StatementItem","data":{"accounts":{"kKGVoZuHWzqVoZuH":{"amount":1}}}}"#,
-            MAX_URL,
+            full,
         )
         .unwrap();
         assert_eq!(
-            shape,
-            r#"{"type":"StatementItem","data":{"?":{"?":{"amount":number}}}}"#
+            s,
+            r#"{"type":"StatementItem","data":{"?":{"?":{"amount":"number"}}}}"#
         );
-        // Deep nesting stops at serde_json's depth.
+        // Deep nesting stops at serde_json's depth (whose reader then refuses the
+        // shape as too deep, so it is checked by hand here).
         let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
-        let shape = shape_of(deep.as_bytes(), MAX_URL).unwrap();
-        assert!(shape.contains("..."));
-        assert!(shape_of(b"nope", MAX_URL).is_none());
+        let root = Node::read(&deep, 0).unwrap();
+        let s = shape_of(&root, full);
+        let inner = format!("{}\"nested too deep\"{}", "[".repeat(128), "]".repeat(128));
+        assert_eq!(s, inner);
+        assert!(shape(b"nope", full).is_none());
+        // Cut, it is still JSON and says so, in an object or in an array.
+        let body = item(r#""hold":1.5"#);
+        for limit in [0, 10, 130, 200, 300] {
+            let s = shape(body.as_bytes(), limit).unwrap();
+            assert!(s.len() <= limit.max(SHAPE_ROOM), "{limit}: {s}");
+            assert!(s.contains(r#""...":"cut to fit the link""#), "{s}");
+        }
+        let s = shape(format!("[{}1]", "1,".repeat(500)).as_bytes(), 300).unwrap();
+        assert!(s.ends_with(r#","cut to fit the link"]"#), "{s}");
+        assert!(s.len() <= 300, "{s}");
     }
 
     #[test]
     fn debug_shows_the_reason_and_the_length_only() {
         let body = item(r#""amount":1.5,"counterName":"Тарас Шевченко""#);
-        let event = UnparsedEvent::new(body.as_bytes());
+        let event = UnparsedEvent::from_body(body.as_bytes());
         let shown = format!("{event:?}");
         assert!(!shown.contains("Тарас"), "{shown}");
         assert!(!shown.contains("kKGVoZuHWzqVoZuH"), "{shown}");
@@ -1221,7 +1386,7 @@ mod tests {
 
     #[test]
     fn the_link_fills_the_issue_form_by_its_field_ids() {
-        let event = UnparsedEvent::new(item(r#""amount":1.5"#).as_bytes());
+        let event = UnparsedEvent::from_body(item(r#""amount":1.5"#).as_bytes());
         let url = event.report().issue_url().to_owned();
         let names: Vec<String> = params(&url).into_iter().map(|(name, _)| name).collect();
         // The ids of `.github/ISSUE_TEMPLATE/undocumented.yml`, the same in Go.
@@ -1232,15 +1397,15 @@ mod tests {
             ]
         );
         assert_eq!(param(&url, "template"), "undocumented.yml");
-        assert_eq!(param(&url, "kind"), "unparsed-event");
-        assert_eq!(param(&url, "where"), "webhook:personal");
+        assert_eq!(param(&url, "kind"), "unparsed");
+        assert_eq!(param(&url, "where"), "webhook:statement");
         assert_eq!(
             param(&url, "title"),
-            "Undocumented behaviour: unparsed-event webhook:personal (data.statementItem.amount)"
+            "Undocumented behaviour: unparsed webhook:statement (data.statementItem.amount)"
         );
         assert_eq!(
             param(&url, "sdk"),
-            concat!("monobank-personal ", env!("CARGO_PKG_VERSION"))
+            concat!("monobank-rs ", env!("CARGO_PKG_VERSION"))
         );
         assert_eq!(
             param(&url, "platform"),
@@ -1248,12 +1413,12 @@ mod tests {
         );
         assert_eq!(
             param(&url, "reason"),
-            "data.statementItem.amount: expected an integer (i64), got a number with a \
+            "data.statementItem.amount: expected an integer, got a number with a \
              fraction or an exponent"
         );
         assert!(
             param(&url, "shape").starts_with(
-                r#"{"type":"StatementItem","data":{"account":string,"statementItem":{"id":string,"#
+                r#"{"type":"StatementItem","data":{"account":"string","statementItem":{"id":"string","#
             ),
             "{url}"
         );
@@ -1263,7 +1428,7 @@ mod tests {
     fn the_report_holds_no_value_from_the_body() {
         let body = private_body();
         assert!(super::super::parse(body.as_bytes()).is_err());
-        let event = UnparsedEvent::new(body.as_bytes());
+        let event = UnparsedEvent::from_body(body.as_bytes());
         let report = event.report();
         assert_private(report.message());
         assert_private(report.issue_url());
@@ -1274,19 +1439,19 @@ mod tests {
         assert_private(event.reason());
         assert_eq!(
             event.reason(),
-            "data.statementItem.amount: expected an integer (i64), got a string"
+            "data.statementItem.amount: expected an integer, got a string"
         );
         // What it does hold: the shape with known keys only.
         assert!(
             param(report.issue_url(), "shape").contains(
-                r#""?":[string,string,{"comment":string,"?":number}],"?":{"?":string},"?":{"?":{"balance":number}}"#
+                r#""?":["string","string",{"comment":"string","?":"number"}],"?":{"?":"string"},"?":{"?":{"balance":"number"}}"#
             ),
             "{}",
             report.issue_url()
         );
         assert!(report.message().starts_with(
             "monobank sent an event this SDK could not read: data.statementItem.amount: \
-             expected an integer (i64), got a string.\nPlease report it so we can fix it \
+             expected an integer, got a string.\nPlease report it so we can fix it \
              (nothing is sent automatically):\nhttps://github.com/OlexiyOdarchuk/monobank-rs/issues/new?template=undocumented.yml&"
         ));
         assert!(report.message().ends_with(report.issue_url()));
@@ -1295,7 +1460,7 @@ mod tests {
     #[test]
     fn a_body_that_is_not_json_is_reported_by_its_length() {
         let body = "IBAN UA213223130000026007233566001, Тарас Шевченко, 95000, За каву";
-        let report = UnparsedEvent::new(body.as_bytes()).report();
+        let report = UnparsedEvent::from_body(body.as_bytes()).report();
         assert_private(report.issue_url());
         assert_private(report.message());
         assert_eq!(
@@ -1304,7 +1469,7 @@ mod tests {
         );
         assert_eq!(
             param(report.issue_url(), "title"),
-            "Undocumented behaviour: unparsed-event webhook:personal (body)"
+            "Undocumented behaviour: unparsed webhook:statement"
         );
         assert!(report.message().contains("the body is not JSON"));
     }
@@ -1319,17 +1484,21 @@ mod tests {
             r#""balance":10050000"#,
             &format!(r#""balance":10050000,"extra":[{}]"#, fields.join(",")),
         );
-        let event = UnparsedEvent::new(body.as_bytes());
+        let event = UnparsedEvent::from_body(body.as_bytes());
         let url = event.report().issue_url().to_owned();
-        assert_eq!(MAX_URL, 6144);
-        assert!(url.len() <= MAX_URL, "{}", url.len());
+        assert_eq!(MAX_ISSUE_URL, 6144);
+        assert!(url.len() <= MAX_ISSUE_URL, "{}", url.len());
         assert!(
-            url.len() > MAX_URL - 100,
+            url.len() > MAX_ISSUE_URL - 600,
             "cut no more than needed: {}",
             url.len()
         );
         let shape = param(&url, "shape");
-        assert!(shape.ends_with("... (cut to fit the link)"), "{shape}");
+        assert!(shape.contains("cut to fit the link"), "{shape}");
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&shape).is_ok(),
+            "{shape}"
+        );
         // The other fields are whole.
         assert_eq!(
             param(&url, "reason"),
@@ -1338,10 +1507,10 @@ mod tests {
         );
         assert_eq!(
             param(&url, "title"),
-            "Undocumented behaviour: unparsed-event webhook:personal (data.statementItem.hold)"
+            "Undocumented behaviour: unparsed webhook:statement (data.statementItem.hold)"
         );
         // A small event is not cut.
-        let url = UnparsedEvent::new(item(r#""amount":1.5"#).as_bytes())
+        let url = UnparsedEvent::from_body(item(r#""amount":1.5"#).as_bytes())
             .report()
             .issue_url()
             .to_owned();
@@ -1350,7 +1519,7 @@ mod tests {
 
     #[test]
     fn a_look_at_any_clone_counts() {
-        let event = UnparsedEvent::new(b"x");
+        let event = UnparsedEvent::from_body(b"x");
         let clone = event.clone();
         assert!(!event.was_seen());
         let _ = format!("{clone:?}");

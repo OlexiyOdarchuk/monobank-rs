@@ -197,16 +197,18 @@
 //! switch the webhook off, for every program on the token. Your handler gets it as
 //! [`WebhookEvent::Unparsed`]: the bank's bytes ([`UnparsedEvent::body`]) and the
 //! reason ([`UnparsedEvent::reason`], such as `data.statementItem.amount: expected an
-//! integer (i64), got a string`). The answer is 200 once the handler succeeds and 500
-//! when it fails, as for any event, and a redelivery of the same body is a duplicate.
+//! integer, got a string`). The answer is 200 once the handler succeeds and 500 when
+//! it fails, as for any event, and a redelivery of the same body is a duplicate.
 //!
 //! Handle it by storing the body and alerting someone, and expect it after the bank
 //! changes its format. [`UnparsedEvent::report`] gives a ready message with a link to a
-//! new issue in the SDK's repository, prefilled with the crate's version, the OS, the
+//! new issue in the SDK's repository, prefilled with the SDK's version, the OS, the
 //! reason and the event's shape (every value replaced by its JSON type, and every key
-//! that is not a field name the SDK reads shown as `?`, so no personal data). Nothing is sent: the issue is made only if you submit it. A handler that
-//! returns `Ok` without looking at the event (a wildcard arm) gets that message logged
-//! at `warn` by [`Receiver::handle`].
+//! that is not a field name the SDK reads shown as `"?"`, so no personal data).
+//! Nothing is sent: the issue is made only if you submit it. A handler that returns
+//! `Ok` without looking at the event (a wildcard arm) gets that message logged at
+//! `warn` by [`Receiver::handle`], once per body. [`UnparsedEvent::from_body`] makes
+//! one for your tests.
 //!
 //! ```
 //! use monobank_personal::webhook::WebhookEvent;

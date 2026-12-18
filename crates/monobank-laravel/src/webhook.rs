@@ -92,7 +92,8 @@
 //! | Status | When |
 //! |---|---|
 //! | 200 | a new event the listeners handled, a repeat of one already handled, or (personal route) a POST with no body, the corporate bank's test of a new URL: the listeners do not run |
-//! | 400 | the body is not the API's event, or not JSON (Laravel parses an `application/json` body before the handler), or multipart |
+//! | 200 | (personal route) a signed body the SDK cannot parse: the listeners get it as `WebhookEvent::Unparsed` |
+//! | 400 | (acquiring, installment) the body is not the API's event; (any route) not JSON while sent as `application/json` (Laravel parses it before the handler), or multipart |
 //! | 401 | no signature, or not the bank's |
 //! | 413 | the body is over 1 MiB |
 //! | 503 | the bank's key could not be fetched, or another delivery of the event is being handled |
