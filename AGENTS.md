@@ -34,6 +34,7 @@ is wrong), and write Rust the Rust way. Never translate Go line by line.
 | `site/` | The documentation site (Starlight; Ukrainian at the root, English under `en/`). `npm ci && npm run build` inside it. |
 | `skills/monobank` | The Agent Skill. `node scripts/check-skill.mjs` checks it against the crates. |
 | `scripts/spec-drift.py` | Downloads monobank's specs into `specs/` (git-ignored) and checks their hashes. |
+| `scripts/laravel-watch.py` | Weekly CI job: opens one issue when `laravel-rust` has a new minor (monobank-laravel follows its minor). Without `--open-issue` it only reports. Tests: `python3 -m unittest scripts/test_laravel_watch.py`. |
 | `scripts/facade-features.py` | Runs the facade's doc tests and `cargo doc` with the defaults, with no features, with each feature alone, with the defaults plus each feature, and with all of them. |
 | `scripts/brand-bare.mjs` | Writes the `*-bare*.svg` variants of the pictures in `assets/brand` (card colour per theme). |
 | `edge/` | The Cloudflare Worker at monobank.ishawyha.dev: the hub page, `/rust/` and `/go/` proxied from GitHub Pages, robots.txt, llms.txt. `cd edge && node --test`; deployed by hand (`edge/README.md`). |

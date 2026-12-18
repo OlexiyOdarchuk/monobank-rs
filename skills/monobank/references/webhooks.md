@@ -73,6 +73,11 @@ Rules, whichever framework you use:
   of a type the SDK does not know yet are not checked. The relay is separate: `relay_accounts`
   decides what is passed on to relay targets, `accounts` what your handler gets. monoКЕП callbacks
   (corporate) carry no account and are not filtered.
+- In a Laravel for Rust app, `monobank-laravel` does the receiving: its routes verify, deduplicate
+  and answer, and a verified event reaches your `#[listener]`; see the guide at
+  <https://monobank.ishawyha.dev/rust/en/guides/laravel/monobank-laravel/>. By hand, the receivers'
+  module docs show the handler: it returns a `laravel::Result` (Laravel's own `IntoResponse` does
+  not take `WebhookError`) and runs the receiver in `laravel::task::spawn`, not `tokio::spawn`.
 - Payments into a jar are for fundraising: a ticket for a donation to a charity event fits.
   Selling goods or services through payments to a jar is not an official use, is regulated by
   the NBU, and should not be done; use acquiring for sales.

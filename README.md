@@ -29,6 +29,11 @@
 повторюють неідемпотентний платіж, обмеження частоти, потоки виписок за довгий період,
 типізовані `Money`, валюти ISO 4217 і категорії MCC.
 
+Для застосунків на [Laravel for Rust](https://laravel.com/rust/docs) є пакет
+[`monobank-laravel`](crates/monobank-laravel): один сервіс-провайдер дає клієнти з `.env`,
+вебхуки банку як події й перевірки під час запуску. Читайте
+[посібник](https://monobank.ishawyha.dev/rust/guides/laravel/monobank-laravel/).
+
 ## Навіщо ще один SDK
 
 API monobank прості, доки не потрапляють у production. Там зʼясовується, що виписка
