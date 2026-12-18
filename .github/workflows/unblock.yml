@@ -7,13 +7,15 @@ on:
   issues:
     types: [closed]
 
-permissions:
-  issues: write
+# The job asks for what it needs; the workflow gets nothing.
+permissions: {}
 
 jobs:
   unblock:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      issues: write
     steps:
       - name: Remove `blocked` where nothing blocks any more
         env:

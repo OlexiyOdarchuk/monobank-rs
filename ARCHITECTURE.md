@@ -1408,6 +1408,10 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   downloads the specs into `specs/` (git-ignored, for reading while working) and compares
   their hashes with `specs/checksums.json` (committed).
 - Licence: MIT OR Apache-2.0; LICENSE-MIT keeps the Go SDK's copyright lines.
+- Workflow security: `zizmor` (`.github/workflows/actions-audit.yml`) audits the workflows and
+  `dependabot.yml` when they change and weekly, and fails on a finding. Every action is pinned
+  to a commit that is on a branch or tag of its repository, with the version in a comment; every
+  checkout sets `persist-credentials: false`.
 
 ## How the work is done
 
