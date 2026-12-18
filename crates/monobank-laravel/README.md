@@ -29,6 +29,8 @@ Application::configure()
 | еквайринг, тестовий токен | `MONOBANK_ACQUIRING_TEST_TOKEN` | `monobank::acquiring::Client` у `Mode::Test` |
 | corp-api | `MONOBANK_BUSINESS_TOKEN` | `monobank::business::Client` |
 | Покупка частинами | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `monobank::installment::Client` |
+| корпоративний (провайдери) | `MONOBANK_CORPORATE_KEY_FILE` | `monobank::corporate::Client` |
+| Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, необов'язкові `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
 
 Жодна змінна не підміняє іншу. Тестовий токен еквайрингу з <https://api.monobank.ua/> це
 ваш особистий токен, і в нього своя змінна, `MONOBANK_ACQUIRING_TEST_TOKEN`: клієнт із неї
@@ -46,6 +48,25 @@ Application::configure()
   запускається.
 - Маршрут вебхука еквайрингу працює з обома клієнтами: ключ вебхука в банку однаковий для
   тестового й робочого режимів.
+
+Корпоративний ключ і сертифікат Open Banking це файли: змінна містить шлях (абсолютний
+або відносно каталогу, у якому працює застосунок), а застосунок читає файл під час
+запуску, не звертаючись до банку.
+
+- `MONOBANK_CORPORATE_KEY_FILE`: приватний ключ компанії secp256k1 у PEM (SEC1 або
+  PKCS#8, не зашифрований). Ідентифікатор ключа (`X-Key-Id`) обчислюється з ключа, тож
+  змінної для нього немає.
+- `MONOBANK_OPENBANKING_CERT_FILE`: ланцюжок сертифікатів QWAC у PEM, перший листовий.
+  `MONOBANK_OPENBANKING_KEY_FILE`: приватний ключ листового сертифіката у PEM, не
+  зашифрований. Задайте обидва або жодного. Токена немає: банк знає застосунок за
+  сертифікатом.
+- `MONOBANK_OPENBANKING_ENVIRONMENT`: `production` (якщо не задано) або `stage`, для
+  тестового сертифіката із сервісу видачі. `MONOBANK_OPENBANKING_ROOT_CERT_FILE`: файл
+  PEM із приватним центром сертифікації, якому теж довіряти, для тестового хоста; робочому
+  він не потрібен. Жодна з двох не є окремим клієнтом: задані без сертифіката й ключа,
+  вони зупиняють запуск.
+- Файл, якого немає, що не читається або не є придатним ключем чи сертифікатом, зупиняє
+  запуск. Повідомлення називає змінну й шлях, але ніколи вміст файлу.
 
 Обробник отримує клієнт за типом:
 
@@ -68,9 +89,10 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
 - Змінна, задана без feature свого API, не зупиняє запуск: у журнал іде попередження з
   назвою змінної й feature.
 - Застосунок не запускається, якщо змінна задана, але порожня (самі пробіли), задано
-  лише одну з пари Покупки частинами, задано обидва токени еквайрингу або
-  `MONOBANK_ACQUIRING_TOKEN` дорівнює `MONOBANK_PERSONAL_TOKEN`. Повідомлення називає
-  змінну й ніколи її значення. Під час запуску пакет не звертається до банку.
+  лише одну з пари Покупки частинами або лише сертифікат чи лише ключ Open Banking,
+  задано обидва токени еквайрингу, середовище Open Banking не `production` і не `stage`
+  або `MONOBANK_ACQUIRING_TOKEN` дорівнює `MONOBANK_PERSONAL_TOKEN`. Повідомлення
+  називає змінну й ніколи її значення. Під час запуску пакет не звертається до банку.
 - Токени зберігаються як `Secret`, тож `Debug` показує `***`.
 
 ## Вебхуки
@@ -185,7 +207,7 @@ pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
 - `PersonalWebhook` не можна поставити в чергу; дві інші події можна.
 
 Feature, по одній на API, жодна не ввімкнена за замовчуванням: `personal`, `acquiring`,
-`business`, `installment`; TLS `rustls` (за замовчуванням) або `native-tls`. Потрібен
+`business`, `installment`, `corporate`, `openbanking`; TLS `rustls` (за замовчуванням) або `native-tls`. Потрібен
 Rust 1.99, як і для `laravel-rust` 0.4.
 
 Версія пакета йде за мінорною версією `laravel-rust`: `monobank-laravel` 0.4.x працює з

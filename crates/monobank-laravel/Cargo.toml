@@ -26,6 +26,8 @@ personal = ["monobank/personal"]
 acquiring = ["monobank/acquiring"]
 installment = ["monobank/installment"]
 business = ["monobank/business"]
+corporate = ["monobank/corporate"]
+openbanking = ["monobank/openbanking"]
 rustls = ["monobank/rustls"]
 native-tls = ["monobank/native-tls"]
 

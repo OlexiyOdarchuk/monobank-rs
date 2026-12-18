@@ -29,6 +29,8 @@ In `.env`, one variable per credential, only for the APIs you use:
 | acquiring, test token | `MONOBANK_ACQUIRING_TEST_TOKEN` | `monobank::acquiring::Client` in `Mode::Test` |
 | corp-api | `MONOBANK_BUSINESS_TOKEN` | `monobank::business::Client` |
 | Покупка частинами (installments) | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `monobank::installment::Client` |
+| corporate (providers) | `MONOBANK_CORPORATE_KEY_FILE` | `monobank::corporate::Client` |
+| Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, optional `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
 
 No variable falls back to another. The acquiring test token from
 <https://api.monobank.ua/> is your personal token, and it has its own variable,
@@ -46,6 +48,23 @@ production.
   is unset) logs a warning at startup, and the app still starts.
 - The acquiring webhook route works with either client: the bank's webhook key is the same
   for test and production.
+
+The corporate key and the Open Banking certificate are files: the variable holds a path
+(absolute, or relative to the directory the app runs in), and the app reads the file when
+it starts, with no call to the bank.
+
+- `MONOBANK_CORPORATE_KEY_FILE`: the company's secp256k1 private key as PEM (SEC1 or
+  PKCS#8, not encrypted). The key id (`X-Key-Id`) is computed from the key, so it has no
+  variable.
+- `MONOBANK_OPENBANKING_CERT_FILE`: the QWAC certificate chain as PEM, the leaf first.
+  `MONOBANK_OPENBANKING_KEY_FILE`: the leaf's private key as PEM, not encrypted. Set both
+  or neither. There is no token: the bank knows the app by its certificate.
+- `MONOBANK_OPENBANKING_ENVIRONMENT`: `production` (when unset) or `stage`, for a test
+  certificate from the desk. `MONOBANK_OPENBANKING_ROOT_CERT_FILE`: a PEM file with a
+  private CA to trust too, for a test host; production needs none. Neither is a client
+  of its own: set without the certificate and key, they stop the start.
+- A file that is missing, unreadable or not a usable key or certificate stops the start.
+  The message names the variable and the path, never the file's content.
 
 A handler takes a client by its type:
 
@@ -68,9 +87,10 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
 - A variable set without its API's feature does not stop the start: the boot logs a
   warning that names the variable and the feature.
 - The app does not start when a variable is set but blank (only spaces), only one of the
-  installment pair is set, both acquiring tokens are set, or `MONOBANK_ACQUIRING_TOKEN`
-  equals `MONOBANK_PERSONAL_TOKEN`. The message names the variable, never its value. The
-  package makes no call to the bank at startup.
+  installment pair or of the Open Banking certificate and key is set, both acquiring
+  tokens are set, the Open Banking environment is neither `production` nor `stage`, or
+  `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`. The message names the
+  variable, never its value. The package makes no call to the bank at startup.
 - Tokens are held as `Secret`, so `Debug` shows `***`.
 
 ## Webhooks
@@ -184,8 +204,8 @@ pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
 - `PersonalWebhook` cannot be queued; the other two can.
 
 Features, one per API, none on by default: `personal`, `acquiring`, `business`,
-`installment`; TLS `rustls` (default) or `native-tls`. Needs Rust 1.99, as
-`laravel-rust` 0.4 does.
+`installment`, `corporate`, `openbanking`; TLS `rustls` (default) or `native-tls`. Needs
+Rust 1.99, as `laravel-rust` 0.4 does.
 
 The package's version follows `laravel-rust`'s minor: `monobank-laravel` 0.4.x works with
 `laravel-rust` 0.4.
