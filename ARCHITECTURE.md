@@ -599,11 +599,18 @@ Rules that make this so:
   `app.singleton(async |app| Ok(monobank::acquiring::Client::new(&config.token)))`
   and `Inject<monobank::acquiring::Client>` in a handler.
 - Receivers take `(&http::HeaderMap, &[u8])`: what every framework gives (Laravel for
-  Rust: `request.headers()` and `request.content()`, the body as sent). No receiver needs
-  a framework type.
+  Rust: `request.headers()` and `request.content().or_abort(400)?`, the body as sent:
+  `content()` is an `Option`, `None` for a multipart body). No receiver needs a framework
+  type.
 - With the `axum` feature, `WebhookError` implements `axum::response::IntoResponse`, so
-  a handler in axum or Laravel for Rust returns it as is; the ready axum `Router` is an
-  extra for plain axum apps.
+  an axum handler returns it as is; the ready axum `Router` is an extra for plain axum
+  apps. Laravel for Rust does not take it: its `IntoResponse` is its own trait
+  (`laravel::http::IntoResponse`) over a fixed list of types, so `Result<_,
+  WebhookError>` is not a valid handler return type there. A Laravel handler returns
+  `laravel::Result<StatusCode>` and maps the error,
+  `receiver.handle(..).await.map_err(|error| laravel::Error::new(error.status(), error))?`:
+  a 4xx is then an expected outcome that Laravel does not report, a 5xx is reported as a
+  failure.
 - Errors implement `std::error::Error + Send + Sync + 'static`, so they pass through
   `anyhow`, `thiserror` wrappers and frameworks' own error types.
 - No tokio runtime is started by the SDK and nothing runs in the background, so it
@@ -612,7 +619,20 @@ Rules that make this so:
   tasks: spawned on the runtime the receiver is called from, bounded, and stopped by
   `shutdown(timeout)` (see the relay under "Per-API notes").
 
-The facade's guide shows each of these with a complete example (#15). `monobank-laravel`
+Written against and checked with `laravel-rust` 0.4.0 (2026-12-16; Rust 1.99): each 0.x
+minor may break these notes, so a new minor is a re-check of them and of
+`monobank-laravel`'s tests (`tests/manual_pattern.rs` runs the by-hand handlers of the
+receivers' docs). Laravel's own rules for a webhook handler, by hand:
+
+- Run the receiver in `laravel::task::spawn`, not `tokio::spawn`: it keeps the app's
+  context (`resolve`, `event::dispatch`, logging).
+- Mount the route in a route file without a group (`routing.routes(..)`: no session, no
+  CSRF check, none of the app's own `api` middleware), or in `routes/api.rs` (served
+  under `/api`, with the `api` middleware). In the `web` group the CSRF check answers
+  the bank 403 (`TokenMismatch`, since 0.3.0), unless the route has
+  `.without_middleware::<PreventRequestForgery>()`.
+
+The facade's guide shows the rules above with complete examples (#15). `monobank-laravel`
 is the ready Laravel for Rust package (`plans/laravel.md`): a `MonobankServiceProvider`
 (every API a feature, none on by default: maintainer, 2026-12-17)
 that reads a `#[derive(Section)]` config from `MONOBANK_*` variables (one per
