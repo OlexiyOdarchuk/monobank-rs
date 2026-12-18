@@ -93,11 +93,70 @@
 //!
 //! # Laravel for Rust
 //!
+//! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.4.0)
+//! runs on axum 0.8, http 1 and tokio 1, as the SDK does. Four things differ from a
+//! plain axum handler:
+//!
+//! - **The handler returns `laravel::Result<StatusCode>`.** Laravel has its own
+//!   `IntoResponse`, which covers a fixed list of axum types, so `Result<_,
+//!   WebhookError>` is not a valid return type (the `axum` feature's `IntoResponse` is
+//!   axum's). Map the error with `laravel::Error::new(error.status(), error)`: a 4xx
+//!   (a forged or malformed delivery) is then an expected outcome that Laravel does not
+//!   report, and a 5xx (key unavailable, handler failed) is reported as a failure.
+//! - **`request.content()` is an `Option`**, `None` for a multipart body, which the bank
+//!   never sends: read the body, as sent, with `request.content().or_abort(400)?`.
+//! - **Run the receiver in `laravel::task::spawn`**, not `tokio::spawn`, which loses the
+//!   app's context (`resolve`, `event::dispatch`, logging). Register the receiver once,
+//!   in `with_services` in `src/app.rs` (`app.instance(receiver)`), and take it in the
+//!   handler as `Inject<Receiver>`.
+//! - **Mount the route where the bank is not turned away.** A route file without a
+//!   group (`routing.routes(..)`: no session, no CSRF check, none of the app's own
+//!   `api` middleware) is the best place; `routes/api.rs` works too (its routes are under
+//!   `/api`, with the `api` middleware). In the `web` group the CSRF check answers the
+//!   bank 403 (`TokenMismatch`, since `laravel-rust` 0.3.0), unless the route has
+//!   `.without_middleware::<PreventRequestForgery>()`.
+//!
 //! The `monobank-laravel` package does all of this: its `webhook::installment_routes`
 //! mounts `POST /webhooks/monobank/installment`, builds a [`Receiver`] from the store's
 //! client (exported there as `InstallmentReceiver`) and dispatches an
-//! `InstallmentCallback` event for each new state. By hand, give the receiver
-//! `request.headers()` and `request.content()`, the body as sent, in a task of its own.
+//! `InstallmentCallback` event for each new state. By hand, not compiled here (it needs
+//! the `laravel` crate; `monobank-laravel`'s `tests/manual_pattern.rs` compiles and runs
+//! this handler, in each of the places above, against `laravel-rust` 0.4.0):
+//!
+//! ```ignore
+//! // src/routes/webhooks.rs, registered with `routing.routes(routes::webhooks::routes)`
+//! use laravel::http::StatusCode;
+//! use laravel::prelude::*;
+//! use monobank_installment::OrderState;
+//! use monobank_installment::webhook::{Receiver, WebhookError};
+//!
+//! pub fn routes(route: &mut Router) {
+//!     // No secret segment: the store's own secret signs the callback.
+//!     route.post("/webhooks/monobank/installment", monobank);
+//! }
+//!
+//! async fn monobank(receiver: Inject<Receiver>, request: Request) -> laravel::Result<StatusCode> {
+//!     let receiver = Receiver::clone(&receiver);
+//!     let headers = request.headers().clone();
+//!     let body = request.content().or_abort(400)?.clone();
+//!     // A task of its own: it finishes even if the bank hangs up and the request is
+//!     // dropped.
+//!     laravel::task::spawn(async move {
+//!         receiver
+//!             .handle(&headers, &body, |state| async move {
+//!                 if state.state == OrderState::Fail {
+//!                     tracing::info!(order = %state.order_id, "monobank: order failed");
+//!                 }
+//!                 Ok::<_, std::convert::Infallible>(())
+//!             })
+//!             .await
+//!     })
+//!     .await
+//!     .map_err(WebhookError::handler)?
+//!     .map_err(|error| laravel::Error::new(error.status(), error))?;
+//!     Ok(StatusCode::OK)
+//! }
+//! ```
 //!
 //! # Other frameworks, and your own receiver
 //!
