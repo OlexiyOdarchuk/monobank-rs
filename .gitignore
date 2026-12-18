@@ -7,3 +7,5 @@
 .env
 # Python bytecode of the scripts.
 __pycache__/
+# Written by the coverage job and by running scripts/coverage-summary.py by hand.
+/coverage.json

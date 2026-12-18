@@ -47,6 +47,9 @@ jobs:
       - name: Run the tests with coverage
         run: cargo llvm-cov --workspace --all-features --locked --no-report
       - name: Per-crate summary
+        # bash with pipefail: if the script crashes, `tee` must not hide it.
+        shell: bash
         run: |
+          set -o pipefail
           cargo llvm-cov report --json --summary-only --ignore-filename-regex "$IGNORE_FILES" --output-path coverage.json
           python3 scripts/coverage-summary.py coverage.json | tee -a "$GITHUB_STEP_SUMMARY"

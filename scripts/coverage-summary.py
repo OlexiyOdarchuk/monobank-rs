@@ -19,8 +19,15 @@ import sys
 from collections import defaultdict
 
 KINDS = ("lines", "functions", "regions")
-CRATE = re.compile(r"/crates/([^/]+)/")
+CRATE = re.compile(r"^crates/([^/]+)/")
 FILES_SHOWN = 20
+# cargo-llvm-cov writes absolute paths. Matching "/crates/" in those would take a checkout
+# that sits under a directory of that name for a crate, so cut the working directory off first.
+ROOT = pathlib.Path.cwd().as_posix() + "/"
+
+
+def relative(filename: str) -> str:
+    return filename.removeprefix(ROOT)
 
 
 def percent(covered: int, count: int) -> str:
@@ -32,7 +39,7 @@ def cell(covered: int, count: int) -> str:
 
 
 def crate_of(filename: str) -> str:
-    m = CRATE.search(filename)
+    m = CRATE.match(relative(filename))
     return m.group(1) if m else "(other)"
 
 
@@ -69,13 +76,12 @@ def main() -> int:
         if missed:
             gaps.append((missed, lines["percent"], f["filename"]))
     gaps.sort(reverse=True)
-    root = pathlib.Path.cwd().as_posix() + "/"
     print("<details><summary>Files with the most uncovered lines</summary>")
     print()
     print("| File | Uncovered lines | Line coverage |")
     print("|---|---|---|")
     for missed, pct, name in gaps[:FILES_SHOWN]:
-        print(f"| `{name.removeprefix(root)}` | {missed} | {pct:.1f}% |")
+        print(f"| `{relative(name)}` | {missed} | {pct:.1f}% |")
     print()
     print("</details>")
     return 0
