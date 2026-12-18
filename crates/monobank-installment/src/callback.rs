@@ -157,6 +157,9 @@ impl Client {
 impl DedupKey for OrderStateInfo {
     /// `order_id|state|order_sub_state`: the whole of what a callback says, so each
     /// change of state is new and a redelivery of the same one is a duplicate.
+    ///
+    /// `None` when `order_id` is empty: such a callback is always new and never
+    /// recorded, so a receiver runs its handler on every delivery of it.
     fn dedup_key(&self) -> Option<Cow<'_, str>> {
         if self.order_id.as_str().is_empty() {
             return None;

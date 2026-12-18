@@ -198,6 +198,12 @@ type RejectionHook = Arc<dyn Fn(&WebhookError) + Send + Sync + 'static>;
 /// be replayed (callbacks carry no one-time token). In production use a persistent
 /// deduper shared by all instances, and make the handler safe to repeat.
 ///
+/// **A callback whose `order_id` is empty is the exception to "once per state".** It
+/// has no dedup key, so it is always new and never recorded: the handler runs on every
+/// delivery of it, a replay included, and a failed handler has nothing to release. The
+/// bank always sends an id, so this is a signed but malformed body; if it matters,
+/// check [`OrderStateInfo::order_id`] in your handler.
+///
 /// Cheap to clone (an [`Arc`] inside); clones share the deduper. `Send + Sync +
 /// 'static`, needs no framework: make one when the app starts and put it into your
 /// framework's state. See the [module docs](self) for axum and Laravel for Rust.
@@ -304,7 +310,8 @@ impl Receiver {
         }
     }
 
-    /// Checks a callback and runs `handler` on its state, once per state: the
+    /// Checks a callback and runs `handler` on its state, once per state (a callback
+    /// with an empty `order_id` is never deduplicated, see [`Receiver`]): the
     /// recommended way to receive.
     ///
     /// `headers` and `body` are those of the bank's POST, the body as it came. Returns

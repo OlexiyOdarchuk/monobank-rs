@@ -136,6 +136,29 @@ async fn the_handler_gets_the_state_the_bank_sent() {
 }
 
 #[tokio::test]
+async fn a_callback_without_an_order_id_is_never_deduplicated() {
+    let receiver = receiver();
+    let nameless =
+        r#"{"order_id":"","state":"IN_PROCESS","order_sub_state":"WAITING_FOR_STORE_CONFIRM"}"#;
+    let headers = signed(nameless);
+    let runs = AtomicUsize::new(0);
+    for _ in 0..3 {
+        receiver
+            .handle(&headers, nameless.as_bytes(), |_| async {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        3,
+        "no key: every delivery runs"
+    );
+}
+
+#[tokio::test]
 async fn forged_and_broken_callbacks_never_reach_the_handler() {
     let receiver = receiver();
     let runs = AtomicUsize::new(0);

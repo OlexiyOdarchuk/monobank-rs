@@ -549,7 +549,9 @@ no I/O and needs no `KeyCache`), no age limit (a callback carries no time), so i
 `receive` returns `Delivery<Pending<OrderStateInfo>>`. The builder has `deduper`,
 `dedup_lease` (1 to 59 s, `build()` checks it), `max_body_bytes` (default 1 MiB, applied by
 `Client::receive_callback_within`, which `receive_callback` calls with the default) and
-`on_rejected`. The dedup key is `OrderStateInfo`'s `order_id|state|order_sub_state`.
+`on_rejected`. The dedup key is `OrderStateInfo`'s `order_id|state|order_sub_state`; a
+callback with an empty `order_id` has none, so it is always new and its handler runs on
+every delivery (as it did in `InstallmentReceiver`; documented on `Receiver`, pinned by a test).
 
 The personal receiver (and corporate's, the same type) can hand the handler only some
 accounts: `ReceiverBuilder::accounts(ids)` (maintainer, 2026-12-17, #96; the same rules as
