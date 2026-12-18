@@ -1019,7 +1019,7 @@ fn bad_filters_are_refused_with_bad_filter() {
         b"[]",
         b"null",
         br#""credit""#,
-        br#"{"directon":"credit"}"#,
+        br#"{"unknown_key":"credit"}"#,
         br#"{"Direction":"credit"}"#,
         br#"{"direction":null}"#,
         br#"{"direction":"in"}"#,
@@ -1076,7 +1076,7 @@ fn bad_filters_are_refused_with_bad_filter() {
     assert!(err.to_string().contains("accounts"), "{err}");
     assert!(!err.to_string().contains("UA21"), "{err}");
     // serde reads with the same rules, repeated keys included.
-    assert!(serde_json::from_str::<Filter>(r#"{"directon":"credit"}"#).is_err());
+    assert!(serde_json::from_str::<Filter>(r#"{"unknown_key":"credit"}"#).is_err());
     assert!(serde_json::from_str::<Filter>(r#"{"hold":true,"hold":false}"#).is_err());
     assert!(serde_json::from_str::<Filter>(r#"{"mcc":[{"a":1,"a":1}]}"#).is_err());
     assert!(serde_json::from_str::<Filter>(r#"{"accounts":[]}"#).is_err());
