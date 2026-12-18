@@ -1225,7 +1225,10 @@ The guides live in a documentation site, `site/` (decisions and reasons: `plans/
 Why the examples are in `crates/monobank/examples/`: they use the same crate as users,
 `cargo clippy --all-targets` and `cargo test` compile them with no CI change, and the
 facade's `[[example]]` entries with `required-features` skip an example whose feature is
-off. Live examples read `MONO_TOKEN` from the environment and print no personal data.
+off. Live examples read `MONO_TOKEN` from the environment and print no personal data, with one
+exception: `statement_csv` writes the descriptions of a statement to stdout, because an export
+is for that. Nothing else leaves it: no token, no account id, no description in stderr or in
+an error message.
 
 `.github/workflows/site.yml` builds the site and runs the checks on pull requests that
 touch the site, the examples, the skill or the code (the site build checks every internal
