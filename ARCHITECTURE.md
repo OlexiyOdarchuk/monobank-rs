@@ -1392,6 +1392,9 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
 
 ## Tooling
 
+- Editors: `.editorconfig` (UTF-8, LF, a final newline, no trailing spaces; 4 spaces for Rust,
+  Python and TOML, 2 elsewhere), as `rustfmt` and the files already have it. Markdown, SVG and
+  the vendored font licences keep their trailing spaces.
 - Rust edition 2024; MSRV the lowest the dependencies allow, checked in CI.
 - Lints for every crate (workspace `[lints]`): `unwrap_used`, `expect_used`,
   `clone_on_ref_ptr` warn; `unsafe_code` forbid; `missing_docs` warn on public items. CI
