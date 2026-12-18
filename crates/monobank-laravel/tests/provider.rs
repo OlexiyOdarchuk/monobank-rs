@@ -7,41 +7,18 @@
     reason = "helpers outside #[test] functions: clippy.toml allows them only inside"
 )]
 
+mod support;
+
+#[cfg(feature = "personal")]
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
-use monobank_laravel::{MonobankConfig, MonobankServiceProvider};
-
-const VARIABLES: [&str; 7] = [
-    "MONOBANK_PERSONAL_TOKEN",
-    "MONOBANK_ACQUIRING_TOKEN",
-    "MONOBANK_BUSINESS_TOKEN",
-    "MONOBANK_INSTALLMENT_STORE_ID",
-    "MONOBANK_INSTALLMENT_SECRET",
-    "MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET",
-    "MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET",
-];
-
-/// A test app with the provider. Every `MONOBANK_*` variable starts unset (`null` reads
-/// as no value), so a developer's own environment does not change the results.
-fn configure() -> ApplicationBuilder {
-    Application::configure()
-        .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs(VARIABLES.map(|name| (name, "null")))
-        .with_providers(|providers| {
-            providers.add(MonobankServiceProvider);
-        })
-}
+use monobank_laravel::MonobankConfig;
+#[cfg(any(feature = "acquiring", feature = "installment"))]
+use support::boot_error;
+use support::configure;
 
 fn create() -> Application {
     configure().create()
-}
-
-#[cfg(any(feature = "acquiring", feature = "installment"))]
-async fn boot_error(app: ApplicationBuilder) -> String {
-    format!(
-        "{:#}",
-        app.create().boot().await.expect_err("booting should fail")
-    )
 }
 
 #[laravel::test(app = create)]
@@ -103,6 +80,121 @@ async fn each_api_gets_its_client_from_its_own_variables() {
     app.resolve::<monobank::business::Client>().await;
     let installment = app.resolve::<monobank::installment::Client>().await;
     assert_eq!(installment.store_id(), "store");
+}
+
+#[cfg(feature = "acquiring")]
+#[laravel::test]
+async fn the_acquiring_token_gives_a_production_client() {
+    let app = configure()
+        .with_env("MONOBANK_ACQUIRING_TOKEN", "merchant-token")
+        .create();
+    app.boot().await.unwrap();
+    let client = app.resolve::<monobank::acquiring::Client>().await;
+    assert_eq!(client.mode(), monobank::acquiring::Mode::Production);
+    assert!(!format!("{:?}", *client).contains("merchant-token"));
+}
+
+#[cfg(feature = "acquiring")]
+#[laravel::test]
+async fn the_acquiring_test_token_gives_a_test_client() {
+    let app = configure()
+        .with_env("MONOBANK_ACQUIRING_TEST_TOKEN", "test-token")
+        .create();
+    app.boot().await.unwrap();
+    let client = app.resolve::<monobank::acquiring::Client>().await;
+    assert_eq!(client.mode(), monobank::acquiring::Mode::Test);
+    let shown = format!("{:?}", *client);
+    assert!(shown.contains("Test"), "{shown}");
+    assert!(!shown.contains("test-token"), "{shown}");
+}
+
+/// The client the container hands out is the guarded one: a call that is known to go
+/// wrong on a test token is refused before anything is sent (this client has the bank's
+/// real address, so a request that was sent would not be a test).
+#[cfg(feature = "acquiring")]
+#[laravel::test]
+async fn the_test_client_refuses_what_a_test_token_cannot_do() {
+    let app = configure()
+        .with_env("MONOBANK_ACQUIRING_TEST_TOKEN", "test-token")
+        .create();
+    let client = app.resolve::<monobank::acquiring::Client>().await;
+    let error = client.split_receivers().await.unwrap_err();
+    assert!(
+        matches!(error, monobank::Error::InvalidRequest(_)),
+        "{error}"
+    );
+    let shown = error.to_string();
+    assert!(shown.contains("refused on a test token"), "{shown}");
+    assert!(!shown.contains("test-token"), "{shown}");
+}
+
+/// A test token is the personal token, so the same value in both is what it is.
+#[cfg(all(feature = "personal", feature = "acquiring"))]
+#[laravel::test]
+async fn a_test_token_equal_to_the_personal_token_is_allowed() {
+    let app = configure()
+        .with_envs([
+            ("MONOBANK_PERSONAL_TOKEN", "the-same-token"),
+            ("MONOBANK_ACQUIRING_TEST_TOKEN", "the-same-token"),
+        ])
+        .create();
+    app.boot().await.unwrap();
+    app.scope(async || {
+        assert!(
+            laravel::resolve::<monobank::personal::Client>()
+                .await
+                .is_ok()
+        );
+        let client = laravel::resolve::<monobank::acquiring::Client>()
+            .await
+            .unwrap();
+        assert_eq!(client.mode(), monobank::acquiring::Mode::Test);
+    })
+    .await;
+}
+
+/// The personal token is never read for acquiring, test or not.
+#[cfg(all(feature = "personal", feature = "acquiring"))]
+#[laravel::test]
+async fn the_personal_token_never_makes_a_test_client() {
+    let app = configure()
+        .with_env("MONOBANK_PERSONAL_TOKEN", "personal-token")
+        .create();
+    app.boot().await.unwrap();
+    app.scope(async || {
+        assert!(
+            laravel::resolve::<monobank::acquiring::Client>()
+                .await
+                .is_err()
+        );
+    })
+    .await;
+}
+
+#[cfg(feature = "acquiring")]
+#[laravel::test]
+async fn both_acquiring_tokens_stop_the_start() {
+    let error = boot_error(configure().with_envs([
+        ("MONOBANK_ACQUIRING_TOKEN", "merchant-token-value"),
+        ("MONOBANK_ACQUIRING_TEST_TOKEN", "test-token-value"),
+    ]))
+    .await;
+    assert!(
+        error.contains("MONOBANK_ACQUIRING_TOKEN and MONOBANK_ACQUIRING_TEST_TOKEN are both set"),
+        "{error}"
+    );
+    assert!(error.contains("set one of them"), "{error}");
+    assert!(!error.contains("-token-value"), "{error}");
+}
+
+#[cfg(feature = "acquiring")]
+#[laravel::test]
+async fn a_blank_test_token_stops_the_start() {
+    let error = boot_error(configure().with_env("MONOBANK_ACQUIRING_TEST_TOKEN", "   ")).await;
+    assert!(
+        error.contains("MONOBANK_ACQUIRING_TEST_TOKEN is set but blank"),
+        "{error}"
+    );
 }
 
 #[cfg(feature = "installment")]

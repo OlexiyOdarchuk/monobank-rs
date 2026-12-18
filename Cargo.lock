@@ -2593,7 +2593,9 @@ dependencies = [
  "p256",
  "serde_json",
  "tracing",
+ "url",
  "wiremock",
+ "zeroize",
 ]
 
 [[package]]
