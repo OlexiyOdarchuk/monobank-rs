@@ -781,8 +781,9 @@ route" error means unmounted.
   JSON with JSON type names as leaves (`{"amount":"number"}`), keys only when they
   are field names the models' derived `Deserialize` asks for (read once by a probe
   deserializer, so no list to keep up; any other key is `"?"`, as a key can be an
-  account id) and the top-level `type` only when it is 1 to 32 of `[A-Za-z0-9_]`
-  with fewer than 5 digits. `handle` logs the report at `warn` when the handler
+  account id) and the top-level `type` only when it is a type the SDK knows
+  (`StatementItem`), as in Go. The title names the path only when it is known names
+  joined by `.` (no positions). `handle` logs the report at `warn` when the handler
   returned `Ok` without looking at the event, once per body in the process (a short
   line after that). Only the bank's current key is accepted, with no grace period for a retired
   one (maintainer, 2026-12-16). A signature that fails while `X-Key-Id` names a key

@@ -51,7 +51,7 @@ const BIG: &str = "a number outside the 64-bit range";
 /// How deep the body is read, as deep as `serde_json` reads (128).
 const MAX_DEPTH: usize = 128;
 
-/// The longest path the reason names; a longer one is cut.
+/// Half the longest reason: a longer one is cut to `2 * MAX_PATH` bytes and `...`.
 const MAX_PATH: usize = 160;
 
 /// A signed webhook event this SDK could not parse: a value of another JSON type than
@@ -130,8 +130,7 @@ impl UnparsedEvent {
     /// (`{"amount":"number"}`). Keys are kept only when they are JSON field names the
     /// SDK's models read (`account`, `statementItem`, `amount`, ...), other keys are
     /// `"?"` (a key can be data, such as an account id). The top-level `type` is kept
-    /// only when it is 1 to 32 ASCII letters, digits or `_` with fewer than 5 digits
-    /// (`StatementItem`), else it is `"?"`. A body that is not JSON is reported by its
+    /// only when it is a type the SDK knows (`StatementItem`), else it is `"?"`. A body that is not JSON is reported by its
     /// length only. The link stays within 6 KiB (6144 bytes), as go-monobank-sdk's
     /// does: a larger shape is cut, still JSON, and ends with a member or an element
     /// that says so.
@@ -174,7 +173,13 @@ impl UnparsedEvent {
         let not_json = format!("(not JSON: {} bytes)", self.body.len());
         // The path part of the reason, for the title; the report leaves out one that
         // is not a path (`body`, `the body is not JSON`).
-        let subject = self.reason.split_once(": ").map_or("", |(path, _)| path);
+        // Only a path of known names goes in the title, as in Go: no positions.
+        let path = self.reason.split_once(": ").map_or("", |(path, _)| path);
+        let subject = if path.split('.').all(known_key) {
+            path
+        } else {
+            ""
+        };
         let write = |limit: usize| {
             root.as_ref()
                 .map(|root| shape_of(root, limit))
@@ -201,10 +206,35 @@ impl UnparsedEvent {
     /// `true` once per body, for up to [`MAX_IGNORED`] bodies, then `false`.
     pub(crate) fn first_ignored(&self) -> bool {
         static IGNORED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-        let ignored = IGNORED.get_or_init(Mutex::default);
+        self.first_in(IGNORED.get_or_init(Mutex::default))
+    }
+
+    /// Remembers this body in `ignored`; `true` if it was not there and there was room.
+    fn first_in(&self, ignored: &Mutex<HashSet<String>>) -> bool {
         // Nothing that holds the lock can panic midway: a poisoned set is still whole.
         let mut ignored = ignored.lock().unwrap_or_else(PoisonError::into_inner);
-        ignored.len() < MAX_IGNORED && ignored.insert(self.digest.clone())
+        !ignored.contains(&self.digest)
+            && ignored.len() < MAX_IGNORED
+            && ignored.insert(self.digest.clone())
+    }
+
+    /// What `Receiver::handle` logs at `warn` when the handler ignored the event: the
+    /// report, with its long link, for the `first` time the body came (the bank
+    /// redelivers and the relay repeats), a short line with the reason after that.
+    pub(crate) fn ignored_line(&self, first: bool) -> String {
+        if first {
+            format!(
+                "{} (the handler returned Ok without looking at WebhookEvent::Unparsed: \
+                 store its body)",
+                self.unseen_report()
+            )
+        } else {
+            format!(
+                "{} (the handler returned Ok without looking at WebhookEvent::Unparsed \
+                 again for this body; its report was logged before: store its body)",
+                self.reason
+            )
+        }
     }
 
     /// Whether the app looked at this event or a clone of it.
@@ -401,15 +431,10 @@ fn shape_of(root: &Node<'_>, limit: usize) -> String {
     shape.out
 }
 
-/// Whether a `type` value may be shown: an identifier such as `StatementItem`, short,
-/// without a run of digits that could be an id or an amount.
-fn shown_value(value: &str) -> bool {
-    (1..=32).contains(&value.len())
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        && value.bytes().filter(u8::is_ascii_digit).count() < 5
-}
+/// The event types whose name the shape shows, as go-monobank-sdk does: any other
+/// `type` value is `"?"`, as an id of letters only (an account id such as
+/// `kKGVoZuHWzqVoZuH`) looks like a name.
+const KNOWN_TYPES: [&str; 1] = [STATEMENT_ITEM];
 
 struct Shape {
     out: String,
@@ -445,7 +470,7 @@ impl Shape {
                     let _ = write!(self.out, r#"{comma}"{}":"#, key.unwrap_or("?"));
                     match value {
                         Node::Str(Some(text)) if top && key == Some("type") => {
-                            let shown = if shown_value(text) {
+                            let shown = if KNOWN_TYPES.contains(&text.as_ref()) {
                                 text.as_ref()
                             } else {
                                 "?"
@@ -1234,21 +1259,14 @@ mod tests {
         ));
         assert!(s.contains(r#""amount":"number""#), "{s}");
         assert!(s.contains(r#""hold":"boolean""#), "{s}");
-        // The type only when it looks like a name, and only at the top.
+        // The type only when the SDK knows it, and only at the top.
         for (value, shown) in [
-            ("CardBlocked", "CardBlocked"),
-            ("card_blocked_2", "card_blocked_2"),
-            ("Item1234", "Item1234"),
-            ("Item12345", "?"),
-            ("1a2b3c4d5e", "?"),
+            ("StatementItem", "StatementItem"),
+            ("CardBlocked", "?"),
+            ("kKGVoZuHWzqVoZuH", "?"),
+            ("statementitem", "?"),
             ("UA21 3223", "?"),
-            ("Тип", "?"),
             ("", "?"),
-            (
-                "Abcdefghijklmnopqrstuvwxyz_ABCD1",
-                "Abcdefghijklmnopqrstuvwxyz_ABCD1",
-            ),
-            ("Abcdefghijklmnopqrstuvwxyz_ABCD1E", "?"),
         ] {
             let body = format!(r#"{{"type":"{value}","data":{{"type":"StatementItem"}}}}"#);
             assert_eq!(
@@ -1515,6 +1533,59 @@ mod tests {
             .issue_url()
             .to_owned();
         assert!(!param(&url, "shape").contains("cut"), "{url}");
+    }
+
+    #[test]
+    fn the_full_report_is_logged_once_per_body_and_1024_bodies_at_most() {
+        let ignored = Mutex::default();
+        let event = UnparsedEvent::from_body(item(r#""amount":1.5"#).as_bytes());
+        assert!(event.first_in(&ignored));
+        assert!(!event.first_in(&ignored), "the same body again");
+        let same = UnparsedEvent::from_body(event.unseen_body());
+        assert!(!same.first_in(&ignored), "another event of the same body");
+        let first = event.ignored_line(true);
+        assert!(first.contains(event.unseen_report().issue_url()), "{first}");
+        let again = event.ignored_line(false);
+        assert!(!again.contains("https://"), "{again}");
+        assert!(again.starts_with(event.unseen_reason()), "{again}");
+        assert!(again.contains("logged before"), "{again}");
+        // Room for 1024 bodies, then nothing new is remembered.
+        for at in 1..MAX_IGNORED {
+            assert!(UnparsedEvent::from_body(format!("{at}x").as_bytes()).first_in(&ignored));
+        }
+        assert_eq!(MAX_IGNORED, 1024);
+        let late = UnparsedEvent::from_body(b"late");
+        assert!(!late.first_in(&ignored));
+        assert!(!late.first_in(&ignored));
+        assert_eq!(ignored.lock().unwrap().len(), MAX_IGNORED);
+        assert!(!event.first_in(&ignored), "an old body is still known");
+    }
+
+    #[test]
+    fn the_title_names_a_path_of_known_names_only() {
+        let title = |body: &str| {
+            param(
+                UnparsedEvent::from_body(body.as_bytes())
+                    .report()
+                    .issue_url(),
+                "title",
+            )
+        };
+        assert_eq!(
+            title(&item(r#""amount":1.5"#)),
+            "Undocumented behaviour: unparsed webhook:statement (data.statementItem.amount)"
+        );
+        // A position stays in the reason, not in the title.
+        let body = r#"{"type":"Other","data":[1e400]}"#;
+        assert_eq!(reason(body), "data[0]: a number out of range");
+        assert_eq!(
+            title(body),
+            "Undocumented behaviour: unparsed webhook:statement"
+        );
+        assert_eq!(
+            title(r#"{"type":"StatementItem","data":7}"#),
+            "Undocumented behaviour: unparsed webhook:statement (data)"
+        );
     }
 
     #[test]

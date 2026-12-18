@@ -435,21 +435,7 @@ impl Receiver {
         };
         pending.handle(handler).await?;
         if let Some(event) = unparsed.filter(|event| !event.was_seen()) {
-            // The bank redelivers and the relay repeats: the report, with its long
-            // link, once per body.
-            if event.first_ignored() {
-                tracing::warn!(
-                    "{} (the handler returned Ok without looking at \
-                     WebhookEvent::Unparsed: store its body)",
-                    event.unseen_report()
-                );
-            } else {
-                tracing::warn!(
-                    reason = event.unseen_reason(),
-                    "the handler returned Ok without looking at WebhookEvent::Unparsed \
-                     again for this body (its report was logged before): store its body"
-                );
-            }
+            tracing::warn!("{}", event.ignored_line(event.first_ignored()));
         }
         Ok(())
     }

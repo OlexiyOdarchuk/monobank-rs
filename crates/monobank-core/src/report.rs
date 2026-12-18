@@ -3,9 +3,10 @@
 //! behaviour" (`.github/ISSUE_TEMPLATE/undocumented.yml`) with its fields filled in.
 //! Nothing is sent: the issue is created only if someone submits that form.
 //!
-//! The crates make the [`Undocumented`] description; it must never hold a value from a
-//! request or an answer (ids, amounts, names, IBANs), because the issue is public. The
-//! personal webhook's `UnparsedEvent::report` is the first user.
+//! The SDK's crates make the description (`Undocumented`, internal); it must never hold
+//! a value from a request or an answer (ids, amounts, names, IBANs), because the issue
+//! is public. Apps get the [`Report`], such as from the personal webhook's
+//! `UnparsedEvent::report`.
 
 use std::fmt::{self, Write as _};
 
@@ -28,10 +29,13 @@ pub const SDK: &str = concat!("monobank-rs ", env!("CARGO_PKG_VERSION"));
 /// `new-field` (#127).
 pub const KIND_UNPARSED: &str = "unparsed";
 
-/// What the SDK saw, described without a value from it. Made with [`Undocumented::new`];
+/// What the SDK saw, described without a value from it. Internal to the SDK's crates
+/// (hidden from the docs, may change in any release): apps get a [`Report`] from them,
+/// such as `UnparsedEvent::report`. Made with [`Undocumented::new`];
 /// more parts may come (the request, the answer), so it cannot be built by its fields.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
+#[doc(hidden)]
 pub struct Undocumented<'a> {
     /// What kind of thing it is, the form's `kind`, such as [`KIND_UNPARSED`].
     pub kind: &'a str,
@@ -51,8 +55,10 @@ pub struct Undocumented<'a> {
     pub shape: Shape<'a>,
 }
 
-/// The form's `shape` field.
+/// The form's `shape` field. Internal, as [`Undocumented`] is.
 #[derive(Clone, Copy)]
+#[non_exhaustive]
+#[doc(hidden)]
 pub enum Shape<'a> {
     /// JSON with a JSON type name as every leaf (`{"amount":"string"}`), written by the
     /// function for at most the given number of bytes. It must stay valid JSON when it
@@ -120,7 +126,9 @@ impl<'a> Undocumented<'a> {
             let cut = if over == 0 {
                 false
             } else if matches!(self.shape, Shape::Json(_)) && budget > 0 {
-                budget = budget.saturating_sub(less);
+                // From what was written, not from the room it had, so the writer runs
+                // a few times only.
+                budget = budget.min(shape.len()).saturating_sub(less);
                 true
             } else {
                 std::iter::once(&mut text)
@@ -141,35 +149,17 @@ impl<'a> Undocumented<'a> {
     }
 }
 
-/// Whether `subject` is a path of the SDK's JSON names, as go-monobank-sdk checks it:
-/// at most 100 bytes of ASCII names (letters, digits, `_`) joined by `.`, each name
-/// maybe followed by array positions (`[1]`). `body` is not one: no field has that name.
+/// Whether `subject` may be shown in the title, as go-monobank-sdk checks it: at
+/// most 100 bytes of ASCII names (letters, digits, `_`) joined by `.`, no array
+/// positions. The caller passes only names the SDK knows (`body` is not one).
+#[doc(hidden)]
 #[must_use]
 pub fn is_path(subject: &str) -> bool {
     subject.len() <= 100
         && subject != "body"
-        && subject.split('.').all(|segment| {
-            let (name, positions) = segment.split_once('[').unwrap_or((segment, ""));
-            let named =
-                !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-            named && (positions.is_empty() || are_positions(positions))
+        && subject.split('.').all(|name| {
+            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         })
-}
-
-/// `1]` or `1][2]`: what follows a name's first `[`.
-fn are_positions(mut rest: &str) -> bool {
-    loop {
-        let Some((digits, after)) = rest.split_once(']') else {
-            return false;
-        };
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return false;
-        }
-        match after.strip_prefix('[') {
-            Some(next) => rest = next,
-            None => return after.is_empty(),
-        }
-    }
 }
 
 /// Makes `text` at least `less` bytes (and at least one) shorter: cut on a char
@@ -435,17 +425,22 @@ mod tests {
 
     #[test]
     fn only_a_path_goes_in_the_title() {
-        for path in [
-            "data",
-            "data.statementItem.amount",
-            "data.list[1].a",
-            "a_b[0][12]",
-        ] {
+        for path in ["data", "data.statementItem.amount", "a_b"] {
             assert!(is_path(path), "{path}");
         }
         let long = "a".repeat(101);
         for other in [
-            "", "body", "data.", ".a", "a[]", "a[x]", "a[1]b", "a[1", "a b", "й", "data.?", "[1]",
+            "",
+            "body",
+            "data.",
+            ".a",
+            "a[]",
+            "a[0]",
+            "data.list[1].a",
+            "a b",
+            "й",
+            "data.?",
+            "[1]",
             &long,
         ] {
             assert!(!is_path(other), "{other}");
