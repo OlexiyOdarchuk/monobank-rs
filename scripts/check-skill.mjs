@@ -35,7 +35,7 @@ const fix = process.argv.includes('--fix');
 /** Names from outside the SDK that the skill may use. Extend when a page needs one. */
 const EXTERNAL_ROOTS = new Set([
   'std', 'core', 'alloc', 'tokio', 'jiff', 'futures_util', 'serde', 'serde_json', 'reqwest',
-  'http', 'axum', 'tracing', 'anyhow', 'thiserror',
+  'http', 'axum', 'tracing', 'anyhow', 'thiserror', 'laravel',
 ]);
 const EXTERNAL_NAMES = new Set([
   // std and the usual libraries

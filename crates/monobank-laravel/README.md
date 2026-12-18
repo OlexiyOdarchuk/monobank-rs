@@ -4,6 +4,8 @@
 
 monobank для [Laravel for Rust](https://laravel.com/rust/docs) (`laravel-rust` 0.4): один
 сервіс-провайдер дає застосунку клієнти monobank, налаштовані з `.env`.
+[Посібник](https://monobank.ishawyha.dev/rust/guides/laravel/monobank-laravel/) на сайті
+документації проводить через це крок за кроком.
 
 ```toml
 [dependencies]

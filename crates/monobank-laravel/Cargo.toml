@@ -53,6 +53,12 @@ p256 = { workspace = true, features = ["pkcs8"] }
 base64 = { workspace = true }
 serde_json = { workspace = true }
 
+# The code of the guide on the documentation site (site/): the site reads its
+# `// region:` blocks, and CI compiles it. A build without the features it needs skips it.
+[[example]]
+name = "guide"
+required-features = ["personal", "acquiring", "installment"]
+
 [package.metadata.docs.rs]
 all-features = true
 

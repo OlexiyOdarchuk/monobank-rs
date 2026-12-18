@@ -89,6 +89,10 @@ export default defineConfig({
           items: [{ autogenerate: { directory: 'guides/acquiring' } }],
         },
         {
+          label: 'Laravel for Rust',
+          items: [{ autogenerate: { directory: 'guides/laravel' } }],
+        },
+        {
           label: 'Для продакшну',
           translations: { en: 'In production' },
           items: [{ autogenerate: { directory: 'solutions' } }],

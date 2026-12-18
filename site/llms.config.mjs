@@ -12,6 +12,7 @@ export default {
   details: [
     `These pages are the documentation of the unofficial SDK ${here.title}, written by its authors. They are not monobank's documentation: the bank's own is at https://api.monobank.ua/docs/ and https://monobank.ua/api-docs/acquiring.`,
     'The API reference of every item is generated from the code and lives on docs.rs. An Agent Skill with the same rules is in the repository, in skills/monobank.',
+    'For apps on Laravel for Rust there is the monobank-laravel package (a service provider: clients from .env, webhooks as events, startup checks); its guide is among the pages below.',
   ],
   optionalLinks: [
     {
