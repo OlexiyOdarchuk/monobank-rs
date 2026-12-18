@@ -36,9 +36,12 @@ token. Developers report that it is about twice as long as a production acquirin
 
 To check that the token works, run the two live tests that use it. They read the merchant
 details and the bank's public key, then create one invoice of 1 UAH, read it back and
-remove it unpaid. Run them from a clone of the repository:
+remove it unpaid. Run them from a clone of the repository (skip the first two lines if you
+already have one):
 
 ```sh
+git clone https://github.com/OlexiyOdarchuk/monobank-rs
+cd monobank-rs
 MONO_ACQUIRING_TEST_TOKEN=... cargo test -p monobank-acquiring --all-features \
     --test live -- --ignored live_merchant_details_and_pubkey live_invoice_create_status_remove
 ```
@@ -107,7 +110,7 @@ gets its steps when #14 lands.
 Until then nothing in the SDK signs a test webhook for you. The only signed webhooks are
 the bank's: the `Receiver` fetches the bank's key with the client, and the bank POSTs to
 the `webHookUrl` of an invoice, an `https` address that it can reach. The receiver is in
-[`monobank::acquiring::webhook`](https://docs.rs/monobank/latest/monobank/acquiring/).
+[`monobank::acquiring::webhook`](https://docs.rs/monobank/latest/monobank/acquiring/webhook/index.html).
 
 ## Split payments
 
@@ -120,8 +123,9 @@ receiver it is paid out to.
 report that split mode cannot be switched off on a test token: after one split invoice, or
 one call of `split-receiver/list`, every later invoice of the token needs `basketOrder`
 (a basket), and a new test token does not reset it. The bank documents nothing about it
-and has not confirmed it, but the effect is permanent, so a warning in the log would be
-too little. A client built with `Mode::Test` refuses, before sending anything:
+and has not confirmed it. If the reports are right, the effect is permanent, so a warning
+in the log would be too little. A client built with `Mode::Test` refuses, before sending
+anything:
 
 - `split_receivers` and `split_receiver`;
 - `create_invoice`, `payment_direct` and `wallet_payment` when a line of the basket has a
@@ -130,20 +134,26 @@ too little. A client built with `Mode::Test` refuses, before sending anything:
 `sync_payment` is not on the list: its request has no basket, so it cannot name a split
 receiver. A production client refuses nothing.
 
-**How to test it anyway**, with the bank: use a test token that you can live without, and
-say so in the builder with `allow_split_on_test_token()`. The order of the builder calls
-does not matter.
+**How to test it anyway**, with the bank: say in the builder that you accept the risk, with
+`allow_split_on_test_token()`. The order of the builder calls does not matter. A second
+token does not keep the risk away from your real setup: the reports say that a new test
+token does not undo it. What you may lose is the test mode of that bank account, that is,
+test invoices that need no basket. Do it only if you can live with that.
 
 <Example example="monobank/acquiring_split_live#client" />
 
-The runnable example does this. Run it from a clone of the repository:
+The runnable example does this. Run it from a clone of the repository (skip the first two
+lines if you already have one):
 
 ```sh
+git clone https://github.com/OlexiyOdarchuk/monobank-rs
+cd monobank-rs
 MONO_ACQUIRING_TEST_TOKEN=... MONO_ALLOW_SPLIT=yes-switch-split-on-for-good \
     cargo run -p monobank --features acquiring --example acquiring_split_live
 ```
 
-**This switches split mode on for the token for good.** That is why it runs only with
+**If the reports are right, this switches split mode on for the token for good.** That is
+why it runs only with
 `MONO_ALLOW_SPLIT` set to exactly `yes-switch-split-on-for-good`. Without it the example
 says what it would do and exits with an error, and it does not read the token. The token
 must have split receivers registered with the bank: with none, the example only says so.
@@ -159,8 +169,9 @@ Without the bank: a mock that answers `split-receiver/list` and accepts an invoi
 split lines, plus a signed webhook, is planned in `monobank-testkit` (#14, see
 [Webhooks locally](#webhooks-locally)). It is not there yet.
 
-It is not known whether `split-receiver/get-by-id` or `submerchant/list` switch split mode
-on as well, so the SDK refuses `split_receiver` too.
+`split_receiver` (`split-receiver/get-by-id`) is refused too, because nobody has checked
+whether it switches split mode on. `Client::submerchants` (`submerchant/list`) is not
+refused; nobody has checked that call either.
 
 ## Receipts
 
@@ -175,9 +186,12 @@ release removes the refusal.
 **How to test it anyway:** with a production token, in a live test that pays 1 UAH and
 refunds it. `live_receipt` creates an invoice of 1 UAH and prints the payment page. You pay
 it within 5 minutes with a real card, and the test then asks for the receipt and refunds
-the payment. An invoice that nobody paid is removed. Run it from a clone of the repository:
+the payment. An invoice that nobody paid is removed. Run it from a clone of the repository
+(skip the first two lines if you already have one):
 
 ```sh
+git clone https://github.com/OlexiyOdarchuk/monobank-rs
+cd monobank-rs
 MONO_ACQUIRING_TOKEN=... MONO_ALLOW_REFUND=yes-refund-real-money \
     cargo test -p monobank-acquiring --all-features --test live -- --ignored live_receipt
 ```
