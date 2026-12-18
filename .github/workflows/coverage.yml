@@ -1,0 +1,55 @@
+name: Coverage
+
+# What the tests of the workspace run, per crate, in the job summary of every pull request
+# and push to main (cargo-llvm-cov). Every endpoint must have a test (AGENTS.md); this shows
+# what is left untested, so a review can ask for the missing case.
+#
+# Not a required check and no minimum percentage yet. It needs no secret and no outside
+# service, so it runs the same for pull requests from forks. Doc examples are not counted
+# (cargo-llvm-cov measures them only on nightly).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request cancels the run in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Modules named tests.rs hold unit tests, which are always covered and would only make
+  # the numbers look better.
+  IGNORE_FILES: '(^|/)tests\.rs$'
+
+jobs:
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: llvm-tools
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-llvm-cov
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The tests run once; the reports are cut from the same data.
+      - name: Run the tests with coverage
+        run: cargo llvm-cov --workspace --all-features --locked --no-report
+      - name: Per-crate summary
+        # bash with pipefail: if the script crashes, `tee` must not hide it.
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo llvm-cov report --json --summary-only --ignore-filename-regex "$IGNORE_FILES" --output-path coverage.json
+          python3 scripts/coverage-summary.py coverage.json | tee -a "$GITHUB_STEP_SUMMARY"
