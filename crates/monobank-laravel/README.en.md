@@ -227,6 +227,10 @@ laravel monobank:webhook https://shop.example.com/hooks/mono  # a URL of your ow
   there is no personal client (`MONOBANK_PERSONAL_TOKEN`) or, without `url`, the route is
   not mounted. When the bank refuses (for example because the URL did not answer its
   `GET` with 200), the command shows the bank's reason and exits with status 1.
+- Prefer the form without `url`: a URL that holds the secret, given as an argument, ends
+  up in the shell's history and in the process list (`ps`). The URL the command builds
+  must be `https` (the bank takes only those), so set `APP_URL` to the app's public
+  `https` address; otherwise the command names `APP_URL` in its message and sends nothing.
 - It prints only the address's origin (`https://shop.example.com`), never the path, which
   holds the secret; the path is also removed from the bank's messages.
 - The bank calls the URL with a `GET` before it accepts it, so the app must be running at
