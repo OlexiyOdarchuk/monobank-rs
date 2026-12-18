@@ -661,7 +661,12 @@ listener's error or panic answers 500 and releases the delivery for the redelive
 fails for a mounted route (at any path, one or more) whose receiver cannot be built or
 whose event has no listener (the deliveries would be confirmed and lost). laravel-rust 0.4
 gives a provider no route table, so "mounted" is read from `url::route`: only its "no
-route" error means unmounted.
+route" error means unmounted. With the `personal` feature the provider also registers
+the command `monobank:webhook [url]` (`app.discover`): it calls `set_webhook` of the
+personal client with `url`, or with `APP_URL` plus `personal_path` of the mounted route
+(or the path of a handler the app mounted itself). It fails with exit status 1, sending
+nothing, when the client or the route is missing, and prints only the origin of the
+address: the path holds the secret, and is removed from the bank's own messages too.
 
 ### Security rules
 

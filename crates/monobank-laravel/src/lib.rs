@@ -93,6 +93,20 @@
 //! `#[listener]`; see [`webhook`] for the routes, the path secret, the answers and the
 //! startup checks.
 //!
+//! # Command
+//!
+//! With the `personal` feature the package adds `monobank:webhook [url]`, which registers
+//! the personal webhook with monobank (`set_webhook`) from the app itself. Without a
+//! `url` it builds the address from `APP_URL` and the personal webhook route the app
+//! mounted, with its path secret. It fails, sending nothing, when there is no personal
+//! client or the route is not mounted, and says what is missing. It prints only the
+//! address's origin, never the path, which holds the secret.
+//!
+//! ```sh
+//! laravel monobank:webhook
+//! laravel monobank:webhook https://shop.example.com/hooks/monobank
+//! ```
+//!
 //! # Features
 //!
 //! | Feature | Gives |
@@ -108,6 +122,8 @@
 //! The types are the `monobank` crate's, re-exported here as [`monobank`]: an app may
 //! depend on `monobank` itself too, as long as both resolve to the same version.
 
+#[cfg(feature = "personal")]
+mod command;
 mod config;
 mod events;
 mod files;
