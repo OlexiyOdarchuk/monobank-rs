@@ -8,13 +8,10 @@
     clippy::expect_used,
     reason = "helpers outside #[test] functions: clippy.toml allows them only inside"
 )]
-#![allow(
-    dead_code,
-    reason = "each test file uses part of what is here"
-)]
+#![allow(dead_code, reason = "each test file uses part of what is here")]
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
@@ -50,13 +47,27 @@ pub(crate) fn configure() -> ApplicationBuilder {
         })
 }
 
-/// A file of `content` named `name` in a directory of the test's own, and its path.
-pub(crate) fn write(test: &str, name: &str, content: &str) -> String {
+/// The directory of a test's own files. It lives in the target directory, and is created
+/// when it is asked for.
+pub(crate) fn dir(test: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("monobank-laravel")
         .join(test);
     fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(name);
+    dir
+}
+
+/// A file of `content` named `name` in a directory of the test's own, and its path.
+pub(crate) fn write(test: &str, name: &str, content: &str) -> String {
+    write_bytes(test, name, content.as_bytes())
+}
+
+/// The same for bytes that need not be text.
+pub(crate) fn write_bytes(test: &str, name: &str, content: &[u8]) -> String {
+    let path = dir(test).join(name);
+    // A file a test made unreadable on an earlier run cannot be overwritten, but it can
+    // be removed.
+    let _ = fs::remove_file(&path);
     fs::write(&path, content).unwrap();
     path.to_str().unwrap().to_owned()
 }

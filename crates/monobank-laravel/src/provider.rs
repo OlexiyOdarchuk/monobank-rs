@@ -190,12 +190,17 @@ fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
     }
 
     // The files are read when the client is first asked for, which the boot does for
-    // each one that is set, so a wrong file stops the start (`check_files`).
+    // each one that is set, so a wrong file stops the start (`check_files`). A relative
+    // path is relative to the app's base path, as laravel-rust reads its own files, and
+    // not to the directory the process happens to run in; an absolute one stays as it is.
+    #[cfg(any(feature = "corporate", feature = "openbanking"))]
+    let base = app.config().app.base_path.clone();
     #[cfg(feature = "corporate")]
     if let Some(path) = config
         .corporate_key_file
-        .clone()
+        .as_deref()
         .filter(|path| usable(Some(path)))
+        .map(|path| base.join(path))
     {
         app.singleton(move |_: Container| {
             ready(crate::files::corporate_client(&path).map_err(laravel::Error::msg))
@@ -206,12 +211,14 @@ fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
     if let (Some(cert), Some(key)) = (
         config
             .openbanking_cert_file
-            .clone()
-            .filter(|path| usable(Some(path))),
+            .as_deref()
+            .filter(|path| usable(Some(path)))
+            .map(|path| base.join(path)),
         config
             .openbanking_key_file
-            .clone()
-            .filter(|path| usable(Some(path))),
+            .as_deref()
+            .filter(|path| usable(Some(path)))
+            .map(|path| base.join(path)),
     ) {
         let files = crate::files::OpenBankingFiles {
             cert,
@@ -219,8 +226,9 @@ fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
             environment: config.openbanking_environment.clone(),
             root: config
                 .openbanking_root_cert_file
-                .clone()
-                .filter(|path| usable(Some(path))),
+                .as_deref()
+                .filter(|path| usable(Some(path)))
+                .map(|path| base.join(path)),
         };
         app.singleton(move |_: Container| {
             ready(crate::files::openbanking_client(&files).map_err(laravel::Error::msg))
@@ -244,9 +252,13 @@ fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
     }
 }
 
-/// Asks for each client that is made from files, so a file that is missing or not a
-/// usable key or certificate stops the start. A client the app registered itself in
-/// `with_services` replaces ours, and then there is nothing of ours to check.
+/// Resolves each client that is made from files. Resolving runs its factory, which reads
+/// the files, and the container keeps the client, so the files are read once. A file that
+/// is missing or not a usable key or certificate then stops the start.
+///
+/// A client of the same type that the app registers in `with_services` replaces ours:
+/// the app's factory is the one that runs, our files are not read, and a wrong path in
+/// `.env` goes unnoticed. That is the app's choice, as the variable is unused then.
 #[cfg_attr(
     not(any(feature = "corporate", feature = "openbanking")),
     expect(clippy::unused_async, reason = "awaits only with these APIs")

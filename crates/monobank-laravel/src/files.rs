@@ -4,39 +4,55 @@
 //! a wrong file stops the app's start. Every error names the variable and the path,
 //! which the user typed, and says why; none quotes a byte of the file: the SDK's errors
 //! for a key or a certificate never do either.
+//!
+//! A relative path is relative to the app's base path (`APP_BASE_PATH`, the directory
+//! the app starts from), as laravel-rust reads its own files; the provider joins it
+//! before it gets here, so these functions take the path to open.
 
 #[cfg(any(feature = "corporate", feature = "openbanking"))]
-use std::io;
-
-/// Reads a file the variable points to, and says which variable and path when it
-/// cannot.
+use std::path::Path;
 #[cfg(feature = "openbanking")]
-fn read(variable: &str, path: &str) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|error| unreadable(variable, path, &error))
-}
+use std::path::PathBuf;
 
-/// Only the kind of error goes into the message (`entity not found`, `permission
-/// denied`), never the file's content.
 #[cfg(any(feature = "corporate", feature = "openbanking"))]
-fn unreadable(variable: &str, path: &str, error: &io::Error) -> String {
-    format!(
-        "{variable}: cannot read the file `{path}` ({})",
-        error.kind()
-    )
+use zeroize::Zeroizing;
+
+/// Reads a PEM file the variable points to, and says which variable and path when it
+/// cannot. The buffer the bytes come in is wiped when it is dropped, and so is the text.
+#[cfg(any(feature = "corporate", feature = "openbanking"))]
+fn read_pem(variable: &str, path: &Path) -> Result<Zeroizing<String>, String> {
+    let bytes = Zeroizing::new(std::fs::read(path).map_err(|error| {
+        // Only the kind of error goes into the message (`entity not found`,
+        // `permission denied`), never the file's content.
+        format!(
+            "{variable}: cannot read the file `{}` ({})",
+            path.display(),
+            error.kind()
+        )
+    })?);
+    match std::str::from_utf8(&bytes) {
+        Ok(text) => Ok(Zeroizing::new(text.to_owned())),
+        // The error holds the offset of the bad byte, which says nothing worth showing.
+        Err(_) => Err(format!(
+            "{variable}: the file `{}` is not valid UTF-8 PEM",
+            path.display()
+        )),
+    }
 }
 
 /// The company's key from `path`, and the client that signs with it.
 #[cfg(feature = "corporate")]
-pub(crate) fn corporate_client(path: &str) -> Result<monobank::corporate::Client, String> {
+pub(crate) fn corporate_client(path: &Path) -> Result<monobank::corporate::Client, String> {
     use crate::config::CORPORATE_KEY_FILE;
-    use monobank::corporate::{Client, CorporateKey, KeyError};
+    use monobank::corporate::{Client, CorporateKey};
 
-    let key = CorporateKey::from_pem_file(path).map_err(|error| match error {
-        KeyError::Io(error) => unreadable(CORPORATE_KEY_FILE, path, &error),
-        // `KeyError` never holds key material, so its text is safe to show.
-        other => {
-            format!("{CORPORATE_KEY_FILE}: the file `{path}` does not hold a usable key: {other}")
-        }
+    let pem = read_pem(CORPORATE_KEY_FILE, path)?;
+    // `KeyError` never holds key material, so its text is safe to show.
+    let key = CorporateKey::from_pem(&pem).map_err(|error| {
+        format!(
+            "{CORPORATE_KEY_FILE}: the file `{}` does not hold a usable key: {error}",
+            path.display()
+        )
     })?;
     Ok(Client::new(key))
 }
@@ -45,11 +61,11 @@ pub(crate) fn corporate_client(path: &str) -> Result<monobank::corporate::Client
 #[cfg(feature = "openbanking")]
 #[derive(Clone, Debug)]
 pub(crate) struct OpenBankingFiles {
-    pub(crate) cert: String,
-    pub(crate) key: String,
+    pub(crate) cert: PathBuf,
+    pub(crate) key: PathBuf,
     /// `production` or `stage`; `None` is production. Checked by the config.
     pub(crate) environment: Option<String>,
-    pub(crate) root: Option<String>,
+    pub(crate) root: Option<PathBuf>,
 }
 
 /// The Open Banking client with the certificate and key of `files`, for its environment.
@@ -75,32 +91,38 @@ pub(crate) fn openbanking_client(
             ));
         }
     };
-    let cert = read(OPENBANKING_CERT_FILE, &files.cert)?;
-    // Straight into a `Secret`, so the key's text is never held in a plain `String`
-    // that something might print.
-    let key = Secret::from(read(OPENBANKING_KEY_FILE, &files.key)?);
-    let builder = || Client::builder(environment).identity(cert.clone(), key.clone());
+    // Everything is read before anything is built, so the client is built once and the
+    // key is copied once, into the `Secret` the client keeps.
+    let cert = read_pem(OPENBANKING_CERT_FILE, &files.cert)?;
+    let key = read_pem(OPENBANKING_KEY_FILE, &files.key)?;
+    let root = files
+        .root
+        .as_deref()
+        .map(|path| read_pem(OPENBANKING_ROOT_CERT_FILE, path))
+        .transpose()?;
 
-    // Built once without the root, so a certificate or key that does not parse is not
-    // blamed on the root's variable.
-    let client = builder().build().map_err(|error| {
-        format!(
-            "{OPENBANKING_CERT_FILE} and {OPENBANKING_KEY_FILE}: the files `{}` and `{}` \
-             do not hold a usable certificate and key: {error}",
-            files.cert, files.key
-        )
-    })?;
-    let Some(root) = files.root.as_deref() else {
-        return Ok(client);
-    };
-    let root_pem = read(OPENBANKING_ROOT_CERT_FILE, root)?;
-    builder()
-        .root_certificate(root_pem)
+    let mut builder = Client::builder(environment)
+        .identity(String::clone(&cert), Secret::from(String::clone(&key)));
+    if let Some(root) = &root {
+        builder = builder.root_certificate(String::clone(root));
+    }
+    builder
         .build()
-        .map_err(|error| {
-            format!(
-                "{OPENBANKING_ROOT_CERT_FILE}: the file `{root}` does not hold a usable \
-             certificate: {error}"
-            )
+        .map_err(|error| match files.root.as_deref() {
+            // The SDK's text says which of them it could not read.
+            Some(root) => format!(
+                "{OPENBANKING_CERT_FILE}, {OPENBANKING_KEY_FILE} and {OPENBANKING_ROOT_CERT_FILE}: \
+             the files `{}`, `{}` and `{}` do not hold a usable certificate, key and root \
+             certificate: {error}",
+                files.cert.display(),
+                files.key.display(),
+                root.display()
+            ),
+            None => format!(
+                "{OPENBANKING_CERT_FILE} and {OPENBANKING_KEY_FILE}: the files `{}` and `{}` \
+             do not hold a usable certificate and key: {error}",
+                files.cert.display(),
+                files.key.display()
+            ),
         })
 }

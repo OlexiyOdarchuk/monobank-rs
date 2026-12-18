@@ -112,8 +112,12 @@ that is missing, unreadable or not a usable key or certificate stops the start w
 message naming the variable (and the path) and never quoting the file. Setting
 `MONOBANK_OPENBANKING_ENVIRONMENT` or `MONOBANK_OPENBANKING_ROOT_CERT_FILE` without the
 certificate and key is a half of a config and stops the start like a lone certificate
-does; the environment is exactly `production` or `stage`. A client the app registers
-itself in `with_services` replaces ours, and its files are not read.
+does; the environment is exactly `production` or `stage`. A relative path is relative to
+the app's base path (`app.config().app.base_path`, as laravel-rust reads its own files),
+not to the working directory; an absolute one stays. The files are read as UTF-8 into
+buffers that are wiped (`zeroize`), and the Open Banking client is built once from the
+certificate, key and root certificate together. A client the app registers itself in
+`with_services` replaces ours, and its files are not read.
 
 ## 2. Packaging
 

@@ -2594,6 +2594,7 @@ dependencies = [
  "serde_json",
  "tracing",
  "wiremock",
+ "zeroize",
 ]
 
 [[package]]

@@ -9,10 +9,13 @@
 
 mod support;
 
+#[cfg(feature = "personal")]
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
 use monobank_laravel::MonobankConfig;
-use support::{boot_error, configure};
+#[cfg(any(feature = "acquiring", feature = "installment"))]
+use support::boot_error;
+use support::configure;
 
 fn create() -> Application {
     configure().create()
