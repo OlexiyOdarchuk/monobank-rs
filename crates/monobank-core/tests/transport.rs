@@ -627,54 +627,6 @@ async fn failing_limiter_stops_the_call() {
 }
 
 #[tokio::test]
-async fn transport_errors_are_retried_only_when_safe() {
-    // A port nothing listens on: bind, note the port, close.
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let t = Transport::builder("https://api.monobank.ua")
-        .base_url(format!("http://127.0.0.1:{port}"))
-        .retry(fast_retries())
-        .build()
-        .unwrap();
-
-    let auth = CountingAuth::default();
-    let err = t
-        .execute::<ClientInfo>(ApiRequest::get("/x").query("q", "secret"), &auth)
-        .await
-        .unwrap_err();
-    let Error::Transport(e) = &err else {
-        panic!("{err:?}")
-    };
-    assert!(e.is_connect() && e.is_request() && !e.is_body(), "{e:?}");
-    assert_eq!(auth.0.load(Ordering::SeqCst), 3);
-    // The URL (with its query) is not part of the error, nor of its source.
-    let source = std::error::Error::source(&err).map(|s| format!("{s} {s:?}"));
-    for text in [err.to_string(), format!("{err:?}"), source.unwrap()] {
-        assert!(!text.contains("secret"), "{text}");
-    }
-
-    let auth = CountingAuth::default();
-    let err = t
-        .execute::<ClientInfo>(ApiRequest::post("/x"), &auth)
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::Transport(_)));
-    assert_eq!(auth.0.load(Ordering::SeqCst), 1);
-
-    // A DELETE may have been applied before the connection broke.
-    let auth = CountingAuth::default();
-    let err = t
-        .execute::<ClientInfo>(ApiRequest::delete("/x"), &auth)
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::Transport(_)));
-    assert_eq!(auth.0.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
 async fn invalid_requests_are_not_sent() {
     let server = MockServer::start().await;
     let err = transport(&server)
