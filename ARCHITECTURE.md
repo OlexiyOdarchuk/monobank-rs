@@ -755,8 +755,30 @@ route" error means unmounted.
   data>`, so replays of future types are not processed again (none without data or
   with an empty part). Order: body limit (413), `X-Sign` present and well-formed
   (401, before any key fetch), the key named by `X-Key-Id` through `KeyCache` (waited
-  for at most 3 s, `key_timeout`; then 503), the signature (401), the body (400), the
-  deduper. Only the bank's current key is accepted, with no grace period for a retired
+  for at most 3 s, `key_timeout`; then 503), the signature (401), the body, the age
+  check, `accounts`, the deduper. A signed body the typed parse refuses is not 400
+  (the bank would bring it back twice and then switch the webhook off, maintainer
+  2026-12-17, #109): it goes on as `WebhookEvent::Unparsed` (`webhook/unparsed.rs`)
+  with the raw bytes and a reason, its time and account read from the body as the
+  relay reads them, its dedup key `body|<hex SHA-256 of the body>`; the handler's
+  error is 500, as for any event. With `accounts`, an unparsed body whose
+  `data.account` the relay's reader reads and that is not in the list is
+  `OtherAccount`; one whose account cannot be read reaches the handler (maintainer,
+  2026-12-18, as in go-monobank-sdk: nothing tells whose it is, and leaving it out
+  would lose it). The reason and `UnparsedEvent::report()` (a message and a link to
+  the issue form `.github/ISSUE_TEMPLATE/undocumented.yml`, "Undocumented API
+  behaviour", built by `monobank_core::report` for every kind of undocumented
+  behaviour (#127): fields `sdk`, `platform`, `kind` (`unparsed-event`), `where`
+  (`webhook:personal`), `reason`, `shape`, the same ids as in Go, at most 6144 bytes,
+  only `shape` cut) hold no value from
+  the body: the body is read again into a tree of its own and decoded from it with a
+  deserializer whose error keeps only the kind, the path of field names and the
+  visitor's `expecting` text, never `serde_json`'s message or a custom error's text;
+  the issue shows the body with every value replaced by its JSON type, keys only
+  when they are field names the models' derived `Deserialize` asks for (read once by a
+  probe deserializer, so no list to keep up; any other key is `?`, as a key can be an
+  account id) and `type` only when it is `StatementItem`. `handle` logs
+  the report at `warn` when the handler returned `Ok` without looking at the event. Only the bank's current key is accepted, with no grace period for a retired
   one (maintainer, 2026-12-16). A signature that fails while `X-Key-Id` names a key
   other than the one held is 401 if the key came from a fetch that started after the
   delivery arrived (each key is stamped with its fetch's start, as in acquiring), and
@@ -788,8 +810,8 @@ route" error means unmounted.
   user's handler, the relay queues a delivery for every target whose filter matches;
   a failure there releases the claim. Filters read the bank's body (`relay/raw.rs`:
   only the keys of relay/1, a key missing, mistyped or repeated fails only the filters
-  that test it), not the typed event, so a signed body the typed parse refuses is
-  relayed too, before the receiver's 400, with the record key `relay-body|<SHA-256>`.
+  that test it), not the typed event, so a signed body the typed parse refuses
+  (`Unparsed`) is relayed by its body, with the record key `relay-body|<SHA-256>`.
   Forwarding is byte-exact: the bank's body,
   `X-Sign` and `X-Key-Id`, plus `X-Mono-Relay-Hops` (incoming + 1; malformed or 4 and
   up: processed, not relayed), `Content-Type: application/json` and `User-Agent:

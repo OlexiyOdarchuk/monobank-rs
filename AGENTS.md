@@ -21,7 +21,7 @@ is wrong), and write Rust the Rust way. Never translate Go line by line.
 | Path | What it is |
 |---|---|
 | `crates/monobank-types` | Money, currencies, MCC. No I/O, no async. |
-| `crates/monobank-core` | Transport, errors, `Authorizer`, retry, rate limits, webhook building blocks. |
+| `crates/monobank-core` | Transport, errors, `Authorizer`, retry, rate limits, webhook building blocks, reports of undocumented behaviour (`report`). |
 | `crates/monobank-personal` | Public endpoints (rates, bank key, jars), personal API, personal webhooks. |
 | `crates/monobank-corporate` | Providers API, request signing, monoКЕП. |
 | `crates/monobank-business` | corp-api for legal entities. |

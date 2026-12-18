@@ -423,18 +423,19 @@ async fn an_event_the_sdk_cannot_parse_still_reaches_the_targets_whose_filter_ma
     // A fractional amount: the SDK's `StatementItem` cannot hold it.
     let float = body("f1", -100).replace(r#""amount":-100"#, r#""amount":-100.5"#);
     let runs = AtomicUsize::new(0);
-    // The bank gets 400, as without a relay, and delivers it again twice.
+    // The handler gets it as `Unparsed`, once; the bank gets 200, and a redelivery is a
+    // duplicate, relayed once too.
     for _ in 0..3 {
-        let err = receiver
-            .handle(&signed(&float), float.as_bytes(), |_| async {
+        receiver
+            .handle(&signed(&float), float.as_bytes(), |event| {
+                assert!(matches!(event, WebhookEvent::Unparsed(_)), "{event:?}");
                 runs.fetch_add(1, Ordering::SeqCst);
-                Ok::<_, std::convert::Infallible>(())
+                async { Ok::<_, std::convert::Infallible>(()) }
             })
             .await
-            .unwrap_err();
-        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+            .unwrap();
     }
-    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
     assert_eq!(settled(&receiver).await.delivered, 1);
     let relayed = posts(&accounts).await;
     assert_eq!(relayed.len(), 1, "once, whatever the redeliveries");
@@ -451,11 +452,18 @@ async fn an_event_the_sdk_cannot_parse_still_reaches_the_targets_whose_filter_ma
     assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
     let old = body_at("f3", -100, Timestamp::now().as_second() - 24 * 3600 - 60)
         .replace(r#""amount":-100"#, r#""amount":-100.5"#);
-    let err = receiver
-        .handle(&signed(&old), old.as_bytes(), ok)
+    receiver
+        .handle(&signed(&old), old.as_bytes(), |_| async {
+            runs.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, std::convert::Infallible>(())
+        })
         .await
-        .unwrap_err();
-    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+        .unwrap();
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        1,
+        "an old event is not handled"
+    );
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(posts(&accounts).await.len(), 1);
 }
@@ -960,11 +968,10 @@ async fn an_event_without_a_readable_account_reads_no_client_info() {
         r#""account":1e400"#,
     ] {
         let body = with_account(account);
-        let err = receiver
+        receiver
             .handle(&signed(&body), body.as_bytes(), ok)
             .await
-            .unwrap_err();
-        assert_eq!(err.status(), StatusCode::BAD_REQUEST, "{account}");
+            .unwrap();
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(client_info_calls(&bank).await, 0);

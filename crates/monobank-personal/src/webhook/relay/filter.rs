@@ -288,7 +288,9 @@ impl Filter {
     }
 
     /// Whether `event` passes the filter. An event of a `type` other than
-    /// `StatementItem` passes only the empty filter.
+    /// `StatementItem` passes only the empty filter. An
+    /// [`Unparsed`](WebhookEvent::Unparsed) one is read from its body, as a relay reads
+    /// it.
     ///
     /// This reads the event as the SDK parsed it, so a `currencyCode` the bank sent as
     /// text (`"980"`) counts here as the code 980. A relay decides on the body as the

@@ -430,8 +430,8 @@ of others the owner follows; those never appear in client-info.
 
 An event the implementation cannot parse is relayed all the same, by its body
 ("Filters"), after the same signature, age and hop checks (its time read as leniently
-as the filters' keys); the local handler's answer to the bank (Rust: `400`) is as
-without a relay, and the relay's record (Rust: `relay-body|<SHA-256 of the body>`)
+as the filters' keys); the local handler's answer to the bank is as without a relay
+(Rust since #109: 200 once the handler took it as `Unparsed`), and the relay's record (Rust: `relay-body|<SHA-256 of the body>`)
 keeps the bank's redeliveries from being relayed again.
 
 ### Targets that keep failing
