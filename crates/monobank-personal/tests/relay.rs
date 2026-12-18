@@ -408,6 +408,58 @@ async fn an_old_event_is_answered_200_and_neither_processed_nor_relayed() {
     ));
 }
 
+#[tokio::test]
+async fn an_event_the_sdk_cannot_parse_still_reaches_the_targets_whose_filter_matches_its_body() {
+    let bank = bank().await;
+    let accounts = target(200).await;
+    let min_amount = target(200).await;
+    let receiver = Receiver::builder()
+        .relay_accounts([ACCOUNT])
+        .key_client(key_client(&bank))
+        .relay_to(accounts.uri(), Filter::default().accounts([ACCOUNT]))
+        .relay_to(min_amount.uri(), Filter::default().min_amount(1))
+        .build()
+        .unwrap();
+    // A fractional amount: the SDK's `StatementItem` cannot hold it.
+    let float = body("f1", -100).replace(r#""amount":-100"#, r#""amount":-100.5"#);
+    let runs = AtomicUsize::new(0);
+    // The bank gets 400, as without a relay, and delivers it again twice.
+    for _ in 0..3 {
+        let err = receiver
+            .handle(&signed(&float), float.as_bytes(), |_| async {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+    assert_eq!(settled(&receiver).await.delivered, 1);
+    let relayed = posts(&accounts).await;
+    assert_eq!(relayed.len(), 1, "once, whatever the redeliveries");
+    assert_eq!(relayed[0].body, float.as_bytes());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(posts(&min_amount).await.is_empty());
+
+    // Forged, or too old: still never relayed.
+    let other = body("f2", -100).replace(r#""amount":-100"#, r#""amount":-100.5"#);
+    let err = receiver
+        .handle(&signed(&float), other.as_bytes(), ok)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
+    let old = body_at("f3", -100, Timestamp::now().as_second() - 24 * 3600 - 60)
+        .replace(r#""amount":-100"#, r#""amount":-100.5"#);
+    let err = receiver
+        .handle(&signed(&old), old.as_bytes(), ok)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(posts(&accounts).await.len(), 1);
+}
+
 /// A relay record whose claim takes 200 ms, to put `shutdown` in the middle of a
 /// delivery.
 struct SlowRecord(MemoryDeduper);
@@ -880,6 +932,43 @@ async fn only_the_owners_accounts_and_listed_ones_are_relayed() {
     // One read of client-info: the bank allows one a minute, so the strangers' events
     // after it did not read it again.
     assert_eq!(client_info_calls(&bank).await, 1);
+}
+
+#[tokio::test]
+async fn an_event_without_a_readable_account_reads_no_client_info() {
+    let bank = bank_with_client_info().await;
+    let target = target(200).await;
+    let client = monobank_personal::Client::builder("token")
+        .base_url(bank.uri())
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let receiver = Receiver::builder()
+        .key_client(key_client(&bank))
+        .source(Source::Bank(client))
+        .relay_to(target.uri(), Filter::default())
+        .build()
+        .unwrap();
+    let with_account =
+        |account: &str| body("a1", -100).replace(r#""account":"kKGVoZuHWzqVoZuH""#, account);
+    // Missing, a number, `null`, a number serde_json cannot hold: the SDK cannot parse
+    // these, and the relay has no account to look up.
+    for account in [
+        r#""x":1"#,
+        r#""account":42"#,
+        r#""account":null"#,
+        r#""account":1e400"#,
+    ] {
+        let body = with_account(account);
+        let err = receiver
+            .handle(&signed(&body), body.as_bytes(), ok)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST, "{account}");
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(client_info_calls(&bank).await, 0);
+    assert!(posts(&target).await.is_empty());
 }
 
 #[tokio::test]
