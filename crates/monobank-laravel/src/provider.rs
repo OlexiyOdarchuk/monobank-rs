@@ -116,9 +116,10 @@ impl ServiceProvider for MonobankServiceProvider {
         register_receivers(app);
         #[cfg(any(feature = "personal", feature = "acquiring"))]
         register_path_secrets(app);
-        // The `#[command]` functions of this crate: `monobank:webhook` (personal).
+        // Added by name, not found by `app.discover`: discovery rests on linker sections,
+        // and a linker may drop the object file of a command nothing refers to.
         #[cfg(feature = "personal")]
-        app.discover(env!("CARGO_CRATE_NAME"));
+        app.commands().add::<crate::command::WebhookCommand>();
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {

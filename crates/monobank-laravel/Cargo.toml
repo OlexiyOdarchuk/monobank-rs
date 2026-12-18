@@ -22,7 +22,7 @@ readme = "README.md"
 default = ["rustls"]
 # One feature per API, passed to the facade, so `Inject<monobank::acquiring::Client>`
 # in the app is the type the provider registers.
-personal = ["monobank/personal"]
+personal = ["monobank/personal", "dep:url"]
 acquiring = ["monobank/acquiring"]
 installment = ["monobank/installment"]
 business = ["monobank/business"]
@@ -40,6 +40,9 @@ tracing = { workspace = true }
 # Wipes the buffers the key and certificate files are read into (the corporate and Open
 # Banking features); already in the tree through monobank-core and monobank-corporate.
 zeroize = { workspace = true, optional = true }
+# The origin of the URL the `monobank:webhook` command shows (the `personal` feature);
+# already in the tree through the SDK.
+url = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The webhook tests: a fake bank that serves the keys, and the keys that sign the
