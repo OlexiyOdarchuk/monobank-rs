@@ -24,8 +24,8 @@ use monobank::Secret;
 /// | [`openbanking_cert_file`](Self::openbanking_cert_file), [`openbanking_key_file`](Self::openbanking_key_file), [`openbanking_environment`](Self::openbanking_environment), [`openbanking_root_cert_file`](Self::openbanking_root_cert_file) | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
 ///
 /// The corporate key and the Open Banking certificate are files: the variable holds a
-/// path (relative to the directory the app runs in, or absolute), and the file is read
-/// when the app starts, with no call to the bank. The key itself never goes into the
+/// path (relative to the app's base path, `APP_BASE_PATH`, or absolute), and the file is
+/// read when the app starts, with no call to the bank. The key itself never goes into the
 /// config, so `Debug` of it shows paths and no key material.
 ///
 /// and the last path segment of two webhook routes:

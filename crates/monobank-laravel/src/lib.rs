@@ -35,6 +35,7 @@
 //! MONOBANK_BUSINESS_TOKEN=...
 //! MONOBANK_INSTALLMENT_STORE_ID=...
 //! MONOBANK_INSTALLMENT_SECRET=...
+//! # The files: absolute, or relative to the app's base path (APP_BASE_PATH)
 //! MONOBANK_CORPORATE_KEY_FILE=storage/monobank/corporate.pem
 //! MONOBANK_OPENBANKING_CERT_FILE=storage/monobank/qwac.pem
 //! MONOBANK_OPENBANKING_KEY_FILE=storage/monobank/qwac.key
@@ -43,7 +44,9 @@
 //! ```
 //!
 //! The corporate key and the Open Banking certificate are files: the variables hold
-//! paths, and the app reads the files when it starts (no call to the bank). A file that
+//! paths, absolute or relative to the app's base path (the directory it starts from, or
+//! `APP_BASE_PATH`, as laravel-rust reads its own files), and the app reads the files when
+//! it starts (no call to the bank). A file that
 //! is missing, unreadable or not a usable key or certificate stops the start with a
 //! message that names the variable and the path, never the file's content. The Open
 //! Banking client needs both the certificate and its key.

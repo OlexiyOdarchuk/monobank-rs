@@ -14,7 +14,7 @@
 
 mod support;
 
-use support::{boot_error, configure, missing, write};
+use support::{boot_error, configure, dir, missing, write, write_bytes};
 
 /// A certificate and its key made for these tests with `openssl req -x509 -newkey ec
 /// -pkeyopt ec_paramgen_curve:prime256v1 -nodes`, valid for a hundred years, signed by
@@ -169,7 +169,7 @@ async fn files_that_are_not_a_certificate_and_key_name_both_variables() {
 }
 
 #[laravel::test]
-async fn a_wrong_root_certificate_names_the_root_variable_only() {
+async fn a_wrong_root_certificate_names_the_root_variable() {
     let missing_root = missing("ob_bad_root", "missing.pem");
     let error = boot_error(
         with_files("ob_bad_root").with_env("MONOBANK_OPENBANKING_ROOT_CERT_FILE", &missing_root),
@@ -181,17 +181,107 @@ async fn a_wrong_root_certificate_names_the_root_variable_only() {
     );
     assert!(error.contains("cannot read"), "{error}");
 
+    // The client is built once, with all three files, so the message names all three
+    // variables, and the SDK's own words say that it was the root certificate.
     let garbage = write("ob_bad_root", "garbage.pem", CONTENT);
     let error = boot_error(
         with_files("ob_bad_root").with_env("MONOBANK_OPENBANKING_ROOT_CERT_FILE", &garbage),
     )
     .await;
+    for variable in [
+        "MONOBANK_OPENBANKING_CERT_FILE",
+        "MONOBANK_OPENBANKING_KEY_FILE",
+        "MONOBANK_OPENBANKING_ROOT_CERT_FILE",
+    ] {
+        assert!(error.contains(variable), "{error}");
+    }
+    assert!(error.contains("the root certificate"), "{error}");
+    assert!(!error.contains(CONTENT), "{error}");
+}
+
+/// A relative path is relative to the app's base path, not to the directory the process
+/// runs in (here the crate's, where there are no such files).
+#[laravel::test]
+async fn relative_paths_are_relative_to_the_base_path() {
+    let base = dir("ob_relative");
+    std::fs::create_dir_all(base.join("storage")).unwrap();
+    std::fs::write(base.join("storage/qwac.pem"), CERT).unwrap();
+    std::fs::write(base.join("storage/qwac.key"), KEY).unwrap();
+    std::fs::write(base.join("storage/root.pem"), CERT).unwrap();
+    let app = configure()
+        .with_envs([
+            ("APP_BASE_PATH", base.to_str().unwrap()),
+            ("MONOBANK_OPENBANKING_CERT_FILE", "storage/qwac.pem"),
+            ("MONOBANK_OPENBANKING_KEY_FILE", "storage/qwac.key"),
+            ("MONOBANK_OPENBANKING_ROOT_CERT_FILE", "storage/root.pem"),
+        ])
+        .create();
+    app.boot().await.unwrap();
+    app.resolve::<monobank::openbanking::Client>().await;
+
+    // The error names the file that was opened: under the base path.
+    let error = boot_error(configure().with_envs([
+        ("APP_BASE_PATH", base.to_str().unwrap()),
+        ("MONOBANK_OPENBANKING_CERT_FILE", "storage/absent.pem"),
+        ("MONOBANK_OPENBANKING_KEY_FILE", "storage/qwac.key"),
+    ]))
+    .await;
     assert!(
-        error.contains("MONOBANK_OPENBANKING_ROOT_CERT_FILE"),
+        error.contains(base.join("storage/absent.pem").to_str().unwrap()),
         "{error}"
     );
-    assert!(!error.contains("MONOBANK_OPENBANKING_CERT_FILE"), "{error}");
-    assert!(!error.contains(CONTENT), "{error}");
+}
+
+#[laravel::test]
+async fn files_that_are_not_utf_8_say_so() {
+    let mut bytes = KEY.as_bytes().to_vec();
+    bytes[40] = 0xff;
+    let cert = write("ob_binary", "qwac.pem", CERT);
+    let key = write_bytes("ob_binary", "qwac.key", &bytes);
+    let error = boot_error(configure().with_envs([
+        ("MONOBANK_OPENBANKING_CERT_FILE", cert.clone()),
+        ("MONOBANK_OPENBANKING_KEY_FILE", key.clone()),
+    ]))
+    .await;
+    assert!(error.contains("MONOBANK_OPENBANKING_KEY_FILE"), "{error}");
+    assert!(error.contains("is not valid UTF-8 PEM"), "{error}");
+    assert!(!error.contains(KEY_BODY), "{error}");
+
+    // The certificate and the root certificate are read the same way.
+    let cert = write_bytes("ob_binary", "binary.pem", &[0xff, 0xfe, 0x00]);
+    let error = boot_error(configure().with_envs([
+        ("MONOBANK_OPENBANKING_CERT_FILE", cert),
+        (
+            "MONOBANK_OPENBANKING_KEY_FILE",
+            write("ob_binary", "ok.key", KEY),
+        ),
+    ]))
+    .await;
+    assert!(error.contains("MONOBANK_OPENBANKING_CERT_FILE"), "{error}");
+    assert!(error.contains("is not valid UTF-8 PEM"), "{error}");
+}
+
+/// A file the process may not read: the kind of error is shown, never the content. Not
+/// run where the permission cannot be taken away (Windows) or does not apply (root).
+#[cfg(unix)]
+#[laravel::test]
+async fn a_key_file_that_cannot_be_read_says_so() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (cert, key) = files("ob_denied");
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&key).is_ok() {
+        return;
+    }
+    let error = boot_error(configure().with_envs([
+        ("MONOBANK_OPENBANKING_CERT_FILE", cert),
+        ("MONOBANK_OPENBANKING_KEY_FILE", key),
+    ]))
+    .await;
+    assert!(error.contains("MONOBANK_OPENBANKING_KEY_FILE"), "{error}");
+    assert!(error.contains("cannot read the file"), "{error}");
+    assert!(error.contains("permission denied"), "{error}");
+    assert!(!error.contains(KEY_BODY), "{error}");
 }
 
 #[laravel::test]

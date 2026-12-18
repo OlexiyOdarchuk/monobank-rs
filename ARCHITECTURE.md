@@ -133,7 +133,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). Optional in `monobank-personal`, `monobank-acquiring` and `monobank-installment` for `Receiver::into_router`; a dev-dependency of those crates (the router's tests serve it) and of the facade, whose `jar_payments` example serves the webhook with it. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
-| `zeroize` (core, with `rustls`) | Wipes the temporary certificate-plus-key buffer `tls::backend_identity` builds for reqwest (not `Secret`, and not reqwest's own copy); already in the tree through rustls. |
+| `zeroize` (core, with `rustls`; `monobank-laravel`, with `corporate` or `openbanking`) | Wipes the temporary certificate-plus-key buffer `tls::backend_identity` builds for reqwest (not `Secret`, and not reqwest's own copy); already in the tree through rustls. `monobank-laravel` wipes the buffer a key or certificate file is read into, before the key goes into its `Secret`. |
 | `rcgen`, `tokio-rustls` (openbanking, dev) | A test CA, server and client certificates made in the test, and a local TLS server that requires a client certificate: the mTLS identity is checked over real TLS with each backend, with no key committed. Both use aws-lc-rs, already in the tree through reqwest's rustls. |
 
 TLS features: the workspace entries of `reqwest`, `monobank-core` and the API crates
@@ -630,10 +630,11 @@ is, and allowed); the app starts, but logs a warning, when it is set while `APP_
 `production` (maintainer, 2026-12-17). The corporate client (`MONOBANK_CORPORATE_KEY_FILE`,
 a PEM path) and the Open Banking client (`MONOBANK_OPENBANKING_CERT_FILE`,
 `MONOBANK_OPENBANKING_KEY_FILE`, optional `MONOBANK_OPENBANKING_ENVIRONMENT` and
-`MONOBANK_OPENBANKING_ROOT_CERT_FILE`) come from files: the boot asks the container for
-each one that is set, which reads its files, and a file that is missing or not a usable
-key or certificate stops the start with the variable and the path in the message and
-none of the file.
+`MONOBANK_OPENBANKING_ROOT_CERT_FILE`) come from files, read relative to the app's base
+path (`app.config().app.base_path`) unless absolute: the boot asks the container for
+each one that is set, which reads its files, and a file that is missing, not UTF-8 or
+not a usable key or certificate stops the start with the variable and the path in the
+message and none of the file.
 `webhook::personal_routes`, `acquiring_routes` and `installment_routes` (or
 `monobank_laravel::webhooks`, every enabled API's) mount the webhook routes outside the
 `web` and `api` groups (`web`'s CSRF check would answer the bank 403), with a 1 MiB

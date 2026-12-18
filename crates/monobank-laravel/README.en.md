@@ -50,8 +50,9 @@ production.
   for test and production.
 
 The corporate key and the Open Banking certificate are files: the variable holds a path
-(absolute, or relative to the directory the app runs in), and the app reads the file when
-it starts, with no call to the bank.
+(absolute, or relative to the app's base path, the directory it starts from or
+`APP_BASE_PATH`, as laravel-rust reads its own files), and the app reads the file when it
+starts, with no call to the bank.
 
 - `MONOBANK_CORPORATE_KEY_FILE`: the company's secp256k1 private key as PEM (SEC1 or
   PKCS#8, not encrypted). The key id (`X-Key-Id`) is computed from the key, so it has no
