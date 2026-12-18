@@ -101,6 +101,18 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+  facade-features:
+    # The facade's modules exist only with their features, so its doc tests and its docs
+    # are built with the defaults, with no features, and with each feature alone. The
+    # --all-features runs above never see a doc test or a link that needs a feature.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: python3 scripts/facade-features.py
+
   public-deps:
     # No type of reqwest (0.x) or of another crate outside ARCHITECTURE.md's "Public
     # dependencies" in the public API of any crate, without the versioned reqwest-*

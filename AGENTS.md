@@ -34,6 +34,7 @@ is wrong), and write Rust the Rust way. Never translate Go line by line.
 | `site/` | The documentation site (Starlight; Ukrainian at the root, English under `en/`). `npm ci && npm run build` inside it. |
 | `skills/monobank` | The Agent Skill. `node scripts/check-skill.mjs` checks it against the crates. |
 | `scripts/spec-drift.py` | Downloads monobank's specs into `specs/` (git-ignored) and checks their hashes. |
+| `scripts/facade-features.py` | Runs the facade's doc tests and `cargo doc` with the defaults, with no features and with each feature alone. |
 | `scripts/brand-bare.mjs` | Writes the `*-bare*.svg` variants of the pictures in `assets/brand` (card colour per theme). |
 | `edge/` | The Cloudflare Worker at monobank.ishawyha.dev: the hub page, `/rust/` and `/go/` proxied from GitHub Pages, robots.txt, llms.txt. `cd edge && node --test`; deployed by hand (`edge/README.md`). |
 
@@ -107,6 +108,14 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked
+```
+
+If you changed the facade's docs or features (`crates/monobank/`), also run this: its
+modules exist only with their features, so a doc test or link that needs one fails the
+build of whoever turns it off:
+
+```sh
+python3 scripts/facade-features.py     # doc tests and docs with the defaults, with none, with each feature alone
 ```
 
 If you changed the site, an example or the skill (`site/`, `crates/monobank/examples/`,
