@@ -344,6 +344,9 @@ impl Client {
     ///   proxy or a wrong base URL, not the bank).
     /// - The errors of [`statement`](Self::statement), from any of its calls.
     ///
+    /// A runnable program that writes a statement to CSV with this stream:
+    /// [`examples/statement_csv.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/statement_csv.rs).
+    ///
     /// # Examples
     ///
     /// ```no_run
