@@ -1,0 +1,36 @@
+# Configuration of `typos` (https://github.com/crate-ci/typos), run by .github/workflows/typos.yml.
+# Add an exception only for a real word that typos does not know: a name from the bank's
+# API or a standard, a proper name, a test value that is wrong on purpose. A misspelling
+# is fixed, not excepted. Cargo.lock and package-lock.json are skipped by typos itself.
+#
+# Ukrainian text needs no entry: typos checks Latin-script words against an English
+# dictionary and leaves Cyrillic alone.
+
+[default]
+extend-ignore-re = [
+    # Base64 that is not a word: a line of a PEM body (64 characters) in the key tests of
+    # monobank-corporate, and the page token Open Banking's spec gives as an example.
+    "(?m)^[A-Za-z0-9+/]{64}$",
+    "Fo-TMxv[-+\\w]*",
+    # A commit of the font sources: a hash that starts with digits is not read as hex.
+    "commit `[0-9a-f]{7,40}`",
+    # "café" as the Latin-1 bytes `caf\xe9`, to test a body that is not UTF-8.
+    'caf\\xe9',
+    # A key that is misspelled on purpose: the tests of the personal webhook filter check
+    # that an unknown key is refused, and the doc example shows the error it gives.
+    '"directon"',
+]
+
+[default.extend-identifiers]
+# ISO 4217 code and the name of a currency (monobank-types).
+JOD = "JOD"
+Som = "Som"
+# Open Banking: `CreditorIdType::Ot`, wire value "OT" (other).
+Ot = "Ot"
+OT = "OT"
+# monoКЕП: the `hashType` the corporate API sends for the GOST 34.311 hash.
+Gost = "Gost"
+# The old font family of the hub page, which its test checks is gone.
+Fixel = "Fixel"
+# The splitter reads the plural of PNG as "PN" and "Gs".
+PNGs = "PNGs"
