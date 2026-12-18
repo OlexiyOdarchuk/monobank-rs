@@ -64,8 +64,10 @@ the issue) before anyone starts.
 
 ## Checks
 
-The commands are in [AGENTS.md](AGENTS.md#commands); CI runs the same. Live tests against
-the real API are `#[ignore]` and need your own token:
+The commands are in [AGENTS.md](AGENTS.md#commands); CI runs the same, and also spell-checks
+the text with [typos](https://github.com/crate-ci/typos) (run `typos` before you push if you
+changed docs or comments; `_typos.toml` holds the exceptions). Live tests against the real
+API are `#[ignore]` and need your own token:
 
 ```sh
 MONO_TOKEN=... cargo test -p monobank-personal -- --ignored

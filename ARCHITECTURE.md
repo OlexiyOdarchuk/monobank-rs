@@ -1396,6 +1396,9 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
 - Lints for every crate (workspace `[lints]`): `unwrap_used`, `expect_used`,
   `clone_on_ref_ptr` warn; `unsafe_code` forbid; `missing_docs` warn on public items. CI
   runs clippy with `-D warnings`.
+- Spelling: `typos` (`_typos.toml`, `.github/workflows/typos.yml`) checks code, docs and the site
+  on every pull request. A misspelling is fixed; an exception is only for a real word the
+  dictionary lacks (a name from the bank's API or a standard) and carries a comment.
 - CI: fmt, clippy (all features and no default features), tests (Linux, macOS, Windows),
   `cargo doc` with `-D warnings`, the facade's doc tests and docs under each feature set,
   MSRV, `cargo deny` (licences, advisories), weekly spec drift job. `scripts/spec-drift.py`

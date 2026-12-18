@@ -118,6 +118,14 @@ users who build with it off:
 python3 scripts/facade-features.py     # doc tests and docs under every feature set (see the script)
 ```
 
+If you changed any text (docs, comments, names, the site), also spell-check it, as CI does
+(`cargo install typos-cli --locked`, or a binary from
+<https://github.com/crate-ci/typos/releases>):
+
+```sh
+typos   # the exceptions are in _typos.toml: real words it does not know, never a misspelling
+```
+
 If you changed the site, an example or the skill (`site/`, `crates/monobank/examples/`,
 `skills/`), also run these (Node 22; `site/.nvmrc`):
 

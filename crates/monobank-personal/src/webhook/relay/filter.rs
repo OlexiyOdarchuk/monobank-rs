@@ -406,8 +406,8 @@ impl Filter {
     /// let filter = Filter::from_json(br#"{"mcc": [5411, [5811, 5814]], "hold": false}"#)?;
     /// assert!(!filter.is_empty());
     ///
-    /// let typo = Filter::from_json(br#"{"directon": "credit"}"#).unwrap_err();
-    /// assert_eq!(typo.code(), "BAD_FILTER");
+    /// let unknown = Filter::from_json(br#"{"unknown_key": "credit"}"#).unwrap_err();
+    /// assert_eq!(unknown.code(), "BAD_FILTER");
     /// # Ok::<(), monobank_personal::webhook::relay::FilterError>(())
     /// ```
     ///
