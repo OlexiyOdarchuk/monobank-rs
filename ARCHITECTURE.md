@@ -619,9 +619,14 @@ that reads a `#[derive(Section)]` config from `MONOBANK_*` variables (one per
 credential, no fallback between them; secrets parse into `Secret` through its
 infallible `FromStr`), registers each API's client as a singleton only when all its
 variables are set, maps `monobank::Error` to 502, and fails the app's boot (no network)
-on a blank credential, half of the installment pair, or `MONOBANK_ACQUIRING_TOKEN`
-equal to `MONOBANK_PERSONAL_TOKEN` (a test token in the production slot), naming the
-variables. `webhook::personal_routes`, `acquiring_routes` and `installment_routes` (or
+on a blank credential, half of the installment pair, `MONOBANK_ACQUIRING_TOKEN` and
+`MONOBANK_ACQUIRING_TEST_TOKEN` both set, or `MONOBANK_ACQUIRING_TOKEN` equal to
+`MONOBANK_PERSONAL_TOKEN` (a test token in the production slot), naming the variables.
+`MONOBANK_ACQUIRING_TEST_TOKEN` gives the acquiring client built with `Mode::Test` (the
+mode travels with the credential, so no flag can be left on in production; a test token
+equal to the personal token is what it is, and allowed); the app starts, but logs a
+warning, when it is set while `APP_ENV` is `production` (maintainer, 2026-12-17).
+`webhook::personal_routes`, `acquiring_routes` and `installment_routes` (or
 `monobank_laravel::webhooks`, every enabled API's) mount the webhook routes outside the
 `web` and `api` groups (`web`'s CSRF check would answer the bank 403), with a 1 MiB
 `LimitBody` on each route so nothing reads more before the signature check. The personal

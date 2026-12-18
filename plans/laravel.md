@@ -42,8 +42,11 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   the personal API token, but the package never reuses `MONOBANK_PERSONAL_TOKEN` for
   acquiring, and the app refuses to start when `MONOBANK_ACQUIRING_TOKEN` equals it
   (`plans/acquiring-test-mode.md`, decision 3). The test token gets its own
-  `MONOBANK_ACQUIRING_TEST_TOKEN` with the acquiring test mode (decision 2, #94). Tokens are held as
-  `Secret`, so `Debug` stays masked; this needs `impl FromStr for Secret` in
+  `MONOBANK_ACQUIRING_TEST_TOKEN` with the acquiring test mode (decision 2, #94): the
+  client it gives is built with `Mode::Test`, both acquiring variables set stops the
+  start, and the variable set while `APP_ENV` is `production` logs a warning at startup,
+  the app still starting (maintainer, 2026-12-17; go-monobank-sdk does the same). Tokens
+  are held as `Secret`, so `Debug` stays masked; this needs `impl FromStr for Secret` in
   `monobank-core` (`Section` parses through `FromStr`).
 - **Clients** as `app.singleton`s, each only when all its variables are set.
   **Receivers** whenever their feature is on, built from the client in the container

@@ -26,15 +26,26 @@ In `.env`, one variable per credential, only for the APIs you use:
 |---|---|---|
 | personal | `MONOBANK_PERSONAL_TOKEN` | `monobank::personal::Client` |
 | acquiring | `MONOBANK_ACQUIRING_TOKEN` | `monobank::acquiring::Client` |
+| acquiring, test token | `MONOBANK_ACQUIRING_TEST_TOKEN` | `monobank::acquiring::Client` in `Mode::Test` |
 | corp-api | `MONOBANK_BUSINESS_TOKEN` | `monobank::business::Client` |
 | Покупка частинами (installments) | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `monobank::installment::Client` |
 
 No variable falls back to another. The acquiring test token from
-<https://api.monobank.ua/> is your personal token. The app refuses to start when
-`MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`: a test token in the
-production slot takes no money. To test acquiring, set only `MONOBANK_ACQUIRING_TOKEN` to
-it; its own variable is issue
-[#94](https://github.com/OlexiyOdarchuk/monobank-rs/issues/94).
+<https://api.monobank.ua/> is your personal token, and it has its own variable,
+`MONOBANK_ACQUIRING_TEST_TOKEN`: the client it gives is built with `Mode::Test`, so it
+refuses, before sending, the calls that go wrong on a test token (split payments,
+receipts). The mode travels with the credential, so there is no flag to leave on in
+production.
+
+- Set one of `MONOBANK_ACQUIRING_TOKEN` (the merchant token from the business cabinet)
+  and `MONOBANK_ACQUIRING_TEST_TOKEN`. The app does not start when both are set, nor when
+  `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`: a test token in the
+  production slot takes no money. A test token equal to the personal token is fine, that
+  is what it is. `MONOBANK_PERSONAL_TOKEN` is never read for acquiring.
+- `MONOBANK_ACQUIRING_TEST_TOKEN` set while `APP_ENV` is `production` (the default when it
+  is unset) logs a warning at startup, and the app still starts.
+- The acquiring webhook route works with either client: the bank's webhook key is the same
+  for test and production.
 
 A handler takes a client by its type:
 
@@ -57,9 +68,9 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
 - A variable set without its API's feature does not stop the start: the boot logs a
   warning that names the variable and the feature.
 - The app does not start when a variable is set but blank (only spaces), only one of the
-  installment pair is set, or `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`.
-  The message names the variable, never its value. The package makes no call to the bank
-  at startup.
+  installment pair is set, both acquiring tokens are set, or `MONOBANK_ACQUIRING_TOKEN`
+  equals `MONOBANK_PERSONAL_TOKEN`. The message names the variable, never its value. The
+  package makes no call to the bank at startup.
 - Tokens are held as `Secret`, so `Debug` shows `***`.
 
 ## Webhooks

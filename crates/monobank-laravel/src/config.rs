@@ -8,14 +8,16 @@ use monobank::Secret;
 /// Every field is optional: an app sets only the APIs it uses, and the provider
 /// registers a client only when all of its variables are set. No variable falls back to
 /// another. In particular the acquiring test token (the personal token from
-/// <https://api.monobank.ua/>) is never taken from `MONOBANK_PERSONAL_TOKEN`, and the app
-/// refuses to start when `MONOBANK_ACQUIRING_TOKEN` equals it: that is a test token in
-/// the production slot, and its invoices take no money.
+/// <https://api.monobank.ua/>) has its own variable, `MONOBANK_ACQUIRING_TEST_TOKEN`; it is
+/// never taken from `MONOBANK_PERSONAL_TOKEN`, and the app refuses to start when
+/// `MONOBANK_ACQUIRING_TOKEN` equals it (a test token in the production slot: its
+/// invoices take no money) or when both acquiring variables are set.
 ///
 /// | Field | Variable | Client |
 /// |---|---|---|
 /// | [`personal_token`](Self::personal_token) | `MONOBANK_PERSONAL_TOKEN` | `monobank::personal::Client` |
 /// | [`acquiring_token`](Self::acquiring_token) | `MONOBANK_ACQUIRING_TOKEN` | `monobank::acquiring::Client` |
+/// | [`acquiring_test_token`](Self::acquiring_test_token) | `MONOBANK_ACQUIRING_TEST_TOKEN` | `monobank::acquiring::Client` in `Mode::Test` |
 /// | [`business_token`](Self::business_token) | `MONOBANK_BUSINESS_TOKEN` | `monobank::business::Client` |
 /// | [`installment_store_id`](Self::installment_store_id), [`installment_secret`](Self::installment_secret) | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `monobank::installment::Client` |
 ///
@@ -51,11 +53,21 @@ pub struct MonobankConfig {
     #[env("MONOBANK_PERSONAL_TOKEN")]
     pub personal_token: Option<Secret>,
 
-    /// The acquiring merchant token (`X-Token`), from the business cabinet. The test token
-    /// from <https://api.monobank.ua/> works here too while `MONOBANK_PERSONAL_TOKEN` is
-    /// unset; its own variable, `MONOBANK_ACQUIRING_TEST_TOKEN`, is issue #94.
+    /// The acquiring merchant token (`X-Token`), from the business cabinet. It gives a
+    /// production client. The test token from <https://api.monobank.ua/> goes into
+    /// [`acquiring_test_token`](Self::acquiring_test_token), not here.
     #[env("MONOBANK_ACQUIRING_TOKEN")]
     pub acquiring_token: Option<Secret>,
+
+    /// The acquiring test token (`X-Token`), the personal token from
+    /// <https://api.monobank.ua/>. It gives a client built with
+    /// [`Mode::Test`](monobank::acquiring::Mode::Test), which refuses the calls that go
+    /// wrong on a test token (split payments, receipts). The mode travels with the
+    /// credential, so there is no flag to leave on in production; the app does not start
+    /// when this and [`acquiring_token`](Self::acquiring_token) are both set, and logs a
+    /// warning when this one is set while `APP_ENV` is `production`.
+    #[env("MONOBANK_ACQUIRING_TEST_TOKEN")]
+    pub acquiring_test_token: Option<Secret>,
 
     /// The corp-api token (`X-Token`) of a legal entity or sole proprietor.
     #[env("MONOBANK_BUSINESS_TOKEN")]
@@ -86,6 +98,7 @@ pub struct MonobankConfig {
 // literals. A test reads each one through `from_env`, so they cannot drift apart.
 pub(crate) const PERSONAL_TOKEN: &str = "MONOBANK_PERSONAL_TOKEN";
 pub(crate) const ACQUIRING_TOKEN: &str = "MONOBANK_ACQUIRING_TOKEN";
+pub(crate) const ACQUIRING_TEST_TOKEN: &str = "MONOBANK_ACQUIRING_TEST_TOKEN";
 pub(crate) const BUSINESS_TOKEN: &str = "MONOBANK_BUSINESS_TOKEN";
 pub(crate) const INSTALLMENT_STORE_ID: &str = "MONOBANK_INSTALLMENT_STORE_ID";
 pub(crate) const INSTALLMENT_SECRET: &str = "MONOBANK_INSTALLMENT_SECRET";
@@ -121,8 +134,9 @@ pub(crate) fn exposed(secret: Option<&Secret>) -> Option<&str> {
 
 impl MonobankConfig {
     /// Checks the variables of the APIs that are compiled in, and names the first wrong
-    /// one: blank, one half of the installment pair without the other, or the personal
-    /// token in the acquiring slot. It never quotes a value.
+    /// one: blank, one half of the installment pair without the other, both acquiring
+    /// tokens, or the personal token in the production acquiring slot. It never quotes a
+    /// value.
     pub(crate) fn check(&self) -> Result<(), String> {
         let installment = cfg!(feature = "installment");
         let credentials = [
@@ -135,6 +149,11 @@ impl MonobankConfig {
                 cfg!(feature = "acquiring"),
                 ACQUIRING_TOKEN,
                 exposed(self.acquiring_token.as_ref()),
+            ),
+            (
+                cfg!(feature = "acquiring"),
+                ACQUIRING_TEST_TOKEN,
+                exposed(self.acquiring_test_token.as_ref()),
             ),
             (
                 cfg!(feature = "business"),
@@ -181,8 +200,21 @@ impl MonobankConfig {
             }
         }
 
-        // The maintainer's decision of 2026-12-17 (plans/acquiring-test-mode.md, item 3):
-        // the shop would hand out goods for payments that took no money.
+        // The maintainer's decisions of 2026-12-17 (plans/acquiring-test-mode.md, items 2
+        // and 3). The mode travels with the credential, so two credentials would leave the
+        // client's mode to chance.
+        if cfg!(feature = "acquiring")
+            && self.acquiring_token.is_some()
+            && self.acquiring_test_token.is_some()
+        {
+            return Err(format!(
+                "{ACQUIRING_TOKEN} and {ACQUIRING_TEST_TOKEN} are both set: set one of \
+                 them, {ACQUIRING_TOKEN} for the merchant token of the business cabinet, \
+                 {ACQUIRING_TEST_TOKEN} for a test token"
+            ));
+        }
+        // The shop would hand out goods for payments that took no money. A test token
+        // equal to the personal token is what a test token is, so that is not checked.
         if cfg!(feature = "acquiring")
             && self.acquiring_token.is_some()
             && exposed(self.acquiring_token.as_ref()) == exposed(self.personal_token.as_ref())
@@ -190,7 +222,8 @@ impl MonobankConfig {
             return Err(format!(
                 "{ACQUIRING_TOKEN} equals {PERSONAL_TOKEN}: that is a test token in the \
                  production slot, and its invoices would take no money. Put the merchant \
-                 token from the business cabinet into {ACQUIRING_TOKEN}"
+                 token from the business cabinet into {ACQUIRING_TOKEN}, or the test token \
+                 into {ACQUIRING_TEST_TOKEN}"
             ));
         }
 
@@ -209,6 +242,13 @@ impl MonobankConfig {
         Ok(())
     }
 
+    /// Whether the test token is set while the app runs in production: its invoices take
+    /// no money, which the app may not expect. Only a warning; `production` is
+    /// `APP_ENV`'s value (the default when it is unset).
+    pub(crate) fn test_token_in_production(&self, production: bool) -> bool {
+        production && cfg!(feature = "acquiring") && self.acquiring_test_token.is_some()
+    }
+
     /// The variables that are set while the feature that reads them is off, with that
     /// feature: the app may expect a client that is not there.
     pub(crate) fn unused(&self) -> Vec<(&'static str, &'static str)> {
@@ -225,6 +265,12 @@ impl MonobankConfig {
                 ACQUIRING_TOKEN,
                 "acquiring",
                 self.acquiring_token.is_some(),
+            ),
+            (
+                cfg!(feature = "acquiring"),
+                ACQUIRING_TEST_TOKEN,
+                "acquiring",
+                self.acquiring_test_token.is_some(),
             ),
             (
                 cfg!(feature = "business"),
@@ -275,6 +321,7 @@ mod tests {
         let env = Env::from_iter([
             (PERSONAL_TOKEN, "p"),
             (ACQUIRING_TOKEN, "a"),
+            (ACQUIRING_TEST_TOKEN, "t"),
             (BUSINESS_TOKEN, "b"),
             (INSTALLMENT_STORE_ID, "store"),
             (INSTALLMENT_SECRET, "s"),
@@ -283,6 +330,7 @@ mod tests {
         ]);
         let config = MonobankConfig::from_env(&env);
         assert_eq!(exposed(config.personal_token.as_ref()), Some("p"));
+        assert_eq!(exposed(config.acquiring_test_token.as_ref()), Some("t"));
         assert_eq!(
             exposed(config.personal_webhook_path_secret.as_ref()),
             Some("pp")
@@ -304,6 +352,7 @@ mod tests {
         let config = MonobankConfig::from_env(&env);
         assert_eq!(exposed(config.personal_token.as_ref()), Some("personal"));
         assert_eq!(exposed(config.acquiring_token.as_ref()), None);
+        assert_eq!(exposed(config.acquiring_test_token.as_ref()), None);
         assert_eq!(exposed(config.business_token.as_ref()), None);
     }
 
@@ -312,6 +361,7 @@ mod tests {
         let env = Env::from_iter([
             (PERSONAL_TOKEN, "personal-secret"),
             (ACQUIRING_TOKEN, "acquiring-secret"),
+            (ACQUIRING_TEST_TOKEN, "acquiring-test-secret"),
             (INSTALLMENT_SECRET, "installment-secret"),
             (PERSONAL_WEBHOOK_PATH_SECRET, "personal-path-secret"),
             (ACQUIRING_WEBHOOK_PATH_SECRET, "acquiring-path-secret"),
@@ -320,6 +370,7 @@ mod tests {
         for value in [
             "personal-secret",
             "acquiring-secret",
+            "acquiring-test-secret",
             "installment-secret",
             "personal-path-secret",
             "acquiring-path-secret",
@@ -361,10 +412,62 @@ mod tests {
         );
         assert!(!error.contains("the-same-token"), "{error}");
 
-        let env = Env::from_iter([(ACQUIRING_TOKEN, "test-token")]);
+        // The way out the message offers.
+        assert!(error.contains(ACQUIRING_TEST_TOKEN), "{error}");
+
+        let env = Env::from_iter([(ACQUIRING_TOKEN, "merchant-token")]);
         assert_eq!(MonobankConfig::from_env(&env).check(), Ok(()));
         let env = Env::from_iter([(PERSONAL_TOKEN, "a"), (ACQUIRING_TOKEN, "b")]);
         assert_eq!(MonobankConfig::from_env(&env).check(), Ok(()));
+    }
+
+    #[cfg(feature = "acquiring")]
+    #[test]
+    fn each_acquiring_variable_alone_is_accepted() {
+        let env = Env::from_iter([(ACQUIRING_TOKEN, "merchant-token")]);
+        assert_eq!(MonobankConfig::from_env(&env).check(), Ok(()));
+        let env = Env::from_iter([(ACQUIRING_TEST_TOKEN, "test-token")]);
+        assert_eq!(MonobankConfig::from_env(&env).check(), Ok(()));
+    }
+
+    #[cfg(feature = "acquiring")]
+    #[test]
+    fn both_acquiring_tokens_are_refused_without_their_values() {
+        let env = Env::from_iter([
+            (ACQUIRING_TOKEN, "merchant-token-value"),
+            (ACQUIRING_TEST_TOKEN, "test-token-value"),
+        ]);
+        let error = MonobankConfig::from_env(&env).check().unwrap_err();
+        assert!(
+            error.starts_with(
+                "MONOBANK_ACQUIRING_TOKEN and MONOBANK_ACQUIRING_TEST_TOKEN are both set: \
+                 set one of them"
+            ),
+            "{error}"
+        );
+        assert!(!error.contains("-token-value"), "{error}");
+    }
+
+    /// A test token is the personal token: that equality is what it is, and is allowed.
+    #[cfg(feature = "acquiring")]
+    #[test]
+    fn a_test_token_equal_to_the_personal_token_is_accepted() {
+        let env = Env::from_iter([
+            (PERSONAL_TOKEN, "the-same-token"),
+            (ACQUIRING_TEST_TOKEN, "the-same-token"),
+        ]);
+        assert_eq!(MonobankConfig::from_env(&env).check(), Ok(()));
+    }
+
+    #[cfg(feature = "acquiring")]
+    #[test]
+    fn a_blank_test_token_is_named() {
+        let env = Env::from_iter([(ACQUIRING_TEST_TOKEN, "  ")]);
+        let error = MonobankConfig::from_env(&env).check().unwrap_err();
+        assert!(
+            error.starts_with("MONOBANK_ACQUIRING_TEST_TOKEN is set but blank"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -417,6 +520,21 @@ mod tests {
     }
 
     #[test]
+    fn the_test_token_in_production_is_a_warning_not_an_error() {
+        let env = Env::from_iter([(ACQUIRING_TEST_TOKEN, "test-token")]);
+        let config = MonobankConfig::from_env(&env);
+        assert_eq!(
+            config.test_token_in_production(true),
+            cfg!(feature = "acquiring")
+        );
+        assert!(!config.test_token_in_production(false));
+        assert!(config.check().is_ok());
+
+        let config = MonobankConfig::from_env(&Env::from_iter([(ACQUIRING_TOKEN, "merchant")]));
+        assert!(!config.test_token_in_production(true));
+    }
+
+    #[test]
     fn nothing_set_is_fine() {
         let config = MonobankConfig::from_env(&Env::default());
         assert!(config.check().is_ok());
@@ -428,6 +546,7 @@ mod tests {
         let env = Env::from_iter([
             (PERSONAL_TOKEN, "p"),
             (ACQUIRING_TOKEN, "a"),
+            (ACQUIRING_TEST_TOKEN, "t"),
             (BUSINESS_TOKEN, "b"),
             (INSTALLMENT_STORE_ID, "s"),
             (INSTALLMENT_SECRET, "x"),
@@ -440,6 +559,7 @@ mod tests {
         }
         if !cfg!(feature = "acquiring") {
             expected.push((ACQUIRING_TOKEN, "acquiring"));
+            expected.push((ACQUIRING_TEST_TOKEN, "acquiring"));
         }
         if !cfg!(feature = "business") {
             expected.push((BUSINESS_TOKEN, "business"));

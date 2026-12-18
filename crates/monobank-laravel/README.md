@@ -26,15 +26,26 @@ Application::configure()
 |---|---|---|
 | особистий | `MONOBANK_PERSONAL_TOKEN` | `monobank::personal::Client` |
 | еквайринг | `MONOBANK_ACQUIRING_TOKEN` | `monobank::acquiring::Client` |
+| еквайринг, тестовий токен | `MONOBANK_ACQUIRING_TEST_TOKEN` | `monobank::acquiring::Client` у `Mode::Test` |
 | corp-api | `MONOBANK_BUSINESS_TOKEN` | `monobank::business::Client` |
 | Покупка частинами | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `monobank::installment::Client` |
 
 Жодна змінна не підміняє іншу. Тестовий токен еквайрингу з <https://api.monobank.ua/> це
-ваш особистий токен. Застосунок не запуститься, якщо `MONOBANK_ACQUIRING_TOKEN` дорівнює
-`MONOBANK_PERSONAL_TOKEN`: тестовий токен на місці робочого не списує гроші. Щоб
-тестувати еквайринг, задайте ним лише `MONOBANK_ACQUIRING_TOKEN`; окрема змінна для
-нього буде в задачі
-[#94](https://github.com/OlexiyOdarchuk/monobank-rs/issues/94).
+ваш особистий токен, і в нього своя змінна, `MONOBANK_ACQUIRING_TEST_TOKEN`: клієнт із неї
+збудовано з `Mode::Test`, тож він ще до надсилання відмовляє у викликах, які з тестовим
+токеном ідуть не так (спліт-платежі, квитанції). Режим іде разом із ключем, тож немає
+прапорця, який можна залишити ввімкненим у робочому середовищі.
+
+- Задайте одну з двох змінних: `MONOBANK_ACQUIRING_TOKEN` (токен мерчанта з бізнес-кабінету)
+  або `MONOBANK_ACQUIRING_TEST_TOKEN`. Застосунок не запуститься, якщо задано обидві, і
+  якщо `MONOBANK_ACQUIRING_TOKEN` дорівнює `MONOBANK_PERSONAL_TOKEN`: тестовий токен на
+  місці робочого не списує гроші. Тестовий токен, що дорівнює особистому, це нормально:
+  таким він і є. `MONOBANK_PERSONAL_TOKEN` для еквайрингу не читається ніколи.
+- Якщо `MONOBANK_ACQUIRING_TEST_TOKEN` задано, коли `APP_ENV` дорівнює `production` (так
+  буде й без `APP_ENV`), під час запуску в журнал іде попередження, а застосунок усе одно
+  запускається.
+- Маршрут вебхука еквайрингу працює з обома клієнтами: ключ вебхука в банку однаковий для
+  тестового й робочого режимів.
 
 Обробник отримує клієнт за типом:
 
@@ -57,9 +68,9 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
 - Змінна, задана без feature свого API, не зупиняє запуск: у журнал іде попередження з
   назвою змінної й feature.
 - Застосунок не запускається, якщо змінна задана, але порожня (самі пробіли), задано
-  лише одну з пари Покупки частинами або `MONOBANK_ACQUIRING_TOKEN` дорівнює
-  `MONOBANK_PERSONAL_TOKEN`. Повідомлення називає змінну й ніколи її значення.
-  Під час запуску пакет не звертається до банку.
+  лише одну з пари Покупки частинами, задано обидва токени еквайрингу або
+  `MONOBANK_ACQUIRING_TOKEN` дорівнює `MONOBANK_PERSONAL_TOKEN`. Повідомлення називає
+  змінну й ніколи її значення. Під час запуску пакет не звертається до банку.
 - Токени зберігаються як `Secret`, тож `Debug` показує `***`.
 
 ## Вебхуки
