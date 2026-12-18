@@ -57,6 +57,8 @@ required-features = ["personal"]
 [[example]]
 name = "rates"
 required-features = ["personal"]
+# Its argument parsing has tests: `cargo test` runs them.
+test = true
 
 [[example]]
 name = "jar_progress"

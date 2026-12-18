@@ -47,6 +47,10 @@ pub struct Rate {
 /// `Deserialize` reads back, so the table can be cached. The bank updates the
 /// table at most once in 5 minutes.
 ///
+/// A runnable program, `cargo run -p monobank --example rates -- 100 USD`, prints the
+/// dollar and euro rows and converts an amount from the command line:
+/// [`examples/rates.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/rates.rs).
+///
 /// ```
 /// use monobank_personal::{Currency, Rates};
 ///

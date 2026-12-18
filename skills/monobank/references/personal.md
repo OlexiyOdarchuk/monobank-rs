@@ -91,15 +91,12 @@ Most currencies are quoted against the hryvnia: ask for `pair(Currency::USD, Cur
 
 <!-- example: monobank/rates#convert -->
 ```rust
-// 100.00 US dollars, as 10000 cents: the amount is an integer.
-let dollars = Money::new(10_000, Currency::USD);
-// Selling dollars: the bank pays its buy rate.
-let hryvnias = rates.convert(dollars, Currency::UAH)?;
-println!("{dollars} = {hryvnias}");
-
-// No direct pair: the conversion goes through the hryvnia, rounded once at the end.
-let zloty = rates.convert(Money::new(5_000, Currency::EUR), Currency::PLN)?;
-println!("50.00 EUR = {zloty}");
+// `amount` and `to` come from the command line (`100 USD`). An amount is a `Money`, an
+// integer of minor units: 100.00 US dollars is `Money::new(10_000, Currency::USD)`.
+// Selling dollars, the bank pays its buy rate. A pair without a row of its own, such
+// as EUR to PLN, goes through the hryvnia and is rounded once, at the end.
+let converted = rates.convert(amount, to)?;
+println!("{amount} = {converted}");
 ```
 
 `Rates::convert` takes the buy rate from A to B and the sell rate from B to A, falls back to the
