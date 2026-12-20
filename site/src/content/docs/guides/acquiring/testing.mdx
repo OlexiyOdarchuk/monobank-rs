@@ -111,17 +111,11 @@ monobank не публікує списку тестових карток. На 
 
 ## Вебхуки локально
 
-Щоб спробувати приймач вебхуків без банку, потрібні підписані вебхуки й публічний ключ, яким
-їх перевіряти. Обидва планує дати `monobank-testkit` (задача
-[#14](https://github.com/OlexiyOdarchuk/monobank-rs/issues/14)): підписувач, який підписує
-тіло одноразовим ключем P-256, і мок-сервер, що віддає цей ключ за `/api/merchant/pubkey`, тож
-справжній `Receiver` перевіряє підписаний `success` від початку до кінця. Сьогодні цей крейт
-порожній, тож запускати нічого. Кроки з'являться в цьому розділі, коли #14 буде зроблено.
+Запустіть [локальні тести](/rust/start/testkit/) з вигаданим токеном. Створивши рахунок
+у [прикладі зі сплітом](#split-payments), віддайте тимчасовий ключ P-256 за
+`/api/merchant/pubkey` і передайте справжньому приймачу підписане тіло зі статусом `success`.
 
-А поки що ніщо в SDK не підписує тестовий вебхук за вас. Підписані вебхуки бувають лише від
-банку: `Receiver` бере ключ банку клієнтом, а банк робить POST на `webHookUrl` рахунку, тобто
-на адресу `https`, до якої він дістанеться. Приймач є в
-[`monobank::acquiring::webhook`](https://docs.rs/monobank/latest/monobank/acquiring/webhook/index.html).
+<Example example="monobank/offline#acquiring" />
 
 <a id="split-payments"></a>
 
@@ -175,9 +169,11 @@ MONO_ACQUIRING_TEST_TOKEN=... MONO_ALLOW_SPLIT=yes-switch-split-on-for-good \
 
 <Example example="monobank/acquiring_split_live#invoice" />
 
-Без банку: мок, який відповідає на `split-receiver/list` і приймає рахунок зі спліт-рядками,
-плюс підписаний вебхук планується в `monobank-testkit` (#14, див.
-[Вебхуки локально](#webhooks-locally)). Його ще немає.
+Для локального тесту вкажіть адресу мок-сервера й вигаданий токен. Залиште
+типовий режим клієнта. Сервер вибирає відповідь за методом і шляхом та повертає
+заданий JSON. Він не перевіряє кошик і не змінює токен.
+
+<Example example="monobank/offline#split" />
 
 `split_receiver` (`split-receiver/get-by-id`) теж відхиляється, бо ніхто не перевіряв, чи він
 вмикає спліт-режим. `Client::submerchants` (`submerchant/list`) не відхиляється; цей виклик
@@ -215,5 +211,7 @@ MONO_ACQUIRING_TOKEN=... MONO_ALLOW_REFUND=yes-refund-real-money \
 платіж, не перевірено, тож припускайте, що може. Якщо після оплати щось піде не так, тест
 надрукує ідентифікатор рахунку, щоб ви перевірили його й повернули гроші вручну.
 
-Без банку: мок `GET /api/merchant/invoice/receipt` планується в `monobank-testkit` (#14).
-Його ще немає.
+На тому самому локальному сервері поверніть короткий рядок у base64 для перевірки
+декодування відповіді.
+
+<Example example="monobank/offline#receipt" />

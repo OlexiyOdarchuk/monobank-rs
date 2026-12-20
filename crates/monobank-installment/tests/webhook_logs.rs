@@ -12,12 +12,10 @@
 use std::fmt::{self, Write as _};
 use std::sync::{Arc, Mutex};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use hmac::{Hmac, KeyInit as _, Mac};
 use monobank_installment::Client;
 use monobank_installment::webhook::{Delivery, HeaderMap, Receiver};
-use sha2::Sha256;
+use monobank_testkit::InstallmentSigner;
+
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
@@ -71,17 +69,10 @@ impl Subscriber for Capture {
 const STORE_SECRET: &str = "STORE-SECRET-VALUE";
 
 fn signed(body: &str) -> HeaderMap {
-    let mut mac = Hmac::<Sha256>::new_from_slice(STORE_SECRET.as_bytes()).unwrap();
-    mac.update(body.as_bytes());
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        "signature",
-        STANDARD
-            .encode(mac.finalize().into_bytes())
-            .parse()
-            .unwrap(),
-    );
-    headers
+    InstallmentSigner::new(STORE_SECRET)
+        .sign(body)
+        .unwrap()
+        .headers
 }
 
 const SECRETS: [&str; 4] = [

@@ -1,0 +1,66 @@
+//! The personal client against the mock bank.
+use monobank_personal::{AccountId, Client, Timestamp};
+use monobank_testkit::{MockMonobank, fixtures};
+use serde_json::json;
+
+type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+
+#[tokio::test]
+async fn inclusive_newest_500_per_account() -> Result {
+    let bank = MockMonobank::start().await;
+    let rows = (1..=504)
+        .map(|n| fixtures::statement_item(&n.to_string(), n, -100))
+        .collect();
+    bank.mount_statements("a /+", rows).await?;
+    bank.mount_statements("b", vec![]).await?;
+    let client = Client::builder("fake").base_url(bank.base_url()).build()?;
+    let account = AccountId::new("a /+");
+    let t = Timestamp::from_second;
+    let page = client.statement(&account, t(2)?, Some(t(502)?)).await?;
+    assert_eq!(page.len(), 500);
+    for (row, expected) in page.iter().zip((3..=502).rev()) {
+        assert_eq!(row.time.as_second(), expected);
+    }
+    let older = client.statement(&account, t(2)?, Some(t(3)?)).await?;
+    assert_eq!(
+        older.iter().map(|i| i.time.as_second()).collect::<Vec<_>>(),
+        [3, 2]
+    );
+    assert!(
+        client
+            .statement(&AccountId::new("b"), t(2)?, Some(t(3)?))
+            .await?
+            .is_empty()
+    );
+    assert!(
+        bank.mount_statements("other", vec![json!({"time":"bad"})])
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn omitted_end_means_now() -> Result {
+    let bank = MockMonobank::start().await;
+    let now = Timestamp::now().as_second();
+    bank.mount_statements(
+        "0",
+        vec![
+            fixtures::statement_item("past", now - 5, 5),
+            fixtures::statement_item("future", now + 600, 10),
+        ],
+    )
+    .await?;
+    let client = Client::builder("fake").base_url(bank.base_url()).build()?;
+    let rows = client
+        .statement(
+            &AccountId::default_account(),
+            Timestamp::from_second(now - 30)?,
+            None,
+        )
+        .await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id.as_str(), "past");
+    Ok(())
+}

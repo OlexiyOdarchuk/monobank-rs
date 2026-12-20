@@ -1,0 +1,46 @@
+---
+title: "Локальні тести з monobank SDK на Rust"
+description: "Перевірка приймачів персонального API, еквайрингу й Покупки частинами на локальних відповідях і підписаних вебхуках із monobank-testkit."
+sidebar:
+  order: 4
+  label: "Локальні тести"
+counterpart: start/testkit
+---
+
+import Example from '~/components/Example.astro';
+
+Додайте `monobank-testkit` до залежностей для тестів. Використовуйте вигадані токени й дані.
+З кореня репозиторію SDK запустіть усі три приклади однією командою.
+
+```sh
+cargo test -p monobank --features acquiring,installment --example offline
+```
+
+<Example example="monobank/offline#imports" />
+
+## Персональний API
+
+Залиште сервер працювати, доки клієнт використовує його адресу. Приймач завантажить
+публічний ключ підписувача за `/bank/sync`. Передайте приймачу ті самі байти, які
+підписали. Повторна серіалізація JSON може змінити пробіли й зіпсувати підпис.
+
+<Example example="monobank/offline#personal" />
+
+Для сталих відповідей є `mount_client_info` та `mount_rates`.
+`mount_statements` вибирає 500 найновіших операцій одного рахунку за заданий
+період. Обидві межі включно, у секундах Unix. Без кінцевої дати виписка охоплює
+час до поточної секунди.
+
+## Еквайринг
+
+У [прикладі зі сплітом](/rust/guides/acquiring/testing/#split-payments) створюємо
+локальний клієнт і рахунок. Використайте ID рахунку і для відповіді про статус,
+і для підписаного вебхука. Сервер сам не змінює статус і не надсилає сповіщень.
+
+<Example example="monobank/offline#acquiring" />
+
+## Покупка частинами
+
+Приймач уже має спільний секрет. Перевірка підпису працює без сервера.
+
+<Example example="monobank/offline#installment" />

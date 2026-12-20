@@ -11,6 +11,25 @@ categories.workspace = true
 readme = "README.md"
 
 [dependencies]
+base64.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
+http.workspace = true
+jiff.workspace = true
+k256.workspace = true
+monobank-core.workspace = true
+p256.workspace = true
+percent-encoding = "2"
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+wiremock.workspace = true
+
+[dev-dependencies]
+monobank-personal.workspace = true
+monobank-acquiring.workspace = true
+monobank-installment.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true
