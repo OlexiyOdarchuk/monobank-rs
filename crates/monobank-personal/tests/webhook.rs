@@ -1390,6 +1390,7 @@ fn the_receiver_fits_any_framework() {
 #[cfg(feature = "axum")]
 mod router {
     use super::*;
+    use tokio::sync::Notify;
 
     /// Serves `router` under `/monobank/webhook` on a local port.
     async fn serve(router: axum::Router) -> String {
@@ -1573,31 +1574,65 @@ mod router {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
-    /// A router whose handler sleeps `ms` and then counts, panicking on amount -666.
-    fn slow_router(
-        server: &MockServer,
-        ms: u64,
-        started: &Arc<AtomicUsize>,
-        finished: &Arc<AtomicUsize>,
-    ) -> axum::Router {
-        let started = Arc::clone(started);
-        let finished = Arc::clone(finished);
+    // The handler returns before the receiver confirms its claim. Signal after
+    // confirmation so a redelivery cannot race that last step.
+    #[derive(Default)]
+    struct Gate {
+        dedup: MemoryDeduper,
+        started: AtomicUsize,
+        finished: AtomicUsize,
+        entered: Notify,
+        resume: Notify,
+        confirmed: Notify,
+    }
+
+    impl Deduper for Gate {
+        fn claim<'a>(
+            &'a self,
+            key: &'a str,
+            lease: Duration,
+        ) -> BoxFuture<'a, monobank_personal::Result<Claim>> {
+            self.dedup.claim(key, lease)
+        }
+
+        fn confirm<'a>(&'a self, key: &'a str) -> BoxFuture<'a, monobank_personal::Result<()>> {
+            Box::pin(async move {
+                self.dedup.confirm(key).await?;
+                self.confirmed.notify_one();
+                Ok(())
+            })
+        }
+
+        fn release<'a>(
+            &'a self,
+            key: &'a str,
+            token: &'a ClaimToken,
+        ) -> BoxFuture<'a, monobank_personal::Result<()>> {
+            self.dedup.release(key, token)
+        }
+    }
+
+    fn gated_router(server: &MockServer, gate: &Arc<Gate>) -> axum::Router {
+        let gate = Arc::clone(gate);
         Receiver::builder()
             .key_client(key_client(server))
+            .deduper(Arc::clone(&gate))
             .build()
             .unwrap()
             .into_router(move |event: WebhookEvent| {
-                let started = Arc::clone(&started);
-                let finished = Arc::clone(&finished);
+                let gate = Arc::clone(&gate);
                 async move {
-                    let first = started.fetch_add(1, Ordering::SeqCst) == 0;
-                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                    let first = gate.started.fetch_add(1, Ordering::SeqCst) == 0;
+                    if first {
+                        gate.entered.notify_one();
+                        gate.resume.notified().await;
+                    }
                     let amount = event.as_statement_item().unwrap().statement_item.amount;
                     assert!(
                         !(first && amount == -666),
                         "handler panics on its first run"
                     );
-                    finished.fetch_add(1, Ordering::SeqCst);
+                    gate.finished.fetch_add(1, Ordering::SeqCst);
                     Ok::<_, std::convert::Infallible>(())
                 }
             })
@@ -1605,29 +1640,43 @@ mod router {
 
     #[tokio::test]
     async fn a_bank_that_hangs_up_does_not_lose_the_event() {
-        // The bank gives up after 5 s (here 200 ms) while the handler still runs
-        // (800 ms). The handler must finish, so the redelivery is rightly a
-        // duplicate; without the router's own task it was cancelled after the claim
-        // and the event was lost.
         let server = bank(&key_one(), ID_ONE).await;
-        let started = Arc::new(AtomicUsize::new(0));
-        let finished = Arc::new(AtomicUsize::new(0));
-        let url = serve(slow_router(&server, 800, &started, &finished)).await;
-        let impatient = reqwest::Client::builder()
-            .timeout(Duration::from_millis(200))
-            .build()
-            .unwrap();
-        let sent = impatient
+        let gate = Arc::new(Gate::default());
+        let router = gated_router(&server, &gate);
+        // The request owns this lock until axum drops its future. Wait for
+        // that drop before letting the handler return.
+        let request = Arc::new(tokio::sync::Mutex::new(()));
+        let lock = Arc::clone(&request);
+        let router = router.layer(axum::middleware::from_fn(
+            move |req, next: axum::middleware::Next| {
+                let lock = Arc::clone(&lock);
+                async move {
+                    let _guard = lock.lock().await;
+                    next.run(req).await
+                }
+            },
+        ));
+        let url = serve(router).await;
+        let sent = reqwest::Client::new()
             .post(&url)
             .headers(signed(&key_one(), ID_ONE, BODY))
             .body(BODY)
-            .send()
-            .await;
-        assert!(sent.is_err(), "the client gave up first");
-        tokio::time::sleep(Duration::from_millis(1_000)).await;
-        assert_eq!(started.load(Ordering::SeqCst), 1);
+            .send();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            // Drop the pending HTTP request as soon as the handler has the claim.
+            tokio::select! {
+                () = gate.entered.notified() => {}
+                response = sent => panic!("client finished before the handler: {response:?}"),
+            }
+            drop(request.lock().await);
+            gate.resume.notify_one();
+            gate.confirmed.notified().await;
+        })
+        .await
+        .expect("disconnect and confirmation");
+        assert_eq!(gate.started.load(Ordering::SeqCst), 1);
         assert_eq!(
-            finished.load(Ordering::SeqCst),
+            gate.finished.load(Ordering::SeqCst),
             1,
             "the handler ran to the end"
         );
@@ -1641,7 +1690,7 @@ mod router {
             .unwrap();
         assert_eq!(again.status(), StatusCode::OK);
         assert_eq!(
-            started.load(Ordering::SeqCst),
+            gate.started.load(Ordering::SeqCst),
             1,
             "a duplicate does not run"
         );
@@ -1650,9 +1699,9 @@ mod router {
     #[tokio::test]
     async fn a_delivery_during_processing_is_503_and_the_next_one_a_duplicate() {
         let server = bank(&key_one(), ID_ONE).await;
-        let started = Arc::new(AtomicUsize::new(0));
-        let finished = Arc::new(AtomicUsize::new(0));
-        let url = serve(slow_router(&server, 800, &started, &finished)).await;
+        let gate = Arc::new(Gate::default());
+        let router = gated_router(&server, &gate);
+        let url = serve(router).await;
         let deliver = || {
             http()
                 .post(&url)
@@ -1661,16 +1710,21 @@ mod router {
                 .send()
         };
         let first = tokio::spawn(deliver());
-        while started.load(Ordering::SeqCst) == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        tokio::time::timeout(Duration::from_secs(20), gate.entered.notified())
+            .await
+            .expect("first handler started");
         let second = deliver().await.unwrap();
         assert_eq!(second.status(), StatusCode::SERVICE_UNAVAILABLE);
+        gate.resume.notify_one();
         assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
         let third = deliver().await.unwrap();
         assert_eq!(third.status(), StatusCode::OK);
-        assert_eq!(started.load(Ordering::SeqCst), 1, "only the first one ran");
-        assert_eq!(finished.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            gate.started.load(Ordering::SeqCst),
+            1,
+            "only the first one ran"
+        );
+        assert_eq!(gate.finished.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -1739,9 +1793,10 @@ mod router {
     #[tokio::test]
     async fn a_panicking_handler_answers_500_and_the_redelivery_runs_it_again() {
         let server = bank(&key_one(), ID_ONE).await;
-        let started = Arc::new(AtomicUsize::new(0));
-        let finished = Arc::new(AtomicUsize::new(0));
-        let url = serve(slow_router(&server, 0, &started, &finished)).await;
+        let gate = Arc::new(Gate::default());
+        gate.resume.notify_one();
+        let router = gated_router(&server, &gate);
+        let url = serve(router).await;
         let body = body_with("tx-panic", -666);
         let deliver = || {
             http()
@@ -1754,8 +1809,8 @@ mod router {
         assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let second = deliver().await.unwrap();
         assert_eq!(second.status(), StatusCode::OK);
-        assert_eq!(started.load(Ordering::SeqCst), 2);
-        assert_eq!(finished.load(Ordering::SeqCst), 1);
+        assert_eq!(gate.started.load(Ordering::SeqCst), 2);
+        assert_eq!(gate.finished.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
