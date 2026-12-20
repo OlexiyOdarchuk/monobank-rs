@@ -1671,29 +1671,29 @@ mod router {
             drop(request.lock().await);
             gate.resume.notify_one();
             gate.confirmed.notified().await;
+            assert_eq!(gate.started.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                gate.finished.load(Ordering::SeqCst),
+                1,
+                "the handler ran to the end"
+            );
+
+            let again = http()
+                .post(&url)
+                .headers(signed(&key_one(), ID_ONE, BODY))
+                .body(BODY)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(again.status(), StatusCode::OK);
+            assert_eq!(
+                gate.started.load(Ordering::SeqCst),
+                1,
+                "a duplicate does not run"
+            );
         })
         .await
-        .expect("disconnect and confirmation");
-        assert_eq!(gate.started.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            gate.finished.load(Ordering::SeqCst),
-            1,
-            "the handler ran to the end"
-        );
-
-        let again = http()
-            .post(&url)
-            .headers(signed(&key_one(), ID_ONE, BODY))
-            .body(BODY)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(again.status(), StatusCode::OK);
-        assert_eq!(
-            gate.started.load(Ordering::SeqCst),
-            1,
-            "a duplicate does not run"
-        );
+        .expect("disconnect, confirmation and redelivery");
     }
 
     #[tokio::test]
@@ -1709,22 +1709,24 @@ mod router {
                 .body(BODY)
                 .send()
         };
-        let first = tokio::spawn(deliver());
-        tokio::time::timeout(Duration::from_secs(20), gate.entered.notified())
-            .await
-            .expect("first handler started");
-        let second = deliver().await.unwrap();
-        assert_eq!(second.status(), StatusCode::SERVICE_UNAVAILABLE);
-        gate.resume.notify_one();
-        assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
-        let third = deliver().await.unwrap();
-        assert_eq!(third.status(), StatusCode::OK);
-        assert_eq!(
-            gate.started.load(Ordering::SeqCst),
-            1,
-            "only the first one ran"
-        );
-        assert_eq!(gate.finished.load(Ordering::SeqCst), 1);
+        tokio::time::timeout(Duration::from_secs(20), async {
+            let first = tokio::spawn(deliver());
+            gate.entered.notified().await;
+            let second = deliver().await.unwrap();
+            assert_eq!(second.status(), StatusCode::SERVICE_UNAVAILABLE);
+            gate.resume.notify_one();
+            assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+            let third = deliver().await.unwrap();
+            assert_eq!(third.status(), StatusCode::OK);
+            assert_eq!(
+                gate.started.load(Ordering::SeqCst),
+                1,
+                "only the first one ran"
+            );
+            assert_eq!(gate.finished.load(Ordering::SeqCst), 1);
+        })
+        .await
+        .expect("concurrent delivery, completion and duplicate");
     }
 
     #[tokio::test]
