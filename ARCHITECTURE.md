@@ -387,8 +387,12 @@ size, and the limit also counts what a user's HTTP client decompresses.
 - Retried: transport errors before a response, 429, 500, 502, 503, 504. Never 4xx
   otherwise. A connection that breaks while the body is read is not retried
   (`TransportError::is_body`): the host has the request.
-- Only when safe: GET/HEAD, or a request with an `Idempotency-Key`, or one marked
-  idempotent by its crate. A POST without a key is not retried: a 502 can come after the
+- Every retry class, including `Never`, can retry a connection failure before sending
+  (DNS, connection refused, TLS handshake). This requires `is_connect()` and excludes
+  `is_timeout()`. The usual attempt limit and backoff apply.
+- For timeouts and failures after sending, only GET/HEAD marked safe, a request with
+  an `Idempotency-Key`, or one marked idempotent by its crate may be retried.
+  A POST without a key is not resent: a 502 can come after the
   bank already did the work. Nor is a DELETE, unless its crate opts in per endpoint
   (`.retry(RetryClass::Safe)`, with a comment why a repeat is harmless and a test): when
   the bank applied a DELETE and a proxy answered 502, the retry gets 404 ("already

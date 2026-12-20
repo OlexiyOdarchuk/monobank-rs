@@ -10,12 +10,16 @@ use crate::error::{Error, Result};
 
 /// When the SDK repeats a failed request by itself.
 ///
-/// A request is repeated only if **both** hold:
+/// Before sending, the SDK retries connection failures for every method (DNS failure,
+/// connection refused, failed TLS handshake). The same attempt limit and backoff apply.
+///
+/// For timeouts, including connect timeouts, and failures after sending, the SDK
+/// repeats a request only if **both** hold:
 ///
 /// 1. It cannot do the work twice: a read (`GET`, `HEAD`), a call with an
 ///    [`IdempotencyKey`](crate::IdempotencyKey), or a call the API crate documents as
 ///    idempotent. A `POST` that creates something (an invoice, a payment) without a key
-///    is never repeated: a 502 can arrive after the bank already did the work, and a
+///    is never sent again: a 502 can arrive after the bank already did the work, and a
 ///    second request would do it again. The same goes for a `DELETE`, unless the API
 ///    crate knows that repeating one is harmless: a 502 that comes after the bank
 ///    deleted the object would otherwise be followed by a 404 ("already cancelled"),

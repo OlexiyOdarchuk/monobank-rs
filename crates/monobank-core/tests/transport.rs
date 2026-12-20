@@ -1307,12 +1307,24 @@ async fn reqwest_retries_set_by_the_user_do_not_resend_a_post() {
             client_hung_up: false,
         }
     });
-    let err = always_retrying(&url)
-        .execute::<ClientInfo>(ApiRequest::post("/x"), &token())
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::Transport(_)), "{err:?}");
-    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    for (expected, client) in [
+        (1, always_retrying(&url)),
+        (
+            2,
+            Transport::builder("https://api.monobank.ua")
+                .base_url(url)
+                .retry(fast_retries())
+                .build()
+                .unwrap(),
+        ),
+    ] {
+        let err = client
+            .execute::<ClientInfo>(ApiRequest::post("/x"), &token())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Transport(_)), "{err:?}");
+        assert_eq!(connections.load(Ordering::SeqCst), expected);
+    }
 }
 
 #[test]

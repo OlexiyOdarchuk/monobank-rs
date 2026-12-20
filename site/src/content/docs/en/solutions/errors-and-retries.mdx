@@ -71,11 +71,16 @@ is yours.
 
 ## What the SDK retries
 
-A request is repeated by the SDK only if **both** hold:
+If the connection fails before the SDK sends the request (DNS failure, connection
+refused or a failed TLS handshake), the SDK can try connecting again for any method,
+including a `POST` without a key or a `DELETE`. The usual attempt limit and backoff apply.
+
+For timeouts (even while connecting) and failures after sending, the SDK repeats
+the request only when **both** conditions hold.
 
 1. **Repeating it cannot do the work twice.** A read (`GET`, `HEAD`); a call with an
    `Idempotency-Key`; or a call whose documentation says it is idempotent. A `POST` that creates
-   something (an invoice, a payment) without a key is **never** repeated: a `502` can come
+   something (an invoice, a payment) without a key is **never** sent again: a `502` can come
    after the bank already did the work, and a second request would do it again. A
    `DELETE` is not repeated unless its documentation says a repeat is harmless: a `502` that
    comes after the bank deleted the object would be followed by a `404`, and you would see an error for
