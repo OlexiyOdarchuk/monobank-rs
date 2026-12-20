@@ -945,8 +945,8 @@ route" error means unmounted.
   `POST /ext/v1/payments/salary/registries` and `POST /ext/v2/payments/salary/registries`
   (`format: uuid`, checked before sending). Those are repeated with the same key; after
   a transport error, a 5xx that outlived the retries or an unreadable answer the
-  caller calls again with the same key. No other changing call has a key, and none is
-  ever repeated, even where the spec calls a repeat harmless (payslip upload and
+  caller calls again with the same key. No other changing call has a key. Once sent,
+  these calls are never repeated, even where the spec calls a repeat harmless (payslip upload and
   delete, webhook settings); the recipient search is a `POST` that only reads and is
   repeated like a `GET`.
   Balances are decimal JSON numbers kept as their exact text (`DecimalAmount`, read
@@ -1082,7 +1082,7 @@ route" error means unmounted.
   good, and runs only with `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good`.
   An amount never means "all" by being 0: a full refund is `CancelRequest::full`, and a
   partial refund, a hold capture, a POS refund or a subscription refund of 0 or less is
-  refused before sending. `GET invoice/receipt` with `email` is never repeated (each
+  refused before sending. `GET invoice/receipt` with `email` is never resent (each
   request mails the buyer); the other GETs are `Safe`, every POST `Never`. Basket
   quantities and percents are `Decimal` (thousandths, sent as a JSON number), not `f64`.
 - **installment**: `store-id` + HMAC-SHA256 `signature` header over the exact body bytes
@@ -1123,7 +1123,7 @@ route" error means unmounted.
   The `PSU-*` headers are a typed `Psu` (address required where the spec requires it;
   `Client::with_psu_ip_address` adds it to account calls). Response headers
   (`ASPSP-SCA-Approach`, `Location`) are returned in the typed response structs, not
-  through hooks. Nothing that creates or deletes is repeated (the spec has no
+  through hooks. Once sent, create and delete calls are never repeated (the spec has no
   idempotency key); `GET`s and the desk's status `POST` are. Account calls give the
   consent id to the rate limiter as its key (`frequencyPerDay` is per consent).
   Statement pages follow `_links.next` by its `pageId`, each page with its own
@@ -1137,13 +1137,13 @@ route" error means unmounted.
 
 | What fails | What happens |
 |---|---|
-| Network / TLS | `Error::Transport`; retried only if the request is safe to repeat. |
+| Network / TLS | `Error::Transport`. Every method can retry a failed connection before sending. Timeouts and other failures before an answer require a request that is safe to repeat. |
 | 429 | Retried with backoff if allowed; else `ApiError` with `retry_after`. |
 | Edge 403 (HTML) | `is_edge_block()`, never retried. |
 | Response not JSON / new shape | `Error::Decode` with the truncated body; unknown enum values never fail. |
 | Success body past the limit (8 MiB, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops and the rest is discarded (HTTP/1.1 closes the connection, HTTP/2 resets the stream), not retried. |
 | Error body past 64 KiB | The first 64 KiB are kept, no message is parsed; classified by status as usual (a 5xx is still retried if allowed). |
-| DELETE answered 502, 504 or with no answer | Attempted once: `Error::Api` or `Error::Transport` is returned, and the caller checks the object. A crate may opt an endpoint into retries. |
+| DELETE sent, then 502, 504 or no answer | No resend by default. The caller gets `Error::Api` or `Error::Transport` and checks the object. A crate may opt an endpoint into retries. |
 | Bank key rotated | Key cache refreshes once, then verifies again; inside the 30 s throttle a webhook naming the new key gets 503 and is verified on redelivery. A webhook signed with the retired key gets 401 once a fetch shows the bank's current key (no grace period). |
 | Forged webhook flood | Verification fails (401); key refresh throttled to one per 30 s, and forged requests naming unknown key ids inside the throttle get 503. |
 | Key fetch fails | The old key stays (`warn` event); with no key yet, 503 and the bank redelivers. |
