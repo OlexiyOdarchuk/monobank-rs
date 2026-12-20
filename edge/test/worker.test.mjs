@@ -316,14 +316,22 @@ describe('sitemaps', () => {
     assert.equal(response.headers.get('content-type'), 'application/xml; charset=utf-8');
     assert.equal(response.headers.get('cache-control'), 'public, max-age=300');
     const xml = await response.text();
-    assert.ok(xml.includes('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">'));
-    const entries = [...xml.matchAll(/<url>([\s\S]*?)<\/url>/g)].map((m) => m[1]);
-    assert.deepEqual(entries.map((entry) => entry.match(/<loc>(.*?)<\/loc>/)[1]), [HOST + '/', HOST + '/en/']);
-    for (const entry of entries) {
-      for (const [lang, path] of [['uk', '/'], ['en', '/en/'], ['x-default', '/']]) {
-        assert.ok(entry.includes(`<xhtml:link rel="alternate" hreflang="${lang}" href="${HOST}${path}"/>`));
-      }
+    const expected = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">',
+    ];
+    for (const path of ['/', '/en/']) {
+      expected.push(
+        '<url>',
+        `<loc>${HOST}${path}</loc>`,
+        `<xhtml:link rel="alternate" hreflang="uk" href="${HOST}/"/>`,
+        `<xhtml:link rel="alternate" hreflang="en" href="${HOST}/en/"/>`,
+        `<xhtml:link rel="alternate" hreflang="x-default" href="${HOST}/"/>`,
+        '</url>',
+      );
     }
+    expected.push('</urlset>');
+    assert.equal(xml.trim().replace(/>\s+</g, '><'), expected.join(''));
     assert.equal((await get('/sitemap.xml', { method: 'HEAD' })).body, null);
     assert.equal(calls.length, 0);
   });
