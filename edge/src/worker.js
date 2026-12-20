@@ -3,6 +3,7 @@
 //   /rust/...   the Rust site (monobank-rs), proxied from GitHub Pages
 //   /go/...     the Go site (go-monobank-sdk), proxied from GitHub Pages once GO_SITE_LIVE
 //               is "true"; until then a redirect to the Go repository's README
+//   /sitemap.xml             both language versions of the hub
 //   /robots.txt, /llms.txt   written here, because only the root of a host can serve them
 //   everything else          the hub, static files from ./hub (Workers static assets)
 //   mono.ishawyha.dev/...    301 to the same path and query on monobank.ishawyha.dev
@@ -19,7 +20,8 @@ const GO_README = 'https://github.com/OlexiyOdarchuk/go-monobank-sdk#readme';
 
 // Short names of the host (maintainer, 2026-12-17). Every request on one is sent, with its
 // path and query, to the real host: nothing is served twice, so search engines see one site.
-const ALIASES = new Map([['mono.ishawyha.dev', 'https://monobank.ishawyha.dev']]);
+const HUB_ORIGIN = 'https://monobank.ishawyha.dev';
+const ALIASES = new Map([['mono.ishawyha.dev', HUB_ORIGIN]]);
 
 // Request headers that may go upstream. An allowlist, so cookies, Authorization and
 // whatever else a browser or a bot sends for this host never reach GitHub. Range and the
@@ -140,6 +142,7 @@ async function route(request, env) {
     }
   }
 
+  if (path === '/sitemap.xml') return hubSitemap(request);
   if (path === '/robots.txt') return text(robots(origin, env), 200, request, 'public, max-age=300');
   if (path === '/llms.txt') return text(llms(origin, env), 200, request, 'public, max-age=300');
 
@@ -275,8 +278,35 @@ function rewriteLocation(location, requested, origin, env) {
   return target.href;
 }
 
+function hubSitemap(request) {
+  const origin = HUB_ORIGIN;
+  const alternates = `<xhtml:link rel="alternate" hreflang="uk" href="${origin}/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="${origin}/en/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="${origin}/"/>`;
+  const body = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url>
+    <loc>${origin}/</loc>
+    ${alternates}
+  </url>
+  <url>
+    <loc>${origin}/en/</loc>
+    ${alternates}
+  </url>
+</urlset>
+`;
+  return new Response(request.method === 'HEAD' ? null : body, {
+    headers: { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=300' },
+  });
+}
+
 function robots(origin, env) {
-  const lines = ['User-agent: *', 'Allow: /', '', `Sitemap: ${origin}/rust/sitemap-index.xml`];
+  // Google rejects a sitemap index that links to another index.
+  const lines = [
+    'User-agent: *', 'Allow: /', '',
+    `Sitemap: ${origin}/sitemap.xml`,
+    `Sitemap: ${origin}/rust/sitemap-index.xml`,
+  ];
   if (goLive(env)) lines.push(`Sitemap: ${origin}/go/sitemap-index.xml`);
   return `${lines.join('\n')}\n`;
 }

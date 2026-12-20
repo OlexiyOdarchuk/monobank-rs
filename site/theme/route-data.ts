@@ -19,10 +19,9 @@ const isHome = (id: string): boolean => id === '' || Object.keys(config.locales 
  * link to the other SDK. The two are equals (maintainer, 2026-12-17), so each site links
  * to the other with `relatedLink`; neither says it is based on the other.
  */
-function structuredData(locale: string | undefined, lang: string, description: string) {
+function sourceCode(locale: string | undefined, lang: string, description: string) {
   const here = sites[sites.current];
   return {
-    '@context': 'https://schema.org',
     '@type': 'SoftwareSourceCode',
     name: here.title,
     description,
@@ -77,13 +76,23 @@ export const onRequest = defineRouteMiddleware((context) => {
   head.push({ tag: 'meta', attrs: { property: 'og:image:alt', content: alt } });
   head.push({ tag: 'meta', attrs: { name: 'twitter:image:alt', content: alt } });
 
-  if (isHome(route.entry.id)) {
+  // The generated 404 page is not an article.
+  if (route.entry.id !== '404') {
+    const { title, description } = route.entry.data;
+    const article = {
+      '@type': 'TechArticle',
+      headline: title,
+      description,
+      inLanguage: lang,
+      isPartOf: { '@type': 'WebSite', url: pageUrl(sites.current, route.locale) },
+    };
+    const graph = isHome(route.entry.id)
+      ? [article, sourceCode(route.locale, lang, description ?? '')]
+      : [article];
     head.push({
       tag: 'script',
       attrs: { type: 'application/ld+json' },
-      content: JSON.stringify(
-        structuredData(route.locale, lang, route.entry.data.description ?? ''),
-      ).replace(/</g, '\\u003c'),
+      content: JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }).replace(/</g, '\\u003c'),
     });
   }
 

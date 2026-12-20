@@ -9,7 +9,8 @@ every request to `https://monobank.ishawyha.dev`:
 | `/rust/…` | The Rust site, fetched from `https://olexiyodarchuk.github.io/monobank-rs/…` (GitHub Pages, built by `.github/workflows/site.yml` with base `/rust/`). |
 | `/go/…` | The Go site from `https://olexiyodarchuk.github.io/go-monobank-sdk/…`, once `GO_SITE_LIVE` is `"true"`. Until then a 302 to the Go repository's README. |
 | `/rust`, `/go` | 301 to the same path with a slash. |
-| `/robots.txt` | Allow all, plus the sitemap of each live site. |
+| `/sitemap.xml` | Both hub pages, with language alternates. |
+| `/robots.txt` | Allow all and list the hub sitemap and each live site's sitemap index separately. |
 | `/llms.txt` | A short index pointing at `/rust/llms.txt` (and `/go/llms.txt` when live). |
 | `/favicon.ico`, `/favicon.svg`, `/favicon-32.png`, `/apple-touch-icon.png` | From `hub/`: the passing picture. Each docs site has its own favicon (Ferris on `/rust/`, the gopher on `/go/`). |
 
@@ -55,6 +56,15 @@ change with their content, so not a year; the rest of the hub is revalidated on 
 | `RUST_UPSTREAM` | `https://olexiyodarchuk.github.io/monobank-rs/` | Where `/rust/` comes from. |
 | `GO_UPSTREAM` | `https://olexiyodarchuk.github.io/go-monobank-sdk/` | Where `/go/` comes from. |
 
+## Search Console
+
+The hub sitemap and the site indexes each have their own `Sitemap:` line because
+[Google rejects nested sitemap indexes](https://support.google.com/webmasters/answer/7451001?hl=en).
+
+When the maintainer supplies the verification code, add the `google-site-verification`
+meta tag to the head of both `hub/index.html` and `hub/en/index.html` after the description.
+The site build's `GOOGLE_SITE_VERIFICATION` variable applies only to the Rust docs.
+
 ## Deploy
 
 The Worker is deployed by hand from this folder. CI only runs the tests
@@ -81,7 +91,7 @@ When go-monobank-sdk's site is on GitHub Pages, built with base `/go/`:
 
 1. In `wrangler.toml` set `GO_SITE_LIVE = "true"`.
 2. `cd edge && node --test && wrangler deploy`.
-3. Open `https://monobank.ishawyha.dev/go/`, `/robots.txt` (a second `Sitemap:` line) and
+3. Open `https://monobank.ishawyha.dev/go/`, `/robots.txt` (a third `Sitemap:` line) and
    `/llms.txt` (a Go line).
 
 Commit the change to `wrangler.toml` in a pull request like any other.

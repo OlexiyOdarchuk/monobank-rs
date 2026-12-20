@@ -309,16 +309,34 @@ describe('GO_SITE_LIVE', () => {
   });
 });
 
+describe('sitemaps', () => {
+  test('the hub lists both languages and reciprocal hreflang links', async () => {
+    const response = await get('/sitemap.xml');
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'application/xml; charset=utf-8');
+    assert.equal(response.headers.get('cache-control'), 'public, max-age=300');
+    const xml = await response.text();
+    assert.ok(xml.includes('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">'));
+    const entries = [...xml.matchAll(/<url>([\s\S]*?)<\/url>/g)].map((m) => m[1]);
+    assert.deepEqual(entries.map((entry) => entry.match(/<loc>(.*?)<\/loc>/)[1]), [HOST + '/', HOST + '/en/']);
+    for (const entry of entries) {
+      for (const [lang, path] of [['uk', '/'], ['en', '/en/'], ['x-default', '/']]) {
+        assert.ok(entry.includes(`<xhtml:link rel="alternate" hreflang="${lang}" href="${HOST}${path}"/>`));
+      }
+    }
+    assert.equal((await get('/sitemap.xml', { method: 'HEAD' })).body, null);
+    assert.equal(calls.length, 0);
+  });
+});
+
 describe('robots.txt', () => {
-  test('allows all and names the Rust sitemap; Go only when live', async () => {
-    const off = await (await get('/robots.txt')).text();
-    assert.equal(off, `User-agent: *\nAllow: /\n\nSitemap: ${HOST}/rust/sitemap-index.xml\n`);
+  test('lists the hub and each live docs index separately', async () => {
+    const base = `User-agent: *\nAllow: /\n\nSitemap: ${HOST}/sitemap.xml\nSitemap: ${HOST}/rust/sitemap-index.xml\n`;
+    assert.equal(await (await get('/robots.txt')).text(), base);
 
     const res = await worker.fetch(new Request(`${HOST}/robots.txt`), env({ GO_SITE_LIVE: 'true' }));
     assert.equal(res.headers.get('content-type'), 'text/plain; charset=utf-8');
-    const on = await res.text();
-    assert.match(on, /Sitemap: https:\/\/monobank\.ishawyha\.dev\/rust\/sitemap-index\.xml/);
-    assert.match(on, /Sitemap: https:\/\/monobank\.ishawyha\.dev\/go\/sitemap-index\.xml/);
+    assert.equal(await res.text(), base + `Sitemap: ${HOST}/go/sitemap-index.xml\n`);
     assert.equal(calls.length, 0);
   });
 });

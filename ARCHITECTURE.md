@@ -1383,14 +1383,17 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   `dist/`. `site/theme/route-data.ts` adds `og:locale` as `uk_UA`/`en_US` with the other as
   `og:locale:alternate`; `og:image`, `twitter:image` and their alt texts (the site's picture,
   or the pair picture on a page with `ogImage: pair`; the alt texts are strings of the i18n
-  files); and, on the home pages, JSON-LD (`SoftwareSourceCode`) with `relatedLink` to the
-  other SDK's home page, the same on both sites: the two SDKs are equals (maintainer,
-  2026-12-17). `<title>` is "page | monobank-rs", without the site's name when the page title
+  files). Each documentation page has one JSON-LD block with a `TechArticle` from
+  its title, description, language and site. On both home pages the same graph includes
+  `SoftwareSourceCode` with `relatedLink` to the other SDK's home page. The two SDKs are
+  equals (maintainer, 2026-12-17). The site build checks the rendered JSON-LD.
+  `<title>` is "page | monobank-rs", without the site's name when the page title
   already holds it or when it would make the title longer than 60 characters.
-- `robots.txt` is served at the root of the host by the edge Worker and lists
-  `https://monobank.ishawyha.dev/rust/sitemap-index.xml`, and `/go/sitemap-index.xml` once
-  `GO_SITE_LIVE` is on (see "Address and edge"). The
-  sitemap is also submitted by hand in Google Search Console. To prove ownership there, set
+- The Worker serves `/sitemap.xml` with both hub pages and their language alternates.
+  `/robots.txt` lists that sitemap, `/rust/sitemap-index.xml` and, once `GO_SITE_LIVE`
+  is on, `/go/sitemap-index.xml` separately. Google rejects nested sitemap indexes.
+  The sitemaps can also be submitted by hand in Google Search Console.
+  To prove ownership there, set
   the repository variable `GOOGLE_SITE_VERIFICATION` to the token Search Console gives;
   `site.yml` passes it into the build and the pages then carry
   `<meta name="google-site-verification">`. Unset or empty, nothing is written.
