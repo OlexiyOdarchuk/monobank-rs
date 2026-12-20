@@ -1,4 +1,4 @@
-//! The personal client against the mock bank.
+//! Statement windows and invoice fixture validation.
 use monobank_personal::{AccountId, Client, Timestamp};
 use monobank_testkit::{MockMonobank, fixtures};
 use serde_json::json;
@@ -63,4 +63,48 @@ async fn omitted_end_means_now() -> Result {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id.as_str(), "past");
     Ok(())
+}
+
+#[tokio::test]
+async fn ties_at_the_page_boundary_keep_input_order() -> Result {
+    let bank = MockMonobank::start().await;
+    let mut rows = vec![fixtures::statement_item("z", 1, 100)];
+    rows.extend((2..=499).map(|n| fixtures::statement_item(&n.to_string(), n, 100)));
+    rows.push(fixtures::statement_item("a", 1, 100));
+    rows.push(fixtures::statement_item("m", 1, 100));
+    bank.mount_statements("0", rows).await?;
+    let client = Client::builder("fake").base_url(bank.base_url()).build()?;
+    let page = client
+        .statement(
+            &AccountId::default_account(),
+            Timestamp::from_second(1)?,
+            Some(Timestamp::from_second(499)?),
+        )
+        .await?;
+    assert_eq!(page.len(), 500);
+    // The 498 newer rows leave two places for the three transactions at second 1.
+    assert_eq!(
+        page.iter()
+            .skip(498)
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>(),
+        ["z", "a"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn invoice_status_requires_a_nonempty_string_id() {
+    let bank = MockMonobank::start().await;
+    for invoice in [
+        json!({}),
+        json!({"invoiceId": null}),
+        json!({"invoiceId": ""}),
+        json!({"invoiceId": 42}),
+    ] {
+        assert!(matches!(
+            bank.mount_invoice_status(&invoice).await,
+            Err(monobank_core::Error::InvalidRequest(_))
+        ));
+    }
 }
