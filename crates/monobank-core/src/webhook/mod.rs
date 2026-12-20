@@ -618,7 +618,86 @@ pub enum WebhookError {
     Handler(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
 }
 
+/// The receivers have different log levels for failures a caller can trigger.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub enum RejectionSource {
+    Personal,
+    Acquiring,
+    Installment,
+}
+
+impl RejectionSource {
+    /// Logs only the variant and status, then notifies the receiver's hook once.
+    pub fn rejected(
+        self,
+        error: &WebhookError,
+        hook: Option<&(dyn Fn(&WebhookError) + Send + Sync)>,
+    ) {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let message = match self {
+            Self::Personal => "monobank webhook rejected",
+            Self::Acquiring => "monobank: an acquiring webhook was rejected",
+            Self::Installment => "monobank: an installment callback was rejected",
+        };
+        // Keep easily triggered failures at debug so a flood cannot bury warnings.
+        let debug = match error {
+            WebhookError::Signature(_)
+            | WebhookError::TooLarge { .. }
+            | WebhookError::InProgress => true,
+            WebhookError::InvalidBody(_) | WebhookError::ShuttingDown => {
+                matches!(self, Self::Personal)
+            }
+            WebhookError::KeyUnavailable(_) => matches!(self, Self::Acquiring),
+            WebhookError::Deduper(_) | WebhookError::Handler(_) => false,
+        };
+        let variant = error.log_name();
+        let status = error.status().as_u16();
+        // Keep existing subscriber filters working. A tracing target must be static.
+        macro_rules! emit {
+            ($level:ident, $text:expr) => {
+                match self {
+                    Self::Personal => tracing::$level!(target: "monobank_personal::webhook::receiver::with_axum", variant, status, "{}", $text),
+                    Self::Acquiring => tracing::$level!(target: "monobank_acquiring::webhook::receiver", variant, status, "{}", $text),
+                    Self::Installment => tracing::$level!(target: "monobank_installment::webhook", variant, status, "{}", $text),
+                }
+            };
+        }
+        if debug {
+            emit!(debug, message);
+        } else {
+            emit!(warn, message);
+        }
+        // A hook panic must not change the answer or cause a second call from the
+        // router. The hook only borrows the error and we ignore the panic payload.
+        if let Some(hook) = hook
+            && catch_unwind(AssertUnwindSafe(|| hook(error))).is_err()
+        {
+            emit!(
+                warn,
+                "monobank: the on_rejected hook panicked; the answer is unchanged"
+            );
+        }
+    }
+}
+
 impl WebhookError {
+    /// The variant name alone, safe to log even when the cause contains private data.
+    #[must_use]
+    pub const fn log_name(&self) -> &'static str {
+        match self {
+            Self::Signature(_) => "Signature",
+            Self::InvalidBody(_) => "InvalidBody",
+            Self::TooLarge { .. } => "TooLarge",
+            Self::KeyUnavailable(_) => "KeyUnavailable",
+            Self::InProgress => "InProgress",
+            Self::Deduper(_) => "Deduper",
+            Self::ShuttingDown => "ShuttingDown",
+            Self::Handler(_) => "Handler",
+        }
+    }
+
     /// The HTTP status to answer the bank with.
     #[must_use]
     pub fn status(&self) -> StatusCode {

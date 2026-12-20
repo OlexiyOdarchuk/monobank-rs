@@ -977,3 +977,25 @@ async fn a_slow_fetch_finishes_with_a_short_interval() {
     assert_eq!(key.unwrap().id(), Some("k1"));
     assert_eq!(bank.calls(), 1);
 }
+
+#[test]
+fn log_names_only_identify_the_variant() {
+    for (error, expected) in [
+        (WebhookError::from(SignatureError::Mismatch), "Signature"),
+        (
+            WebhookError::from(InvalidBody::new("private field")),
+            "InvalidBody",
+        ),
+        (WebhookError::TooLarge { limit: 42 }, "TooLarge"),
+        (WebhookError::from(KeyUnavailable::new()), "KeyUnavailable"),
+        (WebhookError::InProgress, "InProgress"),
+        (WebhookError::ShuttingDown, "ShuttingDown"),
+        (
+            WebhookError::Deduper(Error::Deduper("private key".into())),
+            "Deduper",
+        ),
+        (WebhookError::handler("private data"), "Handler"),
+    ] {
+        assert_eq!(error.log_name(), expected);
+    }
+}

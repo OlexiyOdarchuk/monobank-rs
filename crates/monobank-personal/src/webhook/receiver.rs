@@ -1310,7 +1310,7 @@ impl ReceiverBuilder {
 
 #[cfg(feature = "axum")]
 mod with_axum {
-    use std::panic::AssertUnwindSafe;
+    use monobank_core::webhook::RejectionSource::Personal;
 
     use axum::Router;
     use axum::body::Bytes;
@@ -1322,42 +1322,6 @@ mod with_axum {
     use crate::webhook::{WebhookError, WebhookEvent};
 
     type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
-
-    /// Logs a POST the router answers with an error: the kind only, never the body,
-    /// URL or ids. `debug` for what anyone who can reach the URL can cause (a bad
-    /// signature or body, a redelivery while the first is processed, shutting down),
-    /// `warn` for what needs a look (no key, the deduper, the handler).
-    fn rejected(error: &WebhookError) {
-        let status = error.status().as_u16();
-        match error {
-            WebhookError::Signature(_) => {
-                tracing::debug!(status, kind = "signature", "monobank webhook rejected");
-            }
-            WebhookError::InvalidBody(_) => {
-                tracing::debug!(status, kind = "invalid_body", "monobank webhook rejected");
-            }
-            WebhookError::InProgress => {
-                tracing::debug!(status, kind = "in_progress", "monobank webhook rejected");
-            }
-            WebhookError::ShuttingDown => {
-                tracing::debug!(status, kind = "shutting_down", "monobank webhook rejected");
-            }
-            WebhookError::KeyUnavailable(_) => {
-                tracing::warn!(
-                    status,
-                    kind = "key_unavailable",
-                    "monobank webhook rejected"
-                );
-            }
-            WebhookError::Deduper(_) => {
-                tracing::warn!(status, kind = "deduper", "monobank webhook rejected");
-            }
-            WebhookError::Handler(_) => {
-                tracing::warn!(status, kind = "handler", "monobank webhook rejected");
-            }
-            _ => tracing::warn!(status, kind = "other", "monobank webhook rejected"),
-        }
-    }
 
     impl Receiver {
         /// A ready [`axum::Router`] for the webhook URL: GET answers 200 (the bank's
@@ -1425,20 +1389,7 @@ mod with_axum {
                         };
                         let result = receiver.handle(&headers, &body, handler).await;
                         if let Err(error) = &result {
-                            rejected(error);
-                            if let Some(hook) = &receiver.inner.on_rejected {
-                                // A panicking hook must not change the answer: 401 stays
-                                // 401. AssertUnwindSafe: the hook only sees `error`, and
-                                // nothing of ours is used after a panic in it.
-                                let ran =
-                                    std::panic::catch_unwind(AssertUnwindSafe(|| hook(error)));
-                                if ran.is_err() {
-                                    tracing::warn!(
-                                        "monobank webhook: the on_rejected hook panicked; \
-                                         the answer is unchanged"
-                                    );
-                                }
-                            }
+                            Personal.rejected(error, receiver.inner.on_rejected.as_deref());
                         }
                         result
                     });
@@ -1448,7 +1399,7 @@ mod with_axum {
                         // comes back above); the claim then runs out with its lease.
                         Err(join_error) => {
                             let error = WebhookError::handler(join_error);
-                            rejected(&error);
+                            Personal.rejected(&error, None);
                             Err(error)
                         }
                     }

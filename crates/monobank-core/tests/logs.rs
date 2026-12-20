@@ -76,6 +76,7 @@ const SECRETS: [&str; 5] = [
 
 #[tokio::test]
 async fn nothing_private_in_logs() {
+    check_rejection_logs(|_| panic!("hook failed"));
     let capture = Capture::default();
     let _guard = tracing::subscriber::set_default(capture.clone());
 
@@ -164,5 +165,36 @@ async fn nothing_private_in_logs() {
             !all.contains(secret),
             "{secret} leaked into the logs:\n{all}"
         );
+    }
+}
+
+fn check_rejection_logs(hook: impl Fn(&monobank_core::webhook::WebhookError) + Send + Sync) {
+    use monobank_core::webhook::{RejectionSource, WebhookError};
+
+    for (source, target) in [
+        (
+            RejectionSource::Personal,
+            "monobank_personal::webhook::receiver::with_axum",
+        ),
+        (
+            RejectionSource::Acquiring,
+            "monobank_acquiring::webhook::receiver",
+        ),
+        (
+            RejectionSource::Installment,
+            "monobank_installment::webhook",
+        ),
+    ] {
+        let capture = Capture::default();
+        let _guard = tracing::subscriber::set_default(capture.clone());
+        source.rejected(&WebhookError::ShuttingDown, Some(&hook));
+        let lines = capture.lines.lock().unwrap();
+        assert_eq!(lines.len(), 2);
+        for line in lines.iter() {
+            assert!(line.starts_with(&format!("event {target}:")), "{line}");
+            assert!(line.contains("variant=\"ShuttingDown\""), "{line}");
+            assert!(line.contains("status=503"), "{line}");
+            assert!(!line.contains("hook failed"), "{line}");
+        }
     }
 }

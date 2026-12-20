@@ -107,8 +107,8 @@
 //! [`Client::receive_callback`] checks and reads a callback without a deduper,
 //! [`parse_callback`] reads the body; the deduper and the errors are re-exported here.
 
+use monobank_core::webhook::RejectionSource::Installment;
 use std::fmt;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -376,7 +376,7 @@ impl Receiver {
             handle_with(&*self.inner.dedup, state, self.inner.lease, handler).await
         }
         .await;
-        result.inspect_err(|error| self.rejected(error))
+        result.inspect_err(|error| Installment.rejected(error, self.inner.on_rejected.as_deref()))
     }
 
     /// Checks a callback and returns its state, for full control over what follows.
@@ -437,43 +437,7 @@ impl Receiver {
             claim(Arc::clone(&self.inner.dedup), state, self.inner.lease).await
         }
         .await;
-        result.inspect_err(|error| self.rejected(error))
-    }
-
-    /// Logs a failure by its variant and status, and gives it to the `on_rejected`
-    /// hook. Never the error's text: a handler's or a deduper's error may quote data.
-    fn rejected(&self, error: &WebhookError) {
-        let status = error.status().as_u16();
-        match error {
-            // What anyone who knows the URL can cause: a flood of them at `warn` would
-            // bury everything else in the log.
-            WebhookError::Signature(_)
-            | WebhookError::TooLarge { .. }
-            | WebhookError::InProgress => {
-                tracing::debug!(
-                    variant = variant(error),
-                    status,
-                    "monobank: an installment callback was rejected"
-                );
-            }
-            _ => tracing::warn!(
-                variant = variant(error),
-                status,
-                "monobank: an installment callback was rejected"
-            ),
-        }
-        if let Some(hook) = &self.inner.on_rejected {
-            // A panicking hook must not change the answer: uncaught, it would turn a
-            // 401 into a dropped connection, and in `into_router` come back as a
-            // handler failure that calls the hook a second time.
-            if catch_unwind(AssertUnwindSafe(|| hook(error))).is_err() {
-                tracing::warn!(
-                    variant = variant(error),
-                    status,
-                    "monobank: the on_rejected hook panicked; the answer is unchanged"
-                );
-            }
-        }
+        result.inspect_err(|error| Installment.rejected(error, self.inner.on_rejected.as_deref()))
     }
 
     /// Size, signature and parsing: everything but the deduper.
@@ -485,21 +449,6 @@ impl Receiver {
         self.inner
             .client
             .receive_callback_within(headers, body, self.inner.max_body)
-    }
-}
-
-/// The name of `error`'s variant, for the log.
-fn variant(error: &WebhookError) -> &'static str {
-    match error {
-        WebhookError::Signature(_) => "Signature",
-        WebhookError::InvalidBody(_) => "InvalidBody",
-        WebhookError::TooLarge { .. } => "TooLarge",
-        WebhookError::KeyUnavailable(_) => "KeyUnavailable",
-        WebhookError::InProgress => "InProgress",
-        WebhookError::Deduper(_) => "Deduper",
-        WebhookError::ShuttingDown => "ShuttingDown",
-        WebhookError::Handler(_) => "Handler",
-        _ => "other",
     }
 }
 
@@ -624,6 +573,7 @@ impl ReceiverBuilder {
 
 #[cfg(feature = "axum")]
 mod with_axum {
+    use super::Installment;
     use axum::Router;
     use axum::body::Bytes;
     use axum::extract::DefaultBodyLimit;
@@ -699,7 +649,7 @@ mod with_axum {
                         // reported here, so the hook sees every failure.
                         Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
                             let error = WebhookError::TooLarge { limit };
-                            receiver.rejected(&error);
+                            Installment.rejected(&error, receiver.inner.on_rejected.as_deref());
                             return error.into_response();
                         }
                         Err(rejection) => return rejection.into_response(),
@@ -728,7 +678,7 @@ mod with_axum {
                         // comes back above); the claim then runs out with its lease.
                         Err(join_error) => {
                             let error = WebhookError::handler(join_error);
-                            reporter.rejected(&error);
+                            Installment.rejected(&error, reporter.inner.on_rejected.as_deref());
                             error.into_response()
                         }
                     }
