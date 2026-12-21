@@ -8,3 +8,5 @@ public/llms.txt
 public/llms-full.txt
 public/llms-small.txt
 src/assets/brand/
+# Generated from Rust method aliases by scripts/endpoints.mjs.
+src/data/endpoints-rust.json

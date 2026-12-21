@@ -11,7 +11,7 @@
     "prepare-assets": "node scripts/prepare.mjs",
     "predev": "node scripts/prepare.mjs",
     "dev": "astro dev",
-    "prebuild": "node scripts/prepare.mjs",
+    "prebuild": "node --test scripts/endpoints.test.mjs && node scripts/prepare.mjs",
     "build": "astro build",
     "preview": "astro preview",
     "check:contrast": "node theme/contrast.mjs",

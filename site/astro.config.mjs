@@ -93,6 +93,7 @@ export default defineConfig({
           translations: { en: 'In production' },
           items: [{ autogenerate: { directory: 'solutions' } }],
         },
+        { slug: 'endpoints' },
         { slug: 'use-with-ai' },
         {
           // The page that the two sites share. Its label names this SDK first.
