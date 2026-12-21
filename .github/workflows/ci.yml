@@ -221,7 +221,8 @@ jobs:
           persist-credentials: false
       - run: python3 -m pip install PyYAML==6.0.3
       - run: python3 scripts/test_release.py
-      - run: python3 scripts/spec-drift.py
+      # Only this disposable checkout updates pins. Spec drift has its own workflow.
+      - run: python3 scripts/spec-drift.py --update
       - run: python3 scripts/endpoints.py
 
   required:

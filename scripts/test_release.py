@@ -2,8 +2,6 @@
 
 import unittest
 
-
-
 from endpoints import aliases, missing, paths
 from changelog import combine
 
@@ -24,6 +22,20 @@ class Coverage(unittest.TestCase):
             #[doc(alias = "/item/{id}")]
             #[doc(alias = "/item")]'''
         self.assertEqual(aliases(code), {"/item", "/item/{id}"})
+
+    def test_block_comments_do_not_count_as_implementations(self):
+        code = r'''/// A wildcard URL https://example.org/*
+        let pattern = "quoted \"/*";
+        let raw = r#"a " /* literal"#;
+        #[doc(alias = "/before")]
+        /* outer /* nested */
+        #[doc(alias = "/unimplemented")]
+        */
+        #[doc(alias = "/after")]
+        let example = r#"
+        #[doc(alias = "/example")]
+        "#;'''
+        self.assertEqual(aliases(code), {"/before", "/after"})
 
     def test_shared_public_calls_must_still_exist_in_personal(self):
         spec = {"corporate": {"/bank/sync", "/new"}, "personal": {"/bank/sync"}}

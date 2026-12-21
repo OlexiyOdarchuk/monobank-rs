@@ -23,8 +23,31 @@ def paths(spec):
     return {key.split("?", 1)[0] for key in entries}
 
 
+# Search only outside examples, strings and comments. A URL inside a string
+# can itself contain both // and /*. Inside a block comment only nesting matters.
+TOKEN = re.compile(
+    r'^[ \t]*#\[doc\(alias = "(?P<path>/[^"]+)"\)\]'
+    r'|//[^\n]*|/\*'
+    r'|r(?P<hashes>#{0,255})".*?"(?P=hashes)'
+    r"|'\"'"  # A double quote character literal.
+    r'|"(?:\\.|[^"\\])*"',
+    re.MULTILINE | re.DOTALL,
+)
+BLOCK = re.compile(r"/\*|\*/")
+
+
 def aliases(code):
-    return set(re.findall(r'^[ \t]*#\[doc\(alias = "(/[^"]+)"\)\]', code, re.M))
+    found = set()
+    depth = pos = 0
+    while match := (BLOCK if depth else TOKEN).search(code, pos):
+        pos = match.end()
+        if match[0] == "/*":
+            depth += 1
+        elif depth:
+            depth -= 1
+        elif match["path"]:
+            found.add(match["path"])
+    return found
 
 
 def missing(expected, actual):
