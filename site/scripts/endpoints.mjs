@@ -12,7 +12,7 @@ const modules = { JarClient: 'jar', Receiver: 'webhook', CertificateDesk: 'certi
 /** Read the block of rustdoc and attributes immediately above each public method. */
 export function scan(source, crate, file) {
   const entries = [];
-  const blocks = /^((?:[ \t]*(?:\/\/\/.*|#\[[^\]]*\])\r?\n)+)[ \t]*pub (?:async )?fn (\w+)/gm;
+  const blocks = /^((?:[ \t]*(?:\/\/.*|#\[[^\]]*\])?\r?\n)+)[ \t]*pub (?:async )?fn (\w+)/gm;
   for (const { 1: block, 2: name, index } of source.matchAll(blocks)) {
     // The first alias is the full wire path. JarClient also has a shorter search alias.
     const path = block.match(/^[ \t]*#\[doc\(alias = "(\/[^"]+)"\)\]/m)?.[1];
@@ -21,8 +21,9 @@ export function scan(source, crate, file) {
     if (!owner) throw new Error(`${file}: missing impl for ${name}`);
     const module = modules[owner];
     const item = [module, owner, name].filter(Boolean).join('::');
-    const method = block.match(/\b(GET|HEAD|POST|PUT|DELETE|PATCH) (?:https:\/\/[^/\s]+)?\//)?.[1];
-    const bank = block.match(/\]\((https:\/\/[^\s)]+)\)/)?.[1];
+    const rustdoc = block.split('\n').filter(line => line.trimStart().startsWith('///')).join('\n');
+    const method = rustdoc.match(/\b(GET|HEAD|POST|PUT|DELETE|PATCH) (?:https:\/\/[^/\s]+)?\//)?.[1];
+    const bank = rustdoc.match(/\]\((https:\/\/[^\s)]+)\)/)?.[1];
     const line = source.slice(0, index + block.length).split('\n').length;
     const docs = `https://docs.rs/${crate}/latest/${crate.replaceAll('-', '_')}/${module ? module + '/' : ''}struct.${owner}.html#method.${name}`;
     const url = `${sites.rust.repo}/blob/main/crates/${crate}/src/${file}#L${line}`;

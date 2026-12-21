@@ -76,3 +76,26 @@ impl JarClient {
   assert.equal(jar.item, 'jar::JarClient::by_long_id');
   assert.equal(jar.bank, undefined);
 });
+
+test('comments and blank lines may separate active attributes and the method', () => {
+  const source = `
+impl Client {
+    // POST /old [old](https://example.org/old)
+    /// \`GET /live\`.
+    // #[doc(alias = "/old")]
+    #[doc(alias = "/live")]
+    // The endpoint is available only with this feature.
+
+    #[cfg(feature = "example")]
+    // Keep the wire name in rustdoc.
+    pub async fn test(&self) {}
+
+    /// \`POST /disabled\`.
+    // #[doc(alias = "/disabled")]
+    pub async fn helper(&self) {}
+}
+`;
+  const entries = scan(source, 'monobank-personal', 'client.rs');
+  assert.deepEqual(entries.map(e => [e.method, e.path, e.item]), [['GET', '/live', 'Client::test']]);
+  assert.equal(entries[0].bank, undefined);
+});
