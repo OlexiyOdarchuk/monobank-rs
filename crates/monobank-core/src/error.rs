@@ -463,7 +463,8 @@ impl std::error::Error for ResponseTooLarge {}
 ///   requests that cannot do the work twice (reads, or calls with an
 ///   [`IdempotencyKey`](crate::IdempotencyKey)). The SDK has already retried those as
 ///   far as its [`RetryPolicy`](crate::RetryPolicy) allows. Never retry
-///   [`is_edge_block`](Self::is_edge_block): it makes the block longer.
+///   [`is_edge_block`](Self::is_edge_block) or [`is_vpn_blocked`](Self::is_vpn_blocked).
+///   Repeated calls can extend an IP block.
 /// - **Show?** [`description`](Self::description) is the bank's message for the end
 ///   user (often in Ukrainian). Programs should branch on [`status`](Self::status) and
 ///   [`code`](Self::code), not on the text.
@@ -599,9 +600,8 @@ impl ApiError {
         self.0.status == StatusCode::UNAUTHORIZED
     }
 
-    /// 403: the credentials are fine but lack the right for this call, or the bank's
-    /// edge blocked the address (then [`is_edge_block`](Self::is_edge_block) is also
-    /// true).
+    /// HTTP 403. Access may be missing. For an HTML response, check
+    /// [`is_edge_block`](Self::is_edge_block) before changing credentials.
     #[must_use]
     pub fn is_forbidden(&self) -> bool {
         self.0.status == StatusCode::FORBIDDEN

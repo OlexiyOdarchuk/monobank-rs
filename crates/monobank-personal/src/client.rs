@@ -112,7 +112,7 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// - [`Error::Api`]: HTTP 401 or 403 for a wrong or revoked token
+    /// - [`Error::Api`]: HTTP 401 or 403 for a wrong or revoked token or denied access
     ///   ([`is_unauthorized`](crate::ApiError::is_unauthorized),
     ///   [`is_forbidden`](crate::ApiError::is_forbidden)); HTTP 429 when called more
     ///   than once in 60 s ([`is_rate_limited`](crate::ApiError::is_rate_limited)). The
@@ -173,7 +173,7 @@ impl Client {
     /// # Errors
     ///
     /// - [`Error::Api`]: the bank refused, for example because `url` did not answer
-    ///   its `GET` with 200; 401 or 403 for a wrong token; 429 when called too often.
+    ///   its `GET` with 200, 401 or 403 for denied access, 429 when called too often.
     /// - [`Error::InvalidRequest`]: `url` is not an absolute `https` URL as above
     ///   (nothing is sent); the token is empty or not a valid header.
     /// - [`Error::InsecureUrl`]: `url` is plain `http` to another machine (nothing is
@@ -250,8 +250,9 @@ impl Client {
     ///
     /// - [`Error::InvalidRequest`]: `to` is not after `from`, or more than 2 682 000 s
     ///   after it (nothing is sent); the token is empty or not a valid header.
-    /// - [`Error::Api`]: 400 for an unknown account or a period the bank refuses; 401
-    ///   or 403 for a wrong token; 429 when called more than once in 60 s.
+    /// - [`Error::Api`]: 400 for an unknown account, a period the bank refuses or
+    ///   [`VPN_BLOCKED`](crate::ApiError::is_vpn_blocked), 401 or 403 for denied access,
+    ///   429 when called more than once in 60 s.
     /// - [`Error::Transport`]: no answer.
     /// - [`Error::Decode`]: the answer has another shape.
     /// - [`Error::ResponseTooLarge`]: the answer is past the size limit the SDK reads (a

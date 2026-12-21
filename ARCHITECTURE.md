@@ -344,8 +344,9 @@ bank's text stays one log line and an escape cannot be faked; the accessors retu
 sent. Open Banking's spec (`2026.11.10`) sends `apiClientMessages`
 (`category`, `code`, `text`), not the Berlin Group `tppMessages`; both are read (first
 message). Helpers: `is_unauthorized()`, `is_forbidden()`, `is_not_found()`,
-`is_rate_limited()` (429, or code `TMR`), `is_edge_block()` (AWS edge 403 with an HTML
-body, which blocks the IP for about a day: never retried). `Display` and `Debug` of the errors leave out the
+`is_rate_limited()` (429, or code `TMR`), `is_vpn_blocked()` (400 with the exact code
+or description `VPN_BLOCKED`) and `is_edge_block()` (403 with HTML, a possible IP
+block). Neither block is retried. `Display` and `Debug` of the errors leave out the
 body and the query string, so logging an error is safe; the body is reachable through
 `ApiError::body()` and `DecodeError::body()`. `DecodeError` is opaque like `ApiError`:
 method, route template, status, serde's category, line and column; serde's own message
@@ -1158,7 +1159,8 @@ Developer chat observations (#71), separate from the API contracts:
 |---|---|
 | Network / TLS | `Error::Transport`; retried only if the request is safe to repeat. |
 | 429 | Retried with backoff if allowed; else `ApiError` with `retry_after`. |
-| Edge 403 (HTML) | `is_edge_block()`, never retried. |
+| 403 with HTML | `is_edge_block()`, never retried. Check for an IP block or missing `User-Agent`. |
+| 400 `VPN_BLOCKED` | `is_vpn_blocked()`, never retried. Try another network. |
 | Response not JSON / new shape | `Error::Decode` with the truncated body; unknown enum values never fail. |
 | Success body past the limit (8 MiB, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops and the rest is discarded (HTTP/1.1 closes the connection, HTTP/2 resets the stream), not retried. |
 | Error body past 64 KiB | The first 64 KiB are kept, no message is parsed; classified by status as usual (a 5xx is still retried if allowed). |

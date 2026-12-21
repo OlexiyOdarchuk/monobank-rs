@@ -44,7 +44,7 @@ there for debugging only, behind `ApiError::body()`, and may hold personal data.
 | `status()`, `code()` | Branch on these. `code` is the bank's machine-readable code (`errorCode`, `errCode`). |
 | `description()` | The bank's message, for the person who made the request, often in Ukrainian. Show it; do not branch on its text. |
 | `is_unauthorized()` | 401: the token or signature is missing, wrong or revoked. Get a new one. |
-| `is_forbidden()` | 403: the credentials lack the right for this call. |
+| `is_forbidden()` | HTTP 403. Check permissions. For HTML responses, see `is_edge_block()` below. |
 | `is_not_found()` | 404: the object does not exist. |
 | `is_rate_limited()` | HTTP 429, or the code `TMR`. Wait `retry_after()` if the bank said, otherwise the documented interval of the call. |
 | `is_edge_block()` | HTTP 403 with HTML. Repeated requests can extend an IP block that typically lasts about a day. Stop calls from this address. One corp-api developer also reported a 403 HTML page with a missing `User-Agent`. Check that proxies preserve the SDK's `monobank-rs/<version>` header. |
