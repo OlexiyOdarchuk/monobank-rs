@@ -79,6 +79,14 @@ If you change a workflow or `.github/dependabot.yml`, CI audits it with
 [zizmor](https://docs.zizmor.sh); run `uvx zizmor .` first to see the findings (the
 details are in [AGENTS.md](AGENTS.md#commands)).
 
+## Changelog and review
+
+Write one short Markdown list item in `.changelog/<pr-or-branch>.md` per pull request.
+Use the number or replace slashes in the branch name with hyphens. Explain the impact
+for users or maintainers and any migration step. The release pull request collects the
+fragments in `CHANGELOG.md` ([release guide](RELEASING.md)). Use the
+[review checklist](REVIEW.md) for independent review.
+
 ## Pull request description
 
 The template has these headings: **What changed**, **Why**, **How it was tested**, **AI

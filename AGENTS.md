@@ -160,6 +160,11 @@ you did not run. Say "CI is green" only after every job of every workflow has pa
 5. A problem you find outside the issue: note it in the pull request ("What I am unsure
    about") so it becomes its own issue; do not fix it on the side.
 
+Use [REVIEW.md](REVIEW.md) for independent review. Add a changelog fragment
+in `.changelog/<pr-or-branch>.md` for each pull request. Replace slashes in branch
+names with hyphens. Leave `CHANGELOG.md` for the release pull request.
+See [RELEASING.md](RELEASING.md) for the release checks and publisher setup.
+
 ## Finding work
 
 Issues labelled `good first issue` and `help wanted`; the order of the work is in

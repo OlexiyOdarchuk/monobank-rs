@@ -1427,6 +1427,26 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   to a commit that is on a branch or tag of its repository, with the version in a comment; every
   checkout sets `persist-credentials: false`.
 
+### Release checks
+
+The SDK crates pin internal dependencies to exact versions. The corporate client uses
+the personal crate's hidden statement pager, which may change in a minor release.
+Laravel keeps its own version and pins the facade. A release collects one fragment
+per pull request. [RELEASING.md](RELEASING.md) covers manual first publication and
+the protected `release` environment for GitHub OIDC on later tags.
+
+The CI job `required` checks the results of every other job in `ci.yml`. Those include
+a workspace publish dry run, `cargo hack` for isolated facade features, a native TLS
+dependency check, and a stable docs.rs-style build. A weekly workflow updates the
+lockfile in a disposable checkout, runs tests and opens an issue on failure.
+
+`scripts/endpoints.py` compares the six downloaded specs and acquiring portal slugs
+with path aliases per API crate. The two public paths also in the corporate spec are
+checked in personal. This covers paths, not verbs or query parameters. PyYAML
+(`python3 -m pip install PyYAML==6.0.3`, CI and local tooling only) reads the
+corp-api spec with `safe_load`. Run `python3 scripts/test_release.py` and
+`python3 scripts/endpoints.py` after downloading the specs.
+
 ## How the work is done
 
 Issues first (template: What and why / Design / Acceptance criteria / Where to look /

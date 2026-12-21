@@ -12,6 +12,11 @@ Go SDK has a site too: <https://monobank.ishawyha.dev/go/en/>.
 > **Status: in development.** Nothing is published on crates.io yet. The design is in
 > [ARCHITECTURE.md](ARCHITECTURE.md), the plan in [plans/roadmap.md](plans/roadmap.md).
 
+## Requirements
+
+Async calls need a Tokio runtime. Building the default `rustls` TLS backend requires
+a C compiler for `aws-lc-sys`.
+
 ## Coverage (planned for 0.1.0)
 
 | API | Crate | Feature of `monobank` |

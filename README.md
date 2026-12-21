@@ -12,6 +12,11 @@
 > **Стан: у розробці.** На crates.io ще нічого не опубліковано. Задум описано в
 > [ARCHITECTURE.md](ARCHITECTURE.md), план у [plans/roadmap.md](plans/roadmap.md).
 
+## Вимоги
+
+Для асинхронних викликів потрібен Tokio. Щоб зібрати SDK із типовим TLS-бекендом
+`rustls`, потрібен компілятор C для `aws-lc-sys`.
+
 ## Що покриває (план на 0.1.0)
 
 | API | Крейт | Feature крейту `monobank` |
