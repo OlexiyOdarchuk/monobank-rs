@@ -39,9 +39,17 @@
 //! [`accounts`](ReceiverBuilder::accounts) hands your handler only the accounts and
 //! jars you name; the others are answered 200 and set aside. An app that acts on money
 //! arriving also matches the amount and comment to its own order, and deduplicates
-//! (the receiver's deduper drops the bank's redeliveries). Cards others shared with you
-//! and auxiliary jars send events under ids that client-info does not list: add them to
-//! `accounts` if you need them.
+//! (the receiver's deduper drops the bank's redeliveries).
+//!
+//! Bank staff confirmed that shared cards can send events for accounts missing from
+//! `client_info()`. The default handler receives these. Include the ids explicitly if
+//! you filter with [`accounts`](ReceiverBuilder::accounts). For forwarding, add
+//! [`relay_accounts`](ReceiverBuilder::relay_accounts) and check each target's filter.
+//!
+//! Developers report that auxiliary jars can have an empty `sendId` and answer
+//! `400 invalid 'account'` for statements while still sending events. Treat events
+//! as new transactions only. Later comments, notes, tags and hold settlement have
+//! not produced updates. Where statements are available, read them for final amounts.
 //!
 //! The receiver takes the request's [`HeaderMap`] and its body as bytes, which every
 //! framework gives, and returns [`WebhookError`], whose

@@ -411,7 +411,39 @@ async fn edge_block_is_not_retried() {
         .await
         .unwrap_err();
     assert!(err.api_error().unwrap().is_edge_block());
+    assert!(!err.api_error().unwrap().is_vpn_blocked());
     assert_eq!(requests(&server).await, 1);
+}
+
+#[tokio::test]
+async fn vpn_block_is_distinct_from_an_edge_block_and_is_not_retried() {
+    for (status, body, blocked) in [
+        (400, r#"{"errorDescription":"VPN_BLOCKED"}"#, true),
+        (
+            400,
+            r#"{"errCode":"VPN_BLOCKED","errText":"use another network"}"#,
+            true,
+        ),
+        (400, r#"{"errText":"VPN_BLOCKED"}"#, true),
+        (400, r#"{"errCode":"VPN_BLOCKED_TEMPORARILY"}"#, false),
+        (400, r#"{"errorDescription":"not VPN_BLOCKED"}"#, false),
+        (400, "{}", false),
+        (403, r#"{"errCode":"VPN_BLOCKED"}"#, false),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(status).set_body_string(body))
+            .mount(&server)
+            .await;
+        let err = transport(&server)
+            .execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
+            .await
+            .unwrap_err();
+        let api = err.api_error().unwrap();
+        assert_eq!(api.is_vpn_blocked(), blocked, "{body}");
+        assert!(!api.is_edge_block());
+        assert_eq!(requests(&server).await, 1);
+    }
 }
 
 #[tokio::test]

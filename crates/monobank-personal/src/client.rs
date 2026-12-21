@@ -105,6 +105,11 @@ impl Client {
     /// [`IntervalLimiter::per_key`](crate::IntervalLimiter::per_key) it shares one
     /// interval with the other calls that have none.
     ///
+    /// A persistent HTTP 500 with `ibus.DealsDepo 500` can affect just one client.
+    /// Bank staff confirmed a bank-side incident in October 2026. Contact the bank
+    /// if it persists after retries. Webhooks may still arrive.
+    /// For HTTP 400 `VPN_BLOCKED`, see [`ApiError::is_vpn_blocked`](crate::ApiError::is_vpn_blocked).
+    ///
     /// # Errors
     ///
     /// - [`Error::Api`]: HTTP 401 or 403 for a wrong or revoked token
@@ -145,7 +150,12 @@ impl Client {
     /// `POST /personal/webhook` with `{"webHookUrl": url}`.
     /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Kliyentski-personalni-dani/paths/~1personal~1webhook/post).
     ///
-    /// Before it answers, the bank sends a `GET` to `url`, which must answer HTTP 200.
+    /// The spec requires a validation `GET` to `url` that answers HTTP 200.
+    /// Developers have reported HTTP 200 from registration even when the bank
+    /// neither checked nor saved the URL. After success, compare
+    /// [`ClientInfo::web_hook_url`] from [`client_info`](Self::client_info) with
+    /// the URL you sent, respecting the one-call-per-minute limit.
+    ///
     /// Then each event is a `POST` that must be answered with 200 within 5 s; the bank
     /// tries again after 60 and 600 s, and after the third failure turns the webhook
     /// off: call this again to turn it back on. Events of a managed client's accounts

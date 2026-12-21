@@ -695,6 +695,29 @@ route" error means unmounted.
 
 ## Per-API notes (details belong to each crate's issue)
 
+Developer chat observations (#71), separate from the API contracts:
+
+- Personal tokens are for the owner's accounts only. Bank staff warned around
+  2026-07-25 and on 2026-10-21 of sanctions against services using other people's
+  tokens. Services should use the providers API with consent.
+- Personal webhook registration (2026-08-01 and 2026-09-29/30): developers saw
+  HTTP 200 without the documented validation GET or a saved URL. Check
+  `client_info().web_hook_url` afterwards. On 2026-10-22 to 2026-10-26 staff
+  acknowledged a bank bug affecting individual clients (`ibus.DealsDepo 500`).
+- Shared cards (2026-11-11 to 2026-12-16): staff confirmed events for accounts
+  missing from client info. Handler and relay allowlists may need explicit ids.
+  Developers reported no new events for later edits or hold settlement (2026-08-14
+  to 2026-11-06), and auxiliary jar events despite empty `sendId` and statement
+  errors (`400 invalid 'account'`, 2026-08-09 to 2026-10-24).
+- Personal client info, statements and acquiring (2026-11-27 to 2026-12-11):
+  developers reported HTTP 400 `VPN_BLOCKED` for proxy or hosting IPs. Switch
+  networks. For corp-api one developer linked a 403 HTML page to a missing
+  `User-Agent` (2026-09-18). An HTML 403 alone cannot establish the cause.
+- Unofficial reports reviewed 2026-12-17: the provider agreement required a
+  Ukrainian sole proprietor or legal entity and had no connection, monthly or
+  per-call fee. Its form refers to the Corporate API. Acquiring excludes the
+  physical POS terminal protocol.
+
 - **personal**: `/bank/currency` + `Rates::convert` (direct pair or cross through UAH,
   buy/sell side by direction, rounded once; rates are per major unit, so the decimals
   of both currencies count: JPY has none); `/bank/sync` server key (secp256k1,

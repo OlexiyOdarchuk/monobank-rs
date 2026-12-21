@@ -622,9 +622,23 @@ impl ApiError {
         self.0.status == StatusCode::TOO_MANY_REQUESTS || self.0.code.as_deref() == Some("TMR")
     }
 
-    /// 403 with an HTML page: the bank's edge (AWS) blocked this IP address, typically
-    /// for about a day, after too many requests. Never retried by the SDK: every new
-    /// request can make the block longer. Stop calling the API from this address.
+    /// HTTP 400 with the exact code or description `VPN_BLOCKED`.
+    ///
+    /// Developers reported this on personal and acquiring calls when the bank
+    /// classified the source IP as a VPN, proxy or hosting provider. The SDK never
+    /// retries a 400. Stop automated retries and try another network.
+    #[must_use]
+    pub fn is_vpn_blocked(&self) -> bool {
+        self.status() == StatusCode::BAD_REQUEST
+            && (self.code() == Some("VPN_BLOCKED") || self.description() == Some("VPN_BLOCKED"))
+    }
+
+    /// HTTP 403 with an HTML page. This can mean the bank's edge (AWS) blocked
+    /// the IP after too many requests, typically for about a day. Stop calling
+    /// from this address. Each retry can extend the block. The SDK never retries it.
+    ///
+    /// A corp-api developer also reported this response with a missing `User-Agent`.
+    /// The SDK sends `monobank-rs/<version>` by default. Check that proxies preserve it.
     #[must_use]
     pub fn is_edge_block(&self) -> bool {
         self.0.status == StatusCode::FORBIDDEN && self.0.html

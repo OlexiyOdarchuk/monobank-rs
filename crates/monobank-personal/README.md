@@ -9,6 +9,10 @@ API monobank для фізичних осіб: публічні запити, щ
 Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust SDK для
 API monobank. Більшість користувачів натомість залежить від крейту `monobank`.
 
+Використовуйте персональний токен лише для власних рахунків. Банк може заблокувати
+сервіс, який збирає чужі токени. Для доступу до рахунків клієнтів за їхньою згодою
+використовуйте API для провайдерів (`monobank-corporate`).
+
 ```rust,no_run
 use monobank_personal::jar::{JarClient, LongJarId};
 use monobank_personal::{Currency, Money, PublicClient};
