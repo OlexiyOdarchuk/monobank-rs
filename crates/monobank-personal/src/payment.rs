@@ -51,8 +51,10 @@ impl PaymentRequest {
     }
 
     /// HTTPS URL (up to 2000 characters) for a POST with the final [`PaymentStatus`].
-    /// If omitted, the bank uses the token's webhook if configured. This payload
-    /// differs from a statement event. Confirm the status through the API.
+    /// If omitted, the bank uses the token's webhook if configured. Use a separate
+    /// callback URL if [`crate::webhook::Receiver`] handles that webhook. It expects
+    /// a statement event, while a payment callback carries a [`PaymentStatus`].
+    /// Confirm the status through the API.
     #[doc(alias = "callbackUrl")]
     pub fn callback_url(mut self, url: impl Into<Secret>) -> Self {
         self.callback_url = Some(url.into());
