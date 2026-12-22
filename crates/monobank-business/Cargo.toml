@@ -14,6 +14,7 @@ readme = "README.md"
 default = ["rustls"]
 rustls = ["monobank-core/rustls"]
 native-tls = ["monobank-core/native-tls"]
+axum = ["dep:axum", "monobank-core/axum", "dep:tokio", "tokio/rt"]
 # `configure_reqwest_0_13` on the client builders: adjust the reqwest 0.13 client.
 reqwest-0_13 = ["monobank-core/reqwest-0_13"]
 
@@ -25,10 +26,17 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 jiff = { workspace = true }
 http = { workspace = true }
+hmac = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+uuid = { workspace = true }
+tokio = { workspace = true, optional = true }
+axum = { workspace = true, optional = true }
 url = { workspace = true }
 futures-util = { workspace = true }
 
 [dev-dependencies]
+tower = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 wiremock = { workspace = true }
 proptest = { workspace = true }

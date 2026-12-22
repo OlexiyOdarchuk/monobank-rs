@@ -2501,7 +2501,9 @@ dependencies = [
 name = "monobank-business"
 version = "0.0.0"
 dependencies = [
+ "axum",
  "futures-util",
+ "hmac",
  "http",
  "jiff",
  "monobank-core",
@@ -2509,8 +2511,12 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "sha2",
+ "subtle",
  "tokio",
+ "tower",
  "url",
+ "uuid",
  "wiremock",
 ]
 
