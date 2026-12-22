@@ -49,6 +49,10 @@ monobank_core::id_type! {
 
 monobank_core::string_enum! {
     /// The direction of a payment (`X-Bank-Event-Type`).
+    ///
+    /// A new signed `payment.<kind>` with a nonempty suffix made of ASCII
+    /// letters, digits, underscores or hyphens is preserved as `Unknown`.
+    /// Check for `Incoming` explicitly before crediting funds.
     pub enum EventType {
         /// Funds received on the company's account.
         Incoming = "payment.incoming",
@@ -314,7 +318,7 @@ impl Receiver {
             || [event, delivery]
                 .iter()
                 .any(|id| id.len() != 36 || uuid::Uuid::try_parse(id).is_err())
-            || !matches!(kind, "payment.incoming" | "payment.outgoing")
+            || !valid_payment_type(kind)
             || !time.bytes().all(|b| b.is_ascii_digit())
         {
             return Err(SignatureError::Malformed.into());
@@ -386,6 +390,17 @@ impl Receiver {
             .route("/", post(endpoint))
             .layer(DefaultBodyLimit::max(limit))
     }
+}
+
+// The signed fields are dot-separated. Require exactly one namespace
+// separator so a new event name cannot shift the boundary with the body.
+fn valid_payment_type(kind: &str) -> bool {
+    kind.strip_prefix("payment.").is_some_and(|suffix| {
+        !suffix.is_empty()
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    })
 }
 
 fn verify_signature(

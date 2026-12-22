@@ -36,6 +36,10 @@ Without axum, limit the body before buffering it and pass the headers and untouc
 body to `handle`. For manual control, call `receive` and, for a new delivery,
 `confirm` after storage or `release` on failure.
 
+Check `event.kind` before crediting funds. If the bank adds a new
+`payment.<kind>` type, the verified event carries `EventType::Unknown`.
+Save it for review without crediting funds automatically.
+
 `payment.amount` is an exact decimal in major currency units and `currency_code`
 holds three letters. Store the payment status in the same transaction as the
 action it triggers. The key `payment.id|status` filters retries even if both UUIDs

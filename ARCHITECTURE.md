@@ -985,7 +985,10 @@ route" error means unmounted.
   exception). The separate `webhook::Receiver` checks the Bearer token against
   the unexpired access tokens supplied by the company's token endpoint, the
   signed timestamp (±5 min) and HMAC-SHA256 over the four headers and raw body
-  before parsing JSON. Payment amounts retain their decimal digits and currencies
+  before parsing JSON. Signed `payment.<kind>` extensions reach handlers as
+  `EventType::Unknown`. The suffix is a nonempty sequence of ASCII letters,
+  digits, hyphens or underscores to keep the signed field boundaries unambiguous.
+  Payment amounts retain their decimal digits and currencies
   their ISO letters. Retries may change both UUIDs. The claim key is
   `payment.id|status` (escape `%` and `|` in each part), so a final status after
   `PENDING` is delivered. The optional axum router serves POST at the hook URL.
