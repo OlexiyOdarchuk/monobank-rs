@@ -154,10 +154,12 @@ impl Client {
     /// [`Error::InvalidRequest`] for an invalid token header, amount below 1 UAH,
     /// other currency, invalid field lengths or malformed callback URL. The callback
     /// follows [`Self::set_webhook`] URL rules ([`Error::InsecureUrl`] for remote HTTP).
-    /// [`Error::Api`] for bank rejection, including invalid recipient details, duplicate
-    /// external id within 24 hours, disabled payments (403) or throttling (429).
-    /// [`Error::Transport`], [`Error::Decode`] or [`Error::ResponseTooLarge`] can leave
-    /// creation uncertain. Check in the app before attempting another payment.
+    /// [`Error::Api`] covers invalid fields, a duplicate external id within 24 hours,
+    /// exceeded limits, another payment awaiting confirmation or push delivery
+    /// failure (400), disabled payments or unknown client (403), unsupported method
+    /// (405), throttling (429) or an internal or confirmation service error (500).
+    /// After a 500, [`Error::Transport`], [`Error::Decode`] or [`Error::ResponseTooLarge`],
+    /// creation is uncertain. Check in the app before attempting another payment.
     ///
     /// # Examples
     ///
@@ -166,13 +168,12 @@ impl Client {
     /// use monobank_personal::payment::{ExternalId, PaymentRequest, Receiver};
     ///
     /// # async fn run(client: &Client, phone: Secret) -> monobank_personal::Result<()> {
-    /// let request = PaymentRequest {
-    ///     external_id: ExternalId::new("order-2026-000123"),
-    ///     receiver: Receiver::Phone { phone },
-    ///     amount: Money::new(15_000, Currency::UAH),
-    ///     purpose: "Оплата за послуги".into(),
-    ///     callback_url: None,
-    /// };
+    /// let request = PaymentRequest::new(
+    ///     ExternalId::new("order-2026-000123"),
+    ///     Receiver::Phone { phone },
+    ///     Money::new(15_000, Currency::UAH),
+    ///     "Оплата за послуги",
+    /// ).callback_url("https://example.com/payment-callback");
     /// let payment = client.create_payment(&request).await?;
     /// # Ok(())
     /// # }
@@ -191,8 +192,10 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// [`Error::Api`] for an unknown or another client's id, disabled payments (403)
-    /// or throttling (429). [`Error::InvalidRequest`] for an invalid token header.
+    /// [`Error::Api`] for an invalid request or an unknown or another client's id
+    /// (400), disabled payments or unknown client (403), unsupported method (405),
+    /// throttling (429) or an internal error (500).
+    /// [`Error::InvalidRequest`] for an invalid token header.
     /// [`Error::Transport`], [`Error::Decode`] or [`Error::ResponseTooLarge`] if the
     /// reply is unavailable, malformed or over the limit.
     ///
@@ -216,8 +219,9 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// [`Error::Api`] if the payment is unknown, no longer awaiting confirmation,
-    /// payments are disabled (403) or the bank throttles (429).
+    /// [`Error::Api`] if the payment is unknown or no longer awaiting confirmation
+    /// (400), payments are disabled or the client is unknown (403), the method is
+    /// unsupported (405), or the bank reports throttling (429) or an internal error (500).
     /// [`Error::InvalidRequest`] for an invalid token header. After [`Error::Transport`],
     /// [`Error::Decode`] or [`Error::ResponseTooLarge`], check [`Self::payment_status`].
     ///
@@ -506,11 +510,31 @@ fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
         check_webhook_url(url)?;
     }
 
+    use crate::payment::Receiver;
+
+    #[derive(Serialize)]
+    #[serde(tag = "type", rename_all = "lowercase")]
+    enum Destination<'a> {
+        Iban {
+            iban: &'a crate::Iban,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            name: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            code: Option<&'a str>,
+        },
+        Card {
+            card: &'a str,
+        },
+        Phone {
+            phone: &'a str,
+        },
+    }
+
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Body<'a> {
         external_id: &'a crate::payment::ExternalId,
-        receiver: &'a crate::payment::Receiver,
+        receiver: Destination<'a>,
         amount: i64,
         ccy: crate::Currency,
         purpose: &'a str,
@@ -519,7 +543,19 @@ fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
     }
     ApiRequest::post("/personal/payment/create").json(&Body {
         external_id: &payment.external_id,
-        receiver: &payment.receiver,
+        receiver: match &payment.receiver {
+            Receiver::Iban(details) => Destination::Iban {
+                iban: &details.iban,
+                name: details.name.as_deref(),
+                code: details.code.as_deref(),
+            },
+            Receiver::Card { card } => Destination::Card {
+                card: card.expose_secret(),
+            },
+            Receiver::Phone { phone } => Destination::Phone {
+                phone: phone.expose_secret(),
+            },
+        },
         amount: payment.amount.minor(),
         ccy: payment.amount.currency(),
         purpose: &payment.purpose,

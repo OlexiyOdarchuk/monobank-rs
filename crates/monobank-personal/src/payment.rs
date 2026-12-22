@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize, Serializer};
+use serde::Deserialize;
 
 use crate::{Currency, Iban, MaskedPan, Money, Secret, Timestamp};
 
@@ -22,52 +22,108 @@ monobank_core::id_type! {
 
 /// The inputs to [`Client::create_payment`](crate::Client::create_payment).
 #[derive(Clone)]
+#[must_use]
+#[doc(alias = "ClientPaymentCreateRequest")]
 pub struct PaymentRequest {
-    /// Reuse within 24 hours is rejected even after cancellation.
-    pub external_id: ExternalId,
-    /// One destination.
-    pub receiver: Receiver,
-    /// At least 100 kopiykas. Only UAH is supported.
-    pub amount: Money,
-    /// 3 to 420 characters.
-    pub purpose: String,
+    pub(crate) external_id: ExternalId,
+    pub(crate) receiver: Receiver,
+    pub(crate) amount: Money,
+    pub(crate) purpose: String,
+    pub(crate) callback_url: Option<Secret>,
+}
+
+impl PaymentRequest {
+    /// A payment of at least 100 kopiykas in UAH with a purpose of 3 to 420 characters.
+    /// The external id must be unique for the client for 24 hours.
+    pub fn new(
+        external_id: ExternalId,
+        receiver: Receiver,
+        amount: Money,
+        purpose: impl Into<String>,
+    ) -> Self {
+        Self {
+            external_id,
+            receiver,
+            amount,
+            purpose: purpose.into(),
+            callback_url: None,
+        }
+    }
+
     /// HTTPS URL (up to 2000 characters) for a POST with the final [`PaymentStatus`].
     /// If omitted, the bank uses the token's webhook if configured. This payload
     /// differs from a statement event. Confirm the status through the API.
-    pub callback_url: Option<Secret>,
+    #[doc(alias = "callbackUrl")]
+    pub fn callback_url(mut self, url: impl Into<Secret>) -> Self {
+        self.callback_url = Some(url.into());
+        self
+    }
+}
+
+/// A Ukrainian IBAN. If supplied, name and code must match the company's details.
+///
+/// ```
+/// use monobank_personal::{Iban, payment::{IbanReceiver, Receiver}};
+/// let receiver = Receiver::Iban(IbanReceiver::new(Iban::new("UA213223130000026007233566001"))
+///     .name("ТОВ Ромашка")
+///     .code("12345678"));
+/// ```
+#[derive(Clone)]
+#[must_use]
+pub struct IbanReceiver {
+    pub(crate) iban: Iban,
+    pub(crate) name: Option<String>,
+    pub(crate) code: Option<String>,
+}
+
+impl IbanReceiver {
+    /// A recipient by IBAN (UA followed by 27 digits).
+    pub fn new(iban: Iban) -> Self {
+        Self {
+            iban,
+            name: None,
+            code: None,
+        }
+    }
+
+    /// Recipient name.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// EDRPOU or tax number, up to 20 digits.
+    pub fn code(mut self, code: impl Into<String>) -> Self {
+        self.code = Some(code.into());
+        self
+    }
 }
 
 /// Destination of a client payment. Only fields for the chosen type go on the wire.
-#[derive(Clone, Serialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
+///
+/// The wire representation may contain a full card number. Serialization is
+/// restricted to the client.
+///
+/// ```compile_fail
+/// # use monobank_personal::payment::Receiver;
+/// # fn log(receiver: Receiver) {
+/// let _ = serde_json::to_string(&receiver);
+/// # }
+/// ```
+#[derive(Clone)]
 pub enum Receiver {
-    /// A Ukrainian IBAN. If supplied, name and code must match the company's details.
-    Iban {
-        /// UA followed by 27 digits.
-        iban: Iban,
-        /// Recipient name.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
-        /// EDRPOU or tax number, up to 20 digits.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        code: Option<String>,
-    },
+    /// A Ukrainian IBAN.
+    Iban(IbanReceiver),
     /// A card by its full number.
     Card {
         /// 13 to 19 digits with a Luhn check digit.
-        #[serde(serialize_with = "expose")]
         card: Secret,
     },
     /// A recipient by Ukrainian phone number.
     Phone {
         /// `0XXXXXXXXX` or `380XXXXXXXXX`.
-        #[serde(serialize_with = "expose")]
         phone: Secret,
     },
-}
-
-fn expose<S: Serializer>(secret: &Secret, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(secret.expose_secret())
 }
 
 monobank_core::string_enum! {
@@ -138,6 +194,7 @@ monobank_core::string_enum! {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
+#[doc(alias = "ClientPaymentCreateResponse")]
 pub struct CreatedPayment {
     /// Bank id for subsequent calls.
     pub payment_id: PaymentId,
@@ -203,6 +260,7 @@ pub struct PaymentLeg {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
+#[doc(alias = "ClientPaymentStatus")]
 pub struct PaymentStatus {
     /// The bank's payment id.
     pub payment_id: PaymentId,
@@ -250,6 +308,7 @@ redacted!(
     PaymentId,
     ExternalId,
     PaymentRequest,
+    IbanReceiver,
     Receiver,
     ReceiverInfo,
     StatusReceiver

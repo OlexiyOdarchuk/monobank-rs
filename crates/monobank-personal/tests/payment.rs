@@ -13,16 +13,20 @@ const PURPOSE: &str = "Оплата за послуги";
 const CALLBACK: &str = "https://example.com/payment-callback";
 const CARD: &str = "4441111111111111";
 
-fn order() -> PaymentRequest {
-    PaymentRequest {
-        external_id: ExternalId::new(EXTERNAL),
-        receiver: Receiver::Card {
-            card: Secret::new(CARD),
-        },
-        amount: Money::new(15000, Currency::UAH),
-        purpose: PURPOSE.into(),
-        callback_url: Some(Secret::new(CALLBACK)),
+fn card() -> Receiver {
+    Receiver::Card {
+        card: Secret::new(CARD),
     }
+}
+
+fn order() -> PaymentRequest {
+    PaymentRequest::new(
+        ExternalId::new(EXTERNAL),
+        card(),
+        Money::new(15000, Currency::UAH),
+        PURPOSE,
+    )
+    .callback_url(CALLBACK)
 }
 
 fn endpoint(route: &str) -> wiremock::MockBuilder {
@@ -41,7 +45,7 @@ async fn create_sends_only_the_selected_receiver_fields() {
         .build()
         .unwrap();
     for (receiver, wire, callback) in [
-        (order().receiver, json!({"type":"card","card":CARD}), true),
+        (card(), json!({"type":"card","card":CARD}), true),
         (
             Receiver::Phone {
                 phone: Secret::new("380501234567"),
@@ -50,20 +54,18 @@ async fn create_sends_only_the_selected_receiver_fields() {
             false,
         ),
         (
-            Receiver::Iban {
-                iban: Iban::new("UA213223130000026007233566001"),
-                name: Some("ТОВ Ромашка".into()),
-                code: Some("12345678".into()),
-            },
+            Receiver::Iban(
+                IbanReceiver::new(Iban::new("UA213223130000026007233566001"))
+                    .name("ТОВ Ромашка")
+                    .code("12345678"),
+            ),
             json!({"type":"iban","iban":"UA213223130000026007233566001","name":"ТОВ Ромашка","code":"12345678"}),
             false,
         ),
         (
-            Receiver::Iban {
-                iban: Iban::new("UA213223130000026007233566001"),
-                name: None,
-                code: None,
-            },
+            Receiver::Iban(IbanReceiver::new(Iban::new(
+                "UA213223130000026007233566001",
+            ))),
             json!({"type":"iban","iban":"UA213223130000026007233566001"}),
             false,
         ),
@@ -72,12 +74,15 @@ async fn create_sends_only_the_selected_receiver_fields() {
             "externalId": EXTERNAL, "receiver": wire, "amount": 15000, "ccy": 980,
             "purpose": PURPOSE
         });
-        let mut request = order();
-        request.receiver = receiver;
+        let mut request = PaymentRequest::new(
+            ExternalId::new(EXTERNAL),
+            receiver.clone(),
+            Money::new(15000, Currency::UAH),
+            PURPOSE,
+        );
         if callback {
             body["callbackUrl"] = json!(CALLBACK);
-        } else {
-            request.callback_url = None;
+            request = request.callback_url(CALLBACK);
         }
         let response = json!({
             "paymentId": ID, "status": "awaiting_confirmation", "expiresAt": "2026-12-15T10:03:00Z",
@@ -96,7 +101,7 @@ async fn create_sends_only_the_selected_receiver_fields() {
         assert_eq!(created.expires_at.to_string(), "2026-12-15T10:03:00Z");
         assert_eq!(created.payer.card_type, CardType::Personal);
         assert_eq!(created.receiver.masked_name, "Іван П.");
-        let debug = format!("{request:?} {:?} {created:?}", request.receiver);
+        let debug = format!("{request:?} {receiver:?} {created:?}");
         for hidden in [
             CARD,
             "380501",
@@ -150,7 +155,7 @@ async fn status_and_cancel_decode_the_same_shape() {
         assert_eq!(payment.payment_id, id);
         assert_eq!(payment.external_id.as_str(), EXTERNAL);
         assert_eq!(payment.status.as_str(), state);
-        assert_eq!(payment.amount(), order().amount);
+        assert_eq!(payment.amount(), Money::new(15000, Currency::UAH));
         assert_eq!(payment.modified.to_string(), "2026-12-15T10:00:21.123456Z");
         assert_eq!(payment.receiver.receiver_type, ReceiverType::Card);
         let debug = format!(
@@ -219,43 +224,24 @@ async fn invalid_payment_is_rejected_before_io() {
         .base_url(server.uri())
         .build()
         .unwrap();
+    let request = |id: &str, amount: Money, purpose: &str| {
+        PaymentRequest::new(ExternalId::new(id), card(), amount, purpose)
+    };
+    let minimum = Money::new(100, Currency::UAH);
     for request in [
-        PaymentRequest {
-            amount: Money::new(99, Currency::UAH),
-            ..order()
-        },
-        PaymentRequest {
-            amount: Money::new(100, Currency::USD),
-            ..order()
-        },
-        PaymentRequest {
-            purpose: "АБ".into(),
-            ..order()
-        },
-        PaymentRequest {
-            purpose: "а".repeat(421),
-            ..order()
-        },
-        PaymentRequest {
-            external_id: ExternalId::new("x".repeat(51)),
-            ..order()
-        },
-        PaymentRequest {
-            callback_url: Some(Secret::new(
-                "https://example.org/".to_owned() + &"x".repeat(1981),
-            )),
-            ..order()
-        },
+        request(EXTERNAL, Money::new(99, Currency::UAH), PURPOSE),
+        request(EXTERNAL, Money::new(100, Currency::USD), PURPOSE),
+        request(EXTERNAL, minimum, "АБ"),
+        request(EXTERNAL, minimum, &"а".repeat(421)),
+        request(&"x".repeat(51), minimum, PURPOSE),
+        order().callback_url("https://example.org/".to_owned() + &"x".repeat(1981)),
     ] {
         assert!(matches!(
             client.create_payment(&request).await,
             Err(Error::InvalidRequest(_))
         ));
     }
-    let insecure = PaymentRequest {
-        callback_url: Some(Secret::new("http://example.org/secret")),
-        ..order()
-    };
+    let insecure = order().callback_url("http://example.org/secret");
     assert!(matches!(
         client.create_payment(&insecure).await,
         Err(Error::InsecureUrl(_))
@@ -276,15 +262,13 @@ async fn valid_boundaries_reach_the_bank_and_disabled_payments_are_forbidden() {
         .mount(&server)
         .await;
     for purpose in ["АБВ".into(), "я".repeat(420)] {
-        let request = PaymentRequest {
-            amount: Money::new(100, Currency::UAH),
+        let request = PaymentRequest::new(
+            ExternalId::new("ї".repeat(50)),
+            card(),
+            Money::new(100, Currency::UAH),
             purpose,
-            external_id: ExternalId::new("ї".repeat(50)),
-            callback_url: Some(Secret::new(
-                "https://example.org/".to_owned() + &"x".repeat(1980),
-            )),
-            ..order()
-        };
+        )
+        .callback_url("https://example.org/".to_owned() + &"x".repeat(1980));
         let error = client.create_payment(&request).await.unwrap_err();
         assert!(error.api_error().unwrap().is_forbidden());
     }
