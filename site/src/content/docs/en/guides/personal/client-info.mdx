@@ -44,6 +44,7 @@ starts and share it.
 | `permissions` | One letter per permission of the token, such as `"psfj"`. The spec does not list the letters. |
 | `web_hook_url` | The address the bank sends your transactions to, if one is set. |
 | `managed_clients` | Clients who gave you, as their accountant, access to their sole-proprietor accounts. |
+| `is_adult` | With grant `A`, whether the client is at least 18. Without it the value is `None`. |
 | `name`, `client_id` | Who you are. Personal data. |
 
 Amounts are fields of minor units (`account.balance` is an `i64`), and every amount has a
@@ -96,6 +97,7 @@ your accounts and jars to `url`. The rules of the bank, as the SDK documents the
   tries again after 60 and after 600 seconds, and after the third failure turns the
   webhook off. Call `set_webhook` again to turn it back on.
 - Events of a managed client's accounts are not sent.
+- The bank accepts an empty `webHookUrl` for removal. The SDK setter rejects empty URLs.
 - A token has one webhook address: a new call replaces the old one.
 - The call is not retried. If it fails with `Error::Transport` the webhook may or may not
   be set: read `ClientInfo::web_hook_url` to know.

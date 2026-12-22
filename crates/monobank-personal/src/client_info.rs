@@ -194,6 +194,9 @@ pub struct ClientInfo {
     /// `"psfj"`. The spec does not list the letters.
     #[serde(default)]
     pub permissions: String,
+    /// Whether the client is 18 or older (`isAdult`). Absent without grant `A`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_adult: Option<bool>,
     /// The client's accounts (`accounts`).
     #[serde(default)]
     pub accounts: Vec<Account>,
@@ -244,6 +247,7 @@ impl fmt::Debug for ClientInfo {
             .field("name", &Initial(&self.name))
             .field("web_hook_url", &self.web_hook_url.as_deref().map(UrlOrigin))
             .field("permissions", &self.permissions)
+            .field("is_adult", &crate::redact::Redacted)
             .field("accounts", &self.accounts)
             .field("jars", &self.jars)
             .field("managed_clients", &self.managed_clients)

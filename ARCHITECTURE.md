@@ -423,7 +423,7 @@ refreshes, and webhook handlers serving requests in parallel.
 Paginators return `impl Stream<Item = Result<T, Error>>` (lazy, stop on drop, no
 background task). Personal and corporate statements: 31-day windows, at most 500 rows per
 answer, newest first, no cursor; the stream re-anchors `to` at the oldest row and drops
-duplicates by id (behaviour found by the Go SDK, not in the spec). corp-api statements
+duplicates by id (observed by the Go SDK and now in the personal spec). corp-api statements
 have no cursor either: the stream narrows the period past each full answer (see
 `monobank-business` below). Salary contacts follow offsets and `hasMore`;
 subscriptions have their own cursors.
@@ -761,7 +761,13 @@ route" error means unmounted.
   comment, receipt number and counterparty. `set_webhook` requires an `https` URL
   (the base-URL rule with a query allowed: absolute, a host, no user info or fragment,
   plain `http` only to loopback), because every transaction travels to it; removing
-  the webhook is not offered (an empty URL is not confirmed to do it).
+  the webhook with an empty string is documented by the bank but the setter
+  still rejects empty URLs. `ClientInfo::is_adult` is present with grant `A` and
+  redacted in `Debug`.
+  Client payments require separate activation for the token. Creation, status
+  and cancellation are POSTs with no automatic replay once sent. The callback
+  URL follows webhook URL rules. Its payload is a payment status, distinct from
+  statement events. Confirm it with `payment_status` before acting.
   Webhook signatures: the personal spec (`v250818`) documents no signature on webhook
   events, but a live check (2026-12-16, issue #7) showed every event signed: `X-Key-Id`
   equals `/bank/sync`'s `serverKeyId`, and `X-Sign` is base64 of a raw 64-byte `r||s`
@@ -932,7 +938,7 @@ route" error means unmounted.
   removal (`v261113`); `set_webhook` keeps refusing a URL that is not `https`.
   `AccountType` has the eleven values of the spec's `Account.type`.
   The monoКЕП callback is parsed only: monobank staff said in the developer chat on
-  2026-12-14 that it carries no `X-Key-Id`/`X-Sign` (the spec `v261113` says it does),
+  2026-12-14 that it carries no `X-Key-Id`/`X-Sign`, as now reflected in the spec,
   so it is unauthenticated and the docs say to confirm with
   `GET /personal/signature/status`. Five new endpoints of `v261113`.
 - **business**: all 27 calls of spec `1.0.2`. Idempotency (maintainer, 2026-12-17): an

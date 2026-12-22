@@ -542,3 +542,22 @@ fn debug_of_the_client_and_builder_hides_the_token() {
     assert!(!shown.contains(TOKEN), "{shown}");
     assert!(shown.contains("statement_pacing"), "{shown}");
 }
+
+#[test]
+fn adulthood_requires_grant_and_is_not_logged() {
+    let mut value: serde_json::Value = serde_json::from_str(CLIENT_INFO_EXAMPLE).unwrap();
+    let absent: ClientInfo = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(absent.is_adult, None);
+    assert!(
+        serde_json::to_value(&absent)
+            .unwrap()
+            .get("isAdult")
+            .is_none()
+    );
+    for flag in [false, true] {
+        value["isAdult"] = serde_json::json!(flag);
+        let info: ClientInfo = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(info.is_adult, Some(flag));
+        assert_eq!(format!("{info:?}"), format!("{absent:?}"));
+    }
+}

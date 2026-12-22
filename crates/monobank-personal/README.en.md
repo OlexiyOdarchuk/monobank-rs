@@ -4,8 +4,13 @@
 
 The monobank API for individuals: the public endpoints that need no token (exchange
 rates, the bank's public key, jars) and the personal API with a token (accounts,
-statements, setting the webhook) with a receiver for its webhook events (feature
+statements, payments, setting the webhook) with a receiver for its webhook events (feature
 `axum` for a ready router).
+
+Enable payments for the token at <https://api.monobank.ua/> before calling
+`Client::create_payment`. The client has three minutes to confirm in the app.
+Check with `payment_status` or call `cancel_payment` before confirmation.
+The SDK does not automatically replay a payment request once sent.
 
 Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
 Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead.
