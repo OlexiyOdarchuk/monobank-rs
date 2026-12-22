@@ -52,7 +52,8 @@ monobank_core::string_enum! {
     ///
     /// A new signed `payment.<kind>` with a nonempty suffix made of ASCII
     /// letters, digits, underscores or hyphens is preserved as `Unknown`.
-    /// Check for `Incoming` explicitly before crediting funds.
+    /// Before crediting funds, check for `Incoming`, [`OperationStatus::Done`]
+    /// and `payment.reverse == false`. Handle reversals separately.
     pub enum EventType {
         /// Funds received on the company's account.
         Incoming = "payment.incoming",

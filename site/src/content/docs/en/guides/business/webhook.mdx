@@ -36,7 +36,9 @@ Without axum, limit the body before buffering it and pass the headers and untouc
 body to `handle`. For manual control, call `receive` and, for a new delivery,
 `confirm` after storage or `release` on failure.
 
-Check `event.kind` before crediting funds. If the bank adds a new
+Before crediting funds, check that `event.kind` is `EventType::Incoming`, the
+payment status is `DONE` and `payment.reverse` is `false`. Handle reversals
+separately. If the bank adds a new
 `payment.<kind>` type, the verified event carries `EventType::Unknown`.
 Save it for review without crediting funds automatically.
 
