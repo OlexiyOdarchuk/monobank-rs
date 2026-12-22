@@ -44,6 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Ваші рахунки й банки (токен) | `Client` | `client_info()` |
 | Виписка до 31 доби (токен) | `Client` | `statement()` |
 | Виписка за будь-який період (токен) | `Client` | `statement_stream()` |
+| Платежі клієнта (токен) | `Client` | `create_payment()`, `payment_status()`, `cancel_payment()` |
 | Куди банк надсилає події (токен) | `Client` | `set_webhook()` |
 | Передати події іншим програмам, кожній зі своїм фільтром | `webhook::Receiver` | `relay_to()` (модуль `webhook::relay`) |
 | Обробляти події лише своїх рахунків чи банок | `webhook::Receiver` | `accounts()` |

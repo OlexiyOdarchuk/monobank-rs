@@ -22,8 +22,7 @@ MONO_TOKEN=... cargo run -p monobank --example statements
 
 ## Statement limits: 31 days, 500 rows, 60 seconds
 
-`GET /personal/statement/{account}/{from}/{to}` is limited in four ways, and the last two
-are **not in the bank's spec**:
+`GET /personal/statement/{account}/{from}/{to}` has the following limits.
 
 | Limit | Value | Source |
 |---|---|---|
