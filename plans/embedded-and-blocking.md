@@ -9,7 +9,7 @@ without I/O) makes a blocking client a thin layer, so it stops being "a copy of 
 call to maintain".
 
 Issues opened on 2026-12-23: #161, #162, #163, #164, #165, #166, #167, #168, #169,
-#170, #171, #172.
+#170, #171, #172, #174.
 
 Decided (maintainer, 2026-12-17):
 
