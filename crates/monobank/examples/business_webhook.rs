@@ -3,7 +3,7 @@
 
 // region: receiver
 use monobank::business::Secret;
-use monobank::business::webhook::{Event, Receiver};
+use monobank::business::webhook::{Receiver, WebhookEvent};
 
 fn payment_route<F, Fut>(
     signing_secret: Secret,
@@ -11,7 +11,7 @@ fn payment_route<F, Fut>(
     enqueue: F,
 ) -> monobank::business::Result<axum::Router>
 where
-    F: Fn(Event) -> Fut + Clone + Send + Sync + 'static,
+    F: Fn(WebhookEvent) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = std::io::Result<()>> + Send + 'static,
 {
     let receiver = Receiver::new(signing_secret, active_tokens)?;

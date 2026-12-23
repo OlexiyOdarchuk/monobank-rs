@@ -1,4 +1,6 @@
 use super::*;
+use sha2::Digest as _;
+use std::fmt::Write as _;
 
 const BODY: &str = r#"{"version":1,"payment":{"id":"pay","time":1789043696,"amount":9007199254740993.00,"currencyCode":"UAH","reverse":false,"status":"PENDING","companyIban":"PRIVATE","counterName":"PRIVATE","ultimateDebit":{"name":"PRIVATE"},"externalReference":null,"new":42}}"#;
 const KEY: &str = "synthetic signing secret";
@@ -10,15 +12,26 @@ fn receiver() -> Receiver {
     Receiver::new(Secret::new(KEY), || Some(Secret::new(TOKEN))).unwrap()
 }
 
-fn signed(body: &str, time: i64, event: &str, kind: &str) -> HeaderMap {
+fn signed(body: impl AsRef<[u8]>, time: i64, event: &str, kind: &str) -> HeaderMap {
+    signed_by(body, time, event, ATTEMPT, kind)
+}
+
+fn signed_by(
+    body: impl AsRef<[u8]>,
+    time: i64,
+    event: &str,
+    delivery: &str,
+    kind: &str,
+) -> HeaderMap {
     let mut headers = HeaderMap::new();
     let mut mac = Hmac::<Sha256>::new_from_slice(KEY.as_bytes()).unwrap();
-    mac.update(format!("{time}.{event}.{ATTEMPT}.{kind}.{body}").as_bytes());
+    mac.update(format!("{time}.{event}.{delivery}.{kind}.").as_bytes());
+    mac.update(body.as_ref());
     for (name, value) in [
         ("authorization", format!("Bearer {TOKEN}")),
         ("content-type", "application/json".into()),
         ("x-bank-event-id", event.into()),
-        ("x-bank-delivery-id", ATTEMPT.into()),
+        ("x-bank-delivery-id", delivery.into()),
         ("x-bank-event-type", kind.into()),
         ("x-bank-timestamp", time.to_string()),
         ("x-bank-signature-version", "1".into()),
@@ -28,7 +41,6 @@ fn signed(body: &str, time: i64, event: &str, kind: &str) -> HeaderMap {
                 .into_bytes()
                 .iter()
                 .fold(String::new(), |mut s, b| {
-                    use std::fmt::Write;
                     write!(s, "{b:02x}").unwrap();
                     s
                 }),
@@ -37,6 +49,27 @@ fn signed(body: &str, time: i64, event: &str, kind: &str) -> HeaderMap {
         headers.insert(name, value.parse().unwrap());
     }
     headers
+}
+
+fn payment(event: WebhookEvent) -> PaymentEvent {
+    match event {
+        WebhookEvent::Payment(event) => event,
+        other => panic!("expected a payment, got {other:?}"),
+    }
+}
+
+fn unparsed(event: WebhookEvent) -> UnparsedEvent {
+    match event {
+        WebhookEvent::Unparsed(event) => event,
+        other => panic!("expected an unparsed event, got {other:?}"),
+    }
+}
+
+fn sha256_hex(body: &[u8]) -> String {
+    Sha256::digest(body)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 #[test]
@@ -60,7 +93,7 @@ fn authenticated_envelope() {
     let r = receiver();
     let h = signed(BODY, 1000, EVENT, "payment.incoming");
     for now in [700, 1300] {
-        let event = r.verify(&h, BODY.as_bytes(), now).unwrap();
+        let event = payment(r.verify(&h, BODY.as_bytes(), now).unwrap());
         assert_eq!(event.payment.amount.as_str(), "9007199254740993.00");
         assert_eq!(event.payment.currency_code, "UAH");
         assert_eq!(event.kind, EventType::Incoming);
@@ -112,23 +145,162 @@ fn authenticated_envelope() {
     }
 }
 
+// A signed body the SDK cannot read is answered 200 and handed over as `Unparsed`
+// (maintainer's decision for every receiver, #109/#130): corp-api treats a 4xx other
+// than 408/429 as final, so a 400 would lose the payment event.
 #[test]
-fn invalid_signed_body() {
-    for body in [
-        "{".into(),
-        BODY.replace("pay\"", "\""),
-        BODY.replace("UAH", "980"),
-        BODY.replace("PENDING", ""),
-        BODY.replace("version\":1", "version\":2"),
-    ] {
+fn signed_body_that_cannot_be_read_is_unparsed() {
+    let not_utf8 = b"{\"version\":1,\"payment\":\"\xff\"}".to_vec();
+    let cases: Vec<(Vec<u8>, &str)> = vec![
+        (b"{".to_vec(), "the body is not JSON"),
+        (b"".to_vec(), "the body is not JSON"),
+        (not_utf8, "the body holds bytes that are not UTF-8"),
+        (b"[]".to_vec(), "body: expected an object, got an array"),
+        (br#"{"version":1}"#.to_vec(), "payment: missing"),
+        (
+            br#"{"payment":"PRIVATE"}"#.to_vec(),
+            "payment: expected an object, got a string",
+        ),
+        (BODY.replace("\"pay\"", "\"\"").into(), "payment.id: empty"),
+        (
+            BODY.replace("\"time\":1789043696,", "").into(),
+            "payment.time: missing",
+        ),
+        (
+            BODY.replace("1789043696", "1.5").into(),
+            "payment.time: expected an integer, got a number with a fraction or an exponent",
+        ),
+        (
+            BODY.replace("1789043696", "99999999999999").into(),
+            "payment.time: an integer out of range",
+        ),
+        (
+            BODY.replace("9007199254740993.00", "\"PRIVATE\"").into(),
+            "payment.amount: expected a number, got a string",
+        ),
+        (
+            BODY.replace("\"reverse\":false", "\"reverse\":\"PRIVATE\"")
+                .into(),
+            "payment.reverse: expected a boolean, got a string",
+        ),
+        (
+            BODY.replace("\"PENDING\"", "null").into(),
+            "payment.status: expected a string, got null",
+        ),
+        (
+            BODY.replace("\"PENDING\"", "\"\"").into(),
+            "payment.status: empty",
+        ),
+        (
+            BODY.replace("{\"name\":\"PRIVATE\"}", "{\"name\":7}")
+                .into(),
+            "payment.ultimateDebit.name: expected a string, got an integer",
+        ),
+    ];
+    for (body, reason) in cases {
         let h = signed(&body, 1000, EVENT, "payment.outgoing");
-        assert_eq!(
-            receiver()
-                .verify(&h, body.as_bytes(), 1000)
-                .unwrap_err()
-                .status(),
-            400
-        );
+        let event = unparsed(receiver().verify(&h, &body, 1000).unwrap());
+        assert_eq!(event.reason(), reason);
+        assert_eq!(event.body(), body.as_slice());
+        assert_eq!(event.kind(), &EventType::Outgoing);
+        assert_eq!(event.event_id().as_str(), EVENT);
+        assert_eq!(event.delivery_id().as_str(), ATTEMPT);
+        assert_eq!(event.timestamp().as_second(), 1000);
+        let key = WebhookEvent::Unparsed(event.clone())
+            .dedup_key()
+            .unwrap()
+            .into_owned();
+        assert_eq!(key, format!("body|{}", sha256_hex(&body)));
+        let report = event.report();
+        assert!(report.issue_url().contains("&where=webhook%3Abusiness&"));
+        assert!(report.issue_url().contains("&kind=unparsed&"));
+        for text in [
+            report.issue_url().to_owned(),
+            report.message().to_owned(),
+            format!("{event:?}"),
+        ] {
+            assert!(!text.contains("PRIVATE"), "{text}");
+        }
+    }
+}
+
+#[test]
+fn unparsed_report_shape_keeps_only_known_keys() {
+    let body = r#"{"version":1,"payment":{"id":"","PRIVATE":"x","ultimateDebit":{"idCode":1}}}"#;
+    let h = signed(body, 1000, EVENT, "payment.incoming");
+    let event = unparsed(receiver().verify(&h, body.as_bytes(), 1000).unwrap());
+    let url = event.report().issue_url().to_owned();
+    let shape = url.split("&shape=").nth(1).unwrap();
+    // Keys come sorted (`serde_json::Value` without `preserve_order`); the order of a
+    // JSON object carries nothing the report needs.
+    let expected = r#"{"payment":{"?":"string","id":"string","ultimateDebit":{"idCode":"number"}},"version":"number"}"#;
+    let mut encoded = String::new();
+    for b in expected.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(b));
+        } else {
+            write!(encoded, "%{b:02X}").unwrap();
+        }
+    }
+    assert_eq!(shape, encoded);
+}
+
+#[test]
+fn unparsed_shape_is_cut_inside_the_json() {
+    let deep = format!("{}1{}", "[".repeat(100), "]".repeat(100));
+    let value: serde_json::Value = serde_json::from_str(&deep).unwrap();
+    for limit in [0, 10, 40, 200] {
+        let shape = unparsed::shape_of(&value, limit);
+        let parsed: serde_json::Value = serde_json::from_str(&shape).unwrap();
+        assert!(shape.contains("cut to fit the link"), "{shape}");
+        assert!(shape.len() <= limit.max(31), "{limit}: {shape}");
+        let _ = parsed;
+    }
+    let small: serde_json::Value = serde_json::from_str(r#"{"payment":{}}"#).unwrap();
+    assert_eq!(unparsed::shape_of(&small, 6144), r#"{"payment":{}}"#);
+}
+
+#[tokio::test]
+async fn unparsed_is_answered_once_and_a_failed_handler_gets_500() {
+    let r = receiver();
+    let body = BODY.replace("1789043696", "\"PRIVATE\"");
+    let h = signed(
+        &body,
+        Timestamp::now().as_second(),
+        EVENT,
+        "payment.incoming",
+    );
+    let failed = r
+        .handle(&h, body.as_bytes(), |_| async { Err("storage down") })
+        .await
+        .unwrap_err();
+    assert_eq!(failed.status(), 500);
+    let calls = &std::sync::atomic::AtomicUsize::new(0);
+    for _ in 0..2 {
+        r.handle(&h, body.as_bytes(), |event| async move {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert!(matches!(event, WebhookEvent::Unparsed(_)));
+            Ok::<_, String>(())
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+// The spec: "ignore unknown fields" for later compatible versions. Neither the version
+// nor the form of `currencyCode` refuses a payment.
+#[test]
+fn bodies_the_spec_allows_are_payments() {
+    for (body, currency) in [
+        (BODY.replace("\"version\":1", "\"version\":2"), "UAH"),
+        (BODY.replace("\"version\":1,", ""), "UAH"),
+        (BODY.replace("\"UAH\"", "\"980\""), "980"),
+        (BODY.replace("\"UAH\"", "\"uah\""), "uah"),
+    ] {
+        let h = signed(&body, 1000, EVENT, "payment.incoming");
+        let event = payment(receiver().verify(&h, body.as_bytes(), 1000).unwrap());
+        assert_eq!(event.payment.currency_code, currency);
     }
 }
 
@@ -185,6 +357,7 @@ async fn dedup_by_payment_and_status() {
             "payment.outgoing",
         );
         r.handle(&h, body.as_bytes(), |event| async move {
+            let event = payment(event);
             assert_eq!(event.payment.status.as_str(), status);
             assert_eq!(event.kind, EventType::Outgoing);
             Ok::<_, String>(())
@@ -252,7 +425,7 @@ fn dedup_key_keeps_delimiters_unambiguous() {
         let event = receiver().verify(&headers, body.as_bytes(), 1000).unwrap();
         event.dedup_key().unwrap().into_owned()
     };
-    assert_eq!(key("pay", "DONE"), "pay|DONE");
+    assert_eq!(key("pay", "DONE"), "pay|DONE|false|payment.incoming");
     assert_ne!(key("pay|next", "DONE"), key("pay", "next|DONE"));
     assert_ne!(key("pay|next", "DONE"), key("pay%7Cnext", "DONE"));
 }
@@ -287,11 +460,11 @@ fn payment_event_from_spec() {
       }
     "#;
     let h = signed(body, 1789043800, EVENT, "payment.incoming");
-    let event = receiver().verify(&h, body.as_bytes(), 1789043800).unwrap();
+    let event = payment(receiver().verify(&h, body.as_bytes(), 1789043800).unwrap());
     assert_eq!(event.event_id.as_str(), EVENT);
     assert_eq!(event.delivery_id.as_str(), ATTEMPT);
     assert_eq!(event.kind, EventType::Incoming);
-    assert_eq!(event.timestamp, 1789043800);
+    assert_eq!(event.timestamp, Timestamp::from_second(1789043800).unwrap());
     let p = event.payment;
     assert_eq!(p.id.as_str(), "payment_123");
     assert_eq!(p.external_reference.unwrap().as_str(), "external_ref_456");
@@ -327,7 +500,7 @@ fn signed_payment_extension_preserves_its_wire_value() {
     let kind = "payment.new_kind-2";
     let r = receiver();
     let mut h = signed(BODY, 1000, EVENT, kind);
-    let event = r.verify(&h, BODY.as_bytes(), 1000).unwrap();
+    let event = payment(r.verify(&h, BODY.as_bytes(), 1000).unwrap());
     assert_eq!(event.kind, EventType::Unknown(kind.to_owned()));
     h.insert("x-bank-event-type", "payment.other".parse().unwrap());
     assert_eq!(
@@ -347,5 +520,94 @@ fn signed_payment_extension_preserves_its_wire_value() {
             r.verify(&h, BODY.as_bytes(), 1000).unwrap_err().status(),
             401
         );
+    }
+}
+
+// The key is `<id>|<status>|<reverse>|<event type>` (maintainer's decision, 2026-12-23):
+// a redelivery repeats all four, while a reversal with the same id and status, or the
+// incoming leg of a transfer between the company's own accounts, is a new event.
+#[tokio::test]
+async fn dedup_key_tells_reversals_and_directions_apart() {
+    let r = receiver();
+    let now = Timestamp::now().as_second();
+    let done = BODY.replace("PENDING", "DONE");
+    let reversal = done.replace("\"reverse\":false", "\"reverse\":true");
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let count = |event: WebhookEvent| {
+        let _ = payment(event);
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async { Ok::<_, String>(()) }
+    };
+    for (body, kind) in [
+        (&done, "payment.outgoing"),
+        (&reversal, "payment.outgoing"),
+        (&done, "payment.incoming"),
+    ] {
+        let h = signed(body, now, EVENT, kind);
+        r.handle(&h, body.as_bytes(), count).await.unwrap();
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    // A redelivery: new event and delivery UUIDs and a later timestamp.
+    let retry = signed_by(&reversal, now + 60, ATTEMPT, EVENT, "payment.outgoing");
+    r.handle(&retry, reversal.as_bytes(), count).await.unwrap();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    let key = |body: &str, kind| {
+        let h = signed(body, 1000, EVENT, kind);
+        let event = receiver().verify(&h, body.as_bytes(), 1000).unwrap();
+        event.dedup_key().unwrap().into_owned()
+    };
+    assert_eq!(
+        key(&reversal, "payment.outgoing"),
+        "pay|DONE|true|payment.outgoing"
+    );
+    assert_eq!(
+        key(
+            "{\"payment\":{\"id\":\"a|b\",\"time\":1,\"amount\":1,\"currencyCode\":\"UAH\",\"reverse\":false,\"status\":\"DONE\"}}",
+            "payment.incoming"
+        ),
+        "a%7Cb|DONE|false|payment.incoming"
+    );
+}
+
+#[test]
+fn bearer_scheme_is_case_insensitive() {
+    let r = receiver();
+    let mut h = signed(BODY, 1000, EVENT, "payment.incoming");
+    for value in ["bearer synthetic-token", "BEARER synthetic-token"] {
+        h.insert("authorization", value.parse().unwrap());
+        assert!(r.verify(&h, BODY.as_bytes(), 1000).is_ok(), "{value}");
+    }
+    for value in [
+        "Bearer",
+        "Bearer ",
+        "Bearersynthetic-token",
+        "Basic synthetic-token",
+        "Bearer wrong",
+    ] {
+        h.insert("authorization", value.parse().unwrap());
+        assert_eq!(
+            r.verify(&h, BODY.as_bytes(), 1000).unwrap_err().status(),
+            401,
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn debug_shows_no_secrets_or_personal_data() {
+    let h = signed(BODY, 1000, EVENT, "payment.incoming");
+    let event = payment(receiver().verify(&h, BODY.as_bytes(), 1000).unwrap());
+    let debug = format!("{:?}", event.payment);
+    // `OperationStatus` debugs as its variant (`Pending`), not the wire text.
+    for shown in ["\"pay\"", "Pending", "9007199254740993.00"] {
+        assert!(debug.contains(shown), "{debug}");
+    }
+    assert!(!debug.contains("PRIVATE"), "{debug}");
+    let builder = Receiver::builder(Secret::new(KEY), || Some(Secret::new(TOKEN)));
+    let builder_debug = format!("{builder:?}");
+    let receiver_debug = format!("{:?}", builder.build().unwrap());
+    for text in [builder_debug, receiver_debug] {
+        assert!(!text.contains(KEY) && !text.contains(TOKEN), "{text}");
+        assert!(text.contains("max_body_bytes"), "{text}");
     }
 }

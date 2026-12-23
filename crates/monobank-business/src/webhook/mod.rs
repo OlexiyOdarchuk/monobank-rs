@@ -6,6 +6,15 @@
 //! not been confirmed. Your application supplies the token endpoint, keeps
 //! the current `access_token` and its expiry, and limits the request body
 //! before buffering it. The optional `axum` router applies the limit for you.
+//!
+//! The handler gets a [`WebhookEvent`]: a [`Payment`](WebhookEvent::Payment), or
+//! [`Unparsed`](WebhookEvent::Unparsed) when the bank signed a body this SDK cannot
+//! read. Both are answered 200 once the handler succeeds and 500 when it fails.
+//!
+//! Every refusal is final for this bank: corp-api retries only a timeout, a 408, a
+//! 429 or a 5xx. A token your endpoint has not issued yet or no longer accepts, a clock
+//! more than 300 s off the bank's, a wrong signature or a content type other than
+//! `application/json` is answered 401 or 400, and the event never comes again.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -33,6 +42,9 @@ use crate::{DecimalAmount, ExternalReference, Iban, PaymentId, Secret};
 
 #[cfg(test)]
 mod tests;
+mod unparsed;
+
+pub use unparsed::UnparsedEvent;
 
 monobank_core::id_type! {
     /// The bank's event identifier (`X-Bank-Event-Id`). It can change on retry.
@@ -62,38 +74,80 @@ monobank_core::string_enum! {
     }
 }
 
-/// A verified event. The signed header identifiers are useful for auditing.
+/// A verified delivery, as the handler gets it.
+///
+/// A signed body the SDK cannot read is no error: it is [`Unparsed`](Self::Unparsed),
+/// answered 200 once the handler succeeds, so the bank does not lose it.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
-pub struct Event {
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one event per request, moved once into the handler: a Box would only \
+              make matching on it harder"
+)]
+pub enum WebhookEvent {
+    /// A payment event (`WebhookPayload`).
+    Payment(PaymentEvent),
+    /// A signed body this SDK could not read: store its body and send its report.
+    Unparsed(UnparsedEvent),
+}
+
+impl WebhookEvent {
+    /// The direction from the signed `X-Bank-Event-Type`, for both variants.
+    #[must_use]
+    pub fn kind(&self) -> &EventType {
+        match self {
+            Self::Payment(event) => &event.kind,
+            Self::Unparsed(event) => event.kind(),
+        }
+    }
+}
+
+/// The key under which the receiver's deduper remembers an event:
+///
+/// - a [`Payment`](WebhookEvent::Payment):
+///   `<payment.id>|<payment.status>|<payment.reverse>|<X-Bank-Event-Type>`, each part
+///   with `%` and `|` percent-encoded. A redelivery repeats all four (its event and
+///   delivery UUIDs and its time may be new), while a reversal with the same id and
+///   status, or the incoming and the outgoing leg of a transfer between the company's
+///   own accounts, is another event;
+/// - an [`Unparsed`](WebhookEvent::Unparsed) event: `body|<hex SHA-256 of the body>`.
+impl DedupKey for WebhookEvent {
+    fn dedup_key(&self) -> Option<Cow<'_, str>> {
+        let escape = |s: &str| s.replace('%', "%25").replace('|', "%7C");
+        Some(Cow::Owned(match self {
+            Self::Payment(event) => format!(
+                "{}|{}|{}|{}",
+                escape(event.payment.id.as_str()),
+                escape(event.payment.status.as_str()),
+                event.payment.reverse,
+                escape(event.kind.as_str())
+            ),
+            Self::Unparsed(event) => event.dedup_key(),
+        }))
+    }
+}
+
+/// A verified payment event. The signed header identifiers are useful for auditing.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PaymentEvent {
     /// Event identifier.
     pub event_id: EventId,
     /// Attempt identifier.
     pub delivery_id: DeliveryId,
     /// Direction from the company's point of view.
     pub kind: EventType,
-    /// When the bank signed the event, in Unix seconds.
-    pub timestamp: i64,
+    /// When the bank signed the event (`X-Bank-Timestamp`).
+    pub timestamp: Timestamp,
     /// Payment at the reported processing stage.
     pub payment: Payment,
 }
 
-impl DedupKey for Event {
-    fn dedup_key(&self) -> Option<Cow<'_, str>> {
-        // Retries can have fresh UUIDs. Escape both components so a future
-        // status containing '|' cannot collide with a different payment.
-        let escape = |s: &str| s.replace('%', "%25").replace('|', "%7C");
-        Some(Cow::Owned(format!(
-            "{}|{}",
-            escape(self.payment.id.as_str()),
-            escape(self.payment.status.as_str())
-        )))
-    }
-}
-
+// `version` is not read: the spec asks receivers to ignore unknown fields so later
+// compatible versions keep working, and a refused event would be lost.
 #[derive(Deserialize)]
 struct Payload {
-    version: u32,
     payment: Payment,
 }
 
@@ -116,8 +170,9 @@ pub struct Payment {
     pub description: Option<String>,
     /// Exact amount in major currency units.
     pub amount: DecimalAmount,
-    /// Three uppercase ISO letters. Use [`Currency::from_alpha3`](crate::Currency::from_alpha3)
-    /// to look up the currency if known.
+    /// The currency as the bank writes it, three uppercase ISO letters in the spec
+    /// (`UAH`). Kept as sent, in any form, so a new form never loses the event. Use
+    /// [`Currency::from_alpha3`](crate::Currency::from_alpha3) to look it up.
     pub currency_code: String,
     /// Receipt number.
     pub receipt_id: Option<ReceiptId>,
@@ -141,20 +196,31 @@ pub struct Payment {
 
 impl fmt::Debug for Payment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The id, status and amount are no personal data; names, IBANs, codes and the
+        // description are.
         f.debug_struct("Payment")
+            .field("id", &self.id)
+            .field("status", &self.status)
+            .field("amount", &self.amount)
             .field("reverse", &self.reverse)
             .finish_non_exhaustive()
     }
 }
 
-/// Verifies `POST` deliveries and suppresses retries of each payment status.
-/// Share one receiver (or its clones) per company. The default in-memory
-/// deduper loses its history on restart. Persist the payment status in the
-/// same transaction as any side effects and guard against out-of-order events.
+/// Verifies `POST` deliveries and suppresses redeliveries of each event (see
+/// [`WebhookEvent`]'s dedup key). Share one receiver (or its clones) per company. The
+/// default in-memory deduper loses its history on restart. Persist the payment status
+/// in the same transaction as any side effects and guard against out-of-order events.
+///
+/// Every refusal is final: corp-api retries only a timeout, a 408, a 429 or a 5xx. A
+/// token you do not know yet (or no longer accept), a clock more than 300 s off the
+/// bank's, a wrong signature or a content type other than `application/json` is
+/// answered 401 or 400, and that event never comes again. Keep the clock synced and
+/// accept each token for its whole lifetime.
 ///
 /// ```no_run
-/// use monobank_business::{Secret, webhook::{Receiver, Event, HeaderMap, WebhookError}};
-/// # async fn enqueue(_: Event) -> Result<(), std::io::Error> { Ok(()) }
+/// use monobank_business::{Secret, webhook::{Receiver, WebhookEvent, HeaderMap, WebhookError}};
+/// # async fn enqueue(_: WebhookEvent) -> Result<(), std::io::Error> { Ok(()) }
 /// # fn setup(signing_secret: Secret, active_token: fn() -> Option<Secret>) -> monobank_business::Result<()> {
 /// let receiver = Receiver::new(signing_secret, active_token)?;
 /// # let _ = receiver;
@@ -174,9 +240,28 @@ pub struct Receiver {
     max_body: usize,
 }
 
+// The signing secret and the tokens stay out: only the settings.
+impl fmt::Debug for Receiver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Receiver")
+            .field("dedup_lease", &self.lease)
+            .field("max_body_bytes", &self.max_body)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Settings for [`Receiver::builder`].
 #[must_use]
 pub struct ReceiverBuilder(Receiver);
+
+impl fmt::Debug for ReceiverBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReceiverBuilder")
+            .field("dedup_lease", &self.0.lease)
+            .field("max_body_bytes", &self.0.max_body)
+            .finish_non_exhaustive()
+    }
+}
 
 impl ReceiverBuilder {
     /// Replace the in-memory deduper. Give each company its own key space.
@@ -250,13 +335,15 @@ impl Receiver {
         })
     }
 
-    /// Verify the exact body and run the handler once per payment and status.
+    /// Verify the exact body and run the handler once per event (see
+    /// [`WebhookEvent`]'s dedup key), [`Unparsed`](WebhookEvent::Unparsed) ones too.
     /// Return 2xx on success (including duplicates) and [`WebhookError::status`]
     /// on failure. Return handler success only after durable storage.
     ///
     /// # Errors
     /// Verification or claim errors as in [`Self::receive`]. Handler errors
-    /// release the claim and return [`WebhookError::Handler`].
+    /// release the claim and return [`WebhookError::Handler`] (500), so the bank
+    /// delivers the event again.
     pub async fn handle<F, Fut, E>(
         &self,
         headers: &HeaderMap,
@@ -264,7 +351,7 @@ impl Receiver {
         handler: F,
     ) -> Result<(), WebhookError>
     where
-        F: FnOnce(Event) -> Fut,
+        F: FnOnce(WebhookEvent) -> Fut,
         Fut: Future<Output = Result<(), E>>,
         E: Into<BoxError>,
     {
@@ -276,18 +363,25 @@ impl Receiver {
     /// [`Pending::release`] on failure. A dropped claim expires after the lease.
     ///
     /// # Errors
-    /// Oversized request (413), authentication or timestamp failure (401),
-    /// invalid payload (400), or busy or unavailable deduper (503).
+    /// Oversized request (413), authentication, signature or timestamp failure
+    /// (401), a content type other than `application/json` (400), or busy or
+    /// unavailable deduper (503). The bank does not retry 401, 400 or 413. A signed
+    /// body that cannot be read is no error: it is [`WebhookEvent::Unparsed`].
     pub async fn receive(
         &self,
         headers: &HeaderMap,
         body: &[u8],
-    ) -> Result<Delivery<Pending<Event>>, WebhookError> {
+    ) -> Result<Delivery<Pending<WebhookEvent>>, WebhookError> {
         let event = self.verify(headers, body, Timestamp::now().as_second())?;
         claim(Arc::clone(&self.dedup), event, self.lease).await
     }
 
-    fn verify(&self, headers: &HeaderMap, body: &[u8], now: i64) -> Result<Event, WebhookError> {
+    fn verify(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        now: i64,
+    ) -> Result<WebhookEvent, WebhookError> {
         check_body_size(body, self.max_body)?;
         let header = |name: &'static str| {
             let mut values = headers.get_all(name).iter();
@@ -297,10 +391,7 @@ impl Receiver {
             }
             value.to_str().map_err(|_| SignatureError::Malformed)
         };
-        let token = header("authorization")?
-            .strip_prefix("Bearer ")
-            .filter(|value| !value.trim().is_empty())
-            .ok_or(SignatureError::Malformed)?;
+        let token = bearer(header("authorization")?).ok_or(SignatureError::Malformed)?;
         if !(self.accepts_token)(token) {
             return Err(SignatureError::Mismatch.into());
         }
@@ -324,36 +415,40 @@ impl Receiver {
         {
             return Err(SignatureError::Malformed.into());
         }
-        let timestamp = time.parse::<i64>().map_err(|_| SignatureError::Malformed)?;
-        if timestamp.abs_diff(now) > 300 {
+        let seconds = time.parse::<i64>().map_err(|_| SignatureError::Malformed)?;
+        if seconds.abs_diff(now) > 300 {
             return Err(SignatureError::Mismatch.into());
         }
+        let timestamp = Timestamp::from_second(seconds).map_err(|_| SignatureError::Malformed)?;
         verify_signature(
             &self.signing_secret,
             [time, event, delivery, kind],
             body,
             header("x-bank-signature")?,
         )?;
-        let Payload { version, payment } =
-            serde_json::from_slice(body).map_err(InvalidBody::json)?;
-        if version != 1
-            || payment.id.as_str().trim().is_empty()
-            || payment.status.as_str().trim().is_empty()
-            || payment.currency_code.len() != 3
-            || !payment
-                .currency_code
-                .bytes()
-                .all(|b| b.is_ascii_uppercase())
-        {
-            return Err(InvalidBody::new("invalid payment event").into());
+        // Signed by the bank from here on: whatever the body holds, it is delivered.
+        // An empty id or status would make a dedup key that every such payment shares.
+        match serde_json::from_slice::<Payload>(body) {
+            Ok(Payload { payment })
+                if !payment.id.as_str().trim().is_empty()
+                    && !payment.status.as_str().trim().is_empty() =>
+            {
+                Ok(WebhookEvent::Payment(PaymentEvent {
+                    event_id: event.into(),
+                    delivery_id: delivery.into(),
+                    kind: kind.into(),
+                    timestamp,
+                    payment,
+                }))
+            }
+            _ => Ok(WebhookEvent::Unparsed(UnparsedEvent::new(
+                body,
+                event.into(),
+                delivery.into(),
+                kind.into(),
+                timestamp,
+            ))),
         }
-        Ok(Event {
-            event_id: event.into(),
-            delivery_id: delivery.into(),
-            kind: kind.into(),
-            timestamp,
-            payment,
-        })
     }
 
     /// Mount at the registered hook URL. The POST task survives a disconnect.
@@ -361,7 +456,7 @@ impl Receiver {
     #[cfg(feature = "axum")]
     pub fn into_router<F, Fut, E>(self, handler: F) -> axum::Router
     where
-        F: Fn(Event) -> Fut + Clone + Send + Sync + 'static,
+        F: Fn(WebhookEvent) -> Fut + Clone + Send + Sync + 'static,
         Fut: Future<Output = Result<(), E>> + Send + 'static,
         E: Into<BoxError> + Send + 'static,
     {
@@ -391,6 +486,13 @@ impl Receiver {
             .route("/", post(endpoint))
             .layer(DefaultBodyLimit::max(limit))
     }
+}
+
+/// The token of an `Authorization: Bearer <token>` header. The scheme is
+/// case-insensitive (RFC 9110, section 11.1); the token must not be blank.
+fn bearer(value: &str) -> Option<&str> {
+    let (scheme, token) = value.split_once(' ')?;
+    (scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty()).then_some(token)
 }
 
 // The signed fields are dot-separated. Require exactly one namespace

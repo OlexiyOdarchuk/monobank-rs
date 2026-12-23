@@ -32,9 +32,22 @@ replaces the previous settings.
 
 `Receiver` checks the Bearer token, required headers, timestamp within ±5 minutes
 and HMAC-SHA256 over the original request bytes. Synchronise the server clock.
+
+Every refusal is final: the bank retries only a timeout, a 408, a 429 or a 5xx. A
+token your service does not know yet or no longer accepts, a clock more than 300
+seconds off the bank's, a wrong signature or a content type other than
+`application/json` is answered 401 or 400, and that event never comes again. Keep
+the clock synced and accept each token for its whole lifetime.
 Without axum, limit the body before buffering it and pass the headers and untouched
 body to `handle`. For manual control, call `receive` and, for a new delivery,
 `confirm` after storage or `release` on failure.
+
+The handler gets a `WebhookEvent`: `Payment` with the payment, or `Unparsed` when
+the bank signed a body the SDK could not read (a field of another JSON type, a
+missing field, an empty id). The bank gets 200 for `Unparsed` too once the handler
+succeeds, so the event is not lost. Store `body()` and alert someone; `report()`
+gives a link to the issue form so the SDK learns the new format. The report holds
+no value from the body.
 
 Before crediting funds, check that `event.kind` is `EventType::Incoming`, the
 payment status is `DONE` and `payment.reverse` is `false`. Handle reversals
@@ -43,14 +56,16 @@ separately. If the bank adds a new
 Save it for review without crediting funds automatically.
 
 `payment.amount` is an exact decimal in major currency units and `currency_code`
-holds three letters. Store the payment status in the same transaction as the
-action it triggers. The key `payment.id|status` filters retries even if both UUIDs
-change. History lives in memory in one process by default. For multiple processes,
+is the currency as the bank sent it (three ISO letters in the spec). Store the
+payment status in the same transaction as the action it triggers. The key
+`payment.id|status|reverse|X-Bank-Event-Type` filters retries even if both UUIDs
+change, but lets through a reversal with the same id and status and the incoming
+leg of a transfer between the company's own accounts. For `Unparsed` the key is the
+body's SHA-256. History lives in memory in one process by default. For multiple processes,
 configure a shared `Deduper` per company. Guard final states against late `PENDING`
 events.
 
 Acknowledge with 2xx after durable storage, within 15 seconds. Concurrent retries
 get 503 and queue failures get 500. [Spec 1.0.2](https://corp-api.monobank.ua/docs/#tag/webhooks)
-describes retries roughly every five minutes for those responses. Authentication
-failures (401) are permanent. Tests cover the published signature vector.
+describes retries roughly every five minutes for those responses. Tests cover the published signature vector.
 Actual headers, time window and retry timing still need a live check with the bank.

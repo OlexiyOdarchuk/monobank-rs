@@ -124,7 +124,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tracing` | One span per request; no tokens or bodies at any level. The webhook receivers log a rejected delivery by its variant and status only. |
 | `k256` | secp256k1: corporate request signing, personal webhook verification. |
 | `p256` | P-256: acquiring webhook verification. |
-| `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate), installment and business HMAC with constant-time compare. |
+| `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate), installment and business HMAC with constant-time compare, and the dedup key of business webhook bodies the SDK cannot read. |
 | `subtle`, `uuid` | Constant-time comparison of Bearer token bytes and parsing the signed UUID headers on business webhooks. |
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM. |
@@ -988,10 +988,20 @@ route" error means unmounted.
   before parsing JSON. Signed `payment.<kind>` extensions reach handlers as
   `EventType::Unknown`. The suffix is a nonempty sequence of ASCII letters,
   digits, hyphens or underscores to keep the signed field boundaries unambiguous.
-  Payment amounts retain their decimal digits and currencies
-  their ISO letters. Retries may change both UUIDs. The claim key is
-  `payment.id|status` (escape `%` and `|` in each part), so a final status after
-  `PENDING` is delivered. The optional axum router serves POST at the hook URL.
+  Payment amounts retain their decimal digits and `currencyCode` is kept as sent.
+  `version` is not read (the spec says to ignore unknown fields of later compatible
+  versions). A signed body the SDK cannot read (a field of another JSON type, a
+  missing field, an empty id, not JSON) is answered 200 and handed over as
+  `WebhookEvent::Unparsed` with the body, a reason and a report
+  (`where=webhook:business`), as in every receiver (#109/#130): corp-api retries
+  only timeouts, 408, 429 and 5xx, so a 400 would lose the event. Every refusal
+  (401 for the token, the signature or a clock more than 300 s off; 400 for the
+  content type) is final for the same reason. Retries may change both UUIDs. The
+  claim key is `payment.id|status|reverse|X-Bank-Event-Type` (escape `%` and `|` in
+  each part; the maintainer, 2026-12-23), so a final status after `PENDING`, a
+  reversal with the same id and status and the incoming leg of a transfer between
+  the company's own accounts are each delivered; an unparsed body's key is
+  `body|<hex SHA-256>`. The optional axum router serves POST at the hook URL.
   Verified against the 1.0.2 spec and HMAC vector only, pending a live check.
 - **acquiring**: invoices, holds, QR, wallet/tokens, subscriptions, monopay keys, split,
   T2P, POS, statement, receipts. `poll_invoice` (the only way to see `expired`), basket
