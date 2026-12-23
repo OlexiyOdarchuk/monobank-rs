@@ -22,14 +22,13 @@ MONO_TOKEN=... cargo run -p monobank --example statements
 
 ## Statement limits: 31 days, 500 rows, 60 seconds
 
-`GET /personal/statement/{account}/{from}/{to}` is limited in four ways, and the last two
-are **not in the bank's spec**:
+`GET /personal/statement/{account}/{from}/{to}` has the following limits.
 
 | Limit | Value | Source |
 |---|---|---|
 | Period of one call | at most 31 days and 1 hour (2 682 000 s) | spec |
 | Calls | one per 60 seconds | spec |
-| Rows in one answer | at most 500, **newest first**, no cursor; older rows are left out without a word | observed by the Go SDK; the spec does not say |
+| Rows in one answer | at most 500, **newest first**, no cursor; older rows are left out without a word | the spec gives the limit and pagination by oldest time with deduplication by id. The Go SDK observed the ordering |
 | What the 60 s counts | **per account**: on 2026-12-16 four calls for four accounts within 0.6 s all succeeded | one observation, not a guarantee |
 
 So a year of an account with thousands of transactions is many calls, one a minute. Doing
@@ -72,7 +71,9 @@ What `statement_stream(&account.id, from, to)` does:
 
 For up to 31 days and up to 500 rows, `client.statement(&account.id, from, Some(to))` is a
 single call. A period with `to <= from`, or longer than 2 682 000 s, is refused locally
-(`Error::InvalidRequest`) and nothing is sent. Use `statement_stream` for anything else.
+(`Error::InvalidRequest`) and nothing is sent. With `to = None` the SDK checks the
+same limits against the local clock, so close to a limit it and the bank may disagree if their
+clocks differ. Use `statement_stream` for anything else.
 `statement` returns at most 500 rows without telling you if there were more.
 
 ## Amounts and currencies in a statement row

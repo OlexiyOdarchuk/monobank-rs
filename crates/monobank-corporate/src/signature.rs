@@ -1,8 +1,8 @@
 //! monoКЕП: asking a client to sign documents with their qualified electronic signature
 //! in the monobank app.
 //!
-//! 1. Hash each document (ГОСТ 34.311-95, or ДСТУ 7564 Купина-256) and make a
-//!    [`SignatureRequest`]; [`Client::create_signature`](crate::Client::create_signature)
+//! 1. Hash each document with ДСТУ 7564 Купина-256 (the [`HashType`] a [`Document`]
+//!    sends unless you pick another) and make a [`SignatureRequest`]; [`Client::create_signature`](crate::Client::create_signature)
 //!    (`POST /personal/signature/create`) returns a deeplink for the client.
 //! 2. The client opens it and signs in the app, by hand (there is no signing without
 //!    them). The request lives 3 days.
@@ -22,10 +22,9 @@
 //! [`parse_callback`] reads it into a [`SignatureCallback`], which gives the request's
 //! id and keeps the rest behind [`unverified_status`](SignatureCallback::unverified_status).
 //!
-//! **The callback is not authenticated.** The spec (`v261113`) says it carries the
-//! bank's `X-Key-Id` and `X-Sign` headers, but monobank staff said in the API
-//! developer chat on 2026-12-14 that it does not (the signatures are in the body) and
-//! that the docs would be fixed. So anyone who learns the URL can post a made-up
+//! **The callback is not authenticated.** The spec no longer lists `X-Key-Id` or
+//! `X-Sign` for this callback. Monobank staff confirmed on 2026-12-14 that the
+//! signatures are in the body. Anyone who learns the URL can post a made-up
 //! status. Take a callback as a hint: ask
 //! [`Client::signature_status`](crate::Client::signature_status) before acting on it,
 //! and check the signers' signatures themselves if they matter.
@@ -79,9 +78,10 @@ monobank_core::string_enum! {
 monobank_core::string_enum! {
     /// How a document's hash was computed (`hashType`).
     pub enum HashType {
-        /// ГОСТ 34.311-95; the bank's default when none is sent.
+        /// ГОСТ 34.311-95. Deprecated by the bank, which still assumes it when
+        /// `hashType` is missing; the SDK sends it only when you pick it.
         Gost = "Gost",
-        /// ДСТУ 7564:2014 Купина-256.
+        /// ДСТУ 7564:2014 Купина-256. What [`Document::new`] sends.
         Dstu256 = "Dstu256",
     }
 }
@@ -114,8 +114,7 @@ pub struct Document {
     hash: String,
     #[serde(rename = "type")]
     doc_type: DocumentType,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    hash_type: Option<HashType>,
+    hash_type: HashType,
     #[serde(skip_serializing_if = "Option::is_none")]
     link: Option<String>,
 }
@@ -134,21 +133,22 @@ impl fmt::Debug for Document {
 
 impl Document {
     /// A document with its name (`name`), hex hash (`hash`) and kind (`type`), all
-    /// three required by the spec. The hash is ГОСТ 34.311-95 unless
-    /// [`hash_type`](Self::hash_type) says otherwise.
+    /// three required by the spec. It sends `hashType` [`HashType::Dstu256`] unless
+    /// [`hash_type`](Self::hash_type) picks another: without the field the bank would
+    /// assume the deprecated ГОСТ 34.311-95.
     pub fn new(name: impl Into<String>, hash: impl Into<String>, doc_type: DocumentType) -> Self {
         Self {
             name: name.into(),
             hash: hash.into(),
             doc_type,
-            hash_type: None,
+            hash_type: HashType::Dstu256,
             link: None,
         }
     }
 
-    /// The hash algorithm (`hashType`).
+    /// The hash algorithm (`hashType`), [`HashType::Dstu256`] by default.
     pub fn hash_type(mut self, hash_type: HashType) -> Self {
-        self.hash_type = Some(hash_type);
+        self.hash_type = hash_type;
         self
     }
 
@@ -176,9 +176,10 @@ impl Document {
 /// ```
 /// use monobank_corporate::signature::{Document, DocumentType, SignatureRequest};
 ///
+/// // A Купина-256 hash: `hashType` Dstu256 is the default.
 /// let request = SignatureRequest::new([Document::new(
 ///     "Договір на поставку товарів",
-///     "A421FD4D4AB19BE76EC02A0F84AC2379822943FE85EB6ED7F22B30F73CB9CAF9",
+///     "DE50349D679C55142B182DF0145D0B6EF6EF9879FB79B23D5D598CEB2E50643A",
 ///     DocumentType::Pdf,
 /// )
 /// .link("https://example.com/agreement.pdf")])
@@ -464,8 +465,8 @@ pub(crate) mod tests {
     pub(crate) const SPEC_STATUS: &str = r#"{
         "requestId": "sGtN4FnxYORZQU5Me1HbYhQ",
         "documents": [{
-            "hash": "a421fd4d4ab19be76ec02a0f84ac2379822943fe85eb6ed7f22b30f73cb9caf9",
-            "hashType": "Gost", "link": "https://example.com/agreement.pdf",
+            "hash": "de50349d679c55142b182df0145d0b6ef6ef9879fb79b23d5d598ceb2e50643a",
+            "hashType": "Dstu256", "link": "https://example.com/agreement.pdf",
             "name": "Договір на поставку товарів", "status": "signed", "type": "pdf",
             "signers": [{"certSerial": "382367105294AF970400000058B38300BAE33C02",
                 "company": "ТОВ \"Сорока\"", "date": "2025-01-21T18:15:00Z",
@@ -476,7 +477,7 @@ pub(crate) mod tests {
         }]
     }"#;
 
-    const HASH: &str = "A421FD4D4AB19BE76EC02A0F84AC2379822943FE85EB6ED7F22B30F73CB9CAF9";
+    const HASH: &str = "DE50349D679C55142B182DF0145D0B6EF6EF9879FB79B23D5D598CEB2E50643A";
 
     #[test]
     fn decodes_the_spec_example() {

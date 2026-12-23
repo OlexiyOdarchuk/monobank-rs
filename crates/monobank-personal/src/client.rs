@@ -1,4 +1,4 @@
-//! The client of the personal API with a token: client info, webhook, statements.
+//! The client of the personal API with a token: client info, webhook, statements, payments.
 
 use std::time::Duration;
 
@@ -12,7 +12,8 @@ use serde::Serialize;
 use url::Url;
 
 use crate::client_info::{AccountId, ClientInfo};
-use crate::pages::{self, MAX_WINDOW_SECONDS, ROUTE};
+use crate::pages::{self, ROUTE, check_window};
+use crate::payment::{CreatedPayment, PaymentId, PaymentRequest, PaymentStatus};
 use crate::public::API_BASE_URL;
 use crate::statement::StatementItem;
 use crate::webhook::relay::Filter;
@@ -22,7 +23,7 @@ use crate::webhook::relay::Filter;
 pub const DEFAULT_STATEMENT_PACING: Duration = Duration::from_secs(60);
 
 /// A client of the personal API, for the person whose token it holds: their accounts,
-/// jars, statements and webhook.
+/// jars, statements, payments and webhook.
 ///
 /// Get a token at <https://api.monobank.ua/>. `new` never fails and does no I/O;
 /// `builder` changes the defaults (see [`ClientBuilder`]). Cheap to clone: clones share
@@ -105,9 +106,14 @@ impl Client {
     /// [`IntervalLimiter::per_key`](crate::IntervalLimiter::per_key) it shares one
     /// interval with the other calls that have none.
     ///
+    /// A persistent HTTP 500 with `ibus.DealsDepo 500` can affect just one client.
+    /// Bank staff confirmed a bank-side incident in October 2026. Contact the bank
+    /// if it persists after retries. Webhooks may still arrive.
+    /// For HTTP 400 `VPN_BLOCKED`, see [`ApiError::is_vpn_blocked`](crate::ApiError::is_vpn_blocked).
+    ///
     /// # Errors
     ///
-    /// - [`Error::Api`]: HTTP 401 or 403 for a wrong or revoked token
+    /// - [`Error::Api`]: HTTP 401 or 403 for a wrong or revoked token or denied access
     ///   ([`is_unauthorized`](crate::ApiError::is_unauthorized),
     ///   [`is_forbidden`](crate::ApiError::is_forbidden)); HTTP 429 when called more
     ///   than once in 60 s ([`is_rate_limited`](crate::ApiError::is_rate_limited)). The
@@ -139,13 +145,137 @@ impl Client {
         Ok(self.transport.execute(request, &self.auth).await?.body)
     }
 
+    /// Creates a payment and sends a push for confirmation in the app.
+    ///
+    /// `POST /personal/payment/create`.
+    /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Platezhi-kliyenta/paths/~1personal~1payment~1create/post).
+    ///
+    /// Enable payments for the token at <https://api.monobank.ua/>. The bank chooses
+    /// the source card. Confirmation expires after three minutes. The spec lists
+    /// HTTP 429 without a rate. No limiter key.
+    ///
+    /// The call is never repeated automatically. After a timeout, a 5xx or an answer
+    /// that cannot be decoded, the payment may exist. Repeating it with the same
+    /// `externalId` is safe, because the bank checks that id for 24 hours; the second
+    /// answer may then be a 400 for the duplicate, so confirm the outcome through
+    /// [`Self::payment_status`].
+    ///
+    /// Without [`callback_url`](PaymentRequest::callback_url) the bank sends the final
+    /// status to the token's webhook, where [`webhook::Receiver`](crate::webhook::Receiver)
+    /// hands it over as [`WebhookEvent::Unparsed`](crate::webhook::WebhookEvent::Unparsed)
+    /// (or answers 401 if it comes unsigned). How the bank signs these callbacks is
+    /// unknown until a live check, so give a callback URL of its own.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`] for an invalid token header, amount below 1 UAH,
+    /// other currency, invalid field lengths or malformed callback URL. The callback
+    /// follows [`Self::set_webhook`] URL rules ([`Error::InsecureUrl`] for remote HTTP).
+    /// [`Error::Api`] covers invalid fields, a duplicate external id within 24 hours,
+    /// exceeded limits, another payment awaiting confirmation or push delivery
+    /// failure (400), disabled payments or unknown client (403), unsupported method
+    /// (405), throttling (429) or an internal or confirmation service error (500).
+    /// After a 500, [`Error::Transport`], [`Error::Decode`] or [`Error::ResponseTooLarge`],
+    /// the payment may exist: see above.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank_personal::{Client, Currency, Money, Secret};
+    /// use monobank_personal::payment::{ExternalId, Payee, PaymentRequest};
+    ///
+    /// # async fn run(client: &Client, phone: Secret) -> monobank_personal::Result<()> {
+    /// let request = PaymentRequest::new(
+    ///     ExternalId::new("order-2026-000123"),
+    ///     Payee::Phone { phone },
+    ///     Money::new(15_000, Currency::UAH),
+    ///     "Оплата за послуги",
+    /// ).callback_url("https://example.com/payment-callback");
+    /// let payment = client.create_payment(&request).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/personal/payment/create")]
+    pub async fn create_payment(&self, payment: &PaymentRequest) -> Result<CreatedPayment> {
+        let request = create_payment_request(payment)?;
+        Ok(self.transport.execute(request, &self.auth).await?.body)
+    }
+
+    /// Reads a payment of the token owner, including debits from individual cards.
+    ///
+    /// `POST /personal/payment/status`.
+    /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Platezhi-kliyenta/paths/~1personal~1payment~1status/post).
+    /// No automatic replay once sent. No limiter key or documented rate.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Api`] for an invalid request or an unknown or another client's id
+    /// (400), disabled payments or unknown client (403), unsupported method (405),
+    /// throttling (429) or an internal error (500).
+    /// [`Error::InvalidRequest`] for an invalid token header.
+    /// [`Error::Transport`], [`Error::Decode`] or [`Error::ResponseTooLarge`] if the
+    /// reply is unavailable, malformed or over the limit.
+    ///
+    /// ```no_run
+    /// # async fn run(client: &monobank_personal::Client, id: &monobank_personal::payment::PaymentId) -> monobank_personal::Result<()> {
+    /// let payment = client.payment_status(id).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/personal/payment/status")]
+    pub async fn payment_status(&self, id: &PaymentId) -> Result<PaymentStatus> {
+        self.payment_by_id("/personal/payment/status", id).await
+    }
+
+    /// Cancels a payment awaiting confirmation. The push remains in the app but
+    /// confirmation after cancellation has no effect.
+    ///
+    /// `POST /personal/payment/cancel`.
+    /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Platezhi-kliyenta/paths/~1personal~1payment~1cancel/post).
+    /// No automatic replay once sent. No limiter key or documented rate.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Api`] if the payment is unknown or no longer awaiting confirmation
+    /// (400), payments are disabled or the client is unknown (403), the method is
+    /// unsupported (405), or the bank reports throttling (429) or an internal error (500).
+    /// [`Error::InvalidRequest`] for an invalid token header. After [`Error::Transport`],
+    /// [`Error::Decode`] or [`Error::ResponseTooLarge`], check [`Self::payment_status`].
+    ///
+    /// ```no_run
+    /// # async fn run(client: &monobank_personal::Client, id: &monobank_personal::payment::PaymentId) -> monobank_personal::Result<()> {
+    /// let cancelled = client.cancel_payment(id).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/personal/payment/cancel")]
+    pub async fn cancel_payment(&self, id: &PaymentId) -> Result<PaymentStatus> {
+        self.payment_by_id("/personal/payment/cancel", id).await
+    }
+
+    async fn payment_by_id(&self, route: &'static str, id: &PaymentId) -> Result<PaymentStatus> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Body<'a> {
+            payment_id: &'a PaymentId,
+        }
+
+        let request = ApiRequest::post(route).json(&Body { payment_id: id })?;
+        Ok(self.transport.execute(request, &self.auth).await?.body)
+    }
+
     /// Sets the URL where the bank sends an event for every new transaction of the
     /// client's accounts and jars.
     ///
     /// `POST /personal/webhook` with `{"webHookUrl": url}`.
     /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Kliyentski-personalni-dani/paths/~1personal~1webhook/post).
     ///
-    /// Before it answers, the bank sends a `GET` to `url`, which must answer HTTP 200.
+    /// The spec requires a validation `GET` to `url` that answers HTTP 200.
+    /// Developers have reported HTTP 200 from registration even when the bank
+    /// neither checked nor saved the URL. After success, compare
+    /// [`ClientInfo::web_hook_url`] from [`client_info`](Self::client_info) with
+    /// the URL you sent, respecting the one-call-per-minute limit.
+    ///
     /// Then each event is a `POST` that must be answered with 200 within 5 s; the bank
     /// tries again after 60 and 600 s, and after the third failure turns the webhook
     /// off: call this again to turn it back on. Events of a managed client's accounts
@@ -157,13 +287,13 @@ impl Client {
     /// allowed. The SDK sends it as you wrote it. Serve the webhook at a path with a
     /// secret segment, such as `/webhooks/monobank/personal/<secret>` (see
     /// [`webhook`](crate::webhook#the-url)); to change the secret, call this again with
-    /// the new URL. Removing the webhook is not offered:
-    /// the spec does not say how, and an empty URL is not confirmed to do it.
+    /// the new URL. The bank documents an empty `webHookUrl` for removal. This
+    /// method only sets URLs and rejects an empty string.
     ///
     /// # Errors
     ///
     /// - [`Error::Api`]: the bank refused, for example because `url` did not answer
-    ///   its `GET` with 200; 401 or 403 for a wrong token; 429 when called too often.
+    ///   its `GET` with 200, 401 or 403 for denied access, 429 when called too often.
     /// - [`Error::InvalidRequest`]: `url` is not an absolute `https` URL as above
     ///   (nothing is sent); the token is empty or not a valid header.
     /// - [`Error::InsecureUrl`]: `url` is plain `http` to another machine (nothing is
@@ -226,10 +356,12 @@ impl Client {
     /// - `account`: an [`AccountId`] or a jar's id (`AccountId::from(jar_id)`), or
     ///   [`AccountId::default_account`] (`"0"`).
     /// - `from`, `to`: both included, in whole seconds (a fraction is dropped).
-    ///   `to = None` leaves `{to}` out, which the bank reads as now.
+    ///   `to = None` leaves `{to}` out, which the bank reads as now. The SDK checks
+    ///   the period against the local clock. If the clocks differ, the SDK or the
+    ///   bank may reject a period close to the limit that the other would accept.
     ///
-    /// The bank answers at most 500 rows, newest first, and leaves older ones out
-    /// without saying so (observed: the spec does not say). The bank allows one call
+    /// The spec limits an answer to 500 rows. In practice the bank returns the
+    /// newest first and leaves older ones out. The bank allows one call
     /// per 60 s (the spec), and the limit counts per account: on 2026-12-16 four calls
     /// for four accounts within a second all succeeded (one observation, not a
     /// guarantee; the spec does not say). The account id is the limiter key, so
@@ -240,8 +372,9 @@ impl Client {
     ///
     /// - [`Error::InvalidRequest`]: `to` is not after `from`, or more than 2 682 000 s
     ///   after it (nothing is sent); the token is empty or not a valid header.
-    /// - [`Error::Api`]: 400 for an unknown account or a period the bank refuses; 401
-    ///   or 403 for a wrong token; 429 when called more than once in 60 s.
+    /// - [`Error::Api`]: 400 for an unknown account, a period the bank refuses or
+    ///   [`VPN_BLOCKED`](crate::ApiError::is_vpn_blocked), 401 or 403 for denied access,
+    ///   429 when called more than once in 60 s.
     /// - [`Error::Transport`]: no answer.
     /// - [`Error::Decode`]: the answer has another shape.
     /// - [`Error::ResponseTooLarge`]: the answer is past the size limit the SDK reads (a
@@ -273,6 +406,11 @@ impl Client {
         to: Option<Timestamp>,
     ) -> Result<Vec<StatementItem>> {
         let from = from.as_second();
+        check_window(
+            from,
+            to.map(Timestamp::as_second),
+            Timestamp::now().as_second(),
+        )?;
         let Some(to) = to else {
             let request = ApiRequest::get("/personal/statement/{account}/{from}")
                 .param("account", account.as_str())
@@ -280,17 +418,7 @@ impl Client {
                 .limiter_key(account.as_str());
             return Ok(self.transport.execute(request, &self.auth).await?.body);
         };
-        let to = to.as_second();
-        if to <= from {
-            return Err(invalid("the statement period must end after it starts"));
-        }
-        if to.saturating_sub(from) > MAX_WINDOW_SECONDS {
-            return Err(invalid(
-                "a statement call covers at most 2682000 s (31 days and 1 hour); \
-                 use statement_stream for longer periods",
-            ));
-        }
-        self.statement_window(account, from, to).await
+        self.statement_window(account, from, to.as_second()).await
     }
 
     /// One call for `[from, to]` in Unix seconds, `from < to`, within the bank's limit.
@@ -316,8 +444,8 @@ impl Client {
     ///
     /// - The period is cut into windows of at most 31 days, the newest first.
     /// - When more rows match than an answer holds (500), the bank keeps the newest
-    ///   and leaves older ones out (observed, not in the spec). **The stream relies on
-    ///   that**: it asks the window again up to the oldest row's second and drops rows
+    ///   and leaves older ones out (observed). Following the spec, the stream asks
+    ///   the window again up to the oldest row's second and drops rows
     ///   already yielded by id. The order of the rows inside an answer is not relied
     ///   on.
     /// - Between its own calls it waits the client's
@@ -385,6 +513,79 @@ impl Client {
             },
         )
     }
+}
+
+fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
+    // The spec (`v250818`, `ClientPaymentCreateRequest.ccy`): "поки підтримується лише
+    // гривня (980)" (only the hryvnia for now), and `amount` has `minimum: 100`.
+    if payment.amount.currency() != crate::Currency::UAH || payment.amount.minor() < 100 {
+        return Err(invalid("payment amount must be at least 1 UAH"));
+    }
+    if payment.external_id.as_str().chars().count() > 50 {
+        return Err(invalid("externalId must have at most 50 characters"));
+    }
+    if !(3..=420).contains(&payment.purpose.chars().count()) {
+        return Err(invalid("purpose must have 3 to 420 characters"));
+    }
+    let callback_url = payment.callback_url.as_ref().map(Secret::expose_secret);
+    if let Some(url) = callback_url {
+        if url.chars().count() > 2000 {
+            return Err(invalid("callbackUrl must have at most 2000 characters"));
+        }
+        check_webhook_url(url)?;
+    }
+
+    use crate::payment::Payee;
+
+    #[derive(Serialize)]
+    #[serde(tag = "type", rename_all = "lowercase")]
+    enum Destination<'a> {
+        Iban {
+            iban: &'a crate::Iban,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            name: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            code: Option<&'a str>,
+        },
+        Card {
+            card: &'a str,
+        },
+        Phone {
+            phone: &'a str,
+        },
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Body<'a> {
+        external_id: &'a crate::payment::ExternalId,
+        receiver: Destination<'a>,
+        amount: i64,
+        ccy: crate::Currency,
+        purpose: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        callback_url: Option<&'a str>,
+    }
+    ApiRequest::post("/personal/payment/create").json(&Body {
+        external_id: &payment.external_id,
+        receiver: match &payment.payee {
+            Payee::Iban(details) => Destination::Iban {
+                iban: &details.iban,
+                name: details.name.as_deref(),
+                code: details.code.as_deref(),
+            },
+            Payee::Card { card } => Destination::Card {
+                card: card.expose_secret(),
+            },
+            Payee::Phone { phone } => Destination::Phone {
+                phone: phone.expose_secret(),
+            },
+        },
+        amount: payment.amount.minor(),
+        ccy: payment.amount.currency(),
+        purpose: &payment.purpose,
+        callback_url,
+    })
 }
 
 /// The rule of base URLs, but with a query allowed, as the bank takes one. A webhook

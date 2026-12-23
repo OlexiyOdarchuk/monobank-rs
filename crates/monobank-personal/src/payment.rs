@@ -1,0 +1,334 @@
+//! Client payments. Enable payments for the token at <https://api.monobank.ua/>.
+//! Start with [`Client::create_payment`](crate::Client::create_payment).
+//! The bank chooses the source card and asks the client to confirm in the app.
+
+use std::fmt;
+
+use serde::Deserialize;
+
+use crate::{Currency, Iban, MaskedPan, Money, Secret, Timestamp};
+
+monobank_core::id_type! {
+    /// The bank's `paymentId`, used for status and cancellation. Not personal data,
+    /// so `Debug` shows it: a log line needs it to find the payment.
+    pub struct PaymentId;
+}
+
+monobank_core::id_type! {
+    #[no_debug]
+    /// Your `externalId`, unique for this client for 24 hours (up to 50 characters).
+    pub struct ExternalId;
+}
+
+/// The inputs to [`Client::create_payment`](crate::Client::create_payment).
+#[derive(Clone)]
+#[must_use]
+#[doc(alias = "ClientPaymentCreateRequest")]
+pub struct PaymentRequest {
+    pub(crate) external_id: ExternalId,
+    pub(crate) payee: Payee,
+    pub(crate) amount: Money,
+    pub(crate) purpose: String,
+    pub(crate) callback_url: Option<Secret>,
+}
+
+impl PaymentRequest {
+    /// A payment of at least 100 kopiykas in UAH with a purpose of 3 to 420 characters.
+    /// The external id must be unique for the client for 24 hours.
+    pub fn new(
+        external_id: ExternalId,
+        payee: Payee,
+        amount: Money,
+        purpose: impl Into<String>,
+    ) -> Self {
+        Self {
+            external_id,
+            payee,
+            amount,
+            purpose: purpose.into(),
+            callback_url: None,
+        }
+    }
+
+    /// HTTPS URL (up to 2000 characters) for a POST with the final [`PaymentStatus`].
+    ///
+    /// If omitted, the bank sends that POST to the token's webhook, if one is set
+    /// ([`Client::set_webhook`](crate::Client::set_webhook)). There
+    /// [`webhook::Receiver`](crate::webhook::Receiver), which expects statement
+    /// events, hands it to your handler as
+    /// [`WebhookEvent::Unparsed`](crate::webhook::WebhookEvent::Unparsed), or answers
+    /// 401 if the callback comes unsigned. Whether and how the bank signs payment
+    /// callbacks is not documented and needs a live check, so set a separate URL here
+    /// and confirm the status through [`Client::payment_status`](crate::Client::payment_status).
+    #[doc(alias = "callbackUrl")]
+    pub fn callback_url(mut self, url: impl Into<Secret>) -> Self {
+        self.callback_url = Some(url.into());
+        self
+    }
+}
+
+/// A Ukrainian IBAN. If supplied, name and code must match the company's details.
+///
+/// ```
+/// use monobank_personal::{Iban, payment::{IbanPayee, Payee}};
+/// let receiver = Payee::Iban(IbanPayee::new(Iban::new("UA213223130000026007233566001"))
+///     .name("ТОВ Ромашка")
+///     .code("12345678"));
+/// ```
+#[derive(Clone)]
+#[must_use]
+pub struct IbanPayee {
+    pub(crate) iban: Iban,
+    pub(crate) name: Option<String>,
+    pub(crate) code: Option<String>,
+}
+
+impl IbanPayee {
+    /// A recipient by IBAN (UA followed by 27 digits).
+    pub fn new(iban: Iban) -> Self {
+        Self {
+            iban,
+            name: None,
+            code: None,
+        }
+    }
+
+    /// Recipient name.
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// EDRPOU or tax number, up to 20 digits.
+    pub fn code(mut self, code: impl Into<String>) -> Self {
+        self.code = Some(code.into());
+        self
+    }
+}
+
+/// Destination of a client payment (`receiver` on the wire). Only fields for the
+/// chosen type go on the wire.
+///
+/// The wire representation may contain a full card number. Serialization is
+/// restricted to the client.
+///
+/// ```compile_fail
+/// # use monobank_personal::payment::Payee;
+/// # fn log(receiver: Payee) {
+/// let _ = serde_json::to_string(&receiver);
+/// # }
+/// ```
+#[derive(Clone)]
+#[doc(alias = "ClientPaymentReceiver")]
+pub enum Payee {
+    /// A Ukrainian IBAN.
+    Iban(IbanPayee),
+    /// A card by its full number.
+    Card {
+        /// 13 to 19 digits with a Luhn check digit.
+        card: Secret,
+    },
+    /// A recipient by Ukrainian phone number.
+    Phone {
+        /// `0XXXXXXXXX` or `380XXXXXXXXX`.
+        phone: Secret,
+    },
+}
+
+monobank_core::string_enum! {
+    /// Client payment status (`status`).
+    pub enum PaymentState {
+        /// Waiting for confirmation in the app.
+        AwaitingConfirmation = "awaiting_confirmation",
+        /// Confirmed and queued.
+        Confirmed = "confirmed",
+        /// Execution in progress.
+        Processing = "processing",
+        /// Paid in full.
+        Success = "success",
+        /// Only some debits succeeded.
+        PartiallyCompleted = "partially_completed",
+        /// Execution failed.
+        Failed = "failed",
+        /// Declined by the client.
+        Declined = "declined",
+        /// Confirmation timed out.
+        Expired = "expired",
+        /// Cancelled through the API.
+        Cancelled = "cancelled",
+    }
+}
+
+monobank_core::string_enum! {
+    /// Source card type.
+    pub enum CardType {
+        /// Iron card.
+        Iron = "iron",
+        /// Platinum card.
+        Platinum = "platinum",
+        /// Personal card.
+        Personal = "personal",
+        /// Another card.
+        Other = "other",
+    }
+}
+
+monobank_core::string_enum! {
+    /// Type of the masked destination in a status response.
+    pub enum ReceiverType {
+        /// IBAN.
+        Iban = "iban",
+        /// Card number.
+        Card = "card",
+        /// Phone number.
+        Phone = "phone",
+    }
+}
+
+monobank_core::string_enum! {
+    /// State of one debit.
+    pub enum LegState {
+        /// Scheduled.
+        Planned = "planned",
+        /// Debit in progress.
+        Processing = "processing",
+        /// Debited.
+        Success = "success",
+        /// Debit failed.
+        Failed = "failed",
+    }
+}
+
+/// Initial payment awaiting confirmation.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "ClientPaymentCreateResponse")]
+pub struct CreatedPayment {
+    /// Bank id for subsequent calls.
+    pub payment_id: PaymentId,
+    /// Initially [`PaymentState::AwaitingConfirmation`].
+    pub status: PaymentState,
+    /// Deadline for confirmation.
+    #[serde(default)]
+    pub expires_at: Option<Timestamp>,
+    /// Card chosen by the bank.
+    #[serde(default)]
+    pub payer: Option<Payer>,
+    /// Name displayed to the payer.
+    #[serde(default)]
+    pub receiver: Option<ReceiverInfo>,
+}
+
+/// Source card on creation.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct Payer {
+    /// Card mask.
+    pub masked_pan: MaskedPan,
+    /// The bank's card type.
+    #[serde(rename = "type")]
+    pub card_type: CardType,
+}
+
+/// Destination on creation.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ReceiverInfo {
+    /// Display name, possibly a full company name for an IBAN.
+    #[serde(default)]
+    pub masked_name: Option<String>,
+}
+
+/// Destination in a status response.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct StatusReceiver {
+    /// Which identifier was used.
+    #[serde(rename = "type")]
+    pub receiver_type: ReceiverType,
+    /// Masked IBAN, card or phone.
+    #[serde(default)]
+    pub masked: Option<String>,
+    /// Display name.
+    #[serde(default)]
+    pub masked_name: Option<String>,
+}
+
+/// One debit from one card.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PaymentLeg {
+    /// Source card mask.
+    pub masked_pan: MaskedPan,
+    /// Minor units in [`PaymentStatus::ccy`].
+    pub amount: i64,
+    /// State of this debit.
+    pub status: LegState,
+}
+
+/// Payment status, also returned on cancellation and sent to the callback URL.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+#[doc(alias = "ClientPaymentStatus")]
+pub struct PaymentStatus {
+    /// The bank's payment id.
+    pub payment_id: PaymentId,
+    /// Your identifier.
+    pub external_id: ExternalId,
+    /// Overall state.
+    pub status: PaymentState,
+    /// Requested total in minor units of [`Self::ccy`], even when only partly paid.
+    pub amount: i64,
+    /// Payment currency.
+    pub ccy: Currency,
+    /// Payment purpose.
+    #[serde(default)]
+    pub purpose: Option<String>,
+    /// Destination.
+    #[serde(default)]
+    pub receiver: Option<StatusReceiver>,
+    /// Per-card debits.
+    #[serde(default)]
+    pub legs: Vec<PaymentLeg>,
+    /// Confirmation deadline.
+    #[serde(default)]
+    pub expires_at: Option<Timestamp>,
+    /// Last status update.
+    #[serde(default)]
+    pub modified: Option<Timestamp>,
+}
+
+// The request and both destination shapes can contain full personal details.
+macro_rules! redacted {
+    ($($ty:ident),*) => {$(
+        impl fmt::Debug for $ty {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(concat!(stringify!($ty), "(***)"))
+            }
+        }
+    )*};
+}
+
+redacted!(
+    ExternalId,
+    PaymentRequest,
+    IbanPayee,
+    Payee,
+    ReceiverInfo,
+    StatusReceiver
+);
+
+impl fmt::Debug for PaymentStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PaymentStatus")
+            .field("payment_id", &self.payment_id)
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}

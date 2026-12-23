@@ -1,0 +1,1 @@
+- CI: one `package` job (`cargo publish --workspace --dry-run`); two pull requests had each added one, and the workflow did not start.

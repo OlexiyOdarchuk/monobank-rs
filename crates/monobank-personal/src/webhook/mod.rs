@@ -14,6 +14,13 @@
 //!    5 s; otherwise it delivers again after 60 and 600 s, and after the third failure
 //!    it switches the webhook off (the spec).
 //!
+//! A [client payment](crate::payment) created without a `callbackUrl` sends its final
+//! status to this webhook too. That body is no statement event, so the receiver hands
+//! it to your handler as [`WebhookEvent::Unparsed`], or answers 401 if it comes
+//! unsigned. Whether and how the bank signs it is unknown until a live check: give
+//! payments a callback URL of their own
+//! ([`PaymentRequest::callback_url`](crate::payment::PaymentRequest::callback_url)).
+//!
 //! Signatures: the spec (`v250818`) documents none, but a live check on 2026-12-16
 //! (issue #7) showed every event signed: `X-Key-Id` is the `serverKeyId` of
 //! `GET /bank/sync`, and `X-Sign` is base64 of a raw 64-byte `r||s` ECDSA signature
@@ -39,9 +46,17 @@
 //! [`accounts`](ReceiverBuilder::accounts) hands your handler only the accounts and
 //! jars you name; the others are answered 200 and set aside. An app that acts on money
 //! arriving also matches the amount and comment to its own order, and deduplicates
-//! (the receiver's deduper drops the bank's redeliveries). Cards others shared with you
-//! and auxiliary jars send events under ids that client-info does not list: add them to
-//! `accounts` if you need them.
+//! (the receiver's deduper drops the bank's redeliveries).
+//!
+//! Bank staff confirmed that shared cards can send events for accounts missing from
+//! `client_info()`. Without [`accounts`](ReceiverBuilder::accounts), the handler
+//! receives these. If you filter with it, include the ids explicitly. For forwarding, add
+//! [`relay_accounts`](ReceiverBuilder::relay_accounts) and check each target's filter.
+//!
+//! Developers report that auxiliary jars can have an empty `sendId` and answer
+//! `400 invalid 'account'` for statements while still sending events. Treat events
+//! as new transactions only. Later comments, notes, tags and hold settlement have
+//! not produced updates. Where statements are available, read them for final amounts.
 //!
 //! The receiver takes the request's [`HeaderMap`] and its body as bytes, which every
 //! framework gives, and returns [`WebhookError`], whose

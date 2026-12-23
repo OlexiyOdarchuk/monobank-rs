@@ -4,11 +4,20 @@
 
 The monobank API for individuals: the public endpoints that need no token (exchange
 rates, the bank's public key, jars) and the personal API with a token (accounts,
-statements, setting the webhook) with a receiver for its webhook events (feature
+statements, payments, setting the webhook) with a receiver for its webhook events (feature
 `axum` for a ready router).
+
+Enable payments for the token at <https://api.monobank.ua/> before calling
+`Client::create_payment`. The client has three minutes to confirm in the app.
+Check with `payment_status` or call `cancel_payment` before confirmation.
+The SDK does not automatically replay a payment request once sent.
 
 Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
 Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead.
+
+Use a personal token only for your own accounts. The bank can block services that
+collect other people's tokens. Use the providers API (`monobank-corporate`) to read
+clients' accounts with their consent.
 
 ```rust,no_run
 use monobank_personal::jar::{JarClient, LongJarId};
@@ -40,6 +49,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Your accounts and jars (token) | `Client` | `client_info()` |
 | A statement, up to 31 days (token) | `Client` | `statement()` |
 | A statement over any period (token) | `Client` | `statement_stream()` |
+| Client payments (token) | `Client` | `create_payment()`, `payment_status()`, `cancel_payment()` |
 | Where the bank sends events (token) | `Client` | `set_webhook()` |
 | Pass the events on to other programs, each with its own filter | `webhook::Receiver` | `relay_to()` (module `webhook::relay`) |
 | Handle only the events of your own accounts or jars | `webhook::Receiver` | `accounts()` |

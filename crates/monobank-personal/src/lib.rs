@@ -1,6 +1,6 @@
 //! The monobank API for individuals: the public endpoints that need no token (exchange
 //! rates, the bank's public key, jars) and the personal API with a token (accounts,
-//! statements, setting the webhook) with the receiver of its webhook events.
+//! statements, payments, setting the webhook) with the receiver of its webhook events.
 //!
 //! An unofficial SDK; most programs use it through the `monobank` crate. The official
 //! documentation of the API is at <https://api.monobank.ua/docs/index.html>.
@@ -16,13 +16,16 @@
 //! | Your name, accounts and jars | [`Client`] | [`client_info`](Client::client_info) |
 //! | A statement of up to 31 days, one call | [`Client`] | [`statement`](Client::statement) |
 //! | A statement over any period | [`Client`] | [`statement_stream`](Client::statement_stream) |
+//! | Client [payments](payment) | [`Client`] | [`create_payment`](Client::create_payment), [`payment_status`](Client::payment_status), [`cancel_payment`](Client::cancel_payment) |
 //! | Where the bank sends events | [`Client`] | [`set_webhook`](Client::set_webhook) |
 //! | Receiving the events (a POST per transaction) | [`webhook::Receiver`] | [`handle`](webhook::Receiver::handle), `into_router` (feature `axum`) |
 //! | Passing the events on to other programs, each with a filter | [`webhook::Receiver`] | [`relay_to`](webhook::ReceiverBuilder::relay_to), [`webhook::relay`] |
 //!
 //! [`PublicClient`] and [`jar::JarClient`] need no token or account at monobank.
-//! [`Client`] needs a personal token from <https://api.monobank.ua/>; it reads only the
-//! accounts of the person who made it.
+//! Use a personal token from <https://api.monobank.ua/> only for your own accounts.
+//! The bank can block services that collect other people's tokens. For access with
+//! a client's consent, use the [providers API](https://api.monobank.ua/docs/corporate.html)
+//! (`monobank-corporate`).
 //!
 //! # First call
 //!
@@ -145,6 +148,7 @@ mod client_info;
 pub mod jar;
 mod jar_link;
 mod pages;
+pub mod payment;
 mod public;
 mod rates;
 mod redact;
@@ -172,5 +176,5 @@ pub use monobank_types::{Category, Currency, Mcc, Money};
 /// What `monobank-corporate` shares with this crate; not part of the API.
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::pages::{MAX_WINDOW_SECONDS, statement_rows};
+    pub use crate::pages::{check_window, statement_rows};
 }

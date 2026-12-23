@@ -301,15 +301,33 @@ async fn statement_sends_the_window_and_decodes_the_spec_example() {
 }
 
 #[tokio::test]
+async fn statement_without_to_rejects_a_bad_period_before_sending() {
+    let server = MockServer::start().await;
+    let client = client(&server);
+    let now = Timestamp::now().as_second();
+    for from in [now - 32 * 86_400, now + 86_400] {
+        let result = client
+            .statement(&AccountId::default_account(), at(from), None)
+            .await;
+        assert!(
+            matches!(result, Err(Error::InvalidRequest(_))),
+            "{result:?}"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn statement_without_to_leaves_the_segment_out() {
+    let from = Timestamp::now().as_second() - 30 * 86_400;
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/personal/statement/0/1546304461"))
+        .and(path(format!("/personal/statement/0/{from}")))
         .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
         .mount(&server)
         .await;
     let rows = client(&server)
-        .statement(&AccountId::default_account(), at(1_546_304_461), None)
+        .statement(&AccountId::default_account(), at(from), None)
         .await
         .unwrap();
     assert!(rows.is_empty());
@@ -516,7 +534,10 @@ async fn the_statement_limiter_key_is_the_account_and_client_info_has_none() {
         .statement(&account, at(0), Some(at(10)))
         .await
         .unwrap();
-    client.statement(&account, at(0), None).await.unwrap();
+    client
+        .statement(&account, at(Timestamp::now().as_second() - 86_400), None)
+        .await
+        .unwrap();
     let calls = limiter.0.lock().unwrap().clone();
     assert_eq!(
         calls,
@@ -541,4 +562,23 @@ fn debug_of_the_client_and_builder_hides_the_token() {
     let shown = format!("{builder:?} {client:?} {builder:#?} {client:#?}");
     assert!(!shown.contains(TOKEN), "{shown}");
     assert!(shown.contains("statement_pacing"), "{shown}");
+}
+
+#[test]
+fn adulthood_requires_grant_and_is_not_logged() {
+    let mut value: serde_json::Value = serde_json::from_str(CLIENT_INFO_EXAMPLE).unwrap();
+    let absent: ClientInfo = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(absent.is_adult, None);
+    assert!(
+        serde_json::to_value(&absent)
+            .unwrap()
+            .get("isAdult")
+            .is_none()
+    );
+    for flag in [false, true] {
+        value["isAdult"] = serde_json::json!(flag);
+        let info: ClientInfo = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(info.is_adult, Some(flag));
+        assert_eq!(format!("{info:?}"), format!("{absent:?}"));
+    }
 }

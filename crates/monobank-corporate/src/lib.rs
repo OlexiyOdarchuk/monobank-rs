@@ -21,6 +21,10 @@
 //! | Documents signed with monoКЕП | [`create_signature`](Client::create_signature), [`signature_status`](Client::signature_status), [`cancel_signature`](Client::cancel_signature), [`signature::parse_callback`] (unauthenticated: ask `signature_status`) |
 //! | Exchange rates, the bank's key (no signature) | [`PublicClient`] (`GET /bank/currency`, `GET /bank/sync`) |
 //!
+//! According to unofficial developer chat reports from December 2026, signing the
+//! provider agreement required a Ukrainian sole proprietor (ФОП) or legal entity.
+//! Foreign apps were waiting for a new agreement. Check eligibility with the bank.
+//!
 //! # The key
 //!
 //! The company makes a secp256k1 key pair itself and keeps the private key; the bank

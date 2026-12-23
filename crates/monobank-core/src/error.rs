@@ -463,7 +463,8 @@ impl std::error::Error for ResponseTooLarge {}
 ///   requests that cannot do the work twice (reads, or calls with an
 ///   [`IdempotencyKey`](crate::IdempotencyKey)). The SDK has already retried those as
 ///   far as its [`RetryPolicy`](crate::RetryPolicy) allows. Never retry
-///   [`is_edge_block`](Self::is_edge_block): it makes the block longer.
+///   [`is_edge_block`](Self::is_edge_block) or [`is_vpn_blocked`](Self::is_vpn_blocked).
+///   Repeated calls can extend an IP block.
 /// - **Show?** [`description`](Self::description) is the bank's message for the end
 ///   user (often in Ukrainian). Programs should branch on [`status`](Self::status) and
 ///   [`code`](Self::code), not on the text.
@@ -599,9 +600,8 @@ impl ApiError {
         self.0.status == StatusCode::UNAUTHORIZED
     }
 
-    /// 403: the credentials are fine but lack the right for this call, or the bank's
-    /// edge blocked the address (then [`is_edge_block`](Self::is_edge_block) is also
-    /// true).
+    /// HTTP 403. Access may be missing. For an HTML response, check
+    /// [`is_edge_block`](Self::is_edge_block) before changing credentials.
     #[must_use]
     pub fn is_forbidden(&self) -> bool {
         self.0.status == StatusCode::FORBIDDEN
@@ -622,9 +622,24 @@ impl ApiError {
         self.0.status == StatusCode::TOO_MANY_REQUESTS || self.0.code.as_deref() == Some("TMR")
     }
 
-    /// 403 with an HTML page: the bank's edge (AWS) blocked this IP address, typically
-    /// for about a day, after too many requests. Never retried by the SDK: every new
-    /// request can make the block longer. Stop calling the API from this address.
+    /// HTTP 400 with `VPN_BLOCKED`. Which field of the answer carries it is not
+    /// confirmed, so both the code and the description are checked.
+    ///
+    /// Developers reported this on personal and acquiring calls when the bank
+    /// classified the source IP as a VPN, proxy or hosting provider. The SDK never
+    /// retries a 400. Stop automated retries and try another network.
+    #[must_use]
+    pub fn is_vpn_blocked(&self) -> bool {
+        self.status() == StatusCode::BAD_REQUEST
+            && (self.code() == Some("VPN_BLOCKED") || self.description() == Some("VPN_BLOCKED"))
+    }
+
+    /// HTTP 403 with an HTML page. This can mean the bank's edge (AWS) blocked
+    /// the IP after too many requests, typically for about a day. Stop calling
+    /// from this address. Each retry can extend the block. The SDK never retries it.
+    ///
+    /// A corp-api developer also reported this response with a missing `User-Agent`.
+    /// The SDK sends `monobank-rs/<version>` by default. Check that proxies preserve it.
     #[must_use]
     pub fn is_edge_block(&self) -> bool {
         self.0.status == StatusCode::FORBIDDEN && self.0.html

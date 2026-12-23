@@ -27,7 +27,7 @@ use core::fmt;
 /// assert_eq!(Mcc::new(742).to_string(), "0742");
 ///
 /// // A code outside every group.
-/// assert_eq!(Mcc::new(7500).category(), Category::Unknown);
+/// assert_eq!(Mcc::new(7450).category(), Category::Unknown);
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[doc(alias = "mcc")]
@@ -52,14 +52,16 @@ impl Mcc {
     /// The groups are those of the Go SDK: pragmatic buckets for personal finance, not
     /// the whole of ISO 18245, so a code outside them is [`Category::Unknown`]. Single
     /// codes are matched before the ranges that contain them (grocery stores `5411` are
-    /// [`Category::Groceries`], not [`Category::Retail`]).
+    /// [`Category::Groceries`], not [`Category::Retail`]). The Go SDK's ranges left
+    /// 7300-7799 and 8100-8199 unassigned and put the personal services of 7210-7299
+    /// under lodging; here every code that ISO 18245 lists in those blocks has a group.
     ///
     /// | Category | Codes |
     /// |---|---|
     /// | [`Agriculture`](Category::Agriculture) | 1-1499 |
-    /// | [`ContractedServices`](Category::ContractedServices) | 1500-2999 |
-    /// | [`Transport`](Category::Transport) | 3000-3299 airlines, 3300-3499 car rental, 4000-4799 |
-    /// | [`Hotels`](Category::Hotels) | 3500-3999 lodging, 7000-7299 |
+    /// | [`ContractedServices`](Category::ContractedServices) | 1500-2999, 7210-7299 personal services (laundry, barbers, funerals), 7600-7699 repair shops |
+    /// | [`Transport`](Category::Transport) | 3000-3299 airlines, 3300-3499 car rental, 4000-4799, 7500-7599 vehicle rental, parking and car services |
+    /// | [`Hotels`](Category::Hotels) | 3500-3999 lodging, 7000-7209 (hotels, timeshares, camps) |
     /// | [`Telecom`](Category::Telecom) | 4812, 4813, 4814, 4816, 4821, 4899 |
     /// | [`MoneyTransfer`](Category::MoneyTransfer) | 4829 |
     /// | [`Utilities`](Category::Utilities) | 4900-4999 |
@@ -72,10 +74,10 @@ impl Mcc {
     /// | [`Entertainment`](Category::Entertainment) | 7800-7999 |
     /// | [`Health`](Category::Health) | 8000-8099, and from the retail range 5122, 5292, 5912 (pharmacies), 5975, 5976 |
     /// | [`Education`](Category::Education) | 8200-8299 |
-    /// | [`ProfessionalServices`](Category::ProfessionalServices) | 8300-8999, except 8398 |
+    /// | [`ProfessionalServices`](Category::ProfessionalServices) | 7300-7399 business services, 8100-8199 legal, 8300-8999, except 8398 |
     /// | [`Charity`](Category::Charity) | 8398 |
     /// | [`Government`](Category::Government) | 9000-9999 |
-    /// | [`Unknown`](Category::Unknown) | everything else: 0, 4800-4899 except those above, 7300-7799, 8100-8199, 10000 and up |
+    /// | [`Unknown`](Category::Unknown) | everything else: 0, 4800-4899 except those above, 7400-7499, 7700-7799, 10000 and up |
     ///
     /// # Examples
     ///
@@ -87,6 +89,8 @@ impl Mcc {
     /// assert_eq!(Mcc::new(5912).category(), Category::Health);    // pharmacy
     /// assert_eq!(Mcc::new(5812).category(), Category::Restaurants);
     /// assert_eq!(Mcc::new(5300).category(), Category::Retail);
+    /// assert_eq!(Mcc::new(7523).category(), Category::Transport); // parking
+    /// assert_eq!(Mcc::new(7210).category(), Category::ContractedServices); // laundry
     /// ```
     #[must_use]
     pub const fn category(self) -> Category {
@@ -101,9 +105,12 @@ impl Mcc {
             8398 => Category::Charity,
             // Ranges. 3000-3499 (airlines, car rental) come before the lodging range.
             1..=1499 => Category::Agriculture,
-            1500..=2999 => Category::ContractedServices,
-            3000..=3499 | 4000..=4799 => Category::Transport,
-            3500..=3999 | 7000..=7299 => Category::Hotels,
+            // 7210-7299: laundry, barbers, funerals; 7600-7699: repair shops.
+            1500..=2999 | 7210..=7299 | 7600..=7699 => Category::ContractedServices,
+            // 7500-7599: renting a vehicle (7512), parking (7523), car wash, towing.
+            3000..=3499 | 4000..=4799 | 7500..=7599 => Category::Transport,
+            // 7000-7209: hotels (7011), timeshares, camps. 7210-7299 are services, below.
+            3500..=3999 | 7000..=7209 => Category::Hotels,
             4900..=4999 => Category::Utilities,
             5000..=5599 | 5700..=5999 => Category::Retail,
             5600..=5699 => Category::Clothing,
@@ -111,7 +118,8 @@ impl Mcc {
             7800..=7999 => Category::Entertainment,
             8000..=8099 => Category::Health,
             8200..=8299 => Category::Education,
-            8300..=8999 => Category::ProfessionalServices,
+            // 7300-7399: business services; 8111 legal services is the only code of 8100-8199.
+            7300..=7399 | 8100..=8199 | 8300..=8999 => Category::ProfessionalServices,
             9000..=9999 => Category::Government,
             _ => Category::Unknown,
         }
@@ -155,9 +163,11 @@ pub enum Category {
     Unknown,
     /// Agricultural services.
     Agriculture,
-    /// Contractors and other contracted services.
+    /// Contractors and other contracted services: laundry and cleaning, barbers and beauty
+    /// shops, funerals, repair shops.
     ContractedServices,
-    /// Airlines, car rental, and local and long-distance transport.
+    /// Airlines, car rental, parking and car services, and local and long-distance
+    /// transport.
     Transport,
     /// Fuel and service stations.
     Fuel,
@@ -179,7 +189,8 @@ pub enum Category {
     Health,
     /// Schools and education.
     Education,
-    /// Professional and membership services.
+    /// Professional, business and membership services: legal, accounting, advertising,
+    /// computer services, consulting, associations.
     ProfessionalServices,
     /// Banks and other financial institutions.
     Financial,
@@ -246,8 +257,9 @@ mod tests {
         Mcc::new(code).category()
     }
 
-    /// Every case of the Go SDK's `TestCode_Category`, with the values that were
-    /// `int` there and are `u16` here (`-1` has no `u16`: see `above_every_range`).
+    /// The cases of the Go SDK's `TestCode_Category` that still hold, with the values
+    /// that were `int` there and are `u16` here (`-1` has no `u16`: see
+    /// `above_every_range`). The blocks that differ from Go have tests of their own below.
     #[test]
     fn ranges_and_overrides_as_in_the_go_sdk() {
         use Category::*;
@@ -309,7 +321,7 @@ mod tests {
             (6999, Financial),
             (7000, Hotels),
             (7100, Hotels),
-            (7299, Hotels),
+            (7209, Hotels),
             (7800, Entertainment),
             (7900, Entertainment),
             (7999, Entertainment),
@@ -331,10 +343,10 @@ mod tests {
             (4811, Unknown),
             (4815, Unknown),
             (4898, Unknown),
-            (7300, Unknown),
+            (7400, Unknown),
+            (7499, Unknown),
+            (7700, Unknown),
             (7799, Unknown),
-            (8100, Unknown),
-            (8199, Unknown),
             (10000, Unknown),
         ];
         for (code, want) in cases {
@@ -386,6 +398,95 @@ mod tests {
         }
     }
 
+    // The blocks below were in a wrong group, or in none, in the Go SDK's ranges. Each
+    // code is one that ISO 18245 lists (the lists of the card schemes agree): see the
+    // pull request that changed them.
+
+    #[test]
+    fn personal_services_are_not_lodging() {
+        // 7210-7299: laundry, dry cleaning, photo studios, barbers, funerals, tax
+        // preparation, massage, spas.
+        for code in [
+            7210, 7211, 7216, 7217, 7221, 7230, 7251, 7261, 7273, 7276, 7277, 7278, 7296, 7297,
+            7298, 7299,
+        ] {
+            assert_eq!(category(code), Category::ContractedServices, "MCC {code}");
+        }
+        // The lodging in 7000-7209 stays lodging.
+        for code in [7000, 7011, 7012, 7032, 7033, 7209] {
+            assert_eq!(category(code), Category::Hotels, "MCC {code}");
+        }
+    }
+
+    #[test]
+    fn business_services_are_professional_services() {
+        // 7300-7399: advertising, credit reporting, copying, cleaning, employment
+        // agencies, computer services, consulting, security, equipment rental.
+        for code in [
+            7311, 7321, 7332, 7333, 7338, 7339, 7342, 7349, 7361, 7372, 7375, 7379, 7392, 7393,
+            7394, 7395, 7399,
+        ] {
+            assert_eq!(category(code), Category::ProfessionalServices, "MCC {code}");
+        }
+    }
+
+    #[test]
+    fn vehicle_rental_parking_and_car_services_are_transport() {
+        // 7500-7599: truck stop, car, truck and motor home rental, parking, body shops,
+        // tyres, paint, service shops, car washes, towing.
+        for code in [
+            7511, 7512, 7513, 7519, 7523, 7531, 7534, 7535, 7538, 7542, 7549,
+        ] {
+            assert_eq!(category(code), Category::Transport, "MCC {code}");
+        }
+    }
+
+    #[test]
+    fn repair_shops_are_contracted_services() {
+        // 7600-7699: electronics, air conditioning, appliances, watches, furniture,
+        // welding, other repairs.
+        for code in [7622, 7623, 7629, 7631, 7641, 7692, 7699] {
+            assert_eq!(category(code), Category::ContractedServices, "MCC {code}");
+        }
+    }
+
+    #[test]
+    fn legal_services_are_professional_services() {
+        // 8100-8199 holds one assigned code, 8111.
+        for code in [8100, 8111, 8199] {
+            assert_eq!(category(code), Category::ProfessionalServices, "MCC {code}");
+        }
+    }
+
+    #[test]
+    fn the_new_blocks_end_where_their_neighbours_start() {
+        use Category::*;
+        let cases = [
+            (7209, Hotels),
+            (7210, ContractedServices),
+            (7299, ContractedServices),
+            (7300, ProfessionalServices),
+            (7399, ProfessionalServices),
+            // Unassigned in ISO 18245: still no group.
+            (7400, Unknown),
+            (7499, Unknown),
+            (7500, Transport),
+            (7599, Transport),
+            (7600, ContractedServices),
+            (7699, ContractedServices),
+            (7700, Unknown),
+            (7799, Unknown),
+            (7800, Entertainment),
+            (8099, Health),
+            (8100, ProfessionalServices),
+            (8199, ProfessionalServices),
+            (8200, Education),
+        ];
+        for (code, want) in cases {
+            assert_eq!(category(code), want, "MCC {code}");
+        }
+    }
+
     #[test]
     fn above_every_range() {
         assert_eq!(category(10_000), Category::Unknown);
@@ -423,8 +524,8 @@ mod tests {
             let carved_out = [4812, 4813, 4814, 4816, 4821, 4829, 4899];
             let in_gap = code == 0
                 || ((4800..=4899).contains(&code) && !carved_out.contains(&code))
-                || (7300..=7799).contains(&code)
-                || (8100..=8199).contains(&code)
+                || (7400..=7499).contains(&code)
+                || (7700..=7799).contains(&code)
                 || code >= 10_000;
             prop_assert_eq!(category(code) == Category::Unknown, in_gap);
         }
@@ -434,6 +535,10 @@ mod tests {
             prop_assert_eq!(category(3500 + offset), Category::Hotels);
             prop_assert_eq!(category(3000 + offset), Category::Transport);
             prop_assert_eq!(category(8000 + offset % 100), Category::Health);
+            prop_assert_eq!(category(7210 + offset % 90), Category::ContractedServices);
+            prop_assert_eq!(category(7300 + offset % 100), Category::ProfessionalServices);
+            prop_assert_eq!(category(7500 + offset % 100), Category::Transport);
+            prop_assert_eq!(category(7600 + offset % 100), Category::ContractedServices);
         }
     }
 }

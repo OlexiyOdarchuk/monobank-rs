@@ -35,6 +35,7 @@ url = { workspace = true }
 axum = { workspace = true, optional = true }
 
 [dev-dependencies]
+monobank-testkit.workspace = true
 # An HTTP client for the tests of the webhook router.
 reqwest = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util", "net"] }
