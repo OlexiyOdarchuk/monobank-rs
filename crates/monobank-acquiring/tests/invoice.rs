@@ -89,11 +89,15 @@ async fn create_invoice_sends_every_field_and_the_cms_headers() {
         .destination("Покупка щастя")
         .comment("Покупка щастя")
         .customer_email("buyer@example.com")
-        .discount(Discount::new(
-            DiscountType::Discount,
-            DiscountMode::Percent,
-            "10".parse().unwrap(),
-        ))
+        .discount(
+            Discount::new(
+                DiscountType::Discount,
+                DiscountMode::Percent,
+                "10".parse().unwrap(),
+            )
+            .tax(1)
+            .tax(2),
+        )
         .basket_item(
             BasketItem::new(
                 "Табуретка",
@@ -144,7 +148,7 @@ async fn create_invoice_sends_every_field_and_the_cms_headers() {
                 "destination": "Покупка щастя",
                 "comment": "Покупка щастя",
                 "customerEmails": ["buyer@example.com"],
-                "discounts": [{"type": "DISCOUNT", "mode": "PERCENT", "value": 10}],
+                "discounts": [{"type": "DISCOUNT", "mode": "PERCENT", "value": 10, "tax": [1, 2]}],
                 "basketOrder": [
                     {"name": "Табуретка", "qty": 2, "sum": 2100, "total": 4200, "unit": "шт.",
                      "code": "d21da1c47f3c45fca10a10c32518bdeb", "tax": [1],
@@ -575,6 +579,28 @@ async fn send_receipt_is_sent_once_and_its_error_hides_the_address() {
 }
 
 #[tokio::test]
+async fn fiscal_checks_decodes_the_split_receiver() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "GET",
+        "/api/merchant/invoice/fiscal-checks",
+        200,
+        r#"{"checks":[{"id":"a2fd4aef-cdb8-4e25-9b36-b6d4672c554d","type":"sale","status":"done",
+            "statusDescription":"","taxUrl":"https://cabinet.tax.gov.ua/cashregs/check",
+            "fiscalizationSource":"monopay","splitReceiverId":"a1b2c3d4"}]}"#,
+    )
+    .await;
+
+    let checks = client.fiscal_checks(&InvoiceId::new("i")).await.unwrap();
+
+    assert_eq!(
+        checks[0].split_receiver_id,
+        Some(SplitReceiverId::new("a1b2c3d4"))
+    );
+}
+
+#[tokio::test]
 async fn fiscal_checks_decodes_the_example() {
     let (server, client) = setup().await;
     mount(
@@ -596,6 +622,7 @@ async fn fiscal_checks_decodes_the_example() {
     let check = &checks[0];
     assert_eq!(check.kind, FiscalCheckType::Sale);
     assert_eq!(check.status, FiscalCheckStatus::Done);
+    assert_eq!(check.split_receiver_id, None);
     assert_eq!(check.fiscalization_source, FiscalizationSource::Monopay);
 }
 
@@ -726,4 +753,71 @@ async fn a_verification_invoice_of_zero_is_sent() {
         json!({"amount": 0, "ccy": 980, "paymentType": "verification",
                "saveCardData": {"saveCard": true, "walletId": "w"}})
     );
+}
+
+#[tokio::test]
+async fn a_basket_line_discount_sends_its_tax_rates() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "POST",
+        "/api/merchant/invoice/create",
+        200,
+        r#"{"invoiceId":"i","pageUrl":"https://pay.mbnk.biz/i"}"#,
+    )
+    .await;
+    let surcharge = Discount::new(
+        DiscountType::ExtraCharge,
+        DiscountMode::Value,
+        "300".parse().unwrap(),
+    );
+    let line = BasketItem::new("Цукор", Decimal::from(1), 4200, "sugar")
+        .discount(surcharge.clone().tax(3))
+        .discount(surcharge);
+
+    client
+        .create_invoice(
+            &InvoiceRequest::new(uah(4200))
+                .merchant_paym_info(MerchantPaymInfo::new().basket_item(line)),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        body(&only_request(&server).await)["merchantPaymInfo"]["basketOrder"][0]["discounts"],
+        json!([{"type": "EXTRA_CHARGE", "mode": "VALUE", "value": 300, "tax": [3]},
+               {"type": "EXTRA_CHARGE", "mode": "VALUE", "value": 300}])
+    );
+}
+
+#[tokio::test]
+async fn verification_is_refused_for_payments_by_card_data_and_by_token() {
+    let (server, client) = setup().await;
+    let direct =
+        DirectPaymentRequest::new(uah(100), CardData::new("4242424242424242", "0642", "123"));
+    let wallet = WalletPaymentRequest::new(
+        WalletPaymentSource::Card(CardToken::new("67XZtXdR4NpKU3")),
+        uah(100),
+        InitiationKind::Merchant,
+    );
+
+    for kind in [
+        PaymentType::Verification,
+        PaymentType::Unknown("verification".into()),
+    ] {
+        let err = client
+            .payment_direct(&direct.clone().payment_type(kind.clone()))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
+        assert!(err.to_string().contains("paymentType"), "{err}");
+
+        let err = client
+            .wallet_payment(&wallet.clone().payment_type(kind))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
+        assert!(err.to_string().contains("paymentType"), "{err}");
+    }
+    assert!(nothing_sent(&server).await);
 }

@@ -304,7 +304,8 @@ monobank_core::string_enum! {
         /// finalized in 9 days is cancelled. Only in hryvnias (`ccy` 980).
         Hold = "hold",
         /// Checks a card without taking money: the amount must be 0 and the card must
-        /// be saved ([`SaveCardData`]). Invoices only.
+        /// be saved ([`SaveCardData`]). Invoices only: the calls that pay with card data or a
+        /// saved card refuse it before sending.
         Verification = "verification",
     }
 }

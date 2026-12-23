@@ -87,8 +87,9 @@ pub struct T2pPayment {
     /// not a number. See [`currency()`](Self::currency).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ccy: Option<String>,
-    /// Where it is (`status`).
-    pub status: T2pStatus,
+    /// Where it is (`status`). The spec does not require it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<T2pStatus>,
     /// The bank's id of the payment (`internalPaymentId`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub internal_payment_id: Option<String>,
