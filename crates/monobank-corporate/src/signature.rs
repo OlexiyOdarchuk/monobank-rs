@@ -1,8 +1,8 @@
 //! monoКЕП: asking a client to sign documents with their qualified electronic signature
 //! in the monobank app.
 //!
-//! 1. Hash each document with ДСТУ 7564 Купина-256, set [`HashType::Dstu256`] and make a
-//!    [`SignatureRequest`]; [`Client::create_signature`](crate::Client::create_signature)
+//! 1. Hash each document with ДСТУ 7564 Купина-256 (the [`HashType`] a [`Document`]
+//!    sends unless you pick another) and make a [`SignatureRequest`]; [`Client::create_signature`](crate::Client::create_signature)
 //!    (`POST /personal/signature/create`) returns a deeplink for the client.
 //! 2. The client opens it and signs in the app, by hand (there is no signing without
 //!    them). The request lives 3 days.
@@ -78,9 +78,10 @@ monobank_core::string_enum! {
 monobank_core::string_enum! {
     /// How a document's hash was computed (`hashType`).
     pub enum HashType {
-        /// ГОСТ 34.311-95. Deprecated by the bank but still the default if omitted.
+        /// ГОСТ 34.311-95. Deprecated by the bank, which still assumes it when
+        /// `hashType` is missing; the SDK sends it only when you pick it.
         Gost = "Gost",
-        /// ДСТУ 7564:2014 Купина-256.
+        /// ДСТУ 7564:2014 Купина-256. What [`Document::new`] sends.
         Dstu256 = "Dstu256",
     }
 }
@@ -113,8 +114,7 @@ pub struct Document {
     hash: String,
     #[serde(rename = "type")]
     doc_type: DocumentType,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    hash_type: Option<HashType>,
+    hash_type: HashType,
     #[serde(skip_serializing_if = "Option::is_none")]
     link: Option<String>,
 }
@@ -133,21 +133,22 @@ impl fmt::Debug for Document {
 
 impl Document {
     /// A document with its name (`name`), hex hash (`hash`) and kind (`type`), all
-    /// three required by the spec. Set [`hash_type`](Self::hash_type) to [`HashType::Dstu256`]
-    /// explicitly. Otherwise the bank assumes the deprecated ГОСТ 34.311-95.
+    /// three required by the spec. It sends `hashType` [`HashType::Dstu256`] unless
+    /// [`hash_type`](Self::hash_type) picks another: without the field the bank would
+    /// assume the deprecated ГОСТ 34.311-95.
     pub fn new(name: impl Into<String>, hash: impl Into<String>, doc_type: DocumentType) -> Self {
         Self {
             name: name.into(),
             hash: hash.into(),
             doc_type,
-            hash_type: None,
+            hash_type: HashType::Dstu256,
             link: None,
         }
     }
 
-    /// The hash algorithm (`hashType`).
+    /// The hash algorithm (`hashType`), [`HashType::Dstu256`] by default.
     pub fn hash_type(mut self, hash_type: HashType) -> Self {
-        self.hash_type = Some(hash_type);
+        self.hash_type = hash_type;
         self
     }
 
@@ -173,14 +174,14 @@ impl Document {
 /// [`Client::create_signature`](crate::Client::create_signature).
 ///
 /// ```
-/// use monobank_corporate::signature::{Document, DocumentType, HashType, SignatureRequest};
+/// use monobank_corporate::signature::{Document, DocumentType, SignatureRequest};
 ///
+/// // A Купина-256 hash: `hashType` Dstu256 is the default.
 /// let request = SignatureRequest::new([Document::new(
 ///     "Договір на поставку товарів",
 ///     "DE50349D679C55142B182DF0145D0B6EF6EF9879FB79B23D5D598CEB2E50643A",
 ///     DocumentType::Pdf,
 /// )
-/// .hash_type(HashType::Dstu256)
 /// .link("https://example.com/agreement.pdf")])
 /// .callback_url("https://example.com/monobank/kep")
 /// .redirect_url("https://example.com/signed");

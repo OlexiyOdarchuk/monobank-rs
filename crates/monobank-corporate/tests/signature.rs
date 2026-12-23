@@ -30,10 +30,11 @@ async fn create_signature_sends_the_documents() {
     .await;
 
     let request = SignatureRequest::new([
+        // Dstu256 unless the app picks another (the maintainer, 2026-12-23): the bank
+        // calls ГОСТ 34.311-95 deprecated but still assumes it when `hashType` is missing.
         Document::new("Договір на поставку товарів", HASH, DocumentType::Pdf)
-            .hash_type(HashType::Dstu256)
             .link("https://example.com/agreement.pdf"),
-        Document::new("Акт", HASH, DocumentType::Json),
+        Document::new("Акт", HASH, DocumentType::Json).hash_type(HashType::Gost),
     ])
     .callback_url("https://example.com/kep")
     .redirect_url("https://example.com/done");
@@ -57,7 +58,7 @@ async fn create_signature_sends_the_documents() {
             "documents": [
                 {"name": "Договір на поставку товарів", "hash": HASH, "type": "pdf",
                  "hashType": "Dstu256", "link": "https://example.com/agreement.pdf"},
-                {"name": "Акт", "hash": HASH, "type": "json"},
+                {"name": "Акт", "hash": HASH, "type": "json", "hashType": "Gost"},
             ],
             "callbackUrl": "https://example.com/kep",
             "redirectUrl": "https://example.com/done",
