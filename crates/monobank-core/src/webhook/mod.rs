@@ -713,6 +713,9 @@ impl WebhookError {
     }
 
     /// The HTTP status to answer the bank with.
+    ///
+    /// The `http` crate's type, not [`crate::StatusCode`]: webhook receivers run on a
+    /// server framework (axum, Laravel for Rust), which wants it as is.
     #[must_use]
     pub fn status(&self) -> StatusCode {
         match self {

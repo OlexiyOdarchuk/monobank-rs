@@ -1,5 +1,5 @@
-//! The shared core of the monobank SDK: errors, retries, rate limits, idempotency
-//! keys and secrets, and the HTTP transport every API crate uses.
+//! The shared core of the monobank SDK: errors, the pure calls layer, retries, rate
+//! limits, idempotency keys and secrets, and the HTTP transport every API crate uses.
 //!
 //! Most programs depend on the `monobank` crate, which re-exports what is here. The
 //! types a user of the SDK meets:
@@ -14,6 +14,10 @@
 //! - [`Secret`]: a token that does not show up in logs.
 //! - [`webhook`]: what webhook receivers are built from; [`webhook::Deduper`] is the
 //!   one you plug in.
+//! - [`Call`]: one call without I/O, an [`ApiRequest`] and the step that reads its
+//!   [`Answer`]. The `calls` module of each API crate returns them; every front-end
+//!   (the async client, a blocking one, a device) runs them the same way, and
+//!   [`endpoints!`] writes an endpoint's pure and async forms from one definition.
 //!
 //! # How a call is sent
 //!
@@ -44,6 +48,13 @@
 //!
 //! # Features
 //!
+//! - `std` (default): the operating system's random numbers ([`IdempotencyKey::new`],
+//!   retry jitter) and clock, [`IntervalLimiter`], and conversions between this crate's
+//!   [`Method`], [`StatusCode`] and [`Headers`] and the `http` crate's.
+//! - `tokio` (default, implies `std`): the async front-end on tokio and reqwest, the
+//!   [`RateLimiter`] trait, [`webhook`] and [`report`]. With `std` and `tokio` off the
+//!   crate is `no_std` + `alloc`: errors, [`ApiRequest`], [`Call`], [`endpoints!`],
+//!   [`RetryPolicy::next_delay`], [`Secret`] and the serde helpers, for devices.
 //! - `rustls` (default): TLS through rustls with the system's certificate store.
 //! - `native-tls`: TLS through the platform's library (OpenSSL, Secure Transport,
 //!   `SChannel`). If both are on, this one is used, except by a client with a client
@@ -58,46 +69,86 @@
 //!   (see the README's "Undocumented behaviour reports"). Without it the crate has no
 //!   code that sends one; the warn with a prefilled issue link appears either way.
 
+#![cfg_attr(not(feature = "std"), no_std)]
+
+extern crate alloc;
+
 mod auth;
+mod call;
 mod error;
 mod id;
 mod id_type;
 mod limit;
+#[cfg(feature = "tokio")]
 pub mod report;
 mod request;
 mod retry;
 mod secret;
 pub mod serde_helpers;
 mod string_enum;
+#[cfg(feature = "tokio")]
 mod tls;
+#[cfg(feature = "tokio")]
 mod transport;
 mod transport_error;
+#[cfg(feature = "tokio")]
 pub mod webhook;
+mod wire;
 
+pub use call::{Answer, Call};
 pub use error::{
     ApiError, DecodeError, Error, InvalidRequest, PageOverflow, ResponseTooLarge, Result,
     SignatureError,
 };
 pub use id::IdempotencyKey;
-pub use limit::{BoxFuture, IntervalLimiter, RateLimitContext, RateLimiter};
+#[cfg(feature = "std")]
+pub use limit::IntervalLimiter;
+#[cfg(feature = "tokio")]
+pub use limit::RateLimiter;
+pub use limit::{BoxFuture, RateLimitContext};
+pub use request::{ApiRequest, RetryClass};
 pub use retry::RetryPolicy;
 pub use secret::Secret;
 pub use transport_error::TransportError;
+pub use wire::{HeaderName, HeaderValue, Headers, Method, StatusCode};
 
 #[doc(hidden)]
 pub use auth::{Authorizer, NoAuth, SignableRequest, TokenAuth};
 #[doc(hidden)]
+#[cfg(feature = "std")]
 pub use id::uuid_v4;
 #[doc(hidden)]
-pub use request::{ApiRequest, ApiResponse, RetryClass};
+pub use retry::{is_retryable_status, retry_after};
 #[doc(hidden)]
-pub use transport::{Transport, TransportBuilder, USER_AGENT, ensure_secure_url};
+#[cfg(feature = "tokio")]
+pub use transport::{ApiResponse, Transport, TransportBuilder, USER_AGENT, ensure_secure_url};
 
 /// What the macros of this crate refer to; not part of the API.
 #[doc(hidden)]
 pub mod __private {
+    pub use alloc::borrow::ToOwned;
+    pub use alloc::string::String;
+
     /// For the API crates that send requests of their own (the personal webhook
     /// relay) and for `configure_reqwest_0_13`: hidden, so not part of the API.
+    #[cfg(feature = "tokio")]
     pub use reqwest;
     pub use serde;
+
+    /// Called by `string_enum!` before it reads its value: a report of undocumented
+    /// behaviour marks the place as an enum. Nothing without the `tokio` front-end.
+    #[inline]
+    pub fn note_enum() {
+        #[cfg(feature = "tokio")]
+        crate::report::__note_enum();
+    }
+
+    /// Called by `string_enum!` when it kept a value as `Unknown`.
+    #[inline]
+    pub fn note_unknown(value: &str) {
+        #[cfg(feature = "tokio")]
+        crate::report::__note_unknown(value);
+        #[cfg(not(feature = "tokio"))]
+        let _ = value;
+    }
 }

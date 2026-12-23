@@ -1,7 +1,9 @@
 //! Random identifiers: idempotency keys and request ids (UUID v4).
 
-use std::fmt;
-use std::str::FromStr;
+use alloc::borrow::ToOwned;
+use alloc::string::String;
+use core::fmt;
+use core::str::FromStr;
 
 use crate::error::{Error, Result};
 
@@ -48,8 +50,16 @@ impl IdempotencyKey {
     ///
     /// [`Error::InvalidRequest`] if the operating system's random number generator
     /// fails, which on supported systems does not happen in practice.
+    #[cfg(feature = "std")]
     pub fn new() -> Result<Self> {
         uuid_v4().map(Self)
+    }
+
+    /// A key (UUID v4) from 16 random bytes, for a device without the operating
+    /// system's generator: take them from the chip's random number generator.
+    #[must_use]
+    pub fn from_random_bytes(bytes: [u8; 16]) -> Self {
+        Self(format_uuid_v4(bytes))
     }
 
     /// The key as sent in the header.
@@ -104,6 +114,7 @@ impl FromStr for IdempotencyKey {
 ///
 /// [`Error::InvalidRequest`] if the operating system's random number generator fails.
 #[doc(hidden)]
+#[cfg(feature = "std")]
 pub fn uuid_v4() -> Result<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes)

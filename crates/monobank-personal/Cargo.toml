@@ -22,7 +22,7 @@ reqwest-0_13 = ["monobank-core/reqwest-0_13"]
 axum = ["dep:axum", "axum/tokio", "monobank-core/axum", "tokio/rt"]
 
 [dependencies]
-monobank-core = { workspace = true }
+monobank-core = { workspace = true, features = ["tokio"] }
 monobank-types = { workspace = true, features = ["serde", "std"] }
 serde = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std", "raw_value"] }
@@ -31,7 +31,7 @@ bytes = { workspace = true }
 getrandom = { workspace = true }
 subtle = { workspace = true }
 jiff = { workspace = true, features = ["std", "serde"] }
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 base64 = { workspace = true }
 k256 = { workspace = true }
 futures-util = { workspace = true }

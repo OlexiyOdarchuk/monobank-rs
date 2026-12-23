@@ -22,7 +22,7 @@ reqwest-0_13 = ["monobank-core/reqwest-0_13", "monobank-personal/reqwest-0_13"]
 axum = ["monobank-core/axum", "monobank-personal/axum"]
 
 [dependencies]
-monobank-core = { workspace = true }
+monobank-core = { workspace = true, features = ["tokio"] }
 monobank-types = { workspace = true, features = ["serde", "std"] }
 # The account, jar and statement models, the statement pager and the webhook receiver:
 # the same endpoints with another authorization (ARCHITECTURE.md, "Crates").
@@ -37,7 +37,7 @@ k256 = { workspace = true }
 sec1 = { workspace = true }
 sha1 = { workspace = true }
 futures-util = { workspace = true }
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 # The report vocabulary check of the models (`src/report_names_tests.rs`).

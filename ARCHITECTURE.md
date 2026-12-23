@@ -62,8 +62,9 @@ Design: `plans/embedded-and-blocking.md`.
 ```
 monobank                facade: re-exports the crates below behind features
 ├── monobank-types      Money, Currency (ISO 4217), Mcc + Category. No I/O.
-├── monobank-core       HTTP transport, errors, auth trait, retry, rate limits,
-│                       webhook building blocks (key cache, dedup), serde helpers
+├── monobank-core       errors, the pure calls layer (Call, endpoints!), auth trait,
+│                       retry, rate limits, HTTP transport, webhook building blocks
+│                       (key cache, dedup), serde helpers
 ├── monobank-personal   public endpoints (rates, bank key, jars), personal API, webhooks
 ├── monobank-corporate  providers API, request signing, monoКЕП   (→ personal models)
 ├── monobank-business   corp-api
@@ -89,6 +90,17 @@ Rules:
   every API crate). Everything else needs serde anyway. It is `no_std` + `alloc`, for
   devices (`plans/embedded-and-blocking.md`): its default `std` feature only turns on
   `std` of its dependencies, and the API is the same without it.
+- `monobank-core` has two default features (#162): `std` (the operating system's random
+  numbers and clock, `IntervalLimiter`, conversions to and from the `http` crate) and
+  `tokio` (implies `std`: the async `Transport` on reqwest, the `RateLimiter` trait,
+  webhook building blocks, reports of undocumented behaviour). With both off it is
+  `no_std` + `alloc`: `Error`, the wire types, `ApiRequest`, `Call`, `endpoints!`, the
+  retry decisions, `Secret`, the serde helpers. `cargo build -p monobank-core
+  --no-default-features --target riscv32imc-unknown-none-elf` builds on Rust 1.88 with
+  `RUSTFLAGS="--cfg portable_atomic_unsafe_assume_single_core"`: `jiff` needs
+  `portable-atomic`'s CAS on a chip without atomics, and only the firmware can choose
+  single-core or critical-section mode (esp-hal turns one on). The API crates turn on
+  core's `tokio` until their own `std`/`tokio` features come (#164 to #168, #174).
 - The facade has a feature per API (`personal`, `corporate`, `business`, `acquiring`,
   `installment`, `openbanking`), `axum` for webhook handlers, `rustls` (default) or
   `native-tls`, and `reqwest-0_13` (see "Public dependencies"). Default features:
@@ -116,11 +128,11 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | Dependency | Why |
 |---|---|
 | `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. Only `monobank-core` depends on it (the personal webhook relay reaches it through core's hidden path), and no reqwest type is public unless the user turns on `reqwest-0_13` (see "Public dependencies"). The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler on the build machine (CMake only for special builds such as FIPS). |
-| `tokio` (`time`, `sync`) | Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"), and, with the relay's HTTP API, the tasks that finish a key change or the owner's client-info read when the request that started it is dropped. `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key). |
+| `tokio` (`time`, `sync`) | (core: with its `tokio` feature, as are `reqwest`, `bytes`, `url`, `tracing`, `h2` and `sha2`) Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"), and, with the relay's HTTP API, the tasks that finish a key change or the owner's client-info read when the request that started it is dropped. `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key). |
 | `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. The workspace entry of `serde` has no default features, so that `monobank-types` builds `no_std` + `alloc`; the other crates turn on `std`. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). `monobank-business` turns it on too: corp-api sends balances as decimal JSON numbers, and reading their text keeps every digit, where `f64` would not. |
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. |
-| `thiserror` 2 | Error enums. |
-| `http` 1 | `Method`, `StatusCode`, `HeaderMap`: in errors, responses and the framework-agnostic webhook APIs. reqwest uses the same types, so nothing is converted. |
+| `thiserror` 2 | Error enums. The workspace entry has no default features (so `monobank-core` builds `no_std`); the crates that need `std` turn it on. |
+| `http` 1 | `HeaderMap` and `StatusCode` in the framework-agnostic webhook APIs, and the types reqwest speaks. Not in core's pure layer (`http` 1.6 does not build `no_std`): errors, `ApiRequest` and `Call` use core's own `Method`, `StatusCode` and `Headers`, which convert to and from `http`'s with the `std` feature (#162). |
 | `futures-util` | `Stream` for paginators. |
 | `h2` 0.4 (core) | Only to recognise the HTTP/2 refusals (`REFUSED_STREAM`, graceful `GOAWAY`) in reqwest's error chain, for the retry rule forced after `configure_reqwest_0_13`. Already in the tree through reqwest's `http2`. Not public. |
 | `tracing` | One span per request; no tokens or bodies at any level. The webhook receivers log a rejected delivery by its variant and status only. |
@@ -131,8 +143,8 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests; in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM. |
-| `url` | `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
-| `getrandom` | Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
+| `url` | (core: with `tokio`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
+| `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` 0.5 (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
 | `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). Optional in `monobank-personal`, `monobank-acquiring`, `monobank-business` and `monobank-installment` for `Receiver::into_router` (and personal's `Receiver::relay_api_router`, which turns on axum's `tokio` feature: the client address comes in `ConnectInfo`, which exists only with it; an app that serves with `axum::serve` has it on anyway); a dev-dependency of personal, acquiring and installment (the router tests serve it) and of the facade, whose `jar_payments` and `acquiring_axum` examples serve the webhook with it. |
@@ -170,7 +182,7 @@ its breaking release would be ours too. So the public API names only crates that
 
 | Crate | Where it is public | Why it may be |
 |---|---|---|
-| `http` 1 | `Method`, `StatusCode`, `HeaderMap` in errors, responses and webhook receivers | The common vocabulary of Rust HTTP; 1.x since 2023. |
+| `http` 1 | `HeaderMap` and `StatusCode` in webhook receivers; with core's `std` feature, `From`/`PartialEq` between core's `Method`, `StatusCode`, `HeaderName`, `HeaderValue`, `Headers` and `http`'s. Errors, `ApiRequest` and `Call` use core's own types since #162, so the pure layer builds `no_std` | The common vocabulary of Rust HTTP; 1.x since 2023. |
 | `bytes` 1 | `Bytes` of the installment PDF documents and of the personal relay API's answers (`http::Response<Bytes>`) | 1.x; what HTTP bodies are made of. |
 | `serde` 1, `serde_json` 1 | `Serialize`/`Deserialize` of the models, `Value` in a few | 1.x; users interoperate with serde anyway. |
 | `jiff` 1 | `Timestamp`, `civil::Date` | 1.x; time in the API. |
@@ -272,7 +284,43 @@ let request = ApiRequest::get("/personal/statement/{account}/{from}/{to}")
 // .retry(RetryClass::Safe) opts a DELETE in. .max_body(n) raises the answer limit.
 transport.execute::<T>(request, &authorizer).await      // -> ApiResponse { status, headers, body }
 transport.execute_bytes(request, &authorizer).await     // PDFs
+transport.execute_call(call, &authorizer).await         // a Call<T> -> T (below)
 ```
+
+### The calls layer (sans-IO)
+
+Decided (maintainer, 2026-12-17; `plans/embedded-and-blocking.md`, section 2), built in
+#162: request building and answer parsing are pure, and front-ends do the I/O. Public in
+1.0.
+
+- `ApiRequest` is pure: core's own `Method`, `StatusCode` (a `u16` from 100 to 999 with
+  `http`'s constant names and `Display`) and `Headers` (name/value pairs, names
+  lowercased; a name that is not a `token` or a value with a line break is left out and
+  reported by `Headers::check`, so the request fails with `InvalidRequest` before it is
+  sent), a `Vec<u8>` body. A front-end reads it through `method()`, `path()`,
+  `query_string()` (form-encoded by hand, as the WHATWG serializer that `url` used),
+  `headers()` (with `Idempotency-Key`), `body_bytes()`, `read_limit(status)`.
+- `Call<T>` is an `ApiRequest` plus the step that reads an answer with an expected
+  status: `Call::json` (an empty body is `null`), `Call::bytes`, `Call::new` for anything
+  else, `map`/`and_then`. `call.finish(&Answer, now)` turns an unexpected status into
+  `Error::Api` and runs the step; `now` reads a `Retry-After` given as a date (`None` on
+  a device without a clock: only seconds count).
+- `endpoints!` writes each endpoint once: `calls::x(args) -> Result<Call<T>>` and
+  `Client::x(&self, args) -> Result<T>` (async), which runs the call through the
+  client's own method (`impl Client via send;`). Each endpoint starts with its docs and a
+  required `#[doc(alias = "<wire path>")]`; both forms carry them. The body is today's
+  code minus its last line; `?` in it reaches the caller of both forms before anything is
+  sent. The blocking arm comes with #163.
+- Retry decisions are pure and shared: `ApiRequest::should_retry(&ApiError)` (replay-safe,
+  429/500/502/503/504, not an edge block), `TransportError::is_retryable` (hidden: the
+  front-ends' own rule for transport failures, free to change), and
+  `RetryPolicy::next_delay(attempt, hint, random)`; the async loop only sleeps.
+  `IntervalLimiter`'s slot decision takes `now` (`reserve_at`); its clock is tokio's with
+  `tokio`, else the standard library's.
+- The async `Transport` executes calls and still takes a bare `ApiRequest` for the API
+  crates that have not moved; their async signatures do not change. Reports of
+  undocumented behaviour stay in the async front-end: `Call::json` keeps the report check
+  of the model it decodes, so `map` does not lose it.
 
 The `Client::builder` of each crate holds a `TransportBuilder` and gets `base_url`,
 `allow_insecure_base_url`, `retry`, `rate_limiter`, `timeout`, `connect_timeout`,
@@ -307,7 +355,9 @@ pub trait Authorizer: Send + Sync {
 ```
 
 `SignableRequest` exposes method, path (percent-encoded, without the query and without a
-base URL prefix), query, body bytes and mutable headers: enough for every scheme. X-Token
+base URL prefix), query, body bytes and mutable headers (core's `Headers`, which take
+`http`'s names and values too with `std`): enough for every scheme. It has no `http`
+types, so a device signs with the same authorizer. X-Token
 (personal, business, acquiring), corporate ECDSA over
 `X-Time | X-Request-Id or X-Permissions | path`, installment HMAC over the body. It is
 synchronous: signing is CPU work, and it runs again on each retry, so a retried corporate

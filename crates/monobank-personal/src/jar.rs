@@ -52,7 +52,8 @@
 
 use std::fmt;
 
-use http::{Method, StatusCode};
+use http::StatusCode;
+use monobank_core::Method;
 use monobank_core::{
     ApiError, ApiRequest, DecodeError, Error, InvalidRequest, NoAuth, Result, RetryClass,
     Transport, TransportBuilder,

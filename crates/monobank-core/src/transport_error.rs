@@ -1,9 +1,10 @@
 //! What went wrong below HTTP: no answer, or no complete one.
 
-use std::fmt;
+use alloc::boxed::Box;
+use core::fmt;
 
 /// The error of the HTTP library, kept for the `source()` chain only.
-type Source = Box<dyn std::error::Error + Send + Sync + 'static>;
+type Source = Box<dyn core::error::Error + Send + Sync + 'static>;
 
 /// A request that got no answer, or no complete one: DNS, connect, TLS, a timeout, a
 /// connection that broke while the answer was read. Rarely: the SDK's own HTTP client,
@@ -15,7 +16,7 @@ type Source = Box<dyn std::error::Error + Send + Sync + 'static>;
 /// [`is_timeout`](Self::is_timeout), [`is_connect`](Self::is_connect),
 /// [`is_request`](Self::is_request) and [`is_body`](Self::is_body); the library's own
 /// error, with the details (an OS error code, a TLS alert), is
-/// [`source()`](std::error::Error::source), for logs.
+/// [`source()`](core::error::Error::source), for logs.
 ///
 /// `Display` and `Debug` never show the URL or its query string: a URL can hold ids
 /// and filters, and the library's error has its URL removed before it is kept.
@@ -75,8 +76,12 @@ impl TransportError {
         self.kind.body
     }
 
-    /// Whether the transport may repeat the request.
-    pub(crate) fn is_retryable(&self, replay_safe: bool) -> bool {
+    /// Whether a front-end may repeat the request after this failure; `replay_safe`
+    /// is [`ApiRequest::is_replay_safe`](crate::ApiRequest::is_replay_safe). Internal
+    /// to the SDK's front-ends: the rules may change.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_retryable(&self, replay_safe: bool) -> bool {
         // A connect timeout carries both flags. Keep all timeouts subject to replay safety.
         self.kind.retryable && (replay_safe || (self.is_connect() && !self.is_timeout()))
     }
@@ -87,6 +92,7 @@ impl TransportError {
     ///
     /// Hidden: for API crates that send requests of their own (the webhook relay).
     #[doc(hidden)]
+    #[cfg(feature = "tokio")]
     #[must_use]
     pub fn from_reqwest(error: reqwest::Error) -> Self {
         let kind = Kind {
@@ -115,6 +121,7 @@ impl TransportError {
     /// it as a decode error around the I/O error, so its own flags do not say "body".
     /// Never repeated: the request reached the host, and only failures before an
     /// answer are (ARCHITECTURE.md, "Retries and rate limits").
+    #[cfg(feature = "tokio")]
     pub(crate) fn from_reqwest_body(error: reqwest::Error) -> Self {
         Self {
             kind: Kind {
@@ -128,6 +135,7 @@ impl TransportError {
 
     /// The answer came from another URL than the request (the HTTP client followed a
     /// redirect). Not read and not repeated: the request reached a host.
+    #[cfg(feature = "tokio")]
     pub(crate) fn redirected() -> Self {
         Self {
             kind: Kind {
@@ -185,9 +193,9 @@ impl fmt::Debug for TransportError {
     }
 }
 
-impl std::error::Error for TransportError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        let source: &(dyn std::error::Error + 'static) = self.source.as_deref()?;
+impl core::error::Error for TransportError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        let source: &(dyn core::error::Error + 'static) = self.source.as_deref()?;
         Some(source)
     }
 }

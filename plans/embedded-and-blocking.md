@@ -120,7 +120,7 @@ Options compared:
 | Blocking wrapper owning a tokio runtime (#17's sketch) | everything, for blocking | Pulls tokio and reqwest into blocking builds, panics inside a runtime, does nothing for a device. |
 | Duplicated thin clients | nothing | Two or three copies drift. |
 
-Decision: sans-IO. Core gets `Call<T>`: an `ApiRequest` (own `Method`, status as `u16`,
+Decision: sans-IO. Core gets `Call<T>`: an `ApiRequest` (own `Method`, own `StatusCode`,
 headers as name/value pairs, body bytes) plus the answer type and its parse step. Each
 API crate writes its endpoints once inside a `macro_rules!` list:
 
@@ -143,6 +143,33 @@ Rust 1.88, the three forms return the same result, and `?` in the body reaches t
 Streams, polling and receivers do not fit the macro: their logic becomes a pure state
 machine ("next call", "take this answer") with a small loop per front-end (`Stream`,
 `Iterator`, embassy loop). The existing property tests then test the pure machine.
+
+Built in #162 (core). What the code showed, beyond the sketch above:
+
+- The status is core's own `StatusCode`, a `u16` newtype (100 to 999) with `http`'s
+  constant names, reason phrases and `Display`, rather than a bare `u16`: the errors'
+  `status()` keeps `is_server_error()` and `StatusCode::NOT_FOUND`, and with `std` it
+  compares equal to `http::StatusCode`. The errors' `method()` and `status()` return
+  core's `Method` and `StatusCode`, not `http`'s, so they exist without `std`; code that
+  passes them where `http`'s types are wanted adds `.into()`. Maintainer's decisions,
+  2026-12-24: core's own types in the errors, and the newtype over a bare `u16` (this
+  amends "status as `u16`" above). Headers are core's `Headers` (name/value pairs);
+  `insert` never fails, a bad pair is left out and `Headers::check` reports it before
+  sending, as `http`'s panicking `insert` could not.
+- The macro's head names the module and the client's runner:
+  `pub mod calls; impl Client via send;` (attributes before `impl`, such as
+  `#[cfg(feature = "tokio")]`, go onto the generated block). The body may end in an
+  `ApiRequest` (JSON answer) or a `Call<T>` (another parse step). Each endpoint is
+  written docs first, then `#[doc(alias = "<wire path>")]` (required: it does not
+  compile without one), then other attributes. Both forms carry the docs and the alias;
+  the pure form adds a "Sending" section and names the async method in plain text, since
+  that method is not built without `tokio`.
+- The answer a front-end hands over is `Answer { status, headers, body }`;
+  `Call::finish(&answer, now)` takes the clock as `Option<Timestamp>` for a
+  `Retry-After` given as a date.
+- Reports of undocumented behaviour and the webhook building blocks are behind `tokio`
+  for now (the report code names `reqwest::Proxy`); the blocking front-end decides
+  whether it reports.
 
 The device front-end has no per-endpoint methods: `client.execute(calls::x(..)?).await`
 and `client.execute_rows(call, |row| ..)` for arrays. Every endpoint that builds
@@ -170,6 +197,13 @@ uses no time zone in code, so no tzdb), `thiserror` (no default features), `p256
 ESP32-C3, `jiff` needs `portable-atomic`'s single-core mode, which esp-hal turns on.
 Spike size on riscv32imc, `opt-level = "s"`, LTO: parsing rates and statements about
 160 KB of flash, plus about 75 KB for both signature checks.
+
+Building core (#162) showed one more thing: `jiff` depends on `portable-atomic`, which
+on a chip without atomics (`riscv32imc`, the ESP32-C3) needs CAS from the firmware's
+choice of single-core or critical-section mode. So the check is
+`RUSTFLAGS="--cfg portable_atomic_unsafe_assume_single_core" cargo build -p
+monobank-core --no-default-features --target riscv32imc-unknown-none-elf`; esp-hal turns
+the mode on in a real firmware.
 
 What else has to move: `http` types out of the pure layer (conversions stay behind `std`),
 `std::error::Error` to `core::error::Error` (stable since 1.81), `HashMap` in pure code

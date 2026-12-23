@@ -17,7 +17,7 @@ hmac.workspace = true
 http.workspace = true
 jiff = { workspace = true, features = ["std", "serde"] }
 k256.workspace = true
-monobank-core.workspace = true
+monobank-core = { workspace = true, features = ["tokio"] }
 p256.workspace = true
 percent-encoding.workspace = true
 serde_json = { workspace = true, features = ["std"] }

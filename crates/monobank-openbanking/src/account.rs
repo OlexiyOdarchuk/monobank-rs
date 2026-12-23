@@ -13,10 +13,10 @@ use std::collections::{HashSet, VecDeque};
 use std::fmt;
 
 use futures_util::Stream;
-use http::{Method, StatusCode};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use monobank_core::{ApiRequest, DecodeError, Error, Result};
+use monobank_core::{Method, StatusCode};
 use monobank_types::Mcc;
 use serde::{Deserialize, Serialize};
 use url::Url;
