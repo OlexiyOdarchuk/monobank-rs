@@ -211,8 +211,8 @@ pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
   signed body the SDK could not parse, or on the corp-api route an event type it does not
   know, which listeners get as `WebhookEvent::Unparsed`),
   401 (no signature, or not the bank's; corp-api: a token that is not among yours), 400
-  (acquiring and installment: the body is not the API's event; any route: not JSON while
-  sent as `application/json`), 413, 503 (on the corp-api route also: no token, a lookup of
+  (acquiring and installment: a signed body that is not the API's event; any route: a
+  multipart body, or one that did not arrive whole), 413, 503 (on the corp-api route also: no token, a lookup of
   `BusinessWebhookTokens::try_new` that failed, a server clock more than 300 s off the
   bank's, or an unknown signature version), and 500 when a listener returned an error or
   panicked. On a 500 the bank
