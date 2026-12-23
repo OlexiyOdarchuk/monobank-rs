@@ -118,7 +118,10 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
    in whole seconds rounded up, at least 1; a kept answer (accepted 10 min, refused
    1 min) needs no bank call and still holds. A `503`'s `Retry-After` is always the
    longer of the token's own hold (a kept `429` wait, its own block answer) and the
-   pause's time left. A read the relay serves that needs the bank (the bank-compatible
+   pause's time left; that holds for a check already in flight when the pause began
+   whose own answer is a `5xx`, a `429`, a network error or one without `clientId` (or
+   whose read of the owner's `clientId` failed). A refusal or an acceptance in flight
+   still applies. A read the relay serves that needs the bank (the bank-compatible
    `GET /personal/client-info` of #180) answers `503` during the pause, while `whoami`
    with the same token still works from the kept answer. The pause does not stop the account
    rule's own `client-info` reads for incoming events. What is remembered about tokens
