@@ -5,12 +5,13 @@ import { sites } from '../theme/sites.mjs';
 
 const crates = new URL('../../crates/', import.meta.url);
 const data = new URL('../src/data/', import.meta.url);
+const published = new URL('../public/', import.meta.url);
 
 // The clients are re-exported at the crate root except for these public modules.
 const modules = { JarClient: 'jar', Receiver: 'webhook', CertificateDesk: 'certificate' };
 
 /** Read the block of rustdoc and attributes immediately above each public method. */
-export function scan(source, crate, file) {
+export function scan(source, crate, file, ref = 'main') {
   const entries = [];
   const blocks = /^((?:[ \t]*(?:\/\/.*|#\[[^\]]*\])?\r?\n)+)[ \t]*pub (?:async )?fn (\w+)/gm;
   for (const { 1: block, 2: name, index } of source.matchAll(blocks)) {
@@ -26,20 +27,22 @@ export function scan(source, crate, file) {
     const bank = rustdoc.match(/\]\((https:\/\/[^\s)]+)\)/)?.[1];
     const line = source.slice(0, index + block.length).split('\n').length;
     const docs = `https://docs.rs/${crate}/latest/${crate.replaceAll('-', '_')}/${module ? module + '/' : ''}struct.${owner}.html#method.${name}`;
-    const url = `${sites.rust.repo}/blob/main/crates/${crate}/src/${file}#L${line}`;
+    const url = `${sites.rust.repo}/blob/${ref}/crates/${crate}/src/${file}#L${line}`;
     entries.push({ api: crate.slice('monobank-'.length), method, path, crate, item, docs, source: url, bank });
   }
   return entries;
 }
 
 export function generateEndpoints() {
+  // The commit being built, so that line numbers in the links stay right.
+  const ref = process.env.GITHUB_SHA || 'main';
   const entries = [];
   for (const crate of readdirSync(crates).sort()) {
     const dir = new URL(`${crate}/src/`, crates);
     for (const file of readdirSync(dir, { recursive: true }).sort()) {
       if (!file.endsWith('.rs')) continue;
       const path = file.split(sep).join('/');
-      entries.push(...scan(readFileSync(new URL(path, dir), 'utf8'), crate, path));
+      entries.push(...scan(readFileSync(new URL(path, dir), 'utf8'), crate, path, ref));
     }
   }
   // Stream helpers refer to their single-page method instead of repeating its docs.
@@ -52,7 +55,9 @@ export function generateEndpoints() {
     if (!entry.method) throw new Error(`Missing HTTP method for ${entry.item} ${entry.path}`);
     entry.bank ??= peers.find(e => e.method === entry.method && e.bank)?.bank;
   }
-  writeFileSync(new URL('endpoints-rust.json', data), JSON.stringify(entries, null, 2) + '\n');
+  // src/data/ is what the pages import; public/ publishes the same file for the Go site.
+  const json = JSON.stringify(entries, null, 2) + '\n';
+  for (const dir of [data, published]) writeFileSync(new URL('endpoints-rust.json', dir), json);
   const go = JSON.parse(readFileSync(new URL('endpoints-go.json', data)));
   const rows = joinEndpoints(entries, go);
   for (const row of rows) {

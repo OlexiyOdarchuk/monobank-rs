@@ -1,5 +1,5 @@
 ---
-import { joinEndpoints, goLink, rustLink } from '../../lib/endpoints.mjs';
+import { joinEndpoints, goLink, goVersion, rustLink } from '../../lib/endpoints.mjs';
 import rust from '../data/endpoints-rust.json';
 import go from '../data/endpoints-go.json';
 
@@ -13,7 +13,7 @@ const apis = [...new Set(rows.map(row => row.api))];
 </nav>
 <table>
   <thead>
-    <tr><th>HTTP · monobank</th><th>Rust</th><th>Go v2.3.0</th></tr>
+    <tr><th>HTTP · monobank</th><th>Rust</th><th>Go {goVersion}</th></tr>
   </thead>
   {apis.map(api => (
     <tbody>

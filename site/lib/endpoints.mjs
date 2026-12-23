@@ -1,8 +1,10 @@
 // Until the crates are published, the source is the only working Rust reference.
 // Switch to docs.rs at the first release.
 export const rustLink = (entry) => entry.source;
+/** The Go release that src/data/endpoints-go.json describes. */
+export const goVersion = 'v2.3.0';
 export const goLink = (entry) =>
-  `https://pkg.go.dev/github.com/OlexiyOdarchuk/go-monobank-sdk/v2@v2.3.0/${entry.package}#${entry.item}`;
+  `https://pkg.go.dev/github.com/OlexiyOdarchuk/go-monobank-sdk/v2@${goVersion}/${entry.package}#${entry.item}`;
 
 export function joinEndpoints(rust, go) {
   const rows = new Map();

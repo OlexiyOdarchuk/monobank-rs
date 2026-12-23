@@ -99,3 +99,11 @@ impl Client {
   assert.deepEqual(entries.map(e => [e.method, e.path, e.item]), [['GET', '/live', 'Client::test']]);
   assert.equal(entries[0].bank, undefined);
 });
+
+test('source links point at the given commit, main by default', () => {
+  const base = 'https://github.com/OlexiyOdarchuk/monobank-rs/blob';
+  const [local] = scan(example, 'monobank-business', 'client.rs');
+  assert.ok(local.source.startsWith(`${base}/main/crates/monobank-business/src/client.rs#L`));
+  const [built] = scan(example, 'monobank-business', 'client.rs', '0123abc');
+  assert.ok(built.source.startsWith(`${base}/0123abc/crates/monobank-business/src/client.rs#L`));
+});

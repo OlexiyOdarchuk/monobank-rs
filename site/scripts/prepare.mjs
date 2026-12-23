@@ -5,7 +5,7 @@
 //    git-ignored, so the artwork cannot drift from the original and nobody edits a copy
 //    by mistake.
 // 2. Packs skills/monobank into public/monobank-skill.zip (the "Use with AI" page links it).
-// 3. Scans Rust aliases and writes src/data/endpoints-rust.json.
+// 3. Scans Rust aliases and writes src/data/ and public/endpoints-rust.json.
 // 4. Writes public/llms.txt, llms-full.txt and llms-small.txt from the English pages.
 // The link-preview pictures (public/og-rust.png, public/og-go.png) are committed: they are
 // rendered by hand with `npm run make-og`, because chats and social networks do not read SVG.
