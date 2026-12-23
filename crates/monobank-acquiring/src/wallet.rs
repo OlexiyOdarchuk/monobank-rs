@@ -271,8 +271,9 @@ impl Client {
     #[doc(alias = "/api/merchant/wallet/payment")]
     pub async fn wallet_payment(&self, request: &WalletPaymentRequest) -> Result<PaymentResult> {
         self.guard_split_lines("wallet_payment", request.merchant_paym_info.as_ref())?;
-        require_positive(request.amount.minor(), "the amount must be positive")?;
+        // Before the amount: a verification has none, and the type is what is wrong.
         require_no_verification(request.payment_type.as_ref())?;
+        require_positive(request.amount.minor(), "the amount must be positive")?;
         let (mut card_token, mut g_token, mut a_token) = (None, None, None);
         match &request.source {
             WalletPaymentSource::Card(token) => {

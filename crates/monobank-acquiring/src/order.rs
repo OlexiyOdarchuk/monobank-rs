@@ -337,8 +337,9 @@ pub struct Discount {
     pub mode: DiscountMode,
     /// The number (`value`).
     pub value: Decimal,
-    /// Tax rates of the fiscal receipt (`tax`). The spec `v2412` gives no item type
-    /// for a discount's list; the rates are integers, as on a basket line.
+    /// Tax rates of the fiscal receipt (`tax`): optional with Checkbox, required with
+    /// Вчасно.Каса; the bank checks this, the SDK does not. The spec `v2412` gives no
+    /// item type for a discount's list; the rates are integers, as on a basket line.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tax: Vec<i64>,
 }
@@ -391,9 +392,8 @@ pub struct FiscalItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub footer: Option<String>,
     /// Tax rates of the fiscal receipt (`tax`), for the cash register: optional with
-    /// Checkbox, required with Вчасно.Каса; with a split terminal (MX), required on the
-    /// lines of the split receivers that use Вчасно.Каса and optional on the others. The
-    /// tax service's register applies no rates. The bank checks this, the SDK does not.
+    /// Checkbox, required with Вчасно.Каса. The tax service's register applies no rates.
+    /// The bank checks this, the SDK does not.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tax: Vec<i64>,
     /// The УКТ ЗЕД code (`uktzed`).

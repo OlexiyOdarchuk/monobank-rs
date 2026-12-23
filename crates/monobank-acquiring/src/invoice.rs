@@ -1663,8 +1663,9 @@ impl Client {
     #[doc(alias = "/api/merchant/invoice/payment-direct")]
     pub async fn payment_direct(&self, request: &DirectPaymentRequest) -> Result<PaymentResult> {
         self.guard_split_lines("payment_direct", request.merchant_paym_info.as_ref())?;
-        require_positive(request.amount.minor(), "the amount must be positive")?;
+        // Before the amount: a verification has none, and the type is what is wrong.
         require_no_verification(request.payment_type.as_ref())?;
+        require_positive(request.amount.minor(), "the amount must be positive")?;
         let body = DirectPaymentBody {
             amount: request.amount.minor(),
             ccy: request.amount.currency(),

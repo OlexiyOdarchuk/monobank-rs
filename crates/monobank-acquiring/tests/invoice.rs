@@ -801,6 +801,23 @@ async fn verification_is_refused_for_payments_by_card_data_and_by_token() {
         InitiationKind::Merchant,
     );
 
+    // A real verification has amount 0: the payment type is what to report.
+    let direct_of_zero =
+        DirectPaymentRequest::new(uah(0), CardData::new("4242424242424242", "0642", "123"))
+            .payment_type(PaymentType::Verification);
+    let wallet_of_zero = WalletPaymentRequest::new(
+        WalletPaymentSource::Card(CardToken::new("67XZtXdR4NpKU3")),
+        uah(0),
+        InitiationKind::Merchant,
+    )
+    .payment_type(PaymentType::Verification);
+    for err in [
+        client.payment_direct(&direct_of_zero).await.unwrap_err(),
+        client.wallet_payment(&wallet_of_zero).await.unwrap_err(),
+    ] {
+        assert!(err.to_string().contains("verification"), "{err}");
+    }
+
     for kind in [
         PaymentType::Verification,
         PaymentType::Unknown("verification".into()),
