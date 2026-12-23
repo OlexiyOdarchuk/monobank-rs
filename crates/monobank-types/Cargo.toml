@@ -11,12 +11,16 @@ categories.workspace = true
 readme = "README.md"
 
 [features]
+default = ["std"]
+# Turns on `std` of the dependencies. Without it the crate is `no_std` + `alloc`, for
+# devices; its own code and API are the same either way.
+std = ["serde?/std"]
 # Off by default here; every API crate turns it on. Needs no format crate: the impls
 # only use serde's own traits.
 serde = ["dep:serde"]
 
 [dependencies]
-serde = { workspace = true, optional = true }
+serde = { workspace = true, features = ["alloc"], optional = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

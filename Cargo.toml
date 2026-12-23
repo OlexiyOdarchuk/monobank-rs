@@ -19,7 +19,8 @@ categories = ["api-bindings", "finance", "web-programming::http-client"]
 # = [...] }`). ARCHITECTURE.md ("Dependencies") says why each one is here; a new one
 # needs a line there too.
 [workspace.dependencies]
-monobank-types = { path = "crates/monobank-types", version = "=0.0.0" }
+# No default features, as for core below: a crate that needs `std` of the types turns it on.
+monobank-types = { path = "crates/monobank-types", version = "=0.0.0", default-features = false }
 # No default features: a crate's `default-features = false` cannot undo the workspace's
 # (Rust 1.88 refuses it), so each crate that uses core picks the TLS backend itself.
 monobank-core = { path = "crates/monobank-core", version = "=0.0.0", default-features = false }
@@ -39,7 +40,9 @@ monobank = { path = "crates/monobank", version = "0.0", default-features = false
 # `native-tls` features, and a backend listed here could not be turned off by them.
 reqwest = { version = "0.13", default-features = false, features = ["json", "http2"] }
 tokio = { version = "1", default-features = false }
-serde = { version = "1", features = ["derive"] }
+# No default features: `monobank-types` builds `no_std` + `alloc`, and a crate cannot turn
+# off what is set here. A crate that needs `std` turns it on.
+serde = { version = "1", default-features = false, features = ["derive"] }
 serde_json = { version = "1", default-features = false }
 jiff = { version = "1", default-features = false }
 thiserror = "2"

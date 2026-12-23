@@ -27,3 +27,10 @@ assert_eq!(total.to_string(), "125.60 UAH");
 
 No I/O and no dependencies. The `serde` feature (off by default) adds `Serialize` and
 `Deserialize` for `Currency` and `Mcc`. The guide is in the crate documentation.
+
+The crate builds `no_std` + `alloc`, for devices too (`riscv32imc-unknown-none-elf`,
+ESP32-C3): turn off the default `std` feature.
+
+```toml
+monobank-types = { version = "...", default-features = false, features = ["serde"] }
+```
