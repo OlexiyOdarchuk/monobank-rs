@@ -55,6 +55,66 @@ It grew out of [go-monobank-sdk](https://github.com/OlexiyOdarchuk/go-monobank-s
 experience gathered there, rewritten the way Rust code should look rather than ported
 line by line.
 
+## Undocumented behaviour reports
+
+When the bank does something the SDK does not describe (an enum value it does not
+list, a body it cannot read, an error status the spec does not give for the endpoint,
+a field the model does not have), the SDK logs it once at `warn` (target
+`monobank::report`) with one sentence on what happened and a link that opens a
+prefilled issue in this repository. Opening the link sends nothing. The warn cannot be
+switched off other than through your logger's filter.
+
+With the `autoreport` feature (off by default) the SDK also sends such a report to
+`https://monobank.ishawyha.dev/report/v1`, which opens or updates the issue by itself:
+
+```toml
+monobank = { version = "1", features = ["autoreport"] }
+```
+
+A report holds names and JSON types only, never a value: no token, amount, IBAN, name,
+id or body. An unknown enum value is sent as its character class and length. Each
+behaviour is sent once per process, at most 20 reports an hour, in the background with a
+5 s timeout; a failure is never your error. A version with a pre-release tag never sends.
+This is the whole of what goes out, for a new account type the SDK does not know:
+
+```json
+{
+  "v": 1,
+  "sdk": "monobank-rs 1.0.0",
+  "platform": { "os": "linux", "arch": "x86_64" },
+  "date": "2026-12-18",
+  "kind": "unknown-value",
+  "where": "GET /personal/client-info",
+  "options": ["rate-limiter", "retry"],
+  "request": { "client": "personal", "query": [], "body": null, "attempt": 1 },
+  "webhook": null,
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "headers": ["Content-Type", "Date"],
+    "otherHeaders": 1,
+    "rateLimitHeaders": false,
+    "retryAfter": false,
+    "body": {
+      "clientId": "string",
+      "name": "string",
+      "accounts": [{ "id": "string", "type": "string", "balance": "integer",
+                     "currencyCode": "integer", "iban": "string", "?": ["string"] }],
+      "?": "string"
+    },
+    "bodyCut": false
+  },
+  "expected": { "enum": true, "path": "accounts[].type", "type": "string" },
+  "got": { "class": "camelCase", "length": 7, "type": "string" },
+  "action": "decoded-as-unknown"
+}
+```
+
+The server checks every part against a closed list (endpoints, the SDKs' JSON names,
+type names) and rejects anything else, stores no IP, and writes the issue text itself.
+The rules are in [#127](https://github.com/OlexiyOdarchuk/monobank-rs/issues/127) and
+`ARCHITECTURE.md`.
+
 ## Contributing
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) (and [AGENTS.md](AGENTS.md) if you work with an AI

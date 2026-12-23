@@ -55,6 +55,66 @@ API monobank прості, доки не потрапляють у production. �
 набутий там, переписаний так, як має виглядати код на Rust, а не перенесений рядок за
 рядком.
 
+## Звіти про незадокументовану поведінку
+
+Коли банк робить те, чого SDK не описує (значення переліку, якого SDK не знає, тіло, яке
+не вдається прочитати, статус помилки, якого специфікація не дає для цього ендпоінта,
+поле, якого немає в моделі), SDK один раз пише це в лог на рівні `warn` (target
+`monobank::report`): одне речення про те, що сталося, і посилання, яке відкриває
+заповнений issue в цьому репозиторії. Відкриття посилання нічого не надсилає. Вимкнути
+це повідомлення можна лише фільтром вашого логера.
+
+З feature `autoreport` (за замовчуванням вимкнена) SDK ще й надсилає такий звіт на
+`https://monobank.ishawyha.dev/report/v1`, а той сам відкриває або оновлює issue:
+
+```toml
+monobank = { version = "1", features = ["autoreport"] }
+```
+
+Звіт містить лише назви й типи JSON і ніколи не містить значень: ні токена, ні суми,
+ні IBAN, ні імені, ні id, ні тіла. Невідоме значення переліку надсилається як його клас
+символів і довжина. Кожна поведінка надсилається раз за процес, щонайбільше 20 звітів на
+годину, у фоні з тайм-аутом 5 с; збій ніколи не стає вашою помилкою. Версія з
+pre-release-тегом не надсилає нічого. Ось усе, що йде назовні, для нового типу рахунку,
+якого SDK не знає:
+
+```json
+{
+  "v": 1,
+  "sdk": "monobank-rs 1.0.0",
+  "platform": { "os": "linux", "arch": "x86_64" },
+  "date": "2026-12-18",
+  "kind": "unknown-value",
+  "where": "GET /personal/client-info",
+  "options": ["rate-limiter", "retry"],
+  "request": { "client": "personal", "query": [], "body": null, "attempt": 1 },
+  "webhook": null,
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "headers": ["Content-Type", "Date"],
+    "otherHeaders": 1,
+    "rateLimitHeaders": false,
+    "retryAfter": false,
+    "body": {
+      "clientId": "string",
+      "name": "string",
+      "accounts": [{ "id": "string", "type": "string", "balance": "integer",
+                     "currencyCode": "integer", "iban": "string", "?": ["string"] }],
+      "?": "string"
+    },
+    "bodyCut": false
+  },
+  "expected": { "enum": true, "path": "accounts[].type", "type": "string" },
+  "got": { "class": "camelCase", "length": 7, "type": "string" },
+  "action": "decoded-as-unknown"
+}
+```
+
+Сервер звіряє кожну частину із закритим списком (ендпоінти, JSON-назви SDK, назви типів)
+і відхиляє все інше, не зберігає IP і сам пише текст issue. Правила: у
+[#127](https://github.com/OlexiyOdarchuk/monobank-rs/issues/127) та `ARCHITECTURE.md`.
+
 ## Як долучитися
 
 Прочитайте [CONTRIBUTING.md](CONTRIBUTING.md) (і [AGENTS.md](AGENTS.md), якщо працюєте з

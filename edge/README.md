@@ -13,6 +13,7 @@ every request to `https://monobank.ishawyha.dev`:
 | `/robots.txt` | Allow all and list the hub sitemap and each live site's sitemap index separately. |
 | `/llms.txt` | A short index pointing at `/rust/llms.txt` (and `/go/llms.txt` when live). |
 | `/favicon.ico`, `/favicon.svg`, `/favicon-32.png`, `/apple-touch-icon.png` | From `hub/`: the passing picture. Each docs site has its own favicon (Ferris on `/rust/`, the gopher on `/go/`). |
+| `POST /report/v1` | Reports of undocumented monobank API behaviour from the two SDKs (see "Reports" below). |
 
 `mono.ishawyha.dev` is a short alias (2026-12-17): the same Worker answers every request
 there, whatever the method, with a 301 to the same path and query on
@@ -21,7 +22,7 @@ there, whatever the method, with a 301 to the same path and query on
 Every response gets the same security headers (HSTS, `nosniff`, `Referrer-Policy`,
 `Permissions-Policy`, `X-Frame-Options: DENY` and a CSP that Starlight and Pagefind work
 under: inline scripts and styles, `'wasm-unsafe-eval'` for the search, everything else
-`'self'`). Only GET and HEAD are served (405 otherwise). Cookies, `Authorization` and every
+`'self'`). Only GET and HEAD are served (405 otherwise), except `POST /report/v1`. Cookies, `Authorization` and every
 other request header outside a short allowlist stay at the edge; a redirect from GitHub
 Pages is rewritten onto this host, so a visitor never lands on github.io.
 
@@ -39,6 +40,8 @@ change with their content, so not a year; the rest of the hub is revalidated on 
 | Path | What it is |
 |---|---|
 | `src/worker.js` | The Worker. Plain JavaScript, no build step, no dependencies. |
+| `src/report.js` | `POST /report/v1` and the daily cron that opens reports which waited for the cap. |
+| `report/where.json`, `report/fields.json` | The closed vocabulary shared with go-monobank-sdk: every `where` (endpoint or webhook kind) and every JSON name a report may hold. monobank-core's tests check its own copy (`crates/monobank-core/src/report/vocabulary.json`) against them; `scripts/report-vocab.py` rebuilds all three after a spec change. |
 | `wrangler.toml` | Name, custom domain, static assets (`hub/`), and the variables below. |
 | `hub/` | The hub: two HTML pages, a 404 page, one CSS file, `theme.js` (the theme, applied before the first paint) and `hub.js` (the theme button and the copy buttons), the courier icons (`*-bare-light.svg`, `*-bare-dark.svg`, copies from `assets/brand`), the fonts in `hub/fonts/` with their licence texts (copies from `assets/fonts`), link previews. |
 | `hub/og-pair-uk.png`, `og-pair-en.png` | Link previews, copied from the site's `site/public/` (rendered there by `npm run make-og`). |
@@ -46,7 +49,7 @@ change with their content, so not a year; the rest of the hub is revalidated on 
 | `hub/favicon.svg`, `favicon-32.png`, `favicon.ico`, `apple-touch-icon.png` | The favicon: the passing picture (Ferris, the card and the gopher) cut square. `favicon.svg` is `assets/brand/passing-air-favicon.svg` (written by `scripts/brand-bare.mjs`): the black card in every browser theme, no plate. The raster files are on a paper-coloured plate, so that the black card does not vanish on a dark tab strip. |
 | `scripts/make-favicons.mjs` | Renders the raster icons with headless Chrome and copies the SVG: `node scripts/make-favicons.mjs` from `edge/`, after the picture changes, then commit the files. |
 | `scripts/inline-art.mjs` | Pastes `assets/brand/passing-air-bare.svg` into both hub pages. Run it after that picture changes (first `node scripts/brand-bare.mjs` from the repository root, which writes the bare files from the originals). |
-| `test/` | `node --test`: the routing, headers and root files (`worker.test.mjs`), and the hub pages (`hub.test.mjs`). |
+| `test/` | `node --test`: the routing, headers and root files (`worker.test.mjs`), the hub pages (`hub.test.mjs`), and the report endpoint (`reports.test.mjs`, against go-monobank-sdk's goldens in `crates/monobank-core/tests/fixtures/reports/`). |
 
 ## Variables (`[vars]` in `wrangler.toml`)
 
@@ -84,6 +87,61 @@ so the Worker has no other address.
 
 The Rust site must be published to GitHub Pages first (repository variable `DEPLOY_SITE`,
 see `site.yml`); until it is, `/rust/` shows GitHub's 404 page.
+
+## Reports
+
+`POST /report/v1` takes the reports that monobank-rs (with its `autoreport` feature) and
+go-monobank-sdk send when the bank does something the SDK does not describe (#127). A
+report holds names and JSON types only. The Worker:
+
+- rejects the whole report with 400 when any part is outside the closed vocabulary
+  (`src/report.js`, `report/*.json`), with 413 over 16 KiB, 415 for a type other than
+  `application/json`, and 429 when one sender passes 30 an hour (counted in memory only);
+- computes the signature itself, `sha256("v1|kind|where|expected|got|action")`, and keeps
+  one entry per `repo|signature` in KV: the checked report, a counter, the SDK versions,
+  the issue number, the first and last day. No IP or other identifier is stored;
+- opens one issue per signature in the sending SDK's repository, with the labels
+  `undocumented behaviour` and `autoreport`, the title and body written from the checked
+  parts in the layout of the issue form `undocumented.yml`;
+- on a repeat, rewrites the issue's body with the counter and the versions, at most once
+  an hour per issue, and never comments;
+- opens at most 5 new issues a day across both repositories; a report over the cap waits
+  in KV and the cron (`[triggers]` in `wrangler.toml`, 00:05 UTC) opens it the next day.
+
+Without the token or the KV binding the endpoint answers 503 and keeps nothing, so a deploy
+before these steps is safe.
+
+### Turn reports on (once)
+
+1. Create the labels `undocumented behaviour` (if missing) and `autoreport` in both
+   repositories, OlexiyOdarchuk/monobank-rs and OlexiyOdarchuk/go-monobank-sdk
+   (GitHub would create a missing label, but without its colour and description).
+2. Create one fine-grained personal access token on GitHub (Settings, Developer settings,
+   Fine-grained tokens): resource owner OlexiyOdarchuk; repository access "Only select
+   repositories": `monobank-rs` and `go-monobank-sdk`; repository permissions: Issues
+   "Read and write", nothing else (Metadata "Read-only" comes with it). Pick an expiry and
+   put a reminder in the calendar to renew it.
+3. Store it as the Worker's secret, never in a file:
+
+   ```sh
+   cd edge
+   wrangler secret put GITHUB_TOKEN     # paste the token when asked
+   ```
+
+4. Create the KV namespace, then uncomment the `[[kv_namespaces]]` block in
+   `wrangler.toml` and put the printed id in it:
+
+   ```sh
+   wrangler kv namespace create monobank-reports
+   ```
+
+5. `node --test && wrangler deploy`. Commit the `wrangler.toml` change (the id is not a
+   secret) in a pull request.
+6. Check: `curl -i -X POST https://monobank.ishawyha.dev/report/v1 -H 'content-type: application/json' -d '{}'`
+   answers 400 (with no token or KV it would answer 503).
+
+To stop taking reports, delete the secret (`wrangler secret delete GITHUB_TOKEN`): the
+endpoint answers 503 at once. To renew the token, run step 3 again.
 
 ## Turn the Go site on
 

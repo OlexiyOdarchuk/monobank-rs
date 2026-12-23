@@ -11,6 +11,8 @@ categories.workspace = true
 readme = "../../README.md"
 
 [features]
+# Send reports of undocumented API behaviour (names and JSON types, no values) to the
+# SDK's issue tracker; without it they are only warned about with a prefilled link.
 autoreport = ["monobank-core/autoreport"]
 default = ["personal", "rustls"]
 # One feature per API. Each API crate adds its line here when it is implemented.
