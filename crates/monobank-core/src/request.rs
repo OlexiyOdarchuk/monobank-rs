@@ -21,7 +21,10 @@ pub(crate) const DEFAULT_MAX_BODY: usize = 8 * 1024 * 1024;
 const IDEMPOTENCY_KEY: HeaderName = HeaderName::from_static("idempotency-key");
 
 /// Whether a request may be sent again after a temporary failure.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` shows `Idempotent(..)` without the key: it is a header value, and a caller
+/// may build it from an order id.
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RetryClass {
     /// Repeating it cannot do the work twice: a read, or an endpoint the API crate
@@ -40,6 +43,16 @@ pub enum RetryClass {
     /// Retry only a failed connection before sending, excluding timeouts. Once sent,
     /// the request may already have done the work. The default except for `GET` and `HEAD`.
     Never,
+}
+
+impl fmt::Debug for RetryClass {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Safe => f.write_str("Safe"),
+            Self::Idempotent(_) => f.write_str("Idempotent(..)"),
+            Self::Never => f.write_str("Never"),
+        }
+    }
 }
 
 /// One request to an API: what to send, which statuses mean success, whether it may be
@@ -657,7 +670,11 @@ mod tests {
 
     #[test]
     fn debug_leaves_out_values_and_the_body() {
+        // A caller may derive the key from an order id: it is a header value too.
+        let key = IdempotencyKey::from_random_bytes([0xab; 16]);
+        let key_text = String::from(key.as_str());
         let req = ApiRequest::post("/personal/statement/{account}")
+            .idempotency_key(key)
             .param("account", "acc-SECRET-1")
             .query("iban", "UA213223130000026007233566001")
             .limiter_key("acc-SECRET-2")
@@ -678,6 +695,8 @@ mod tests {
             "4111111111111111",
             "cvv",
             "app-SECRET-4",
+            key_text.as_str(),
+            "abab",
         ] {
             assert!(!debug.contains(secret), "{secret} in {debug}");
         }
@@ -689,6 +708,7 @@ mod tests {
             "iban",
             "x-request-id",
             "body_len: 38",
+            "Idempotent(..)",
         ] {
             assert!(debug.contains(shown), "{shown} not in {debug}");
         }
