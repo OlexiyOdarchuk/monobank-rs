@@ -167,7 +167,8 @@ All credentials come in `X-Token`, as with the bank:
   working from the kept answer, any other works again when the pause ends.
 
 After 10 refused credentials in a minute from one address, the relay answers `429
-RATE_LIMITED` with `Retry-After`; a valid key still works from there. Behind a reverse
+RATE_LIMITED` with `Retry-After`; a valid key still works from there. A `503
+BANK_UNAVAILABLE` answer is not counted towards this limit. Behind a reverse
 proxy, list its address in `trusted_proxies`, or every client counts as the proxy.
 Errors have the bank's shape, `{"errCode","errText"}`; the full table is in the
 `webhook::relay` docs.
