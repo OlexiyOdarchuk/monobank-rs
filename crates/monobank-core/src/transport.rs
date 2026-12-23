@@ -263,7 +263,7 @@ impl Transport {
 
         // Shared references only: each attempt's future copies them.
         let (method, target, headers, body) = (&method, &target, &headers, &body);
-        run_with_retries(&inner.retry, inner.retry.attempts(), |attempt| async move {
+        run_with_retries(&inner.retry, |attempt| async move {
             span.record("attempt", attempt);
             let mut attempt_headers = headers.clone();
             if let Err(e) = auth.authorize(&mut SignableRequest::new(
