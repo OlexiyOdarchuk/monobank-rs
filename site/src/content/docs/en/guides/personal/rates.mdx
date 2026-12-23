@@ -17,13 +17,13 @@ take [`examples/rates.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/ma
 below. From a clone of the repository:
 
 ```sh
-cargo run -p monobank --example rates                  # 100 USD in hryvnias
+cargo run -p monobank --example rates                  # 100 USD in hryvnias, nothing more
 cargo run -p monobank --example rates -- 250.50 EUR    # another amount and currency
 cargo run -p monobank --example rates -- 1000 UAH USD  # into a currency of your choice
 ```
 
 The program prints the buy, sell and cross rates of the dollar and the euro against the
-hryvnia, then converts an amount from the command line. With no arguments that is 100 USD.
+hryvnia, converts 100 USD into hryvnias, then the amount from the command line, if given.
 An amount in hryvnias goes into dollars by default, and a third argument names any other
 currency. A mistake in the arguments costs no request to the bank: the program checks them
 first.

@@ -1,10 +1,10 @@
 //! Exchange rates and conversion. Needs no token.
 //!
 //! Prints the bank's buy, sell and cross rates of the dollar and the euro against the
-//! hryvnia, then converts an amount given on the command line:
+//! hryvnia, converts 100 dollars into hryvnias, then an amount given on the command line:
 //!
 //! ```sh
-//! cargo run -p monobank --example rates                   # 100 USD in hryvnias
+//! cargo run -p monobank --example rates                   # 100 USD in hryvnias, nothing more
 //! cargo run -p monobank --example rates -- 250.50 EUR     # another amount and currency
 //! cargo run -p monobank --example rates -- 1000 UAH USD   # into a currency of your choice
 //! ```
@@ -85,9 +85,9 @@ impl RateCache {
 }
 // endregion
 
-/// What to convert, from `AMOUNT FROM [TO]` on the command line. Without arguments: 100
-/// US dollars into hryvnias.
-fn request(args: &[String]) -> Result<(Money, Currency), Box<dyn Error>> {
+/// What else to convert, from `AMOUNT FROM [TO]` on the command line; `None` without
+/// arguments.
+fn request(args: &[String]) -> Result<Option<(Money, Currency)>, Box<dyn Error>> {
     let currency = |text: &str| {
         // `Currency` reads capitals only ("USD"); a person may type "usd".
         text.to_ascii_uppercase()
@@ -95,7 +95,7 @@ fn request(args: &[String]) -> Result<(Money, Currency), Box<dyn Error>> {
             .map_err(|error| format!("{text}: {error}"))
     };
     let (amount, from, to) = match args {
-        [] => return Ok((Money::new(10_000, Currency::USD), Currency::UAH)),
+        [] => return Ok(None),
         [amount, from] => (amount, currency(from)?, None),
         [amount, from, to] => (amount, currency(from)?, Some(currency(to)?)),
         _ => return Err("usage: rates [AMOUNT FROM [TO]], for example: rates 100 USD".into()),
@@ -108,7 +108,7 @@ fn request(args: &[String]) -> Result<(Money, Currency), Box<dyn Error>> {
     } else {
         Currency::UAH
     });
-    Ok((amount, to))
+    Ok(Some((amount, to)))
 }
 
 /// A rate that the bank may not quote.
@@ -130,7 +130,7 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), Box<dyn Error>> {
     // Before the network: a typo in the arguments costs no request.
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (amount, to) = request(&args)?;
+    let requested = request(&args)?;
 
     // region: limiter
     // A safety net on top of the cache: if some loop asks too often, the client waits
@@ -163,13 +163,18 @@ async fn run() -> Result<(), Box<dyn Error>> {
     // endregion
 
     // region: convert
-    // `amount` and `to` come from the command line (`100 USD`). An amount is a `Money`, an
-    // integer of minor units: 100.00 US dollars is `Money::new(10_000, Currency::USD)`.
+    // An amount is a `Money`, an integer of minor units: this is 100.00 US dollars.
     // Selling dollars, the bank pays its buy rate. A pair without a row of its own, such
     // as EUR to PLN, goes through the hryvnia and is rounded once, at the end.
-    let converted = rates.convert(amount, to)?;
-    println!("{amount} = {converted}");
+    let hundred = Money::new(10_000, Currency::USD);
+    let converted = rates.convert(hundred, Currency::UAH)?;
+    println!("{hundred} = {converted}");
     // endregion
+
+    // The amount from the command line, if there is one.
+    if let Some((amount, to)) = requested {
+        println!("{amount} = {}", rates.convert(amount, to)?);
+    }
     Ok(())
 }
 
@@ -182,26 +187,24 @@ mod tests {
     }
 
     #[test]
-    fn no_arguments_is_a_hundred_dollars_in_hryvnias() {
-        let (amount, to) = request(&[]).unwrap();
-        assert_eq!(amount, Money::new(10_000, Currency::USD));
-        assert_eq!(to, Currency::UAH);
+    fn no_arguments_ask_for_nothing_more() {
+        assert!(request(&[]).unwrap().is_none());
     }
 
     #[test]
     fn an_amount_and_a_currency_go_into_hryvnias_and_hryvnias_into_dollars() {
-        let (amount, to) = request(&args(&["250.50", "eur"])).unwrap();
+        let (amount, to) = request(&args(&["250.50", "eur"])).unwrap().unwrap();
         assert_eq!(amount, Money::new(25_050, Currency::EUR));
         assert_eq!(to, Currency::UAH);
 
-        let (amount, to) = request(&args(&["1000", "UAH"])).unwrap();
+        let (amount, to) = request(&args(&["1000", "UAH"])).unwrap().unwrap();
         assert_eq!(amount, Money::new(100_000, Currency::UAH));
         assert_eq!(to, Currency::USD);
     }
 
     #[test]
     fn the_target_currency_can_be_named() {
-        let (_, to) = request(&args(&["50", "EUR", "PLN"])).unwrap();
+        let (_, to) = request(&args(&["50", "EUR", "PLN"])).unwrap().unwrap();
         assert_eq!(to, Currency::PLN);
     }
 
