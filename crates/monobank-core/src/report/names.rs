@@ -71,14 +71,16 @@ pub fn __deserialize_models_in(src: &Path) -> Vec<String> {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let text = text.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
-        models.extend(derived_models(text));
+        models.extend(derived_models(&text));
     }
     models.sort();
     models
 }
 
 fn derived_models(text: &str) -> Vec<String> {
+    // A checkout on Windows may have CRLF line ends.
+    let text = text.replace("\r\n", "\n");
+    let text = text.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
     let mut models = Vec::new();
     let mut lines = text.lines();
     while let Some(line) = lines.next() {
@@ -711,6 +713,24 @@ mod tests {
             #[derive(Deserialize)]\nstruct Wrapper<T> { data: T }\n\
             fn f() {\n    #[derive(Deserialize)]\n    struct Local {}\n}\n";
         assert_eq!(derived_models(text), ["Page", "Kind", "Wrapper"]);
+    }
+
+    #[test]
+    fn a_test_module_is_left_out_with_either_line_end() {
+        for end in ["\n", "\r\n"] {
+            let text = [
+                "#[derive(Deserialize)]",
+                "struct Page {}",
+                "#[cfg(test)]",
+                "mod tests {",
+            ]
+            .join(end)
+                + end
+                + "#[derive(Deserialize)]"
+                + end
+                + "struct OnlyInTests {}";
+            assert_eq!(derived_models(&text), ["Page"], "{end:?}");
+        }
     }
 
     #[test]
