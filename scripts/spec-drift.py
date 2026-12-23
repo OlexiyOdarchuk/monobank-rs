@@ -141,10 +141,11 @@ def portal_spec(body: bytes, key: str) -> dict:
 MAX_LITERAL_DEPTH = 200
 _SPACE = re.compile(r"\s*")
 _NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
-_NUMBER = re.compile(r"0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+_NUMBER = re.compile(r"0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+|(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _HEX4 = re.compile(r"[0-9a-fA-F]{4}")
 _HEX2 = re.compile(r"[0-9a-fA-F]{2}")
 _BRACED = re.compile(r"\{([0-9a-fA-F]{1,6})\}")
+_DIGITS = "0123456789"
 _ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v"}
 _LINE_BREAKS = ("\r\n", "\n", "\r", "\u2028", "\u2029")
 
@@ -174,7 +175,7 @@ class _Literal:
         if c == "-":
             number, end = self.number(i + 1)
             return -number, end
-        if c.isdigit() or c == ".":
+        if c and c in _DIGITS + ".":
             return self.number(i)
         # Minifiers write true and false as !0 and !1.
         if c == "!" and self.text[i + 1:i + 2] in ("0", "1") and not self.word_char(i + 2):
@@ -216,8 +217,8 @@ class _Literal:
         c = self.text[i:i + 1]
         if c in ('"', "'"):
             return self.string(i)
-        if c.isdigit():
-            m = re.compile(r"\d+").match(self.text, i)
+        if c and c in _DIGITS:
+            m = re.compile(r"[0-9]+").match(self.text, i)
             if self.word_char(m.end()) or (len(m.group()) > 1 and m.group()[0] == "0"):
                 raise self.fail("unusual numeric property name", i)
             return m.group(), m.end()
@@ -233,7 +234,7 @@ class _Literal:
         token = m.group()
         if token[:2].lower() in ("0x", "0o", "0b"):
             return int(token, 0), m.end()
-        if len(token) > 1 and token[0] == "0" and token[1].isdigit():
+        if len(token) > 1 and token[0] == "0" and token[1] in _DIGITS:
             raise self.fail("legacy octal number", i)
         value = float(token)
         if value in (float("inf"), float("-inf")):
@@ -277,9 +278,9 @@ class _Literal:
             raise self.fail("unterminated string", i)
         if c in _ESCAPES:
             return _ESCAPES[c], i + 1
-        if c == "0" and not text[i + 1:i + 2].isdigit():
+        if c == "0" and not (text[i + 1:i + 2] and text[i + 1:i + 2] in _DIGITS):
             return "\0", i + 1
-        if c.isdigit():
+        if c in _DIGITS:
             raise self.fail("octal escape", i)
         if c == "x":
             m = _HEX2.match(text, i + 1)
@@ -323,25 +324,28 @@ def js_literal(text: str, start: int = 0) -> tuple[object, int]:
     return _Literal(text).value(start, 0)
 
 
-def _source_end(text: str, start: int) -> int:
+def _source_end(text: str, start: int, stop: int | None = None) -> int:
     """Where the bracket opened at text[start] closes, passing over strings and comments.
-    For a literal that js_literal refuses: the text to search for the spec's name."""
+    For a literal that js_literal refuses: the text to search for the spec's name. Reads
+    no further than `stop` (the end of the text by default) and returns it if the bracket
+    is still open there."""
+    n = len(text) if stop is None else min(stop, len(text))
     depth, i = 0, start
-    while i < len(text):
+    while i < n:
         c = text[i]
         if c in "\"'`":
             i += 1
-            while i < len(text) and text[i] != c:
+            while i < n and text[i] != c:
                 i += 2 if text[i] == "\\" else 1
-        elif text.startswith("/*", i):
-            i = text.find("*/", i + 2)
+        elif text.startswith("/*", i, n):
+            i = text.find("*/", i + 2, n)
             if i < 0:
-                return len(text)
+                return n
             i += 1
-        elif text.startswith("//", i):
-            i = text.find("\n", i)
+        elif text.startswith("//", i, n):
+            i = text.find("\n", i, n)
             if i < 0:
-                return len(text)
+                return n
         elif c in "{[(":
             depth += 1
         elif c in "}])":
@@ -349,8 +353,15 @@ def _source_end(text: str, start: int) -> int:
             if depth == 0:
                 return i + 1
         i += 1
-    return len(text)
+    return min(i, n)
 
+
+# Unreadable candidates are read again to their closing bracket, and the ones inside them
+# too, so text made of them could take quadratic time. All the rereading of one file stops
+# at this many characters: a few times the file, far more than a real bundle needs (the
+# portal's has a handful of candidates, all readable).
+REREAD_FACTOR = 4
+REREAD_MIN = 1_000_000
 
 # An object assigned with `=` (`var n={...}`), not `==`, `!=` or `=>`.
 _ASSIGNED_OBJECT = re.compile(r"(?<![=!<>])=\s*\{")
@@ -365,12 +376,20 @@ def bundle_spec(files: list[str], title: str, path: str) -> dict:
     found: dict[str, dict] = {}
     for text in files:
         pos = 0
+        budget = REREAD_FACTOR * len(text) + REREAD_MIN
         while m := _ASSIGNED_OBJECT.search(text, pos):
             start = m.end() - 1
             try:
                 value, pos = js_literal(text, start)
             except ValueError as exc:
-                if mention.search(text, start, _source_end(text, start)):
+                # The failed read went no further than the bracket's end, so this charges
+                # it too.
+                end = _source_end(text, start, start + budget + 1)
+                budget -= end - start
+                if budget < 0:
+                    raise ValueError(f"too much unreadable text in a bundle file (the candidates "
+                                     f"read again exceed {REREAD_FACTOR} times its size)") from exc
+                if mention.search(text, start, end):
                     raise ValueError(f"an object that names {title!r} or {path!r} could not be read "
                                      f"as data: {exc}") from exc
                 pos = m.end()

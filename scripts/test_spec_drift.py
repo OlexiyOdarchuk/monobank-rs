@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import pathlib
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -86,10 +87,16 @@ class LiteralTest(unittest.TestCase):
             "010", "10n", "1_000", "Infinity", "NaN", "1e999", "{a:1", "[1,2", "{a 1}",
             "{a:1 b:2}", '"open', "'a\nb'", r'"\uD800"', r'"\uDC00"', r'"\u{110000}"',
             r'"\x4"', r'"\u12"', r'"\08"', r'"\1"', "",
+            # Digits other than ASCII 0-9 are not JavaScript numbers.
+            "{\u00b2:1}", "{\u0661:1}", "\u0661", "-\u0661", "[\u00b2]", '"\\x\u0661\u0661"',
         ):
             with self.subTest(text=text):
                 with self.assertRaises(ValueError):
                     drift.js_literal(text)
+
+    def test_octal_escape_digit_check_is_ascii(self):
+        # "\0" followed by a non-ASCII digit is NUL and that digit, not an octal escape.
+        self.assertEqual(lit('"\\0\u0661"')[0], "\0\u0661")
 
     def test_deep_nesting_is_refused(self):
         with self.assertRaises(ValueError):
@@ -139,11 +146,44 @@ class BundleSpecTest(unittest.TestCase):
         spec = drift.bundle_spec([f"var a={{x:f(1),y:'{{'}},b={SPEC_A};"], TITLE, PATH)
         self.assertEqual(spec["info"]["title"], TITLE)
 
+    def test_many_unreadable_candidates_fail_fast(self):
+        # Each unreadable candidate is read again to its closing bracket; text made of
+        # nothing else must not take quadratic time (CI's endpoints job has 10 minutes).
+        for text in ("x={" * 20000, "x={a:f()," * 20000 + "}" * 20000):
+            with self.subTest(text=text[:12]):
+                started = time.monotonic()
+                with self.assertRaisesRegex(ValueError, "unreadable"):
+                    drift.bundle_spec([text], TITLE, PATH)
+                self.assertLess(time.monotonic() - started, 5)
+
+    def test_a_few_unreadable_candidates_are_fine(self):
+        text = "".join(f"var u{i}={{x:f({i})}};" for i in range(50)) + f"var s={SPEC_A};"
+        self.assertEqual(drift.bundle_spec([text], TITLE, PATH)["info"]["title"], TITLE)
+
     def test_only_assignments_are_candidates(self):
         for text in (f"x=>{SPEC_A}", f"if(a=={SPEC_A})", f"a!=={SPEC_A}", f"f({SPEC_A})"):
             with self.subTest(text=text):
                 with self.assertRaisesRegex(ValueError, "no object"):
                     drift.bundle_spec([text], TITLE, PATH)
+
+
+class SourceEndTest(unittest.TestCase):
+    def test_passes_over_strings_and_comments(self):
+        cases = {
+            "{a:'}',b:\"}\",c:`}`}tail": len("{a:'}',b:\"}\",c:`}`}"),
+            "{/* } */a:1}tail": len("{/* } */a:1}"),
+            "{a:1 // }\n}tail": len("{a:1 // }\n}"),
+            "{a:'\\'}'}tail": len("{a:'\\'}'}"),
+            "{a:[(1)]}tail": len("{a:[(1)]}"),
+        }
+        for text, want in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(drift._source_end(text, 0), want)
+
+    def test_a_bracket_that_never_closes_runs_to_the_end(self):
+        for text in ("{a:1", "{/* }", "{// }"):
+            with self.subTest(text=text):
+                self.assertEqual(drift._source_end(text, 0), len(text))
 
 
 class FollowBundleTest(unittest.TestCase):
@@ -175,6 +215,12 @@ class FollowBundleTest(unittest.TestCase):
             with self.subTest(hop=hop), mock.patch.object(drift, "fetch", self.fake_fetch(files)):
                 with self.assertRaisesRegex(ValueError, f"no reference to {hop}-"):
                     drift.follow_bundle("https://monobank.ua/api-docs/acquiring", self.PAGE)
+
+    def test_too_many_files_in_one_hop(self):
+        page = "".join(f'<script src="/assets/index-{i}.js"></script>' for i in range(drift.MAX_HOP_FILES + 1))
+        with mock.patch.object(drift, "fetch", self.fake_fetch(self.FILES)):
+            with self.assertRaisesRegex(ValueError, "references to index-"):
+                drift.follow_bundle("https://monobank.ua/api-docs/acquiring", page)
 
     def test_a_similar_name_is_not_a_hop(self):
         page = '<script src="/assets/pages-index-1.js"></script>'
