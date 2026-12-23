@@ -151,9 +151,11 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
   new account tokens get `503` meanwhile; tokens accepted within a day, the admin secret
   and relay keys are not affected.
 - An answer that the bank cannot check a token now (`503 BANK_UNAVAILABLE`, step 3) is
-  not counted as a failed credential and has no per-address limit. Bank calls stay
-  bounded relay-wide. No per-address limit for now; revisit if it is seen in practice
-  (owner, 2026-12-23; the same in go-monobank-sdk #291).
+  not counted as a failed credential and has no per-address limit. Checks of new tokens
+  stay bounded relay-wide (the 5 s turn above); a token accepted within the last day
+  skips that turn and is bounded by its own wait after the bank's 429, 5xx or
+  timeout, and by the relay-wide pause. No per-address limit for now; revisit if it is seen in practice (owner,
+  2026-12-23; the same in go-monobank-sdk #291).
 - The client address comes from the program, not guessed by the relay: the
   framework-free entry point takes it as an argument (see "Serving"). Behind a reverse
   proxy, `X-Forwarded-For` is read only when the direct peer is in a configured list of
