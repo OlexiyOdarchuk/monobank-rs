@@ -106,6 +106,15 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
    blocking the relay's IP, not an answer about the token, so it counts as "cannot
    answer": `503`, not kept as refused, not a failed credential of the caller's address,
    and a token accepted earlier stays remembered (maintainer, 2026-12-23, both SDKs).
+   An edge block also pauses the whole relay's bank checks (maintainer, 2026-12-23, both
+   SDKs): every call from the blocked IP may lengthen the block, and the app's own
+   requests share that IP. Only an HTML `403` starts the pause (not a JSON `401`/`403`,
+   a `5xx`, a `431` or a network error); it lasts `max(Retry-After, 5 s)`, at most 5
+   min, and a second block answer (a call already in flight) restarts it from its own
+   wait. Meanwhile every account check, remembered tokens included, answers `503
+   BANK_UNAVAILABLE` at once with `Retry-After` the time left, in whole seconds rounded
+   up, at least 1. What is remembered about tokens and the count of failed credentials
+   do not change.
    The check is limited only by the relay's own rules here: it does not go through the
    rate limiter of the client it is given, so it neither spends the app's budget nor
    waits in its queue (maintainer, 2026-12-23).

@@ -332,6 +332,29 @@ fn trusted_proxy_networks() {
             .unwrap_err()
             .contains("96")
     );
+    // An IPv6 network that takes in the mapped range would trust IPv4 peers it can never
+    // match (peers are compared in their IPv4 form): refused with the same message.
+    for overlapping in ["::/80", "::fffe:0:0/95", "::/0", "::/96x"] {
+        let refused = IpNet::parse(overlapping);
+        assert!(refused.is_err(), "{overlapping}");
+    }
+    for overlapping in ["::/80", "::fffe:0:0/95", "::/0"] {
+        assert_eq!(
+            IpNet::parse(overlapping).unwrap_err(),
+            short,
+            "{overlapping}"
+        );
+    }
+    // Next to the mapped range, not over it.
+    for beside in [
+        "::/96",
+        "::1/128",
+        "fd00::/8",
+        "::fffe:0:0/96",
+        "64:ff9b::/96",
+    ] {
+        assert!(IpNet::parse(beside).is_ok(), "{beside}");
+    }
 }
 
 #[test]
@@ -433,6 +456,44 @@ fn answers_are_kept_for_their_time() {
     // An outage changes nothing in what is known about a token.
     state.store(digest(1), Outcome::Unavailable, Duration::from_secs(5), now);
     assert!(state.known().has(&digest(1), now));
+}
+
+#[test]
+fn an_edge_block_pauses_every_bank_call_of_the_relay() {
+    let mut state = CheckState::default();
+    let now = Instant::now();
+    state.store(digest(1), Outcome::Accepted, Duration::ZERO, now);
+    assert_eq!(state.paused(now), None);
+    state.pause(Duration::from_secs(30), now);
+    // A token accepted earlier waits too, and so does a new one.
+    assert_eq!(state.paused(now), Some(Duration::from_secs(30)));
+    assert_eq!(state.reserve(&digest(1), now), Duration::from_secs(30));
+    assert_eq!(
+        state.reserve(&digest(2), now + Duration::from_secs(10)),
+        Duration::from_secs(20)
+    );
+    // A second block answer (a call already in flight) restarts the pause from its own
+    // wait, longer or shorter.
+    state.pause(Duration::from_secs(60), now + Duration::from_secs(1));
+    assert_eq!(
+        state.paused(now + Duration::from_secs(1)),
+        Some(Duration::from_secs(60))
+    );
+    state.pause(Duration::from_secs(5), now + Duration::from_secs(25));
+    assert_eq!(
+        state.paused(now + Duration::from_secs(25)),
+        Some(Duration::from_secs(5))
+    );
+    let after = now + Duration::from_secs(30);
+    assert_eq!(state.paused(after), None);
+    assert_eq!(
+        state.reserve(&digest(1), after),
+        Duration::ZERO,
+        "known again"
+    );
+    assert_eq!(state.reserve(&digest(2), after), Duration::ZERO);
+    // What is known about the token is untouched.
+    assert!(state.known().has(&digest(1), after));
 }
 
 #[test]
@@ -2006,6 +2067,103 @@ async fn an_html_403_from_the_bank_is_an_outage_not_a_refusal() {
     assert_eq!((answer.status, code(&answer)), (403, "FORBIDDEN"));
 }
 
+#[tokio::test]
+async fn while_the_edge_blocks_the_relay_no_token_reaches_the_bank() {
+    let server = MockServer::start().await;
+    let api = account_api(&server).await;
+    answers(
+        &server,
+        "C",
+        ResponseTemplate::new(200).set_body_json(client_info("c1")),
+    )
+    .await;
+    assert_eq!(whoami_as(&api, "C").await.status, 200);
+    server.reset().await;
+    answers(
+        &server,
+        "A",
+        edge_block().insert_header("retry-after", "30"),
+    )
+    .await;
+    for token in ["B", "C"] {
+        answers(
+            &server,
+            token,
+            ResponseTemplate::new(200).set_body_json(client_info("c1")),
+        )
+        .await;
+    }
+
+    skip(&api, BANK_CHECK_INTERVAL);
+    let answer = whoami_as(&api, "A").await;
+    assert_eq!((answer.status, code(&answer)), (503, "BANK_UNAVAILABLE"));
+    assert_eq!(answer.headers["retry-after"], "30");
+    // A new token, and one accepted earlier: 503 at once, with the same wait.
+    for token in ["B", "C"] {
+        let answer = whoami_as(&api, token).await;
+        assert_eq!(
+            (answer.status, code(&answer)),
+            (503, "BANK_UNAVAILABLE"),
+            "{token}"
+        );
+        assert_eq!(answer.headers["retry-after"], "30", "{token}");
+    }
+    skip(&api, Duration::from_secs(10));
+    assert_eq!(whoami_as(&api, "B").await.headers["retry-after"], "20");
+    assert_eq!(calls(&server, "B").await, 0);
+    assert_eq!(calls(&server, "C").await, 0);
+    assert_eq!(calls(&server, "A").await, 1);
+
+    // Retry-After is the time left, rounded up to whole seconds, at least 1.
+    skip(&api, Duration::from_millis(500));
+    assert_eq!(whoami_as(&api, "B").await.headers["retry-after"], "20");
+    skip(&api, Duration::from_millis(19_000));
+    assert_eq!(whoami_as(&api, "C").await.headers["retry-after"], "1");
+    assert_eq!(calls(&server, "B").await, 0);
+
+    // After the wait the bank is asked again.
+    skip(&api, Duration::from_millis(500));
+    assert_eq!(whoami_as(&api, "B").await.status, 200);
+    assert_eq!(calls(&server, "B").await, 1);
+    assert_eq!(whoami_as(&api, "C").await.status, 200);
+}
+
+#[tokio::test]
+async fn only_an_edge_block_pauses_the_relay() {
+    let server = MockServer::start().await;
+    let api = account_api(&server).await;
+    let json_403 = ResponseTemplate::new(403).set_body_json(json!({"errorDescription": "no"}));
+    for (token, response) in [
+        ("json-401", ResponseTemplate::new(401)),
+        ("json-403", json_403),
+        ("server-error", ResponseTemplate::new(500)),
+        ("too-large", ResponseTemplate::new(431)),
+    ] {
+        answers(&server, token, response).await;
+        skip(&api, BANK_CHECK_INTERVAL);
+        whoami_as(&api, token).await;
+        assert_eq!(calls(&server, token).await, 1, "{token}");
+        let check = api.check.as_ref().unwrap();
+        assert_eq!(check.state().paused(check.now_for_tests()), None, "{token}");
+    }
+    // Nor does a network error.
+    let dead = Client::builder("x")
+        .base_url("http://127.0.0.1:9")
+        .retry(monobank_core::RetryPolicy::none())
+        .build()
+        .unwrap();
+    let api = api_with(
+        RelayApi::new(INGRESS)
+            .account_token_check(dead)
+            .account_client_id(ClientId::from("c1")),
+        None,
+        &TestClock::new(),
+    );
+    assert_eq!(whoami_as(&api, "t").await.status, 503);
+    let check = api.check.as_ref().unwrap();
+    assert_eq!(check.state().paused(check.now_for_tests()), None);
+}
+
 /// A rate limiter that never lets a call through.
 struct Closed;
 
@@ -2053,7 +2211,7 @@ async fn a_bank_timeout_and_a_missing_client_id_give_503() {
     api.check
         .as_mut()
         .unwrap()
-        .set_timeout(Duration::from_millis(300));
+        .set_timeout(Duration::from_secs(1));
     answers(
         &server,
         "slow",

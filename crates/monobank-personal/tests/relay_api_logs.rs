@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use http::{HeaderMap, Method};
 use monobank_personal::webhook::Receiver;
-use monobank_personal::webhook::relay::{KeyRequest, RelayApi};
+use monobank_personal::webhook::relay::{KeyRequest, RelayApi, Source};
 use monobank_personal::{Client, ClientId, RetryPolicy, Secret};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -76,6 +76,8 @@ const BLOCKED: &str = "BLOCKED-TOKEN-SECRET";
 const REFUSED: &str = "REFUSED-TOKEN-SECRET";
 const KEY_NAME: &str = "KEY-NAME-SECRET";
 const BODY_VALUE: &str = "BODY-VALUE-SECRET";
+const OWNER: &str = "OWNER-TOKEN-SECRET";
+const OWNER_DOWN: &str = "OWNER-DOWN-TOKEN-SECRET";
 const NO_ADDRESS: &str = "without the client's address";
 
 fn headers(token: &str) -> HeaderMap {
@@ -182,7 +184,47 @@ async fn nothing_private_in_logs_and_a_missing_address_is_said_once() {
         403
     );
 
+    // With a bank source the account's clientId is the owner's, read on a task of its
+    // own: once read, once failing (and logged).
+    answer(
+        OWNER,
+        ResponseTemplate::new(200).set_body_string(r#"{"clientId":"c1","name":"N"}"#),
+    )
+    .mount(&bank)
+    .await;
+    answer(OWNER_DOWN, ResponseTemplate::new(500))
+        .mount(&bank)
+        .await;
+    for (owner, want) in [(OWNER, 200), (OWNER_DOWN, 503)] {
+        let client = |token: &str| {
+            Client::builder(token)
+                .base_url(bank.uri())
+                .retry(RetryPolicy::none())
+                .build()
+                .unwrap()
+        };
+        let with_owner = Receiver::builder()
+            .source(Source::Bank(client(owner)))
+            .relay_api(
+                RelayApi::new("https://relay.example/hook/INGRESS-PATH-SECRET")
+                    .account_token_check(client("CHECK-CLIENT-TOKEN-SECRET")),
+            )
+            .build()
+            .unwrap();
+        assert_eq!(
+            call(&with_owner, Method::GET, "/relay/v1/whoami", ACCOUNT, "").await,
+            want,
+            "{owner}"
+        );
+    }
+
     let lines = capture.lines.lock().unwrap().clone();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("owner's clientId could not be read")),
+        "the failed owner read is logged: {lines:#?}"
+    );
     assert!(
         lines.iter().any(|l| l.contains("could not check")),
         "the blocked check is logged: {lines:#?}"
@@ -193,6 +235,8 @@ async fn nothing_private_in_logs_and_a_missing_address_is_said_once() {
             ACCOUNT,
             BLOCKED,
             REFUSED,
+            OWNER,
+            OWNER_DOWN,
             KEY_NAME,
             BODY_VALUE,
             "INGRESS-PATH-SECRET",

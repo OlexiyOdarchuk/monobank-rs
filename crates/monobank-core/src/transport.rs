@@ -124,6 +124,7 @@ impl Transport {
     /// limiter: for a call the SDK limits on its own and that must not spend the
     /// user's budget or wait in the user's queue (the personal relay's check of an
     /// account token).
+    #[doc(hidden)]
     #[must_use]
     pub fn without_rate_limiter(&self) -> Self {
         let inner = &*self.inner;
@@ -1101,6 +1102,19 @@ macro_rules! __reqwest_0_13_builder_method {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_without_the_rate_limiter_shares_the_pool() {
+        let t = Transport::builder("https://api.monobank.ua")
+            .rate_limiter(crate::IntervalLimiter::new(Duration::from_secs(1)))
+            .build()
+            .unwrap();
+        let free = t.without_rate_limiter();
+        assert!(Arc::ptr_eq(&t.inner.http, &free.inner.http));
+        assert!(t.inner.limiter.is_some());
+        assert!(free.inner.limiter.is_none());
+        assert_eq!(free.inner.retry, t.inner.retry);
+    }
 
     fn guard(url: &str, allow: bool) -> Result<()> {
         ensure_secure_url(&parse_base_url(url)?, allow)

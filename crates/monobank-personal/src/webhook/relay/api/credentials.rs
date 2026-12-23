@@ -83,6 +83,10 @@ impl IpNet {
     /// are compared in their IPv4 form; the error says what is wrong.
     pub(super) fn parse(text: &str) -> Result<Self, &'static str> {
         const NOT_AN_ADDRESS: &str = "is not an IP address or network";
+        const OVER_MAPPED: &str = "takes in more than the IPv4-mapped range ::ffff:0:0/96 or \
+             reaches past it: write IPv4 proxies as IPv4 networks (a mapped network needs a \
+             prefix of at least /96)";
+        const MAPPED: IpAddr = IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0, 0));
         let (addr, len) = match text.split_once('/') {
             Some((addr, len)) => (addr, Some(len)),
             None => (text, None),
@@ -101,13 +105,15 @@ impl IpNet {
             Some(_) => return Err(NOT_AN_ADDRESS),
         };
         let len = if mapped {
-            len.checked_sub(96).ok_or(
-                "is an IPv4-mapped network shorter than /96, which would reach past the \
-                 mapped range: write it as an IPv4 network",
-            )?
+            len.checked_sub(96).ok_or(OVER_MAPPED)?
         } else {
             len
         };
+        // An IPv6 network over the whole mapped range would seem to trust IPv4 peers,
+        // but peers are compared in their IPv4 form, so it would never match them.
+        if written.is_ipv6() && !mapped && len <= 96 && mask(MAPPED, len) == mask(addr, len) {
+            return Err(OVER_MAPPED);
+        }
         Ok(Self {
             addr: mask(addr, len),
             len,
@@ -452,6 +458,10 @@ pub(super) struct CheckState {
     cache: HashMap<Digest, Cached>,
     last_call: Option<Instant>,
     known: KnownTokens,
+    /// Until when no token may be checked with the bank: its edge is blocking the
+    /// relay's IP, and every call from there may lengthen the block (maintainer,
+    /// 2026-12-23).
+    paused_until: Option<Instant>,
 }
 
 impl CheckState {
@@ -469,10 +479,30 @@ impl CheckState {
         })
     }
 
+    /// How long the relay-wide pause after an edge block has left, if one is on.
+    pub(super) fn paused(&mut self, now: Instant) -> Option<Duration> {
+        let until = self.paused_until?;
+        if now >= until {
+            self.paused_until = None;
+            return None;
+        }
+        Some(until.saturating_duration_since(now))
+    }
+
+    /// Stops every bank call for `wait`. A later block answer (a call already in
+    /// flight) starts it again from its own wait, as Go does.
+    pub(super) fn pause(&mut self, wait: Duration, now: Instant) {
+        self.paused_until = Some(now + wait);
+    }
+
     /// Takes the relay's next bank call, or says how long until it may. A token the
     /// bank accepted lately needs no turn, so tokens nobody holds do not keep the owner
     /// waiting; how often the bank is asked about it is bounded by the answer kept.
+    /// During a pause nobody gets one.
     pub(super) fn reserve(&mut self, digest: &Digest, now: Instant) -> Duration {
+        if let Some(left) = self.paused(now) {
+            return left;
+        }
         if self.known.has(digest, now) {
             return Duration::ZERO;
         }
@@ -672,14 +702,12 @@ impl AccountCheck {
     /// wait.
     pub(super) async fn check(&self, token: &HeaderValue) -> (Outcome, Duration) {
         let digest = sha256(token.as_bytes());
-        let cached = lock(&self.state).cached(&digest, self.now());
-        if let Some(cached) = cached {
-            return cached;
+        if let Some(answer) = self.paused_or_cached(&digest) {
+            return answer;
         }
         let _turn = self.locks.turn(digest).await;
-        let cached = lock(&self.state).cached(&digest, self.now());
-        if let Some(cached) = cached {
-            return cached;
+        if let Some(answer) = self.paused_or_cached(&digest) {
+            return answer;
         }
         let Some(want) = self.account_id().await else {
             return (Outcome::Unavailable, BANK_CHECK_INTERVAL);
@@ -691,6 +719,17 @@ impl AccountCheck {
         let (outcome, wait) = self.ask(token, &want).await;
         lock(&self.state).store(digest, outcome, wait, self.now());
         (outcome, wait)
+    }
+
+    /// During an edge-block pause every token gets 503, even one with a kept answer, as
+    /// agreed for both SDKs; otherwise the kept answer, if any.
+    fn paused_or_cached(&self, digest: &Digest) -> Option<(Outcome, Duration)> {
+        let now = self.now();
+        let mut state = lock(&self.state);
+        if let Some(left) = state.paused(now) {
+            return Some((Outcome::Unavailable, left));
+        }
+        state.cached(digest, now)
     }
 
     /// The `clientId` a token must have: the configured one, or the owner's. `None` when
@@ -740,6 +779,9 @@ impl AccountCheck {
             Ok(Err(Error::Api(error))) => {
                 let (outcome, wait) =
                     status_outcome(error.status(), error.is_edge_block(), error.retry_after());
+                if error.is_edge_block() {
+                    lock(&self.state).pause(wait, self.now());
+                }
                 if outcome == Outcome::Unavailable {
                     tracing::warn!(
                         status = error.status().as_u16(),

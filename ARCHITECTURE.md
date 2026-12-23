@@ -1037,7 +1037,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   enough, and the app's budget and queue are not touched; maintainer, 2026-12-23) with
   the value as a raw `X-Token`, no retries, 5 s; only 401 and the bank's JSON 403
   refuse, its HTML 403 (an edge block, `ApiError::is_edge_block`) is an outage like a
-  5xx (maintainer, 2026-12-23); answers cached by
+  5xx and also pauses every bank check of the relay for its wait, restarted by a later
+  block answer, every account check answering 503 meanwhile (maintainer, 2026-12-23,
+  agreed with Go); answers cached by
   digest (accepted 10 min, refused 1 min, a bank failure for its wait of max(`Retry-After`,
   5 s), at most 5 min: `503 BANK_UNAVAILABLE`); one check per token at a time, one bank
   call per 5 s for the relay except for tokens accepted within 24 h (at most 1024, in

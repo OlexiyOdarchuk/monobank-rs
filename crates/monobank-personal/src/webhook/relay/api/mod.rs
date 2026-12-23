@@ -146,6 +146,9 @@ impl RelayApi {
     /// monobank's edge blocking the relay's IP), the request gets 503
     /// `BANK_UNAVAILABLE` with `Retry-After`, and the relay does not ask about that
     /// token again for as long as the bank's `Retry-After` says, from 5 s to 5 minutes.
+    /// After the edge's block the relay asks about no token at all for that long, since
+    /// every call from the blocked IP may lengthen the block: meanwhile every account
+    /// token, one accepted earlier too, gets 503 at once.
     ///
     /// These calls skip `client`'s [rate limiter](crate::ClientBuilder::rate_limiter):
     /// the relay limits them itself, so they neither spend your app's budget nor wait in
@@ -691,6 +694,8 @@ impl Api {
             [only] if only.is_empty() => return Err(unauthorized()),
             _ => {}
         }
+        // Relaxed: the flag publishes nothing else, and `swap` is atomic, so exactly one
+        // request sees `false` and logs.
         if peer.is_none() && !self.no_address_reported.swap(true, Ordering::Relaxed) {
             // Once: it is a setup mistake, not something a client does.
             tracing::warn!(
