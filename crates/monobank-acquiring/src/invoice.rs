@@ -14,10 +14,10 @@ use monobank_core::{ApiRequest, Result, RetryClass, Secret};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{Client, require_id, require_positive};
+use crate::client::{Client, require_id, require_no_verification, require_positive};
 use crate::common::{
     CardToken, Decimal, Email, EmployeeId, InitiationKind, InvoiceId, MaskedPan, PaymentType, Rrn,
-    SaveCardData, SubmerchantCode, WalletId, null_as_default,
+    SaveCardData, SplitReceiverId, SubmerchantCode, WalletId, null_as_default,
 };
 use crate::order::{FiscalItem, MerchantPaymInfo};
 use crate::qr::QrId;
@@ -856,6 +856,8 @@ impl DirectPaymentRequest {
     }
 
     /// Debit (the default) or hold (`paymentType`).
+    /// [`payment_direct`](Client::payment_direct) refuses
+    /// [`PaymentType::Verification`].
     pub fn payment_type(mut self, payment_type: PaymentType) -> Self {
         self.payment_type = Some(payment_type);
         self
@@ -1418,6 +1420,12 @@ pub struct FiscalCheck {
     pub file: Option<String>,
     /// The register service that made it (`fiscalizationSource`).
     pub fiscalization_source: FiscalizationSource,
+    /// The split receiver whose register issued the check (`splitReceiverId`). Returned
+    /// only for checks of split-terminal (MX) invoices; such an invoice can have several
+    /// checks (a sale and a refund from different receivers, possibly with different
+    /// providers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_receiver_id: Option<SplitReceiverId>,
 }
 
 impl std::fmt::Debug for FiscalCheck {
@@ -1430,6 +1438,7 @@ impl std::fmt::Debug for FiscalCheck {
             .field("tax_url", &origin_opt(self.tax_url.as_ref()))
             .field("file", &self.file.as_ref().map(|file| Len(file.len())))
             .field("fiscalization_source", &self.fiscalization_source)
+            .field("split_receiver_id", &self.split_receiver_id)
             .finish()
     }
 }
@@ -1648,7 +1657,8 @@ impl Client {
     ///   `INVALID_MERCHANT_PAYM_INFO`; 403 `FORBIDDEN`; 429 `TMR`; 500
     ///   `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is 0 or
-    ///   less, the token cannot be sent, or the client is in test mode and the basket
+    ///   less, the payment type is `verification` (the bank takes `debit` and `hold`
+    ///   here), the token cannot be sent, or the client is in test mode and the basket
     ///   has a split receiver; nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the card may have
     ///   been charged.
@@ -1659,6 +1669,8 @@ impl Client {
     #[doc(alias = "/api/merchant/invoice/payment-direct")]
     pub async fn payment_direct(&self, request: &DirectPaymentRequest) -> Result<PaymentResult> {
         self.guard_split_lines("payment_direct", request.merchant_paym_info.as_ref())?;
+        // Before the amount: a verification has none, and the type is what is wrong.
+        require_no_verification(request.payment_type.as_ref())?;
         require_positive(request.amount.minor(), "the amount must be positive")?;
         let body = DirectPaymentBody {
             amount: request.amount.minor(),
@@ -1767,6 +1779,11 @@ impl Client {
 
     /// The fiscal checks of an invoice and where each is (a sale, and a return after a
     /// refund).
+    ///
+    /// For an invoice of a split terminal (MX) the answer holds the checks of every split
+    /// receiver that has a register connected, in the order they were made, and each
+    /// check names its receiver in
+    /// [`split_receiver_id`](FiscalCheck::split_receiver_id).
     ///
     /// `GET /api/merchant/invoice/fiscal-checks?invoiceId=...`.
     /// [Official docs](https://monobank.ua/api-docs/acquiring/extras/prro/get--api--merchant--invoice--fiscal-checks).

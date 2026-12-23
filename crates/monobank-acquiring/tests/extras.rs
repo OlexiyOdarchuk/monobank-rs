@@ -375,7 +375,7 @@ async fn t2p_terminals_and_payment_status() {
         [("externalPaymentId".into(), "ext-42".into())]
     );
     assert_eq!(terminals[0].terminal, "T1A");
-    assert_eq!(payment.status, T2pStatus::Success);
+    assert_eq!(payment.status, Some(T2pStatus::Success));
     assert_eq!(payment.payment_type, Some(T2pPaymentType::Purchase));
     assert_eq!(payment.amount(), Some(Money::new(4200, Currency::UAH)));
     assert!(!format!("{payment:?}").contains("414141"));
@@ -398,7 +398,7 @@ async fn t2p_failure_decodes_with_most_fields_missing() {
         .await
         .unwrap();
 
-    assert_eq!(payment.status, T2pStatus::Rejected);
+    assert_eq!(payment.status, Some(T2pStatus::Rejected));
     assert_eq!(payment.amount(), None);
     assert_eq!(payment.error_message.as_deref(), Some("declined"));
 }
@@ -512,4 +512,25 @@ async fn a_subscription_whose_card_failed_decodes() {
     assert_eq!(wallet.card_token, None);
     assert_eq!(wallet.status, WalletStatus::Failed);
     assert_eq!(wallet.failure_description.as_deref(), Some("declined"));
+}
+
+#[tokio::test]
+async fn t2p_status_decodes_without_a_status() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "GET",
+        "/api/merchant/t2p/terminal/payment/external/status",
+        200,
+        r#"{"externalPaymentId":"ext-1","amount":4200,"ccy":"UAH"}"#,
+    )
+    .await;
+
+    let payment = client
+        .t2p_payment_status(&ExternalPaymentId::new("ext-1"))
+        .await
+        .unwrap();
+
+    assert_eq!(payment.status, None);
+    assert_eq!(payment.amount(), Some(Money::new(4200, Currency::UAH)));
 }

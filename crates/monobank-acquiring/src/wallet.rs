@@ -11,7 +11,7 @@ use monobank_core::{ApiRequest, Result, Secret};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{Client, require_id, require_positive};
+use crate::client::{Client, require_id, require_no_verification, require_positive};
 use crate::common::{CardToken, InitiationKind, MaskedPan, PaymentType, WalletId};
 use crate::invoice::PaymentResult;
 use crate::order::MerchantPaymInfo;
@@ -152,6 +152,8 @@ impl WalletPaymentRequest {
     }
 
     /// Debit (the default) or hold (`paymentType`).
+    /// [`wallet_payment`](Client::wallet_payment) refuses
+    /// [`PaymentType::Verification`].
     pub fn payment_type(mut self, payment_type: PaymentType) -> Self {
         self.payment_type = Some(payment_type);
         self
@@ -257,7 +259,8 @@ impl Client {
     ///   `EXTERNAL_ERROR` (Google Pay could not be decrypted); 403 `FORBIDDEN`; 429
     ///   `TMR`; 500 `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token is blank,
-    ///   the amount is 0 or less, or the client is in test mode and the basket has a
+    ///   the amount is 0 or less, the payment type is `verification` (the bank takes
+    ///   `debit` and `hold` here), or the client is in test mode and the basket has a
     ///   split receiver; nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the card may have
     ///   been charged.
@@ -268,6 +271,8 @@ impl Client {
     #[doc(alias = "/api/merchant/wallet/payment")]
     pub async fn wallet_payment(&self, request: &WalletPaymentRequest) -> Result<PaymentResult> {
         self.guard_split_lines("wallet_payment", request.merchant_paym_info.as_ref())?;
+        // Before the amount: a verification has none, and the type is what is wrong.
+        require_no_verification(request.payment_type.as_ref())?;
         require_positive(request.amount.minor(), "the amount must be positive")?;
         let (mut card_token, mut g_token, mut a_token) = (None, None, None);
         match &request.source {

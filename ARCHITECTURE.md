@@ -1275,6 +1275,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   2026-12-23, the owner may overrule), basket
   builder with sum checks, statement reconciliation, subscription health
   classification.
+  `payment_direct` and `wallet_payment` refuse `paymentType: verification` before sending:
+  spec `v2412` gives `debit` and `hold` there (#198).
   Webhook receiver (`monobank_acquiring::webhook`, #11): `WebhookKey` reads the
   `/api/merchant/pubkey` key (base64 of a PEM SPKI, P-256 only; a key the SDK cannot
   read is `Error::Decode` of that call); `verify` takes base64 DER only, as the portal's

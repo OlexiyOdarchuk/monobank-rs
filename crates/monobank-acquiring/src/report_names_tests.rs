@@ -31,6 +31,7 @@ fn every_field_name_the_models_read_is_in_the_report_vocabulary() {
         crate::merchant::MerchantDetails,
         crate::merchant::MerchantPubKey,
         crate::merchant::StatementRefund,
+        crate::merchant::StatementSplit,
         crate::merchant::StatementItem,
         crate::merchant::Submerchant,
         crate::merchant::Employee,

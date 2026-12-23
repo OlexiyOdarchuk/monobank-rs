@@ -15,7 +15,7 @@ use monobank_acquiring::qr::{QrAmountType, QrId, ShortQrId};
 use monobank_acquiring::wallet::{WalletPaymentRequest, WalletPaymentSource};
 use monobank_acquiring::{
     CardToken, Currency, EmployeeId, Error, InitiationKind, InvoiceId, Money, PaymentType,
-    RetryPolicy, Secret, SubmerchantCode, WalletId,
+    RetryPolicy, Secret, SplitReceiverId, SubmerchantCode, WalletId,
 };
 use serde_json::json;
 use support::{assert_call, body, mount, nothing_sent, only_request, query, setup, setup_with};
@@ -384,4 +384,45 @@ async fn statement_reads_any_metadata_without_failing() {
     assert_eq!(items[0].metadata.get("nested"), Some(&json!({"k": [1, 2]})));
     assert!(items[1].metadata.is_empty());
     assert!(items[2].metadata.is_empty());
+}
+
+#[tokio::test]
+async fn statement_decodes_the_agent_fee_and_the_split_receivers() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "GET",
+        "/api/merchant/statement",
+        200,
+        r#"{"list":[{"invoiceId":"a","status":"success","date":"2026-12-16T10:00:00Z",
+            "amount":4200,"profitAmount":4100,"agentFee":500,"ccy":980,
+            "splitReceiverList":[
+                {"splitReceiverId":"a1b2c3d4","amount":4200,"profit":4100,"agentFee":500},
+                {"splitReceiverId":"sr_2","amount":100,"profit":90}]},
+            {"invoiceId":"b","status":"success","date":"2026-12-16T10:00:00Z","amount":1,
+             "ccy":980,"splitReceiverList":null}]}"#,
+    )
+    .await;
+
+    let items = client
+        .statement(&StatementQuery::since(at(1_672_531_200)))
+        .await
+        .unwrap();
+
+    assert_eq!(items[0].agent_fee, Some(500));
+    assert_eq!(items[0].agent_fee(), Some(Money::new(500, Currency::UAH)));
+    let parts = &items[0].split_receiver_list;
+    assert_eq!(parts.len(), 2);
+    assert_eq!(
+        parts[0].split_receiver_id,
+        Some(SplitReceiverId::new("a1b2c3d4"))
+    );
+    assert_eq!(
+        (parts[0].amount, parts[0].profit, parts[0].agent_fee),
+        (Some(4200), Some(4100), Some(500))
+    );
+    assert_eq!(parts[1].agent_fee, None);
+    assert_eq!(items[1].agent_fee, None);
+    assert_eq!(items[1].agent_fee(), None);
+    assert!(items[1].split_receiver_list.is_empty());
 }

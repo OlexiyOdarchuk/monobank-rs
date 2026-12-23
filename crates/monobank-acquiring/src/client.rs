@@ -1,5 +1,6 @@
 //! The acquiring client and how its calls are sent.
 
+use crate::common::PaymentType;
 use std::fmt;
 use std::sync::Arc;
 
@@ -317,6 +318,16 @@ pub(crate) fn require_positive(amount: i64, what: &'static str) -> Result<()> {
         Ok(())
     } else {
         Err(InvalidRequest::new(what).into())
+    }
+}
+
+/// Refuses `verification` where the spec's `paymentType` is `debit` or `hold` only:
+/// the calls that pay with card data or a saved card.
+pub(crate) fn require_no_verification(payment_type: Option<&PaymentType>) -> Result<()> {
+    if payment_type.is_some_and(|kind| kind.as_str() == PaymentType::Verification.as_str()) {
+        Err(InvalidRequest::new("paymentType here is debit or hold, not verification").into())
+    } else {
+        Ok(())
     }
 }
 

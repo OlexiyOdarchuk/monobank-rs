@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::Client;
 use crate::common::{
-    EmployeeId, Iban, InvoiceId, ListBody, MaskedPan, Rrn, SubmerchantCode, null_as_default,
+    EmployeeId, Iban, InvoiceId, ListBody, MaskedPan, Rrn, SplitReceiverId, SubmerchantCode,
+    null_as_default,
 };
 use crate::invoice::InvoiceStatus;
 use crate::qr::ShortQrId;
@@ -52,7 +53,7 @@ pub struct MerchantDetails {
 /// (issue #11), not of this call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
-#[doc(alias = "MerchantPubKeyResponse")]
+#[doc(alias = "PubkeyResponse")]
 pub struct MerchantPubKey {
     /// The key: base64 of a PEM document (`key`).
     pub key: String,
@@ -145,6 +146,28 @@ impl StatementRefund {
     }
 }
 
+/// A receiver's part of a split payment (`splitReceiverList[]` of a [`StatementItem`]),
+/// as the spec `v2412` describes it. Amounts are in minor units of the operation's
+/// currency.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct StatementSplit {
+    /// The receiver (`splitReceiverId`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_receiver_id: Option<SplitReceiverId>,
+    /// The part of the payment that goes to the receiver (`amount`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<i64>,
+    /// What the receiver gets after settlement (`profit`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profit: Option<i64>,
+    /// The agent's commission on this part, when the invoice was created with
+    /// `agentFeePercent` (`agentFee`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_fee: Option<i64>,
+}
+
 /// An operation of the statement, from [`Client::statement`].
 ///
 /// `Debug` hides the card mask, the free text of `reference` and `destination`, which
@@ -171,6 +194,13 @@ pub struct StatementItem {
     /// What the merchant gets after settlement, in minor units (`profitAmount`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profit_amount: Option<i64>,
+    /// The agent's commission in minor units, when the invoice was created with
+    /// `agentFeePercent` (`agentFee`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_fee: Option<i64>,
+    /// The receivers of a split payment (`splitReceiverList`).
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub split_receiver_list: Vec<StatementSplit>,
     /// The currency (`ccy`).
     pub ccy: Currency,
     /// The authorization code (`approvalCode`).
@@ -211,6 +241,8 @@ impl fmt::Debug for StatementItem {
             .field("payment_scheme", &self.payment_scheme)
             .field("amount", &self.amount)
             .field("profit_amount", &self.profit_amount)
+            .field("agent_fee", &self.agent_fee)
+            .field("split_receiver_list", &self.split_receiver_list)
             .field("ccy", &self.ccy)
             .field("approval_code", &self.approval_code)
             .field("rrn", &self.rrn)
@@ -237,6 +269,12 @@ impl StatementItem {
     #[must_use]
     pub fn profit_amount(&self) -> Option<Money> {
         Some(Money::new(self.profit_amount?, self.ccy))
+    }
+
+    /// The agent's commission as [`Money`].
+    #[must_use]
+    pub fn agent_fee(&self) -> Option<Money> {
+        Some(Money::new(self.agent_fee?, self.ccy))
     }
 }
 
