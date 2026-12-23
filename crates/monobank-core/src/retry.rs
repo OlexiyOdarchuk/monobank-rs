@@ -148,9 +148,10 @@ impl RetryPolicy {
     }
 
     /// The decision after attempt number `attempt` (from 1) failed with a temporary
-    /// error (see [`ApiRequest::should_retry`](crate::ApiRequest::should_retry) and
-    /// [`TransportError::is_retryable`](crate::TransportError::is_retryable)): how long
-    /// to wait before the next attempt, or `None` to give up and return that error.
+    /// error (an API error that
+    /// [`ApiRequest::should_retry`](crate::ApiRequest::should_retry) accepts, or a
+    /// transport failure the SDK's front-end judged safe to repeat): how long to wait
+    /// before the next attempt, or `None` to give up and return that error.
     ///
     /// It gives up when the attempts are used up, or when the bank asked (`hint`, from
     /// [`ApiError::retry_after`](crate::ApiError::retry_after)) for a longer wait than

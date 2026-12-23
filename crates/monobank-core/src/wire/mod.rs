@@ -58,6 +58,24 @@ impl Method {
     }
 }
 
+impl AsRef<str> for Method {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq<str> for Method {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for Method {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
 impl fmt::Display for Method {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
@@ -79,13 +97,17 @@ impl fmt::Debug for Method {
 pub struct StatusCode(u16);
 
 impl StatusCode {
-    /// The status `code`, if it has three digits (100 to 999).
-    #[must_use]
-    pub const fn from_u16(code: u16) -> Option<Self> {
-        if code >= 100 && code <= 999 {
-            Some(Self(code))
+    /// The status `code`, if it has three digits (100 to 999), as
+    /// `http::StatusCode::from_u16`.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidRequest`] for a number outside 100 to 999.
+    pub fn from_u16(code: u16) -> core::result::Result<Self, InvalidRequest> {
+        if (100..=999).contains(&code) {
+            Ok(Self(code))
         } else {
-            None
+            Err(InvalidRequest::new("an HTTP status has three digits, 100 to 999"))
         }
     }
 
@@ -93,6 +115,16 @@ impl StatusCode {
     #[must_use]
     pub const fn as_u16(self) -> u16 {
         self.0
+    }
+
+    /// The number as text: `"404"`.
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        let start = usize::from(self.0.saturating_sub(100)) * 3;
+        STATUS_DIGITS
+            .get(start..start + 3)
+            .and_then(|digits| core::str::from_utf8(digits).ok())
+            .unwrap_or("")
     }
 
     /// 1xx.
@@ -123,6 +155,38 @@ impl StatusCode {
     #[must_use]
     pub const fn is_server_error(self) -> bool {
         self.0 >= 500 && self.0 < 600
+    }
+}
+
+/// "100101102...999": the text of every status, three bytes each, for `as_str`.
+static STATUS_DIGITS: [u8; 2700] = {
+    let mut table = [0u8; 2700];
+    let mut code: usize = 100;
+    while code < 1000 {
+        let at = (code - 100) * 3;
+        // Each is a single decimal digit, so the casts cannot truncate.
+        #[allow(clippy::cast_possible_truncation, clippy::indexing_slicing)]
+        {
+            table[at] = b'0' + (code / 100) as u8;
+            table[at + 1] = b'0' + (code / 10 % 10) as u8;
+            table[at + 2] = b'0' + (code % 10) as u8;
+        }
+        code += 1;
+    }
+    table
+};
+
+impl TryFrom<u16> for StatusCode {
+    type Error = InvalidRequest;
+
+    fn try_from(code: u16) -> core::result::Result<Self, InvalidRequest> {
+        Self::from_u16(code)
+    }
+}
+
+impl From<StatusCode> for u16 {
+    fn from(status: StatusCode) -> Self {
+        status.0
     }
 }
 
@@ -282,7 +346,9 @@ impl AsRef<str> for HeaderName {
 /// The value of a header: bytes that are visible ASCII, space, tab or above 127
 /// (RFC 9110 `field-value`). A value marked [sensitive](Self::set_sensitive) (a token,
 /// a signature) is left out of `Debug`.
-#[derive(Clone, PartialEq, Eq, Hash)]
+///
+/// Equality and hashing look at the bytes only, not at the flag, as in `http`.
+#[derive(Clone)]
 pub struct HeaderValue {
     bytes: Cow<'static, [u8]>,
     sensitive: bool,
@@ -350,6 +416,20 @@ impl HeaderValue {
     #[must_use]
     pub fn is_sensitive(&self) -> bool {
         self.sensitive
+    }
+}
+
+impl PartialEq for HeaderValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes == other.bytes
+    }
+}
+
+impl Eq for HeaderValue {}
+
+impl core::hash::Hash for HeaderValue {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.bytes.hash(state);
     }
 }
 
@@ -487,11 +567,10 @@ impl Headers {
     }
 
     /// Every value of `name`, in order.
-    pub fn get_all(&self, name: impl AsRef<str>) -> impl Iterator<Item = &HeaderValue> {
-        let name = String::from(name.as_ref());
+    pub fn get_all<N: AsRef<str>>(&self, name: N) -> impl Iterator<Item = &HeaderValue> {
         self.entries
             .iter()
-            .filter(move |(n, _)| n.eq_ignore_ascii_case(&name))
+            .filter(move |(n, _)| n.eq_ignore_ascii_case(name.as_ref()))
             .map(|(_, v)| v)
     }
 
@@ -542,7 +621,9 @@ impl Headers {
         self.entries.is_empty()
     }
 
-    /// Whether every header put in was accepted.
+    /// Whether every header put in was accepted. A refused one is remembered for
+    /// good, also after another value for the same name is accepted: the code that set
+    /// it had a bug, and the request is not sent.
     ///
     /// # Errors
     ///

@@ -311,7 +311,8 @@ Decided (maintainer, 2026-12-17; `plans/embedded-and-blocking.md`, section 2), b
   code minus its last line; `?` in it reaches the caller of both forms before anything is
   sent. The blocking arm comes with #163.
 - Retry decisions are pure and shared: `ApiRequest::should_retry(&ApiError)` (replay-safe,
-  429/500/502/503/504, not an edge block), `TransportError::is_retryable`, and
+  429/500/502/503/504, not an edge block), `TransportError::is_retryable` (hidden: the
+  front-ends' own rule for transport failures, free to change), and
   `RetryPolicy::next_delay(attempt, hint, random)`; the async loop only sleeps.
   `IntervalLimiter`'s slot decision takes `now` (`reserve_at`); its clock is tokio's with
   `tokio`, else the standard library's.

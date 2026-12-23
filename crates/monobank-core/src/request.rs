@@ -3,6 +3,7 @@
 use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt;
 
 use crate::error::{ApiError, Error, MAX_ERROR_READ, ResponseTooLarge, Result};
 use crate::id::IdempotencyKey;
@@ -21,6 +22,7 @@ const IDEMPOTENCY_KEY: HeaderName = HeaderName::from_static("idempotency-key");
 
 /// Whether a request may be sent again after a temporary failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RetryClass {
     /// Repeating it cannot do the work twice: a read, or an endpoint the API crate
     /// knows to be idempotent (say why next to it).
@@ -68,7 +70,7 @@ pub enum RetryClass {
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 #[must_use]
 pub struct ApiRequest {
     pub(crate) method: Method,
@@ -85,6 +87,26 @@ pub struct ApiRequest {
     pub(crate) expect: Cow<'static, [StatusCode]>,
     pub(crate) limiter_key: Option<String>,
     pub(crate) max_body: Option<usize>,
+}
+
+impl fmt::Debug for ApiRequest {
+    /// The call (method and path template), the names of the query parameters and
+    /// headers, the size of the body. No path, query or header values, no body, no
+    /// rate-limit key: they hold account ids, IBANs, IP addresses and card data.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let query: Vec<&str> = self.query.iter().map(|(name, _)| *name).collect();
+        let headers: Vec<&str> = self.headers.iter().map(|(name, _)| name).collect();
+        f.debug_struct("ApiRequest")
+            .field("method", &self.method)
+            .field("route", &self.route)
+            .field("query", &query)
+            .field("headers", &headers)
+            .field("body_len", &self.body.as_ref().map_or(0, Vec::len))
+            .field("retry", &self.retry)
+            .field("expect", &self.expect)
+            .field("max_body", &self.max_body)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ApiRequest {
@@ -631,6 +653,41 @@ mod tests {
         assert!(ApiRequest::get("/").try_header("a b", "1").is_err());
         let bad = ApiRequest::get("/").header("x-a", String::from("a\nb"));
         assert!(bad.headers().check().is_err());
+    }
+
+    #[test]
+    fn debug_leaves_out_values_and_the_body() {
+        let req = ApiRequest::post("/personal/statement/{account}")
+            .param("account", "acc-SECRET-1")
+            .query("iban", "UA213223130000026007233566001")
+            .limiter_key("acc-SECRET-2")
+            .header("x-request-id", "app-SECRET-4")
+            .header("x-token", {
+                let mut v = HeaderValue::from_str("tok-SECRET-3").unwrap();
+                v.set_sensitive(true);
+                v
+            })
+            .json(&serde_json::json!({"pan": "4111111111111111", "cvv": "123"}))
+            .unwrap();
+        let debug = format!("{req:?}");
+        for secret in [
+            "acc-SECRET-1",
+            "UA2132",
+            "acc-SECRET-2",
+            "tok-SECRET-3",
+            "4111111111111111",
+            "cvv",
+            "app-SECRET-4",
+        ] {
+            assert!(!debug.contains(secret), "{secret} in {debug}");
+        }
+        // What it does show: the call, the names, the size of the body
+        // (`{"cvv":"123","pan":"4111111111111111"}` is 38 bytes).
+        for shown in ["POST", "/personal/statement/{account}", "iban", "x-request-id", "body_len: 38"] {
+            assert!(debug.contains(shown), "{shown} not in {debug}");
+        }
+        let alt = format!("{req:#?}");
+        assert!(!alt.contains("4111111111111111") && !alt.contains("acc-SECRET"), "{alt}");
     }
 
     #[test]

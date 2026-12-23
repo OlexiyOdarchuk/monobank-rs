@@ -34,11 +34,50 @@ fn methods_print_their_wire_names() {
 
 #[test]
 fn status_codes_are_three_digits() {
-    assert_eq!(StatusCode::from_u16(99), None);
-    assert_eq!(StatusCode::from_u16(100), Some(StatusCode::CONTINUE));
-    assert_eq!(StatusCode::from_u16(999).map(StatusCode::as_u16), Some(999));
-    assert_eq!(StatusCode::from_u16(1000), None);
-    assert_eq!(StatusCode::from_u16(0), None);
+    // As `http::StatusCode::from_u16`: a `Result`, 100 to 999.
+    assert!(StatusCode::from_u16(99).is_err());
+    assert_eq!(StatusCode::from_u16(100).ok(), Some(StatusCode::CONTINUE));
+    assert_eq!(StatusCode::from_u16(999).map(StatusCode::as_u16).ok(), Some(999));
+    assert!(StatusCode::from_u16(1000).is_err());
+    assert!(StatusCode::from_u16(0).is_err());
+    assert_eq!(StatusCode::try_from(404u16).ok(), Some(StatusCode::NOT_FOUND));
+    assert!(StatusCode::try_from(42u16).is_err());
+    assert_eq!(u16::from(StatusCode::CREATED), 201);
+}
+
+#[test]
+fn status_as_str_is_the_three_digits() {
+    assert_eq!(StatusCode::OK.as_str(), "200");
+    assert_eq!(StatusCode::CONTINUE.as_str(), "100");
+    assert_eq!(StatusCode::from_u16(999).unwrap().as_str(), "999");
+    for code in 100u16..1000 {
+        assert_eq!(StatusCode::from_u16(code).unwrap().as_str(), code.to_string());
+    }
+}
+
+#[test]
+fn methods_compare_with_text() {
+    assert_eq!(Method::GET, "GET");
+    assert_eq!(Method::POST, *"POST");
+    assert_ne!(Method::GET, "get");
+    let name: &str = Method::DELETE.as_ref();
+    assert_eq!(name, "DELETE");
+}
+
+#[test]
+fn sensitivity_does_not_change_equality() {
+    // As in `http`: the flag is about logging, not about the value.
+    let plain = HeaderValue::from_static("t");
+    let mut secret = HeaderValue::from_static("t");
+    secret.set_sensitive(true);
+    assert_eq!(plain, secret);
+    let hash = |v: &HeaderValue| {
+        use core::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        v.hash(&mut h);
+        h.finish()
+    };
+    assert_eq!(hash(&plain), hash(&secret));
 }
 
 #[test]
