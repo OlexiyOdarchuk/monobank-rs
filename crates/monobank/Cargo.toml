@@ -73,6 +73,12 @@ name = "statements"
 required-features = ["personal"]
 
 [[example]]
+name = "statement_csv"
+required-features = ["personal"]
+# Its CSV writing has tests: `cargo test` runs them.
+test = true
+
+[[example]]
 name = "jar_payments"
 required-features = ["personal"]
 # Its order logic has tests: `cargo test` runs them.
