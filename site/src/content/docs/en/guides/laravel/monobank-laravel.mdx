@@ -1,0 +1,267 @@
+---
+title: "monobank in Laravel for Rust: clients from .env, webhooks as events"
+description: "Use the monobank APIs in a Laravel for Rust app with monobank-laravel: one service provider, clients from .env, the bank's webhooks as listeners, startup checks and error statuses."
+sidebar:
+  order: 1
+  label: "monobank in Laravel for Rust"
+counterpart: guides/laravel/monobank-laravel
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** use monobank in an app built on [Laravel for Rust](https://laravel.com/rust/docs):
+get the clients from `.env`, receive the bank's webhooks as events, and have the app refuse to
+start when the setup is wrong. The `monobank-laravel` package does all three with one service
+provider. It is unofficial and part of monobank-rs. The facts below were checked with
+`laravel-rust` 0.4.0 (Rust 1.99).
+
+## Install
+
+```toml
+[dependencies]
+monobank-laravel = { version = "0.4", features = ["personal", "acquiring"] }
+```
+
+No API is on by default: list the ones the app uses. Each gives the client and, where the
+bank sends webhooks, the route:
+
+| Feature | Gives |
+|---|---|
+| `personal` | `monobank::personal::Client`, the personal webhook route, the `monobank:webhook` command |
+| `acquiring` | `monobank::acquiring::Client`, the acquiring webhook route |
+| `installment` | `monobank::installment::Client`, the installment callback route |
+| `business` | `monobank::business::Client` (no webhook route yet) |
+| `corporate` | `monobank::corporate::Client` |
+| `openbanking` | `monobank::openbanking::Client` |
+| `rustls` (the only default), `native-tls` | The TLS library of the clients, as in `monobank` |
+
+The package's version follows `laravel-rust`'s minor: `monobank-laravel` 0.4.x works with
+`laravel-rust` 0.4. Each 0.x minor of the framework may break the package, so a new minor of
+`laravel-rust` is a new minor here.
+
+## Wire it up
+
+Two lines in `configure`, in `src/app.rs`: the provider, and the webhook routes of every API
+whose feature is on. The third part, the error status, is optional (see [Errors](#errors)).
+
+<Example example="monobank-laravel/guide#app" />
+
+The provider reads its settings from `MONOBANK_*` variables, registers each client as a
+singleton and checks the setup when the app starts (see [Startup checks](#startup-checks)).
+
+The routes go in `routing.routes(..)`, outside the `web` and `api` groups. In `web`, the CSRF
+check answers the bank 403, because the bank's POST is cross-site and carries no token. `api`
+runs your own API middleware, and an auth check there would answer the bank 401. Each API also
+has its own function, such as `monobank_laravel::webhook::acquiring_routes`.
+
+## The variables
+
+One variable per credential, only for the APIs you use:
+
+| API | Variables | Client |
+|---|---|---|
+| personal | `MONOBANK_PERSONAL_TOKEN` | `monobank::personal::Client` |
+| acquiring | `MONOBANK_ACQUIRING_TOKEN` | `monobank::acquiring::Client` |
+| acquiring, test token | `MONOBANK_ACQUIRING_TEST_TOKEN` | `monobank::acquiring::Client` in `Mode::Test` |
+| corp-api | `MONOBANK_BUSINESS_TOKEN` | `monobank::business::Client` |
+| Покупка частинами (installments) | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `monobank::installment::Client` |
+| corporate (providers) | `MONOBANK_CORPORATE_KEY_FILE` | `monobank::corporate::Client` |
+| Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, optional `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
+| webhook addresses | `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`, `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET` | the secret last segment of the routes, see [Webhooks](#webhooks) |
+
+- No variable falls back to another. `MONOBANK_PERSONAL_TOKEN` is never used for acquiring.
+- A client exists only when all its variables are set. A handler that asks for a missing one
+  gets Laravel's 500. To use your own client, register it with `app.singleton` in
+  `with_services`.
+- The corporate key and the Open Banking certificate are files: the variable holds a path,
+  absolute or relative to the app's base path (the directory it starts from, or
+  `APP_BASE_PATH`), and the app reads the file when it starts. `MONOBANK_CORPORATE_KEY_FILE` is the company's private key as PEM (not encrypted;
+  the key id is computed from it). `MONOBANK_OPENBANKING_CERT_FILE` is the QWAC certificate
+  chain as PEM, leaf first, and `MONOBANK_OPENBANKING_KEY_FILE` the leaf's key, not encrypted:
+  set both or neither. `MONOBANK_OPENBANKING_ENVIRONMENT` is `production` (when unset) or
+  `stage`, and `MONOBANK_OPENBANKING_ROOT_CERT_FILE` adds a private CA for a test host.
+- Protect the private key files: `chmod 600`, keep them outside `public/`, and never commit
+  them. On Unix, a key file that the group or others can read logs a warning at startup, and
+  the app still starts.
+- Tokens and keys are held as `Secret`, so `Debug` shows `***`. A message about a bad setup
+  names the variable (and a file's path), never the value or the file's content.
+
+### The acquiring test token
+
+monobank has no sandbox host: the test token is the token of the personal API from
+[api.monobank.ua](https://api.monobank.ua/), and it has its own variable,
+`MONOBANK_ACQUIRING_TEST_TOKEN`. The client it gives is built with `Mode::Test`, so it refuses,
+before sending, the calls that go wrong on a test token (split payments, receipts; see
+[Testing acquiring](/rust/en/guides/acquiring/testing/#test-token)). The mode travels with the
+credential, so there is no flag to leave on in production.
+
+- Set one of `MONOBANK_ACQUIRING_TOKEN` (the merchant token from the business cabinet) and
+  `MONOBANK_ACQUIRING_TEST_TOKEN`. The app does not start when both are set.
+- It does not start either when `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`:
+  a test token in the production slot takes no money, and a shop would hand out goods for it.
+- `MONOBANK_ACQUIRING_TEST_TOKEN` set while `APP_ENV` is `production` (the default when it is
+  unset) logs a warning at startup, and the app still starts.
+- The acquiring webhook route works with either client: the bank's key for webhooks is the same
+  for test and production.
+
+## A client in a handler
+
+A handler takes a client by its type:
+
+<Example example="monobank-laravel/guide#handler" />
+
+## Webhooks
+
+The routes, and the event each one dispatches:
+
+| Feature | Function | Route | Event |
+|---|---|---|---|
+| `personal` | `personal_routes` | `GET`, `POST /webhooks/monobank/personal/<secret>` | `PersonalWebhook` |
+| `acquiring` | `acquiring_routes` | `POST /webhooks/monobank/acquiring/<secret>` | `AcquiringWebhook` |
+| `installment` | `installment_routes` | `POST /webhooks/monobank/installment` | `InstallmentCallback` |
+
+`monobank_laravel::webhooks` mounts the routes of every API whose feature is on. Each route
+limits the body to 1 MiB before it is read. The API's receiver then checks the signature, the
+size and repeats, and a new event goes to your listeners.
+
+### The address and its secret
+
+The personal and acquiring routes end in a secret segment, so the address of the webhook is
+one outsiders cannot guess. Make one for each route, at least 32 characters of
+`A-Z a-z 0-9 - _`:
+
+```sh
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
+```
+
+and put them in `.env`:
+
+```sh
+MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET=...
+MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET=...
+```
+
+Another last segment gets 404, the same answer for every wrong one. `route:list` shows
+`{secret}`, not the value. Installment has no secret segment: the bank signs its callback with
+the store's own secret.
+
+Then give the bank the whole address:
+
+- **Personal:** run `laravel monobank:webhook`. It sets the webhook to `APP_URL` plus the path
+  of the personal route (with the secret), or to the URL you give it as an argument. The bank
+  calls the address with `GET` before it accepts it, so the app must already be running there.
+  The command prints only the address's origin, never the path.
+- **Acquiring:** `monobank_laravel::webhook::acquiring_path(secret)` gives the path for the
+  `webHookUrl` of each invoice. Both path functions (`personal_path` too) return a `Secret`, so
+  `Debug` shows `***`.
+
+To change the address, set a new secret and point the bank at it. Acquiring invoices made
+before still send to the old address, which then gets 404.
+
+**The secret is in the logs of Laravel for Rust.** `laravel-rust` 0.4 records the request's
+path in every log line written while the request runs (`request.path`), in the access line
+(`debug` outside `local`) and in the `url.path` of the OpenTelemetry span; a proxy in front of
+the app records it too. Error reports and traces often go to an outside service: protect all of
+these as you protect `.env`, or filter the path out before it leaves the app.
+
+### Listeners
+
+A new event goes to the app's listeners:
+
+<Example example="monobank-laravel/guide#listener_quick" />
+
+The personal API waits 5 s for the answer and then sends the event again, so a listener that
+does slow work (a database, a mail, a call to another service) belongs in the queue. A `#[listener(queued)]`
+returns as soon as its job is on the queue, so the bank gets its 200 at once:
+
+<Example example="monobank-laravel/guide#listener_queued" />
+
+- Put listeners in the app's library crate, in a module declared from `src/lib.rs`: one that
+  lives only in the binary is not found, and the app does not start.
+- `PersonalWebhook` carries `WebhookEvent::Unparsed` too: an event the SDK could not read, so
+  match it (or keep a `_` arm) and look into it.
+
+- `PersonalWebhook` cannot be queued; `AcquiringWebhook` and `InstallmentCallback` can. The
+  queued job holds the event, with its personal data, in the queue store and in `failed_jobs`:
+  keep them as protected as the database.
+- Before acting on an acquiring webhook, match its `invoiceId`, amount, currency and
+  `reference` to an invoice your app created. The bank may deliver the states of one invoice
+  out of order: compare `modified_date` with what you stored.
+- The signature of an installment callback covers only its body, so take the callback as a
+  hint and act on what the bank answers when you ask for the order's state.
+
+### What the bank is answered
+
+| Status | When |
+|---|---|
+| 200 | a new event the listeners handled, or a repeat of one already handled |
+| 400 | the body is not the API's event |
+| 401 | no signature, or not the bank's |
+| 413 | the body is over 1 MiB |
+| 503 | the bank's key could not be fetched, or another delivery of the event is being handled |
+| 500 | a listener returned an error or panicked |
+
+A 4xx answer has a fixed text, and nothing from the request goes back to the sender. After a
+500 the bank sends the event again and all the listeners run again, including the ones that
+had succeeded, so make each listener safe to repeat. A queued listener counts as done once its
+job is on the queue: a failure later is handled by the queue's retries and `failed_jobs`, not
+by the bank.
+
+### Repeats and the deduper
+
+For the personal API the bank waits 5 s for the answer, sends the event again after 60 s and
+after 600 s, and switches the webhook off after the third failure. It can also send an event of
+any API twice. The receivers recognise repeats in the process's memory
+(`MemoryDeduper`). That memory is lost when the process restarts, and several processes do not
+share it, so after a deploy a repeat can run the listeners a second time. Make the listeners
+idempotent (check the order's state before changing it). To share the memory between
+processes, register your own receiver with
+`Receiver::builder(client).deduper(..).build()?` in `with_services`.
+
+## Errors
+
+A `monobank::Error` that reaches `?` in a handler answers **502**: the bank, or the way to it,
+failed, so the app answers as a gateway would. Laravel logs it as a failure. So do the SDK's own
+refusals before sending (`Error::InvalidRequest`), although they are the app's mistakes; match
+the error in the handler to answer those differently. To answer another status for all of them,
+map the type in `with_errors`, which runs after the provider:
+
+<Example example="monobank-laravel/guide#errors" />
+
+What the SDK does about a failure (retries, `429`, a payment whose answer was lost) is in
+[Errors and retries](/rust/en/solutions/errors-and-retries/).
+
+## Startup checks
+
+The package makes no call to the bank at startup. It stops the start, with a message that names
+the variable and never its value, when:
+
+- a variable is set but blank (only spaces), or only one of a pair is set (the installment
+  store id and secret, the Open Banking certificate and key);
+- both acquiring tokens are set, or `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`;
+- a webhook path secret is set but is not 32 or more characters of `A-Z a-z 0-9 - _`, or a
+  route that needs one is mounted without it;
+- a webhook route is mounted but its receiver has no client, or its event has no listener:
+  the bank would get 200 and the events would be lost;
+- a key or certificate file is missing, unreadable or not a usable key or certificate, or
+  `MONOBANK_OPENBANKING_ENVIRONMENT` is neither `production` nor `stage`;
+- `MONOBANK_OPENBANKING_ENVIRONMENT` or `MONOBANK_OPENBANKING_ROOT_CERT_FILE` is set without
+  the certificate and key.
+
+A variable set without the feature of its API does not stop the start: the log gets a warning
+that names the variable and the feature.
+
+## Without the package
+
+An app that keeps its own configuration can use the receivers directly. The module docs of
+[`monobank::personal::webhook`](https://docs.rs/monobank/latest/monobank/personal/webhook/index.html),
+[`monobank::acquiring::webhook`](https://docs.rs/monobank/latest/monobank/acquiring/webhook/index.html)
+and `monobank::installment::webhook` show a Laravel for Rust handler written by hand. Four
+things differ from an axum handler: the handler returns `laravel::Result<StatusCode>` (Laravel's
+`IntoResponse` is its own, so a 4xx `WebhookError` becomes `laravel::abort_with` with a fixed
+text and a 5xx `laravel::Error::new(error.status(), error)`); `request.content()` is an `Option`; the receiver runs in `laravel::task::spawn`, not
+`tokio::spawn`; and the route goes outside the `web` group, or the CSRF check answers the
+bank 403.
+
+The package is in the [repository](https://github.com/OlexiyOdarchuk/monobank-rs/tree/main/crates/monobank-laravel),
+and `ARCHITECTURE.md` explains how the SDK fits into frameworks.

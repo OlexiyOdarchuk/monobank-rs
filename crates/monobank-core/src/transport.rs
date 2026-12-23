@@ -245,17 +245,12 @@ impl Transport {
         headers
             .entry(USER_AGENT_HEADER)
             .or_insert(HeaderValue::from_static(USER_AGENT));
-        let max_attempts = match &retry {
-            RetryClass::Never => 1,
-            RetryClass::Safe => inner.retry.attempts(),
-            RetryClass::Idempotent(key) => {
-                let value = HeaderValue::from_str(key.as_str()).map_err(|_| {
-                    Error::invalid("the idempotency key is not a valid header value")
-                })?;
-                headers.insert(IDEMPOTENCY_KEY, value);
-                inner.retry.attempts()
-            }
-        };
+        let replay_safe = !matches!(retry, RetryClass::Never);
+        if let RetryClass::Idempotent(key) = &retry {
+            let value = HeaderValue::from_str(key.as_str())
+                .map_err(|_| Error::invalid("the idempotency key is not a valid header value"))?;
+            headers.insert(IDEMPOTENCY_KEY, value);
+        }
         if let Some(limiter) = &inner.limiter {
             limiter
                 .acquire(RateLimitContext::new(
@@ -268,7 +263,7 @@ impl Transport {
 
         // Shared references only: each attempt's future copies them.
         let (method, target, headers, body) = (&method, &target, &headers, &body);
-        run_with_retries(&inner.retry, max_attempts, |attempt| async move {
+        run_with_retries(&inner.retry, |attempt| async move {
             span.record("attempt", attempt);
             let mut attempt_headers = headers.clone();
             if let Err(e) = auth.authorize(&mut SignableRequest::new(
@@ -288,7 +283,7 @@ impl Transport {
             }
             let response = match builder.send().await {
                 Ok(response) => response,
-                Err(e) => return transport_failure(e),
+                Err(e) => return transport_failure(e, replay_safe),
             };
             if let Err(e) = same_url(&target.url, response.url()) {
                 return Attempt::Done(Err(Error::Transport(e)));
@@ -350,7 +345,7 @@ impl Transport {
                 &response_headers,
                 &read.body,
             );
-            if is_retryable_status(status) && !error.is_edge_block() {
+            if replay_safe && is_retryable_status(status) && !error.is_edge_block() {
                 let hint = error.retry_after();
                 Attempt::Retry {
                     error: Error::Api(error),
@@ -412,9 +407,9 @@ async fn read_capped(
 }
 
 /// An attempt that got no (complete) answer: repeated if the failure is temporary.
-fn transport_failure<T>(e: reqwest::Error) -> Attempt<T> {
+fn transport_failure<T>(e: reqwest::Error, replay_safe: bool) -> Attempt<T> {
     let error = TransportError::from_reqwest(e);
-    let retryable = error.is_retryable();
+    let retryable = error.is_retryable(replay_safe);
     let error = Error::Transport(error);
     if retryable {
         Attempt::Retry {

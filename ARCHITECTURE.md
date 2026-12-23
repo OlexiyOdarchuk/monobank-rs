@@ -126,14 +126,14 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `p256` | P-256: acquiring webhook verification. |
 | `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate), installment HMAC with constant-time compare. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM. |
-| `url` | `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse); reqwest is built on it, so it costs nothing. Not public. |
+| `url` | `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | Randomness for UUIDs, jitter and webhook claim tokens (`ClaimToken::random`) (already in the tree through the crypto crates). Corporate signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the corporate key's SEC1 structure, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` 0.4 (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
-| `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). Optional in `monobank-personal`, `monobank-acquiring` and `monobank-installment` for `Receiver::into_router`; a dev-dependency of those crates (the router's tests serve it) and of the facade, whose `jar_payments` example serves the webhook with it. |
+| `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). Optional in `monobank-personal`, `monobank-acquiring` and `monobank-installment` for `Receiver::into_router`; a dev-dependency of those crates (the router's tests serve it) and of the facade, whose `jar_payments` and `acquiring_axum` examples serve the webhook with it. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
-| `zeroize` (core, with `rustls`) | Wipes the temporary certificate-plus-key buffer `tls::backend_identity` builds for reqwest (not `Secret`, and not reqwest's own copy); already in the tree through rustls. |
+| `zeroize` (core, with `rustls`; `monobank-laravel`, with `corporate` or `openbanking`) | Wipes the temporary certificate-plus-key buffer `tls::backend_identity` builds for reqwest (not `Secret`, and not reqwest's own copy); already in the tree through rustls. `monobank-laravel` wipes the buffer a key or certificate file is read into, before the key goes into its `Secret`. |
 | `rcgen`, `tokio-rustls` (openbanking, dev) | A test CA, server and client certificates made in the test, and a local TLS server that requires a client certificate: the mTLS identity is checked over real TLS with each backend, with no key committed. Both use aws-lc-rs, already in the tree through reqwest's rustls. |
 
 TLS features: the workspace entries of `reqwest`, `monobank-core` and the API crates
@@ -344,8 +344,10 @@ bank's text stays one log line and an escape cannot be faked; the accessors retu
 sent. Open Banking's spec (`2026.11.10`) sends `apiClientMessages`
 (`category`, `code`, `text`), not the Berlin Group `tppMessages`; both are read (first
 message). Helpers: `is_unauthorized()`, `is_forbidden()`, `is_not_found()`,
-`is_rate_limited()` (429, or code `TMR`), `is_edge_block()` (AWS edge 403 with an HTML
-body, which blocks the IP for about a day: never retried). `Display` and `Debug` of the errors leave out the
+`is_rate_limited()` (429, or code `TMR`), `is_vpn_blocked()` (400 with `VPN_BLOCKED`;
+which field carries it is not confirmed, so the code and the description are both
+checked) and `is_edge_block()` (403 with HTML, a possible IP block). Neither block is
+retried. `Display` and `Debug` of the errors leave out the
 body and the query string, so logging an error is safe; the body is reachable through
 `ApiError::body()` and `DecodeError::body()`. `DecodeError` is opaque like `ApiError`:
 method, route template, status, serde's category, line and column; serde's own message
@@ -387,9 +389,13 @@ size, and the limit also counts what a user's HTTP client decompresses.
 - Retried: transport errors before a response, 429, 500, 502, 503, 504. Never 4xx
   otherwise. A connection that breaks while the body is read is not retried
   (`TransportError::is_body`): the host has the request.
-- Only when safe: GET/HEAD, or a request with an `Idempotency-Key`, or one marked
-  idempotent by its crate. A POST without a key is not retried: a 502 can come after the
-  bank already did the work. Nor is a DELETE, unless its crate opts in per endpoint
+- Every retry class, including `Never`, can retry a connection failure before sending
+  (DNS, connection refused, TLS handshake). This requires `is_connect()` and excludes
+  `is_timeout()`. The usual attempt limit and backoff apply.
+- For timeouts and failures after sending, only `Safe` requests (GET/HEAD by default),
+  a request with an `Idempotency-Key`, or one marked idempotent by its crate may be
+  retried. A POST without a key is not resent: a 502 can come after the bank already
+  did the work. Nor is a DELETE, unless its crate opts in per endpoint
   (`.retry(RetryClass::Safe)`, with a comment why a repeat is harmless and a test): when
   the bank applied a DELETE and a proxy answered 502, the retry gets 404 ("already
   cancelled") and the caller sees an error for something that worked (go-monobank-sdk
@@ -599,11 +605,18 @@ Rules that make this so:
   `app.singleton(async |app| Ok(monobank::acquiring::Client::new(&config.token)))`
   and `Inject<monobank::acquiring::Client>` in a handler.
 - Receivers take `(&http::HeaderMap, &[u8])`: what every framework gives (Laravel for
-  Rust: `request.headers()` and `request.content()`, the body as sent). No receiver needs
-  a framework type.
+  Rust: `request.headers()` and `request.content().or_abort(400)?`, the body as sent:
+  `content()` is an `Option`, `None` for a multipart body). No receiver needs a framework
+  type.
 - With the `axum` feature, `WebhookError` implements `axum::response::IntoResponse`, so
-  a handler in axum or Laravel for Rust returns it as is; the ready axum `Router` is an
-  extra for plain axum apps.
+  an axum handler returns it as is; the ready axum `Router` is an extra for plain axum
+  apps. Laravel for Rust does not take it: its `IntoResponse` is its own trait
+  (`laravel::http::IntoResponse`) over a fixed list of types, so `Result<_,
+  WebhookError>` is not a valid handler return type there. A Laravel handler returns
+  `laravel::Result<StatusCode>` and maps the error: a 4xx to
+  `laravel::abort_with(error.status(), "invalid request")` (Laravel shows a client error's
+  message to the sender and does not report it), a 5xx to
+  `laravel::Error::new(error.status(), error)`, which is reported as a failure.
 - Errors implement `std::error::Error + Send + Sync + 'static`, so they pass through
   `anyhow`, `thiserror` wrappers and frameworks' own error types.
 - No tokio runtime is started by the SDK and nothing runs in the background, so it
@@ -612,20 +625,48 @@ Rules that make this so:
   tasks: spawned on the runtime the receiver is called from, bounded, and stopped by
   `shutdown(timeout)` (see the relay under "Per-API notes").
 
-The facade's guide shows each of these with a complete example (#15). `monobank-laravel`
+Written against and checked with `laravel-rust` 0.4.0 (2026-12-16; Rust 1.99): each 0.x
+minor may break these notes, so a new minor is a re-check of them and of
+`monobank-laravel`'s tests (`tests/manual_pattern.rs` runs the same pattern as the
+by-hand handlers of the receivers' docs). Laravel's own rules for a webhook handler, by hand:
+
+- Run the receiver in `laravel::task::spawn`, not `tokio::spawn`: it keeps the app's
+  context (`resolve`, `event::dispatch`, logging). Shutdown does not wait for such a task
+  by itself, only while the handler is awaiting it.
+- Put a body limit on the route (`monobank-laravel` uses 1 MiB,
+  `LimitBody::bytes(DEFAULT_MAX_BODY_BYTES)`); the by-hand samples set none.
+- Mount the route in a route file without a group (`routing.routes(..)`: no session, no
+  CSRF check, none of the app's own `api` middleware), or in `routes/api.rs` (served
+  under `/api`, with the `api` middleware). In the `web` group the CSRF check answers
+  the bank 403 (`TokenMismatch`, since 0.3.0), unless the route has
+  `.without_middleware::<PreventRequestForgery>()`.
+
+The facade's guide shows the rules above with complete examples (#15). `monobank-laravel`
 is the ready Laravel for Rust package (`plans/laravel.md`): a `MonobankServiceProvider`
 (every API a feature, none on by default: maintainer, 2026-12-17)
 that reads a `#[derive(Section)]` config from `MONOBANK_*` variables (one per
 credential, no fallback between them; secrets parse into `Secret` through its
 infallible `FromStr`), registers each API's client as a singleton only when all its
 variables are set, maps `monobank::Error` to 502, and fails the app's boot (no network)
-on a blank credential, half of the installment pair, `MONOBANK_ACQUIRING_TOKEN` and
-`MONOBANK_ACQUIRING_TEST_TOKEN` both set, or `MONOBANK_ACQUIRING_TOKEN` equal to
-`MONOBANK_PERSONAL_TOKEN` (a test token in the production slot), naming the variables.
-`MONOBANK_ACQUIRING_TEST_TOKEN` gives the acquiring client built with `Mode::Test` (the
-mode travels with the credential, so no flag can be left on in production; a test token
-equal to the personal token is what it is, and allowed); the app starts, but logs a
-warning, when it is set while `APP_ENV` is `production` (maintainer, 2026-12-17).
+on a blank credential, half of the installment pair, half of the Open Banking config, an
+Open Banking environment that is neither `production` nor `stage`,
+`MONOBANK_ACQUIRING_TOKEN` and `MONOBANK_ACQUIRING_TEST_TOKEN` both set, or
+`MONOBANK_ACQUIRING_TOKEN` equal to `MONOBANK_PERSONAL_TOKEN` (a test token in the
+production slot), naming the variables. `MONOBANK_ACQUIRING_TEST_TOKEN` gives the
+acquiring client built with `Mode::Test` (the mode travels with the credential, so no
+flag can be left on in production; a test token equal to the personal token is what it
+is, and allowed); the app starts, but logs a warning, when it is set while `APP_ENV` is
+`production` (maintainer, 2026-12-17). The corporate client (`MONOBANK_CORPORATE_KEY_FILE`,
+a PEM path) and the Open Banking client (`MONOBANK_OPENBANKING_CERT_FILE`,
+`MONOBANK_OPENBANKING_KEY_FILE`, optional `MONOBANK_OPENBANKING_ENVIRONMENT` and
+`MONOBANK_OPENBANKING_ROOT_CERT_FILE`) come from files, read relative to the app's base
+path (`app.config().app.base_path`) unless absolute: the boot asks the container for
+each one that is set, which reads its files, and a file that is missing, not UTF-8 or
+not a usable key or certificate stops the start with the variable and the path in the
+message and none of the file. On Unix, a private key file that the group or others can
+read (mode `& 0o044`, read from the open file) logs a warning naming the variable and the
+mode, and the app still starts (maintainer, 2026-12-23); certificates are public and are
+not checked.
 `webhook::personal_routes`, `acquiring_routes` and `installment_routes` (or
 `monobank_laravel::webhooks`, every enabled API's) mount the webhook routes outside the
 `web` and `api` groups (`web`'s CSRF check would answer the bank 403), with a 1 MiB
@@ -652,7 +693,18 @@ listener's error or panic answers 500 and releases the delivery for the redelive
 fails for a mounted route (at any path, one or more) whose receiver cannot be built or
 whose event has no listener (the deliveries would be confirmed and lost). laravel-rust 0.4
 gives a provider no route table, so "mounted" is read from `url::route`: only its "no
-route" error means unmounted.
+route" error means unmounted. With the `personal` feature the provider also registers
+the command `monobank:webhook [url]`, a command struct added with `app.commands().add`
+(not found by `app.discover`, which rests on linker sections: a linker may drop the
+object file of a command nothing refers to, with no error). It calls `set_webhook` of the
+personal client with `url`, or with `APP_URL` plus `personal_path` of the mounted route
+(or the path of a handler the app mounted itself); a built URL that is not `https`
+(`APP_URL` is `http://localhost` unless set) is refused, naming `APP_URL`, before
+anything is sent. It fails with exit status 1, sending nothing, when the client or the
+route is missing, and prints only the origin (`url::Url`, so a backslash or user info is
+read as the bank's side reads it) of the address: the path holds the secret, and is
+removed from the bank's own messages too. The README advises the form without `url`: an
+argument lands in shell history and `ps`.
 
 ### Security rules
 
@@ -692,6 +744,32 @@ route" error means unmounted.
   amounts keep the text as received too (`LetterAmount`), because the bank's signature
   covers it.
 - Unix seconds → `jiff::Timestamp`; dates → `jiff::civil::Date`.
+
+## Developer chat observations
+
+Reports from monobank's developer chat (#71), separate from the API contracts:
+
+- Personal tokens are for the owner's accounts only. Bank staff warned around
+  2026-07-25 and on 2026-10-21 of sanctions against services using other people's
+  tokens. Services should use the providers API with consent.
+- Personal webhook registration (2026-08-01 and 2026-09-29/30): developers saw
+  HTTP 200 without the documented validation GET or a saved URL. Check
+  `client_info().web_hook_url` afterwards.
+- Personal `client_info` (2026-10-22 to 2026-10-26): staff acknowledged a bank bug
+  affecting one client (`ibus.DealsDepo 500`).
+- Shared cards (2026-11-11 to 2026-12-16): staff confirmed events for accounts
+  missing from client info. Handler and relay allowlists may need explicit ids.
+  Developers reported no new events for later edits or hold settlement (2026-08-14
+  to 2026-11-06), and auxiliary jar events despite empty `sendId` and statement
+  errors (`400 invalid 'account'`, 2026-08-09 to 2026-10-24).
+- Personal client info, statements and acquiring (2026-11-27 to 2026-12-11):
+  developers reported HTTP 400 `VPN_BLOCKED` for proxy or hosting IPs. Switch
+  networks. For corp-api one developer linked a 403 HTML page to a missing
+  `User-Agent` (2026-09-18). An HTML 403 alone cannot establish the cause.
+- Unofficial reports reviewed 2026-12-17: the provider agreement required a
+  Ukrainian sole proprietor or legal entity and had no connection, monthly or
+  per-call fee. Its form refers to the Corporate API. Acquiring excludes the
+  physical POS terminal protocol.
 
 ## Per-API notes (details belong to each crate's issue)
 
@@ -947,8 +1025,8 @@ route" error means unmounted.
   `POST /ext/v1/payments/salary/registries` and `POST /ext/v2/payments/salary/registries`
   (`format: uuid`, checked before sending). Those are repeated with the same key; after
   a transport error, a 5xx that outlived the retries or an unreadable answer the
-  caller calls again with the same key. No other changing call has a key, and none is
-  ever repeated, even where the spec calls a repeat harmless (payslip upload and
+  caller calls again with the same key. No other changing call has a key. Once sent,
+  these calls are never repeated, even where the spec calls a repeat harmless (payslip upload and
   delete, webhook settings); the recipient search is a `POST` that only reads and is
   repeated like a `GET`.
   Balances are decimal JSON numbers kept as their exact text (`DecimalAmount`, read
@@ -1084,7 +1162,7 @@ route" error means unmounted.
   good, and runs only with `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good`.
   An amount never means "all" by being 0: a full refund is `CancelRequest::full`, and a
   partial refund, a hold capture, a POS refund or a subscription refund of 0 or less is
-  refused before sending. `GET invoice/receipt` with `email` is never repeated (each
+  refused before sending. `GET invoice/receipt` with `email` is never resent (each
   request mails the buyer); the other GETs are `Safe`, every POST `Never`. Basket
   quantities and percents are `Decimal` (thousandths, sent as a JSON number), not `f64`.
 - **installment**: `store-id` + HMAC-SHA256 `signature` header over the exact body bytes
@@ -1125,7 +1203,7 @@ route" error means unmounted.
   The `PSU-*` headers are a typed `Psu` (address required where the spec requires it;
   `Client::with_psu_ip_address` adds it to account calls). Response headers
   (`ASPSP-SCA-Approach`, `Location`) are returned in the typed response structs, not
-  through hooks. Nothing that creates or deletes is repeated (the spec has no
+  through hooks. Once sent, create and delete calls are never repeated (the spec has no
   idempotency key); `GET`s and the desk's status `POST` are. Account calls give the
   consent id to the rate limiter as its key (`frequencyPerDay` is per consent).
   Statement pages follow `_links.next` by its `pageId`, each page with its own
@@ -1139,13 +1217,14 @@ route" error means unmounted.
 
 | What fails | What happens |
 |---|---|
-| Network / TLS | `Error::Transport`; retried only if the request is safe to repeat. |
+| Network / TLS | `Error::Transport`. Every method can retry a failed connection before sending. Timeouts and other failures before an answer require a request that is safe to repeat. |
 | 429 | Retried with backoff if allowed; else `ApiError` with `retry_after`. |
-| Edge 403 (HTML) | `is_edge_block()`, never retried. |
+| 403 with HTML | `is_edge_block()`, never retried. Check for an IP block or missing `User-Agent`. |
+| 400 `VPN_BLOCKED` | `is_vpn_blocked()`, never retried. Try another network. |
 | Response not JSON / new shape | `Error::Decode` with the truncated body; unknown enum values never fail. |
 | Success body past the limit (8 MiB, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops and the rest is discarded (HTTP/1.1 closes the connection, HTTP/2 resets the stream), not retried. |
 | Error body past 64 KiB | The first 64 KiB are kept, no message is parsed; classified by status as usual (a 5xx is still retried if allowed). |
-| DELETE answered 502, 504 or with no answer | Attempted once: `Error::Api` or `Error::Transport` is returned, and the caller checks the object. A crate may opt an endpoint into retries. |
+| DELETE sent, then 502, 504 or no answer | No resend by default. The caller gets `Error::Api` or `Error::Transport` and checks the object. A crate may opt an endpoint into retries. |
 | Bank key rotated | Key cache refreshes once, then verifies again; inside the 30 s throttle a webhook naming the new key gets 503 and is verified on redelivery. A webhook signed with the retired key gets 401 once a fetch shows the bank's current key (no grace period). |
 | Forged webhook flood | Verification fails (401); key refresh throttled to one per 30 s, and forged requests naming unknown key ids inside the throttle get 503. |
 | Key fetch fails | The old key stays (`warn` event); with no key yet, 503 and the bank redelivers. |
@@ -1177,7 +1256,9 @@ route" error means unmounted.
   also needs the opt-in `MONO_ALLOW_REFUND=yes-refund-real-money` because it takes a real
   payment and refunds it, and the `acquiring_split_live` example needs
   `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good`; Open Banking: `MONO_OB_CERT`, `MONO_OB_KEY`, `MONO_OB_PSU_IP`),
-  run by hand; never in CI, never committed.
+  run by hand; never in CI, never committed. The `acquiring_axum` example is run by hand too: it
+  needs `MONOBANK_ACQUIRING_TEST_TOKEN` (it reads no other token), the address of a tunnel in
+  `MONOBANK_PUBLIC_URL` and `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`.
 - Fuzz targets for webhook parsing/verification (later issue).
 
 ## Documentation
@@ -1267,16 +1348,44 @@ The guides live in a documentation site, `site/` (decisions and reasons: `plans/
 | `site/` | A Starlight (Astro) site with its own `package.json` and lock file; Node 22 (`site/.nvmrc`). Cargo does not see it. |
 | `site/src/content/docs/` and `…/en/` | The pages: Ukrainian is the root locale (default, served at the site root), English is under `en/`, with the same file names. Interface strings are in `site/src/content/i18n/{en,uk}.json`. |
 | `site/theme/` | The theme: CSS custom properties (one accent variable), `locales.mjs` (the two languages, shared by both sites), `sites.mjs` (the two sites: addresses, repositories, which one is a rewrite of which; the Go copy changes only `current`), the Rust \| Go header switch, the language link, the theme button (`ThemeToggle.astro`, in place of Starlight's theme menu), and `route-data.ts` (head tags that depend on the language and on `sites.mjs`: `og:locale`, the link-preview picture, JSON-LD). It copies into the Go SDK's site as it is. |
+| `site/scripts/endpoints.mjs` | Scans Rust method aliases and rustdoc before a site build, writes `site/src/data/endpoints-rust.json` (and a copy in `site/public/`, served at `/rust/endpoints-rust.json`) and joins the Go snapshot for the bilingual endpoint map and the English text files. Matches on API, HTTP method and path. Missing peers produce CI warnings. |
 | `site/scripts/build-llms.mjs` | Writes `llms.txt`, `llms-full.txt` and `llms-small.txt` from the English pages (before every build, into `site/public/`). |
 | `site/scripts/check-translations.mjs` | Lists pages where one language was changed in git after the other, and pages that exist in one language only. A warning, not a failure. |
 | `crates/monobank/examples/` | The code of the guides. A page never holds typed-in code: it names a region, `<Example example="monobank/rates#convert" />`, and the build copies the lines between `// region: convert` and `// endregion` (nested regions allowed, markers stripped). A missing example or region fails the build. |
 | `skills/monobank/` | The Agent Skill (`SKILL.md` and `references/`): which module for which task, the rules that are easy to get wrong, and short examples taken from the same regions. |
 | `scripts/check-skill.mjs` | Fails when the skill names a type or method that is not in `crates/*/src`, or when a code block in it differs from the example it says it came from (`--fix` rewrites it). A grep, not a compiler: it catches invented names; the compiled examples catch misplaced ones. |
 
+The endpoint map groups helpers with the call they wrap. Keep the full wire path as
+the first path alias, and put the method, path and official link first in the call's
+rustdoc. Check the generated docs.rs URLs against `target/doc` when adding a client
+type. Until the crates are on docs.rs, `rustLink` in `site/lib/endpoints.mjs` links
+to the source. At the first release change it to use `entry.docs` for published calls
+and update both endpoint pages.
+
+`site/src/data/endpoints-go.json` is a vendored snapshot of
+[go-monobank-sdk v2.3.0](https://github.com/OlexiyOdarchuk/go-monobank-sdk/tree/v2.3.0)
+(commit `7470f05e8a213c975ed92d89b45d3520153ff42d`). That release has no generated
+map. To refresh it, compare the exported client methods and request builders of each
+package with the new tag. Keep `api`, `method`, `path` (template without query),
+`package` and `item` (the pkg.go.dev anchor). Include Go-only routes. Update
+`goVersion` in `site/lib/endpoints.mjs`. Once Go publishes its own JSON,
+use that snapshot instead. Run `npm run build` in `site/` and check the warnings and
+pkg.go.dev anchors against the new tag.
+
 Why the examples are in `crates/monobank/examples/`: they use the same crate as users,
 `cargo clippy --all-targets` and `cargo test` compile them with no CI change, and the
 facade's `[[example]]` entries with `required-features` skip an example whose feature is
-off. Live examples read `MONO_TOKEN` from the environment and print no personal data.
+off. Live examples read `MONO_TOKEN` from the environment and print no personal data, with one
+exception: `statement_csv` writes the descriptions of a statement to stdout, because an export
+is for that. Nothing else leaves it: no token, no account id, no description in stderr or in
+an error message.
+
+One exception: the Laravel for Rust guide shows `crates/monobank-laravel/examples/guide.rs`
+(`<Example example="monobank-laravel/guide#app" />`), because its code needs the `laravel`
+crate, which the facade does not depend on. It is compiled the same way and never run (it
+would start a web server). The guide names the tested `laravel-rust` version (0.4.0), as
+the by-hand handlers in the receivers' docs do; a new minor of `laravel-rust` is a re-check
+of all of them (`scripts/laravel-watch.py`, below).
 
 `.github/workflows/site.yml` builds the site and runs the checks on pull requests that
 touch the site, the examples, the skill or the code (the site build checks every internal
@@ -1389,14 +1498,17 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   `dist/`. `site/theme/route-data.ts` adds `og:locale` as `uk_UA`/`en_US` with the other as
   `og:locale:alternate`; `og:image`, `twitter:image` and their alt texts (the site's picture,
   or the pair picture on a page with `ogImage: pair`; the alt texts are strings of the i18n
-  files); and, on the home pages, JSON-LD (`SoftwareSourceCode`) with `relatedLink` to the
-  other SDK's home page, the same on both sites: the two SDKs are equals (maintainer,
-  2026-12-17). `<title>` is "page | monobank-rs", without the site's name when the page title
+  files). Each documentation page has one JSON-LD block with a `TechArticle` from
+  its title, description, language and site. On both home pages the same graph includes
+  `SoftwareSourceCode` with `relatedLink` to the other SDK's home page. The two SDKs are
+  equals (maintainer, 2026-12-17). The site build checks the rendered JSON-LD.
+  `<title>` is "page | monobank-rs", without the site's name when the page title
   already holds it or when it would make the title longer than 60 characters.
-- `robots.txt` is served at the root of the host by the edge Worker and lists
-  `https://monobank.ishawyha.dev/rust/sitemap-index.xml`, and `/go/sitemap-index.xml` once
-  `GO_SITE_LIVE` is on (see "Address and edge"). The
-  sitemap is also submitted by hand in Google Search Console. To prove ownership there, set
+- The Worker serves `/sitemap.xml` with both hub pages and their language alternates.
+  `/robots.txt` lists that sitemap, `/rust/sitemap-index.xml` and, once `GO_SITE_LIVE`
+  is on, `/go/sitemap-index.xml` separately. Google rejects nested sitemap indexes.
+  The sitemaps can also be submitted by hand in Google Search Console.
+  To prove ownership there, set
   the repository variable `GOOGLE_SITE_VERIFICATION` to the token Search Console gives;
   `site.yml` passes it into the build and the pages then carry
   `<meta name="google-site-verification">`. Unset or empty, nothing is written.
@@ -1427,6 +1539,16 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   around it) is saved in `specs/acquiring-portal/`, and a page that appears or disappears
   in the portal's navigation counts as a change. The pages for AI tools (`dev/ai-tools`) are
   not API documentation and are left out.
+  A weekly `laravel-rust` watch job
+  (`scripts/laravel-watch.py`, `.github/workflows/laravel-watch.yml`) asks crates.io for a
+  stable version in a newer line than the one `monobank-laravel` depends on (a 0.N minor
+  while `laravel-rust` is 0.x, a major from 1.0) and opens one issue per line, titled
+  "laravel-rust 0.N is out: check monobank-laravel", that links the new version's
+  `docs/upgrade.md`. An issue of that title, open or closed, stops a second one. A pull
+  request or a manual run only reports, unless the manual run has `open_issue` set
+  (`--open-issue` is what opens). The workflow's `check` job (`contents: read`) runs the
+  script's tests (`scripts/test_laravel_watch.py`) and a dry run on every trigger; the
+  `open` job (`issues: write`) runs only on the schedule or such a manual run.
 - Licence: MIT OR Apache-2.0; LICENSE-MIT keeps the Go SDK's copyright lines.
 - Workflow security: `zizmor` (`.github/workflows/actions-audit.yml`) audits the workflows and
   `dependabot.yml` when they change and weekly, and fails on a finding. Every action is pinned

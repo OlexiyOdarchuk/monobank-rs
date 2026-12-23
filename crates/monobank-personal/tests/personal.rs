@@ -301,15 +301,33 @@ async fn statement_sends_the_window_and_decodes_the_spec_example() {
 }
 
 #[tokio::test]
+async fn statement_without_to_rejects_a_bad_period_before_sending() {
+    let server = MockServer::start().await;
+    let client = client(&server);
+    let now = Timestamp::now().as_second();
+    for from in [now - 32 * 86_400, now + 86_400] {
+        let result = client
+            .statement(&AccountId::default_account(), at(from), None)
+            .await;
+        assert!(
+            matches!(result, Err(Error::InvalidRequest(_))),
+            "{result:?}"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn statement_without_to_leaves_the_segment_out() {
+    let from = Timestamp::now().as_second() - 30 * 86_400;
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/personal/statement/0/1546304461"))
+        .and(path(format!("/personal/statement/0/{from}")))
         .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
         .mount(&server)
         .await;
     let rows = client(&server)
-        .statement(&AccountId::default_account(), at(1_546_304_461), None)
+        .statement(&AccountId::default_account(), at(from), None)
         .await
         .unwrap();
     assert!(rows.is_empty());
@@ -516,7 +534,10 @@ async fn the_statement_limiter_key_is_the_account_and_client_info_has_none() {
         .statement(&account, at(0), Some(at(10)))
         .await
         .unwrap();
-    client.statement(&account, at(0), None).await.unwrap();
+    client
+        .statement(&account, at(Timestamp::now().as_second() - 86_400), None)
+        .await
+        .unwrap();
     let calls = limiter.0.lock().unwrap().clone();
     assert_eq!(
         calls,

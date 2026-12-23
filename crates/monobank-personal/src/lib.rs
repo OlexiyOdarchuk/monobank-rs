@@ -22,8 +22,10 @@
 //! | Passing the events on to other programs, each with a filter | [`webhook::Receiver`] | [`relay_to`](webhook::ReceiverBuilder::relay_to), [`webhook::relay`] |
 //!
 //! [`PublicClient`] and [`jar::JarClient`] need no token or account at monobank.
-//! [`Client`] needs a personal token from <https://api.monobank.ua/>; it reads only the
-//! accounts of the person who made it.
+//! Use a personal token from <https://api.monobank.ua/> only for your own accounts.
+//! The bank can block services that collect other people's tokens. For access with
+//! a client's consent, use the [providers API](https://api.monobank.ua/docs/corporate.html)
+//! (`monobank-corporate`).
 //!
 //! # First call
 //!
@@ -174,5 +176,5 @@ pub use monobank_types::{Category, Currency, Mcc, Money};
 /// What `monobank-corporate` shares with this crate; not part of the API.
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::pages::{MAX_WINDOW_SECONDS, statement_rows};
+    pub use crate::pages::{check_window, statement_rows};
 }

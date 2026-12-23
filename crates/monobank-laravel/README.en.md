@@ -3,7 +3,9 @@
 [🇺🇦 Українська](README.md) · 🇬🇧 English
 
 monobank for [Laravel for Rust](https://laravel.com/rust/docs) (`laravel-rust` 0.4): one
-service provider gives the app its monobank clients, configured from `.env`.
+service provider gives the app its monobank clients, configured from `.env`. The
+[guide](https://monobank.ishawyha.dev/rust/en/guides/laravel/monobank-laravel/) on the
+documentation site goes through it step by step.
 
 ```toml
 [dependencies]
@@ -29,6 +31,8 @@ In `.env`, one variable per credential, only for the APIs you use:
 | acquiring, test token | `MONOBANK_ACQUIRING_TEST_TOKEN` | `monobank::acquiring::Client` in `Mode::Test` |
 | corp-api | `MONOBANK_BUSINESS_TOKEN` | `monobank::business::Client` |
 | Покупка частинами (installments) | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `monobank::installment::Client` |
+| corporate (providers) | `MONOBANK_CORPORATE_KEY_FILE` | `monobank::corporate::Client` |
+| Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, optional `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
 
 No variable falls back to another. The acquiring test token from
 <https://api.monobank.ua/> is your personal token, and it has its own variable,
@@ -46,6 +50,27 @@ production.
   is unset) logs a warning at startup, and the app still starts.
 - The acquiring webhook route works with either client: the bank's webhook key is the same
   for test and production.
+
+The corporate key and the Open Banking certificate are files: the variable holds a path
+(absolute, or relative to the app's base path, the directory it starts from or
+`APP_BASE_PATH`, as laravel-rust reads its own files), and the app reads the file when it
+starts, with no call to the bank.
+
+- `MONOBANK_CORPORATE_KEY_FILE`: the company's secp256k1 private key as PEM (SEC1 or
+  PKCS#8, not encrypted). The key id (`X-Key-Id`) is computed from the key, so it has no
+  variable.
+- `MONOBANK_OPENBANKING_CERT_FILE`: the QWAC certificate chain as PEM, the leaf first.
+  `MONOBANK_OPENBANKING_KEY_FILE`: the leaf's private key as PEM, not encrypted. Set both
+  or neither. There is no token: the bank knows the app by its certificate.
+- `MONOBANK_OPENBANKING_ENVIRONMENT`: `production` (when unset) or `stage`, for a test
+  certificate from the desk. `MONOBANK_OPENBANKING_ROOT_CERT_FILE`: a PEM file with a
+  private CA to trust too, for a test host; production needs none. Neither is a client
+  of its own: set without the certificate and key, they stop the start.
+- A file that is missing, unreadable or not a usable key or certificate stops the start.
+  The message names the variable and the path, never the file's content.
+- Protect the private key files: `chmod 600`, keep them outside `public/`, and never commit
+  them. On Unix, a key file that the group or others can read does not stop the start, but
+  the app logs a warning that names the variable and the file's mode.
 
 A handler takes a client by its type:
 
@@ -68,9 +93,10 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
 - A variable set without its API's feature does not stop the start: the boot logs a
   warning that names the variable and the feature.
 - The app does not start when a variable is set but blank (only spaces), only one of the
-  installment pair is set, both acquiring tokens are set, or `MONOBANK_ACQUIRING_TOKEN`
-  equals `MONOBANK_PERSONAL_TOKEN`. The message names the variable, never its value. The
-  package makes no call to the bank at startup.
+  installment pair or of the Open Banking certificate and key is set, both acquiring
+  tokens are set, the Open Banking environment is neither `production` nor `stage`, or
+  `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`. The message names the
+  variable, never its value. The package makes no call to the bank at startup.
 - Tokens are held as `Secret`, so `Debug` shows `***`.
 
 ## Webhooks
@@ -186,9 +212,35 @@ pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
   the listeners a second time.
 - `PersonalWebhook` cannot be queued; the other two can.
 
+## Command
+
+With the `personal` feature, `monobank:webhook [url]` registers the personal webhook
+with monobank (`set_webhook`), so the app needs no separate script:
+
+```sh
+laravel monobank:webhook                                      # APP_URL and the mounted route
+laravel monobank:webhook https://shop.example.com/hooks/mono  # a URL of your own
+```
+
+- Without `url` the address is `APP_URL` plus the path of the personal webhook route the
+  app mounted, with its path secret (`MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`). A handler
+  mounted at a path of your own gives that path.
+- The command fails with a message that names what is missing, and sends nothing, when
+  there is no personal client (`MONOBANK_PERSONAL_TOKEN`) or, without `url`, the route is
+  not mounted. When the bank refuses (for example because the URL did not answer its
+  `GET` with 200), the command shows the bank's reason and exits with status 1.
+- Prefer the form without `url`: a URL that holds the secret, given as an argument, ends
+  up in the shell's history and in the process list (`ps`). The URL the command builds
+  must be `https` (the bank takes only those), so set `APP_URL` to the app's public
+  `https` address; otherwise the command names `APP_URL` in its message and sends nothing.
+- It prints only the address's origin (`https://shop.example.com`), never the path, which
+  holds the secret; the path is also removed from the bank's messages.
+- The bank calls the URL with a `GET` before it accepts it, so the app must be running at
+  `APP_URL` with the route mounted when the command is run.
+
 Features, one per API, none on by default: `personal`, `acquiring`, `business`,
-`installment`; TLS `rustls` (default) or `native-tls`. Needs Rust 1.99, as
-`laravel-rust` 0.4 does.
+`installment`, `corporate`, `openbanking`; TLS `rustls` (default) or `native-tls`. Needs
+Rust 1.99, as `laravel-rust` 0.4 does.
 
 The package's version follows `laravel-rust`'s minor: `monobank-laravel` 0.4.x works with
 `laravel-rust` 0.4.

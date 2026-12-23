@@ -17,8 +17,16 @@ take [`examples/rates.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/ma
 below. From a clone of the repository:
 
 ```sh
-cargo run -p monobank --example rates
+cargo run -p monobank --example rates                  # 100 USD in hryvnias, nothing more
+cargo run -p monobank --example rates -- 250.50 EUR    # another amount and currency
+cargo run -p monobank --example rates -- 1000 UAH USD  # into a currency of your choice
 ```
+
+The program prints the buy, sell and cross rates of the dollar and the euro against the
+hryvnia, converts 100 USD into hryvnias, then the amount from the command line, if given.
+An amount in hryvnias goes into dollars by default, and a third argument names any other
+currency. A mistake in the arguments costs no request to the bank: the program checks them
+first.
 
 ## How the bank gives rates
 
@@ -65,12 +73,17 @@ spending your allowance. See [Rate limits](/rust/en/solutions/rate-limits/).
 <Example example="monobank/rates#fetch" />
 
 `rate_buy`, `rate_sell` and `rate_cross` are `Option`s: the spec allows any combination.
-They are the only floats in the SDK. Do not do arithmetic with them. Convert with
+The example prints all three for the dollar and the euro, and a dash means that the bank
+gave no such rate. They are the only floats in the SDK. Do not do arithmetic with them. Convert with
 `Rates::convert`.
 
 ## Convert amounts exactly
 
 <Example example="monobank/rates#convert" />
+
+The amount from the command line becomes a `Money` through `Money::parse_major`: the digits
+are read into an integer of minor units with no `f64`, and an extra digit after the point is
+an error, not a rounding.
 
 `Rates::convert` follows these rules, in order:
 

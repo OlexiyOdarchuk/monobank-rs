@@ -31,8 +31,8 @@ pub enum RetryClass {
     Safe,
     /// The bank deduplicates it by this key, sent as `Idempotency-Key`.
     Idempotent(IdempotencyKey),
-    /// Attempted once, never repeated: it may already have done the work when the
-    /// failure came. The default of everything but `GET` and `HEAD`, `DELETE` included.
+    /// Retry only a failed connection before sending, excluding timeouts. Once sent,
+    /// the request may already have done the work. The default except for `GET` and `HEAD`.
     Never,
 }
 
@@ -99,7 +99,7 @@ impl ApiRequest {
         Self::new(Method::PUT, route)
     }
 
-    /// A `DELETE` request, attempted once ([`RetryClass::Never`]): a repeat after a 502
+    /// A `DELETE` request, sent at most once ([`RetryClass::Never`]): a repeat after a 502
     /// that came when the bank had already deleted the object would answer 404 and turn
     /// a success into an error. Where a repeat is harmless, opt in per endpoint with
     /// `.retry(RetryClass::Safe)`, and say why in a comment next to it (see

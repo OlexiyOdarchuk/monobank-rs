@@ -99,14 +99,34 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   `event::has_listeners` exists, whether it works inside `boot` is still to check), or
   when a token is empty.
 - **Command** `monobank:webhook [url]`: calls `set_webhook` for personal; without `url`
-  it builds the URL from `APP_URL` and `webhook::personal_path` (with the secret).
+  it builds the URL from `APP_URL` and `webhook::personal_path` (with the secret), or the
+  path of a handler the app mounted at its own path. As built (#87): a missing client or
+  an unmounted route exits with status 1 and a message naming what is missing, sending
+  nothing; the output has the address's origin only, never the path (it holds the
+  secret), and the path is removed from the bank's refusal text, which may repeat it.
+  Registered as a command struct with `app.commands().add`: a `#[command]` function found
+  by `app.discover` rests on linker sections, and a build that links differently lost it
+  (review of #137). The origin is read with `url::Url`; a built URL that is not `https` is
+  refused naming `APP_URL`.
 - **Deduper.** In 1.0 the receivers' `MemoryDeduper` (lost on restart; said in the
   guide). Later a deduper on Laravel's cache locks, which already have leases and
   owner tokens: lock first, then check the done key under the lock.
 
-Corporate and Open Banking may come after 1.0 (see 5); until then apps register those
-clients with `app.singleton` themselves, as ARCHITECTURE.md shows. Their variable names
-above are fixed now so the later code does not rename anything.
+Corporate and Open Banking are in the provider too (#90), under the variable names above.
+Each client is made from files that the boot reads (no network): a client is registered
+when `MONOBANK_CORPORATE_KEY_FILE`, or both `MONOBANK_OPENBANKING_CERT_FILE` and
+`MONOBANK_OPENBANKING_KEY_FILE`, are set; the boot asks the container for it, so a file
+that is missing, unreadable or not a usable key or certificate stops the start with a
+message naming the variable (and the path) and never quoting the file. Setting
+`MONOBANK_OPENBANKING_ENVIRONMENT` or `MONOBANK_OPENBANKING_ROOT_CERT_FILE` without the
+certificate and key is a half of a config and stops the start like a lone certificate
+does; the environment is exactly `production` or `stage`. A relative path is relative to
+the app's base path (`app.config().app.base_path`, as laravel-rust reads its own files),
+not to the working directory; an absolute one stays. The files are read as UTF-8 into
+buffers that are wiped (`zeroize`), and the Open Banking client is built once from the
+certificate, key and root certificate together. A private key file readable by the group
+or others is a warning at startup, not an error (maintainer). A client the app registers itself in
+`with_services` replaces ours, and its files are not read.
 
 ## 2. Packaging
 
@@ -123,7 +143,7 @@ above are fixed now so the later code does not rename anything.
   0.3.0 and 0.4.0 all did, within 17 days), and our public types implement its
   traits, so each new minor is a new minor of ours. Lockstep with the SDK would force
   monobank 2.0 at every Laravel minor. It is published by the same release run, right
-  after the facade. A weekly job (like spec-drift) opens an issue when a new
+  after the facade. A weekly job (like spec-drift, `.github/workflows/laravel-watch.yml`) opens an issue when a new
   `laravel-rust` minor appears, linking its `docs/upgrade.md`.
 - **Separate crate, no facade feature** (maintainer, 2026-12-17). The app adds
   `monobank-laravel = "0.4"`. While `laravel-rust` is 0.x, a `monobank = { features =
@@ -191,7 +211,8 @@ Sizes are guesses in agent working days, without review rounds.
 
 Order: 1, 2, 3, then 4, 5 and 7 in parallel; 6 last. 1.0.0 needs 1, 2, 3 and 5. Can
 slip to 1.x: 6, 4, the business webhook route (monobank-business does not check
-incoming events yet), corporate and Open Banking in the provider. A new `laravel-rust`
+incoming events yet); corporate and Open Banking in the provider (#90) came after 1, 2
+and 3. A new `laravel-rust`
 minor during the work costs a port of a few hours; the small surface above keeps it so.
 
 ## 6. Open questions
@@ -202,3 +223,23 @@ minor during the work costs a port of a few hours; the small surface above keeps
    Laravel registers providers explicitly so the startup stays visible; a provider that
    opens public URLs because a token is set would surprise.
 3. **Deduper in 1.0.** Recommendation: memory in 1.0, the cache-lock deduper in 1.x.
+
+## 7. As built (#88)
+
+- **Guide.** One page per language, `site/src/content/docs/guides/laravel/monobank-laravel.mdx` and
+  `en/guides/laravel/monobank-laravel.mdx`, in a sidebar group of its own. Its code is
+  `crates/monobank-laravel/examples/guide.rs` (regions `app`, `provider`, `routes`, `errors`,
+  `handler`, `listener_quick`, `listener_queued`), which CI compiles with the crate (`required-features`
+  = personal, acquiring, installment) and never runs. The text names the tested `laravel-rust`
+  version, 0.4.0. It tells about the acquiring test token as `MONOBANK_ACQUIRING_TEST_TOKEN` (#94), not as
+  `MONOBANK_ACQUIRING_TOKEN` as the issue said before that decision.
+- **Version watch.** `scripts/laravel-watch.py`, run weekly (Mondays) by `.github/workflows/laravel-watch.yml`: it
+  reads the line from the crate's `laravel-rust` requirement, takes the stable, not yanked
+  versions from crates.io, and for each newer line (0.N while the major is 0, the major from 1.0) opens one
+  issue titled "laravel-rust <line> is out: check monobank-laravel", unless an issue of that title exists,
+  open or closed. A pull request or a manual run reports and opens nothing; the schedule, or a manual run
+  with `open_issue`, opens. `scripts/test_laravel_watch.py` runs it with a fake `gh` and a crates.io answer
+  from a file.
+- **Where else.** The two READMEs of the crate and of the repository link the guide; the home page of the
+  site has a card for it; the Agent Skill (`SKILL.md`, `references/webhooks.md`) and `llms.txt`
+  (`site/llms.config.mjs`, and the page itself, which is in the English pages) name the crate.

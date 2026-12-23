@@ -74,6 +74,11 @@ jobs:
         if: runner.os == 'Linux'
       # monobank-laravel only on Linux: it adds the whole framework to the build and has
       # no code of its own that differs between systems.
+      # Its own run too, with the package's features alone: it links differently from the
+      # workspace-wide build above, and a test that passes only in that one hides a problem
+      # (a reviewed build lost the `monobank:webhook` command this way).
+      - run: cargo test -p monobank-laravel --all-features --locked
+        if: runner.os == 'Linux'
       - run: cargo test --workspace --exclude monobank-laravel --all-features --locked
         if: runner.os != 'Linux'
       # Open Banking's client certificate over real TLS with the default features

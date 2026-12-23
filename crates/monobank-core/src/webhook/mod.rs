@@ -619,6 +619,51 @@ pub enum WebhookError {
 }
 
 impl WebhookError {
+    /// The variant name alone, safe to log even when the cause contains private data.
+    #[must_use]
+    pub const fn log_name(&self) -> &'static str {
+        match self {
+            Self::Signature(_) => "Signature",
+            Self::InvalidBody(_) => "InvalidBody",
+            Self::TooLarge { .. } => "TooLarge",
+            Self::KeyUnavailable(_) => "KeyUnavailable",
+            Self::InProgress => "InProgress",
+            Self::Deduper(_) => "Deduper",
+            Self::ShuttingDown => "ShuttingDown",
+            Self::Handler(_) => "Handler",
+        }
+    }
+
+    /// The level a receiver logs this rejection at. `debug` for what anyone who knows
+    /// the URL can cause, where a flood at `warn` would bury everything else, and for
+    /// a shutdown; `warn` for a body the sender signed and for failures on your side.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn log_level(&self) -> tracing::Level {
+        match self {
+            Self::Signature(_)
+            | Self::TooLarge { .. }
+            | Self::KeyUnavailable(_)
+            | Self::InProgress
+            | Self::ShuttingDown => tracing::Level::DEBUG,
+            Self::InvalidBody(_) | Self::Deduper(_) | Self::Handler(_) => tracing::Level::WARN,
+        }
+    }
+
+    /// Gives the error to a receiver's `on_rejected` hook; `false` if the hook
+    /// panicked.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn notify(&self, hook: Option<&(dyn Fn(&Self) + Send + Sync)>) -> bool {
+        // A panicking hook must not change the answer: uncaught, it would turn a 401
+        // into a dropped connection, and in `into_router` come back as a handler
+        // failure that calls the hook a second time. AssertUnwindSafe: the hook only
+        // borrows the error, and nothing of ours is used after a panic in it.
+        hook.is_none_or(|hook| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hook(self))).is_ok()
+        })
+    }
+
     /// The HTTP status to answer the bank with.
     #[must_use]
     pub fn status(&self) -> StatusCode {

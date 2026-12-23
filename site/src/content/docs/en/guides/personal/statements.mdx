@@ -71,7 +71,9 @@ What `statement_stream(&account.id, from, to)` does:
 
 For up to 31 days and up to 500 rows, `client.statement(&account.id, from, Some(to))` is a
 single call. A period with `to <= from`, or longer than 2 682 000 s, is refused locally
-(`Error::InvalidRequest`) and nothing is sent. Use `statement_stream` for anything else.
+(`Error::InvalidRequest`) and nothing is sent. With `to = None` the SDK checks the
+same limits against the local clock, so close to a limit it and the bank may disagree if their
+clocks differ. Use `statement_stream` for anything else.
 `statement` returns at most 500 rows without telling you if there were more.
 
 ## Amounts and currencies in a statement row
@@ -96,6 +98,34 @@ So for a payment in dollars from a hryvnia account, `currencyCode` is 840 and
 Two more fields to read carefully: `hold` is true when the amount is held and not settled
 yet; and the bank's spec does not say which currency `commissionRate` is in.
 
+## Export to CSV
+
+A second program writes a file: [`examples/statement_csv.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/statement_csv.rs).
+It writes CSV to stdout: the time (UTC), the description, the merchant category, the
+amount, the balance and the currency of the account.
+
+```sh
+MONO_TOKEN=... cargo run -p monobank --example statement_csv -- 90 > statement.csv
+```
+
+The arguments are optional: a number of days (30 by default, at most 3650) and the id of an
+account from `client_info` (without one, the first hryvnia account). A period longer than
+31 days is asked for in windows with a wait between the calls: the program writes a line
+to stderr about it, then says how long it waited. If the bank could not give all the rows of
+one second (`Error::PageOverflow`), the program ends with an error instead of pretending
+that the file is complete.
+
+The CSV is written by hand, with no new dependency. Two things are easy to miss:
+
+<Example example="monobank/statement_csv#csv" />
+
+- A field with a comma, a quote or a line break goes in quotes, and the quotes inside are
+  doubled (RFC 4180). Descriptions hold all three.
+- Other people write the descriptions. A spreadsheet runs a cell that starts with `=`, `+`,
+  `-` or `@` as a formula, and may skip a leading tab or carriage return (CR) to find one, so
+  the program puts an apostrophe before a description that starts with any of these.
+  Amounts need no such care: they are always numbers.
+
 ## Statement errors and failures mid-stream
 
 An error is the stream's **last item**. The rows before it are correct, so a new stream can
@@ -112,6 +142,9 @@ go on from the time of the last row you saw.
 ## Personal data in statement rows
 
 A row's `description` (often a person's name), `comment`, `counter_name`, `counter_iban`
-and `receipt_id` are personal data. `Debug` of `StatementItem` hides them, and the example
-does not read them. Put only what you need into your own storage, and keep it as
-protected as the bank keeps it.
+and `receipt_id` are personal data. `Debug` of `StatementItem` hides them, and the
+`statements` example does not read them. `statement_csv` reads the description, because an
+export is for that, and writes it to stdout only: neither the description, nor the token,
+nor an account id reaches stderr or an error message. A CSV file is as sensitive as the
+statement: put only what you need into your own storage, and keep it as protected as the
+bank keeps it.

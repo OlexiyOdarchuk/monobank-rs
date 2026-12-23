@@ -21,9 +21,28 @@ use tokio::time::Instant;
 
 use crate::statement::{StatementItem, StatementItemId};
 
-/// The longest window one call may ask for: 31 days and 1 hour (the spec). Public
-/// (hidden) for `monobank-corporate`, whose statement endpoint is the same.
-pub const MAX_WINDOW_SECONDS: i64 = 2_682_000;
+/// The longest window one call may ask for: 31 days and 1 hour (the spec).
+pub(crate) const MAX_WINDOW_SECONDS: i64 = 2_682_000;
+
+/// Whether one statement call may ask for `[from, to]` (Unix seconds); `to = None` is
+/// `now`, which the bank reads in its place. Public (hidden) for `monobank-corporate`.
+///
+/// # Errors
+///
+/// [`Error::InvalidRequest`]: the period does not end after it starts, or is longer
+/// than 2 682 000 s.
+pub fn check_window(from: i64, to: Option<i64>, now: i64) -> Result<()> {
+    let to = to.unwrap_or(now);
+    let message = if to <= from {
+        "the statement period must end after it starts"
+    } else if to.saturating_sub(from) > MAX_WINDOW_SECONDS {
+        "a statement call covers at most 2682000 s (31 days and 1 hour); \
+         use statement_stream for longer periods"
+    } else {
+        return Ok(());
+    };
+    Err(Error::InvalidRequest(InvalidRequest::new(message)))
+}
 
 /// The longest window the stream asks for: 31 days, an hour under the spec's maximum,
 /// which nobody has confirmed the bank accepts.
@@ -418,6 +437,41 @@ mod tests {
         let got = collect(&bank, 100, 200).await;
         assert_eq!(got.len(), 800);
         assert!(got.iter().all(Result::is_ok));
+    }
+
+    #[test]
+    fn a_window_may_last_exactly_the_maximum_and_no_longer() {
+        const NOW: i64 = 1_800_000_000;
+        for (from, to) in [(100, Some(100 + 2_682_000)), (NOW - 2_682_000, None)] {
+            assert!(check_window(from, to, NOW).is_ok(), "{from} {to:?}");
+        }
+        for (from, to) in [(100, Some(100 + 2_682_001)), (NOW - 2_682_001, None)] {
+            let result = check_window(from, to, NOW);
+            assert!(
+                matches!(result, Err(Error::InvalidRequest(_))),
+                "{from} {to:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_window_must_end_after_it_starts() {
+        const NOW: i64 = 1_800_000_000;
+        // `from == now`: the bank wants `from` before the current time.
+        for (from, to) in [
+            (NOW, None),
+            (NOW + 1, None),
+            (100, Some(100)),
+            (100, Some(99)),
+        ] {
+            let result = check_window(from, to, NOW);
+            assert!(
+                matches!(result, Err(Error::InvalidRequest(_))),
+                "{from} {to:?}"
+            );
+        }
+        assert!(check_window(NOW - 1, None, NOW).is_ok());
+        assert!(check_window(100, Some(101), NOW).is_ok());
     }
 
     #[tokio::test]

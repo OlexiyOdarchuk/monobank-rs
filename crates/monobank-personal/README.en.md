@@ -15,6 +15,10 @@ The SDK does not automatically replay a payment request once sent.
 Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
 Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead.
 
+Use a personal token only for your own accounts. The bank can block services that
+collect other people's tokens. Use the providers API (`monobank-corporate`) to read
+clients' accounts with their consent.
+
 ```rust,no_run
 use monobank_personal::jar::{JarClient, LongJarId};
 use monobank_personal::{Currency, Money, PublicClient};
