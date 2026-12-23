@@ -1882,6 +1882,12 @@ async fn account_api(server: &MockServer) -> Api {
     )
 }
 
+fn set_check_timeout(api: &mut Api, timeout: Duration) {
+    Arc::get_mut(api.check.as_mut().unwrap())
+        .unwrap()
+        .set_timeout(timeout);
+}
+
 fn skip(api: &Api, by: Duration) {
     api.check.as_ref().unwrap().skip(by);
 }
@@ -2400,10 +2406,7 @@ async fn the_check_does_not_wait_for_the_clients_rate_limiter() {
 async fn a_bank_timeout_and_a_missing_client_id_give_503() {
     let server = MockServer::start().await;
     let mut api = account_api(&server).await;
-    api.check
-        .as_mut()
-        .unwrap()
-        .set_timeout(Duration::from_secs(1));
+    set_check_timeout(&mut api, Duration::from_secs(1));
     answers(
         &server,
         "slow",
@@ -2521,7 +2524,7 @@ async fn the_owners_read_is_bounded_by_five_seconds() {
 #[test]
 fn a_dropped_attempt_holds_no_place_in_the_limit() {
     use super::credentials::Attempt;
-    let limiter = Mutex::new(FailureLimiter::default());
+    let limiter = Arc::new(Mutex::new(FailureLimiter::default()));
     for _ in 0..2 * FAILURE_LIMIT {
         let attempt = Attempt::begin(&limiter, "a".to_owned(), Instant::now()).unwrap();
         // A request cancelled during its check.
@@ -2692,7 +2695,11 @@ async fn the_answer_about_the_token_of_a_client_gone_is_kept() {
         let answer = whoami_as(&api, "t").await;
         assert_eq!(answer.status, case.status, "{name}");
         assert_eq!(retry_after(&answer), case.retry_after, "{name}");
-        assert_eq!(calls(&server, "t").await, 1, "{name}: the kept answer needs no call");
+        assert_eq!(
+            calls(&server, "t").await,
+            1,
+            "{name}: the kept answer needs no call"
+        );
         if let Some(other) = case.other {
             assert_eq!(whoami_as(&api, "third").await.status, other, "{name}");
             let asked = usize::from(other != 503);
@@ -2716,7 +2723,7 @@ async fn a_remembered_tokens_wait_is_kept_when_its_client_goes_away() {
         let server = MockServer::start().await;
         let mut api = account_api(&server).await;
         if let Some(timeout) = timeout {
-            api.check.as_mut().unwrap().set_timeout(timeout);
+            set_check_timeout(&mut api, timeout);
         }
         answers(
             &server,
@@ -2732,7 +2739,11 @@ async fn a_remembered_tokens_wait_is_kept_when_its_client_goes_away() {
         checks_done(&api).await;
 
         let answer = whoami_as(&api, "t").await;
-        assert_eq!((answer.status, code(&answer)), (503, "BANK_UNAVAILABLE"), "{name}");
+        assert_eq!(
+            (answer.status, code(&answer)),
+            (503, "BANK_UNAVAILABLE"),
+            "{name}"
+        );
         assert_eq!(retry_after(&answer), Some("5"), "{name}");
         skip(&api, Duration::from_secs(2));
         let answer = whoami_as(&api, "t").await;
