@@ -4,11 +4,15 @@
 
 monobank acquiring: invoices, holds, refunds, card payments, receipts and fiscal checks,
 the merchant's statement, QR cash desks, saved cards with Apple Pay and Google Pay,
-subscriptions, monopay keys, split payments, terminals in a smartphone (T2P) and POS
-refunds; and around them: a webhook receiver that checks the bank's signature and
-filters redeliveries (with an axum router behind the `axum` feature), waiting for an
-invoice to settle, a basket checked against the amount, reconciliation of the statement
-with your records, and what a failed subscription charge means.
+subscriptions, monopay keys and the signature of the monopay button's orders, split
+payments, terminals in a smartphone (T2P) and POS refunds; and around them: a webhook
+receiver that checks the bank's signature and filters redeliveries (with an axum router
+behind the `axum` feature), waiting for an invoice to settle, a basket checked against the
+amount, reconciliation of the statement with your records, and what a failed subscription
+charge means.
+
+The signature of the monopay button's orders (`monopay::MonopaySigningKey`) follows the
+published algorithm but has not yet been checked against the live bank.
 
 ```rust
 use monobank_acquiring::invoice::InvoiceRequest;
