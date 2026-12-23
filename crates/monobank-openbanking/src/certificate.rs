@@ -183,7 +183,7 @@ monobank_core::string_enum! {
 }
 
 #[derive(Deserialize)]
-struct CreatedBody {
+pub(crate) struct CreatedBody {
     #[serde(default)]
     status: Option<ApplicationStatus>,
 }

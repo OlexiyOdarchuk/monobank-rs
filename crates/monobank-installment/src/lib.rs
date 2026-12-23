@@ -159,3 +159,6 @@ pub use monobank_types::{Currency, Money};
 /// Dates and the bank's offset-free times in the API: from `jiff`, re-exported so the
 /// version always matches.
 pub use jiff::civil::{Date, DateTime};
+
+#[cfg(test)]
+mod report_names_tests;

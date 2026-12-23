@@ -1435,7 +1435,7 @@ impl std::fmt::Debug for FiscalCheck {
 }
 
 #[derive(Deserialize)]
-struct FiscalChecks {
+pub(crate) struct FiscalChecks {
     #[serde(default, deserialize_with = "null_as_default")]
     checks: Vec<FiscalCheck>,
 }

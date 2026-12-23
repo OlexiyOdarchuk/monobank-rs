@@ -202,6 +202,42 @@ async fn a_body_over_the_limit_is_413() {
     assert!(runs.seen().is_empty());
 }
 
+/// The app with its own tokens registration instead of [`with_tokens`].
+fn configured_with(runs: &Arc<Runs>, tokens: fn() -> BusinessWebhookTokens) -> ApplicationBuilder {
+    let builder = bare()
+        .with_env(SIGNING_VARIABLE, SIGNING_SECRET)
+        .with_services(move |app| {
+            app.singleton(move |_: Container| ready(Ok(tokens())));
+        });
+    with_listener(with_route(builder), runs)
+}
+
+// #177 (the maintainer, 2026-12-23): a token store that fails or has no token is 503, so
+// the bank delivers the event again once a token is known; an unknown token stays 401.
+#[laravel::test]
+async fn a_failing_or_empty_token_store_is_503() {
+    let runs = Runs::new(0);
+    let failing: fn() -> BusinessWebhookTokens = || {
+        BusinessWebhookTokens::try_new(|| {
+            Err::<Vec<Secret>, _>(std::io::Error::other("store down"))
+        })
+    };
+    let empty: fn() -> BusinessWebhookTokens = || BusinessWebhookTokens::new(Vec::<Secret>::new);
+    let none: fn() -> BusinessWebhookTokens =
+        || BusinessWebhookTokens::try_new(|| Ok::<_, std::io::Error>(None::<Secret>));
+    for tokens in [failing, empty, none] {
+        let app = configured_with(&runs, tokens).create();
+        post(&app, signed(BODY), BODY).await.assert_status(503);
+    }
+    assert!(runs.seen().is_empty());
+    let app = configured_with(&runs, || {
+        BusinessWebhookTokens::try_new(|| Ok::<_, std::io::Error>(Some(Secret::from(TOKEN))))
+    })
+    .create();
+    post(&app, signed(BODY), BODY).await.assert_status(200);
+    assert_eq!(runs.seen(), ["payment"]);
+}
+
 #[laravel::test]
 async fn a_failed_listener_answers_500_and_the_redelivery_runs_it_again() {
     let runs = Runs::new(1);

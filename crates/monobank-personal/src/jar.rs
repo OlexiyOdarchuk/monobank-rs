@@ -12,7 +12,9 @@
 //! **Unofficial.** Neither endpoint is in the bank's published specs. They are known
 //! from the bank's API community chat and go-monobank-sdk, and checked by hand on
 //! 2026-12-16; the shape, the errors and the limits can change without notice. Fields
-//! of the answers that no one has documented are left out.
+//! of the answers that no one has documented are left out. monobank's support confirmed
+//! on 2026-12-23 that there is no official API for jars, so this module follows what
+//! the bank's own pages are seen to use.
 //!
 //! Limits are not published, and both hosts answer HTTP 429 (`errCode` `TMR`) when
 //! called too often (`/bank/jar` did so once on 2026-12-16; how often is too often was
@@ -298,7 +300,7 @@ impl fmt::Debug for JarPage {
 /// derived `alias` would fail on an answer that has both.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct JarPageWire {
+pub(crate) struct JarPageWire {
     #[serde(default, deserialize_with = "null_as_default")]
     name: String,
     #[serde(default)]
@@ -366,7 +368,7 @@ struct ShortIdRequest<'a> {
 
 /// `send.monobank.ua` answers some errors with HTTP 200 and `{"errCode", "errText"}`.
 #[derive(Deserialize)]
-struct ErrorProbe {
+pub(crate) struct ErrorProbe {
     #[serde(default, rename = "errCode")]
     code: Option<serde_json::Value>,
 }

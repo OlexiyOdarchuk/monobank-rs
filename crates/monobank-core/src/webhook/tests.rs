@@ -995,9 +995,75 @@ fn log_names_only_identify_the_variant() {
             "Deduper",
         ),
         (WebhookError::handler("private data"), "Handler"),
+        (WebhookError::TokensUnavailable(None), "TokensUnavailable"),
+        (
+            WebhookError::TokensUnavailable(Some("private store".into())),
+            "TokensUnavailable",
+        ),
+        (
+            WebhookError::OutsideWindow {
+                seconds_behind: 301,
+            },
+            "OutsideWindow",
+        ),
+        (WebhookError::UnsupportedVersion, "UnsupportedVersion"),
+        (WebhookError::IncompleteBody, "IncompleteBody"),
     ] {
         assert_eq!(error.log_name(), expected);
     }
+}
+
+// corp-api retries a 408, a 429 and a 5xx, and no other 4xx (spec, tag `webhooks`).
+// The maintainer's decisions of 2026-12-23 (#177): a token list that cannot be read or
+// is empty, a valid signature outside the window and an unknown signature version are
+// answered 503, a body that did not arrive whole 408.
+#[test]
+fn answers_the_bank_retries() {
+    for (error, expected) in [
+        (WebhookError::TokensUnavailable(None), 503),
+        (WebhookError::TokensUnavailable(Some("store".into())), 503),
+        (
+            WebhookError::OutsideWindow {
+                seconds_behind: 301,
+            },
+            503,
+        ),
+        (
+            WebhookError::OutsideWindow {
+                seconds_behind: -301,
+            },
+            503,
+        ),
+        (WebhookError::UnsupportedVersion, 503),
+        (WebhookError::IncompleteBody, 408),
+    ] {
+        assert_eq!(error.status().as_u16(), expected, "{}", error.log_name());
+    }
+}
+
+#[test]
+fn the_window_says_which_way_the_clock_is_off() {
+    let behind = WebhookError::OutsideWindow {
+        seconds_behind: 301,
+    }
+    .to_string();
+    let ahead = WebhookError::OutsideWindow {
+        seconds_behind: -400,
+    }
+    .to_string();
+    assert!(
+        behind.contains("301 s behind this server's clock"),
+        "{behind}"
+    );
+    assert!(
+        ahead.contains("400 s ahead of this server's clock"),
+        "{ahead}"
+    );
+    // The token store's own error is the source, not part of the text.
+    let error = WebhookError::TokensUnavailable(Some("PRIVATE".into()));
+    assert!(!error.to_string().contains("PRIVATE"));
+    assert!(std::error::Error::source(&error).is_some());
+    assert!(std::error::Error::source(&WebhookError::TokensUnavailable(None)).is_none());
 }
 
 #[test]
@@ -1016,6 +1082,15 @@ fn only_what_needs_a_look_is_logged_as_a_warning() {
             Level::WARN,
         ),
         (WebhookError::handler("failed"), Level::WARN),
+        (WebhookError::IncompleteBody, Level::DEBUG),
+        (WebhookError::TokensUnavailable(None), Level::WARN),
+        (
+            WebhookError::OutsideWindow {
+                seconds_behind: 301,
+            },
+            Level::WARN,
+        ),
+        (WebhookError::UnsupportedVersion, Level::ERROR),
     ] {
         assert_eq!(error.log_level(), expected, "{}", error.log_name());
     }

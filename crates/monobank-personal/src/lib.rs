@@ -178,3 +178,6 @@ pub use monobank_types::{Category, Currency, Mcc, Money};
 pub mod __private {
     pub use crate::pages::{check_window, statement_rows};
 }
+
+#[cfg(test)]
+mod report_names_tests;

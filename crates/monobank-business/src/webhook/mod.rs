@@ -9,12 +9,19 @@
 //!
 //! The handler gets a [`WebhookEvent`]: a [`Payment`](WebhookEvent::Payment), or
 //! [`Unparsed`](WebhookEvent::Unparsed) when the bank signed a body this SDK cannot
-//! read. Both are answered 200 once the handler succeeds and 500 when it fails.
+//! read or an event type it does not know. Both are answered 200 once the handler
+//! succeeds and 500 when it fails.
 //!
-//! Every refusal is final for this bank: corp-api retries only a timeout or a
-//! connection error, a 3xx, a 408, a 429 or a 5xx (the spec's table). A token your endpoint has not issued yet or no longer accepts, a clock
-//! more than 300 s off the bank's, a wrong signature or a content type other than
-//! `application/json` is answered 401 or 400, and the event never comes again.
+//! The bank waits 15 s for the answer and does not follow redirects (spec, tag
+//! `webhooks`): serve the registered URL itself, keep the handler short, and hand
+//! longer work to a queue.
+//!
+//! corp-api delivers an event again after a timeout or a connection error, a 3xx, a
+//! 408, a 429 or a 5xx, and never after another 4xx. So the receiver answers 503 where
+//! the same delivery can pass later: no access token to check it with, a valid
+//! signature more than 300 s off this server's clock, a signature version this SDK
+//! does not know. It answers 401 or 413 only where it never can: a token that is not
+//! yours, a wrong signature, a body over the limit. [`Receiver`] has the full table.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -25,15 +32,17 @@ use hmac::{Hmac, KeyInit as _, Mac as _};
 pub use http::HeaderMap;
 use jiff::Timestamp;
 pub use monobank_core::SignatureError;
-use monobank_core::serde_helpers::{unix_seconds, unix_seconds_option};
 pub use monobank_core::webhook::{
     Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DedupKey, Deduper, Delivery,
     InvalidBody, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending, WebhookError,
 };
 use monobank_core::webhook::{check_body_size, check_lease, claim, handle_with};
 use serde::Deserialize;
-use sha2::Sha256;
+use serde::de::{self, Deserializer};
+use serde_json::value::RawValue;
+use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq;
+use tracing::Level;
 
 use crate::common::invalid;
 use crate::salary::SalaryRegistryId;
@@ -42,7 +51,7 @@ use crate::{DecimalAmount, ExternalReference, Iban, PaymentId, Secret};
 
 #[cfg(test)]
 mod tests;
-mod unparsed;
+pub(crate) mod unparsed;
 
 pub use unparsed::UnparsedEvent;
 
@@ -62,10 +71,13 @@ monobank_core::id_type! {
 monobank_core::string_enum! {
     /// The direction of a payment (`X-Bank-Event-Type`).
     ///
-    /// A new signed `payment.<kind>` with a nonempty suffix made of ASCII
-    /// letters, digits, underscores or hyphens is preserved as `Unknown`.
-    /// Before crediting funds, check for `Incoming`, [`OperationStatus::Done`]
-    /// and `payment.reverse == false`. Handle reversals separately.
+    /// A [`PaymentEvent`] is always `Incoming` or `Outgoing`. A signed
+    /// `payment.<kind>` the spec does not list (a nonempty suffix of ASCII letters,
+    /// digits, underscores or hyphens) comes as [`WebhookEvent::Unparsed`], its type
+    /// kept in `Unknown`: what such a payment means for the company is not known, so
+    /// it is not read as one. Before crediting funds, check for `Incoming`,
+    /// [`OperationStatus::Done`] and `payment.reverse == false`. Handle reversals
+    /// separately.
     pub enum EventType {
         /// Funds received on the company's account.
         Incoming = "payment.incoming",
@@ -76,8 +88,9 @@ monobank_core::string_enum! {
 
 /// A verified delivery, as the handler gets it.
 ///
-/// A signed body the SDK cannot read is no error: it is [`Unparsed`](Self::Unparsed),
-/// answered 200 once the handler succeeds, so the bank does not lose it.
+/// A signed body the SDK cannot read, or a signed event type it does not know, is no
+/// error: it is [`Unparsed`](Self::Unparsed), answered 200 once the handler succeeds,
+/// so the bank does not lose it.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 #[allow(
@@ -86,9 +99,9 @@ monobank_core::string_enum! {
               make matching on it harder"
 )]
 pub enum WebhookEvent {
-    /// A payment event (`WebhookPayload`).
+    /// A payment event (the spec's `WebhookEvent`).
     Payment(PaymentEvent),
-    /// A signed body this SDK could not read: store its body and send its report.
+    /// A signed event this SDK could not read: store its body and send its report.
     Unparsed(UnparsedEvent),
 }
 
@@ -103,30 +116,37 @@ impl WebhookEvent {
     }
 }
 
-/// The key under which the receiver's deduper remembers an event:
+/// The key under which the receiver's deduper remembers an event, the same as
+/// go-monobank-sdk's, so the two SDKs can share a store:
 ///
 /// - a [`Payment`](WebhookEvent::Payment):
 ///   `<payment.id>|<payment.status>|<payment.reverse>|<X-Bank-Event-Type>`, each part
-///   with `%` and `|` percent-encoded. A redelivery repeats all four (its event and
-///   delivery UUIDs and its time may be new), while a reversal with the same id and
-///   status, or the incoming and the outgoing leg of a transfer between the company's
-///   own accounts, is another event;
+///   with `%` and then `|` percent-encoded, such as
+///   `payment_123|DONE|false|payment.incoming`. A redelivery repeats all four (its
+///   event and delivery UUIDs and its time may be new), while a reversal with the same
+///   id and status, or the incoming and the outgoing leg of a transfer between the
+///   company's own accounts, is another event;
 /// - an [`Unparsed`](WebhookEvent::Unparsed) event:
 ///   `body|<X-Bank-Event-Type>|<hex SHA-256 of the body>`, the type escaped the same way.
 impl DedupKey for WebhookEvent {
     fn dedup_key(&self) -> Option<Cow<'_, str>> {
-        let escape = |s: &str| s.replace('%', "%25").replace('|', "%7C");
         Some(Cow::Owned(match self {
             Self::Payment(event) => format!(
                 "{}|{}|{}|{}",
-                escape(event.payment.id.as_str()),
-                escape(event.payment.status.as_str()),
+                escape_key_part(event.payment.id.as_str()),
+                escape_key_part(event.payment.status.as_str()),
                 event.payment.reverse,
-                escape(event.kind.as_str())
+                escape_key_part(event.kind.as_str())
             ),
             Self::Unparsed(event) => event.dedup_key(),
         }))
     }
+}
+
+/// One part of a dedup key. `%` goes first: second, it would also escape the `%7C`
+/// just written.
+fn escape_key_part(part: &str) -> String {
+    part.replace('%', "%25").replace('|', "%7C")
 }
 
 /// A verified payment event. The signed header identifiers are useful for auditing.
@@ -137,7 +157,8 @@ pub struct PaymentEvent {
     pub event_id: EventId,
     /// Attempt identifier.
     pub delivery_id: DeliveryId,
-    /// Direction from the company's point of view.
+    /// Direction from the company's point of view: [`EventType::Incoming`] or
+    /// [`EventType::Outgoing`].
     pub kind: EventType,
     /// When the bank signed the event (`X-Bank-Timestamp`).
     pub timestamp: Timestamp,
@@ -148,8 +169,20 @@ pub struct PaymentEvent {
 // `version` is not read: the spec asks receivers to ignore unknown fields so later
 // compatible versions keep working, and a refused event would be lost.
 #[derive(Deserialize)]
-struct Payload {
+pub(crate) struct Payload {
     payment: Payment,
+}
+
+/// The payload as a report of undocumented behaviour reads it: `version` named, though
+/// not read, so the documented field is not called new. Not the model the receiver
+/// decodes with: serde refuses a named key that comes twice, and a body Go's fixtures
+/// read (`version` twice) must not become `Unparsed`.
+#[derive(Deserialize)]
+pub(crate) struct Reported {
+    #[serde(rename = "payment")]
+    _payment: Payment,
+    #[serde(default, rename = "version")]
+    _version: Option<de::IgnoredAny>,
 }
 
 /// The payment as described by `WebhookPayment`. Unknown JSON fields are ignored.
@@ -162,14 +195,16 @@ pub struct Payment {
     /// Your own reference.
     pub external_reference: Option<ExternalReference>,
     /// When the payment was created.
-    #[serde(with = "unix_seconds")]
+    #[serde(deserialize_with = "seconds")]
     pub time: Timestamp,
     /// When the payment completed.
-    #[serde(default, with = "unix_seconds_option")]
+    #[serde(default, deserialize_with = "seconds_option")]
     pub completed_time: Option<Timestamp>,
     /// Payment purpose.
     pub description: Option<String>,
-    /// Exact amount in major currency units.
+    /// Exact amount in major currency units. The spec gives a JSON number; a number
+    /// written as a JSON string is read too.
+    #[serde(deserialize_with = "amount")]
     pub amount: DecimalAmount,
     /// The currency as the bank writes it, three uppercase ISO letters in the spec
     /// (`UAH`). Kept as sent, in any form, so a new form never loses the event. Use
@@ -208,16 +243,178 @@ impl fmt::Debug for Payment {
     }
 }
 
+/// `payment.time`: an integer number of seconds, read from the number's text, because
+/// `serde_json` reads `-0` as a float, and `-0` is the integer 0 (JSON's grammar allows
+/// it).
+fn seconds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Timestamp, D::Error> {
+    let raw = <Box<RawValue>>::deserialize(deserializer)?;
+    seconds_of(raw.get()).ok_or_else(|| de::Error::custom("expected an integer time"))
+}
+
+/// `payment.completedTime`, as [`seconds`], or `null`.
+fn seconds_option<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Timestamp>, D::Error> {
+    Option::<Box<RawValue>>::deserialize(deserializer)?
+        .map(|raw| {
+            seconds_of(raw.get()).ok_or_else(|| de::Error::custom("expected an integer time"))
+        })
+        .transpose()
+}
+
+/// The time of a JSON value's text, if it is an integer within `Timestamp`'s range.
+/// A JSON number has no `+` and no leading zero, so `parse` takes exactly the integers.
+fn seconds_of(text: &str) -> Option<Timestamp> {
+    Timestamp::from_second(text.parse::<i64>().ok()?).ok()
+}
+
+/// `payment.amount`: a JSON number, or a JSON number written in a string. A string
+/// that is not one by JSON's grammar (`"007"`, `" 12"`) is refused: the spec gives a
+/// number, and an amount is not guessed.
+fn amount<'de, D: Deserializer<'de>>(deserializer: D) -> Result<DecimalAmount, D::Error> {
+    let raw = <Box<RawValue>>::deserialize(deserializer)?;
+    let text = raw.get();
+    if text.starts_with('"') {
+        let inner = serde_json::from_str::<String>(text)
+            .map_err(|_| de::Error::custom("expected a number"))?;
+        if !is_json_number(&inner) {
+            return Err(de::Error::custom("expected a number"));
+        }
+    }
+    serde_json::from_str::<DecimalAmount>(text)
+        .map_err(|_| de::Error::custom("expected a decimal number"))
+}
+
+/// Whether `text` is a JSON number by RFC 8259's grammar (section 6), with nothing
+/// around it: `-? (0 | [1-9][0-9]*) (.[0-9]+)? ([eE][+-]?[0-9]+)?`.
+fn is_json_number(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    let digits = |at: &mut usize| {
+        let start = *at;
+        while bytes.get(*at).is_some_and(u8::is_ascii_digit) {
+            *at += 1;
+        }
+        *at - start
+    };
+    if bytes.get(at) == Some(&b'-') {
+        at += 1;
+    }
+    match bytes.get(at) {
+        Some(b'0') => at += 1,
+        Some(b'1'..=b'9') => {
+            digits(&mut at);
+        }
+        _ => return false,
+    }
+    if bytes.get(at) == Some(&b'.') {
+        at += 1;
+        if digits(&mut at) == 0 {
+            return false;
+        }
+    }
+    if matches!(bytes.get(at), Some(b'e' | b'E')) {
+        at += 1;
+        if matches!(bytes.get(at), Some(b'+' | b'-')) {
+            at += 1;
+        }
+        if digits(&mut at) == 0 {
+            return false;
+        }
+    }
+    at == bytes.len()
+}
+
+/// What `active_tokens` of [`Receiver::new`] returns: the `access_token` values your
+/// token endpoint issued that have not expired, or an error when they cannot be read.
+///
+/// Implemented for `Option<Secret>`, `Vec<Secret>`, `[Secret; N]` and
+/// `Result<T, E>` of any of them, `E` any error. Other collections and iterators
+/// (`HashSet<Secret>`, `vec::IntoIter<Secret>`, a `map` over your records) are not:
+/// end the closure with `.collect::<Vec<_>>()`. (One impl for every `IntoIterator`
+/// would overlap with the one for `Result`, which is an iterator too.) An error, or no token that is not
+/// blank, answers 503 ([`WebhookError::TokensUnavailable`]), so the bank delivers the
+/// event again once a token is known; a token that is not among them answers 401.
+pub trait ActiveTokens {
+    /// The tokens, or why they could not be read.
+    ///
+    /// # Errors
+    ///
+    /// Whatever kept the tokens from being read. It goes to
+    /// [`on_rejected`](ReceiverBuilder::on_rejected) as the source of
+    /// [`WebhookError::TokensUnavailable`] (never to the logs), so keep tokens out of
+    /// it.
+    fn into_tokens(self) -> Result<Vec<Secret>, BoxError>;
+}
+
+impl ActiveTokens for Option<Secret> {
+    fn into_tokens(self) -> Result<Vec<Secret>, BoxError> {
+        Ok(self.into_iter().collect())
+    }
+}
+
+impl ActiveTokens for Vec<Secret> {
+    fn into_tokens(self) -> Result<Vec<Secret>, BoxError> {
+        Ok(self)
+    }
+}
+
+impl<const N: usize> ActiveTokens for [Secret; N] {
+    fn into_tokens(self) -> Result<Vec<Secret>, BoxError> {
+        Ok(self.into())
+    }
+}
+
+impl<T: ActiveTokens, E: Into<BoxError>> ActiveTokens for Result<T, E> {
+    fn into_tokens(self) -> Result<Vec<Secret>, BoxError> {
+        self.map_err(Into::into)?.into_tokens()
+    }
+}
+
+type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
+
+/// What [`ReceiverBuilder::on_rejected`] keeps.
+type RejectionHook = Arc<dyn Fn(&WebhookError) + Send + Sync + 'static>;
+
+/// What [`Receiver::new`] keeps of `active_tokens`.
+type TokenSource = Arc<dyn Fn() -> Result<Vec<Secret>, BoxError> + Send + Sync + 'static>;
+
 /// Verifies `POST` deliveries and suppresses redeliveries of each event (see
 /// [`WebhookEvent`]'s dedup key). Share one receiver (or its clones) per company. The
 /// default in-memory deduper loses its history on restart. Persist the payment status
 /// in the same transaction as any side effects and guard against out-of-order events.
 ///
-/// Every refusal is final: corp-api retries only a timeout or a connection error, a
-/// 3xx, a 408, a 429 or a 5xx. A token you do not know yet (or no longer accept), a clock more than 300 s off the
-/// bank's, a wrong signature or a content type other than `application/json` is
-/// answered 401 or 400, and that event never comes again. Keep the clock synced and
-/// accept each token for its whole lifetime.
+/// A delivery is checked in this order, and the first check that fails gives the
+/// answer. corp-api delivers again after a 408 or a 5xx and never after another 4xx,
+/// so a 401 or a 413 loses that event for good: keep the clock synced and accept each
+/// token for its whole lifetime.
+///
+/// | Check | Fails with | Status |
+/// |---|---|---|
+/// | (`into_router`, while it reads the body) The body arrived whole | [`WebhookError::IncompleteBody`] | 408 |
+/// | The body is at most [`max_body_bytes`](ReceiverBuilder::max_body_bytes) | [`WebhookError::TooLarge`] | 413 |
+/// | One `Authorization: Bearer <token>` header | [`WebhookError::Signature`] | 401 |
+/// | `active_tokens` gave a token that is not blank | [`WebhookError::TokensUnavailable`] | 503 |
+/// | The bearer token is one of them | [`WebhookError::Signature`] | 401 |
+/// | One `X-Bank-Signature-Version` of letters, digits, `.`, `_` or `-` | [`WebhookError::Signature`] | 401 |
+/// | That version is `1`, the only one this SDK knows | [`WebhookError::UnsupportedVersion`] | 503 |
+/// | The other `X-Bank-*` headers are there once and well formed | [`WebhookError::Signature`] | 401 |
+/// | `X-Bank-Signature` is the HMAC under one of the signing secrets | [`WebhookError::Signature`] | 401 |
+/// | `X-Bank-Timestamp` is within 300 s of this server's clock | [`WebhookError::OutsideWindow`] | 503 |
+/// | No other delivery of the event is being processed ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
+/// | The deduper's store answers | [`WebhookError::Deduper`] | 503 |
+/// | Your handler (in `handle`) | [`WebhookError::Handler`] | 500 |
+///
+/// `Content-Type` refuses nothing: one other than `application/json` is logged at
+/// `debug`, and the signature and the body decide. A signed body the SDK cannot read,
+/// or a signed `X-Bank-Event-Type` it does not know, is
+/// [`WebhookEvent::Unparsed`], answered like any event.
+///
+/// Every failure of `handle`, `receive` and `into_router` is logged as a `tracing`
+/// event with its variant and status only (no body, no token, no error text): `debug`
+/// for what anyone can cause (401, 413, 408, a delivery in progress), `error` for an
+/// unknown signature version, `warn` for the rest. To count or alert on them, give
+/// [`on_rejected`](ReceiverBuilder::on_rejected).
 ///
 /// ```no_run
 /// use monobank_business::{Secret, webhook::{Receiver, WebhookEvent, HeaderMap, WebhookError}};
@@ -234,32 +431,48 @@ impl fmt::Debug for Payment {
 /// ```
 #[derive(Clone)]
 pub struct Receiver {
-    signing_secret: Secret,
-    accepts_token: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    signing_secrets: Vec<Secret>,
+    active_tokens: TokenSource,
     dedup: Arc<dyn Deduper>,
     lease: Duration,
     max_body: usize,
+    on_rejected: Option<RejectionHook>,
 }
 
-// The signing secret and the tokens stay out: only the settings.
+// The signing secrets and the tokens stay out: only the settings.
 impl fmt::Debug for Receiver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Receiver")
-            .field("dedup_lease", &self.lease)
-            .field("max_body_bytes", &self.max_body)
+            .field("signing_secrets", &self.inner.signing_secrets.len())
+            .field("dedup_lease", &self.inner.lease)
+            .field("max_body_bytes", &self.inner.max_body)
+            .field("on_rejected", &self.inner.on_rejected.is_some())
             .finish_non_exhaustive()
     }
 }
 
 /// Settings for [`Receiver::builder`].
 #[must_use]
-pub struct ReceiverBuilder(Receiver);
+pub struct ReceiverBuilder {
+    signing_secrets: Vec<Secret>,
+    active_tokens: TokenSource,
+    dedup: Option<Arc<dyn Deduper>>,
+    lease: Duration,
+    max_body: usize,
+    on_rejected: Option<RejectionHook>,
+}
 
 impl fmt::Debug for ReceiverBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReceiverBuilder")
-            .field("dedup_lease", &self.0.lease)
-            .field("max_body_bytes", &self.0.max_body)
+            .field("signing_secrets", &self.signing_secrets.len())
+            .field("dedup_lease", &self.lease)
+            .field("max_body_bytes", &self.max_body)
+            .field("on_rejected", &self.on_rejected.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -267,79 +480,148 @@ impl fmt::Debug for ReceiverBuilder {
 impl ReceiverBuilder {
     /// Replace the in-memory deduper. Give each company its own key space.
     pub fn deduper(mut self, deduper: impl Deduper + 'static) -> Self {
-        self.0.dedup = Arc::new(deduper);
+        self.dedup = Some(Arc::new(deduper));
         self
     }
 
     /// How long a claim survives a dropped handler. Default [`DEFAULT_LEASE`].
     pub fn dedup_lease(mut self, lease: Duration) -> Self {
-        self.0.lease = lease;
+        self.lease = lease;
         self
     }
 
     /// Limit the raw JSON body. Default [`DEFAULT_MAX_BODY_BYTES`].
+    ///
+    /// A body over the limit is logged at `debug` only (anyone can send one), so a
+    /// limit set too small shows up only through [`on_rejected`](Self::on_rejected) or
+    /// `debug` logs.
     pub fn max_body_bytes(mut self, max: usize) -> Self {
-        self.0.max_body = max;
+        self.max_body = max;
+        self
+    }
+
+    /// Accept deliveries signed with this `signingSecret` too. While
+    /// [`save_webhook`](crate::Client::save_webhook) replaces the secret, the bank and
+    /// your service do not switch at the same moment, and a delivery refused for its
+    /// signature never comes again: give the old and the new secret, and drop the old
+    /// one once the new one is registered. Each secret must not be blank.
+    #[doc(alias = "signingSecret")]
+    pub fn add_signing_secret(mut self, secret: Secret) -> Self {
+        self.signing_secrets.push(secret);
+        self
+    }
+
+    /// Calls `hook` with every failure of [`handle`](Receiver::handle),
+    /// [`receive`](Receiver::receive) and `into_router` (feature `axum`; a body over
+    /// the limit or one that did not arrive whole, refused while axum reads it, and a
+    /// panic outside your handler included), before it is answered: to count them in
+    /// your metrics or to alert on them. Unset by default; the failures are logged
+    /// either way (see [`Receiver`]).
+    ///
+    /// [`WebhookError::status`] gives the answer, and matching the variant tells what
+    /// went wrong. Its `Display` is safe to log as long as the errors of your handler,
+    /// your deduper and your `active_tokens` are; the body is never in it.
+    ///
+    /// The hook runs inside the request, once per failure: keep it quick and do not
+    /// block in it. A panic in it is caught and logged as a `warn` (without its
+    /// message), and the answer stays what it was.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::{AtomicU64, Ordering};
+    ///
+    /// use monobank_business::Secret;
+    /// use monobank_business::webhook::{Receiver, WebhookError};
+    ///
+    /// # fn run() -> monobank_business::Result<()> {
+    /// let stuck = Arc::new(AtomicU64::new(0));
+    /// let counter = Arc::clone(&stuck);
+    /// let receiver = Receiver::builder(Secret::new("signing secret"), || {
+    ///     vec![Secret::new("access token")]
+    /// })
+    /// .on_rejected(move |error: &WebhookError| {
+    ///     // The bank will deliver these again: alert before it gives up.
+    ///     if error.status() == 503 {
+    ///         counter.fetch_add(1, Ordering::Relaxed);
+    ///     }
+    /// })
+    /// .build()?;
+    /// # let _ = receiver;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn on_rejected(mut self, hook: impl Fn(&WebhookError) + Send + Sync + 'static) -> Self {
+        self.on_rejected = Some(Arc::new(hook));
         self
     }
 
     /// Finish configuration.
     ///
     /// # Errors
-    /// An empty signing key or lease outside [`MIN_LEASE`] through [`MAX_LEASE`].
+    /// A blank signing secret or a lease outside [`MIN_LEASE`] through [`MAX_LEASE`].
     pub fn build(self) -> crate::Result<Receiver> {
-        check_lease(self.0.lease)?;
-        if self.0.signing_secret.expose_secret().trim().is_empty() {
-            return Err(invalid("the webhook signing secret is empty"));
+        check_lease(self.lease)?;
+        if self
+            .signing_secrets
+            .iter()
+            .any(|secret| secret.expose_secret().trim().is_empty())
+        {
+            return Err(invalid("a webhook signing secret is empty"));
         }
-        Ok(self.0)
+        Ok(Receiver {
+            inner: Arc::new(Inner {
+                signing_secrets: self.signing_secrets,
+                active_tokens: self.active_tokens,
+                dedup: self.dedup.unwrap_or_else(|| Arc::new(MemoryDeduper::new())),
+                lease: self.lease,
+                max_body: self.max_body,
+                on_rejected: self.on_rejected,
+            }),
+        })
     }
 }
 
-type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
-
 impl Receiver {
-    /// Use the registered `signingSecret`. On each delivery `active_tokens`
-    /// returns all unexpired `access_token` values from your token endpoint
-    /// (e.g. `Option<Secret>` or `Vec<Secret>`). Accept each token for its
-    /// full `expires_in` lifetime, even when another has been issued.
-    /// An empty collection refuses access. Keep this lookup local and nonblocking.
-    /// Keep `tokenSecret` and the bank API token separate from both values.
+    /// Use the registered `signingSecret` (more of them with
+    /// [`add_signing_secret`](ReceiverBuilder::add_signing_secret)). On each delivery
+    /// `active_tokens` returns all unexpired `access_token` values from your token
+    /// endpoint (`Option<Secret>`, `Vec<Secret>`, or a `Result` of either when the
+    /// lookup can fail; see [`ActiveTokens`]). Accept each token for its full
+    /// `expires_in` lifetime, even when another has been issued. A failed lookup or
+    /// no token answers 503, so the bank delivers again. Keep this lookup local and
+    /// nonblocking. Keep `tokenSecret` and the bank API token separate from both
+    /// values.
     ///
     /// # Errors
     /// Returns an invalid request error for a blank signing key.
-    pub fn new<T: IntoIterator<Item = Secret>>(
+    pub fn new<T: ActiveTokens>(
         signing_secret: Secret,
         active_tokens: impl Fn() -> T + Send + Sync + 'static,
     ) -> crate::Result<Self> {
         Self::builder(signing_secret, active_tokens).build()
     }
 
-    /// Configure the deduper, lease or body limit. Credentials as in [`Self::new`].
-    pub fn builder<T: IntoIterator<Item = Secret>>(
+    /// Configure more signing secrets, the deduper, the lease, the body limit or a
+    /// hook for rejected deliveries. Credentials as in [`Self::new`].
+    pub fn builder<T: ActiveTokens>(
         signing_secret: Secret,
         active_tokens: impl Fn() -> T + Send + Sync + 'static,
     ) -> ReceiverBuilder {
-        ReceiverBuilder(Self {
-            signing_secret,
-            accepts_token: Arc::new(move |token| {
-                // Check every active token during rotation.
-                let mut matched = subtle::Choice::from(0);
-                for expected in active_tokens() {
-                    matched |= expected.expose_secret().as_bytes().ct_eq(token.as_bytes());
-                }
-                bool::from(matched)
-            }),
-            dedup: Arc::new(MemoryDeduper::new()),
+        ReceiverBuilder {
+            signing_secrets: vec![signing_secret],
+            active_tokens: Arc::new(move || active_tokens().into_tokens()),
+            dedup: None,
             lease: DEFAULT_LEASE,
             max_body: DEFAULT_MAX_BODY_BYTES,
-        })
+            on_rejected: None,
+        }
     }
 
     /// Verify the exact body and run the handler once per event (see
     /// [`WebhookEvent`]'s dedup key), [`Unparsed`](WebhookEvent::Unparsed) ones too.
     /// Return 2xx on success (including duplicates) and [`WebhookError::status`]
-    /// on failure. Return handler success only after durable storage.
+    /// on failure. Return handler success only after durable storage, within the
+    /// bank's 15 s.
     ///
     /// # Errors
     /// Verification or claim errors as in [`Self::receive`]. Handler errors
@@ -356,104 +638,177 @@ impl Receiver {
         Fut: Future<Output = Result<(), E>>,
         E: Into<BoxError>,
     {
-        let event = self.verify(headers, body, Timestamp::now().as_second())?;
-        handle_with(&*self.dedup, event, self.lease, handler).await
+        let result = async {
+            let event = self.verify(headers, body, Timestamp::now().as_second())?;
+            handle_with(&*self.inner.dedup, event, self.inner.lease, handler).await
+        }
+        .await;
+        result.inspect_err(|error| self.rejected(error))
     }
 
     /// Verify and claim. Call [`Pending::confirm`] after durable storage or
     /// [`Pending::release`] on failure. A dropped claim expires after the lease.
     ///
     /// # Errors
-    /// Oversized request (413), authentication, signature or timestamp failure
-    /// (401), a content type other than `application/json` (400), or busy or
-    /// unavailable deduper (503). The bank does not retry 401, 400 or 413. A signed
-    /// body that cannot be read is no error: it is [`WebhookEvent::Unparsed`].
+    /// The checks of [`Receiver`]'s table, and a busy or unavailable deduper (503). A
+    /// signed body that cannot be read is no error: it is [`WebhookEvent::Unparsed`].
     pub async fn receive(
         &self,
         headers: &HeaderMap,
         body: &[u8],
     ) -> Result<Delivery<Pending<WebhookEvent>>, WebhookError> {
-        let event = self.verify(headers, body, Timestamp::now().as_second())?;
-        claim(Arc::clone(&self.dedup), event, self.lease).await
+        let result = async {
+            let event = self.verify(headers, body, Timestamp::now().as_second())?;
+            claim(Arc::clone(&self.inner.dedup), event, self.inner.lease).await
+        }
+        .await;
+        result.inspect_err(|error| self.rejected(error))
     }
 
+    /// Logs a failure by its variant and status, and gives it to the `on_rejected`
+    /// hook. Never the error's text: a handler's, a deduper's or a token store's error
+    /// may quote data.
+    fn rejected(&self, error: &WebhookError) {
+        let (variant, status) = (error.log_name(), error.status().as_u16());
+        let level = error.log_level();
+        if level == Level::ERROR {
+            tracing::error!(variant, status, "monobank: a business webhook was rejected");
+        } else if level == Level::WARN {
+            tracing::warn!(variant, status, "monobank: a business webhook was rejected");
+        } else {
+            tracing::debug!(variant, status, "monobank: a business webhook was rejected");
+        }
+        if !error.notify(self.inner.on_rejected.as_deref()) {
+            tracing::warn!(
+                variant,
+                status,
+                "monobank: the on_rejected hook panicked; the answer is unchanged"
+            );
+        }
+    }
+
+    /// Everything but the deduper, in the order of [`Receiver`]'s table (that of
+    /// go-monobank-sdk's handler, so both SDKs give one delivery the same answer).
     fn verify(
         &self,
         headers: &HeaderMap,
         body: &[u8],
         now: i64,
     ) -> Result<WebhookEvent, WebhookError> {
-        check_body_size(body, self.max_body)?;
-        let header = |name: &'static str| {
-            let mut values = headers.get_all(name).iter();
-            let value = values.next().ok_or(SignatureError::Missing)?;
-            if values.next().is_some() {
-                return Err(SignatureError::Malformed);
-            }
-            value.to_str().map_err(|_| SignatureError::Malformed)
-        };
+        check_body_size(body, self.inner.max_body)?;
+        let header = |name: &'static str| single(headers, name);
         let token = bearer(header("authorization")?).ok_or(SignatureError::Malformed)?;
-        if !(self.accepts_token)(token) {
-            return Err(SignatureError::Mismatch.into());
+        check_token((self.inner.active_tokens)(), token)?;
+        if !is_json_media(headers) {
+            tracing::debug!(
+                "monobank: a business webhook came without one Content-Type: application/json; \
+                 it is not refused for it"
+            );
         }
-        let media = header("content-type")?
-            .split(';')
-            .next()
-            .unwrap_or_default();
-        if !media.trim().eq_ignore_ascii_case("application/json") {
-            return Err(InvalidBody::new("expected application/json").into());
+        // The version first: another version may change the form of the other headers.
+        let version = header("x-bank-signature-version")?;
+        if !is_version(version) {
+            return Err(SignatureError::Malformed.into());
+        }
+        if version != "1" {
+            return Err(WebhookError::UnsupportedVersion);
         }
         let event = header("x-bank-event-id")?;
         let delivery = header("x-bank-delivery-id")?;
         let kind = header("x-bank-event-type")?;
         let time = header("x-bank-timestamp")?;
-        if header("x-bank-signature-version")? != "1"
-            || [event, delivery]
-                .iter()
-                .any(|id| id.len() != 36 || uuid::Uuid::try_parse(id).is_err())
+        let signature = header("x-bank-signature")?;
+        if [event, delivery]
+            .iter()
+            .any(|id| id.len() != 36 || uuid::Uuid::try_parse(id).is_err())
             || !valid_payment_type(kind)
             || !time.bytes().all(|b| b.is_ascii_digit())
         {
             return Err(SignatureError::Malformed.into());
         }
         let seconds = time.parse::<i64>().map_err(|_| SignatureError::Malformed)?;
-        if seconds.abs_diff(now) > 300 {
-            return Err(SignatureError::Mismatch.into());
-        }
-        let timestamp = Timestamp::from_second(seconds).map_err(|_| SignatureError::Malformed)?;
         verify_signature(
-            &self.signing_secret,
+            &self.inner.signing_secrets,
             [time, event, delivery, kind],
             body,
-            header("x-bank-signature")?,
+            signature,
         )?;
+        // After the MAC: a 503 asks the bank to deliver again, which only makes sense
+        // for a delivery it signed.
+        let behind = i128::from(now) - i128::from(seconds);
+        if behind.unsigned_abs() > 300 {
+            let seconds_behind =
+                i64::try_from(behind).unwrap_or(if behind < 0 { i64::MIN } else { i64::MAX });
+            return Err(WebhookError::OutsideWindow { seconds_behind });
+        }
+        let timestamp = Timestamp::from_second(seconds).map_err(|_| SignatureError::Malformed)?;
         // Signed by the bank from here on: whatever the body holds, it is delivered.
-        // An empty id or status would make a dedup key that every such payment shares.
-        match serde_json::from_slice::<Payload>(body) {
-            Ok(Payload { payment })
-                if !payment.id.as_str().trim().is_empty()
-                    && !payment.status.as_str().trim().is_empty() =>
-            {
-                Ok(WebhookEvent::Payment(PaymentEvent {
-                    event_id: event.into(),
-                    delivery_id: delivery.into(),
-                    kind: kind.into(),
-                    timestamp,
-                    payment,
-                }))
+        // An event type the spec does not list is not read as a payment: what it means
+        // for the company is not known. An empty id or status would make a dedup key
+        // that every such payment shares.
+        let kind = EventType::from(kind);
+        let payment = match kind {
+            EventType::Unknown(_) => None,
+            _ => {
+                // What the SDK cannot read, or reads with a value it does not know, is
+                // reported (`monobank_core::report`: names and JSON types only).
+                let watch = monobank_core::report::DecodeWatch::start();
+                let parsed = serde_json::from_slice::<Payload>(body);
+                let unknown = watch.saw_unknown();
+                drop(watch);
+                let payment = parsed
+                    .ok()
+                    .map(|Payload { payment }| payment)
+                    .filter(|payment| {
+                        !payment.id.as_str().trim().is_empty()
+                            && !payment.status.as_str().trim().is_empty()
+                    });
+                let failed = payment
+                    .is_none()
+                    .then_some(monobank_core::report::Action::Answered200ToOnUnparsed);
+                // No client of its own: a receiver checks a token, so reports go direct.
+                monobank_core::report::webhook::<Reported>(
+                    "webhook:business",
+                    &monobank_core::report::Via::DIRECT,
+                    headers,
+                    body,
+                    200,
+                    failed,
+                    unknown,
+                );
+                payment
             }
-            _ => Ok(WebhookEvent::Unparsed(UnparsedEvent::new(
+        };
+        Ok(match payment {
+            Some(payment) => WebhookEvent::Payment(PaymentEvent {
+                event_id: event.into(),
+                delivery_id: delivery.into(),
+                kind,
+                timestamp,
+                payment,
+            }),
+            None => WebhookEvent::Unparsed(UnparsedEvent::new(
                 body,
                 event.into(),
                 delivery.into(),
-                kind.into(),
+                kind,
                 timestamp,
-            ))),
-        }
+            )),
+        })
     }
 
-    /// Mount at the registered hook URL. The POST task survives a disconnect.
-    /// A handler panic releases its claim for a retry.
+    /// Mount at the registered hook URL: POST runs [`handle`](Self::handle) with
+    /// `handler`; other methods get 405. Bodies over
+    /// [`max_body_bytes`](ReceiverBuilder::max_body_bytes) are refused with 413 while
+    /// they are read, and a body that does not arrive whole is answered 408, which the
+    /// bank retries (axum's own answer, 400, it would not). Both are logged and given
+    /// to [`on_rejected`](ReceiverBuilder::on_rejected) like any failure.
+    ///
+    /// Each POST runs in a task of its own (`tokio::spawn`), so the handler finishes
+    /// even when the bank stops waiting and axum drops the request. If the handler
+    /// panics, the answer is 500 and its claim is released for a retry; a panic
+    /// elsewhere (a deduper's) is answered 500 and reported too, and its claim runs out
+    /// with the lease.
     #[cfg(feature = "axum")]
     pub fn into_router<F, Fut, E>(self, handler: F) -> axum::Router
     where
@@ -461,31 +816,118 @@ impl Receiver {
         Fut: Future<Output = Result<(), E>> + Send + 'static,
         E: Into<BoxError> + Send + 'static,
     {
-        use axum::{body::Bytes, extract::DefaultBodyLimit, routing::post};
-        let limit = self.max_body;
-        let endpoint = move |headers: HeaderMap, body: Bytes| {
+        use axum::body::Bytes;
+        use axum::extract::DefaultBodyLimit;
+        use axum::extract::rejection::BytesRejection;
+        use axum::response::IntoResponse as _;
+        use axum::routing::post;
+        use http::StatusCode;
+
+        let limit = self.inner.max_body;
+        let endpoint = move |headers: HeaderMap, body: Result<Bytes, BytesRejection>| {
             let receiver = self.clone();
             let handler = handler.clone();
             async move {
+                let body = match body {
+                    Ok(body) => body,
+                    // Refused before `handle` sees it, so reported here.
+                    Err(rejection) => {
+                        let error = if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                            WebhookError::TooLarge { limit }
+                        } else {
+                            WebhookError::IncompleteBody
+                        };
+                        receiver.rejected(&error);
+                        return error.into_response();
+                    }
+                };
+                let reporter = receiver.clone();
                 // The outer task owns the claim even when the client disconnects.
-                // The inner task turns handler panics into ordinary failures.
-                tokio::spawn(async move {
-                    receiver
-                        .handle(&headers, &body, move |event| async move {
-                            tokio::spawn(async move { handler(event).await })
-                                .await
-                                .map_err(BoxError::from)?
-                                .map_err(Into::into)
-                        })
-                        .await
-                })
-                .await
-                .map_err(WebhookError::handler)?
+                // The inner task turns handler panics into ordinary failures, so
+                // `handle` releases the claim by its token.
+                let task = tokio::spawn(async move {
+                    let handler = move |event| async move {
+                        match tokio::spawn(async move { handler(event).await }).await {
+                            Ok(result) => result.map_err(Into::into),
+                            Err(join_error) => Err(BoxError::from(join_error)),
+                        }
+                    };
+                    receiver.handle(&headers, &body, handler).await
+                });
+                match task.await {
+                    // `handle` has reported its own failures.
+                    Ok(result) => result.map_or_else(WebhookError::into_response, |()| {
+                        StatusCode::OK.into_response()
+                    }),
+                    Err(join_error) => {
+                        let error = WebhookError::handler(join_error);
+                        reporter.rejected(&error);
+                        error.into_response()
+                    }
+                }
             }
         };
         axum::Router::new()
             .route("/", post(endpoint))
             .layer(DefaultBodyLimit::max(limit))
+    }
+}
+
+/// Whether the request has one `Content-Type` of `application/json`, with any
+/// parameters.
+fn is_json_media(headers: &HeaderMap) -> bool {
+    single(headers, "content-type").is_ok_and(|value| {
+        value
+            .split(';')
+            .next()
+            .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
+    })
+}
+
+/// Whether `version` has the form of a signature version: wider than the published
+/// `1`, since the form of a later one is not known and taking it for a malformed
+/// header would lose the delivery for good.
+fn is_version(version: &str) -> bool {
+    !version.is_empty()
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// The only value of a header, as text.
+fn single<'h>(headers: &'h HeaderMap, name: &'static str) -> Result<&'h str, SignatureError> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next().ok_or(SignatureError::Missing)?;
+    if values.next().is_some() {
+        return Err(SignatureError::Malformed);
+    }
+    value.to_str().map_err(|_| SignatureError::Malformed)
+}
+
+/// Whether `bearer` is one of `tokens`: [`WebhookError::TokensUnavailable`] when the
+/// lookup failed or gave no token that is not blank, a signature error when the
+/// token is not among them. Every token is compared, by its SHA-256 digest, so the
+/// time taken does not depend on which one matched or on their lengths.
+fn check_token(tokens: Result<Vec<Secret>, BoxError>, bearer: &str) -> Result<(), WebhookError> {
+    let tokens = tokens.map_err(|error| WebhookError::TokensUnavailable(Some(error)))?;
+    let digest = Sha256::digest(bearer.as_bytes());
+    let mut any = false;
+    let mut matched = subtle::Choice::from(0);
+    for token in &tokens {
+        let token = token.expose_secret();
+        if token.trim().is_empty() {
+            continue;
+        }
+        any = true;
+        matched |= Sha256::digest(token.as_bytes()).ct_eq(&digest);
+    }
+    if !any {
+        return Err(WebhookError::TokensUnavailable(None));
+    }
+    if bool::from(matched) {
+        Ok(())
+    } else {
+        Err(SignatureError::Mismatch.into())
     }
 }
 
@@ -509,8 +951,10 @@ fn valid_payment_type(kind: &str) -> bool {
     })
 }
 
+/// Checks `signature` against the HMAC of the signed fields and the body under each of
+/// `keys`. Every key is tried, so the time taken does not tell which one matched.
 fn verify_signature(
-    key: &Secret,
+    keys: &[Secret],
     fields: [&str; 4],
     body: &[u8],
     signature: &str,
@@ -527,12 +971,20 @@ fn verify_signature(
         let hex = std::str::from_utf8(pair).map_err(|_| SignatureError::Malformed)?;
         *byte = u8::from_str_radix(hex, 16).map_err(|_| SignatureError::Malformed)?;
     }
-    let mut mac = Hmac::<Sha256>::new_from_slice(key.expose_secret().as_bytes())
-        .map_err(|_| SignatureError::Malformed)?;
-    for field in fields {
-        mac.update(field.as_bytes());
-        mac.update(b".");
+    let mut matched = subtle::Choice::from(0);
+    for key in keys {
+        let mut mac = Hmac::<Sha256>::new_from_slice(key.expose_secret().as_bytes())
+            .map_err(|_| SignatureError::Malformed)?;
+        for field in fields {
+            mac.update(field.as_bytes());
+            mac.update(b".");
+        }
+        mac.update(body);
+        matched |= mac.finalize().into_bytes().as_slice().ct_eq(&tag);
     }
-    mac.update(body);
-    mac.verify_slice(&tag).map_err(|_| SignatureError::Mismatch)
+    if bool::from(matched) {
+        Ok(())
+    } else {
+        Err(SignatureError::Mismatch)
+    }
 }

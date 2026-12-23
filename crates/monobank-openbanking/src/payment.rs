@@ -397,19 +397,19 @@ pub struct Payment {
 }
 
 #[derive(Deserialize)]
-struct StatusBody {
+pub(crate) struct StatusBody {
     #[serde(rename = "transactionStatus")]
     transaction_status: TransactionStatus,
 }
 
 #[derive(Deserialize)]
-struct AuthorisationsBody {
+pub(crate) struct AuthorisationsBody {
     #[serde(rename = "authorisationIds")]
     authorisation_ids: Vec<AuthorisationId>,
 }
 
 #[derive(Deserialize)]
-struct ScaStatusBody {
+pub(crate) struct ScaStatusBody {
     #[serde(rename = "scaStatus")]
     sca_status: ScaStatus,
 }

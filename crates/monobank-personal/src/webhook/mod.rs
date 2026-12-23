@@ -299,8 +299,8 @@
 //! the deduper and the errors are re-exported here, and the key cache is in
 //! [`monobank_core::webhook`].
 
-mod event;
-mod receiver;
+pub(crate) mod event;
+pub(crate) mod receiver;
 pub mod relay;
 mod unparsed;
 mod verify;

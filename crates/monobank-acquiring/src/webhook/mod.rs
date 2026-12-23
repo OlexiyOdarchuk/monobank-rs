@@ -210,9 +210,15 @@
 //! too: [`WebhookKey`] reads the bank's key, [`verify`] checks a signature, [`parse`]
 //! reads the invoice; the deduper and the errors are re-exported here, and the key
 //! cache is in [`monobank_core::webhook`].
+//!
+//! A signed body the receiver cannot read (answered 400), or reads with an enum value
+//! the SDK does not know, is logged once at `warn` with a link to a prefilled issue
+//! ([`monobank_core::report`]). With the `autoreport` feature, turned on in the final
+//! application, the receiver sends that report too: names and JSON types only, never a
+//! value.
 
 mod event;
-mod key;
+pub(crate) mod key;
 mod receiver;
 mod verify;
 

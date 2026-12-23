@@ -216,3 +216,6 @@ pub use monobank_core::{
     RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret, TransportError,
 };
 pub use monobank_types::{Currency, Money};
+
+#[cfg(test)]
+mod report_names_tests;

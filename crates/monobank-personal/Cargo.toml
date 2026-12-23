@@ -11,13 +11,15 @@ categories.workspace = true
 readme = "README.md"
 
 [features]
+autoreport = ["monobank-core/autoreport"]
 default = ["rustls"]
 rustls = ["monobank-core/rustls"]
 native-tls = ["monobank-core/native-tls"]
 # `configure_reqwest_0_13` on the client builders: adjust the reqwest 0.13 client.
 reqwest-0_13 = ["monobank-core/reqwest-0_13"]
-# `Receiver::into_router` and `impl IntoResponse for WebhookError`.
-axum = ["dep:axum", "monobank-core/axum", "tokio/rt"]
+# `Receiver::into_router`, `Receiver::relay_api_router` (axum's `tokio` feature, for the
+# client address in `ConnectInfo`) and `impl IntoResponse for WebhookError`.
+axum = ["dep:axum", "axum/tokio", "monobank-core/axum", "tokio/rt"]
 
 [dependencies]
 monobank-core = { workspace = true }
@@ -25,6 +27,9 @@ monobank-types = { workspace = true, features = ["serde", "std"] }
 serde = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std", "raw_value"] }
 sha2 = { workspace = true }
+bytes = { workspace = true }
+getrandom = { workspace = true }
+subtle = { workspace = true }
 jiff = { workspace = true, features = ["std", "serde"] }
 thiserror = { workspace = true }
 base64 = { workspace = true }
@@ -39,13 +44,16 @@ url = { workspace = true }
 axum = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The report vocabulary check of the models (`src/report_names_tests.rs`).
+monobank-core = { workspace = true, features = ["__report-names"] }
 # An HTTP client for the tests of the webhook router and the relay.
 reqwest = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util", "net"] }
 wiremock = { workspace = true }
 proptest = { workspace = true }
-# A real server for the router's tests.
-axum = { workspace = true, features = ["tokio", "http1"] }
+# A real server for the router's tests; `http2` for the HTTP/2 test of a space around
+# `X-Token`.
+axum = { workspace = true, features = ["tokio", "http1", "http2"] }
 # The decoding benchmark (`benches/decode.rs`).
 criterion = { workspace = true }
 

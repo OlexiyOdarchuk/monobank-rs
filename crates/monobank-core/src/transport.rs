@@ -15,6 +15,7 @@ use url::{Host, Url};
 use crate::auth::{Authorizer, SignableRequest};
 use crate::error::{ApiError, DecodeError, Error, MAX_ERROR_READ, ResponseTooLarge, Result};
 use crate::limit::{RateLimitContext, RateLimiter};
+use crate::report;
 use crate::request::{ApiRequest, ApiResponse, DEFAULT_MAX_BODY, RetryClass};
 use crate::retry::{Attempt, RetryPolicy, is_retryable_status, run_with_retries};
 use crate::secret::Secret;
@@ -44,12 +45,18 @@ pub struct Transport {
 }
 
 struct Inner {
-    http: Http,
+    /// Shared with the copies `without_rate_limiter` makes, so they use one pool.
+    http: Arc<Http>,
     /// A default base URL that does not parse is a bug of the API crate; `new` cannot
     /// fail, so it is reported by every call instead.
     base_url: std::result::Result<Url, Deferred>,
     retry: RetryPolicy,
     limiter: Option<Arc<dyn RateLimiter>>,
+    /// The builder settings the user changed, by the names a report of undocumented
+    /// behaviour gives them (`crate::report`).
+    options: Vec<&'static str>,
+    /// How a report of undocumented behaviour would leave: through the same proxy.
+    via: report::Via,
 }
 
 /// The HTTP client, built on first use (or by `TransportBuilder::build` when the user
@@ -119,15 +126,45 @@ impl Transport {
         TransportBuilder::new(default_base_url)
     }
 
+    /// The same transport (base URL, HTTP client and its pool, retries) without the rate
+    /// limiter: for a call the SDK limits on its own and that must not spend the
+    /// user's budget or wait in the user's queue (the personal relay's check of an
+    /// account token).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn without_rate_limiter(&self) -> Self {
+        let inner = &*self.inner;
+        Self {
+            inner: Arc::new(Inner {
+                http: Arc::clone(&inner.http),
+                base_url: inner.base_url.clone(),
+                retry: inner.retry,
+                limiter: None,
+                // The same client to a report: its settings and proxy.
+                options: inner.options.clone(),
+                via: inner.via.clone(),
+            }),
+        }
+    }
+
     /// The base URL requests go to (`None` if the default one is invalid).
     #[must_use]
     pub fn base_url(&self) -> Option<&Url> {
         self.inner.base_url.as_ref().ok()
     }
 
+    /// How this client's reports of undocumented behaviour would leave (its proxy, and
+    /// whether its settings hold them back), for the webhook receivers built on it.
+    /// Internal to the SDK's crates.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn report_via(&self) -> &report::Via {
+        &self.inner.via
+    }
+
     /// The HTTP client, building the SDK's own on first use.
     fn http(&self) -> Result<&reqwest::Client> {
-        let Http { settings, client } = &self.inner.http;
+        let Http { settings, client } = &*self.inner.http;
         if let Some(built) = client.get() {
             return Ok(built);
         }
@@ -155,14 +192,50 @@ impl Transport {
         auth: &dyn Authorizer,
     ) -> Result<ApiResponse<T>> {
         let (method, route) = (request.method.clone(), request.route);
-        let response = self.execute_bytes(request, auth).await?;
+        // What a report of undocumented behaviour may say about the request: names and
+        // the body's shape only.
+        let query: Vec<&'static str> = request.query.iter().map(|(name, _)| *name).collect();
+        let body_shape = request.body_shape.clone();
+        let span = request_span(&request);
+        let (response, attempt) = self
+            .send_attempts(request, auth, &span)
+            .instrument(span.clone())
+            .await?;
         let raw = response.body.trim_ascii();
         let json = if raw.is_empty() {
             b"null".as_slice()
         } else {
             raw
         };
-        match serde_json::from_slice(json) {
+        let watch = report::DecodeWatch::start();
+        let decoded = serde_json::from_slice(json);
+        let unknown = watch.saw_unknown();
+        drop(watch);
+        let seen = report::Seen {
+            place: report::Place::Request {
+                method: method.as_str(),
+                route,
+            },
+            options: &self.inner.options,
+            attempt,
+            query: &query,
+            request_body: body_shape.as_ref(),
+            status: response.status.as_u16(),
+            headers: &response.headers,
+            answer: 0,
+            via: &self.inner.via,
+        };
+        let outcome = match &decoded {
+            Ok(_) => report::Outcome::Decoded { unknown },
+            Err(_) => report::Outcome::Failed(report::Action::ReturnedDecodeError),
+        };
+        report::check_body::<T>(
+            &seen,
+            &response.body,
+            outcome,
+            report::Action::DecodedAsUnknown,
+        );
+        match decoded {
             Ok(body) => Ok(ApiResponse {
                 status: response.status,
                 headers: response.headers,
@@ -203,26 +276,20 @@ impl Transport {
         request: ApiRequest,
         auth: &dyn Authorizer,
     ) -> Result<ApiResponse<Bytes>> {
-        // Only the template of the path: the filled path holds ids, the query holds
-        // more, and the body and headers hold personal data and credentials.
-        let span = tracing::info_span!(
-            "monobank.request",
-            method = %request.method,
-            path = request.route,
-            status = Empty,
-            attempt = Empty,
-        );
+        let span = request_span(&request);
         self.send_attempts(request, auth, &span)
             .instrument(span.clone())
             .await
+            .map(|(response, _)| response)
     }
 
+    /// Sends the attempts; the answer comes with the number of the attempt it answered.
     async fn send_attempts(
         &self,
         request: ApiRequest,
         auth: &dyn Authorizer,
         span: &tracing::Span,
-    ) -> Result<ApiResponse<Bytes>> {
+    ) -> Result<(ApiResponse<Bytes>, u32)> {
         let inner = &*self.inner;
         let base_url = inner.base_url.as_ref().map_err(Deferred::to_error)?;
         let target = request.target(base_url)?;
@@ -230,14 +297,18 @@ impl Transport {
         let ApiRequest {
             method,
             route,
+            query,
             mut headers,
             body,
+            body_shape,
             retry,
             expect,
             limiter_key,
             max_body,
             ..
         } = request;
+        let query: Vec<&'static str> = query.iter().map(|(name, _)| *name).collect();
+        let (query, body_shape, options) = (&query, &body_shape, &inner.options);
         let max_body = max_body.unwrap_or(DEFAULT_MAX_BODY);
         headers
             .entry(ACCEPT)
@@ -327,11 +398,14 @@ impl Transport {
                 if read.exceeded {
                     return too_large();
                 }
-                return Attempt::Done(Ok(ApiResponse {
-                    status,
-                    headers: response_headers,
-                    body: read.body,
-                }));
+                return Attempt::Done(Ok((
+                    ApiResponse {
+                        status,
+                        headers: response_headers,
+                        body: read.body,
+                    },
+                    attempt,
+                )));
             }
             // An error body that was cut at the limit is not parsed for a message: it may
             // still be valid JSON (a short object followed by blanks), so `from_response`
@@ -353,11 +427,43 @@ impl Transport {
                     hint,
                 }
             } else {
+                // The final answer: a report if the spec does not list it. The body of
+                // one cut at the limit is not looked at, as for the message.
+                if !read.exceeded {
+                    let seen = report::Seen {
+                        place: report::Place::Request {
+                            method: method.as_str(),
+                            route,
+                        },
+                        options,
+                        attempt,
+                        query,
+                        request_body: body_shape.as_ref(),
+                        status: status.as_u16(),
+                        headers: &response_headers,
+                        answer: 0,
+                        via: &inner.via,
+                    };
+                    let known_format = error.description().is_some() || error.code().is_some();
+                    report::check_status(&seen, &read.body, known_format);
+                }
                 Attempt::Done(Err(Error::Api(error)))
             }
         })
         .await
     }
+}
+
+/// The span of one call. Only the template of the path: the filled path holds ids, the
+/// query holds more, and the body and headers hold personal data and credentials.
+fn request_span(request: &ApiRequest) -> tracing::Span {
+    tracing::info_span!(
+        "monobank.request",
+        method = %request.method,
+        path = request.route,
+        status = Empty,
+        attempt = Empty,
+    )
 }
 
 /// Redirects are off in every client the SDK builds; this holds even if a later change
@@ -443,6 +549,8 @@ pub struct TransportBuilder {
     roots: Vec<Vec<u8>>,
     retry: RetryPolicy,
     limiter: Option<Arc<dyn RateLimiter>>,
+    /// The settings changed, by their report names.
+    options: Vec<&'static str>,
 }
 
 /// `Fn`, not `FnOnce`: a failed lazy build is tried again on the next call.
@@ -485,7 +593,16 @@ impl TransportBuilder {
             roots: Vec::new(),
             retry: RetryPolicy::default(),
             limiter: None,
+            options: Vec::new(),
         }
+    }
+
+    /// Notes that the user changed a setting, for reports (names only, never values).
+    fn set(mut self, option: &'static str) -> Self {
+        if !self.options.contains(&option) {
+            self.options.push(option);
+        }
+        self
     }
 
     /// Adjusts the SDK's own HTTP client, for what an API crate needs on top of the
@@ -535,13 +652,15 @@ impl TransportBuilder {
     #[cfg(any(feature = "rustls", feature = "native-tls"))]
     pub fn client_identity(self, cert_pem: &[u8], key_pem: &[u8]) -> Result<Self> {
         let identity = crate::tls::identity(cert_pem, key_pem)?;
-        Ok(self.configure_client(move |builder| {
-            // Runs after `default_http_client` picked native-tls (if on), so this client
-            // alone switches to the backend its identity was made for.
-            #[cfg(feature = "rustls")]
-            let builder = builder.tls_backend_rustls();
-            builder.identity(identity.clone())
-        }))
+        Ok(self
+            .configure_client(move |builder| {
+                // Runs after `default_http_client` picked native-tls (if on), so this client
+                // alone switches to the backend its identity was made for.
+                #[cfg(feature = "rustls")]
+                let builder = builder.tls_backend_rustls();
+                builder.identity(identity.clone())
+            })
+            .set("client-identity"))
     }
 
     /// See the other `client_identity`: without a TLS feature it always fails.
@@ -558,26 +677,26 @@ impl TransportBuilder {
     /// [`build`](Self::build).
     pub fn root_certificate(mut self, pem: impl AsRef<[u8]>) -> Self {
         self.roots.push(pem.as_ref().to_vec());
-        self
+        self.set("root-certificate")
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods).
     pub fn connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = Some(timeout);
-        self
+        self.set("connect-timeout")
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods).
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
-        self
+        self.set("timeout")
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
     /// [`build`](Self::build).
     pub fn proxy(mut self, url: impl Into<String>) -> Self {
         self.proxy = Some(Secret::new(url));
-        self
+        self.set("proxy")
     }
 
     /// Whether the user adjusts the HTTP client themselves (`reqwest-0_13` feature):
@@ -594,32 +713,37 @@ impl TransportBuilder {
         configure: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync + 'static,
     ) -> Self {
         self.custom = Some(Arc::new(configure));
-        self
+        self.set("http-client")
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
     /// [`build`](Self::build).
     pub fn base_url(mut self, url: impl Into<String>) -> Self {
         self.base_url = Some(url.into());
-        self
+        self.set("base-url")
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods).
     pub fn allow_insecure_base_url(mut self, allow: bool) -> Self {
         self.allow_insecure = allow;
-        self
+        if allow {
+            self.set("insecure-base-url")
+        } else {
+            self.options.retain(|o| *o != "insecure-base-url");
+            self
+        }
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods).
     pub fn retry(mut self, policy: RetryPolicy) -> Self {
         self.retry = policy;
-        self
+        self.set("retry")
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods).
     pub fn rate_limiter(mut self, limiter: impl RateLimiter + 'static) -> Self {
         self.limiter = Some(Arc::new(limiter));
-        self
+        self.set("rate-limiter")
     }
 
     /// Checks the settings the user gave and makes the transport. The HTTP client is
@@ -639,15 +763,20 @@ impl TransportBuilder {
     /// - [`Error::Transport`] if the user adjusts the HTTP client and it cannot be
     ///   built (TLS start-up failed, or the adjustment is invalid).
     pub fn build(mut self) -> Result<Transport> {
+        let mut report_proxy = None;
         if let Some(proxy) = self.proxy.take() {
             let proxy = parse_proxy(&proxy)?;
+            report_proxy = Some(proxy.clone());
             self = self.configure_client(move |builder| builder.proxy(proxy.clone()));
         }
         for pem in std::mem::take(&mut self.roots) {
             self = with_root(self, &pem)?;
         }
         let eager = self.custom.is_some();
-        let transport = self.into_transport();
+        let mut transport = self.into_transport();
+        if let Some(inner) = Arc::get_mut(&mut transport.inner) {
+            inner.via = report::Via::of(&inner.options, report_proxy);
+        }
         if let Err(deferred) = &transport.inner.base_url {
             return Err(deferred.to_error());
         }
@@ -677,10 +806,12 @@ impl TransportBuilder {
         };
         Transport {
             inner: Arc::new(Inner {
-                http,
+                http: Arc::new(http),
                 base_url,
                 retry: self.retry,
                 limiter: self.limiter,
+                via: report::Via::of(&self.options, None),
+                options: self.options,
             }),
         }
     }
@@ -1083,6 +1214,19 @@ macro_rules! __reqwest_0_13_builder_method {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_without_the_rate_limiter_shares_the_pool() {
+        let t = Transport::builder("https://api.monobank.ua")
+            .rate_limiter(crate::IntervalLimiter::new(Duration::from_secs(1)))
+            .build()
+            .unwrap();
+        let free = t.without_rate_limiter();
+        assert!(Arc::ptr_eq(&t.inner.http, &free.inner.http));
+        assert!(t.inner.limiter.is_some());
+        assert!(free.inner.limiter.is_none());
+        assert_eq!(free.inner.retry, t.inner.retry);
+    }
 
     fn guard(url: &str, allow: bool) -> Result<()> {
         ensure_secure_url(&parse_base_url(url)?, allow)
