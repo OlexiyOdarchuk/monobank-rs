@@ -1,5 +1,6 @@
 //! Money: an amount in minor units with its currency.
 
+use alloc::string::String;
 use core::fmt::{self, Write as _};
 
 use crate::Currency;
