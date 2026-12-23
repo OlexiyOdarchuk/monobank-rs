@@ -1,5 +1,6 @@
 //! Waiting for an invoice to settle by reading its status: for a lost webhook, and for
-//! `expired`, which has none.
+//! `expired`, which the bank sends a webhook for in two cases only (a hold not finalized
+//! in time, and an unpaid invoice created with `saveCardData`).
 
 use std::time::Duration;
 
@@ -93,7 +94,8 @@ pub enum PollOutcome {
 
 impl Client {
     /// Reads an invoice's status until it settles or the time runs out: what to do
-    /// when a webhook did not come, and the only way to see `expired`.
+    /// when a webhook did not come, and how to see `expired` for an invoice that gets
+    /// no webhook for it (see [`InvoiceStatus`]).
     ///
     /// Calls `GET /api/merchant/invoice/status?invoiceId=...`
     /// ([`invoice_status`](Self::invoice_status);

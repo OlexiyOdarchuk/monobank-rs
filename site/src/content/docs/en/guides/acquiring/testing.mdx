@@ -142,9 +142,15 @@ And here are the receiver and the check that a webhook is about this invoice:
 The signature says that the bank sent a webhook, not that it is about an invoice of this
 program, so the program compares `invoiceId`, the amount, the currency and `reference`. A
 webhook for another invoice is set aside and still answered 200, so that the bank does not
-send it again. The bank sends no webhook when an invoice expires, and whether it sends
-webhooks for test invoices has not been checked. So at the end the program asks the bank for
-the invoice's status (`invoice_status`) once more and, if nobody paid, removes the invoice.
+send it again.
+
+The `invoice/create` docs promise a webhook with the `expired` status in two cases only: a
+hold not finalized in time (a `processing` webhook comes before it), and an unpaid invoice
+created with `saveCardData` (up to 30 s late). Other unpaid invoices get none, and the docs
+for `payment-direct` and `wallet/payment` do not promise one, so there you have to ask for
+the status. Whether the bank sends webhooks for test invoices has not been checked. So at
+the end the program asks the bank for the invoice's status (`invoice_status`) once more and,
+if nobody paid, removes the invoice.
 
 ## Split payments
 

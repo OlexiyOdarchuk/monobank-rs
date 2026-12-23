@@ -24,11 +24,14 @@
 //!   `reference` to an invoice your app created.
 //! - Webhooks may come out of order: keep the state with the later
 //!   [`modified_date`](crate::invoice::Invoice::modified_date).
-//! - **No webhook comes when an invoice expires**: only
-//!   [`Client::poll_invoice`](crate::Client::poll_invoice) and
-//!   [`Client::invoice_status`](crate::Client::invoice_status) show `expired`. The
-//!   spec says so ("окрім статусу `expired`"), and developers in monobank's developer
-//!   chat confirmed it (noted 2026-12-17).
+//! - **Most unpaid invoices send no `expired` webhook.** The docs for `invoice/create`
+//!   promise one in two cases: a hold not finalized in time (a `processing` webhook
+//!   comes before it), and an invoice created with `saveCardData` whose term ended
+//!   unpaid (up to 30 s late). For other unpaid invoices, ask with
+//!   [`Client::poll_invoice`](crate::Client::poll_invoice) or
+//!   [`Client::invoice_status`](crate::Client::invoice_status). The docs for
+//!   `payment-direct` and `wallet/payment` promise no `expired` webhook. (Developers in
+//!   monobank's developer chat reported that none comes; noted 2026-12-17.)
 //! - An invoice made in EUR or USD comes in UAH: its amounts and fee are the
 //!   hryvnias the bank settled, and `paymentInfo.fee` is `null` in the `created`
 //!   webhook (developer chat; noted 2026-12-17).

@@ -31,7 +31,7 @@
 //! | Task | Items |
 //! |---|---|
 //! | Receive webhooks: signature, redeliveries, what to answer | [`webhook::Receiver`] (axum router with the `axum` feature), [`webhook::verify`] |
-//! | Wait for an invoice to settle; see `expired` | [`poll_invoice`](Client::poll_invoice) |
+//! | Wait for an invoice to settle; see `expired` without a webhook | [`poll_invoice`](Client::poll_invoice) |
 //! | A basket checked against the amount | [`basket::Basket`] |
 //! | Compare the statement with your records | [`reconcile::reconcile`] |
 //! | What a failed subscription charge means | [`subscription::classify_charge`] |

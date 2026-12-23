@@ -231,8 +231,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
         }
     };
 
-    // The webhook is what to act on, and asking is the check. `Expired` is shown only by
-    // asking.
+    // The webhook is what to act on, and asking is the check. An invoice like this one (no
+    // hold, no `saveCardData`) gets no `expired` webhook: only asking shows it.
     let invoice = client.invoice_status(&created.invoice_id).await?;
     println!("the bank says: {}", invoice.status);
     if !invoice.status.is_terminal() {

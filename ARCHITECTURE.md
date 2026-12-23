@@ -1115,7 +1115,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   byte-identical unreadable bodies both get through. The optional axum router serves POST at the hook URL.
   Verified against the 1.0.2 spec and HMAC vector only, pending a live check.
 - **acquiring**: invoices, holds, QR, wallet/tokens, subscriptions, monopay keys, split,
-  T2P, POS, statement, receipts. `poll_invoice` (the only way to see `expired`), basket
+  T2P, POS, statement, receipts. `poll_invoice` (for a missed webhook, and for `expired`:
+  the `invoice/create` docs promise an `expired` webhook only for a hold not finalized in
+  time, after a `processing` one, and for an unpaid invoice created with `saveCardData`, up
+  to 30 s late; those for `payment-direct` and `wallet/payment` promise none; decision of
+  2026-12-23, the owner may overrule), basket
   builder with sum checks, statement reconciliation, subscription health
   classification.
   Webhook receiver (`monobank_acquiring::webhook`, #11): `WebhookKey` reads the
@@ -1178,7 +1182,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   docs: EUR and USD invoices are settled, reported and refunded in UAH; split mode on
   a test token cannot be switched off; the bank answers 400 `VPN_BLOCKED` from hosts
   it takes for proxies or VPS, so there the receiver's key fetch fails and webhooks
-  get 503; no webhook for `expired`, and after the 2026-11-25 key change the bank's
+  get 503; no webhook for `expired` (noted before the portal text above named two cases
+  that send one), and after the 2026-11-25 key change the bank's
   repeated deliveries were signed with the new key.
   Test mode (`plans/acquiring-test-mode.md`, #105): `Client::builder(token).mode(Mode::Test)`
   declares that the token is a test token (from api.monobank.ua); `client.mode()` reads it

@@ -63,7 +63,7 @@ Go's `monobanktest`.
 **(d) An offline fake acquiring server, after 1.0.** #14 (and Go today) mounts fixed
 answers; there is no invoice lifecycle. A stateful fake would keep invoices: `create` gives
 `created`, a test call `pay(id)` moves it to `success` and posts a signed webhook,
-`validity` makes it `expired` (no webhook, like the bank), `cancel`/`finalize` with no
+`validity` makes it `expired` (a webhook only where the bank's docs promise one: a hold, or `saveCardData`), `cancel`/`finalize` with no
 amount mean the full sum, a repeated cancel adds a second refund (as the bank can after a
 timeout; only `extRef` in `cancelList` tells). It also injects 429, 5xx, `VPN_BLOCKED`,
 duplicate and out-of-order webhooks.
