@@ -135,12 +135,16 @@
 #[cfg(feature = "personal")]
 mod command;
 mod config;
+#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+mod dedup;
 mod events;
 mod files;
 mod provider;
 pub mod webhook;
 
 pub use config::MonobankConfig;
+#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+pub use dedup::CacheDeduper;
 #[cfg(feature = "acquiring")]
 pub use events::AcquiringWebhook;
 #[cfg(feature = "installment")]
@@ -151,7 +155,8 @@ pub use monobank;
 /// The installment callback receiver the provider registers as a singleton: checks the
 /// callback with the store's secret and runs the handler once per state. The type is
 /// `monobank::installment::webhook::Receiver`, exported here under a name that says which
-/// API it is for. To share its deduper between instances, register
+/// API it is for. The provider's one shares its deduper between instances when the cache store
+/// is shared ([`CacheDeduper`]); for another deduper register
 /// `Receiver::builder(client).deduper(..).build()?` in `with_services`.
 #[cfg(feature = "installment")]
 pub use monobank::installment::webhook::Receiver as InstallmentReceiver;

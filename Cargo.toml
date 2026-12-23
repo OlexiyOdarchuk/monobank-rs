@@ -40,8 +40,8 @@ monobank = { path = "crates/monobank", version = "0.0", default-features = false
 reqwest = { version = "0.13", default-features = false, features = ["json", "http2"] }
 tokio = { version = "1", default-features = false }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-jiff = { version = "1", default-features = false, features = ["std", "serde"] }
+serde_json = { version = "1", default-features = false }
+jiff = { version = "1", default-features = false }
 thiserror = "2"
 http = "1"
 h2 = { version = "0.4", default-features = false }
