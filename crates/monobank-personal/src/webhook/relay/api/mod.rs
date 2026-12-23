@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -140,13 +141,20 @@ impl RelayApi {
     /// 10 minutes for a token accepted, 1 minute for one refused. The relay asks the
     /// bank at most once per 5 s; a token the bank accepted in the last 24 hours
     /// (remembered in memory, at most 1024) does not wait for that, until the bank
-    /// refuses it. Only the bank's 401 and 403 refuse a token: when the relay may not
-    /// ask yet, or the bank gives another answer or none, the request gets 503
+    /// refuses it. Only the bank's 401 and its own 403 refuse a token: when the relay
+    /// may not ask yet, or the bank gives another answer or none (also the HTML 403 of
+    /// monobank's edge blocking the relay's IP), the request gets 503
     /// `BANK_UNAVAILABLE` with `Retry-After`, and the relay does not ask about that
     /// token again for as long as the bank's `Retry-After` says, from 5 s to 5 minutes.
     ///
-    /// Give `client` no [rate limiter](crate::ClientBuilder::rate_limiter): the relay
-    /// has its own limit, and a limiter would make a request wait for it.
+    /// These calls skip `client`'s [rate limiter](crate::ClientBuilder::rate_limiter):
+    /// the relay limits them itself, so they neither spend your app's budget nor wait in
+    /// its queue.
+    ///
+    /// The once-per-5-s limit has a price, by design: a few addresses that each stay
+    /// under the limit of failed credentials can keep taking that turn, so new account
+    /// tokens get 503 meanwhile. Tokens accepted within a day, the admin secret and
+    /// relay keys still work.
     #[must_use]
     pub fn account_token_check(mut self, client: Client) -> Self {
         self.account_check = Some(client);
@@ -181,7 +189,9 @@ impl RelayApi {
     }
 
     /// The reverse proxies in front of the API, as addresses or networks
-    /// (`"10.0.0.0/8"`, `"fd00::/8"`, `"192.0.2.1"`). Only when a request comes from
+    /// (`"10.0.0.0/8"`, `"fd00::/8"`, `"192.0.2.1"`; an IPv4-mapped network such as
+    /// `"::ffff:10.0.0.0/104"` is the IPv4 network `/n` of its `/96 + n`, and one
+    /// shorter than `/96` is refused). Only when a request comes from
     /// one of them is `X-Forwarded-For` read, for the client address the limit on
     /// failed credentials counts by: the right-most address in it that is not a trusted
     /// proxy. A hop may carry a port; a hop that is not an address (such as `unknown`)
@@ -250,11 +260,10 @@ impl RelayApi {
         };
         let mut proxies = Vec::with_capacity(self.trusted_proxies.len());
         for (n, proxy) in self.trusted_proxies.iter().enumerate() {
-            proxies.push(IpNet::parse(proxy).ok_or_else(|| {
-                invalid(format!(
-                    "relay_api: trusted proxy {n} is not an IP address or network"
-                ))
-            })?);
+            proxies.push(
+                IpNet::parse(proxy)
+                    .map_err(|why| invalid(format!("relay_api: trusted proxy {n} {why}")))?,
+            );
         }
         let keys = match &self.state_file {
             Some(path) => state::load(path, clock())
@@ -267,6 +276,7 @@ impl RelayApi {
             proxies,
             failures: Mutex::new(FailureLimiter::default()),
             keys: Arc::new(KeyStore::new(keys, self.state_file, self.max_keys, clock)),
+            no_address_reported: AtomicBool::new(false),
         })
     }
 }
@@ -282,6 +292,8 @@ pub(crate) struct Api {
     proxies: Vec<IpNet>,
     failures: Mutex<FailureLimiter>,
     keys: Arc<KeyStore>,
+    /// Set once a request without the client's address has been reported.
+    no_address_reported: AtomicBool,
 }
 
 impl fmt::Debug for Api {
@@ -679,6 +691,16 @@ impl Api {
             [only] if only.is_empty() => return Err(unauthorized()),
             _ => {}
         }
+        if peer.is_none() && !self.no_address_reported.swap(true, Ordering::Relaxed) {
+            // Once: it is a setup mistake, not something a client does.
+            tracing::warn!(
+                "monobank relay: a request to the relay API came without the client's \
+                 address, so all such requests share one counter of failed credentials \
+                 and a few wrong tokens lock out the admin and the account too; serve \
+                 `relay_api_router` with `into_make_service_with_connect_info`, or pass the \
+                 peer to `Relay::serve`"
+            );
+        }
         let client = client_key(client_addr(peer, headers, &self.proxies));
         let attempt = match Attempt::begin(&self.failures, client, Instant::now()) {
             Ok(attempt) => attempt,
@@ -879,6 +901,7 @@ impl Relay {
     /// # Errors
     ///
     /// [`KeyError::NoApi`] without `relay_api`.
+    #[doc(alias = "relay/v1/keys")]
     pub fn keys(&self) -> std::result::Result<Vec<KeyInfo>, KeyError> {
         Ok(self.api()?.keys.list())
     }
@@ -911,6 +934,7 @@ impl Relay {
     /// [`KeyError::NoApi`]; [`KeyError::NotFound`] for a key the relay does not hold;
     /// [`KeyError::State`] when the state file could not be written: the key works
     /// again, as the file still has it.
+    #[doc(alias = "relay/v1/keys/{id}")]
     pub async fn revoke_key(&self, id: &KeyId) -> std::result::Result<(), KeyError> {
         self.api()?.keys.revoke(id.clone()).await
     }

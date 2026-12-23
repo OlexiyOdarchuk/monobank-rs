@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use http::{HeaderMap, HeaderValue, StatusCode};
-use monobank_core::{ApiRequest, Authorizer, Error, RetryClass, SignableRequest, TokenAuth};
+use monobank_core::{
+    ApiRequest, Authorizer, Error, RetryClass, SignableRequest, TokenAuth, Transport,
+};
 use tokio::time::Instant;
 
 use super::super::accounts::OwnerAccounts;
@@ -76,22 +78,37 @@ pub(super) struct IpNet {
 }
 
 impl IpNet {
-    /// Reads `"10.0.0.0/8"`, `"fd00::/8"` or a bare address.
-    pub(super) fn parse(text: &str) -> Option<Self> {
+    /// Reads `"10.0.0.0/8"`, `"fd00::/8"` or a bare address. An IPv4-mapped network
+    /// (`"::ffff:10.0.0.0/104"`) is its IPv4 network (`/96 + n` is `/n`), since peers
+    /// are compared in their IPv4 form; the error says what is wrong.
+    pub(super) fn parse(text: &str) -> Result<Self, &'static str> {
+        const NOT_AN_ADDRESS: &str = "is not an IP address or network";
         let (addr, len) = match text.split_once('/') {
             Some((addr, len)) => (addr, Some(len)),
             None => (text, None),
         };
-        let addr = addr.parse::<IpAddr>().ok()?.to_canonical();
-        let max = if addr.is_ipv4() { 32 } else { 128 };
+        let written = addr.parse::<IpAddr>().map_err(|_| NOT_AN_ADDRESS)?;
+        let addr = written.to_canonical();
+        let mapped = written.is_ipv6() && addr.is_ipv4();
+        let max: u8 = if written.is_ipv4() { 32 } else { 128 };
         let len = match len {
             None => max,
-            Some(len) if !len.is_empty() && len.bytes().all(|b| b.is_ascii_digit()) => {
-                len.parse::<u8>().ok().filter(|&len| len <= max)?
-            }
-            Some(_) => return None,
+            Some(len) if !len.is_empty() && len.bytes().all(|b| b.is_ascii_digit()) => len
+                .parse::<u8>()
+                .ok()
+                .filter(|&len| len <= max)
+                .ok_or(NOT_AN_ADDRESS)?,
+            Some(_) => return Err(NOT_AN_ADDRESS),
         };
-        Some(Self {
+        let len = if mapped {
+            len.checked_sub(96).ok_or(
+                "is an IPv4-mapped network shorter than /96, which would reach past the \
+                 mapped range: write it as an IPv4 network",
+            )?
+        } else {
+            len
+        };
+        Ok(Self {
             addr: mask(addr, len),
             len,
         })
@@ -513,14 +530,19 @@ impl CheckState {
     }
 }
 
-/// What a bank status other than 200 says about a token: only 401 and 403 refuse it.
-/// Anything else (a 404 from a wrong base URL, a 400, a redirect, 429, 5xx) tells
-/// nothing about the token: wait for `Retry-After`, from 5 s to 5 minutes.
+/// What a bank status other than 200 says about a token: only 401 and the bank's own
+/// 403 refuse it. Anything else (a 404 from a wrong base URL, a 400, a redirect, 429,
+/// 5xx, and the HTML 403 of monobank's edge blocking the relay's IP: maintainer,
+/// 2026-12-23) tells nothing about the token: wait for `Retry-After`, from 5 s to 5
+/// minutes.
 pub(super) fn status_outcome(
     status: StatusCode,
+    edge_block: bool,
     retry_after: Option<Duration>,
 ) -> (Outcome, Duration) {
-    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+    let refused =
+        status == StatusCode::UNAUTHORIZED || (status == StatusCode::FORBIDDEN && !edge_block);
+    if refused {
         return (Outcome::Refused, Duration::ZERO);
     }
     let wait = retry_after
@@ -594,8 +616,10 @@ impl Authorizer for RawToken {
 
 /// The check of the account's own token with the bank.
 pub(super) struct AccountCheck {
-    /// Its base URL and HTTP client call the bank; its token is never sent.
-    client: Client,
+    /// The given client's transport without its rate limiter (maintainer, 2026-12-23):
+    /// the relay limits these calls itself, and they must neither spend the app's budget
+    /// nor wait in its queue past their 5 s. Its token is never sent.
+    transport: Transport,
     client_id: Option<ClientId>,
     owner: Option<Arc<OwnerAccounts>>,
     /// Set once a `client_id` that is not the owner's has been reported.
@@ -625,7 +649,7 @@ impl AccountCheck {
         owner: Option<Arc<OwnerAccounts>>,
     ) -> Self {
         Self {
-            client,
+            transport: client.transport().without_rate_limiter(),
             client_id,
             owner,
             mismatch_reported: AtomicBool::new(false),
@@ -699,11 +723,8 @@ impl AccountCheck {
     async fn ask(&self, token: &HeaderValue, want: &str) -> (Outcome, Duration) {
         let request = ApiRequest::get("/personal/client-info").retry(RetryClass::Never);
         let auth = RawToken(token.clone());
-        let answer = tokio::time::timeout(
-            self.timeout,
-            self.client.transport().execute_bytes(request, &auth),
-        )
-        .await;
+        let answer =
+            tokio::time::timeout(self.timeout, self.transport.execute_bytes(request, &auth)).await;
         match answer {
             Ok(Ok(response)) => match client_id_of(&response.body) {
                 Some(id) if ids_equal(&id, want) => (Outcome::Accepted, Duration::ZERO),
@@ -717,7 +738,8 @@ impl AccountCheck {
                 }
             },
             Ok(Err(Error::Api(error))) => {
-                let (outcome, wait) = status_outcome(error.status(), error.retry_after());
+                let (outcome, wait) =
+                    status_outcome(error.status(), error.is_edge_block(), error.retry_after());
                 if outcome == Outcome::Unavailable {
                     tracing::warn!(
                         status = error.status().as_u16(),

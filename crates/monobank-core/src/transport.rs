@@ -44,7 +44,8 @@ pub struct Transport {
 }
 
 struct Inner {
-    http: Http,
+    /// Shared with the copies `without_rate_limiter` makes, so they use one pool.
+    http: Arc<Http>,
     /// A default base URL that does not parse is a bug of the API crate; `new` cannot
     /// fail, so it is reported by every call instead.
     base_url: std::result::Result<Url, Deferred>,
@@ -119,6 +120,23 @@ impl Transport {
         TransportBuilder::new(default_base_url)
     }
 
+    /// The same transport (base URL, HTTP client and its pool, retries) without the rate
+    /// limiter: for a call the SDK limits on its own and that must not spend the
+    /// user's budget or wait in the user's queue (the personal relay's check of an
+    /// account token).
+    #[must_use]
+    pub fn without_rate_limiter(&self) -> Self {
+        let inner = &*self.inner;
+        Self {
+            inner: Arc::new(Inner {
+                http: Arc::clone(&inner.http),
+                base_url: inner.base_url.clone(),
+                retry: inner.retry,
+                limiter: None,
+            }),
+        }
+    }
+
     /// The base URL requests go to (`None` if the default one is invalid).
     #[must_use]
     pub fn base_url(&self) -> Option<&Url> {
@@ -127,7 +145,7 @@ impl Transport {
 
     /// The HTTP client, building the SDK's own on first use.
     fn http(&self) -> Result<&reqwest::Client> {
-        let Http { settings, client } = &self.inner.http;
+        let Http { settings, client } = &*self.inner.http;
         if let Some(built) = client.get() {
             return Ok(built);
         }
@@ -677,7 +695,7 @@ impl TransportBuilder {
         };
         Transport {
             inner: Arc::new(Inner {
-                http,
+                http: Arc::new(http),
                 base_url,
                 retry: self.retry,
                 limiter: self.limiter,

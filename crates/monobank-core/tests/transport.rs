@@ -1463,3 +1463,38 @@ async fn a_body_cut_short_is_a_body_error_and_is_not_repeated() {
     let _ = report(seen).await;
     assert_eq!(connections.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn a_copy_without_the_rate_limiter_skips_only_the_limiter() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"name":"ok"}"#))
+        .mount(&server)
+        .await;
+    let limiter = Arc::new(CountingLimiter::default());
+    let t = Transport::builder("https://api.monobank.ua")
+        .base_url(server.uri())
+        .rate_limiter(Arc::clone(&limiter))
+        .build()
+        .unwrap();
+    let free = t.without_rate_limiter();
+    assert_eq!(free.base_url(), t.base_url());
+    free.execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap();
+    assert_eq!(
+        limiter.0.load(Ordering::SeqCst),
+        0,
+        "the copy waits for no limiter"
+    );
+    t.execute::<ClientInfo>(ApiRequest::get("/x"), &NoAuth)
+        .await
+        .unwrap();
+    assert_eq!(
+        limiter.0.load(Ordering::SeqCst),
+        1,
+        "the original still does"
+    );
+    assert_eq!(requests(&server).await, 2);
+    assert!(format!("{free:?}").contains("rate_limiter: false"));
+}

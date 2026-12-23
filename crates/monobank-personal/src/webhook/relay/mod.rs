@@ -187,7 +187,8 @@
 //!   with the [`Source::Bank`] client, or
 //!   [`account_client_id`](RelayApi::account_client_id)). The relay asks the bank at
 //!   most once per 5 s, except for a token it accepted within a day; only the bank's
-//!   401 and 403 refuse a token. The token is never stored or logged.
+//!   401 and its own 403 refuse a token (the HTML 403 of monobank's edge blocking the
+//!   relay's IP is 503). The token is never stored or logged.
 //!
 //! Errors have the bank's shape, `{"errCode","errText"}`:
 //!
@@ -210,6 +211,11 @@
 //! [`trusted_proxies`](RelayApi::trusted_proxies): `X-Forwarded-For` is read only from
 //! those. An error text names nothing of the request but an unknown field, and that
 //! only to the account or the admin: the body is read after the credential.
+//!
+//! The once-per-5-s bank check is the relay's whole budget for new account tokens: a
+//! few addresses that each stay under the limit of failed credentials can keep using
+//! it, and new account tokens get 503 meanwhile. Tokens accepted within a day, the
+//! admin secret and relay keys are not affected.
 //!
 //! Registering targets over HTTP, the bank-compatible `/personal/webhook` and
 //! `/personal/client-info`, and taking over an existing webhook are not built yet.

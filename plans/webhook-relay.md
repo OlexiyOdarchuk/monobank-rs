@@ -101,7 +101,14 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
    for 1 minute. The bank's answer itself is kept in memory for 60 s, so a following
    `client-info` call is served from it instead of hitting the bank's 1-per-60-s limit.
    If the bank cannot answer (network error, `5xx`, `429`) or the relay's own bank-check
-   limit is used up: `503 BANK_UNAVAILABLE` with `Retry-After`, never `403`.
+   limit is used up: `503 BANK_UNAVAILABLE` with `Retry-After`, never `403`. Only the
+   bank's `401` and its JSON `403` refuse a token. An HTML `403` is monobank's edge
+   blocking the relay's IP, not an answer about the token, so it counts as "cannot
+   answer": `503`, not kept as refused, not a failed credential of the caller's address,
+   and a token accepted earlier stays remembered (maintainer, 2026-12-23, both SDKs).
+   The check is limited only by the relay's own rules here: it does not go through the
+   rate limiter of the client it is given, so it neither spends the app's budget nor
+   waits in its queue (maintainer, 2026-12-23).
 4. Anything else: `403 FORBIDDEN`.
 
 ### Abuse limits
@@ -110,7 +117,10 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
   `Retry-After`. IPv6 addresses are counted per /64. Without a known client address all
   requests share one counter.
 - Bank checks (step 3): one per 5 s for the whole relay. Random tokens therefore cannot
-  make the relay hammer the bank and get the relay's IP blocked.
+  make the relay hammer the bank and get the relay's IP blocked. The price, by design:
+  a few addresses that each stay under the failure limit can keep taking that slot, so
+  new account tokens get `503` meanwhile; tokens accepted within a day, the admin secret
+  and relay keys are not affected.
 - The client address comes from the program, not guessed by the relay: the
   framework-free entry point takes it as an argument (see "Serving"). Behind a reverse
   proxy, `X-Forwarded-For` is read only when the direct peer is in a configured list of

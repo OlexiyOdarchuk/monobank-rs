@@ -1022,7 +1022,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (reads 64 KiB + 1 of the body and the peer from `ConnectInfo`); in code
   `Relay::issue_key`, `keys`, `update_key`, `revoke_key`, with their own `KeyError`
   (like `FilterError`, a value the caller acts on: `code()` is the protocol's
-  `errCode`). Routes `/relay/v1/info`, `whoami`, `keys`, `keys/<id>`, in the order of
+  `errCode`; kept apart from core's `Error` by the maintainer, 2026-12-23). Routes `/relay/v1/info`, `whoami`, `keys`, `keys/<id>`, in the order of
   plans/webhook-relay.md ("Serving"); every answer `X-Mono-Relay: 1`, `Cache-Control:
   no-store`. Credentials (`credentials.rs`): a key by position (`mrk_` + 10 of
   `[a-z2-7]` + `_` + 43 of base64url), looked up by id and compared by SHA-256 in
@@ -1032,18 +1032,27 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   by /64, `X-Forwarded-For` only from a trusted peer and then its right-most untrusted
   hop (one it cannot read counts as `unknown@<proxy>`); an attempt is a guard that
   counts as not failed when dropped, so a cancelled request holds no place. The account
-  check calls `GET /personal/client-info` through the check client's transport with the
-  value as a raw `X-Token`, no retries, 5 s; only 401 and 403 refuse; answers cached by
+  check calls `GET /personal/client-info` through the check client's transport without
+  its rate limiter (core's `Transport::without_rate_limiter`: the relay's own limit is
+  enough, and the app's budget and queue are not touched; maintainer, 2026-12-23) with
+  the value as a raw `X-Token`, no retries, 5 s; only 401 and the bank's JSON 403
+  refuse, its HTML 403 (an edge block, `ApiError::is_edge_block`) is an outage like a
+  5xx (maintainer, 2026-12-23); answers cached by
   digest (accepted 10 min, refused 1 min, a bank failure for its wait of max(`Retry-After`,
   5 s), at most 5 min: `503 BANK_UNAVAILABLE`); one check per token at a time, one bank
   call per 5 s for the relay except for tokens accepted within 24 h (at most 1024, in
-  memory). The owner's `clientId` is read on a spawned task holding the owner's lock,
+  memory); by design a few addresses under the failure limit can keep that slot, so new
+  tokens get 503 while known ones, the admin and keys work. A missing client address
+  (`serve(.., None)`, a router without `ConnectInfo`) is reported once at `warn`. Trusted
+  proxies are IPs or CIDRs; an IPv4-mapped one is its IPv4 network (`/96 + n` is `/n`,
+  under `/96` refused). The owner's `clientId` is read on a spawned task holding the owner's lock,
   with a 5 s timeout, so a dropped request does not cancel it. The body is read after
   the credential and the right to manage keys: one JSON object, no repeated key, no
   unknown field (named, cut to 64 characters and escaped), `scope` by the strict
   `Filter` reader on its own bytes, `maxTargets` 1..=2^31−1 as digits, `expiresAt`
   digits up to 253402300799 or `null`, `name` up to 256 bytes. Keys (`keys.rs`): only
-  their SHA-256 is kept, in memory or in the state file (`state.rs`, `0600`, temp file,
+  their SHA-256 is kept, in memory or in the state file (`state_file(path)` as in Go, no
+  store trait: maintainer, 2026-12-23; `state.rs`, `0600`, temp file,
   fsync, rename, fsync of the directory; loading tidies temps, refuses unknown fields
   and drops expired keys); changes are one at a time behind a tokio mutex held over
   the file write, run in a spawned task on the blocking pool so a dropped request

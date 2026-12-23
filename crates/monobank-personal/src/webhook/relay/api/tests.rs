@@ -307,11 +307,52 @@ fn ipv6_counts_by_its_64_and_unknown_hops_per_proxy() {
 
 #[test]
 fn trusted_proxy_networks() {
-    assert!(IpNet::parse("10.0.0.0/33").is_none());
-    assert!(IpNet::parse("10.0.0.0/").is_none());
-    assert!(IpNet::parse("10.0.0.0/+8").is_none());
-    assert!(IpNet::parse("proxy").is_none());
+    assert!(IpNet::parse("10.0.0.0/33").is_err());
+    assert!(IpNet::parse("10.0.0.0/").is_err());
+    assert!(IpNet::parse("10.0.0.0/+8").is_err());
+    assert!(IpNet::parse("proxy").is_err());
     assert_eq!(IpNet::parse("10.1.2.3/8"), IpNet::parse("10.0.0.0/8"));
+    // An IPv4-mapped network is its IPv4 network: /96 + n is IPv4 /n.
+    assert_eq!(
+        IpNet::parse("::ffff:10.0.0.0/104"),
+        IpNet::parse("10.0.0.0/8")
+    );
+    assert_eq!(IpNet::parse("::ffff:10.1.2.3"), IpNet::parse("10.1.2.3/32"));
+    assert_eq!(
+        IpNet::parse("::ffff:10.1.2.3/128"),
+        IpNet::parse("10.1.2.3/32")
+    );
+    assert_eq!(IpNet::parse("::ffff:0.0.0.0/96"), IpNet::parse("0.0.0.0/0"));
+    assert!(IpNet::parse("::ffff:10.0.0.0/129").is_err());
+    // Shorter than /96 would reach past the mapped range: refused, and said why.
+    let short = IpNet::parse("::ffff:10.0.0.0/95").unwrap_err();
+    assert!(short.contains("96"), "{short}");
+    assert!(
+        IpNet::parse("::ffff:10.0.0.0/8")
+            .unwrap_err()
+            .contains("96")
+    );
+}
+
+#[test]
+fn a_mapped_trusted_proxy_peer_and_a_mapped_network() {
+    let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+    let hop = xff(&["203.0.113.9"]);
+    for network in ["10.0.0.0/8", "::ffff:10.0.0.0/104"] {
+        let proxies = [IpNet::parse(network).unwrap()];
+        for peer in ["10.0.0.1", "::ffff:10.0.0.1"] {
+            assert_eq!(
+                client_addr(Some(ip(peer)), &hop, &proxies),
+                ClientAddr::Known(ip("203.0.113.9")),
+                "{network} {peer}"
+            );
+        }
+        assert_eq!(
+            client_addr(Some(ip("::ffff:11.0.0.1")), &hop, &proxies),
+            ClientAddr::Known(ip("11.0.0.1")),
+            "not a trusted proxy: its own address, mapped form undone"
+        );
+    }
 }
 
 // ---------------------------------------------------------------- token memory
@@ -408,11 +449,11 @@ fn the_answer_cache_is_bounded() {
 fn only_401_and_403_refuse_a_token() {
     let five = BANK_CHECK_INTERVAL;
     assert_eq!(
-        status_outcome(StatusCode::UNAUTHORIZED, None),
+        status_outcome(StatusCode::UNAUTHORIZED, false, None),
         (Outcome::Refused, Duration::ZERO)
     );
     assert_eq!(
-        status_outcome(StatusCode::FORBIDDEN, Some(Duration::from_secs(9))),
+        status_outcome(StatusCode::FORBIDDEN, false, Some(Duration::from_secs(9))),
         (Outcome::Refused, Duration::ZERO)
     );
     for (status, retry_after, wait) in [
@@ -428,12 +469,32 @@ fn only_401_and_403_refuse_a_token() {
         assert_eq!(
             status_outcome(
                 StatusCode::from_u16(status).unwrap(),
+                false,
                 retry_after.map(Duration::from_secs)
             ),
             (Outcome::Unavailable, wait),
             "{status}"
         );
     }
+    // monobank's edge answers a blocked IP with an HTML 403 (maintainer, 2026-12-23):
+    // the bank is out of reach, the token says nothing.
+    assert_eq!(
+        status_outcome(StatusCode::FORBIDDEN, true, None),
+        (Outcome::Unavailable, five)
+    );
+    assert_eq!(
+        status_outcome(StatusCode::FORBIDDEN, true, Some(Duration::from_secs(60))),
+        (Outcome::Unavailable, Duration::from_secs(60))
+    );
+    assert_eq!(
+        status_outcome(StatusCode::FORBIDDEN, true, Some(Duration::from_secs(3600))),
+        (Outcome::Unavailable, MAX_BANK_WAIT)
+    );
+    // An HTML 401 is still a refusal: only the 403 is the edge's.
+    assert_eq!(
+        status_outcome(StatusCode::UNAUTHORIZED, true, None),
+        (Outcome::Refused, Duration::ZERO)
+    );
 }
 
 #[test]
@@ -1215,6 +1276,14 @@ fn build_refuses_bad_options() {
     );
     assert!(build(RelayApi::new(INGRESS).max_keys(0)).is_err());
     assert!(build(RelayApi::new(INGRESS).trusted_proxies(["proxy"])).is_err());
+    assert!(build(RelayApi::new(INGRESS).trusted_proxies(["::ffff:10.0.0.0/104"])).is_ok());
+    let mapped = RelayApi::new(INGRESS)
+        .trusted_proxies(["::ffff:10.0.0.0/8"])
+        .build_with(None, Arc::new(|| 0))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(mapped.contains("/96"), "{mapped}");
     assert!(build(RelayApi::new(INGRESS).account_token_check(Client::new("x"))).is_err());
     assert!(
         build(
@@ -1874,6 +1943,107 @@ async fn a_bank_that_cannot_answer_is_asked_again_only_after_its_wait() {
         );
         assert_eq!(answer.headers["retry-after"], want, "{status}");
     }
+}
+
+fn edge_block() -> ResponseTemplate {
+    ResponseTemplate::new(403).set_body_raw(
+        "<html><head><title>403 Forbidden</title></head><body>403 Forbidden</body></html>",
+        "text/html",
+    )
+}
+
+#[tokio::test]
+async fn an_html_403_from_the_bank_is_an_outage_not_a_refusal() {
+    let server = MockServer::start().await;
+    let api = account_api(&server).await;
+    answers(
+        &server,
+        "known",
+        ResponseTemplate::new(200).set_body_json(client_info("c1")),
+    )
+    .await;
+    assert_eq!(whoami_as(&api, "known").await.status, 200);
+    server.reset().await;
+    answers(&server, "known", edge_block()).await;
+    answers(&server, "fresh", edge_block()).await;
+
+    // A token accepted earlier: 503 with the wait, and still remembered.
+    skip(&api, ACCEPTED_FOR);
+    let answer = whoami_as(&api, "known").await;
+    assert_eq!((answer.status, code(&answer)), (503, "BANK_UNAVAILABLE"));
+    assert_eq!(answer.headers["retry-after"], "5");
+    let check = api.check.as_ref().unwrap();
+    let known = super::keys::sha256(b"known");
+    assert!(check.state().known().has(&known, check.now_for_tests()));
+
+    // A new token: 503, not 403, and not kept as refused.
+    skip(&api, BANK_CHECK_INTERVAL);
+    let answer = whoami_as(&api, "fresh").await;
+    assert_eq!((answer.status, code(&answer)), (503, "BANK_UNAVAILABLE"));
+    let fresh = super::keys::sha256(b"fresh");
+    let cached = check.state().cached(&fresh, check.now_for_tests());
+    assert_eq!(
+        cached.map(|(outcome, _)| outcome),
+        Some(Outcome::Unavailable)
+    );
+
+    // No failed credential either: the address is not limited by the block.
+    for _ in 0..2 * FAILURE_LIMIT {
+        whoami_as(&api, "fresh").await;
+    }
+    assert_eq!(whoami_as(&api, ADMIN).await.status, 200);
+
+    // The bank's ordinary JSON 403 still refuses.
+    server.reset().await;
+    answers(
+        &server,
+        "fresh",
+        ResponseTemplate::new(403).set_body_json(json!({"errorDescription": "Unknown token"})),
+    )
+    .await;
+    skip(&api, BANK_CHECK_INTERVAL);
+    let answer = whoami_as(&api, "fresh").await;
+    assert_eq!((answer.status, code(&answer)), (403, "FORBIDDEN"));
+}
+
+/// A rate limiter that never lets a call through.
+struct Closed;
+
+impl monobank_core::RateLimiter for Closed {
+    fn acquire<'a>(
+        &'a self,
+        _: monobank_core::RateLimitContext<'a>,
+    ) -> monobank_core::BoxFuture<'a, monobank_core::Result<()>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test]
+async fn the_check_does_not_wait_for_the_clients_rate_limiter() {
+    let server = MockServer::start().await;
+    answers(
+        &server,
+        OWNER_TOKEN,
+        ResponseTemplate::new(200).set_body_json(client_info("c1")),
+    )
+    .await;
+    let limited = Client::builder("never-sent")
+        .base_url(server.uri())
+        .retry(monobank_core::RetryPolicy::none())
+        .rate_limiter(Closed)
+        .build()
+        .unwrap();
+    let api = api_with(
+        RelayApi::new(INGRESS)
+            .account_token_check(limited)
+            .account_client_id(ClientId::from("c1")),
+        None,
+        &TestClock::new(),
+    );
+    let answer = tokio::time::timeout(Duration::from_secs(3), whoami_as(&api, OWNER_TOKEN))
+        .await
+        .expect("the check waited for the app's limiter");
+    assert_eq!(answer.status, 200);
 }
 
 #[tokio::test]

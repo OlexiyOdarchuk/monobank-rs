@@ -774,6 +774,10 @@ impl KeyStore {
         };
         match Handle::try_current() {
             Ok(runtime) => runtime.spawn(run).await.unwrap_or_else(|_| Err(panicked())),
+            // Without a runtime there is nothing to hand the change to, so a caller that
+            // stops waiting stops it: a revocation dropped before it got the lock stays
+            // in effect in memory but not in the file, until the next change saves it
+            // (a restart before that brings the key back).
             Err(_) => run.await,
         }
     }
