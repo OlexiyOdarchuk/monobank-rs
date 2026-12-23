@@ -174,6 +174,11 @@ A missing field, or an empty object, matches everything.
 7210-7299, 7300-7399, 7500-7599, 7600-7699 and 8100-8199). The golden table
 `crates/monobank-types/tests/data/mcc-golden.txt`, committed by both, pins it.
 
+In a relay filter, every field combines with AND. A user who wants the old result for some
+codes puts those codes in `mcc` instead of `categories`; for example, the old Hotels were
+`mcc: [[3500, 3999], [7000, 7299]]`, with no `categories`. Mixing `categories: ["Hotels"]` with
+an `mcc` range of codes that left Hotels, such as `[7210, 7299]`, matches nothing.
+
 Rules both implementations follow:
 
 - Unknown field, bad value or unknown category name: `400 BAD_FILTER`. A typo never
