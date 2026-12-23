@@ -166,22 +166,6 @@ jobs:
           # Lints are the clippy job's work; a new nightly lint must not fail this one.
           RUSTFLAGS: ""
 
-  package:
-    # Every crate must still package for crates.io: a versioned dev-dependency that loops
-    # back (the testkit and the API crates it tests) fails with "no matching package".
-    # monobank-laravel is left out: it has its own version line and is released on its own.
-    # --no-verify: the other jobs build and test the code.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-      - run: cargo package --workspace --exclude monobank-laravel --no-verify --locked
-
   msrv:
     # The rust-version of Cargo.toml must stay true: build with exactly that Rust.
     # monobank-laravel is left out: it has its own rust-version, 1.99, the one laravel-rust
@@ -202,6 +186,9 @@ jobs:
       - run: cargo check --workspace --exclude monobank-laravel --all-features --locked
 
   package:
+    # Every crate must still package and build for crates.io as it will be published. This
+    # also catches a versioned dev-dependency that loops back (the testkit and the API
+    # crates it tests), which fails with "no matching package".
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
