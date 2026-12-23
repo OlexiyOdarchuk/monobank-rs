@@ -134,7 +134,9 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `laravel-rust` 0.4 (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
 | `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). Optional in `monobank-personal`, `monobank-acquiring`, `monobank-business` and `monobank-installment` for `Receiver::into_router`; a dev-dependency of personal, acquiring and installment (the router tests serve it) and of the facade, whose `jar_payments` and `acquiring_axum` examples serve the webhook with it. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
+| `percent-encoding` (testkit) | Decode the statement account as one path segment, including escaped slashes. Already in the tree through url. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
+| `criterion` 0.8 (`monobank-personal`, dev, no default features) | The decoding benchmark of a 500-row statement page, a row and a webhook event (`cargo bench -p monobank-personal`). A dev-dependency only, so no user's build sees it; without its default features there are no plots and no rayon. Not run in CI: a shared runner's numbers say nothing. |
 | `zeroize` (core, with `rustls`; `monobank-laravel`, with `corporate` or `openbanking`) | Wipes the temporary certificate-plus-key buffer `tls::backend_identity` builds for reqwest (not `Secret`, and not reqwest's own copy); already in the tree through rustls. `monobank-laravel` wipes the buffer a key or certificate file is read into, before the key goes into its `Secret`. |
 | `rcgen`, `tokio-rustls` (openbanking, dev) | A test CA, server and client certificates made in the test, and a local TLS server that requires a client certificate: the mTLS identity is checked over real TLS with each backend, with no key committed. Both use aws-lc-rs, already in the tree through reqwest's rustls. |
 
@@ -431,7 +433,7 @@ refreshes, and webhook handlers serving requests in parallel.
 Paginators return `impl Stream<Item = Result<T, Error>>` (lazy, stop on drop, no
 background task). Personal and corporate statements: 31-day windows, at most 500 rows per
 answer, newest first, no cursor; the stream re-anchors `to` at the oldest row and drops
-duplicates by id (behaviour found by the Go SDK, not in the spec). corp-api statements
+duplicates by id (observed by the Go SDK and now in the personal spec). corp-api statements
 have no cursor either: the stream narrows the period past each full answer (see
 `monobank-business` below). Salary contacts follow offsets and `hasMore`;
 subscriptions have their own cursors.
@@ -841,7 +843,13 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   comment, receipt number and counterparty. `set_webhook` requires an `https` URL
   (the base-URL rule with a query allowed: absolute, a host, no user info or fragment,
   plain `http` only to loopback), because every transaction travels to it; removing
-  the webhook is not offered (an empty URL is not confirmed to do it).
+  the webhook with an empty string is documented by the bank but the setter
+  still rejects empty URLs. `ClientInfo::is_adult` is present with grant `A` and
+  redacted in `Debug`.
+  Client payments require separate activation for the token. Creation, status
+  and cancellation are POSTs with no automatic replay once sent. The callback
+  URL follows webhook URL rules. Its payload is a payment status, distinct from
+  statement events. Confirm it with `payment_status` before acting.
   Webhook signatures: the personal spec (`v250818`) documents no signature on webhook
   events, but a live check (2026-12-16, issue #7) showed every event signed: `X-Key-Id`
   equals `/bank/sync`'s `serverKeyId`, and `X-Sign` is base64 of a raw 64-byte `r||s`
@@ -1012,7 +1020,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   removal (`v261113`); `set_webhook` keeps refusing a URL that is not `https`.
   `AccountType` has the eleven values of the spec's `Account.type`.
   The monoКЕП callback is parsed only: monobank staff said in the developer chat on
-  2026-12-14 that it carries no `X-Key-Id`/`X-Sign` (the spec `v261113` says it does),
+  2026-12-14 that it carries no `X-Key-Id`/`X-Sign`, as now reflected in the spec,
   so it is unauthenticated and the docs say to confirm with
   `GET /personal/signature/status`. Five new endpoints of `v261113`.
 - **business**: all 27 calls of spec `1.0.2`. Idempotency (maintainer, 2026-12-17): an
@@ -1276,6 +1284,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   run by hand; never in CI, never committed. The `acquiring_axum` example is run by hand too: it
   needs `MONOBANK_ACQUIRING_TEST_TOKEN` (it reads no other token), the address of a tunnel in
   `MONOBANK_PUBLIC_URL` and `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`.
+- Benchmarks (`criterion`): `cargo bench -p monobank-personal` decodes a generated 500-row
+  statement page, one row and a webhook event (`crates/monobank-personal/benches/decode.rs`).
+  Run by hand, on a quiet machine, before and after a change to a model; never in CI, whose
+  shared runners make the numbers meaningless. CI only compiles them (`clippy --all-targets`).
 - Fuzz targets for webhook parsing/verification (later issue).
 
 ## Documentation
@@ -1571,6 +1583,32 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   `dependabot.yml` when they change and weekly, and fails on a finding. Every action is pinned
   to a commit that is on a branch or tag of its repository, with the version in a comment; every
   checkout sets `persist-credentials: false`.
+
+### Release checks
+
+The SDK crates pin internal dependencies to exact versions. The corporate client uses
+the personal crate's hidden statement pager, which may change in a minor release.
+Laravel keeps its own version and uses only the facade's public API, so it has an
+ordinary caret requirement on the facade's release line (`1.0` once that is released),
+and a later SDK minor reaches its users without a new Laravel release. A release
+collects one fragment per pull request. [RELEASING.md](RELEASING.md) covers manual first publication and
+the protected `release` environment for GitHub OIDC on later tags.
+
+The CI job `required` checks the results of every other job in `ci.yml`. Those include
+a workspace publish dry run, `cargo hack` for isolated facade features, a native TLS
+dependency check, and a stable docs.rs-style build. A weekly workflow updates the
+lockfile in a disposable checkout, runs tests and opens an issue on failure.
+
+`scripts/endpoints.py` compares the paths of the six specs and the acquiring portal
+slugs with path aliases per API crate. A spec is checked only while the downloaded copy
+matches its pin in `specs/checksums.json`, and the portal slugs come from the pinned page
+names. A changed or unreachable spec gives a warning, not a failure: drift belongs to the
+spec drift workflow. A path the SDK leaves out on purpose is listed in `EXCLUDED` with
+the reason. The two public paths also in the corporate spec are checked in personal.
+This covers paths, not verbs or query parameters. PyYAML
+(`python3 -m pip install PyYAML==6.0.3`, CI and local tooling only) reads the
+corp-api spec with `safe_load`. Run `python3 scripts/test_release.py` and
+`python3 scripts/endpoints.py` after downloading the specs.
 
 ## How the work is done
 

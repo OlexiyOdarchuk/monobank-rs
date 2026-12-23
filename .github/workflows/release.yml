@@ -1,0 +1,67 @@
+name: Publish to crates.io
+
+# The first release is manual. Configure trusted publishers and protect the
+# release environment before dispatching on a reviewed release tag (RELEASING.md).
+on:
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: Crates to publish, separated by spaces (empty for the whole workspace)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-crates
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - name: Match the tag to the workspace version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
+          test "$version" != 0.0.0
+          test "$GITHUB_REF_NAME" = "v$version"
+      - name: Choose the crates and dry run
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          read -ra names <<< "$PACKAGES"
+          args=()
+          for name in "${names[@]}"; do
+            if ! [[ $name =~ ^monobank(-[a-z]+)*$ ]]; then
+              echo "::error::packages takes crate names such as monobank-core"
+              exit 1
+            fi
+            args+=(--package "$name")
+          done
+          if [ ${#args[@]} -eq 0 ]; then
+            args=(--workspace)
+          fi
+          # Cargo orders the selected crates by their dependencies.
+          echo "PUBLISH_ARGS=${args[*]}" >> "$GITHUB_ENV"
+          cargo publish "${args[@]}" --dry-run --locked
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: Publish
+        run: |
+          read -ra args <<< "$PUBLISH_ARGS"
+          cargo publish "${args[@]}" --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

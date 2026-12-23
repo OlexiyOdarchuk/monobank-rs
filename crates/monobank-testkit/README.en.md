@@ -2,7 +2,9 @@
 
 [🇺🇦 Українська](README.md) · 🇬🇧 English
 
-Test support for the monobank SDK: mock server helpers, webhook signers, JSON builders.
+Test SDK clients without contacting the bank. Add `monobank-testkit` as a
+dev-dependency. Point clients at `MockMonobank::base_url()` and use synthetic data.
+The mock serves JSON fixtures, including statement pages of up to 500 items.
+Signers produce deliveries for the personal, acquiring and installment receivers.
 
-Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
-Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead.
+[Run the offline tests](https://monobank.ishawyha.dev/rust/en/start/testkit/).

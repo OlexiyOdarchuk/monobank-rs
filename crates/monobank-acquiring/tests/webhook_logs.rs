@@ -14,12 +14,9 @@ mod support;
 use std::fmt::{self, Write as _};
 use std::sync::{Arc, Mutex};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use monobank_acquiring::Client;
 use monobank_acquiring::webhook::{Delivery, HeaderMap, Receiver};
-use p256::ecdsa::signature::Signer as _;
-use p256::ecdsa::{Signature, SigningKey};
-use p256::pkcs8::{EncodePublicKey as _, LineEnding};
+use monobank_testkit::{AcquiringWebhookSigner, MockMonobank};
 use support::setup;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -71,14 +68,6 @@ impl Subscriber for Capture {
     fn exit(&self, _: &Id) {}
 }
 
-fn signed(signer: &SigningKey, body: &str) -> HeaderMap {
-    let signature: Signature = signer.sign(body.as_bytes());
-    let mut headers = HeaderMap::new();
-    let value = STANDARD.encode(signature.to_der().as_bytes());
-    headers.insert("x-sign", value.parse().unwrap());
-    headers
-}
-
 const SECRETS: [&str; 4] = ["ID-SECRET", "BODY-SECRET", "HANDLER-SECRET", "QUERY-SECRET"];
 
 #[tokio::test]
@@ -86,14 +75,14 @@ async fn rejections_are_logged_by_variant_and_status_only() {
     let capture = Capture::default();
     let _guard = tracing::subscriber::set_default(capture.clone());
 
-    let signer = SigningKey::from_slice(&(1..=32).collect::<Vec<u8>>()).unwrap();
-    let pem = signer
-        .verifying_key()
-        .to_public_key_pem(LineEnding::LF)
+    let signer = AcquiringWebhookSigner::new().unwrap();
+    let server = MockMonobank::start().await;
+    server.mount_pubkey(&signer).await;
+    let client = Client::builder(support::TOKEN)
+        .base_url(server.base_url())
+        .retry(monobank_acquiring::RetryPolicy::none())
+        .build()
         .unwrap();
-    let (server, client) = setup().await;
-    let answer = format!(r#"{{"key":"{}"}}"#, STANDARD.encode(pem));
-    support::mount(&server, "GET", "/api/merchant/pubkey", 200, &answer).await;
     let receiver = Receiver::new(client.clone());
     let ok = |_| async { Ok::<_, std::convert::Infallible>(()) };
 
@@ -107,14 +96,16 @@ async fn rejections_are_logged_by_variant_and_status_only() {
     // 400: signed, not an invoice.
     let bad = r#"{"invoiceId":"","note":"BODY-SECRET QUERY-SECRET"}"#;
     let error = receiver
-        .handle(&signed(&signer, bad), bad.as_bytes(), ok)
+        .handle(&signer.sign(bad).unwrap().headers, bad.as_bytes(), ok)
         .await;
     assert_eq!(error.unwrap_err().status().as_u16(), 400);
     // 500: the handler failed, with an error that quotes data.
     let error = receiver
-        .handle(&signed(&signer, paid), paid.as_bytes(), |_| async {
-            Err("HANDLER-SECRET for ID-SECRET")
-        })
+        .handle(
+            &signer.sign(paid).unwrap().headers,
+            paid.as_bytes(),
+            |_| async { Err("HANDLER-SECRET for ID-SECRET") },
+        )
         .await;
     assert_eq!(error.unwrap_err().status().as_u16(), 500);
     // 413.
@@ -123,18 +114,18 @@ async fn rejections_are_logged_by_variant_and_status_only() {
         .build()
         .unwrap();
     let error = small
-        .handle(&signed(&signer, paid), paid.as_bytes(), ok)
+        .handle(&signer.sign(paid).unwrap().headers, paid.as_bytes(), ok)
         .await;
     assert_eq!(error.unwrap_err().status().as_u16(), 413);
     // 503: the key cannot be fetched (the bank has no key endpoint here).
     let (_keyless, keyless_client) = setup().await;
     let keyless = Receiver::new(keyless_client);
     let error = keyless
-        .handle(&signed(&signer, paid), paid.as_bytes(), ok)
+        .handle(&signer.sign(paid).unwrap().headers, paid.as_bytes(), ok)
         .await;
     assert_eq!(error.unwrap_err().status().as_u16(), 503);
     // 503: another delivery holds the state.
-    let headers = signed(&signer, paid);
+    let headers = signer.sign(paid).unwrap().headers;
     let Delivery::New(pending) = receiver.receive(&headers, paid.as_bytes()).await.unwrap() else {
         panic!("a first delivery is new");
     };

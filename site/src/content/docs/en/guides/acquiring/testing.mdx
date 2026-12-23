@@ -107,18 +107,11 @@ one.
 
 ## Webhooks locally
 
-To try a webhook receiver without the bank, you need signed webhooks and a public key to
-check them with. `monobank-testkit` (issue
-[#14](https://github.com/OlexiyOdarchuk/monobank-rs/issues/14)) is planned to provide
-both: a signer that signs a body with a throwaway P-256 key, and a mock server that serves
-that key at `/api/merchant/pubkey`, so the real `Receiver` verifies a signed `success`
-from end to end. The crate is empty today, so there is nothing to run yet. This section
-gets its steps when #14 lands.
+Run the [offline tests](/rust/en/start/testkit/) with a synthetic token. After creating
+the invoice in the [split example](#split-payments), serve a temporary P-256 key at
+`/api/merchant/pubkey` and pass the signed `success` body to the actual receiver.
 
-Until then nothing in the SDK signs a test webhook for you. The only signed webhooks are
-the bank's: the `Receiver` fetches the bank's key with the client, and the bank POSTs to
-the `webHookUrl` of an invoice, an `https` address that it can reach. The receiver is in
-[`monobank::acquiring::webhook`](https://docs.rs/monobank/latest/monobank/acquiring/webhook/index.html).
+<Example example="monobank/offline#acquiring" />
 
 ### With a tunnel: the whole flow in one program
 
@@ -206,9 +199,11 @@ unpaid. Nothing is charged.
 
 <Example example="monobank/acquiring_split_live#invoice" />
 
-Without the bank: a mock that answers `split-receiver/list` and accepts an invoice with
-split lines, plus a signed webhook, is planned in `monobank-testkit` (#14, see
-[Webhooks locally](#webhooks-locally)). It is not there yet.
+To test locally, set the base URL to the mock and use a fake token with the default
+client mode. The mock matches the method and path and returns fixed JSON. It does
+not validate the basket or change the token.
+
+<Example example="monobank/offline#split" />
 
 `split_receiver` (`split-receiver/get-by-id`) is refused too, because nobody has checked
 whether it switches split mode on. `Client::submerchants` (`submerchant/list`) is not
@@ -243,5 +238,6 @@ and a `Mode::Production` client. Whether the bank keeps its fee when it refunds 
 checked, so assume that it may. If something fails after the payment, the test prints the
 invoice id so that you can check and refund it by hand.
 
-Without the bank: a mock of `GET /api/merchant/invoice/receipt` is planned in
-`monobank-testkit` (#14). It is not there yet.
+On the same local server, return a small base64 fixture to check receipt decoding.
+
+<Example example="monobank/offline#receipt" />

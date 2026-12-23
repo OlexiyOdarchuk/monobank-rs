@@ -14,6 +14,13 @@
 //!    5 s; otherwise it delivers again after 60 and 600 s, and after the third failure
 //!    it switches the webhook off (the spec).
 //!
+//! A [client payment](crate::payment) created without a `callbackUrl` sends its final
+//! status to this webhook too. That body is no statement event, so the receiver hands
+//! it to your handler as [`WebhookEvent::Unparsed`], or answers 401 if it comes
+//! unsigned. Whether and how the bank signs it is unknown until a live check: give
+//! payments a callback URL of their own
+//! ([`PaymentRequest::callback_url`](crate::payment::PaymentRequest::callback_url)).
+//!
 //! Signatures: the spec (`v250818`) documents none, but a live check on 2026-12-16
 //! (issue #7) showed every event signed: `X-Key-Id` is the `serverKeyId` of
 //! `GET /bank/sync`, and `X-Sign` is base64 of a raw 64-byte `r||s` ECDSA signature

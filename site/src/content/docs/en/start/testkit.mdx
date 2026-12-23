@@ -1,0 +1,45 @@
+---
+title: "Offline tests with the monobank Rust SDK"
+description: "Test personal, acquiring and installment handlers with local JSON responses and signed webhooks from monobank-testkit."
+sidebar:
+  order: 4
+  label: "Offline tests"
+counterpart: start/testkit
+---
+
+import Example from '~/components/Example.astro';
+
+Add `monobank-testkit` to your dev-dependencies. Use made-up tokens and data.
+From the SDK checkout, run all three examples in one command.
+
+```sh
+cargo test -p monobank --features personal,acquiring,installment --example offline
+```
+
+<Example example="monobank/offline#imports" />
+
+## Personal
+
+Keep the server alive while the client uses its URL. The receiver fetches the
+signer's public key at `/bank/sync`. Pass it the exact signed bytes. Serializing the
+same JSON again may change whitespace and invalidate the signature.
+
+<Example example="monobank/offline#personal" />
+
+Use `mount_client_info` and `mount_rates` for fixed answers.
+`mount_statements` selects the newest 500 matching rows for one account. Both
+ends are inclusive Unix seconds. Omit the end to use the current time.
+
+## Acquiring
+
+The [split example](/rust/en/guides/acquiring/testing/#split-payments) creates a local
+client and an invoice. Use its id for both the status response and the signed webhook.
+The mock never advances the invoice or posts callbacks on its own.
+
+<Example example="monobank/offline#acquiring" />
+
+## Installment
+
+The receiver already has the shared secret. It can check the signature without a server.
+
+<Example example="monobank/offline#installment" />

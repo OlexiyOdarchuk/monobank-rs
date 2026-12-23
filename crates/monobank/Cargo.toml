@@ -40,6 +40,8 @@ monobank-business = { workspace = true, optional = true }
 monobank-openbanking = { workspace = true, optional = true }
 
 [dev-dependencies]
+monobank-testkit.workspace = true
+http.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util"] }
 futures-util = { workspace = true }
 # The jar payment example: a random order code, and the webhook server (with `axum`).
@@ -110,6 +112,11 @@ name = "money"
 [[example]]
 name = "business_webhook"
 required-features = ["business", "axum"]
+
+[[example]]
+name = "offline"
+required-features = ["personal", "acquiring", "installment"]
+test = true
 
 [package.metadata.docs.rs]
 all-features = true

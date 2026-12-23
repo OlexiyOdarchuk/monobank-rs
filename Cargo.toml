@@ -19,20 +19,21 @@ categories = ["api-bindings", "finance", "web-programming::http-client"]
 # = [...] }`). ARCHITECTURE.md ("Dependencies") says why each one is here; a new one
 # needs a line there too.
 [workspace.dependencies]
-monobank-types = { path = "crates/monobank-types", version = "0.0.0" }
+monobank-types = { path = "crates/monobank-types", version = "=0.0.0" }
 # No default features: a crate's `default-features = false` cannot undo the workspace's
 # (Rust 1.88 refuses it), so each crate that uses core picks the TLS backend itself.
-monobank-core = { path = "crates/monobank-core", version = "0.0.0", default-features = false }
-monobank-personal = { path = "crates/monobank-personal", version = "0.0.0", default-features = false }
-monobank-corporate = { path = "crates/monobank-corporate", version = "0.0.0", default-features = false }
-monobank-business = { path = "crates/monobank-business", version = "0.0.0", default-features = false }
-monobank-acquiring = { path = "crates/monobank-acquiring", version = "0.0.0", default-features = false }
-monobank-installment = { path = "crates/monobank-installment", version = "0.0.0", default-features = false }
-monobank-openbanking = { path = "crates/monobank-openbanking", version = "0.0.0", default-features = false }
-monobank-testkit = { path = "crates/monobank-testkit", version = "0.0.0" }
+monobank-core = { path = "crates/monobank-core", version = "=0.0.0", default-features = false }
+monobank-personal = { path = "crates/monobank-personal", version = "=0.0.0", default-features = false }
+monobank-corporate = { path = "crates/monobank-corporate", version = "=0.0.0", default-features = false }
+monobank-business = { path = "crates/monobank-business", version = "=0.0.0", default-features = false }
+monobank-acquiring = { path = "crates/monobank-acquiring", version = "=0.0.0", default-features = false }
+monobank-installment = { path = "crates/monobank-installment", version = "=0.0.0", default-features = false }
+monobank-openbanking = { path = "crates/monobank-openbanking", version = "=0.0.0", default-features = false }
+monobank-testkit = { path = "crates/monobank-testkit", version = "=0.0.0" }
 # The facade, for crates that build on it (monobank-laravel). No default features: the
-# crate that depends on it picks the APIs and the TLS backend.
-monobank = { path = "crates/monobank", version = "0.0.0", default-features = false }
+# crate that depends on it picks the APIs and the TLS backend. It uses the public API
+# only, so a caret requirement on the release line, not the exact pin of the crates above.
+monobank = { path = "crates/monobank", version = "0.0", default-features = false }
 
 # No TLS backend here: each crate that makes HTTP calls has `rustls` (default) and
 # `native-tls` features, and a backend listed here could not be turned off by them.
@@ -46,6 +47,7 @@ http = "1"
 h2 = { version = "0.4", default-features = false }
 bytes = "1"
 url = "2"
+percent-encoding = "2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing = { version = "0.1", default-features = false, features = ["std", "attributes"] }
 base64 = "0.23"
@@ -65,6 +67,8 @@ axum = { version = "0.8", default-features = false }
 # Tests only.
 wiremock = "0.6"
 proptest = "1"
+# No plots and no rayon: a text report is enough, and it keeps the dev tree small.
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [workspace.lints.rust]
 # An SDK for money has no reason for unsafe code; a crate that ever needs it argues
