@@ -4,12 +4,12 @@
 //! The bank POSTs the webhook to an `https` address it can reach, so a program on your
 //! machine needs a tunnel to port 8080 here (for example
 //! `cloudflared tunnel --url http://localhost:8080`, or ngrok). Its address goes into
-//! `MONO_PUBLIC_URL`:
+//! `MONOBANK_PUBLIC_URL`:
 //!
 //! ```sh
-//! export MONO_ACQUIRING_TEST_TOKEN=...          # a test token from https://api.monobank.ua/
-//! export MONO_PUBLIC_URL=https://example.trycloudflare.com
-//! export MONO_ACQUIRING_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+//! export MONOBANK_ACQUIRING_TEST_TOKEN=...          # a test token from https://api.monobank.ua/
+//! export MONOBANK_PUBLIC_URL=https://example.trycloudflare.com
+//! export MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
 //! cargo run -p monobank --features acquiring,axum --example acquiring_axum
 //! ```
 //!
@@ -41,9 +41,9 @@ use monobank::acquiring::{Client, InvoiceId, Mode};
 use monobank::{Currency, Money};
 use tokio::sync::Notify;
 
-const TOKEN_VAR: &str = "MONO_ACQUIRING_TEST_TOKEN";
-const URL_VAR: &str = "MONO_PUBLIC_URL";
-const SECRET_VAR: &str = "MONO_ACQUIRING_WEBHOOK_PATH_SECRET";
+const TOKEN_VAR: &str = "MONOBANK_ACQUIRING_TEST_TOKEN";
+const URL_VAR: &str = "MONOBANK_PUBLIC_URL";
+const SECRET_VAR: &str = "MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET";
 /// Where the server listens. Only this machine can reach it: the tunnel does.
 const LISTEN: &str = "127.0.0.1:8080";
 /// How long the invoice can be paid, and how long the program waits for it.

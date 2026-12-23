@@ -1138,9 +1138,8 @@ route" error means unmounted.
   payment and refunds it, and the `acquiring_split_live` example needs
   `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good`; Open Banking: `MONO_OB_CERT`, `MONO_OB_KEY`, `MONO_OB_PSU_IP`),
   run by hand; never in CI, never committed. The `acquiring_axum` example is run by hand too: it
-  needs `MONO_ACQUIRING_TEST_TOKEN` (it reads no other token), the address of a tunnel in
-  `MONO_PUBLIC_URL` and `MONO_ACQUIRING_WEBHOOK_PATH_SECRET` (one `MONO_` prefix, as every
-  example, not the Laravel packages' name).
+  needs `MONOBANK_ACQUIRING_TEST_TOKEN` (it reads no other token), the address of a tunnel in
+  `MONOBANK_PUBLIC_URL` and `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`.
 - Fuzz targets for webhook parsing/verification (later issue).
 
 ## Documentation
