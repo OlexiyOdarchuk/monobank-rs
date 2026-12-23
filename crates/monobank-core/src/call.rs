@@ -128,6 +128,7 @@ impl<T> Call<T> {
     }
 
     /// The request to send.
+    #[must_use]
     pub fn request(&self) -> &ApiRequest {
         &self.request
     }
