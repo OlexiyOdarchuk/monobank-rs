@@ -36,12 +36,28 @@ id_type! {
     pub struct SplitReceiverId;
 }
 
-id_type! {
-    /// The id of an employee who can get tips (`id`, `tipsEmployeeId`, `employeeId`).
-    #[doc(alias = "tipsEmployeeId")]
-    #[doc(alias = "employeeId")]
-    pub struct EmployeeId;
+// A module of its own: the code `id_type!` writes names the deprecated type.
+mod employee_id {
+    #![allow(deprecated)]
+
+    use monobank_core::id_type;
+
+    id_type! {
+        /// The id of an employee who can get tips (`id`, `tipsEmployeeId`, `employeeId`).
+        #[deprecated(
+            since = "1.0.0",
+            note = "gone from monobank's current acquiring docs (spec v2412 and the portal); \
+                    the bank still answered on 2026-12-23, and it may stop working"
+        )]
+        #[doc(alias = "tipsEmployeeId")]
+        #[doc(alias = "employeeId")]
+        pub struct EmployeeId;
+    }
 }
+
+// Still public until a major release removes it.
+#[allow(deprecated)]
+pub use employee_id::EmployeeId;
 
 id_type! {
     /// The RRN (Retrieval Reference Number) of a card operation in the payment system

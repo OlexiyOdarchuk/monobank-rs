@@ -10,12 +10,15 @@
 mod support;
 
 use jiff::Timestamp;
+// Deprecated, and tested while it exists.
+#[allow(deprecated)]
+use monobank_acquiring::EmployeeId;
 use monobank_acquiring::merchant::{MerchantId, PaymentScheme, StatementQuery};
 use monobank_acquiring::qr::{QrAmountType, QrId, ShortQrId};
 use monobank_acquiring::wallet::{WalletPaymentRequest, WalletPaymentSource};
 use monobank_acquiring::{
-    CardToken, Currency, EmployeeId, Error, InitiationKind, InvoiceId, Money, PaymentType,
-    RetryPolicy, Secret, SplitReceiverId, SubmerchantCode, WalletId,
+    CardToken, Currency, Error, InitiationKind, InvoiceId, Money, PaymentType, RetryPolicy, Secret,
+    SplitReceiverId, SubmerchantCode, WalletId,
 };
 use serde_json::json;
 use support::{assert_call, body, mount, nothing_sent, only_request, query, setup, setup_with};
@@ -154,6 +157,7 @@ async fn statement_sends_whole_seconds_and_refuses_a_bad_period() {
 }
 
 #[tokio::test]
+#[allow(deprecated)] // the deprecated employee list is tested while it exists
 async fn submerchants_and_employees_hide_personal_data_in_debug() {
     let (server, client) = setup().await;
     mount(

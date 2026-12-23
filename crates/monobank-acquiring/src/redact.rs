@@ -253,6 +253,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)] // the deprecated `Employee` must still hide the name
     fn receipts_goods_and_refund_references_are_hidden() {
         use crate::InvoiceId;
         use crate::common::Decimal;

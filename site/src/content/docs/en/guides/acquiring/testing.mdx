@@ -84,6 +84,8 @@ production one.
 - The payment page shows a test caption. Apple Pay and Google Pay appear only with a
   production token (developer chat).
 - `GET /api/merchant/employee/list` returns a few test employees (bank's docs).
+  The SDK's `employees()` is deprecated: the bank's current docs no longer list it, and
+  it may stop working.
 - The webhook key is the same for test and production (developer chat).
 - Whether the bank sends webhooks for test invoices has not been checked.
 

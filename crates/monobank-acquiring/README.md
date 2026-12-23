@@ -23,6 +23,12 @@ async fn pay() -> monobank_acquiring::Result<()> {
 }
 ```
 
+Чайові та співробітники (`EmployeeId`, `Employee`, `employees()`,
+`InvoiceRequest::tips_employee`, `TipsInfo`, `Invoice::tips_info` і `tips()`) позначені
+`#[deprecated]`: у чинній документації банку (специфікація `v2412` і портал) їх більше
+немає. На 2026-12-23 банк ще відповідав на `GET /api/merchant/employee/list`, але вони
+можуть перестати працювати.
+
 Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust SDK для
 API monobank. Більшість користувачів натомість залежить від крейту `monobank`.
 
