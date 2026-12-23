@@ -140,6 +140,9 @@ impl Transport {
                 base_url: inner.base_url.clone(),
                 retry: inner.retry,
                 limiter: None,
+                // The same client to a report: its settings and proxy.
+                options: inner.options.clone(),
+                via: inner.via.clone(),
             }),
         }
     }

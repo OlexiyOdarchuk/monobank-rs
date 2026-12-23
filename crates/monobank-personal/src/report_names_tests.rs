@@ -29,6 +29,8 @@ fn every_field_name_the_models_read_is_in_the_report_vocabulary() {
         crate::payment::PaymentStatus,
         crate::rates::Rate,
         crate::rates::Rates,
+        // Not `webhook::relay::api::state::StateFile`: the relay's own file on disk, not a
+        // body from the bank, so no report is made of it.
         // Not `server_key::ServerKey`: its key takes no candidate value, and as the root
         // and a leaf it hides nothing.
         crate::statement::StatementItem,
