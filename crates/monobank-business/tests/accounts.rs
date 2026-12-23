@@ -603,3 +603,27 @@ async fn prepare_payment_refuses_a_line_break_in_additional_info() {
     }
     assert!(nothing_sent(&server).await);
 }
+
+/// U+0085 is a line break to Java's `.` but not to ECMAScript's: the SDK leaves it to
+/// the bank.
+#[tokio::test]
+async fn prepare_payment_sends_additional_info_with_a_next_line_character() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "POST",
+        "/ext/v1/payment/prepare",
+        200,
+        r#"{"id": "pay-1"}"#,
+    )
+    .await;
+    let key = IdempotencyKey::new().unwrap();
+    let request = payment().additional_info("за грудень\u{85}2026");
+
+    client.prepare_payment(&request, &key).await.unwrap();
+
+    assert_eq!(
+        body(&only_request(&server).await)["additionalInfo"],
+        "за грудень\u{85}2026"
+    );
+}
