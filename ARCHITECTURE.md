@@ -1318,6 +1318,13 @@ Why the examples are in `crates/monobank/examples/`: they use the same crate as 
 facade's `[[example]]` entries with `required-features` skip an example whose feature is
 off. Live examples read `MONO_TOKEN` from the environment and print no personal data.
 
+One exception: the Laravel for Rust guide shows `crates/monobank-laravel/examples/guide.rs`
+(`<Example example="monobank-laravel/guide#app" />`), because its code needs the `laravel`
+crate, which the facade does not depend on. It is compiled the same way and never run (it
+would start a web server). The guide names the tested `laravel-rust` version (0.4.0), as
+the by-hand handlers in the receivers' docs do; a new minor of `laravel-rust` is a re-check
+of all of them (`scripts/laravel-watch.py`, below).
+
 `.github/workflows/site.yml` builds the site and runs the checks on pull requests that
 touch the site, the examples, the skill or the code (the site build checks every internal
 link). Deployment to GitHub Pages is in the same file but runs only when the repository
@@ -1467,6 +1474,16 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   around it) is saved in `specs/acquiring-portal/`, and a page that appears or disappears
   in the portal's navigation counts as a change. The pages for AI tools (`dev/ai-tools`) are
   not API documentation and are left out.
+  A weekly `laravel-rust` watch job
+  (`scripts/laravel-watch.py`, `.github/workflows/laravel-watch.yml`) asks crates.io for a
+  stable version in a newer line than the one `monobank-laravel` depends on (a 0.N minor
+  while `laravel-rust` is 0.x, a major from 1.0) and opens one issue per line, titled
+  "laravel-rust 0.N is out: check monobank-laravel", that links the new version's
+  `docs/upgrade.md`. An issue of that title, open or closed, stops a second one. A pull
+  request or a manual run only reports, unless the manual run has `open_issue` set
+  (`--open-issue` is what opens). The workflow's `check` job (`contents: read`) runs the
+  script's tests (`scripts/test_laravel_watch.py`) and a dry run on every trigger; the
+  `open` job (`issues: write`) runs only on the schedule or such a manual run.
 - Licence: MIT OR Apache-2.0; LICENSE-MIT keeps the Go SDK's copyright lines.
 - Workflow security: `zizmor` (`.github/workflows/actions-audit.yml`) audits the workflows and
   `dependabot.yml` when they change and weekly, and fails on a finding. Every action is pinned

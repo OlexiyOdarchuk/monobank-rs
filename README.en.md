@@ -29,6 +29,11 @@ deduplication (framework-agnostic, ready `axum` handlers behind a feature), retr
 never repeat a non-idempotent payment, rate limiting, statement streams over long
 periods, typed `Money`, ISO 4217 currencies and MCC categories.
 
+For apps on [Laravel for Rust](https://laravel.com/rust/docs) there is the
+[`monobank-laravel`](crates/monobank-laravel) package: one service provider gives the clients
+from `.env`, the bank's webhooks as events, and startup checks. Read the
+[guide](https://monobank.ishawyha.dev/rust/en/guides/laravel/monobank-laravel/).
+
 ## Why another SDK
 
 monobank's APIs are simple until you put them in production. Then you find out that a

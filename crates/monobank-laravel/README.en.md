@@ -3,7 +3,9 @@
 [🇺🇦 Українська](README.md) · 🇬🇧 English
 
 monobank for [Laravel for Rust](https://laravel.com/rust/docs) (`laravel-rust` 0.4): one
-service provider gives the app its monobank clients, configured from `.env`.
+service provider gives the app its monobank clients, configured from `.env`. The
+[guide](https://monobank.ishawyha.dev/rust/en/guides/laravel/monobank-laravel/) on the
+documentation site goes through it step by step.
 
 ```toml
 [dependencies]
