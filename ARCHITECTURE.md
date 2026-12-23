@@ -1185,7 +1185,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   repeated like a `GET`.
   Balances are decimal JSON numbers kept as their exact text (`DecimalAmount`, read
   through `serde_json`'s `RawValue`), never `f64`; requests take `Money` and refuse
-  amounts outside 1..=10 000 000 000 minor units and amounts not in UAH. An empty or
+  amounts outside 1..=10 000 000 000 minor units and amounts not in UAH. `prepare_payment`
+  checks the spec's text lengths in characters (`destination` 6–420, `payCode` 3,
+  `additionalInfo` 6–130 with no line break, `externalReference` 3–256,
+  `ultimateDebit.name` 3–240; #193). An empty or
   `{}` 200 answer to a call that returns an id is a decode error. Ids that the spec
   types as UUIDs are checked, so a value like `search` cannot turn
   `/salary-contacts/{id}` into another endpoint. A statement row needs only `id`,

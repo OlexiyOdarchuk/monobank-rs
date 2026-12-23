@@ -523,3 +523,107 @@ async fn an_unknown_payment_state_still_decodes() {
         .unwrap();
     assert_eq!(status.state.as_str(), "SOMETHING_NEW");
 }
+
+/// Each text of `CreatePaymentRequest` with a length in the corp-api spec, with its
+/// limits in characters and the name the error must give.
+#[tokio::test]
+async fn prepare_payment_checks_text_lengths_before_sending() {
+    type Set = fn(String) -> PaymentRequest;
+    fn with_destination(text: String) -> PaymentRequest {
+        PaymentRequest::new(
+            iban(),
+            PaymentReceiver::new(iban(), "21133352", "ТОВ"),
+            text,
+            Money::new(100, Currency::UAH),
+        )
+    }
+    let fields: [(&str, usize, usize, Set); 5] = [
+        ("destination", 6, 420, with_destination),
+        ("payCode", 3, 3, |text| payment().pay_code(text)),
+        ("additionalInfo", 6, 130, |text| {
+            payment().additional_info(text)
+        }),
+        ("externalReference", 3, 256, |text| {
+            payment().external_reference(ExternalReference::new(text))
+        }),
+        ("ultimateDebit.name", 3, 240, |text| {
+            payment().ultimate_debit(UltimateDebit::new("3096889974", text))
+        }),
+    ];
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "POST",
+        "/ext/v1/payment/prepare",
+        200,
+        r#"{"id": "pay-1"}"#,
+    )
+    .await;
+    let key = IdempotencyKey::new().unwrap();
+    let mut sent = 0;
+    // `я` and the emoji take 2 and 4 bytes: characters count, not bytes.
+    for letter in ["a", "я", "😊"] {
+        for (field, min, max, set) in fields {
+            for length in [min - 1, max + 1] {
+                let error = client
+                    .prepare_payment(&set(letter.repeat(length)), &key)
+                    .await
+                    .unwrap_err();
+                assert!(
+                    matches!(error, Error::InvalidRequest(_)) && error.to_string().contains(field),
+                    "{field} of {length} {letter}: {error:?}"
+                );
+            }
+            for length in [min, max] {
+                client
+                    .prepare_payment(&set(letter.repeat(length)), &key)
+                    .await
+                    .unwrap_or_else(|error| panic!("{field} of {length} {letter}: {error:?}"));
+                sent += 1;
+            }
+        }
+    }
+    assert_eq!(requests(&server).await.len(), sent);
+}
+
+/// The spec gives `additionalInfo` as the pattern `.{6,130}`, where `.` matches no
+/// line break.
+#[tokio::test]
+async fn prepare_payment_refuses_a_line_break_in_additional_info() {
+    let (server, client) = setup().await;
+    let key = IdempotencyKey::new().unwrap();
+    for line_break in ["\n", "\r", "\u{2028}", "\u{2029}"] {
+        let request = payment().additional_info(format!("за грудень{line_break}2026"));
+        let error = client.prepare_payment(&request, &key).await.unwrap_err();
+        assert!(
+            matches!(error, Error::InvalidRequest(_))
+                && error.to_string().contains("additionalInfo"),
+            "{line_break:?}: {error:?}"
+        );
+    }
+    assert!(nothing_sent(&server).await);
+}
+
+/// U+0085 is a line break to Java's `.` but not to ECMAScript's: the SDK leaves it to
+/// the bank.
+#[tokio::test]
+async fn prepare_payment_sends_additional_info_with_a_next_line_character() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "POST",
+        "/ext/v1/payment/prepare",
+        200,
+        r#"{"id": "pay-1"}"#,
+    )
+    .await;
+    let key = IdempotencyKey::new().unwrap();
+    let request = payment().additional_info("за грудень\u{85}2026");
+
+    client.prepare_payment(&request, &key).await.unwrap();
+
+    assert_eq!(
+        body(&only_request(&server).await)["additionalInfo"],
+        "за грудень\u{85}2026"
+    );
+}
