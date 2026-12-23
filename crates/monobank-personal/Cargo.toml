@@ -51,8 +51,9 @@ reqwest = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util", "net"] }
 wiremock = { workspace = true }
 proptest = { workspace = true }
-# A real server for the router's tests.
-axum = { workspace = true, features = ["tokio", "http1"] }
+# A real server for the router's tests; `http2` for the HTTP/2 test of a space around
+# `X-Token`.
+axum = { workspace = true, features = ["tokio", "http1", "http2"] }
 # The decoding benchmark (`benches/decode.rs`).
 criterion = { workspace = true }
 

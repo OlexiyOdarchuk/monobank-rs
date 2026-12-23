@@ -16,13 +16,13 @@ use std::borrow::Cow;
 use std::fmt::{self, Write as _};
 
 use jiff::Timestamp;
-use monobank_core::report::{KIND_UNPARSED, Report, Shape, Undocumented};
+use monobank_core::report::{KIND_UNKNOWN_VALUE, KIND_UNPARSED, Report, Shape, Undocumented};
 use serde::Deserialize as _;
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use sha2::{Digest as _, Sha256};
 
-use super::{DeliveryId, EventId, EventType};
+use super::{DeliveryId, EventId, EventType, escape_key_part};
 use crate::DecimalAmount;
 
 /// The note that ends a shape cut to fit the link, as in the personal receiver.
@@ -33,6 +33,13 @@ const MAX_DEPTH: usize = 128;
 
 /// What a JSON integer that fits no 64-bit type is called in the reason.
 const BIG: &str = "a number outside the 64-bit range";
+
+/// The header of the event type, as a reason and a report's title name it.
+const TYPE_HEADER: &str = "X-Bank-Event-Type";
+
+/// The most characters of an unknown event type a reason counts, as in
+/// go-monobank-sdk's reports of a value the SDK does not know.
+const MAX_VALUE_LENGTH: usize = 64;
 
 /// What the JSON type of a known field must be.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,7 +76,7 @@ impl Kind {
     }
 }
 
-/// Every JSON field the receiver reads (`WebhookPayload` and `WebhookPayment` of the
+/// Every JSON field the receiver reads (`WebhookEvent` and `WebhookPayment` of the
 /// corp-api spec, as [`Payment`](super::Payment) decodes them): its path, the JSON
 /// type, and whether it must be there (an optional field may also be `null`). A
 /// parent comes before its children. The test `fields_cover_the_spec_example` keeps
@@ -103,10 +110,12 @@ fn known_key(key: &str) -> bool {
 }
 
 /// A signed payment event this SDK could not read: a field of another JSON type than
-/// the spec gives (a string `amount`, `reverse: null`), a field missing, an empty
-/// payment id, or a body that is not JSON. The bank signed it, so the receiver answers
-/// it 200 once your handler succeeds, as any event. A 400 would lose it: corp-api
-/// does not retry a 4xx other than 408 and 429.
+/// the spec gives (`amount: "PRIVATE"`, `reverse: null`), a field missing or
+/// repeated, an empty payment id, a body that is not JSON, or an `X-Bank-Event-Type`
+/// the spec does not list (what such a payment means for the company is not known,
+/// however well its body reads). The bank signed it, so the receiver answers it 200
+/// once your handler succeeds, as any event. A 400 would lose it: corp-api does not
+/// retry a 4xx other than 408 and 429.
 ///
 /// Store [`body`](Self::body) and alert someone: it is the bank's request byte for
 /// byte, and nothing else is lost. Expect such events after the bank changes its
@@ -133,9 +142,14 @@ impl UnparsedEvent {
         kind: EventType,
         timestamp: Timestamp,
     ) -> Self {
+        let reason = if matches!(kind, EventType::Unknown(_)) {
+            unknown_type_reason(kind.as_str())
+        } else {
+            reason_of(body)
+        };
         Self {
             body: body.to_vec(),
-            reason: reason_of(body),
+            reason,
             event_id,
             delivery_id,
             kind,
@@ -150,10 +164,12 @@ impl UnparsedEvent {
         &self.body
     }
 
-    /// Why the SDK could not read the body: the field's path, the JSON type expected
+    /// Why the SDK could not read the event: the field's path, the JSON type expected
     /// and the one that came, such as `payment.amount: expected a number, got a
-    /// string`, or `payment.id: empty`, `the body is not JSON`. It never holds a value
-    /// from the body.
+    /// string`, or `payment.id: empty`, `the body is not JSON`; for an event type the
+    /// spec does not list, `X-Bank-Event-Type: a value the SDK does not know (class
+    /// other, length 17)`. The texts are go-monobank-sdk's. It never holds a value
+    /// from the body or the event type.
     #[must_use]
     pub fn reason(&self) -> &str {
         &self.reason
@@ -188,7 +204,8 @@ impl UnparsedEvent {
     /// Nothing is sent: the issue is created only if someone submits that form.
     ///
     /// The form gets (see [`monobank_core::report`]) `monobank-rs` and its version, the
-    /// OS and architecture, the kind `unparsed`, the place `webhook:business`, the
+    /// OS and architecture, the kind (`unparsed`, or `unknown-value` for an event type
+    /// the spec does not list), the place `webhook:business`, the
     /// [`reason`](Self::reason), and the shape: the body as JSON with every value
     /// replaced by its JSON type (`{"amount":"number"}`). Keys are kept only when they
     /// are field names the SDK reads; other keys are `"?"`. A body that is not JSON is
@@ -199,11 +216,26 @@ impl UnparsedEvent {
         let text = json_text(&self.body);
         let root = text.and_then(|text| Node::read(text, 0));
         let not_json = format!("(not JSON: {} bytes)", self.body.len());
+        let unknown_type = matches!(self.kind, EventType::Unknown(_));
         let path = self.reason.split_once(": ").map_or("", |(path, _)| path);
-        let subject = if path.split('.').all(known_key) {
-            path
+        let (kind, headline, subject) = if unknown_type {
+            (
+                KIND_UNKNOWN_VALUE,
+                "monobank sent a payment event of a type this SDK does not know",
+                TYPE_HEADER,
+            )
+        } else if path.split('.').all(known_key) {
+            (
+                KIND_UNPARSED,
+                "monobank sent a payment event this SDK could not read",
+                path,
+            )
         } else {
-            ""
+            (
+                KIND_UNPARSED,
+                "monobank sent a payment event this SDK could not read",
+                "",
+            )
         };
         let write = |limit: usize| {
             root.as_ref()
@@ -215,9 +247,9 @@ impl UnparsedEvent {
             None => Shape::Text(&not_json),
         };
         Undocumented::new(
-            KIND_UNPARSED,
+            kind,
             "webhook:business",
-            "monobank sent a payment event this SDK could not read",
+            headline,
             subject,
             &self.reason,
             shape,
@@ -232,8 +264,7 @@ impl UnparsedEvent {
     /// outgoing leg of one transfer differ in the type. Two `|`, where a payment's key
     /// has three, so the two kinds of key never meet.
     pub(super) fn dedup_key(&self) -> String {
-        let kind = self.kind.as_str().replace('%', "%25").replace('|', "%7C");
-        let mut key = format!("body|{kind}|");
+        let mut key = format!("body|{}|", escape_key_part(self.kind.as_str()));
         for byte in Sha256::digest(&self.body) {
             let _ = write!(key, "{byte:02x}");
         }
@@ -291,6 +322,9 @@ pub(super) enum Node<'a> {
     /// The number as written.
     Number(&'a str),
     Str,
+    /// A string with an escape that is no Unicode character (a lone surrogate,
+    /// `"\ud800"`), which no Rust string holds.
+    NotUnicode,
     Array(Vec<Node<'a>>),
     /// Keys are `None` when not valid Unicode.
     Object(Vec<(Option<Cow<'a, str>>, Node<'a>)>),
@@ -322,7 +356,8 @@ impl<'a> Node<'a> {
                 }
                 Self::Array(nodes)
             }
-            b'"' => Self::Str,
+            b'"' if serde_json::from_str::<String>(raw).is_ok() => Self::Str,
+            b'"' => Self::NotUnicode,
             b't' | b'f' => Self::Bool,
             b'n' => Self::Null,
             _ => Self::Number(raw),
@@ -354,7 +389,7 @@ impl<'a> Node<'a> {
             Self::Null => "null",
             Self::Bool => "boolean",
             Self::Number(_) => "number",
-            Self::Str => "string",
+            Self::Str | Self::NotUnicode => "string",
             Self::Array(_) => "array",
             Self::Object(_) => "object",
             Self::Deep => "nested too deep",
@@ -369,7 +404,7 @@ impl<'a> Node<'a> {
             Self::Number(text) if integer(text).is_some() => "an integer",
             Self::Number(text) if text.bytes().all(|b| b.is_ascii_digit() || b == b'-') => BIG,
             Self::Number(_) => "a number with a fraction or an exponent",
-            Self::Str => "a string",
+            Self::Str | Self::NotUnicode => "a string",
             Self::Array(_) => "an array",
             Self::Object(_) | Self::Deep => "an object",
         }
@@ -465,7 +500,13 @@ pub(super) fn reason_of(body: &[u8]) -> String {
             None if required => return format!("{name}: missing"),
             Some(Node::Null) if !required => {}
             Some(node) if !kind.accepts(node) => {
-                return format!("{name}: expected {}, got {}", kind.noun(), node.noun());
+                let got = match node {
+                    Node::NotUnicode if kind == Kind::String => {
+                        "a string that is not valid Unicode"
+                    }
+                    node => node.noun(),
+                };
+                return format!("{name}: expected {}, got {got}", kind.noun());
             }
             _ => {}
         }
@@ -504,7 +545,17 @@ pub(crate) struct AmountEnvelope {
 #[derive(serde::Deserialize)]
 pub(crate) struct Amount {
     #[allow(dead_code, reason = "only whether it decodes matters")]
+    #[serde(deserialize_with = "super::amount")]
     amount: DecimalAmount,
+}
+
+/// The reason for an event type the spec does not list: its length (at most
+/// [`MAX_VALUE_LENGTH`]) and how it is written, never the value. Go's class of such a
+/// value is `other` whenever it holds a character other than an ASCII letter, a digit
+/// or `_`, and a well-formed type always holds the `.` of `payment.`.
+fn unknown_type_reason(kind: &str) -> String {
+    let length = kind.chars().count().min(MAX_VALUE_LENGTH);
+    format!("{TYPE_HEADER}: a value the SDK does not know (class other, length {length})")
 }
 
 #[derive(serde::Deserialize)]
@@ -612,7 +663,7 @@ fn write_shape(node: &Node<'_>, depth: usize) -> String {
 mod tests {
     use super::*;
 
-    /// Every key of the spec's example (corp-api 1.0.2, `WebhookPayload`) is a field the
+    /// Every key of the spec's example (corp-api 1.0.2, `WebhookEvent`) is a field the
     /// reason and the shape know.
     #[test]
     fn fields_cover_the_spec_example() {
