@@ -221,15 +221,18 @@ pub struct CreatedPayment {
 }
 
 /// Source card on creation.
+///
+/// The spec marks no field required, so each may be missing; the bank normally sends both.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Payer {
-    /// Card mask.
-    pub masked_pan: MaskedPan,
-    /// The bank's card type.
-    #[serde(rename = "type")]
-    pub card_type: CardType,
+    /// Card mask. The bank normally sends it.
+    #[serde(default)]
+    pub masked_pan: Option<MaskedPan>,
+    /// The bank's card type. The bank normally sends it.
+    #[serde(default, rename = "type")]
+    pub card_type: Option<CardType>,
 }
 
 /// Destination on creation.
@@ -259,34 +262,49 @@ pub struct StatusReceiver {
 }
 
 /// One debit from one card.
+///
+/// The spec marks no field required, so each may be missing; the bank normally sends all
+/// three.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PaymentLeg {
-    /// Source card mask.
-    pub masked_pan: MaskedPan,
-    /// Minor units in [`PaymentStatus::ccy`].
-    pub amount: i64,
-    /// State of this debit.
-    pub status: LegState,
+    /// Source card mask. The bank normally sends it.
+    #[serde(default)]
+    pub masked_pan: Option<MaskedPan>,
+    /// Minor units in [`PaymentStatus::ccy`]. The bank normally sends it; `None` means the
+    /// answer left it out, not zero.
+    #[serde(default)]
+    pub amount: Option<i64>,
+    /// State of this debit. The bank normally sends it.
+    #[serde(default)]
+    pub status: Option<LegState>,
 }
 
 /// Payment status, also returned on cancellation and sent to the callback URL.
+///
+/// The spec marks no field required. Only [`Self::payment_id`] and [`Self::status`] stay
+/// required here: they say which payment this is and what happened to it, so an answer
+/// without them tells the caller nothing. Every other field may be missing.
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "ClientPaymentStatus")]
 pub struct PaymentStatus {
-    /// The bank's payment id.
+    /// The bank's payment id. Required.
     pub payment_id: PaymentId,
-    /// Your identifier.
-    pub external_id: ExternalId,
-    /// Overall state.
+    /// Your identifier. The bank normally sends it.
+    #[serde(default)]
+    pub external_id: Option<ExternalId>,
+    /// Overall state. Required.
     pub status: PaymentState,
-    /// Requested total in minor units of [`Self::ccy`], even when only partly paid.
-    pub amount: i64,
-    /// Payment currency.
-    pub ccy: Currency,
+    /// Requested total in minor units of [`Self::ccy`], even when only partly paid. The bank
+    /// normally sends it; `None` means the answer left it out, not zero.
+    #[serde(default)]
+    pub amount: Option<i64>,
+    /// Payment currency. The bank normally sends it.
+    #[serde(default)]
+    pub ccy: Option<Currency>,
     /// Payment purpose.
     #[serde(default)]
     pub purpose: Option<String>,
