@@ -257,8 +257,8 @@ Each issue touches its own files, so agents can work in parallel inside a step.
    (L); **personal** (M, pager L); **acquiring** (M); **installment** (M);
    **corporate** (M); **business** (L). The crate issues generate the blocking forms once
    the blocking transport merges; until then their `blocking` feature stays off.
-   Before any of them, the `jiff` and `serde_json` entries of the workspace lose their
-   default features (#187), or no crate can build `no_std`.
+   The `serde`, `serde_json`, `jiff` and `monobank-types` entries of the workspace have no
+   default features (#161, #187), so each crate chooses `std` itself.
 4. After 3: **facade features, example firmware, CI jobs** (M); **site pages uk/en
    "On a device" and "Blocking", ARCHITECTURE, skill** (M).
 
