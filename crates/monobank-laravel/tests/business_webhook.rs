@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
+use laravel::axum::body::Body;
+use laravel::axum::http::Request;
 use laravel::container::Container;
 use laravel::event::Event;
 use laravel::foundation::ApplicationBuilder;
@@ -28,6 +30,7 @@ use monobank_laravel::webhook::BUSINESS_PATH;
 use monobank_laravel::{BusinessWebhook, BusinessWebhookTokens, MonobankServiceProvider};
 use sha2::Sha256;
 use support::{Capture, VARIABLES, boot_error, database};
+use tower::ServiceExt as _;
 
 laravel::db::migrations!(fn migrations = "tests/migrations");
 
@@ -180,6 +183,43 @@ async fn a_signed_body_that_is_not_json_reaches_the_listener() {
     let body = "not json {";
     post(&app, signed(body), body).await.assert_status(200);
     assert_eq!(runs.seen(), ["unparsed"]);
+}
+
+/// Sends a signed delivery to the app's router with `body` as the request's stream.
+async fn stream(app: Application, chunks: Vec<std::io::Result<&'static str>>) -> u16 {
+    let mut request = Request::post(BUSINESS_PATH).header("sec-fetch-site", "cross-site");
+    for (name, value) in signed(BODY) {
+        request = request.header(name, value);
+    }
+    let body = Body::from_stream(futures_util::stream::iter(chunks));
+    app.into_router()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+/// The bank delivers again after a 408 and not after a 400, so a body that breaks off is
+/// 408, as through `Receiver::into_router` (the decision of 2026-12-23, #177; #206).
+#[laravel::test]
+async fn a_body_that_breaks_off_is_408() {
+    let runs = Runs::new(0);
+    let app = configured(&runs).create();
+    app.boot().await.unwrap();
+    let broken = vec![
+        Ok(&BODY[..20]),
+        Err(std::io::Error::other("connection reset")),
+    ];
+    assert_eq!(stream(app, broken).await, 408);
+    assert!(runs.seen().is_empty());
+
+    // The control: the same request with its whole body, in two chunks, is taken.
+    let app = configured(&runs).create();
+    app.boot().await.unwrap();
+    let whole = vec![Ok(&BODY[..20]), Ok(&BODY[20..])];
+    assert_eq!(stream(app, whole).await, 200);
+    assert_eq!(runs.seen(), ["payment"]);
 }
 
 #[laravel::test]
