@@ -120,7 +120,7 @@ Options compared:
 | Blocking wrapper owning a tokio runtime (#17's sketch) | everything, for blocking | Pulls tokio and reqwest into blocking builds, panics inside a runtime, does nothing for a device. |
 | Duplicated thin clients | nothing | Two or three copies drift. |
 
-Decision: sans-IO. Core gets `Call<T>`: an `ApiRequest` (own `Method`, status as `u16`,
+Decision: sans-IO. Core gets `Call<T>`: an `ApiRequest` (own `Method`, own `StatusCode`,
 headers as name/value pairs, body bytes) plus the answer type and its parse step. Each
 API crate writes its endpoints once inside a `macro_rules!` list:
 
@@ -149,13 +149,21 @@ Built in #162 (core). What the code showed, beyond the sketch above:
 - The status is core's own `StatusCode`, a `u16` newtype (100 to 999) with `http`'s
   constant names, reason phrases and `Display`, rather than a bare `u16`: the errors'
   `status()` keeps `is_server_error()` and `StatusCode::NOT_FOUND`, and with `std` it
-  compares equal to `http::StatusCode`. Headers are core's `Headers` (name/value pairs);
+  compares equal to `http::StatusCode`. The errors' `method()` and `status()` return
+  core's `Method` and `StatusCode`, not `http`'s, so they exist without `std`; code that
+  passes them where `http`'s types are wanted adds `.into()`. Maintainer's decisions,
+  2026-12-24: core's own types in the errors, and the newtype over a bare `u16` (this
+  amends "status as `u16`" above). Headers are core's `Headers` (name/value pairs);
   `insert` never fails, a bad pair is left out and `Headers::check` reports it before
   sending, as `http`'s panicking `insert` could not.
 - The macro's head names the module and the client's runner:
   `pub mod calls; impl Client via send;` (attributes before `impl`, such as
   `#[cfg(feature = "tokio")]`, go onto the generated block). The body may end in an
-  `ApiRequest` (JSON answer) or a `Call<T>` (another parse step).
+  `ApiRequest` (JSON answer) or a `Call<T>` (another parse step). Each endpoint is
+  written docs first, then `#[doc(alias = "<wire path>")]` (required: it does not
+  compile without one), then other attributes. Both forms carry the docs and the alias;
+  the pure form adds a "Sending" section and names the async method in plain text, since
+  that method is not built without `tokio`.
 - The answer a front-end hands over is `Answer { status, headers, body }`;
   `Call::finish(&answer, now)` takes the clock as `Option<Timestamp>` for a
   `Retry-After` given as a date.

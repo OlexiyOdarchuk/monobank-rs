@@ -282,6 +282,10 @@ impl<T: DeserializeOwned + 'static> From<ApiRequest> for Call<T> {
 ///     impl Client via send;
 ///
 ///     /// A jar. `GET /bank/jar/{id}`.
+///     ///
+///     /// # Errors
+///     ///
+///     /// An empty `id`, before anything is sent.
 ///     #[doc(alias = "/bank/jar/{id}")]
 ///     pub fn jar(&self, id: &str) -> Jar {
 ///         if id.is_empty() {
@@ -307,6 +311,27 @@ impl<T: DeserializeOwned + 'static> From<ApiRequest> for Call<T> {
 /// (`#[cfg(feature = "tokio")]`) go onto the generated `impl` block. Then each
 /// endpoint, written like a method:
 ///
+/// - its docs (`///` lines), then `#[doc(alias = "<wire path>")]`, which is required,
+///   then any other attributes, in this order;
+///
+///   ```compile_fail
+///   # use monobank_core::{ApiRequest, Call, Result, endpoints};
+///   # pub struct Client;
+///   # impl Client { async fn send<T>(&self, call: Call<T>) -> Result<T> { todo!() } }
+///   # fn main() {}
+///   endpoints! {
+///       pub mod calls;
+///       impl Client via send;
+///
+///       /// No alias: does not compile.
+///       pub fn rates(&self) -> Vec<u8> {
+///           ApiRequest::get("/bank/currency")
+///       }
+///   }
+///   ```
+///
+/// - `pub` or `pub(crate)`: a private `fn` in the `calls` module would be out of the
+///   client's reach;
 /// - `&self` and arguments `name: Type` (no patterns, no generics of its own);
 /// - the answer type `T`, not `Result<T>`;
 /// - a body whose last expression is an [`ApiRequest`] (its answer is JSON, read with
@@ -314,10 +339,11 @@ impl<T: DeserializeOwned + 'static> From<ApiRequest> for Call<T> {
 ///   the body reach the caller of either form, before anything is sent. The body must
 ///   not use `self`: the pure form has none.
 ///
-/// The macro writes `calls::name(args) -> Result<Call<T>>` (documented as the pure form
-/// of `Client::name`) and `pub async fn name(&self, args) -> Result<T>` on the client,
-/// with the endpoint's own docs and attributes (put `#[doc(alias = "<wire path>")]`
-/// there).
+/// The macro writes `calls::name(args) -> Result<Call<T>>` and
+/// `async fn name(&self, args) -> Result<T>` on the client. Both carry the endpoint's
+/// docs, alias and attributes, so a search for the wire path finds both, also in a
+/// build without the async client; the pure form adds a "Sending" section that says it
+/// sends nothing.
 #[macro_export]
 macro_rules! endpoints {
     (
@@ -326,6 +352,8 @@ macro_rules! endpoints {
         $(#[$impl_meta:meta])*
         impl $client:ident via $exec:ident;
         $(
+            $(#[doc = $doc:literal])*
+            #[doc(alias = $alias:literal)]
             $(#[$meta:meta])*
             $vis:vis fn $name:ident(&self $(, $arg:ident : $ty:ty)* $(,)?) -> $ret:ty $body:block
         )*
@@ -336,19 +364,20 @@ macro_rules! endpoints {
             use super::*;
 
             $(
-                #[doc = concat!(
-                    "The pure form of [`", stringify!($client), "::", stringify!($name),
-                    "`]: builds the request and the step that reads its answer, and sends ",
-                    "nothing. Run the [`Call`](", stringify!($crate), "::Call) with a ",
-                    "front-end."
-                )]
+                $(#[doc = $doc])*
                 #[doc = ""]
-                #[doc = "# Errors"]
+                #[doc = "# Sending"]
                 #[doc = ""]
+                // Plain text, not a link: the async method may be left out of the build.
                 #[doc = concat!(
-                    "What [`", stringify!($client), "::", stringify!($name),
-                    "`] returns before it sends anything: an argument it refuses."
+                    "This form builds the request and the step that reads its answer, ",
+                    "and sends nothing; its errors are those found before sending (a ",
+                    "refused argument). Run the [`Call`](", stringify!($crate), "::Call) ",
+                    "with a front-end: `", stringify!($client), "::", stringify!($name),
+                    "` is the async one."
                 )]
+                #[doc(alias = $alias)]
+                $(#[$meta])*
                 $vis fn $name($($arg: $ty),*) -> $crate::Result<$crate::Call<$ret>> {
                     let call: $crate::Call<$ret> = ::core::convert::Into::into($body);
                     ::core::result::Result::Ok(call)
@@ -359,6 +388,8 @@ macro_rules! endpoints {
         $(#[$impl_meta])*
         impl $client {
             $(
+                $(#[doc = $doc])*
+                #[doc(alias = $alias)]
                 $(#[$meta])*
                 $vis async fn $name(&self $(, $arg: $ty)*) -> $crate::Result<$ret> {
                     self.$exec($calls::$name($($arg),*)?).await

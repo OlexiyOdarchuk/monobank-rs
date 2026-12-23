@@ -7,7 +7,8 @@
   is `no_std` + `alloc` (errors, `ApiRequest`, `Call`, `endpoints!`, retry decisions).
 - `monobank-core` (breaking): `ApiError`, `DecodeError`, `ResponseTooLarge` and
   `RateLimitContext` return the crate's own `Method` and `StatusCode` instead of the
-  `http` crate's. With `std` they compare equal to `http`'s and convert both ways.
+  `http` crate's. With `std` they compare equal to `http`'s and convert both ways;
+  `StatusCode` also converts from and to `u16`, and `monobank` re-exports both.
   `ApiRequest` and `SignableRequest` hold the crate's own `Headers`.
   `IdempotencyKey::from_random_bytes` makes a key without the operating system's
   random numbers.

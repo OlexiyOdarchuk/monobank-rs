@@ -4,9 +4,11 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use std::time::Duration;
+
 use monobank_core::{
-    Answer, ApiRequest, Call, Error, Headers, InvalidRequest, NoAuth, Result, StatusCode,
-    Transport, endpoints,
+    Answer, ApiRequest, Call, Error, Headers, IdempotencyKey, InvalidRequest, NoAuth, Result,
+    RetryClass, RetryPolicy, StatusCode, Transport, endpoints,
 };
 use serde::{Deserialize, Serialize};
 use wiremock::matchers::{body_json, method, path, query_param};
@@ -74,18 +76,21 @@ mod canned {
         }
 
         /// The first rate: a body that returns a `Call` with its own step.
+        #[doc(alias = "/bank/currency")]
         pub fn first_rate(&self) -> Option<Rate> {
             Call::<Vec<Rate>>::json(ApiRequest::get("/bank/currency"))
                 .map(|rates| rates.into_iter().next())
         }
 
         /// An invoice's status. Refuses an empty id with `?`.
+        #[doc(alias = "/api/merchant/invoice/status")]
         pub fn invoice(&self, id: &str) -> Invoice {
             require(id, "the invoice id is empty")?;
             ApiRequest::get("/api/merchant/invoice/status").query("invoiceId", id)
         }
 
         /// The same refusal with `return`.
+        #[doc(alias = "/api/merchant/invoice/status")]
         pub fn invoice_by_return(&self, id: &str) -> Invoice {
             if id.is_empty() {
                 return Err(InvalidRequest::new("the invoice id is empty").into());
@@ -169,12 +174,29 @@ mod live {
         impl Live via send;
 
         /// Creates an invoice. `POST /api/merchant/invoice/create/{kind}`.
+        #[doc(alias = "/api/merchant/invoice/create/{kind}")]
         pub fn create(&self, kind: &str, amount: i64) -> Invoice {
             require(kind, "the kind is empty")?;
             ApiRequest::post("/api/merchant/invoice/create/{kind}")
                 .param("kind", kind)
                 .query("v", "2")
                 .json(&NewInvoice { amount })?
+        }
+
+        /// The same with an idempotency key: safe to send again.
+        #[doc(alias = "/api/merchant/invoice/create/{kind}")]
+        pub fn create_keyed(&self, kind: &str, key: IdempotencyKey) -> Invoice {
+            ApiRequest::post("/api/merchant/invoice/create/{kind}")
+                .param("kind", kind)
+                .idempotency_key(key)
+        }
+
+        /// The same, marked safe to repeat by the endpoint itself.
+        #[doc(alias = "/api/merchant/invoice/create/{kind}")]
+        pub fn create_safe(&self, kind: &str) -> Invoice {
+            ApiRequest::post("/api/merchant/invoice/create/{kind}")
+                .param("kind", kind)
+                .retry(RetryClass::Safe)
         }
     }
 }
@@ -232,4 +254,72 @@ async fn the_transport_turns_an_unexpected_status_into_an_api_error() {
     assert_eq!(api.status(), StatusCode::BAD_REQUEST);
     assert_eq!(api.code(), Some("BAD_REQUEST"));
     assert_eq!(api.path(), "/api/merchant/invoice/create/x");
+}
+
+/// A client on `server` that retries fast: 3 attempts, 1 ms apart at most.
+#[allow(clippy::unwrap_used)] // a test helper, outside a `#[test]` fn
+fn live_on(server: &MockServer) -> Live {
+    Live {
+        transport: Transport::builder("https://api.monobank.ua")
+            .base_url(server.uri())
+            .retry(RetryPolicy::default().base_delay(Duration::from_millis(1)))
+            .build()
+            .unwrap(),
+    }
+}
+
+/// The 503 the bank answers with now and then, before a 200.
+async fn unavailable_once(server: &MockServer, route: &str) {
+    Mock::given(method("POST"))
+        .and(path(route))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(route))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(INVOICE))
+        .with_priority(2)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn the_retry_class_of_an_endpoint_reaches_the_transport() {
+    // A plain POST may have created the invoice: a 503 is returned, not repeated.
+    let server = MockServer::start().await;
+    unavailable_once(&server, "/api/merchant/invoice/create/plain").await;
+    let err = live_on(&server).create("plain", 1).await.unwrap_err();
+    assert_eq!(
+        err.api_error().map(monobank_core::ApiError::status),
+        Some(StatusCode::SERVICE_UNAVAILABLE)
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+
+    // With an idempotency key the bank answers a repeat with the first result.
+    let server = MockServer::start().await;
+    unavailable_once(&server, "/api/merchant/invoice/create/keyed").await;
+    let key = IdempotencyKey::new().unwrap();
+    let invoice = live_on(&server)
+        .create_keyed("keyed", key.clone())
+        .await
+        .unwrap();
+    assert_eq!(invoice.id, "p2_9ZgpZVsl3");
+    let sent = server.received_requests().await.unwrap();
+    assert_eq!(sent.len(), 2);
+    for request in &sent {
+        assert_eq!(
+            request.headers.get("idempotency-key").unwrap(),
+            key.as_str(),
+            "the same key on every attempt"
+        );
+    }
+
+    // `.retry(RetryClass::Safe)` in the endpoint: repeated.
+    let server = MockServer::start().await;
+    unavailable_once(&server, "/api/merchant/invoice/create/safe").await;
+    let invoice = live_on(&server).create_safe("safe").await.unwrap();
+    assert_eq!(invoice.id, "p2_9ZgpZVsl3");
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
 }

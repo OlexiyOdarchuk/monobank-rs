@@ -306,8 +306,9 @@ Decided (maintainer, 2026-12-17; `plans/embedded-and-blocking.md`, section 2), b
   `Error::Api` and runs the step; `now` reads a `Retry-After` given as a date (`None` on
   a device without a clock: only seconds count).
 - `endpoints!` writes each endpoint once: `calls::x(args) -> Result<Call<T>>` and
-  `Client::x(&self, args) -> Result<T>` (async, with the endpoint's docs), which runs the
-  call through the client's own method (`impl Client via send;`). The body is today's
+  `Client::x(&self, args) -> Result<T>` (async), which runs the call through the
+  client's own method (`impl Client via send;`). Each endpoint starts with its docs and a
+  required `#[doc(alias = "<wire path>")]`; both forms carry them. The body is today's
   code minus its last line; `?` in it reaches the caller of both forms before anything is
   sent. The blocking arm comes with #163.
 - Retry decisions are pure and shared: `ApiRequest::should_retry(&ApiError)` (replay-safe,

@@ -154,6 +154,9 @@ impl fmt::Debug for RateLimitContext<'_> {
 /// bounded without a background task. Cheap to share: clone a client, or wrap the
 /// limiter in an [`Arc`](std::sync::Arc) and give it to several clients so they share the limit.
 ///
+/// It waits through the async front-end, so it is of use with the `tokio` feature; with
+/// `std` alone it is built for the blocking front-end to come.
+///
 /// ```no_run
 /// use std::time::Duration;
 /// use monobank_core::IntervalLimiter;
@@ -303,9 +306,19 @@ mod tests {
         // Later than the reserved slot: now.
         let later = t0 + MINUTE * 5;
         assert_eq!(limiter.reserve_at(Some("a"), later), later);
+        // Calls without a key share one interval of their own ("per_key" docs).
+        assert_eq!(limiter.reserve_at(None, t0), t0);
+        assert_eq!(limiter.reserve_at(None, t0), t0 + MINUTE);
+        // A shared limiter has one slot for every call, with a key or without.
         let shared = IntervalLimiter::new(MINUTE);
         assert_eq!(shared.reserve_at(Some("a"), t0), t0);
         assert_eq!(shared.reserve_at(Some("b"), t0), t0 + MINUTE);
+        assert_eq!(shared.reserve_at(None, t0), t0 + MINUTE * 2);
+        // Asked before the slot comes, but after the previous one: still the slot.
+        assert_eq!(shared.reserve_at(None, t0 + MINUTE * 2), t0 + MINUTE * 3);
+        // Later than every reserved slot: now, and the next one an interval after it.
+        assert_eq!(shared.reserve_at(Some("a"), later), later);
+        assert_eq!(shared.reserve_at(Some("a"), later), later + MINUTE);
     }
 
     #[tokio::test(start_paused = true)]

@@ -98,8 +98,9 @@
 pub use monobank_types as types;
 
 pub use monobank_core::{
-    ApiError, DecodeError, Error, IdempotencyKey, IntervalLimiter, PageOverflow, RateLimiter,
-    ResponseTooLarge, Result, RetryPolicy, Secret, SignatureError, TransportError,
+    ApiError, DecodeError, Error, IdempotencyKey, IntervalLimiter, Method, PageOverflow,
+    RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret, SignatureError, StatusCode,
+    TransportError,
 };
 pub use monobank_types::{Currency, Mcc, Money};
 

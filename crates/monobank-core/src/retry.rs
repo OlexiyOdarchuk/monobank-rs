@@ -360,6 +360,9 @@ mod tests {
             policy.next_delay(2, None, 1_000_000_000),
             Some(Duration::from_secs(1))
         );
+        // The range is 0 to the ceiling, both ends included: one past it wraps to 0.
+        assert_eq!(policy.next_delay(1, None, 500_000_001), Some(Duration::ZERO));
+        assert_eq!(policy.next_delay(2, None, 1_000_000_001), Some(Duration::ZERO));
         // One attempt: nothing is repeated, whatever the hint.
         assert_eq!(RetryPolicy::none().next_delay(1, None, 5), None);
         assert_eq!(RetryPolicy::none().next_delay(1, hint, 5), None);
@@ -495,6 +498,12 @@ mod tests {
             Some(Duration::from_secs(15))
         );
         assert_eq!(retry_after(&Headers::new()), None);
+        // Both headers: the standard one wins; an unreadable one falls back to corp-api's.
+        let mut both = headers("retry-after", "7");
+        both.insert("x-rate-limit-retry-after-seconds", "15");
+        assert_eq!(retry_after(&both), Some(Duration::from_secs(7)));
+        both.insert("retry-after", "soon");
+        assert_eq!(retry_after(&both), Some(Duration::from_secs(15)));
         // A huge value does not overflow; the policy then refuses to wait that long.
         assert_eq!(
             retry_after(&headers("retry-after", "18446744073709551615")),
