@@ -99,7 +99,15 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   `event::has_listeners` exists, whether it works inside `boot` is still to check), or
   when a token is empty.
 - **Command** `monobank:webhook [url]`: calls `set_webhook` for personal; without `url`
-  it builds the URL from `APP_URL` and `webhook::personal_path` (with the secret).
+  it builds the URL from `APP_URL` and `webhook::personal_path` (with the secret), or the
+  path of a handler the app mounted at its own path. As built (#87): a missing client or
+  an unmounted route exits with status 1 and a message naming what is missing, sending
+  nothing; the output has the address's origin only, never the path (it holds the
+  secret), and the path is removed from the bank's refusal text, which may repeat it.
+  Registered as a command struct with `app.commands().add`: a `#[command]` function found
+  by `app.discover` rests on linker sections, and a build that links differently lost it
+  (review of #137). The origin is read with `url::Url`; a built URL that is not `https` is
+  refused naming `APP_URL`.
 - **Deduper.** In 1.0 the receivers' `MemoryDeduper` (lost on restart; said in the
   guide). Later a deduper on Laravel's cache locks, which already have leases and
   owner tokens: lock first, then check the done key under the lock.

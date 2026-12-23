@@ -126,7 +126,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `p256` | P-256: acquiring webhook verification. |
 | `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate), installment HMAC with constant-time compare. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM. |
-| `url` | `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse); reqwest is built on it, so it costs nothing. Not public. |
+| `url` | `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | Randomness for UUIDs, jitter and webhook claim tokens (`ClaimToken::random`) (already in the tree through the crypto crates). Corporate signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the corporate key's SEC1 structure, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` 0.4 (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
@@ -664,7 +664,18 @@ listener's error or panic answers 500 and releases the delivery for the redelive
 fails for a mounted route (at any path, one or more) whose receiver cannot be built or
 whose event has no listener (the deliveries would be confirmed and lost). laravel-rust 0.4
 gives a provider no route table, so "mounted" is read from `url::route`: only its "no
-route" error means unmounted.
+route" error means unmounted. With the `personal` feature the provider also registers
+the command `monobank:webhook [url]`, a command struct added with `app.commands().add`
+(not found by `app.discover`, which rests on linker sections: a linker may drop the
+object file of a command nothing refers to, with no error). It calls `set_webhook` of the
+personal client with `url`, or with `APP_URL` plus `personal_path` of the mounted route
+(or the path of a handler the app mounted itself); a built URL that is not `https`
+(`APP_URL` is `http://localhost` unless set) is refused, naming `APP_URL`, before
+anything is sent. It fails with exit status 1, sending nothing, when the client or the
+route is missing, and prints only the origin (`url::Url`, so a backslash or user info is
+read as the bank's side reads it) of the address: the path holds the secret, and is
+removed from the bank's own messages too. The README advises the form without `url`: an
+argument lands in shell history and `ps`.
 
 ### Security rules
 
