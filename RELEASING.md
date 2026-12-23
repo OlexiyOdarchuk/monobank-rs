@@ -7,7 +7,10 @@ Neither event publishes a crate. The first release still needs the decisions in
 ## Prepare a release pull request
 
 1. Set the workspace version and every exact internal requirement in the root
-   `Cargo.toml` together. The first SDK version is `1.0.0`. Keep the separate
+   `Cargo.toml` together. The first SDK version is `1.0.0`. The requirement on the
+   facade `monobank` (for `monobank-laravel`) is not exact: it names the release
+   line, `version = "1.0"` for `1.0.0`. Later `1.x` releases satisfy it; raise it
+   when Laravel needs something newer or the major changes. Keep the separate
    `monobank-laravel` version on the minor of `laravel-rust` it supports. Give it a
    new version too when its dependency on the facade changes. Refresh and review
    `Cargo.lock` with `cargo check --workspace --all-features`.

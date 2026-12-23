@@ -1431,8 +1431,10 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
 
 The SDK crates pin internal dependencies to exact versions. The corporate client uses
 the personal crate's hidden statement pager, which may change in a minor release.
-Laravel keeps its own version and pins the facade. A release collects one fragment
-per pull request. [RELEASING.md](RELEASING.md) covers manual first publication and
+Laravel keeps its own version and uses only the facade's public API, so it has an
+ordinary caret requirement on the facade's release line (`1.0` once that is released),
+and a later SDK minor reaches its users without a new Laravel release. A release
+collects one fragment per pull request. [RELEASING.md](RELEASING.md) covers manual first publication and
 the protected `release` environment for GitHub OIDC on later tags.
 
 The CI job `required` checks the results of every other job in `ci.yml`. Those include

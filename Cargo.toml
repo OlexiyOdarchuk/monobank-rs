@@ -31,8 +31,9 @@ monobank-installment = { path = "crates/monobank-installment", version = "=0.0.0
 monobank-openbanking = { path = "crates/monobank-openbanking", version = "=0.0.0", default-features = false }
 monobank-testkit = { path = "crates/monobank-testkit", version = "=0.0.0" }
 # The facade, for crates that build on it (monobank-laravel). No default features: the
-# crate that depends on it picks the APIs and the TLS backend.
-monobank = { path = "crates/monobank", version = "=0.0.0", default-features = false }
+# crate that depends on it picks the APIs and the TLS backend. It uses the public API
+# only, so a caret requirement on the release line, not the exact pin of the crates above.
+monobank = { path = "crates/monobank", version = "0.0", default-features = false }
 
 # No TLS backend here: each crate that makes HTTP calls has `rustls` (default) and
 # `native-tls` features, and a backend listed here could not be turned off by them.
