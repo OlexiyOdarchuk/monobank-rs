@@ -233,6 +233,20 @@ impl Product {
     }
 }
 
+/// The smallest order total and return sum, 1 UAH in kopiykas. The spec gives
+/// `total_sum` `minimum: 2` in its schema and "мінімум 1 грн" in its text, so only what
+/// both refuse is refused here; `ReturnRequest.sum` has `minimum: 1`.
+const MIN_SUM_KOPIYKAS: i64 = 100;
+
+/// Refuses an amount that is not at least 1 UAH.
+fn check_at_least_one_hryvnia(amount: Money, what: &'static str) -> Result<()> {
+    if amount.currency() == Currency::UAH && amount.minor() >= MIN_SUM_KOPIYKAS {
+        Ok(())
+    } else {
+        Err(InvalidRequest::new(what).into())
+    }
+}
+
 /// Refuses an amount that is not a positive number of hryvnias.
 pub(crate) fn check_hryvnias(amount: Money, what: &'static str) -> Result<()> {
     if amount.currency() == Currency::UAH && amount.minor() > 0 {
@@ -324,10 +338,12 @@ pub struct CreateOrderRequest {
 
 impl CreateOrderRequest {
     /// An order `store_order_id` (`store_order_id`, 1 to 64 characters) for the buyer
-    /// with `client_phone` (`client_phone`), of `total_sum` hryvnias (`total_sum`),
-    /// with its `invoice` (`invoice`), the numbers of monthly parts the buyer may
-    /// choose from (`available_programs[0].available_parts_count`, each 3 to 25), and
-    /// the goods (`products`, at least one).
+    /// with `client_phone` (`client_phone`), of `total_sum` hryvnias (`total_sum`, at
+    /// least 1; the spec also says 2, see the errors of
+    /// [`create_order`](Client::create_order)), with its `invoice` (`invoice`), the
+    /// numbers of monthly parts the buyer may choose from
+    /// (`available_programs[0].available_parts_count`, each 3 to 25), and the goods
+    /// (`products`, at least one).
     pub fn new(
         store_order_id: StoreOrderId,
         client_phone: Phone,
@@ -409,9 +425,9 @@ impl CreateOrderRequest {
         }
         self.client_phone
             .check("the client phone must be + and up to 15 digits")?;
-        check_hryvnias(
+        check_at_least_one_hryvnia(
             self.total_sum,
-            "the total sum must be a positive amount in UAH",
+            "the total sum (total_sum) must be at least 1 UAH",
         )?;
         require_id(&self.invoice.number, "the invoice number is empty")?;
         if let Some(point) = &self.invoice.point_id
@@ -516,9 +532,9 @@ pub struct ReturnRequest {
 }
 
 impl ReturnRequest {
-    /// Returns goods worth `sum` hryvnias (`sum`) of `order` (`order_id`), under your
-    /// id `store_return_id` (`store_return_id`), with the money given back by
-    /// `refund` (`return_money_to_card`).
+    /// Returns goods worth `sum` hryvnias (`sum`, at least 1 UAH) of `order`
+    /// (`order_id`), under your id `store_return_id` (`store_return_id`), with the money
+    /// given back by `refund` (`return_money_to_card`).
     ///
     /// For a full return, `sum` is the whole price of the goods: the bank has no "all".
     pub fn new(
@@ -549,7 +565,7 @@ impl ReturnRequest {
             self.store_return_id.as_str(),
             "the store return id is empty",
         )?;
-        check_hryvnias(self.sum, "the return sum must be a positive amount in UAH")?;
+        check_at_least_one_hryvnia(self.sum, "the return sum (sum) must be at least 1 UAH")?;
         if let Some(vat) = self.additional_params.as_ref().and_then(|p| p.nds) {
             check_hryvnias(vat, "the VAT must be a positive amount in UAH")?;
         }
@@ -705,8 +721,10 @@ impl Client {
     ///   `message`, [`ApiError::trace_id`](crate::ApiError::trace_id) its `Trace-Id` for
     ///   support.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: an empty
-    ///   or too long store order id, a phone not in `+` and digits form, an amount that
-    ///   is not a positive number of hryvnias, no products or no numbers of parts, a
+    ///   or too long store order id, a phone not in `+` and digits form, a total below
+    ///   1 UAH (the spec's schema says 2 and its text says 1, so the bank may still
+    ///   refuse 1 to 2 UAH), another amount that is not a positive number of hryvnias,
+    ///   no products or no numbers of parts, a
     ///   number of parts outside 3 to 25, a product with an empty name or count 0, or
     ///   credentials that cannot be sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the order may exist.
@@ -844,8 +862,8 @@ impl Client {
     /// - [`Error::Api`](crate::Error::Api): 400 (a wrong sum, or more than is owed);
     ///   401; 404 (no such order); 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: a blank
-    ///   order id or store return id, a sum or VAT that is not a positive number of
-    ///   hryvnias.
+    ///   order id or store return id, a sum below 1 UAH, or a VAT that is not a
+    ///   positive number of hryvnias.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the return may have
     ///   been accepted.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -988,7 +1006,7 @@ mod tests {
             CreateOrderRequest::new(
                 StoreOrderId::new("a"),
                 Phone::new("+380501234567"),
-                uah(1),
+                uah(100),
                 OrderInvoice::new("INV", date(2024, 1, 1), SalesChannel::Store),
                 [],
                 [Product::new("a", 1, uah(1))],
@@ -996,7 +1014,7 @@ mod tests {
             CreateOrderRequest::new(
                 StoreOrderId::new("a"),
                 Phone::new("+380501234567"),
-                uah(1),
+                uah(100),
                 OrderInvoice::new("INV", date(2024, 1, 1), SalesChannel::Store),
                 [2],
                 [Product::new("a", 1, uah(1))],
@@ -1004,7 +1022,7 @@ mod tests {
             CreateOrderRequest::new(
                 StoreOrderId::new("a"),
                 Phone::new("+380501234567"),
-                uah(1),
+                uah(100),
                 OrderInvoice::new(" ", date(2024, 1, 1), SalesChannel::Store),
                 [3],
                 [Product::new("a", 1, uah(1))],
@@ -1012,7 +1030,7 @@ mod tests {
             CreateOrderRequest::new(
                 StoreOrderId::new("a"),
                 Phone::new("+380501234567"),
-                uah(1),
+                uah(100),
                 OrderInvoice::new("INV", date(2024, 1, 1), SalesChannel::Store).point_id(""),
                 [3],
                 [Product::new("a", 1, uah(1))],
@@ -1035,11 +1053,51 @@ mod tests {
         );
     }
 
+    /// The spec: `total_sum` has `minimum: 2`, but its text on order errors says
+    /// "мінімум 1 грн", so only what both refuse (below 1 UAH) is refused here.
+    #[test]
+    fn a_total_below_one_hryvnia_is_refused() {
+        let total = |kopiykas| CreateOrderRequest {
+            total_sum: uah(kopiykas),
+            ..order()
+        };
+        let err = total(99).check().unwrap_err().to_string();
+        assert!(err.contains("total_sum"), "{err}");
+        for kopiykas in [100, 101, 199, 200] {
+            assert!(total(kopiykas).check().is_ok(), "{kopiykas}");
+        }
+    }
+
+    /// `ReturnRequest.sum` has `minimum: 1`.
+    #[test]
+    fn a_return_below_one_hryvnia_is_refused() {
+        let back = |kopiykas| {
+            ReturnRequest::new(
+                OrderId::new("o"),
+                uah(kopiykas),
+                StoreReturnId::new("r"),
+                RefundMethod::Cash,
+            )
+        };
+        let err = back(99).check().unwrap_err().to_string();
+        assert!(err.contains("(sum)") && err.contains("1 UAH"), "{err}");
+        assert!(back(100).check().is_ok());
+        assert!(back(101).check().is_ok());
+    }
+
+    /// `Product.count` has `minimum: 1` and `Product.sum` has `minimum: 0.01`.
+    #[test]
+    fn product_minimums() {
+        assert!(Product::new("a", 0, uah(1)).check().is_err());
+        assert!(Product::new("a", 1, uah(0)).check().is_err());
+        assert!(Product::new("a", 1, uah(1)).check().is_ok());
+    }
+
     #[test]
     fn return_checks() {
         let ok = ReturnRequest::new(
             OrderId::new("o"),
-            uah(1),
+            uah(100),
             StoreReturnId::new("r"),
             RefundMethod::Cash,
         );
@@ -1048,7 +1106,7 @@ mod tests {
         for bad in [
             ReturnRequest::new(
                 OrderId::new(""),
-                uah(1),
+                uah(100),
                 StoreReturnId::new("r"),
                 RefundMethod::Cash,
             ),
@@ -1060,7 +1118,7 @@ mod tests {
             ),
             ReturnRequest::new(
                 OrderId::new("o"),
-                uah(1),
+                uah(100),
                 StoreReturnId::new(" "),
                 RefundMethod::Cash,
             ),
