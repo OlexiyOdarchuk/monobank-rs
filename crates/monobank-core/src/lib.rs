@@ -1,5 +1,5 @@
-//! The shared core of the monobank SDK: errors, retries, rate limits, idempotency
-//! keys and secrets, and the HTTP transport every API crate uses.
+//! The shared core of the monobank SDK: errors, the pure calls layer, retries, rate
+//! limits, idempotency keys and secrets, and the HTTP transport every API crate uses.
 //!
 //! Most programs depend on the `monobank` crate, which re-exports what is here. The
 //! types a user of the SDK meets:
@@ -14,6 +14,10 @@
 //! - [`Secret`]: a token that does not show up in logs.
 //! - [`webhook`]: what webhook receivers are built from; [`webhook::Deduper`] is the
 //!   one you plug in.
+//! - [`Call`]: one call without I/O, an [`ApiRequest`] and the step that reads its
+//!   [`Answer`]. The `calls` module of each API crate returns them; every front-end
+//!   (the async client, a blocking one, a device) runs them the same way, and
+//!   [`endpoints!`] writes an endpoint's pure and async forms from one definition.
 //!
 //! # How a call is sent
 //!
@@ -44,6 +48,13 @@
 //!
 //! # Features
 //!
+//! - `std` (default): the operating system's random numbers ([`IdempotencyKey::new`],
+//!   retry jitter) and clock, [`IntervalLimiter`], and conversions between this crate's
+//!   [`Method`], [`StatusCode`] and [`Headers`] and the `http` crate's.
+//! - `tokio` (default, implies `std`): the async front-end on tokio and reqwest, the
+//!   [`RateLimiter`] trait, [`webhook`] and [`report`]. With `std` and `tokio` off the
+//!   crate is `no_std` + `alloc`: errors, [`ApiRequest`], [`Call`], [`endpoints!`],
+//!   [`RetryPolicy::next_delay`], [`Secret`] and the serde helpers, for devices.
 //! - `rustls` (default): TLS through rustls with the system's certificate store.
 //! - `native-tls`: TLS through the platform's library (OpenSSL, Secure Transport,
 //!   `SChannel`). If both are on, this one is used, except by a client with a client

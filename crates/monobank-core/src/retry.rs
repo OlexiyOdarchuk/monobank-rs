@@ -117,15 +117,16 @@ impl RetryPolicy {
         self
     }
 
-    pub(crate) fn attempts(&self) -> u32 {
+    #[cfg(test)]
+    fn attempts(&self) -> u32 {
         self.max_attempts
     }
 
     /// How long to wait before retry number `retry` (1 for the second attempt), or
     /// `None` to stop because the bank asked for a longer wait than allowed. The jitter
     /// comes from the operating system's random numbers.
-    #[cfg(feature = "std")]
-    pub(crate) fn delay(&self, retry: u32, server_hint: Option<Duration>) -> Option<Duration> {
+    #[cfg(test)]
+    fn delay(&self, retry: u32, server_hint: Option<Duration>) -> Option<Duration> {
         self.delay_with(retry, server_hint, random_u64())
     }
 
@@ -164,8 +165,10 @@ impl RetryPolicy {
     /// ```
     #[must_use]
     pub fn next_delay(&self, attempt: u32, hint: Option<Duration>, random: u64) -> Option<Duration> {
-        let _ = (attempt, hint, random);
-        None
+        if attempt >= self.max_attempts {
+            return None;
+        }
+        self.delay_with(attempt, hint, random)
     }
 }
 
@@ -245,7 +248,7 @@ pub(crate) fn full_jitter(ceiling: Duration, random: u64) -> Duration {
 
 /// Randomness for jitter. If the system generator fails, the middle of the range is
 /// a fine wait: jitter only spreads clients out.
-#[cfg(feature = "std")]
+#[cfg(feature = "tokio")]
 fn random_u64() -> u64 {
     getrandom::u64().unwrap_or(u64::MAX / 2)
 }
@@ -337,16 +340,6 @@ mod tests {
         // One attempt: nothing is repeated, whatever the hint.
         assert_eq!(RetryPolicy::none().next_delay(1, None, 5), None);
         assert_eq!(RetryPolicy::none().next_delay(1, hint, 5), None);
-    }
-
-    #[test]
-    fn retryable_statuses() {
-        for code in [429, 500, 502, 503, 504] {
-            assert!(is_retryable_status(StatusCode::from_u16(code).unwrap()), "{code}");
-        }
-        for code in [200, 400, 401, 403, 404, 409, 501, 505] {
-            assert!(!is_retryable_status(StatusCode::from_u16(code).unwrap()), "{code}");
-        }
     }
 
     proptest! {

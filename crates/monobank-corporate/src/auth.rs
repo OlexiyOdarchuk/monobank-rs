@@ -111,8 +111,7 @@ fn invalid(message: &'static str) -> Error {
 mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
-    use http::Method;
-    use http::header::HeaderMap;
+    use monobank_core::{Headers as HeaderMap, Method};
     use k256::ecdsa::signature::Verifier as _;
     use k256::ecdsa::{Signature, VerifyingKey};
 

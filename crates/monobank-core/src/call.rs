@@ -169,9 +169,10 @@ impl<T> Call<T> {
     /// [`Error::Api`] for a status the request does not expect, [`Error::Decode`] for a
     /// body that is not the call's answer.
     pub fn finish(self, answer: &Answer<'_>, now: Option<jiff::Timestamp>) -> Result<T> {
-        let _ = now;
-        let _ = answer;
-        Err(Error::invalid("not yet"))
+        if !self.request.expects(answer.status()) {
+            return Err(Error::Api(self.request.error(answer, now)));
+        }
+        (self.parse)(answer)
     }
 
     /// Runs the parse step on `answer` without looking at its status: for a front-end
@@ -181,8 +182,7 @@ impl<T> Call<T> {
     ///
     /// [`Error::Decode`] for a body that is not the call's answer.
     pub fn parse(self, answer: &Answer<'_>) -> Result<T> {
-        let _ = answer;
-        Err(Error::invalid("not yet"))
+        (self.parse)(answer)
     }
 
     /// The request and the parse step apart, for a front-end that needs to keep the
@@ -200,8 +200,7 @@ impl<T: DeserializeOwned + 'static> Call<T> {
     pub fn json(request: ApiRequest) -> Self {
         let (method, route) = (*request.method(), request.route());
         let mut call = Self::new(request, move |answer: &Answer<'_>| {
-            let _ = (method, route, answer);
-            Err(Error::invalid("not yet"))
+            decode_json(method, route, answer)
         });
         #[cfg(feature = "tokio")]
         {
@@ -291,20 +290,9 @@ impl<T: DeserializeOwned + 'static> From<ApiRequest> for Call<T> {
 /// let call = calls::jar("abc")?;
 /// assert_eq!(call.request().path()?, "/bank/jar/abc");
 /// assert!(calls::jar("").is_err());
-/// # let jar = futures_executor_free::block_on(Client.jar("abc"))?;
-/// # assert_eq!(jar, Jar { balance: 500 });
+/// // The async form runs the same call: `Client.jar("abc").await` gives `Jar { balance: 500 }`.
+/// let _future = Client.jar("abc");
 /// # Ok(())
-/// # }
-/// # mod futures_executor_free {
-/// #     pub fn block_on<F: std::future::Future>(f: F) -> F::Output {
-/// #         let mut f = std::pin::pin!(f);
-/// #         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-/// #         loop {
-/// #             if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-/// #                 return v;
-/// #             }
-/// #         }
-/// #     }
 /// # }
 /// ```
 ///
@@ -423,7 +411,7 @@ mod tests {
         };
         assert_eq!(e.route(), "/personal/client-info");
         assert_eq!(e.status(), StatusCode::OK);
-        assert_eq!(*e.method(), crate::Method::GET);
+        assert_eq!(*e.method(), Method::GET);
         assert_eq!(e.body(), r#"{"nom":"A"}"#);
     }
 

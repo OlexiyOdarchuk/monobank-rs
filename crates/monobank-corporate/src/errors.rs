@@ -1,6 +1,6 @@
 //! What the bank's 401, 403 and 404 answers of this API mean.
 
-use http::StatusCode;
+use monobank_core::StatusCode;
 use monobank_core::Error;
 
 /// Why the bank refused a client's access (`X-Request-Id`): read from an
@@ -149,7 +149,7 @@ impl KeyRefused {
 
 #[cfg(test)]
 mod tests {
-    use http::Method;
+    use monobank_core::Method;
     use http::header::HeaderMap;
     use monobank_core::ApiError;
 

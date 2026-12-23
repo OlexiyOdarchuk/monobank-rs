@@ -615,7 +615,8 @@ mod tests {
     #[test]
     fn client_messages_reads_every_message() {
         use http::header::HeaderMap;
-        use http::{Method, StatusCode};
+        use http::StatusCode;
+        use monobank_core::Method;
         let body = br#"{"apiClientMessages":[
             {"category":"ERROR","code":"CURRENCY_MISMATCH","text":"Currency mismatch: expected UAH, got USD"},
             {"category":"ERROR","code":"BAD_REQUEST"}]}"#;

@@ -62,18 +62,24 @@ fn status_display_has_the_reason_phrase() {
         "599 <unknown status code>"
     );
     assert_eq!(alloc::format!("{:?}", StatusCode::NOT_FOUND), "404");
+    assert_eq!(StatusCode::NOT_FOUND, 404);
+    assert_eq!(404, StatusCode::NOT_FOUND);
     assert_eq!(StatusCode::GATEWAY_TIMEOUT.canonical_reason(), Some("Gateway Timeout"));
 }
 
 #[test]
 fn header_values_from_text() {
     assert!(HeaderValue::from_str("a b\tc~!").is_ok());
-    for bad in ["a\nb", "a\rb", "a\0b", "a\u{7f}b"] {
+    // `http::HeaderValue::from_str`: visible ASCII, space and tab only.
+    for bad in ["a\nb", "a\rb", "a\0b", "a\u{7f}b", "Є"] {
         assert!(HeaderValue::from_str(bad).is_err(), "{bad:?}");
     }
-    // Non-ASCII text is obs-text on the wire: it may be sent, but is not read back as
-    // text.
-    let v = HeaderValue::from_str("Є").unwrap();
+    // Bytes above 127 are obs-text on the wire: an answer may carry them, and they are
+    // kept, but not read back as text.
+    let mut h = Headers::new();
+    h.insert("x-name", String::from("Є"));
+    assert!(h.check().is_ok());
+    let v = h.get("x-name").unwrap();
     assert!(v.to_str().is_err());
     assert_eq!(v.as_bytes(), "Є".as_bytes());
     assert_eq!(HeaderValue::from(42u64).to_str().unwrap(), "42");
@@ -218,7 +224,7 @@ mod against_http {
     fn conversions_to_and_from_http() {
         assert_eq!(Method::GET, http::Method::GET);
         assert_eq!(http::Method::from(Method::PATCH), http::Method::PATCH);
-        assert_eq!(Method::try_from(&http::Method::DELETE), Ok(Method::DELETE));
+        assert_eq!(Method::try_from(&http::Method::DELETE).ok(), Some(Method::DELETE));
         assert!(Method::try_from(&http::Method::from_bytes(b"BREW").unwrap()).is_err());
 
         let mut theirs = http::HeaderValue::from_static("s");

@@ -230,6 +230,18 @@ impl fmt::Debug for StatusCode {
     }
 }
 
+impl PartialEq<u16> for StatusCode {
+    fn eq(&self, other: &u16) -> bool {
+        self.0 == *other
+    }
+}
+
+impl PartialEq<StatusCode> for u16 {
+    fn eq(&self, other: &StatusCode) -> bool {
+        *self == other.0
+    }
+}
+
 /// The name of a header. Not checked until it is put into [`Headers`], which lowercases
 /// it and refuses one that is not an RFC 9110 `token`.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -290,11 +302,12 @@ impl HeaderValue {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`] if `value` has a character a header cannot carry: a
-    /// line break or another control character except tab.
+    /// [`Error::InvalidRequest`] if `value` has a character other than visible ASCII,
+    /// space and tab (the rule of `http::HeaderValue::from_str`): a line break, another
+    /// control character, or a non-ASCII letter.
     #[allow(clippy::should_implement_trait)] // the name of `http::HeaderValue::from_str`
     pub fn from_str(value: &str) -> Result<Self> {
-        if is_valid_value(value.as_bytes()) {
+        if value.bytes().all(is_visible_ascii) {
             Ok(Self {
                 bytes: Cow::Owned(value.as_bytes().to_vec()),
                 sensitive: false,

@@ -813,7 +813,7 @@ impl AccountCheck {
             },
             Ok(Err(Error::Api(error))) => {
                 let (outcome, wait) =
-                    status_outcome(error.status(), error.is_edge_block(), error.retry_after());
+                    status_outcome(error.status().into(), error.is_edge_block(), error.retry_after());
                 if error.is_edge_block() {
                     lock(&self.state).pause(wait, self.now());
                 }

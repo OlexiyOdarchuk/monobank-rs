@@ -751,7 +751,7 @@ fn assert_too_large(err: &Error, status: StatusCode, limit: usize) {
     let Error::ResponseTooLarge(e) = err else {
         unreachable!()
     };
-    assert_eq!((e.status(), e.limit()), (status, limit));
+    assert_eq!((e.status(), e.limit()), (status.into(), limit));
     assert_eq!(e.route(), "/x");
     let shown = format!("{err} {err:?}");
     assert!(!shown.contains("PRIVATE-MARKER"), "{shown}");

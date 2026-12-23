@@ -25,7 +25,7 @@ use std::collections::HashSet;
 use std::future::Future;
 
 use futures_util::Stream;
-use http::{Method, StatusCode};
+use monobank_core::{Method, StatusCode};
 use jiff::Timestamp;
 use monobank_core::{DecodeError, Error, PageOverflow, Result};
 

@@ -26,6 +26,7 @@ type Instant = std::time::Instant;
 
 /// About 30 years: a slot that far away is "never" for a client.
 #[cfg(feature = "std")]
+#[cfg_attr(not(feature = "tokio"), allow(dead_code))] // the blocking front-end's, next
 const FAR_FUTURE: Duration = Duration::from_secs(86_400 * 365 * 30);
 
 /// A boxed future that is `Send`, as the object-safe traits of the SDK return.
@@ -227,6 +228,7 @@ impl IntervalLimiter {
 
     /// Reserves the next free moment for `key` at `now` and returns it: the decision,
     /// without the clock, the same for every front-end.
+    #[cfg_attr(not(feature = "tokio"), allow(dead_code))] // the blocking front-end's, next
     fn reserve_at(&self, key: Option<&str>, now: Instant) -> Instant {
         let key = if self.per_key {
             key.map(str::to_owned)

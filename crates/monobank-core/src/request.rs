@@ -2,7 +2,6 @@
 
 use alloc::borrow::Cow;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::error::{ApiError, Error, MAX_ERROR_READ, ResponseTooLarge, Result};
@@ -540,7 +539,7 @@ mod tests {
         assert_eq!(req.path().unwrap(), "/bank/currency");
         assert_eq!(req.query_string().as_deref(), Some("a=1+2&b=%26"));
         assert_eq!(req.path_and_query().unwrap(), "/bank/currency?a=1+2&b=%26");
-        let pairs: alloc::vec::Vec<_> = req.query_pairs().collect();
+        let pairs: Vec<_> = req.query_pairs().collect();
         assert_eq!(pairs, [("a", "1 2"), ("b", "&")]);
     }
 
@@ -608,7 +607,7 @@ mod tests {
                 .is_err()
         );
         assert!(ApiRequest::get("/").try_header("a b", "1").is_err());
-        let bad = ApiRequest::get("/").header("x-a", alloc::string::String::from("a\nb"));
+        let bad = ApiRequest::get("/").header("x-a", String::from("a\nb"));
         assert!(bad.headers().check().is_err());
     }
 
