@@ -50,6 +50,10 @@ url = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The tests of a body that breaks off send it to the app's router as a stream that fails,
+# which Laravel's test requests cannot.
+futures-util = { workspace = true }
+tower = { workspace = true }
 # The business webhook tests sign deliveries as the bank does.
 hmac = { workspace = true }
 sha2 = { workspace = true }

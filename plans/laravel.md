@@ -82,12 +82,17 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   secret is checked there, and the docs recommend a random segment. The mount functions
   use their own handlers (`personal_at_secret_path`), so the boot check tells the two
   apart through `url::route`.
-- **Handler.** `request.content().or_abort(400)?` (the body as sent; `None` only for
-  multipart), `receiver.handle(..)` run in `laravel::task::spawn` (not `tokio::spawn`,
+- **Handler.** It takes `webhook::RawDelivery`, not `laravel::http::Request`: Laravel
+  answers 400 before the handler for a body that is not JSON while sent as
+  `application/json` (#192). The extractor reads the bytes with the `Content-Type` set
+  aside, so the route's `LimitBody` still holds (multipart is 400; a body that breaks off is 408
+  on the corp-api route, #206, and 400 on the others), `receiver.handle(..)` run in `laravel::task::spawn` (not `tokio::spawn`,
   which loses the app context that `event::dispatch` needs), so a bank that hangs up
   does not stop processing halfway. Errors go out as
   `laravel::Error::new(e.status(), e)`: 401 forged, 400 bad body, 413 too large,
-  503 key unavailable or in progress, 500 when a listener failed.
+  503 key unavailable or in progress, 500 when a listener failed. The error of a failed key
+  fetch, deduper or token lookup goes to Laravel without its source (#202, #209), so its log
+  holds no connection details; a receiver's `on_rejected` gets the whole error.
 - **Events.** The closure calls `laravel::event::dispatch(AcquiringWebhook(event))`.
   A listener's error releases the claim and answers 500, so the bank's retry runs it
   again. A `#[listener(queued)]` returns as soon as the job is queued, which keeps the
