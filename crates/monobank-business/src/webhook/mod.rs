@@ -150,6 +150,10 @@ pub struct PaymentEvent {
 #[derive(Deserialize)]
 struct Payload {
     payment: Payment,
+    // Named, though not read, so a report of undocumented behaviour does not call the
+    // documented `version` a new field.
+    #[serde(default, rename = "version")]
+    _version: Option<serde::de::IgnoredAny>,
 }
 
 /// The payment as described by `WebhookPayment`. Unknown JSON fields are ignored.
@@ -428,9 +432,26 @@ impl Receiver {
             header("x-bank-signature")?,
         )?;
         // Signed by the bank from here on: whatever the body holds, it is delivered.
+        // What the SDK cannot read, or reads with a value it does not know, is reported
+        // (`monobank_core::report`: names and JSON types only).
+        let watch = monobank_core::report::DecodeWatch::start();
+        let parsed = serde_json::from_slice::<Payload>(body);
+        let unknown = watch.saw_unknown();
+        drop(watch);
+        let failed = (!matches!(&parsed, Ok(Payload { payment, .. })
+            if !payment.id.as_str().trim().is_empty() && !payment.status.as_str().trim().is_empty()))
+        .then_some(monobank_core::report::Action::Answered200ToOnUnparsed);
+        monobank_core::report::webhook::<Payload>(
+            "webhook:business",
+            headers,
+            body,
+            200,
+            failed,
+            unknown,
+        );
         // An empty id or status would make a dedup key that every such payment shares.
-        match serde_json::from_slice::<Payload>(body) {
-            Ok(Payload { payment })
+        match parsed {
+            Ok(Payload { payment, .. })
                 if !payment.id.as_str().trim().is_empty()
                     && !payment.status.as_str().trim().is_empty() =>
             {

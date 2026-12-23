@@ -19,7 +19,7 @@ the model lacks. The SDK tells the maintainers about it with nothing personal in
   is no runtime switch) it also sends the report to the Worker at
   `https://monobank.ishawyha.dev/report/v1`, which opens or updates a GitHub issue.
 
-Not in scope: a maintainer page, Telegram, business webhooks (#65), `unexpected-status`
+Not in scope: a maintainer page, Telegram, `unexpected-status`
 for jars (no spec), an embedded or blocking mode (Rust has none).
 
 ## The four kinds
@@ -93,8 +93,9 @@ uses native names: `base-url`, `insecure-base-url`, `rate-limiter`, `retry`,
 `http-client`, `timeout`, `connect-timeout`, `proxy`, `root-certificate`,
 `client-identity`. `date` is the UTC day. `sdk` is `monobank-rs <workspace version>`.
 
-**Webhooks.** `webhook:statement` (the personal receiver), `webhook:acquiring` and
-`webhook:installment`. `request` and `status` are `null`; `webhook` is
+**Webhooks.** `webhook:statement` (the personal receiver), `webhook:acquiring`,
+`webhook:installment` and `webhook:business` (its receiver came with #153 while this was
+in review). `request` and `status` are `null`; `webhook` is
 `{"signature":"valid","answer":200|400|500}`. Only signed bodies are reported. The
 personal receiver keeps its existing lines for `Unparsed` (the event passed on, and the
 handler that ignored it): they are about the app's handling, the report is about the

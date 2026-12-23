@@ -729,10 +729,11 @@ a known error format) and `new-field` (a key the model does not have).
   values and keys the model lacks. So the models need no list or derive of their own.
   `unexpected-status` leaves out 401, 403, 404 on a path with an id, 429, every 5xx,
   empty and non-JSON bodies, and endpoints with no statuses in the vocabulary (jars).
-  Webhook receivers (statement, acquiring, installment) report a signed body they cannot
-  read and an event of an unknown type.
+  Webhook receivers (statement, acquiring, installment, business) report a signed body
+  they cannot read; the statement receiver also an event of an unknown type.
 - The report holds names and JSON types only: where (an endpoint template from the spec,
-  or `webhook:statement`, `webhook:acquiring`, `webhook:installment`), the client crate,
+  or `webhook:statement`, `webhook:acquiring`, `webhook:installment`,
+  `webhook:business`), the client crate,
   the names of the options set, query names, header names from a short list, the body
   shapes (JSON type names as leaves, a model's keys in its order, any other key `?`),
   expected and got. For `unknown-value` the payload has the value's class and length,
