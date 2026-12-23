@@ -3,7 +3,9 @@
 Only a downloaded spec that still matches its pin in specs/checksums.json is checked.
 A changed or unreachable spec is reported by the spec drift workflow, and must not
 fail unrelated pull requests here. The acquiring portal routes are read from the
-pinned page names.
+pinned page names and from the spec the portal ships in its JavaScript
+(acquiring-portal.json, the newer acquiring spec); the portal's monobank section
+(monobank-portal.json) is checked against personal.
 """
 
 import hashlib
@@ -25,6 +27,8 @@ SPEC_FILES = {
     **{api: f"{api}.json" for api in
        ("personal", "corporate", "acquiring", "installment", "openbanking")},
 }
+# More specs of the same APIs: "<file>": "<api>".
+EXTRA_SPEC_FILES = {"acquiring-portal.json": "acquiring", "monobank-portal.json": "personal"}
 
 
 def paths(spec):
@@ -97,7 +101,8 @@ def missing(expected, actual, excluded=EXCLUDED):
 def main():
     pins = json.loads((SPECS / "checksums.json").read_text())
     expected = {"acquiring": portal_routes(pins)}
-    for api, name in SPEC_FILES.items():
+    sources = [*SPEC_FILES.items(), *((api, name) for name, api in EXTRA_SPEC_FILES.items())]
+    for api, name in sources:
         file = SPECS / name
         pin = pins[name.rsplit(".", 1)[0]]["sha256"]
         data = file.read_bytes() if file.exists() else None

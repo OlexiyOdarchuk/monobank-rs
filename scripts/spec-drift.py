@@ -16,6 +16,20 @@ Kinds of source:
                  canonically before hashing;
   * portal:KEY - the monobank.ua docs portal, which serves its OpenAPI documents as JSON
                  from one endpoint (the only public source of the installment spec);
+  * bundle:TITLE:PATH - a spec the monobank.ua docs portal ships inside its JavaScript
+                 (openapi-data-*.js), where no endpoint serves it as a document: the
+                 portal's acquiring spec (v2412, newer than the ReDoc page) and the spec of
+                 its monobank section (monobank.ua/api-docs/monobank). From the page
+                 the script follows the imports (index-*.js, main-*.js,
+                 pages-api_docs-*.js, openapi-data-*.js; the names carry a hash that
+                 changes with each deploy) and takes the object literal assigned with `=`
+                 whose info.title is TITLE and whose paths have PATH, never by file name
+                 or info.version (the bundle changed on 2026-12-23 with the version still
+                 v2412). The literal is read as data, never run, and hashed canonically
+                 with whole numbers as integers (the minifier writes 5000 as 5e3, and
+                 JavaScript has one number type), as go-monobank-sdk does, so both pin
+                 the same hash. A missing hop, no match, two different matches, or a
+                 candidate that names the spec but cannot be read as data, is an error;
   * acquiring-portal/PAGE - the acquiring pages of the monobank.ua docs portal
                  (monobank.ua/api-docs/acquiring), one pin per page. They are rendered on
                  the server from a spec that is not published, and they are newer than the
@@ -41,6 +55,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -55,6 +70,11 @@ SOURCES = {
     "corporate": ("https://api.monobank.ua/docs/corporate.html", "redoc"),
     "openbanking": ("https://ob.mono.bank/", "redoc"),
     "installment": ("https://monobank.ua/api-front/openapi/specs", "portal:chast"),
+    # bundle:<info.title>:<a path of the spec>; the title has no ":".
+    "acquiring-portal": ("https://monobank.ua/api-docs/acquiring", "bundle:Acquiring:/api/merchant/invoice/create"),
+    # The portal's monobank section (today only GET /bank/currency): where the personal
+    # API's docs would appear if the bank moved them to the portal.
+    "monobank-portal": ("https://monobank.ua/api-docs/monobank", "bundle:Monobank open API:/bank/currency"),
 }
 
 PORTAL = "https://monobank.ua"
@@ -117,6 +137,304 @@ def portal_spec(body: bytes, key: str) -> dict:
         if entry.get("key") == key:
             return entry["spec"]
     raise ValueError(f"no spec with key {key!r} on the portal")
+
+
+# The spec documents that the portal ships inside its JavaScript ("bundle:" sources).
+
+# Nesting beyond this is not an OpenAPI document (and would exhaust Python's stack).
+MAX_LITERAL_DEPTH = 200
+_SPACE = re.compile(r"\s*")
+_NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+_NUMBER = re.compile(r"0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+|(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+_HEX4 = re.compile(r"[0-9a-fA-F]{4}")
+_HEX2 = re.compile(r"[0-9a-fA-F]{2}")
+_BRACED = re.compile(r"\{([0-9a-fA-F]{1,6})\}")
+_DIGITS = "0123456789"
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v"}
+_LINE_BREAKS = ("\r\n", "\n", "\r", "\u2028", "\u2029")
+
+
+class _Literal:
+    """Reads one JavaScript literal as data. Nothing is ever run: what is not a literal
+    (a name, a call, an operator, a comment, `${}`, a spread) is a ValueError."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def fail(self, what: str, i: int) -> ValueError:
+        return ValueError(f"{what} at offset {i}")
+
+    def skip(self, i: int) -> int:
+        return _SPACE.match(self.text, i).end()
+
+    def value(self, i: int, depth: int) -> tuple[object, int]:
+        if depth > MAX_LITERAL_DEPTH:
+            raise self.fail("literal nested too deeply", i)
+        i = self.skip(i)
+        c = self.text[i:i + 1]
+        if c in ("{", "["):
+            return self.container(i, depth)
+        if c in ('"', "'", "`"):
+            return self.string(i)
+        if c == "-":
+            number, end = self.number(i + 1)
+            return -number, end
+        if c and c in _DIGITS + ".":
+            return self.number(i)
+        # Minifiers write true and false as !0 and !1.
+        if c == "!" and self.text[i + 1:i + 2] in ("0", "1") and not self.word_char(i + 2):
+            return self.text[i + 1] == "0", i + 2
+        m = _NAME.match(self.text, i)
+        if m and m.group() in ("true", "false", "null"):
+            return {"true": True, "false": False, "null": None}[m.group()], m.end()
+        raise self.fail("not a literal", i)
+
+    def word_char(self, i: int) -> bool:
+        c = self.text[i:i + 1]
+        return bool(c) and (c.isalnum() or c in "_$.")
+
+    def container(self, i: int, depth: int) -> tuple[object, int]:
+        is_object = self.text[i] == "{"
+        closing = "}" if is_object else "]"
+        result: dict | list = {} if is_object else []
+        i += 1
+        while True:
+            i = self.skip(i)
+            if self.text[i:i + 1] == closing:
+                return result, i + 1
+            if is_object:
+                key, i = self.key(i)
+                i = self.skip(i)
+                if self.text[i:i + 1] != ":":
+                    raise self.fail("expected ':'", i)
+                result[key], i = self.value(i + 1, depth + 1)
+            else:
+                item, i = self.value(i, depth + 1)
+                result.append(item)
+            i = self.skip(i)
+            if self.text[i:i + 1] == ",":
+                i += 1
+            elif self.text[i:i + 1] != closing:
+                raise self.fail(f"expected ',' or '{closing}'", i)
+
+    def key(self, i: int) -> tuple[str, int]:
+        c = self.text[i:i + 1]
+        if c in ('"', "'"):
+            return self.string(i)
+        if c and c in _DIGITS:
+            m = re.compile(r"[0-9]+").match(self.text, i)
+            if self.word_char(m.end()) or (len(m.group()) > 1 and m.group()[0] == "0"):
+                raise self.fail("unusual numeric property name", i)
+            return m.group(), m.end()
+        m = _NAME.match(self.text, i)
+        if not m:
+            raise self.fail("bad property name", i)
+        return m.group(), m.end()
+
+    def number(self, i: int) -> tuple[int | float, int]:
+        m = _NUMBER.match(self.text, i)
+        if not m or self.word_char(m.end()):
+            raise self.fail("bad number", i)
+        token = m.group()
+        if token[:2].lower() in ("0x", "0o", "0b"):
+            return int(token, 0), m.end()
+        if len(token) > 1 and token[0] == "0" and token[1] in _DIGITS:
+            raise self.fail("legacy octal number", i)
+        value = float(token)
+        if value in (float("inf"), float("-inf")):
+            raise self.fail("number out of range", i)
+        # JavaScript has one number type, so 5e3, 5000.0 and 5000 are one value; the hash
+        # must not depend on how the minifier spelled it.
+        return (int(value) if value.is_integer() else value), m.end()
+
+    def string(self, i: int) -> tuple[str, int]:
+        text, quote, start = self.text, self.text[i], i
+        out: list[str] = []
+        i += 1
+        while i < len(text):
+            c = text[i]
+            if c == quote:
+                return "".join(out), i + 1
+            if c == "\\":
+                piece, i = self.escape(i + 1)
+                out.append(piece)
+            elif quote == "`" and text.startswith("${", i):
+                raise self.fail("template substitution", i)
+            elif c in "\r\n\u2028\u2029" and quote != "`":
+                # U+2028 and U+2029 may stand in a string since ES2019; CR and LF may not.
+                if c in "\r\n":
+                    break
+                out.append(c)
+                i += 1
+            elif c == "\r":
+                # A template reads CR and CRLF as LF.
+                i += 2 if text[i + 1:i + 2] == "\n" else 1
+                out.append("\n")
+            else:
+                out.append(c)
+                i += 1
+        raise self.fail("unterminated string", start)
+
+    def escape(self, i: int) -> tuple[str, int]:
+        text = self.text
+        c = text[i:i + 1]
+        if not c:
+            raise self.fail("unterminated string", i)
+        if c in _ESCAPES:
+            return _ESCAPES[c], i + 1
+        if c == "0" and not (text[i + 1:i + 2] and text[i + 1:i + 2] in _DIGITS):
+            return "\0", i + 1
+        if c in _DIGITS:
+            raise self.fail("octal escape", i)
+        if c == "x":
+            m = _HEX2.match(text, i + 1)
+            if not m:
+                raise self.fail("bad \\x escape", i)
+            return chr(int(m.group(), 16)), m.end()
+        if c == "u":
+            m = _BRACED.match(text, i + 1)
+            if m:
+                point = int(m.group(1), 16)
+                if point > 0x10FFFF or 0xD800 <= point <= 0xDFFF:
+                    raise self.fail("bad code point", i)
+                return chr(point), m.end()
+            unit, i = self.unit(i + 1)
+            if 0xD800 <= unit <= 0xDBFF and text.startswith("\\u", i):
+                low, end = self.unit(i + 2)
+                if 0xDC00 <= low <= 0xDFFF:
+                    return chr(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00)), end
+            if 0xD800 <= unit <= 0xDFFF:
+                # Text with half a character cannot be written as UTF-8 and hashed.
+                raise self.fail("lone surrogate", i)
+            return chr(unit), i
+        for brk in _LINE_BREAKS:
+            if text.startswith(brk, i):
+                return "", i + len(brk)  # a line continuation
+        return c, i + 1
+
+    def unit(self, i: int) -> tuple[int, int]:
+        m = _HEX4.match(self.text, i)
+        if not m:
+            raise self.fail("bad \\u escape", i)
+        return int(m.group(), 16), m.end()
+
+
+def js_literal(text: str, start: int = 0) -> tuple[object, int]:
+    """Read the JavaScript literal at text[start:] as data; return it and where it ends.
+
+    Objects, arrays, strings (template literals without `${}`), numbers, true, false,
+    null and the minified !0 and !1. A whole number is an int however it is written.
+    """
+    return _Literal(text).value(start, 0)
+
+
+def _source_end(text: str, start: int, stop: int | None = None) -> int:
+    """Where the bracket opened at text[start] closes, passing over strings and comments.
+    For a literal that js_literal refuses: the text to search for the spec's name. Reads
+    no further than `stop` (the end of the text by default) and returns it if the bracket
+    is still open there."""
+    n = len(text) if stop is None else min(stop, len(text))
+    depth, i = 0, start
+    while i < n:
+        c = text[i]
+        if c in "\"'`":
+            i += 1
+            while i < n and text[i] != c:
+                i += 2 if text[i] == "\\" else 1
+        elif text.startswith("/*", i, n):
+            i = text.find("*/", i + 2, n)
+            if i < 0:
+                return n
+            i += 1
+        elif text.startswith("//", i, n):
+            i = text.find("\n", i, n)
+            if i < 0:
+                return n
+        elif c in "{[(":
+            depth += 1
+        elif c in "}])":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return min(i, n)
+
+
+# Unreadable candidates are read again to their closing bracket, and the ones inside them
+# too, so text made of them could take quadratic time. All the rereading of one file stops
+# at this many characters: a few times the file, far more than a real bundle needs (the
+# portal's has a handful of candidates, all readable).
+REREAD_FACTOR = 4
+REREAD_MIN = 1_000_000
+
+# An object assigned with `=` (`var n={...}`), not `==`, `!=` or `=>`.
+_ASSIGNED_OBJECT = re.compile(r"(?<![=!<>])=\s*\{")
+
+
+def bundle_spec(files: list[str], title: str, path: str) -> dict:
+    """The one object literal in the files whose info.title is `title` and whose paths
+    have `path`. A candidate that cannot be read as data is skipped, unless its text names
+    the title or the path in quotes: then it may be the current copy of the spec, and
+    taking a readable older one instead would hide a change, so it is an error."""
+    mention = re.compile("|".join(f"{q}{re.escape(w)}{q}" for w in (title, path) for q in "\"'`"))
+    found: dict[str, dict] = {}
+    for text in files:
+        pos = 0
+        budget = REREAD_FACTOR * len(text) + REREAD_MIN
+        while m := _ASSIGNED_OBJECT.search(text, pos):
+            start = m.end() - 1
+            try:
+                value, pos = js_literal(text, start)
+            except ValueError as exc:
+                # The failed read went no further than the bracket's end, so this charges
+                # it too.
+                end = _source_end(text, start, start + budget + 1)
+                budget -= end - start
+                if budget < 0:
+                    raise ValueError(f"too much unreadable text in a bundle file (the candidates "
+                                     f"read again exceed {REREAD_FACTOR} times its size)") from exc
+                if mention.search(text, start, end):
+                    raise ValueError(f"an object that names {title!r} or {path!r} could not be read "
+                                     f"as data: {exc}") from exc
+                pos = m.end()
+                continue
+            info = value.get("info") if isinstance(value, dict) else None
+            paths = value.get("paths") if isinstance(value, dict) else None
+            if isinstance(info, dict) and info.get("title") == title and isinstance(paths, dict) and path in paths:
+                found[json.dumps(value, sort_keys=True, ensure_ascii=False)] = value
+    if not found:
+        raise ValueError(f"no object with info.title {title!r} and path {path!r} in {len(files)} file(s)")
+    if len(found) > 1:
+        raise ValueError(f"more than one different object with info.title {title!r} and path {path!r}")
+    return next(iter(found.values()))
+
+
+# The portal page names only index-*.js; the spec is three imports further. The names
+# carry a content hash that changes with each deploy, so the imports are followed.
+BUNDLE_HOPS = ("index", "main", "pages-api_docs", "openapi-data")
+# More files of one hop than this is not the chain this script knows.
+MAX_HOP_FILES = 4
+
+
+def follow_bundle(page_url: str, page: str) -> list[str]:
+    """The texts of the openapi-data-*.js files that the portal page leads to."""
+    assets = urllib.parse.urljoin(page_url, "/assets/")
+    texts, source = [page], "the page"
+    for hop in BUNDLE_HOPS:
+        pattern = re.compile(r"(?<![A-Za-z0-9_-])" + re.escape(hop) + r"-[A-Za-z0-9_-]+\.js")
+        refs = list(dict.fromkeys(ref for text in texts for ref in pattern.findall(text)))
+        if not refs:
+            raise ValueError(f"no reference to {hop}-*.js in {source}")
+        if len(refs) > MAX_HOP_FILES:
+            raise ValueError(f"{len(refs)} references to {hop}-*.js in {source}")
+        texts = []
+        for ref in refs:
+            try:
+                texts.append(fetch(assets + ref).decode("utf-8", "replace"))
+            except Exception as exc:
+                raise ValueError(f"{assets + ref}: {exc}") from exc
+        source = f"{hop}-*.js"
+    return texts
 
 
 VOID_TAGS = {
@@ -252,6 +570,9 @@ def digest(name: str) -> tuple[str, str]:
         return hashlib.sha256(body).hexdigest(), version.group(1).decode() if version else ""
     if kind.startswith("portal:"):
         spec = portal_spec(body, kind.split(":", 1)[1])
+    elif kind.startswith("bundle:"):
+        _, title, path = kind.split(":", 2)
+        spec = bundle_spec(follow_bundle(url, body.decode("utf-8", "replace")), title, path)
     else:
         spec = redoc_spec(body.decode("utf-8", "replace"))
     (SPECS / f"{name}.json").write_text(json.dumps(spec, indent=1, ensure_ascii=False))

@@ -16,7 +16,7 @@
 //! | Refund, capture a hold | [`cancel_invoice`](Client::cancel_invoice), [`finalize_invoice`](Client::finalize_invoice) |
 //! | Pay with card data (PCI DSS) | [`payment_direct`](Client::payment_direct), [`sync_payment`](Client::sync_payment) |
 //! | Receipts and fiscal checks | [`receipt`](Client::receipt), [`send_receipt`](Client::send_receipt), [`fiscal_checks`](Client::fiscal_checks) |
-//! | The merchant and its statement | [`merchant_details`](Client::merchant_details), [`statement`](Client::statement), [`submerchants`](Client::submerchants), [`employees`](Client::employees) |
+//! | The merchant and its statement | [`merchant_details`](Client::merchant_details), [`statement`](Client::statement), [`submerchants`](Client::submerchants), [`employees`](Client::employees) (deprecated) |
 //! | The bank's key for webhooks | [`pubkey`](Client::pubkey) |
 //! | QR cash desks | [`qr_list`](Client::qr_list), [`qr_details`](Client::qr_details), [`qr_reset_amount`](Client::qr_reset_amount) |
 //! | Saved cards, Apple Pay, Google Pay | [`wallet`](Client::wallet), [`delete_card`](Client::delete_card), [`wallet_payment`](Client::wallet_payment) |
@@ -35,6 +35,7 @@
 //! | A basket checked against the amount | [`basket::Basket`] |
 //! | Compare the statement with your records | [`reconcile::reconcile`] |
 //! | What a failed subscription charge means | [`subscription::classify_charge`] |
+//! | Sign the order of the monopay button | [`monopay::MonopaySigningKey`] |
 //!
 //! # First invoice
 //!
@@ -209,10 +210,14 @@ pub mod webhook;
 
 pub use client::{Client, ClientBuilder};
 pub use common::{
-    CardToken, Decimal, Email, EmployeeId, Iban, InitiationKind, InvoiceId, MaskedPan,
-    ParseDecimalError, PaymentType, Rrn, SaveCardData, SplitReceiverId, SubmerchantCode, WalletId,
+    CardToken, Decimal, Email, Iban, InitiationKind, InvoiceId, MaskedPan, ParseDecimalError,
+    PaymentType, Rrn, SaveCardData, SplitReceiverId, SubmerchantCode, WalletId,
 };
 pub use mode::Mode;
+
+// Deprecated, and still public until a major release removes it.
+#[allow(deprecated)]
+pub use common::EmployeeId;
 
 pub use monobank_core::{
     ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, RateLimitContext,

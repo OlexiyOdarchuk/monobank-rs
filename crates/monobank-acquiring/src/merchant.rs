@@ -10,9 +10,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::Client;
 use crate::common::{
-    EmployeeId, Iban, InvoiceId, ListBody, MaskedPan, Rrn, SplitReceiverId, SubmerchantCode,
-    null_as_default,
+    Iban, InvoiceId, ListBody, MaskedPan, Rrn, SplitReceiverId, SubmerchantCode, null_as_default,
 };
+// Deprecated, but the SDK still reads the employee list while the bank answers it.
+#[allow(deprecated)]
+use crate::common::EmployeeId;
 use crate::invoice::InvoiceStatus;
 use crate::qr::ShortQrId;
 use crate::redact::{KeysOnly, Redacted, redact_opt};
@@ -310,6 +312,12 @@ impl fmt::Debug for Submerchant {
 /// An employee who can get tips, from [`Client::employees`].
 ///
 /// `Debug` hides the name and the free text of `extRef`.
+#[allow(deprecated)] // the derived impls name the deprecated types
+#[deprecated(
+    since = "1.0.0",
+    note = "gone from monobank's current acquiring docs (spec v2412 and the portal); \
+            may stop working"
+)]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -324,6 +332,8 @@ pub struct Employee {
     pub ext_ref: Option<String>,
 }
 
+// The deprecated type still hides the name in `Debug`.
+#[allow(deprecated)]
 impl fmt::Debug for Employee {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Employee")
@@ -454,7 +464,13 @@ impl Client {
     /// # Errors
     ///
     /// As [`merchant_details`](Self::merchant_details).
+    #[deprecated(
+        since = "1.0.0",
+        note = "gone from monobank's current acquiring docs (spec v2412 and the portal); \
+                may stop working"
+    )]
     #[doc(alias = "/api/merchant/employee/list")]
+    #[allow(deprecated)] // it returns the deprecated `Employee`
     pub async fn employees(&self) -> Result<Vec<Employee>> {
         Ok(self
             .send::<ListBody<Employee>>(ApiRequest::get(EMPLOYEES))

@@ -157,7 +157,8 @@ All credentials come in `X-Token`, as with the bank:
 - **the admin secret**, for you: at least 32 characters, it manages keys without the bank
   token and keeps working when the bank is down;
 - **the account's own token**, with `account_token_check`: the relay asks the bank
-  whose token it is, at most once per 5 s, and remembers an accepted token for a day.
+  whose token it is, about new tokens at most once per 5 s, and remembers an accepted
+  token for a day; a remembered token does not wait for that turn.
   A value that cannot be a monobank token (longer than 128 bytes, or with a
   character outside `A-Z a-z 0-9 - _ . ~ + / =`) is refused without asking the bank.
   If the bank cannot answer, the answer is `503 BANK_UNAVAILABLE` with `Retry-After`,
@@ -167,7 +168,8 @@ All credentials come in `X-Token`, as with the bank:
   working from the kept answer, any other works again when the pause ends.
 
 After 10 refused credentials in a minute from one address, the relay answers `429
-RATE_LIMITED` with `Retry-After`; a valid key still works from there. Behind a reverse
+RATE_LIMITED` with `Retry-After`; a valid key still works from there. A `503
+BANK_UNAVAILABLE` answer is not counted towards this limit. Behind a reverse
 proxy, list its address in `trusted_proxies`, or every client counts as the proxy.
 Errors have the bank's shape, `{"errCode","errText"}`; the full table is in the
 `webhook::relay` docs.

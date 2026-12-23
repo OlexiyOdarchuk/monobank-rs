@@ -199,6 +199,7 @@ async fn create_invoice_sends_only_what_is_set() {
 }
 
 #[tokio::test]
+#[allow(deprecated)] // the deprecated tips fields are tested while they exist
 async fn invoice_status_decodes_the_example() {
     let (server, client) = setup().await;
     mount(&server, "GET", "/api/merchant/invoice/status", 200, STATUS).await;
@@ -238,6 +239,7 @@ async fn invoice_status_decodes_the_example() {
 }
 
 #[tokio::test]
+#[allow(deprecated)] // the deprecated tips fields are tested while they exist
 async fn invoice_status_decodes_refunds_a_wallet_and_new_values() {
     // The `ReDoc` spec's fields, and a status and payment method this version does not
     // know.
