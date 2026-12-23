@@ -25,9 +25,12 @@ pub const MAX_ISSUE_URL: usize = 6144;
 pub const SDK: &str = concat!("monobank-rs ", env!("CARGO_PKG_VERSION"));
 
 /// The form's `kind` for a body the SDK could not parse. The kinds are shared with
-/// go-monobank-sdk; the others will be `unknown-value`, `unexpected-status` and
-/// `new-field` (#127).
+/// go-monobank-sdk; the others will be `unexpected-status` and `new-field` (#127).
 pub const KIND_UNPARSED: &str = "unparsed";
+
+/// The form's `kind` for a value the SDK does not know, such as a business webhook's
+/// `X-Bank-Event-Type`. The report says how the value is written, never the value.
+pub const KIND_UNKNOWN_VALUE: &str = "unknown-value";
 
 /// What the SDK saw, described without a value from it. Internal to the SDK's crates
 /// (hidden from the docs, may change in any release): apps get a [`Report`] from them,
@@ -150,15 +153,19 @@ impl<'a> Undocumented<'a> {
 }
 
 /// Whether `subject` may be shown in the title, as go-monobank-sdk checks it: at
-/// most 100 bytes of ASCII names (letters, digits, `_`) joined by `.`, no array
-/// positions. The caller passes only names the SDK knows (`body` is not one).
+/// most 100 bytes of ASCII names (letters, digits, `_`, `-`) joined by `.`, no array
+/// positions. A header's name (`X-Bank-Event-Type`) is one. The caller passes only
+/// names the SDK knows (`body` is not one).
 #[doc(hidden)]
 #[must_use]
 pub fn is_path(subject: &str) -> bool {
     subject.len() <= 100
         && subject != "body"
         && subject.split('.').all(|name| {
-            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
         })
 }
 
@@ -425,7 +432,15 @@ mod tests {
 
     #[test]
     fn only_a_path_goes_in_the_title() {
-        for path in ["data", "data.statementItem.amount", "a_b"] {
+        // A header's name is a subject too, as go-monobank-sdk shows it (business
+        // webhooks: an `X-Bank-Event-Type` the SDK does not know).
+        assert_eq!(KIND_UNKNOWN_VALUE, "unknown-value");
+        for path in [
+            "data",
+            "data.statementItem.amount",
+            "a_b",
+            "X-Bank-Event-Type",
+        ] {
             assert!(is_path(path), "{path}");
         }
         let long = "a".repeat(101);
