@@ -206,8 +206,8 @@ jar's statement:
 <Example example="monobank/jar_payments#poll" />
 
 - The jar's id from `client_info()` works as the account of a statement.
-- The bank allows one statement call a minute per account, so a confirmation can take up
-  to a minute. The client's rate limiter keeps the pace.
+- The spec allows one statement call a minute (per token, says monobank's support), so a
+  confirmation can take up to a minute. The client's rate limiter keeps the pace.
 - After the order's deadline the program reads the statement once more, so a top-up made in
   the last minute is not missed, and prints that the order stayed unpaid.
 - Each call returns everything from the start of the window, so the same rows come again.

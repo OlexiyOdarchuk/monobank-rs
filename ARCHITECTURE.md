@@ -916,11 +916,15 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   store, deduplicated by `statementItem.id`. Jars are for fundraising: goods and
   services go through acquiring.
   Personal API (`Client`, X-Token): the statement call's limiter key is the account
-  id. The spec does not say whether its 1-per-60-s limit counts per account or per
-  token; on 2026-12-16 four statement calls for four accounts, right after
-  `client-info`, all succeeded within 0.6 s with no 429, so it counts per account (one
-  observation, not a guarantee), and the docs recommend `IntervalLimiter::per_key` of
-  60 s. `client-info` has no key. `statement_stream` paces its own calls
+  id. The spec allows one statement call per 60 s; monobank's support said in December
+  2026 that it counts per token. A live check on 2026-12-24 (a token with 4 accounts:
+  three accounts 5 s apart, the same account again after 20 s, eight 31-day calls for
+  one account within 1.1 s, then the other accounts) got 200 every time, no 429 and no
+  rate-limit or `Retry-After` header: the limit was not enforced then, neither per
+  token nor per account. The code stays keyed by account (maintainer, 2026-12-24): the
+  docs suggest `IntervalLimiter::per_key` of 60 s, and `IntervalLimiter::new` of 60 s
+  (which also paces `client-info`) for staying within a per-token limit.
+  `client-info` has no key. `statement_stream` paces its own calls
   (`statement_pacing`, measured from the end of the previous call) and also goes
   through the limiter. Statement money: `currencyCode` is the operation's currency
   (checked live 2026-12-16; the spec says account currency): on the one row of 82

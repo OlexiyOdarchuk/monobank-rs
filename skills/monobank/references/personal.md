@@ -196,7 +196,8 @@ println!("{} jars", info.jars.len());
 
 ## Statements
 
-Limits: one call per 60 s, per account (observed once on 2026-12-16); at most 31 days and 1 hour
+Limits: one call per 60 s, per token (monobank's support, December 2026; not enforced in a live
+check on 2026-12-24, neither per token nor per account); at most 31 days and 1 hour
 per call; at most 500 rows per answer, newest first, older rows dropped without a word.
 `statement_stream(&account.id, from, to)` handles windows, full answers, duplicates and pacing
 (60 s between its own calls); a year takes 12 calls or more. An error is the stream's last item;
@@ -208,9 +209,10 @@ the spec is wrong); `amount_in(account_currency)` and `balance_in(..)` are in th
 
 <!-- example: monobank/statements#client -->
 ```rust
-// The bank allows one statement call per account per minute. With this limiter the
-// client waits its turn instead of failing with HTTP 429. The statement stream also
-// waits a minute between its own calls.
+// The spec allows one statement call per minute (per token, says monobank's
+// support). With this limiter each account has its own minute and the client waits
+// its turn instead of failing with HTTP 429; `IntervalLimiter::new` keeps one minute
+// for the whole client. The statement stream also waits a minute between its own calls.
 let client = Client::builder(std::env::var("MONO_TOKEN")?)
     .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
     .build()?;

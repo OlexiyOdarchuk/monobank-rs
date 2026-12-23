@@ -73,10 +73,11 @@
 //!
 //! The personal API allows one [`client_info`](Client::client_info) and one
 //! [`statement`](Client::statement) call per 60 s and answers more with HTTP 429; the
-//! statement limit counts per account (observed once, on 2026-12-16). Keep the
-//! [`ClientInfo`], and give the [`Client`] a rate limiter
-//! ([`IntervalLimiter::per_key`] of 60 s: statements are keyed by account) so it waits
-//! instead.
+//! statement limit counts per token, monobank's support said in December 2026 (a live
+//! check on 2026-12-24 found it not enforced at all). Keep the [`ClientInfo`], and give
+//! the [`Client`] a rate limiter so it waits instead: [`IntervalLimiter::per_key`] of
+//! 60 s keys statements by account, [`IntervalLimiter::new`] of 60 s keeps one call per
+//! token for every call.
 //! [`statement_stream`](Client::statement_stream) waits 60 s between its own calls.
 //!
 //! The bank updates the rate table at most once in 5 minutes and answers frequent calls

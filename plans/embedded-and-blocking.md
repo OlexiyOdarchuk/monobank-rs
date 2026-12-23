@@ -35,7 +35,7 @@ throwaway folder). Spike results are marked "spike".
 |---|---|---|
 | Public rates (`/bank/currency`) | Yes | 8.5 KB answer, 107 rows today; the bank updates it at most every 5 min, so poll at most that often. |
 | Jar progress (`/bank/jar/{id}`) | Yes, no token | Balance and goal only, not who paid. Limit unknown (one 429 observed): poll every few minutes. |
-| Payment tracker on a jar or card | Yes, with the owner's token | Poll `GET /personal/statement/{account}/{from}` once per 60 s per account (the bank's limit), match the comment code that `JarPayLink` puts in the link, dedupe by row id. |
+| Payment tracker on a jar or card | Yes, with the owner's token | Poll `GET /personal/statement/{account}/{from}` once per 60 s (the spec's limit, per token according to monobank's support), match the comment code that `JarPayLink` puts in the link, dedupe by row id. |
 | `client-info` | Yes | Small answer; 1 call per 60 s. |
 | Long statements (500 rows) | Yes, streamed | See "Memory". |
 | Receive webhooks on the device | No (1.0) | Needs a public HTTPS server on the device behind NAT. See section 6. |
@@ -92,8 +92,8 @@ token, your own accounts. One upside: a device on a home network does not meet
 `VPN_BLOCKED`, which hits VPS addresses.
 
 **Limits.** No server-side webhooks, so events arrive with up to a minute's delay. One
-statement call per 60 s per account. Several devices on one token share that limit. No
-HTTP/2, one connection at a time.
+statement call per 60 s, per token (monobank's support). Several devices on one token
+share that limit. No HTTP/2, one connection at a time.
 
 ## 2. Architecture: share the code
 

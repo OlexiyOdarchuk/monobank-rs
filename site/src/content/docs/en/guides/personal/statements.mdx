@@ -29,7 +29,8 @@ MONO_TOKEN=... cargo run -p monobank --example statements
 | Period of one call | at most 31 days and 1 hour (2 682 000 s) | spec |
 | Calls | one per 60 seconds | spec |
 | Rows in one answer | at most 500, **newest first**, no cursor; older rows are left out without a word | the spec gives the limit and pagination by oldest time with deduplication by id. The Go SDK observed the ordering |
-| What the 60 s counts | **per account**: on 2026-12-16 four calls for four accounts within 0.6 s all succeeded | one observation, not a guarantee |
+| What the 60 s counts | **per token** | monobank's support (December 2026) |
+| Whether it is enforced | on 2026-12-24 the bank refused no call of a token with 4 accounts: three accounts 5 s apart, the same account again after 20 s, eight 31-day calls for one account within 1.1 s and then the other accounts; no 429 and no rate-limit or `Retry-After` header. At that time the limit was not enforced, neither per token nor per account | one live check, not a guarantee: the bank can start enforcing it at any time |
 
 So a year of an account with thousands of transactions is many calls, one a minute. Doing
 that by hand means cutting the period into windows, noticing a window that came back
@@ -45,7 +46,9 @@ The stream is a `futures::Stream`. To read it with `try_next()` add `futures-uti
 
 `Client::builder(token).rate_limiter(IntervalLimiter::per_key(60 s))` makes the client wait
 its turn instead of failing with 429. The statement call's limiter key is the account id,
-so each account has its own minute.
+so each account has its own minute. To stay within the documented limit even if the bank
+enforces it per token, use `IntervalLimiter::new(60 s)`: one call a minute for the whole
+client, which also puts `client_info` in the same slot.
 
 <Example example="monobank/statements#account" />
 
