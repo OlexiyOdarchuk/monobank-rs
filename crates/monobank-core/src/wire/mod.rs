@@ -107,7 +107,9 @@ impl StatusCode {
         if (100..=999).contains(&code) {
             Ok(Self(code))
         } else {
-            Err(InvalidRequest::new("an HTTP status has three digits, 100 to 999"))
+            Err(InvalidRequest::new(
+                "an HTTP status has three digits, 100 to 999",
+            ))
         }
     }
 

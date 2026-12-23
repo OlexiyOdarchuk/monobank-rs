@@ -361,8 +361,14 @@ mod tests {
             Some(Duration::from_secs(1))
         );
         // The range is 0 to the ceiling, both ends included: one past it wraps to 0.
-        assert_eq!(policy.next_delay(1, None, 500_000_001), Some(Duration::ZERO));
-        assert_eq!(policy.next_delay(2, None, 1_000_000_001), Some(Duration::ZERO));
+        assert_eq!(
+            policy.next_delay(1, None, 500_000_001),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            policy.next_delay(2, None, 1_000_000_001),
+            Some(Duration::ZERO)
+        );
         // One attempt: nothing is repeated, whatever the hint.
         assert_eq!(RetryPolicy::none().next_delay(1, None, 5), None);
         assert_eq!(RetryPolicy::none().next_delay(1, hint, 5), None);

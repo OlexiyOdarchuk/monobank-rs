@@ -37,10 +37,16 @@ fn status_codes_are_three_digits() {
     // As `http::StatusCode::from_u16`: a `Result`, 100 to 999.
     assert!(StatusCode::from_u16(99).is_err());
     assert_eq!(StatusCode::from_u16(100).ok(), Some(StatusCode::CONTINUE));
-    assert_eq!(StatusCode::from_u16(999).map(StatusCode::as_u16).ok(), Some(999));
+    assert_eq!(
+        StatusCode::from_u16(999).map(StatusCode::as_u16).ok(),
+        Some(999)
+    );
     assert!(StatusCode::from_u16(1000).is_err());
     assert!(StatusCode::from_u16(0).is_err());
-    assert_eq!(StatusCode::try_from(404u16).ok(), Some(StatusCode::NOT_FOUND));
+    assert_eq!(
+        StatusCode::try_from(404u16).ok(),
+        Some(StatusCode::NOT_FOUND)
+    );
     assert!(StatusCode::try_from(42u16).is_err());
     assert_eq!(u16::from(StatusCode::CREATED), 201);
 }
@@ -51,7 +57,10 @@ fn status_as_str_is_the_three_digits() {
     assert_eq!(StatusCode::CONTINUE.as_str(), "100");
     assert_eq!(StatusCode::from_u16(999).unwrap().as_str(), "999");
     for code in 100u16..1000 {
-        assert_eq!(StatusCode::from_u16(code).unwrap().as_str(), code.to_string());
+        assert_eq!(
+            StatusCode::from_u16(code).unwrap().as_str(),
+            code.to_string()
+        );
     }
 }
 

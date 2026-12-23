@@ -683,11 +683,20 @@ mod tests {
         }
         // What it does show: the call, the names, the size of the body
         // (`{"cvv":"123","pan":"4111111111111111"}` is 38 bytes).
-        for shown in ["POST", "/personal/statement/{account}", "iban", "x-request-id", "body_len: 38"] {
+        for shown in [
+            "POST",
+            "/personal/statement/{account}",
+            "iban",
+            "x-request-id",
+            "body_len: 38",
+        ] {
             assert!(debug.contains(shown), "{shown} not in {debug}");
         }
         let alt = format!("{req:#?}");
-        assert!(!alt.contains("4111111111111111") && !alt.contains("acc-SECRET"), "{alt}");
+        assert!(
+            !alt.contains("4111111111111111") && !alt.contains("acc-SECRET"),
+            "{alt}"
+        );
     }
 
     #[test]
