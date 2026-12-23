@@ -95,9 +95,16 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
 2. **Admin secret**, if configured: compare `SHA-256(value)` with `SHA-256(secret)` in
    constant time (equal lengths, so the length does not leak).
 3. **Account token**, if the account-token check is switched on (explicitly; it is off
-   by default): call the bank's `GET /personal/client-info` with the value; accept if
-   the answer's `clientId` equals the relay's own account's. The value is never stored
-   or logged. Results are cached by `SHA-256(value)`: accepted for 10 minutes, refused
+   by default). A value that cannot be a monobank token (longer than 128 bytes, or with
+   a byte outside `A-Z a-z 0-9 - _ . ~ + / =`, a space or tab around it included) is
+   refused without asking the bank: `403 FORBIDDEN`, one failed credential, nothing
+   cached or remembered (owner, 2026-12-23; the rule is shared with go-monobank-sdk).
+   Over HTTP/1.1 hyper drops a space or tab around a header value before the relay
+   sees it (RFC 9110), and over HTTP/2 it does not, so there such a value is refused;
+   go-monobank-sdk reads it the same way (owner, 2026-12-23; the owner may change
+   this). Otherwise call the bank's `GET /personal/client-info` with the value; accept
+   if the answer's `clientId` equals the relay's own account's. The value is never
+   stored or logged. Results are cached by `SHA-256(value)`: accepted for 10 minutes, refused
    for 1 minute. The bank's answer itself is kept in memory for 60 s, so a following
    `client-info` call is served from it instead of hitting the bank's 1-per-60-s limit.
    If the bank cannot answer (network error, `5xx`, `429`) or the relay's own bank-check

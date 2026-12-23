@@ -18,8 +18,8 @@ use super::body::read_key_fields;
 use super::credentials::{
     ACCEPTED_FOR, BANK_CHECK_INTERVAL, CheckState, ClientAddr, FAILURE_LIMIT, FAILURE_WINDOW,
     FailureLimiter, IpNet, KNOWN_FOR, KnownTokens, MAX_BANK_WAIT, MAX_CHECK_CACHE,
-    MAX_FAILURE_CLIENTS, MAX_KNOWN_TOKENS, Outcome, REFUSED_FOR, client_addr, client_id_of,
-    client_key, status_outcome,
+    MAX_FAILURE_CLIENTS, MAX_KNOWN_TOKENS, Outcome, REFUSED_FOR, can_be_token, client_addr,
+    client_id_of, client_key, status_outcome,
 };
 use super::keys::{KeyFields, KeyId, parse_key};
 use super::state::{WriteError, Writer};
@@ -2528,4 +2528,180 @@ fn a_dropped_attempt_holds_no_place_in_the_limit() {
         drop(attempt);
     }
     assert_eq!(limiter.lock().unwrap().len(), 0);
+}
+
+// A value that cannot be a monobank token is refused without asking the bank; the rule is
+// shared with go-monobank-sdk: at most 128 bytes, each from `A-Z a-z 0-9 - _ . ~ + / =`.
+
+#[test]
+fn which_bytes_can_be_in_a_token() {
+    let allowed: Vec<u8> = (b'A'..=b'Z')
+        .chain(b'a'..=b'z')
+        .chain(b'0'..=b'9')
+        .chain(*b"-_.~+/=")
+        .collect();
+    assert_eq!(allowed.len(), 69);
+    for byte in 0..=u8::MAX {
+        let want = allowed.contains(&byte);
+        assert_eq!(can_be_token(&[byte]), want, "{byte:#04x}");
+        assert_eq!(
+            can_be_token(&[b'a', byte, b'b']),
+            want,
+            "{byte:#04x} inside"
+        );
+    }
+    for sample in [
+        "a<b", "a,b", "a b", " ab", "ab ", "\tab", "ab\t", "a\u{e9}b",
+    ] {
+        assert!(!can_be_token(sample.as_bytes()), "{sample:?}");
+    }
+    assert!(!can_be_token(b""));
+}
+
+#[test]
+fn a_token_has_at_most_128_bytes() {
+    assert!(can_be_token("a".repeat(128).as_bytes()));
+    assert!(!can_be_token("a".repeat(129).as_bytes()));
+    assert!(can_be_token(
+        "aZ09-_.~+/=".repeat(12).get(..128).unwrap().as_bytes()
+    ));
+}
+
+/// An API whose account check asks a bank that accepts any token.
+async fn any_token_api(server: &MockServer, admin: &str) -> Api {
+    Mock::given(method("GET"))
+        .and(path("/personal/client-info"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(client_info("c1")))
+        .mount(server)
+        .await;
+    api_with(
+        RelayApi::new(INGRESS)
+            .admin_secret(admin.into())
+            .account_token_check(bank_client(server, "never-sent"))
+            .account_client_id(ClientId::from("c1")),
+        None,
+        &TestClock::new(),
+    )
+}
+
+#[tokio::test]
+async fn each_allowed_character_alone_is_asked_about() {
+    let server = MockServer::start().await;
+    let api = any_token_api(&server, ADMIN).await;
+    let allowed = (b'A'..=b'Z')
+        .chain(b'a'..=b'z')
+        .chain(b'0'..=b'9')
+        .chain(*b"-_.~+/=");
+    for byte in allowed {
+        let token = char::from(byte).to_string();
+        skip(&api, BANK_CHECK_INTERVAL);
+        assert_eq!(whoami_as(&api, &token).await.status, 200, "{token}");
+        assert_eq!(calls(&server, &token).await, 1, "{token}");
+    }
+    let longest = "a".repeat(128);
+    skip(&api, BANK_CHECK_INTERVAL);
+    assert_eq!(whoami_as(&api, &longest).await.status, 200);
+    assert_eq!(calls(&server, &longest).await, 1);
+}
+
+#[tokio::test]
+async fn a_value_that_cannot_be_a_token_is_refused_without_asking_the_bank() {
+    let server = MockServer::start().await;
+    let api = any_token_api(&server, ADMIN).await;
+    let refused = ["a<b", "a,b", "a b", &"a".repeat(129)].map(str::to_owned);
+    for value in &refused {
+        skip(&api, BANK_CHECK_INTERVAL);
+        let answer = whoami_as(&api, value).await;
+        assert_eq!(
+            (answer.status, code(&answer)),
+            (403, "FORBIDDEN"),
+            "{value}"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+    let check = api.check.as_ref().unwrap();
+    assert_eq!(check.state().cache_len(), 0);
+    // Each counts as one failed credential: the limit is reached after exactly
+    // FAILURE_LIMIT of them.
+    for n in refused.len()..FAILURE_LIMIT {
+        assert_eq!(whoami_as(&api, "a,b").await.status, 403, "{n}");
+    }
+    let answer = whoami_as(&api, "a,b").await;
+    assert_eq!((answer.status, code(&answer)), (429, "RATE_LIMITED"));
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_admin_secret_is_tried_first_whatever_its_characters() {
+    let odd = "an admin secret with a,b and a<b in it";
+    let long = "s".repeat(200);
+    for admin in [odd, long.as_str()] {
+        let server = MockServer::start().await;
+        let api = any_token_api(&server, admin).await;
+        let answer = whoami_as(&api, admin).await;
+        assert_eq!(answer.status, 200);
+        assert_eq!(answer.body["kind"], "admin", "{admin}");
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_value_that_cannot_be_a_token_leaves_the_check_as_it_is() {
+    let server = MockServer::start().await;
+    let api = any_token_api(&server, ADMIN).await;
+    // A token accepted and remembered, then the bank unavailable for 30 s: its 403
+    // here is not an answer of its API.
+    assert_eq!(whoami_as(&api, "known").await.status, 200);
+    Mock::given(method("GET"))
+        .and(path("/personal/client-info"))
+        .and(header("x-token", "other"))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .set_body_raw("Forbidden", "text/plain")
+                .insert_header("retry-after", "30"),
+        )
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    skip(&api, BANK_CHECK_INTERVAL);
+    assert_eq!(whoami_as(&api, "other").await.status, 503);
+    let check = api.check.as_ref().unwrap();
+    let before = check.state().clone();
+    let calls_before = server.received_requests().await.unwrap().len();
+
+    // While the bank is unavailable such a value is still refused, not told to wait.
+    for value in ["a<b", "a,b", "a b"] {
+        let answer = whoami_as(&api, value).await;
+        assert_eq!(
+            (answer.status, code(&answer)),
+            (403, "FORBIDDEN"),
+            "{value}"
+        );
+    }
+    assert_eq!(*check.state(), before, "the check's state is as it was");
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        calls_before
+    );
+}
+
+#[tokio::test]
+async fn a_value_that_cannot_be_a_token_takes_no_turn_with_the_bank() {
+    let server = MockServer::start().await;
+    let api = any_token_api(&server, ADMIN).await;
+    let check = api.check.as_ref().unwrap();
+    let before = check.state().clone();
+    assert_eq!(whoami_as(&api, "a,b").await.status, 403);
+    assert_eq!(*check.state(), before);
+    // The next token is asked about at once: the turn of one call per 5 s is still free.
+    assert_eq!(whoami_as(&api, "t").await.status, 200);
+    assert_eq!(calls(&server, "t").await, 1);
+}
+
+#[tokio::test]
+async fn a_value_that_cannot_be_a_token_makes_no_owner_read() {
+    let server = MockServer::start().await;
+    let api = account_api(&server).await;
+    assert_eq!(whoami_as(&api, "a,b").await.status, 403);
+    assert!(server.received_requests().await.unwrap().is_empty());
 }

@@ -1016,7 +1016,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   The relay's HTTP API (#56, `relay/api/`), its wire behaviour matched with
   go-monobank-sdk #231: `relay_api(RelayApi)` on the builder (the ingress URL, an
   optional admin secret of at least 32 characters not in the key form, kept only as its
-  SHA-256; `account_token_check(client)` with `account_client_id` or a bank source;
+  SHA-256; `account_token_check(client)` with `account_client_id` or a bank source,
+  where a value that cannot be a monobank token (over 128 bytes, or a byte outside
+  `A-Z a-z 0-9 - _ . ~ + / =`) is refused without asking the bank, a rule shared with
+  go-monobank-sdk (2026-12-23);
   `state_file`, `trusted_proxies` as IPs or CIDR text, `max_keys`, 256 by default);
   `Relay::serve(method, path_and_query, &headers, &body, client_addr) ->
   http::Response<Bytes>`, framework-free, and with `axum` `Receiver::relay_api_router`

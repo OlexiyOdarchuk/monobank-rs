@@ -158,6 +158,8 @@ All credentials come in `X-Token`, as with the bank:
   token and keeps working when the bank is down;
 - **the account's own token**, with `account_token_check`: the relay asks the bank
   whose token it is, at most once per 5 s, and remembers an accepted token for a day.
+  A value that cannot be a monobank token (longer than 128 bytes, or with a
+  character outside `A-Z a-z 0-9 - _ . ~ + / =`) is refused without asking the bank.
   If the bank cannot answer, the answer is `503 BANK_UNAVAILABLE` with `Retry-After`,
   never a refusal. If the bank's edge refuses a check with its page instead of an API
   answer (it is blocking the relay's address), every check that would call the bank
