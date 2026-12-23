@@ -10,12 +10,16 @@ use crate::error::{Error, Result};
 
 /// When the SDK repeats a failed request by itself.
 ///
-/// A request is repeated only if **both** hold:
+/// Before sending, the SDK retries connection failures for every method (DNS failure,
+/// connection refused, failed TLS handshake). The same attempt limit and backoff apply.
+///
+/// For timeouts, including connect timeouts, and failures after sending, the SDK
+/// repeats a request only if **both** hold:
 ///
 /// 1. It cannot do the work twice: a read (`GET`, `HEAD`), a call with an
 ///    [`IdempotencyKey`](crate::IdempotencyKey), or a call the API crate documents as
 ///    idempotent. A `POST` that creates something (an invoice, a payment) without a key
-///    is never repeated: a 502 can arrive after the bank already did the work, and a
+///    is never sent again: a 502 can arrive after the bank already did the work, and a
 ///    second request would do it again. The same goes for a `DELETE`, unless the API
 ///    crate knows that repeating one is harmless: a 502 that comes after the bank
 ///    deleted the object would otherwise be followed by a 404 ("already cancelled"),
@@ -145,13 +149,9 @@ pub(crate) enum Attempt<T> {
     },
 }
 
-/// Runs `attempt` (numbered from 1) until it is done, `max_attempts` are used up, or
+/// Runs `attempt` (numbered from 1) until it is done, the policy's attempts are used up, or
 /// the server asks for a longer wait than the policy allows; sleeps between attempts.
-pub(crate) async fn run_with_retries<T, F, Fut>(
-    policy: &RetryPolicy,
-    max_attempts: u32,
-    mut attempt: F,
-) -> Result<T>
+pub(crate) async fn run_with_retries<T, F, Fut>(policy: &RetryPolicy, mut attempt: F) -> Result<T>
 where
     F: FnMut(u32) -> Fut,
     Fut: Future<Output = Attempt<T>>,
@@ -166,7 +166,7 @@ where
                 hint,
             } => (error, status, hint),
         };
-        if number >= max_attempts {
+        if number >= policy.attempts() {
             return Err(error);
         }
         let Some(wait) = policy.delay(number, hint) else {
@@ -388,13 +388,12 @@ mod tests {
     /// `hint`, and returns how long after the start each attempt began.
     async fn attempt_times(
         policy: RetryPolicy,
-        max_attempts: u32,
         failures: u32,
         hint: Option<Duration>,
     ) -> (Result<()>, Vec<Duration>) {
         let start = tokio::time::Instant::now();
         let mut times = Vec::new();
-        let result = run_with_retries(&policy, max_attempts, |n| {
+        let result = run_with_retries(&policy, |n| {
             times.push(start.elapsed());
             async move {
                 if n <= failures {
@@ -418,7 +417,7 @@ mod tests {
             .base_delay(Duration::from_secs(1))
             .max_delay(Duration::from_secs(5));
         for _ in 0..20 {
-            let (result, times) = attempt_times(policy, 6, 10, None).await;
+            let (result, times) = attempt_times(policy.max_attempts(6), 10, None).await;
             assert!(result.is_err());
             assert_eq!(times.len(), 6);
             let ceilings = [1, 2, 4, 5, 5].map(Duration::from_secs);
@@ -432,7 +431,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn server_wait_is_kept_exactly() {
         let (result, times) =
-            attempt_times(RetryPolicy::default(), 3, 1, Some(Duration::from_secs(7))).await;
+            attempt_times(RetryPolicy::default(), 1, Some(Duration::from_secs(7))).await;
         assert!(result.is_ok());
         assert_eq!(times, [Duration::ZERO, Duration::from_secs(7)]);
     }
@@ -440,17 +439,17 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn longer_server_wait_stops_at_once() {
         let (result, times) =
-            attempt_times(RetryPolicy::default(), 3, 1, Some(Duration::from_secs(31))).await;
+            attempt_times(RetryPolicy::default(), 1, Some(Duration::from_secs(31))).await;
         assert!(result.is_err());
         assert_eq!(times, [Duration::ZERO]);
     }
 
     #[tokio::test(start_paused = true)]
     async fn attempts_are_limited() {
-        let (result, times) = attempt_times(RetryPolicy::default(), 1, 5, None).await;
+        let (result, times) = attempt_times(RetryPolicy::default().max_attempts(1), 5, None).await;
         assert!(result.is_err());
         assert_eq!(times.len(), 1);
-        let (result, times) = attempt_times(RetryPolicy::default(), 3, 2, None).await;
+        let (result, times) = attempt_times(RetryPolicy::default(), 2, None).await;
         assert!(result.is_ok());
         assert_eq!(times.len(), 3);
     }
