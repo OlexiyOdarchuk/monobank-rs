@@ -45,7 +45,8 @@ pub struct Transport {
 }
 
 struct Inner {
-    http: Http,
+    /// Shared with the copies `without_rate_limiter` makes, so they use one pool.
+    http: Arc<Http>,
     /// A default base URL that does not parse is a bug of the API crate; `new` cannot
     /// fail, so it is reported by every call instead.
     base_url: std::result::Result<Url, Deferred>,
@@ -125,6 +126,24 @@ impl Transport {
         TransportBuilder::new(default_base_url)
     }
 
+    /// The same transport (base URL, HTTP client and its pool, retries) without the rate
+    /// limiter: for a call the SDK limits on its own and that must not spend the
+    /// user's budget or wait in the user's queue (the personal relay's check of an
+    /// account token).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn without_rate_limiter(&self) -> Self {
+        let inner = &*self.inner;
+        Self {
+            inner: Arc::new(Inner {
+                http: Arc::clone(&inner.http),
+                base_url: inner.base_url.clone(),
+                retry: inner.retry,
+                limiter: None,
+            }),
+        }
+    }
+
     /// The base URL requests go to (`None` if the default one is invalid).
     #[must_use]
     pub fn base_url(&self) -> Option<&Url> {
@@ -142,7 +161,7 @@ impl Transport {
 
     /// The HTTP client, building the SDK's own on first use.
     fn http(&self) -> Result<&reqwest::Client> {
-        let Http { settings, client } = &self.inner.http;
+        let Http { settings, client } = &*self.inner.http;
         if let Some(built) = client.get() {
             return Ok(built);
         }
@@ -784,7 +803,7 @@ impl TransportBuilder {
         };
         Transport {
             inner: Arc::new(Inner {
-                http,
+                http: Arc::new(http),
                 base_url,
                 retry: self.retry,
                 limiter: self.limiter,
@@ -1192,6 +1211,19 @@ macro_rules! __reqwest_0_13_builder_method {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_without_the_rate_limiter_shares_the_pool() {
+        let t = Transport::builder("https://api.monobank.ua")
+            .rate_limiter(crate::IntervalLimiter::new(Duration::from_secs(1)))
+            .build()
+            .unwrap();
+        let free = t.without_rate_limiter();
+        assert!(Arc::ptr_eq(&t.inner.http, &free.inner.http));
+        assert!(t.inner.limiter.is_some());
+        assert!(free.inner.limiter.is_none());
+        assert_eq!(free.inner.retry, t.inner.retry);
+    }
 
     fn guard(url: &str, allow: bool) -> Result<()> {
         ensure_secure_url(&parse_base_url(url)?, allow)
