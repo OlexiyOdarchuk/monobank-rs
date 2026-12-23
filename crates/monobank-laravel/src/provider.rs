@@ -338,24 +338,36 @@ fn register_business_receiver(app: &mut Registrar) {
         .config()
         .get::<MonobankConfig>()
         .and_then(|config| usable_secret(config.business_webhook_signing_secret.as_ref()));
+    app.instance(crate::BusinessWebhookTokens::unset());
+    app.instance(crate::business::BusinessRouteOff::default());
     app.singleton(move |app: Container| {
         let secret = secret.clone();
         async move {
+            let tokens = app.resolve::<crate::BusinessWebhookTokens>().await;
             let Some(secret) = secret else {
+                // Nothing set up at all: the route of `webhooks` is then off. The boot
+                // reads this; an app's own receiver never gets here.
+                if tokens.is_ok_and(|tokens| tokens.is_unset()) {
+                    app.resolve::<crate::business::BusinessRouteOff>()
+                        .await?
+                        .set();
+                }
                 return Err(laravel::Error::msg(format!(
-                    "{}: set it to the webhook's `signingSecret`",
-                    business_secret_unset()
+                    "{} is not set: set it to the webhook's `signingSecret`",
+                    crate::config::BUSINESS_WEBHOOK_SIGNING_SECRET
                 )));
             };
-            let tokens = app
-                .resolve::<crate::BusinessWebhookTokens>()
-                .await
-                .map_err(|error| {
-                    laravel::Error::msg(format!(
-                        "the app has to register BusinessWebhookTokens, the access tokens its \
-                         token endpoint issued: {error}"
-                    ))
-                })?;
+            let tokens = tokens.map_err(|error| {
+                laravel::Error::msg(format!(
+                    "BusinessWebhookTokens is registered but could not be built: {error}"
+                ))
+            })?;
+            if tokens.is_unset() {
+                return Err(laravel::Error::msg(
+                    "the app has to register BusinessWebhookTokens, the access tokens its \
+                     token endpoint issued",
+                ));
+            }
             let mut receiver =
                 monobank::business::webhook::Receiver::builder(secret, move || tokens.active());
             if let Some(deduper) = shared_deduper(&app).await? {
@@ -586,8 +598,11 @@ async fn business_configured(app: &Container) -> laravel::Result<bool> {
     let Err(error) = app.resolve::<monobank::business::webhook::Receiver>().await else {
         return Ok(true);
     };
-    let no_secret = error.to_string().contains(&business_secret_unset());
-    if no_secret && !registered::<crate::BusinessWebhookTokens>(app).await {
+    if app
+        .resolve::<crate::business::BusinessRouteOff>()
+        .await?
+        .get()
+    {
         tracing::info!(
             "the business webhook route is off: to receive corp-api webhooks, set {} and \
              register BusinessWebhookTokens",
@@ -596,25 +611,6 @@ async fn business_configured(app: &Container) -> laravel::Result<bool> {
         return Ok(false);
     }
     Err(unbuildable("business", &error))
-}
-
-/// Whether the app registered `T`, built or not. A container gives a provider only
-/// `resolve`, so this reads its "not registered" error.
-#[cfg(feature = "business")]
-async fn registered<T: Send + Sync + 'static>(app: &Container) -> bool {
-    let unregistered = format!("there's no `{}` service", std::any::type_name::<T>());
-    match app.resolve::<T>().await {
-        Ok(_) => true,
-        Err(error) => !error.to_string().contains(&unregistered),
-    }
-}
-
-#[cfg(feature = "business")]
-fn business_secret_unset() -> String {
-    format!(
-        "{} is not set",
-        crate::config::BUSINESS_WEBHOOK_SIGNING_SECRET
-    )
 }
 
 /// Without a listener the deliveries would be answered 200 and recorded as done, and

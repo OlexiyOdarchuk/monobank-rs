@@ -117,7 +117,8 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   2026-12-23: these names and the provider building the receiver with the shared deduper;
   `webhooks` turns the route on only when both the secret and `BusinessWebhookTokens` are
   there, so an app that takes no corp-api webhooks starts as before (404 there, one `info`
-  line). One of the two without the other stops the start.
+  line). One of the two without the other stops the start. An app's own receiver counts as set
+  up (2026-12-23, the implementer's extension; the maintainer may overrule).
 - **Deduper** (#89; in 1.0, maintainer, 2026-12-23). `CacheDeduper` on Laravel's cache:
   the claim is an atomic lock held for the receiver's lease, its owner the claim's token;
   the lock first, then the done key is read under it (a claimant that was refused reads it

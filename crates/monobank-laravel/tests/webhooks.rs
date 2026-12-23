@@ -169,7 +169,10 @@ fn base_with(bank: &MockServer, own_acquiring_client: bool) -> ApplicationBuilde
         .with_providers(|providers| {
             providers.add(MonobankServiceProvider);
         })
-        .with_env("MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET", "signing secret")
+        .with_envs(
+            cfg!(feature = "business")
+                .then_some(("MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET", "signing secret")),
+        )
         .with_services(move |app| {
             #[cfg(feature = "business")]
             app.singleton(|_: Container| {

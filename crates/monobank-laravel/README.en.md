@@ -125,6 +125,12 @@ valid `access_token`s your token endpoint issued. With neither the variable nor 
 `monobank_laravel::webhooks` leaves this route off (404, one `info` line in the log); with
 only one of the two the app does not start.
 
+The app's own `monobank::business::webhook::Receiver` turns the route on too, so it needs a
+`BusinessWebhook` listener. Make the webhook's `hook_url` from your origin and
+`monobank_laravel::webhook::BUSINESS_PATH`: `url::route(webhook::business, ())` gives no
+address under `webhooks`. Register `BusinessWebhookTokens` in `with_services`, a
+`#[singleton]` function, or a provider added after `MonobankServiceProvider`.
+
 The personal and acquiring routes end in a secret segment, so the webhook's address is
 one outsiders cannot guess. Make one per route, at least 32 characters of
 `A-Z a-z 0-9 - _`:

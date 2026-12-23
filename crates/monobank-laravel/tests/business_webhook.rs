@@ -13,6 +13,7 @@ mod support;
 
 use std::fmt::Write as _;
 use std::future::ready;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
@@ -419,4 +420,80 @@ async fn webhooks_serves_the_apps_own_business_receiver() {
 
     post(&app, signed(BODY), BODY).await.assert_status(200);
     assert_eq!(runs.seen(), ["payment"]);
+}
+
+/// The provider registers a placeholder for the tokens; the app's own registration
+/// comes later and takes its place.
+#[laravel::test]
+async fn the_apps_tokens_replace_the_providers_placeholder() {
+    let runs = Runs::new(0);
+    let builder = bare()
+        .with_env(SIGNING_VARIABLE, SIGNING_SECRET)
+        .with_services(|app| {
+            app.instance(BusinessWebhookTokens::new(|| Some(Secret::from(TOKEN))));
+        });
+    let app = with_listener(with_webhooks(builder), &runs).create();
+    app.boot().await.unwrap();
+
+    post(&app, signed(BODY), BODY).await.assert_status(200);
+    assert_eq!(runs.seen(), ["payment"]);
+}
+
+#[laravel::test]
+async fn tokens_that_fail_to_build_are_reported_as_registered() {
+    let builder = bare()
+        .with_env(SIGNING_VARIABLE, SIGNING_SECRET)
+        .with_services(|app| {
+            app.singleton(|_: Container| {
+                ready(Err::<BusinessWebhookTokens, _>(laravel::Error::msg(
+                    "the token store is down",
+                )))
+            });
+        });
+
+    let error = boot_error(with_webhooks(builder)).await;
+    assert!(
+        error.contains("BusinessWebhookTokens is registered but could not be built"),
+        "{error}"
+    );
+    assert!(error.contains("the token store is down"), "{error}");
+    assert!(!error.contains("has to register"), "{error}");
+}
+
+/// A receiver the app registered and that fails is not an app without webhooks.
+#[laravel::test]
+async fn an_own_receiver_that_fails_stops_the_start() {
+    let builder = bare().with_services(|app| {
+        app.singleton(|_: Container| {
+            ready(Err::<Receiver, _>(laravel::Error::msg("no secret store")))
+        });
+    });
+
+    let error = boot_error(with_webhooks(builder)).await;
+    assert!(error.contains("no secret store"), "{error}");
+}
+
+/// The route is on: a failure after the start is a 5xx, which the bank retries, and
+/// never a final 404.
+#[laravel::test]
+async fn a_receiver_that_fails_after_the_start_answers_500() {
+    let runs = Runs::new(0);
+    let builds = Arc::new(AtomicUsize::new(0));
+    let builder = bare().with_services(move |app| {
+        let builds = Arc::clone(&builds);
+        app.bind(move |_: Container| {
+            let first = builds.fetch_add(1, Ordering::SeqCst) == 0;
+            ready(if first {
+                Receiver::new(Secret::from(SIGNING_SECRET), || Some(Secret::from(TOKEN)))
+                    .map_err(laravel::Error::from)
+            } else {
+                Err(laravel::Error::msg("the secret store is down"))
+            })
+        });
+    });
+    let app = with_listener(with_webhooks(builder), &runs).create();
+    app.boot().await.unwrap();
+
+    post(&app, signed(BODY), BODY).await.assert_status(500);
+    assert!(runs.seen().is_empty());
 }

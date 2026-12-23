@@ -104,9 +104,11 @@
 //! | Status | When |
 //! |---|---|
 //! | 200 | a new event the listeners handled, a repeat of one already handled, or (personal route) a POST with no body, the corporate bank's test of a new URL: the listeners do not run |
-//! | 200 | (personal route) a signed body the SDK cannot parse: the listeners get it as `WebhookEvent::Unparsed` |
-//! | 400 | (acquiring, installment) the body is not the API's event; (any route) not JSON while sent as `application/json` (Laravel parses it before the handler), or multipart |
+//! | 200 | (personal and business routes) a signed body the SDK cannot parse: the listeners get it as `WebhookEvent::Unparsed` |
+//! | 400 | (acquiring, installment) the body is not the API's event; (any route) not JSON while sent as `application/json` (Laravel parses it before the handler), or multipart; (business) a `Content-Type` other than `application/json` |
 //! | 401 | no signature, or not the bank's |
+//! | 404 | (business route under [`webhooks`](crate::webhooks)) the app set up neither the signing secret nor the tokens: the route is off |
+//! | 405 | a method the route does not take, such as `GET` on the business route, off or on |
 //! | 413 | the body is over 1 MiB |
 //! | 503 | the bank's key could not be fetched, the cache store could not be reached, or another delivery of the event is being handled |
 //! | 500 | a listener failed or panicked: the event is released, the bank's redelivery runs the listeners again |
@@ -261,7 +263,11 @@ pub const fn body_limit() -> LimitBody {
 /// `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` nor `BusinessWebhookTokens` it answers 404
 /// and the app starts, with one `info` line in the log; with one of the two the app does
 /// not start. (`route:list` shows it either way: a route file cannot see the config.)
-/// `business_routes` asks for both.
+/// An app's own `business::webhook::Receiver` turns it on too. `business_routes` asks
+/// for both.
+///
+/// Under `webhooks`, make the `hook_url` of the corp-api webhook from `BUSINESS_PATH`
+/// and your origin: `url::route(webhook::business, ())` does not resolve here.
 pub fn routes(route: &mut Router) {
     #[cfg(feature = "business")]
     route
@@ -490,7 +496,8 @@ pub async fn installment(
 #[cfg(feature = "business")]
 pub const BUSINESS_PATH: &str = "/webhooks/monobank/business";
 
-/// Mounts `POST` [`BUSINESS_PATH`]. Give its URL as the `hook_url` of
+/// Mounts `POST` [`BUSINESS_PATH`]. Give its URL (the origin and that path; under
+/// [`webhooks`](crate::webhooks) too) as the `hook_url` of
 /// `monobank::business::webhooks::WebhookSettings`; the token endpoint (`token_url`) is
 /// the app's own. The route has no secret segment: every event carries a token of that
 /// endpoint and an HMAC signature.
@@ -500,14 +507,18 @@ pub fn business_routes(route: &mut Router) {
 }
 
 /// The corp-api route as [`routes`] mounts it: 404 in an app that does not receive
-/// corp-api webhooks. The provider checks at startup that every other app has a
-/// receiver, so one that cannot be resolved here is a route that is off.
+/// corp-api webhooks, as the provider decided at boot. A route that is on and cannot
+/// resolve its receiver answers 500, which the bank retries.
 #[cfg(feature = "business")]
-pub(crate) async fn business_if_configured(request: Request) -> laravel::Result<StatusCode> {
-    match laravel::resolve::<monobank::business::webhook::Receiver>().await {
-        Ok(receiver) => business(receiver, request).await,
-        Err(_) => Ok(StatusCode::NOT_FOUND),
+pub(crate) async fn business_if_configured(
+    off: laravel::container::Inject<crate::business::BusinessRouteOff>,
+    request: Request,
+) -> laravel::Result<StatusCode> {
+    if off.get() {
+        return Ok(StatusCode::NOT_FOUND);
     }
+    let receiver = laravel::resolve::<monobank::business::webhook::Receiver>().await?;
+    business(receiver, request).await
 }
 
 /// `POST` of the corp-api payment webhook: checks it with the
