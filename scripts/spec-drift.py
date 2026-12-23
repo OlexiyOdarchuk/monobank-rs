@@ -18,7 +18,8 @@ Kinds of source:
                  from one endpoint (the only public source of the installment spec);
   * bundle:TITLE:PATH - a spec the monobank.ua docs portal ships inside its JavaScript
                  (openapi-data-*.js), where no endpoint serves it as a document: the
-                 portal's acquiring spec (v2412, newer than the ReDoc page). From the page
+                 portal's acquiring spec (v2412, newer than the ReDoc page) and the spec of
+                 its monobank section (monobank.ua/api-docs/monobank). From the page
                  the script follows the imports (index-*.js, main-*.js,
                  pages-api_docs-*.js, openapi-data-*.js; the names carry a hash that
                  changes with each deploy) and takes the object literal assigned with `=`
@@ -71,6 +72,9 @@ SOURCES = {
     "installment": ("https://monobank.ua/api-front/openapi/specs", "portal:chast"),
     # bundle:<info.title>:<a path of the spec>; the title has no ":".
     "acquiring-portal": ("https://monobank.ua/api-docs/acquiring", "bundle:Acquiring:/api/merchant/invoice/create"),
+    # The portal's monobank section (today only GET /bank/currency): where the personal
+    # API's docs would appear if the bank moved them to the portal.
+    "monobank-portal": ("https://monobank.ua/api-docs/monobank", "bundle:Monobank open API:/bank/currency"),
 }
 
 PORTAL = "https://monobank.ua"

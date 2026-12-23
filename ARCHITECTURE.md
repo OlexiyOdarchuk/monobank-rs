@@ -1774,7 +1774,11 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   `acquiring-portal`, and saved in `specs/acquiring-portal.json`. It is picked by
   `info.title` and one path, never by file name or version, read as data by a small
   literal parser (the bundle is never run), and hashed canonically with whole numbers as
-  integers, as go-monobank-sdk does, so both SDKs pin the same hash. The script's tests
+  integers, as go-monobank-sdk does, so both SDKs pin the same hash. The portal's
+  `monobank` section (monobank.ua/api-docs/monobank; today only `GET /bank/currency`, the
+  place the personal API's docs would appear if the bank moved them) is pinned the same
+  way, as `monobank-portal` (`info.title` "Monobank open API" and the path
+  `/bank/currency`), saved in `specs/monobank-portal.json`. The script's tests
   (`scripts/test_spec_drift.py`) run in the spec drift workflow.
   A weekly `laravel-rust` watch job
   (`scripts/laravel-watch.py`, `.github/workflows/laravel-watch.yml`) asks crates.io for a
@@ -1808,7 +1812,8 @@ dependency check, and a stable docs.rs-style build. A weekly workflow updates th
 lockfile in a disposable checkout, runs tests and opens an issue on failure.
 
 `scripts/endpoints.py` compares the paths of the six specs, of the acquiring spec the
-portal ships in its JavaScript (`acquiring-portal.json`) and the acquiring portal slugs
+portal ships in its JavaScript (`acquiring-portal.json`; `monobank-portal.json` for
+personal) and the acquiring portal slugs
 with path aliases per API crate. A spec is checked only while the downloaded copy
 matches its pin in `specs/checksums.json`, and the portal slugs come from the pinned page
 names. A changed or unreachable spec gives a warning, not a failure: drift belongs to the

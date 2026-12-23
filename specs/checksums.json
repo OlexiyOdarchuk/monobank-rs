@@ -27,6 +27,10 @@
     "sha256": "3f5431fb6dc449347897fa32878fde2ef8af1079c5ffa5975351bfa41093b37c",
     "version": "v2412"
   },
+  "monobank-portal": {
+    "sha256": "ea10307c638f72e34cabcb0e682643a06ea99e8ac8e32203d2324b13f4608195",
+    "version": "v2303"
+  },
   "acquiring-portal/dev/errors": {
     "sha256": "408ebaea21279b6662bf6a37dfd2f039971c677e7922d78857f250f8fc5d291f"
   },
