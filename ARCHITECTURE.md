@@ -1807,8 +1807,9 @@ a workspace publish dry run, `cargo hack` for isolated facade features, a native
 dependency check, and a stable docs.rs-style build. A weekly workflow updates the
 lockfile in a disposable checkout, runs tests and opens an issue on failure.
 
-`scripts/endpoints.py` compares the paths of the six specs and the acquiring portal
-slugs with path aliases per API crate. A spec is checked only while the downloaded copy
+`scripts/endpoints.py` compares the paths of the six specs, of the acquiring spec the
+portal ships in its JavaScript (`acquiring-portal.json`) and the acquiring portal slugs
+with path aliases per API crate. A spec is checked only while the downloaded copy
 matches its pin in `specs/checksums.json`, and the portal slugs come from the pinned page
 names. A changed or unreachable spec gives a warning, not a failure: drift belongs to the
 spec drift workflow. A path the SDK leaves out on purpose is listed in `EXCLUDED` with
