@@ -24,11 +24,17 @@ for (const file of pages) {
   assert.equal(article.inLanguage, locale ?? 'uk', file);
   assert.equal(article.isPartOf['@type'], 'WebSite', file);
   assert.equal(article.isPartOf.url, pageUrl(sites.current, locale), file);
+  const url = pageUrl(sites.current, locale, file.replace(/(^|[\\/])index\.html$/, '').split(sep).join('/').replace(/^en(\/|$)/, ''));
+  assert.equal(article.url, url, file);
+  assert.equal(article.mainEntityOfPage, url, file);
   if (home) {
     assert.equal(code['@type'], 'SoftwareSourceCode', file);
     assert.equal(code.codeRepository, site.repo, file);
     assert.equal(code.programmingLanguage.name, site.name, file);
-    assert.deepEqual(code.license, site.license.map((id) => `https://spdx.org/licenses/${id}.html`), file);
+    const license = site.license.length > 1
+      ? site.license.join(' OR ')
+      : `https://spdx.org/licenses/${site.license[0]}.html`;
+    assert.equal(code.license, license, file);
     assert.deepEqual(code.relatedLink, [pageUrl(other, locale)], file);
   }
 }

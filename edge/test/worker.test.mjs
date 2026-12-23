@@ -337,6 +337,15 @@ describe('sitemaps', () => {
   });
 });
 
+describe('sitemap host', () => {
+  test('follows the host of the request, like robots.txt', async () => {
+    const other = 'https://hub.example.test';
+    const xml = await (await worker.fetch(new Request(`${other}/sitemap.xml`), env())).text();
+    assert.ok(xml.includes(`<loc>${other}/en/</loc>`));
+    assert.ok(!xml.includes(HOST));
+  });
+});
+
 describe('robots.txt', () => {
   test('lists the hub and each live docs index separately', async () => {
     const base = `User-agent: *\nAllow: /\n\nSitemap: ${HOST}/sitemap.xml\nSitemap: ${HOST}/rust/sitemap-index.xml\n`;

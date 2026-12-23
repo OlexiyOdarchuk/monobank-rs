@@ -29,7 +29,10 @@ function sourceCode(locale: string | undefined, lang: string, description: strin
     inLanguage: lang,
     codeRepository: here.repo,
     programmingLanguage: { '@type': 'ComputerLanguage', name: here.name },
-    license: here.license.map((id) => `https://spdx.org/licenses/${id}.html`),
+    // A list reads as "all of them apply": a dual licence is one SPDX expression instead.
+    license: here.license.length > 1
+      ? here.license.join(' OR ')
+      : `https://spdx.org/licenses/${here.license[0]}.html`,
     relatedLink: [pageUrl(other, locale)],
   };
 }
@@ -79,8 +82,12 @@ export const onRequest = defineRouteMiddleware((context) => {
   // The generated 404 page is not an article.
   if (route.entry.id !== '404') {
     const { title, description } = route.entry.data;
+    const canonical = head.find((tag) => tag.tag === 'link' && tag.attrs?.rel === 'canonical');
+    const pageAddress = canonical?.attrs?.href;
     const article = {
       '@type': 'TechArticle',
+      url: pageAddress,
+      mainEntityOfPage: pageAddress,
       headline: title,
       description,
       inLanguage: lang,

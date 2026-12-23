@@ -142,7 +142,7 @@ async function route(request, env) {
     }
   }
 
-  if (path === '/sitemap.xml') return hubSitemap(request);
+  if (path === '/sitemap.xml') return hubSitemap(origin, request);
   if (path === '/robots.txt') return text(robots(origin, env), 200, request, 'public, max-age=300');
   if (path === '/llms.txt') return text(llms(origin, env), 200, request, 'public, max-age=300');
 
@@ -278,8 +278,7 @@ function rewriteLocation(location, requested, origin, env) {
   return target.href;
 }
 
-function hubSitemap(request) {
-  const origin = HUB_ORIGIN;
+function hubSitemap(origin, request) {
   const alternates = `<xhtml:link rel="alternate" hreflang="uk" href="${origin}/"/>
     <xhtml:link rel="alternate" hreflang="en" href="${origin}/en/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="${origin}/"/>`;
