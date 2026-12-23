@@ -126,9 +126,10 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tracing` | One span per request; no tokens or bodies at any level. The webhook receivers log a rejected delivery by its variant and status only. |
 | `k256` | secp256k1: corporate request signing, personal webhook verification. |
 | `p256` | P-256: acquiring webhook verification. |
-| `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate), installment and business HMAC with constant-time compare, and the dedup key of business webhook bodies the SDK cannot read. |
+| `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate), installment and business HMAC with constant-time compare, and the dedup key of business webhook bodies the SDK cannot read. In `monobank-laravel`, SHA-256 names the cache entries of `CacheDeduper`, so ids in a webhook's key do not reach the cache or its logs. |
 | `subtle`, `uuid` | Constant-time comparison of Bearer token bytes and parsing the signed UUID headers on business webhooks. |
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests. |
+| `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM. |
 | `url` | `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | Randomness for UUIDs, jitter and webhook claim tokens (`ClaimToken::random`) (already in the tree through the crypto crates). Corporate signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
@@ -673,6 +674,14 @@ message and none of the file. On Unix, a private key file that the group or othe
 read (mode `& 0o044`, read from the open file) logs a warning naming the variable and the
 mode, and the app still starts (maintainer, 2026-12-23); certificates are public and are
 not checked.
+The provider's webhook receivers take `CacheDeduper`, a `Deduper` on Laravel's cache
+(#89; maintainer, 2026-12-23), when the default store is shared, that is not `memory` or
+`discard`. A failover store is resolved to its first store by name, and the deduper takes
+that store: the failover repository keeps locks there but lets values fall over to the next
+one, so done keys would not be where the claim is. The claim is
+a cache lock for the lease whose owner is the token, the done key is read under it and
+kept 24 h, key names are SHA-256 hashes, a store failure is 503. Otherwise they keep their
+`MemoryDeduper`. A claim cut off by a deploy or a kill runs out with its lease.
 `webhook::personal_routes`, `acquiring_routes` and `installment_routes` (or
 `monobank_laravel::webhooks`, every enabled API's) mount the webhook routes outside the
 `web` and `api` groups (`web`'s CSRF check would answer the bank 403), with a 1 MiB
@@ -1266,7 +1275,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 | An old signed event replayed to a relaying receiver | Older than `max_event_age` (24 h): 200, not processed, not relayed. |
 | A statement call fails mid-stream | The error is the stream's last item; the rows before it are correct, and a new stream can go on from the last row's time. |
 | 500 or more rows in one second | `Error::PageOverflow` ends the stream (some rows of that second may be missing); no endless loop. |
-| Process restarts | Memory dedup state lost (documented); persistent `Deduper` is the user's, and its unfinished claims run out with their leases. |
+| Process restarts | Memory dedup state lost (documented); persistent `Deduper` is the user's (in `monobank-laravel`, `CacheDeduper` on a shared cache store), and its unfinished claims run out with their leases. |
 
 ## Tests
 

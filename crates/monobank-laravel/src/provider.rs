@@ -77,6 +77,10 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// them with its own `app.singleton` in `with_services` (another environment, a test
 /// server).
 ///
+/// The webhook receivers remember processed events in the app's default cache store with a
+/// `CacheDeduper` when that store is shared (any but `memory` and `discard`), and in the
+/// process's memory otherwise; see [`webhook`](crate::webhook#redeliveries).
+///
 /// The app does not start (its `boot` fails, with no call to the bank) when a variable of
 /// a compiled-in API is set but blank, only one of the installment pair is set,
 /// `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`, both
@@ -285,28 +289,53 @@ async fn check_files(app: &Container, config: &MonobankConfig) -> laravel::Resul
 /// The receivers, whenever their feature is on. Acquiring and installment build theirs
 /// from the client the container holds when it is first asked for, so a client the app
 /// registers itself in `with_services`, with or without the variables, serves the
-/// routes too.
+/// routes too. Each takes the deduper on the app's cache when instances share that.
 #[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
 fn register_receivers(app: &mut Registrar) {
     // Needs no token: the bank's key comes from its public `/bank/sync`.
     #[cfg(feature = "personal")]
-    app.singleton(|_: Container| ready(Ok(monobank::personal::webhook::Receiver::new())));
+    app.singleton(|app: Container| async move {
+        let mut receiver = monobank::personal::webhook::Receiver::builder();
+        if let Some(deduper) = shared_deduper(&app).await? {
+            receiver = receiver.deduper(deduper);
+        }
+        Ok(receiver.build()?)
+    });
 
     #[cfg(feature = "acquiring")]
     app.singleton(|app: Container| async move {
         let client = app.resolve::<monobank::acquiring::Client>().await?;
-        Ok(monobank::acquiring::webhook::Receiver::new(
+        let mut receiver = monobank::acquiring::webhook::Receiver::builder(
             monobank::acquiring::Client::clone(&client),
-        ))
+        );
+        if let Some(deduper) = shared_deduper(&app).await? {
+            receiver = receiver.deduper(deduper);
+        }
+        Ok(receiver.build()?)
     });
 
     #[cfg(feature = "installment")]
     app.singleton(|app: Container| async move {
         let client = app.resolve::<monobank::installment::Client>().await?;
-        Ok(crate::InstallmentReceiver::new(
-            monobank::installment::Client::clone(&client),
-        ))
+        let mut receiver =
+            crate::InstallmentReceiver::builder(monobank::installment::Client::clone(&client));
+        if let Some(deduper) = shared_deduper(&app).await? {
+            receiver = receiver.deduper(deduper);
+        }
+        Ok(receiver.build()?)
     });
+}
+
+/// The deduper of the default cache store, or `None` for a store of one process, where
+/// the receiver's own memory does the same.
+#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+async fn shared_deduper(app: &Container) -> laravel::Result<Option<crate::CacheDeduper>> {
+    let config = app.config();
+    let Some(name) = crate::dedup::shared_store(&config.cache) else {
+        return Ok(None);
+    };
+    let cache = app.resolve::<laravel::cache::CacheManager>().await?;
+    Ok(Some(crate::CacheDeduper::new(cache.store(name)?)))
 }
 
 /// The path secrets the personal and acquiring routes compare with, the valid ones only.

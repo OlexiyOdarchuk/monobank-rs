@@ -22,9 +22,9 @@ readme = "README.md"
 default = ["rustls"]
 # One feature per API, passed to the facade, so `Inject<monobank::acquiring::Client>`
 # in the app is the type the provider registers.
-personal = ["monobank/personal", "dep:url"]
-acquiring = ["monobank/acquiring"]
-installment = ["monobank/installment"]
+personal = ["monobank/personal", "dep:url", "dep:sha2"]
+acquiring = ["monobank/acquiring", "dep:sha2"]
+installment = ["monobank/installment", "dep:sha2"]
 business = ["monobank/business"]
 corporate = ["monobank/corporate", "dep:zeroize"]
 openbanking = ["monobank/openbanking", "dep:zeroize"]
@@ -43,15 +43,20 @@ zeroize = { workspace = true, optional = true }
 # The origin of the URL the `monobank:webhook` command shows (the `personal` feature);
 # already in the tree through the SDK.
 url = { workspace = true, optional = true }
+# Hashes the deduper's cache keys (the webhook routes); already in the tree through the SDK.
+sha2 = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The shared deduper's tests run it on the database cache store, on SQLite: the store that
+# several instances of an app share.
+laravel-rust = { version = "0.5", default-features = false, features = ["database-sqlite"] }
 # The webhook tests: a fake bank that serves the keys, and the keys that sign the
 # deliveries (personal secp256k1, acquiring P-256).
 wiremock = { workspace = true }
 k256 = { workspace = true }
 p256 = { workspace = true, features = ["pkcs8"] }
 base64 = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
 
 # The code of the guide on the documentation site (site/): the site reads its
 # `// region:` blocks, and CI compiles it. A build without the features it needs skips it.
