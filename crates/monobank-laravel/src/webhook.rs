@@ -761,6 +761,8 @@ fn without_source(error: monobank::webhook::WebhookError) -> monobank::webhook::
             "the store's error is not logged".into(),
         )),
         WebhookError::TokensUnavailable(_) => WebhookError::TokensUnavailable(None),
+        // `WebhookError` is `#[non_exhaustive]`, so the compiler does not ask: a new
+        // variant that carries a source must get its own arm here, or Laravel logs it.
         other => other,
     }
 }

@@ -213,6 +213,14 @@ async fn check(
             .any(|line| line.starts_with("ERROR:") && line.contains(kind)),
         "{route}: Laravel reports the 503: {lines:?}"
     );
+    // The report line has no status; Laravel's access line of the request has it.
+    let access = format!("DEBUG: message=POST {route} 503 ");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with(&access) && line.contains(" status=503 ")),
+        "{route}: Laravel logs the status: {lines:?}"
+    );
     // One line is not the route's: monobank-core's own warning about a failed key fetch,
     // written by the fetch itself with the bank's answer.
     assert!(
