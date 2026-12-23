@@ -133,6 +133,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). Optional in `monobank-personal`, `monobank-acquiring` and `monobank-installment` for `Receiver::into_router`; a dev-dependency of those crates (the router's tests serve it) and of the facade, whose `jar_payments` and `acquiring_axum` examples serve the webhook with it. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
+| `criterion` 0.8 (`monobank-personal`, dev, no default features) | The decoding benchmark of a 500-row statement page, a row and a webhook event (`cargo bench -p monobank-personal`). A dev-dependency only, so no user's build sees it; without its default features there are no plots and no rayon. Not run in CI: a shared runner's numbers say nothing. |
 | `zeroize` (core, with `rustls`; `monobank-laravel`, with `corporate` or `openbanking`) | Wipes the temporary certificate-plus-key buffer `tls::backend_identity` builds for reqwest (not `Secret`, and not reqwest's own copy); already in the tree through rustls. `monobank-laravel` wipes the buffer a key or certificate file is read into, before the key goes into its `Secret`. |
 | `rcgen`, `tokio-rustls` (openbanking, dev) | A test CA, server and client certificates made in the test, and a local TLS server that requires a client certificate: the mTLS identity is checked over real TLS with each backend, with no key committed. Both use aws-lc-rs, already in the tree through reqwest's rustls. |
 
@@ -1253,6 +1254,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   run by hand; never in CI, never committed. The `acquiring_axum` example is run by hand too: it
   needs `MONOBANK_ACQUIRING_TEST_TOKEN` (it reads no other token), the address of a tunnel in
   `MONOBANK_PUBLIC_URL` and `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`.
+- Benchmarks (`criterion`): `cargo bench -p monobank-personal` decodes a generated 500-row
+  statement page, one row and a webhook event (`crates/monobank-personal/benches/decode.rs`).
+  Run by hand, on a quiet machine, before and after a change to a model; never in CI, whose
+  shared runners make the numbers meaningless. CI only compiles them (`clippy --all-targets`).
 - Fuzz targets for webhook parsing/verification (later issue).
 
 ## Documentation

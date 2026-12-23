@@ -62,6 +62,8 @@ axum = { version = "0.8", default-features = false }
 # Tests only.
 wiremock = "0.6"
 proptest = "1"
+# No plots and no rayon: a text report is enough, and it keeps the dev tree small.
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [workspace.lints.rust]
 # An SDK for money has no reason for unsafe code; a crate that ever needs it argues
