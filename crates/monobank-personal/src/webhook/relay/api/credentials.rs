@@ -711,7 +711,9 @@ impl AccountCheck {
             return answer;
         }
         let Some(want) = self.account_id().await else {
-            return (Outcome::Unavailable, BANK_CHECK_INTERVAL);
+            // The owner's read may have met a pause that began meanwhile.
+            let left = lock(&self.state).paused(self.now()).unwrap_or_default();
+            return (Outcome::Unavailable, BANK_CHECK_INTERVAL.max(left));
         };
         let wait = lock(&self.state).reserve(&digest, self.now());
         if !wait.is_zero() {

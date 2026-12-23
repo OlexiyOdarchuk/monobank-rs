@@ -2224,13 +2224,15 @@ async fn a_check_in_flight_keeps_its_answer_and_a_block_never_shortens_the_pause
     let server = MockServer::start().await;
     let api = account_api(&server).await;
     let ok = || ResponseTemplate::new(200).set_body_json(client_info("c1"));
-    for token in ["K1", "K2", "N"] {
+    let known = ["K1", "K2", "K3", "K4", "K5"];
+    for token in known.iter().chain(&["N"]) {
         answers(&server, token, ok()).await;
     }
-    // K1 and K2 are remembered, with their kept answers over: they need no turn.
-    assert_eq!(whoami_as(&api, "K1").await.status, 200);
-    skip(&api, BANK_CHECK_INTERVAL);
-    assert_eq!(whoami_as(&api, "K2").await.status, 200);
+    // All K are remembered, with their kept answers over: they need no turn.
+    for token in known {
+        assert_eq!(whoami_as(&api, token).await.status, 200, "{token}");
+        skip(&api, BANK_CHECK_INTERVAL);
+    }
     skip(&api, ACCEPTED_FOR);
     server.reset().await;
     let slow = Duration::from_millis(800);
@@ -2250,14 +2252,27 @@ async fn a_check_in_flight_keeps_its_answer_and_a_block_never_shortens_the_pause
     )
     .await;
     answers(&server, "N", ok()).await;
+    answers(&server, "K3", ResponseTemplate::new(500).set_delay(slow)).await;
+    answers(
+        &server,
+        "K4",
+        ResponseTemplate::new(200)
+            .set_body_json(json!({"name": "N"}))
+            .set_delay(slow),
+    )
+    .await;
+    answers(&server, "K5", ResponseTemplate::new(401).set_delay(slow)).await;
 
     let block_meanwhile = async {
         tokio::time::sleep(Duration::from_millis(200)).await;
         whoami_as(&api, "A").await
     };
-    let (k1, k2, a) = tokio::join!(
+    let (k1, k2, k3, k4, k5, a) = tokio::join!(
         whoami_as(&api, "K1"),
         whoami_as(&api, "K2"),
+        whoami_as(&api, "K3"),
+        whoami_as(&api, "K4"),
+        whoami_as(&api, "K5"),
         block_meanwhile
     );
     assert_eq!(a.status, 503);
@@ -2267,6 +2282,13 @@ async fn a_check_in_flight_keeps_its_answer_and_a_block_never_shortens_the_pause
     // longer wait, the pause's.
     assert_eq!(k2.status, 503);
     assert_eq!(k2.headers["retry-after"], "30");
+    // A 5xx, or an answer without clientId, meets the pause: its time left, not 5 s.
+    for (token, answer) in [("K3", &k3), ("K4", &k4)] {
+        assert_eq!(answer.status, 503, "{token}");
+        assert_eq!(answer.headers["retry-after"], "30", "{token}");
+    }
+    // A real refusal still applies.
+    assert_eq!(k5.status, 403);
     let answer = whoami_as(&api, "N").await;
     assert_eq!(answer.status, 503);
     assert_eq!(answer.headers["retry-after"], "30");
