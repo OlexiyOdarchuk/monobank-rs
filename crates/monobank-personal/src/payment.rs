@@ -285,7 +285,9 @@ pub struct PaymentLeg {
 ///
 /// The spec marks no field required. Only [`Self::payment_id`] and [`Self::status`] stay
 /// required here: they say which payment this is and what happened to it, so an answer
-/// without them tells the caller nothing. Every other field may be missing.
+/// without them tells the caller nothing. Every other field may be missing: match on it
+/// (`if let Some(amount) = status.amount`) rather than `unwrap_or_default()`, which would
+/// read a missing amount as a real 0.
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]

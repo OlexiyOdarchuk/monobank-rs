@@ -305,18 +305,16 @@ fn minimal_responses_decode() {
     assert!(created.expires_at.is_none() && created.payer.is_none());
     assert!(created.receiver.is_none());
 
-    let status: PaymentStatus = serde_json::from_value(json!({
-        "paymentId": ID, "externalId": EXTERNAL, "status": "expired", "amount": 15000, "ccy": 980
-    }))
-    .unwrap();
+    let status: PaymentStatus =
+        serde_json::from_value(json!({"paymentId": ID, "status": "expired"})).unwrap();
     assert_eq!(status.status, PaymentState::Expired);
+    assert!(status.external_id.is_none() && status.amount.is_none() && status.ccy.is_none());
     assert!(status.legs.is_empty());
     assert!(status.purpose.is_none() && status.receiver.is_none());
     assert!(status.expires_at.is_none() && status.modified.is_none());
 
     let bare_receiver: PaymentStatus = serde_json::from_value(json!({
-        "paymentId": ID, "externalId": EXTERNAL, "status": "success", "amount": 15000,
-        "ccy": 980, "receiver": {"type": "phone"}
+        "paymentId": ID, "status": "success", "receiver": {"type": "phone"}
     }))
     .unwrap();
     let receiver = bare_receiver.receiver.unwrap();
@@ -326,12 +324,14 @@ fn minimal_responses_decode() {
     for missing in ["paymentId", "status"] {
         let mut body = json!({"paymentId": ID, "status": "awaiting_confirmation"});
         body.as_object_mut().unwrap().remove(missing);
-        assert!(serde_json::from_value::<CreatedPayment>(body).is_err());
+        assert!(serde_json::from_value::<CreatedPayment>(body.clone()).is_err());
+        assert!(serde_json::from_value::<PaymentStatus>(body).is_err());
     }
 }
 
 // The spec marks no field of these three schemas required. Each field the SDK does not need
 // to identify a payment may be missing on its own, and the rest of the answer still decodes.
+// The values are the spec's per-field examples.
 #[test]
 fn each_optional_payment_field_may_be_missing() {
     let full_payer = json!({"maskedPan": "444111******1111", "type": "personal"});
@@ -381,7 +381,7 @@ fn each_optional_payment_field_may_be_missing() {
     let mut body = full_status.clone();
     body.as_object_mut().unwrap().remove("amount");
     let status: PaymentStatus = serde_json::from_value(body).unwrap();
-    assert_ne!(status.amount, Some(0));
+    assert_eq!(status.amount, None);
 
     // The id and the state still identify the payment, so they stay required.
     for missing in ["paymentId", "status"] {
