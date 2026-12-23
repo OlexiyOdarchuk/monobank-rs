@@ -366,12 +366,19 @@ fn write_shape(value: &Value, depth: usize, out: &mut String) {
             let _ = write!(out, r#"["{CUT}"]"#);
         }
         Value::Object(map) => {
+            // Sorted by the key as shown: `Value` keeps the body's order only when some
+            // crate in the build turns on `serde_json/preserve_order`, and the report
+            // should not change with that.
+            let mut members: Vec<_> = map
+                .iter()
+                .map(|(key, value)| (if known_key(key) { key.as_str() } else { "?" }, value))
+                .collect();
+            members.sort_by_key(|&(key, _)| key);
             out.push('{');
-            for (i, (key, value)) in map.iter().enumerate() {
+            for (i, (key, value)) in members.into_iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
-                let key = if known_key(key) { key.as_str() } else { "?" };
                 let _ = write!(out, "\"{key}\":");
                 write_shape(value, depth.saturating_sub(1), out);
             }

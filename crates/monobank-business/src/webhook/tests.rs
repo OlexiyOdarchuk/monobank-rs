@@ -231,8 +231,8 @@ fn unparsed_report_shape_keeps_only_known_keys() {
     let event = unparsed(receiver().verify(&h, body.as_bytes(), 1000).unwrap());
     let url = event.report().issue_url().to_owned();
     let shape = url.split("&shape=").nth(1).unwrap();
-    // Keys come sorted (`serde_json::Value` without `preserve_order`); the order of a
-    // JSON object carries nothing the report needs.
+    // Keys come sorted as shown, whether or not `serde_json/preserve_order` is on in
+    // the build (CI's workspace build turns it on, a crate alone does not).
     let expected = r#"{"payment":{"?":"string","id":"string","ultimateDebit":{"idCode":"number"}},"version":"number"}"#;
     let mut encoded = String::new();
     for b in expected.bytes() {
