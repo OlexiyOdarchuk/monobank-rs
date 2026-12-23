@@ -94,7 +94,8 @@
 //! [`Money`] in [`Currency::UAH`]: requests write exactly two decimals, answers are
 //! read from the number's digits, never through a float, so `0.10` is ten kopecks. An
 //! amount with a non-zero digit after the kopecks (`2.505`) is a decode error, not
-//! rounded. Amounts must be in UAH and positive; others are refused before sending.
+//! rounded. Amounts must be in UAH and positive, and an order's total and a return's
+//! sum at least 1 UAH; others are refused before sending.
 //! A request with these amounts is serialized only by `serde_json` into JSON text,
 //! which is what the SDK does.
 //!

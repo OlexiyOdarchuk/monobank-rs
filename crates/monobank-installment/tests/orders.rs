@@ -235,7 +235,7 @@ async fn return_order_sends_the_sum_as_hryvnias() {
     mount(&server, "/api/order/return", 200, r#"{"status":"OK"}"#).await;
     let cash = ReturnRequest::new(
         order_id(),
-        uah(10),
+        uah(110),
         StoreReturnId::new("RET-2"),
         RefundMethod::Cash,
     );
@@ -243,7 +243,7 @@ async fn return_order_sends_the_sum_as_hryvnias() {
     let body = assert_call(&only_request(&server).await, "/api/order/return");
     assert_eq!(
         body,
-        json!({"order_id": ORDER, "sum": 0.10, "store_return_id": "RET-2", "return_money_to_card": false})
+        json!({"order_id": ORDER, "sum": 1.10, "store_return_id": "RET-2", "return_money_to_card": false})
     );
 }
 
@@ -343,7 +343,7 @@ async fn calls_that_change_something_are_sent_once() {
     assert!(client.reject_order(&order_id()).await.is_err());
     let request = ReturnRequest::new(
         order_id(),
-        uah(1),
+        uah(100),
         StoreReturnId::new("r"),
         RefundMethod::Cash,
     );

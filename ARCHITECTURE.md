@@ -1307,7 +1307,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   quantities and percents are `Decimal` (thousandths, sent as a JSON number), not `f64`.
 - **installment**: `store-id` + HMAC-SHA256 `signature` header over the exact body bytes
   (computed in the `Authorizer`, so a repeat carries the same bytes and signature); an
-  empty secret is refused, before sending and when verifying. Environments: production
+  empty secret is refused, before sending and when verifying. An order's `total_sum` and
+  a return's `sum` below 1 UAH are refused too: the spec's schema says `total_sum` is at
+  least 2 and its text says 1, so 1 to 2 UAH is left to the bank (#194; decision of
+  2026-12-23, the owner may overrule). Environments: production
   `u2.monobank.com.ua`, sandbox and stage hosts of the docs. Every call is a POST: the
   reads (state, data, check paid, client validation, guarantee letters, report) are
   `Safe`, create/confirm/reject/return/QR `Never`. Callbacks: constant-time
