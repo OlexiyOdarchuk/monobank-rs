@@ -453,7 +453,7 @@ impl std::error::Error for ResponseTooLarge {}
 /// | acquiring, send.monobank.ua | `{"errCode", "errText"}` | `errText` | `errCode` |
 /// | Покупка частинами (installment) | `{"message"}` | `message` | — |
 /// | Open Banking | `{"apiClientMessages": [{"category", "code", "text"}]}` (Berlin Group `tppMessages` too) | first `text` | first `code` |
-/// | the bank's edge (AWS) | HTML page | — | — |
+/// | the bank's edge (AWS) | a page: `text/html`, or a body neither blank nor JSON | — | — |
 ///
 /// # What to do with it
 ///
@@ -603,8 +603,9 @@ impl ApiError {
         self.0.status == StatusCode::UNAUTHORIZED
     }
 
-    /// HTTP 403. Access may be missing. For an HTML response, check
-    /// [`is_edge_block`](Self::is_edge_block) before changing credentials.
+    /// HTTP 403. Access may be missing. For a page rather than an API answer (HTML, or a
+    /// body neither blank nor JSON), check [`is_edge_block`](Self::is_edge_block) before
+    /// changing credentials.
     #[must_use]
     pub fn is_forbidden(&self) -> bool {
         self.0.status == StatusCode::FORBIDDEN

@@ -194,8 +194,10 @@ impl RelayApi {
 
     /// The reverse proxies in front of the API, as addresses or networks
     /// (`"10.0.0.0/8"`, `"fd00::/8"`, `"192.0.2.1"`; an IPv4-mapped network such as
-    /// `"::ffff:10.0.0.0/104"` is the IPv4 network `/n` of its `/96 + n`, and one
-    /// shorter than `/96` is refused). Only when a request comes from
+    /// `"::ffff:10.0.0.0/104"` is the IPv4 network `/n` of its `/96 + n`). An IPv6
+    /// network that covers IPv4-mapped addresses (`::ffff:0:0/96`), such as `"::/0"` or
+    /// a mapped network shorter than `/96`, is refused: write IPv4 proxies as IPv4
+    /// networks. Only when a request comes from
     /// one of them is `X-Forwarded-For` read, for the client address the limit on
     /// failed credentials counts by: the right-most address in it that is not a trusted
     /// proxy. A hop may carry a port; a hop that is not an address (such as `unknown`)

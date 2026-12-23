@@ -187,10 +187,10 @@
 //!   with the [`Source::Bank`] client, or
 //!   [`account_client_id`](RelayApi::account_client_id)). The relay asks the bank at
 //!   most once per 5 s, except for a token it accepted within a day; only the bank's
-//!   401 and its own 403 refuse a token (the HTML 403 of monobank's edge blocking the
-//!   relay's IP is 503, and pauses every bank check of the relay for its `Retry-After`,
-//!   at least 5 s; answers already kept still hold). The token is never stored or
-//!   logged.
+//!   401 and its own 403 (JSON or blank) refuse a token. The page 403 of monobank's
+//!   edge blocking the relay's IP ([`ApiError::is_edge_block`](crate::ApiError::is_edge_block))
+//!   is 503, and pauses every bank check of the relay for its `Retry-After`, at least
+//!   5 s; answers already kept still hold. The token is never stored or logged.
 //!
 //! Errors have the bank's shape, `{"errCode","errText"}`:
 //!

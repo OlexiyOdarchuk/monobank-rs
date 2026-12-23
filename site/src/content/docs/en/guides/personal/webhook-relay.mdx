@@ -159,7 +159,10 @@ All credentials come in `X-Token`, as with the bank:
 - **the account's own token**, with `account_token_check`: the relay asks the bank
   whose token it is, at most once per 5 s, and remembers an accepted token for a day.
   If the bank cannot answer, the answer is `503 BANK_UNAVAILABLE` with `Retry-After`,
-  never a refusal.
+  never a refusal. If the bank's edge refuses a check with its page instead of an API
+  answer (it is blocking the relay's address), every check that would call the bank
+  answers `503` for up to 5 minutes: a token accepted in the last 10 minutes keeps
+  working from the kept answer, any other works again when the pause ends.
 
 After 10 refused credentials in a minute from one address, the relay answers `429
 RATE_LIMITED` with `Retry-After`; a valid key still works from there. Behind a reverse

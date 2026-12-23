@@ -83,9 +83,10 @@ impl IpNet {
     /// are compared in their IPv4 form; the error says what is wrong.
     pub(super) fn parse(text: &str) -> Result<Self, &'static str> {
         const NOT_AN_ADDRESS: &str = "is not an IP address or network";
-        const OVER_MAPPED: &str = "takes in more than the IPv4-mapped range ::ffff:0:0/96 or \
-             reaches past it: write IPv4 proxies as IPv4 networks (a mapped network needs a \
-             prefix of at least /96)";
+        const OVER_MAPPED: &str = "covers IPv4-mapped addresses (::ffff:0:0/96) as an IPv6 \
+             network, which is refused: write IPv4 proxies as IPv4 networks such as \
+             10.0.0.0/8 (a mapped network such as ::ffff:10.0.0.0/104 needs a prefix of at \
+             least /96)";
         const MAPPED: IpAddr = IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0, 0));
         let (addr, len) = match text.split_once('/') {
             Some((addr, len)) => (addr, Some(len)),
@@ -492,7 +493,8 @@ impl CheckState {
     /// Stops every bank call for `wait`. When blocks overlap (a call already in flight
     /// meets one too) the later end wins: a block never shortens the pause.
     pub(super) fn pause(&mut self, wait: Duration, now: Instant) {
-        let until = now + wait;
+        // The wait is at most 5 minutes already; never overflow all the same.
+        let until = now.checked_add(wait.min(MAX_BANK_WAIT)).unwrap_or(now);
         self.paused_until = Some(self.paused_until.map_or(until, |was| was.max(until)));
     }
 
@@ -562,8 +564,9 @@ impl CheckState {
 }
 
 /// What a bank status other than 200 says about a token: only 401 and the bank's own
-/// 403 refuse it. Anything else (a 404 from a wrong base URL, a 400, a redirect, 429,
-/// 5xx, and the HTML 403 of monobank's edge blocking the relay's IP: maintainer,
+/// 403 (JSON or blank) refuse it. Anything else (a 404 from a wrong base URL, a 400, a
+/// redirect, 429, 5xx, and the page 403 of monobank's edge blocking the relay's IP,
+/// [`ApiError::is_edge_block`](monobank_core::ApiError::is_edge_block): maintainer,
 /// 2026-12-23) tells nothing about the token: wait for `Retry-After`, from 5 s to 5
 /// minutes.
 pub(super) fn status_outcome(

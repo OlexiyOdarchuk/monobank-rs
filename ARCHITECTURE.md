@@ -1036,8 +1036,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   check calls `GET /personal/client-info` through the check client's transport without
   its rate limiter (core's `Transport::without_rate_limiter`: the relay's own limit is
   enough, and the app's budget and queue are not touched; maintainer, 2026-12-23) with
-  the value as a raw `X-Token`, no retries, 5 s; only 401 and the bank's JSON 403
-  refuse, its HTML 403 (an edge block, `ApiError::is_edge_block`) is an outage like a
+  the value as a raw `X-Token`, no retries, 5 s; only 401 and the bank's JSON or blank
+  403 refuse, its page 403 (an edge block, `ApiError::is_edge_block`: `text/html`, or a
+  body neither blank nor JSON) is an outage like a
   5xx and also pauses every bank check of the relay for its wait (overlapping blocks:
   the later end wins), every account check that would call the bank answering 503
   meanwhile with the longer of the token's own hold and the pause's time left, while

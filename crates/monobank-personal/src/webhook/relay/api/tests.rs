@@ -2235,7 +2235,7 @@ async fn a_check_in_flight_keeps_its_answer_and_a_block_never_shortens_the_pause
     }
     skip(&api, ACCEPTED_FOR);
     server.reset().await;
-    let slow = Duration::from_millis(800);
+    let slow = Duration::from_secs(2);
     answers(&server, "K1", ok().set_delay(slow)).await;
     answers(
         &server,
@@ -2263,8 +2263,19 @@ async fn a_check_in_flight_keeps_its_answer_and_a_block_never_shortens_the_pause
     .await;
     answers(&server, "K5", ResponseTemplate::new(401).set_delay(slow)).await;
 
+    // The block comes only once all five requests have reached the bank, so each was
+    // sent before the pause began, however slow the machine.
     let block_meanwhile = async {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let sent = || async {
+            let mut sent = 0;
+            for token in known {
+                sent += calls(&server, token).await;
+            }
+            sent
+        };
+        while sent().await < known.len() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         whoami_as(&api, "A").await
     };
     let (k1, k2, k3, k4, k5, a) = tokio::join!(
@@ -2276,22 +2287,34 @@ async fn a_check_in_flight_keeps_its_answer_and_a_block_never_shortens_the_pause
         block_meanwhile
     );
     assert_eq!(a.status, 503);
+    // The clock runs in real time here, and the slow answers took 2 s of it: the
+    // pause's time left is 30 s less that, never the 5 s of the answers' own waits.
+    let pause_left = |answer: &Answer| {
+        let seconds: u64 = answer.headers["retry-after"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((20..=30).contains(&seconds), "{seconds}");
+    };
     // Sent before the pause began: its real answer.
     assert_eq!(k1.status, 200);
     // Its own block answer, which does not cut A's 30 s down to 5; it is told the
     // longer wait, the pause's.
     assert_eq!(k2.status, 503);
-    assert_eq!(k2.headers["retry-after"], "30");
+    pause_left(&k2);
     // A 5xx, or an answer without clientId, meets the pause: its time left, not 5 s.
     for (token, answer) in [("K3", &k3), ("K4", &k4)] {
         assert_eq!(answer.status, 503, "{token}");
-        assert_eq!(answer.headers["retry-after"], "30", "{token}");
+        pause_left(answer);
     }
-    // A real refusal still applies.
+    // A real refusal still applies, and once kept it holds during the pause.
     assert_eq!(k5.status, 403);
+    assert_eq!(whoami_as(&api, "K5").await.status, 403);
+    assert_eq!(calls(&server, "K5").await, 1);
     let answer = whoami_as(&api, "N").await;
     assert_eq!(answer.status, 503);
-    assert_eq!(answer.headers["retry-after"], "30");
+    pause_left(&answer);
     assert_eq!(calls(&server, "N").await, 0);
 }
 
