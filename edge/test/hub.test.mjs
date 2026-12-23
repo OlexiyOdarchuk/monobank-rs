@@ -65,6 +65,15 @@ for (const p of pages) {
     test('JSON-LD WebSite links both SDK pages', () => {
       const json = JSON.parse(attr(html, /<script type="application\/ld\+json">([\s\S]*?)<\/script>/));
       assert.equal(json['@type'], 'WebSite');
+      assert.equal(json['@context'], 'https://schema.org');
+      assert.equal(json.inLanguage, p.lang);
+      assert.equal(json.url, p.url);
+      assert.ok(json.name.trim() && json.description.trim());
+      assert.deepEqual(json.hasPart.map((sdk) => sdk.programmingLanguage.name), ['Rust', 'Go']);
+      for (const sdk of json.hasPart) {
+        assert.equal(sdk['@type'], 'SoftwareSourceCode');
+        assert.equal(sdk.codeRepository, `https://github.com/OlexiyOdarchuk/${sdk.name}`);
+      }
       assert.deepEqual(json.hasPart.map((x) => x.url), [
         `https://monobank.ishawyha.dev/rust/${p.docs}`,
         `https://monobank.ishawyha.dev/go/${p.docs}`,

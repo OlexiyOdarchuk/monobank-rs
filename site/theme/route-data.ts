@@ -19,10 +19,9 @@ const isHome = (id: string): boolean => id === '' || Object.keys(config.locales 
  * link to the other SDK. The two are equals (maintainer, 2026-12-17), so each site links
  * to the other with `relatedLink`; neither says it is based on the other.
  */
-function structuredData(locale: string | undefined, lang: string, description: string) {
+function sourceCode(locale: string | undefined, lang: string, description: string) {
   const here = sites[sites.current];
   return {
-    '@context': 'https://schema.org',
     '@type': 'SoftwareSourceCode',
     name: here.title,
     description,
@@ -30,7 +29,10 @@ function structuredData(locale: string | undefined, lang: string, description: s
     inLanguage: lang,
     codeRepository: here.repo,
     programmingLanguage: { '@type': 'ComputerLanguage', name: here.name },
-    license: here.license.map((id) => `https://spdx.org/licenses/${id}.html`),
+    // A list reads as "all of them apply": a dual licence is one SPDX expression instead.
+    license: here.license.length > 1
+      ? here.license.join(' OR ')
+      : `https://spdx.org/licenses/${here.license[0]}.html`,
     relatedLink: [pageUrl(other, locale)],
   };
 }
@@ -77,13 +79,27 @@ export const onRequest = defineRouteMiddleware((context) => {
   head.push({ tag: 'meta', attrs: { property: 'og:image:alt', content: alt } });
   head.push({ tag: 'meta', attrs: { name: 'twitter:image:alt', content: alt } });
 
-  if (isHome(route.entry.id)) {
+  // The generated 404 page is not an article.
+  if (route.entry.id !== '404') {
+    const { title, description } = route.entry.data;
+    const canonical = head.find((tag) => tag.tag === 'link' && tag.attrs?.rel === 'canonical');
+    const pageAddress = canonical?.attrs?.href;
+    const article = {
+      '@type': 'TechArticle',
+      url: pageAddress,
+      mainEntityOfPage: pageAddress,
+      headline: title,
+      description,
+      inLanguage: lang,
+      isPartOf: { '@type': 'WebSite', url: pageUrl(sites.current, route.locale) },
+    };
+    const graph = isHome(route.entry.id)
+      ? [article, sourceCode(route.locale, lang, description ?? '')]
+      : [article];
     head.push({
       tag: 'script',
       attrs: { type: 'application/ld+json' },
-      content: JSON.stringify(
-        structuredData(route.locale, lang, route.entry.data.description ?? ''),
-      ).replace(/</g, '\\u003c'),
+      content: JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }).replace(/</g, '\\u003c'),
     });
   }
 

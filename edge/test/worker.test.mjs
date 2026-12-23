@@ -309,16 +309,51 @@ describe('GO_SITE_LIVE', () => {
   });
 });
 
+describe('sitemaps', () => {
+  test('the hub lists both languages and reciprocal hreflang links', async () => {
+    const response = await get('/sitemap.xml');
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'application/xml; charset=utf-8');
+    assert.equal(response.headers.get('cache-control'), 'public, max-age=300');
+    const xml = await response.text();
+    const expected = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">',
+    ];
+    for (const path of ['/', '/en/']) {
+      expected.push(
+        '<url>',
+        `<loc>${HOST}${path}</loc>`,
+        `<xhtml:link rel="alternate" hreflang="uk" href="${HOST}/"/>`,
+        `<xhtml:link rel="alternate" hreflang="en" href="${HOST}/en/"/>`,
+        `<xhtml:link rel="alternate" hreflang="x-default" href="${HOST}/"/>`,
+        '</url>',
+      );
+    }
+    expected.push('</urlset>');
+    assert.equal(xml.trim().replace(/>\s+</g, '><'), expected.join(''));
+    assert.equal((await get('/sitemap.xml', { method: 'HEAD' })).body, null);
+    assert.equal(calls.length, 0);
+  });
+});
+
+describe('sitemap host', () => {
+  test('follows the host of the request, like robots.txt', async () => {
+    const other = 'https://hub.example.test';
+    const xml = await (await worker.fetch(new Request(`${other}/sitemap.xml`), env())).text();
+    assert.ok(xml.includes(`<loc>${other}/en/</loc>`));
+    assert.ok(!xml.includes(HOST));
+  });
+});
+
 describe('robots.txt', () => {
-  test('allows all and names the Rust sitemap; Go only when live', async () => {
-    const off = await (await get('/robots.txt')).text();
-    assert.equal(off, `User-agent: *\nAllow: /\n\nSitemap: ${HOST}/rust/sitemap-index.xml\n`);
+  test('lists the hub and each live docs index separately', async () => {
+    const base = `User-agent: *\nAllow: /\n\nSitemap: ${HOST}/sitemap.xml\nSitemap: ${HOST}/rust/sitemap-index.xml\n`;
+    assert.equal(await (await get('/robots.txt')).text(), base);
 
     const res = await worker.fetch(new Request(`${HOST}/robots.txt`), env({ GO_SITE_LIVE: 'true' }));
     assert.equal(res.headers.get('content-type'), 'text/plain; charset=utf-8');
-    const on = await res.text();
-    assert.match(on, /Sitemap: https:\/\/monobank\.ishawyha\.dev\/rust\/sitemap-index\.xml/);
-    assert.match(on, /Sitemap: https:\/\/monobank\.ishawyha\.dev\/go\/sitemap-index\.xml/);
+    assert.equal(await res.text(), base + `Sitemap: ${HOST}/go/sitemap-index.xml\n`);
     assert.equal(calls.length, 0);
   });
 });

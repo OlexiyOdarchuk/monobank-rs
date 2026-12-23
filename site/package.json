@@ -13,6 +13,7 @@
     "dev": "astro dev",
     "prebuild": "node scripts/prepare.mjs",
     "build": "astro build",
+    "postbuild": "node scripts/check-jsonld.mjs",
     "preview": "astro preview",
     "check:contrast": "node theme/contrast.mjs",
     "make-og": "node scripts/make-og.mjs"
