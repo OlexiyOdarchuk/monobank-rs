@@ -3,12 +3,19 @@
 //! You make an ECDSA P-256 key pair, keep the private key on your backend to sign the
 //! widget's order data, and import the public key here. These are your keys; the
 //! bank's key that signs webhooks is [`Client::pubkey`].
+//!
+//! [`MonopaySigningKey`] signs the order on your server; the page passes the result to
+//! `window.MonoPay.init` with the `keyId` that [`Client::monopay_import_key`] returned.
 
 use jiff::Timestamp;
 use monobank_core::{ApiRequest, Result, id_type};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{Client, require_id};
+
+mod sign;
+
+pub use sign::{MonopayKeyError, MonopayRequestId, MonopaySignedOrder, MonopaySigningKey};
 
 const IMPORT: &str = "/api/merchant/monopay/pubkey-import";
 const DELETE: &str = "/api/merchant/monopay/pubkey-delete";

@@ -137,15 +137,15 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `h2` 0.4 (core) | Only to recognise the HTTP/2 refusals (`REFUSED_STREAM`, graceful `GOAWAY`) in reqwest's error chain, for the retry rule forced after `configure_reqwest_0_13`. Already in the tree through reqwest's `http2`. Not public. |
 | `tracing` | One span per request; no tokens or bodies at any level. The webhook receivers log a rejected delivery by its variant and status only. |
 | `k256` | secp256k1: corporate request signing, personal webhook verification. |
-| `p256` | P-256: acquiring webhook verification. |
+| `p256` | P-256: acquiring webhook verification, and signing the orders of the monopay button (`MonopaySigningKey`; no p256 type is public). |
 | `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate, and the digests the personal relay keeps of its keys, its admin secret and the account tokens it checked; in monobank-core, the signature of a report of undocumented behaviour), installment and business HMAC with constant-time compare, and the dedup key of business webhook bodies the SDK cannot read. In `monobank-laravel`, SHA-256 names the cache entries of `CacheDeduper`, so ids in a webhook's key do not reach the cache or its logs. |
 | `subtle`, `uuid` | Constant-time comparison of Bearer token bytes, and parsing the signed UUID headers on business webhooks. `subtle` also compares the personal relay's key and admin-secret digests and the account's `clientId`: a hand-written loop can be turned back into an early exit by the optimizer. |
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM. |
 | `url` | (core: with `tokio`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
-| `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
-| `sec1` | Reads the corporate key's SEC1 structure, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
+| `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
+| `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` 0.5 (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
 | `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). Optional in `monobank-personal`, `monobank-acquiring`, `monobank-business` and `monobank-installment` for `Receiver::into_router` (and personal's `Receiver::relay_api_router`, which turns on axum's `tokio` feature: the client address comes in `ConnectInfo`, which exists only with it; an app that serves with `axum::serve` has it on anyway); a dev-dependency of personal, acquiring and installment (the router tests serve it) and of the facade, whose `jar_payments` and `acquiring_axum` examples serve the webhook with it. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
@@ -1320,7 +1320,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   byte-identical unreadable bodies both get through. Both keys are Go's. The optional
   axum router serves POST at the hook URL.
   Verified against the 1.0.2 spec and HMAC vector only, pending a live check.
-- **acquiring**: invoices, holds, QR, wallet/tokens, subscriptions, monopay keys, split,
+- **acquiring**: invoices, holds, QR, wallet/tokens, subscriptions, monopay keys and the
+  signature of the button's orders (`MonopaySigningKey::sign_order`: ECDSA P-256 over
+  SHA-256 of the order followed by `requestId`, DER, base64; the same bytes as Go's
+  `SignMonoPayOrder`, not yet checked against the live bank), split,
   T2P, POS, statement, receipts. `poll_invoice` (for a missed webhook, and for `expired`:
   the `invoice/create` docs promise an `expired` webhook only for a hold not finalized in
   time, after a `processing` one, and for an unpaid invoice created with `saveCardData`, up
@@ -1328,6 +1331,13 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   2026-12-23, the owner may overrule), basket
   builder with sum checks, statement reconciliation, subscription health
   classification.
+  Tips and employees (`EmployeeId`, `Employee`, `employees()`,
+  `InvoiceRequest::tips_employee`, `TipsInfo`, `Invoice::tips_info` and `tips()`) are
+  `#[deprecated]` and kept (owner, 2026-12-23, #201): they are gone from the bank's
+  current docs (spec `v2412` and the portal), the bank still answered
+  `GET /api/merchant/employee/list` on 2026-12-23, and they may stop working.
+  The portal's QR intro (`specs/acquiring-portal/index.txt`, `methods/qr.txt`) still
+  mentions the employee list for tips, though no method page documents it.
   `payment_direct` and `wallet_payment` refuse `paymentType: verification` before sending:
   spec `v2412` gives `debit` and `hold` there (#198).
   Webhook receiver (`monobank_acquiring::webhook`, #11): `WebhookKey` reads the
@@ -1814,11 +1824,22 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   MSRV, `cargo deny` (licences, advisories), weekly spec drift job. `scripts/spec-drift.py`
   downloads the specs into `specs/` (git-ignored, for reading while working) and compares
   their hashes with `specs/checksums.json` (committed).
-  The acquiring pages of the portal, which are rendered from an unpublished
-  spec, are pinned one by one as `acquiring-portal/<page>`: their text (not the markup
-  around it) is saved in `specs/acquiring-portal/`, and a page that appears or disappears
-  in the portal's navigation counts as a change. The pages for AI tools (`dev/ai-tools`) are
-  not API documentation and are left out.
+  The acquiring pages of the portal are pinned one by one as `acquiring-portal/<page>`:
+  their text (not the markup around it) is saved in `specs/acquiring-portal/`, and a page
+  that appears or disappears in the portal's navigation counts as a change. The pages for
+  AI tools (`dev/ai-tools`) are not API documentation and are left out. The page text
+  leaves out response schemas, samples and nested request objects, so the spec the pages
+  are rendered from (`v2412`, which the portal ships inside its JavaScript as
+  `openapi-data-*.js`, reached by following the imports from the page) is pinned too, as
+  `acquiring-portal`, and saved in `specs/acquiring-portal.json`. It is picked by
+  `info.title` and one path, never by file name or version, read as data by a small
+  literal parser (the bundle is never run), and hashed canonically with whole numbers as
+  integers, as go-monobank-sdk does, so both SDKs pin the same hash. The portal's
+  `monobank` section (monobank.ua/api-docs/monobank; today only `GET /bank/currency`, the
+  place the personal API's docs would appear if the bank moved them) is pinned the same
+  way, as `monobank-portal` (`info.title` "Monobank open API" and the path
+  `/bank/currency`), saved in `specs/monobank-portal.json`. The script's tests
+  (`scripts/test_spec_drift.py`) run in the spec drift workflow.
   A weekly `laravel-rust` watch job
   (`scripts/laravel-watch.py`, `.github/workflows/laravel-watch.yml`) asks crates.io for a
   stable version in a newer line than the one `monobank-laravel` depends on (a 0.N minor
@@ -1850,8 +1871,10 @@ a workspace publish dry run, `cargo hack` for isolated facade features, a native
 dependency check, and a stable docs.rs-style build. A weekly workflow updates the
 lockfile in a disposable checkout, runs tests and opens an issue on failure.
 
-`scripts/endpoints.py` compares the paths of the six specs and the acquiring portal
-slugs with path aliases per API crate. A spec is checked only while the downloaded copy
+`scripts/endpoints.py` compares the paths of the six specs, of the acquiring spec the
+portal ships in its JavaScript (`acquiring-portal.json`; `monobank-portal.json` for
+personal) and the acquiring portal slugs
+with path aliases per API crate. A spec is checked only while the downloaded copy
 matches its pin in `specs/checksums.json`, and the portal slugs come from the pinned page
 names. A changed or unreachable spec gives a warning, not a failure: drift belongs to the
 spec drift workflow. A path the SDK leaves out on purpose is listed in `EXCLUDED` with

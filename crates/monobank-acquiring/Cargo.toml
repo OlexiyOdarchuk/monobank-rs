@@ -28,6 +28,8 @@ jiff = { workspace = true, features = ["std", "serde"] }
 serde_json = { workspace = true, features = ["std"] }
 base64 = { workspace = true }
 p256 = { workspace = true }
+# Reads the monopay key's SEC1 structure, to say why a key is refused.
+sec1 = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true, features = ["time"] }
 tracing = { workspace = true }

@@ -8,7 +8,11 @@ on:
     - cron: "41 6 * * 1"
   workflow_dispatch:
   pull_request:
-    paths: ["scripts/spec-drift.py", "specs/checksums.json", ".github/workflows/spec-drift.yml"]
+    paths:
+      - "scripts/spec-drift.py"
+      - "scripts/test_spec_drift.py"
+      - "specs/checksums.json"
+      - ".github/workflows/spec-drift.yml"
 
 permissions:
   contents: read
@@ -24,6 +28,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A failure of the tests must not hide drift: the comparison and the report still run,
+      # the report says the tests failed, and the last step fails the job.
+      - name: Test the script
+        id: tests
+        continue-on-error: true
+        run: python3 -m unittest scripts/test_spec_drift.py
       - name: Compare specs
         id: drift
         run: |
@@ -31,12 +41,16 @@ jobs:
           python3 scripts/spec-drift.py | tee drift.txt
           echo "code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
       - name: Report a change
-        if: steps.drift.outputs.code != '0' && github.event_name != 'pull_request'
+        if: (steps.drift.outputs.code != '0' || steps.tests.outcome == 'failure') && github.event_name != 'pull_request'
         env:
+          TESTS: ${{ steps.tests.outcome }}
           GH_TOKEN: ${{ github.token }}
           # Named, so `gh` does not depend on finding the repository in the checkout.
           GH_REPO: ${{ github.repository }}
         run: |
+          if [ "$TESTS" = failure ]; then
+            printf '\nThe tests of scripts/spec-drift.py failed (see the run log), so the result above may be wrong.\n' >> drift.txt
+          fi
           body=$(printf 'The weekly check found a change in a published spec, or could not download or read one:\n\n```\n%s\n```\n\nCheck the affected crate against the new spec, then record the pins with `python3 scripts/spec-drift.py --update`.' "$(cat drift.txt)")
           open=$(gh issue list --label spec-drift --state open --json number --jq '.[0].number')
           if [ -n "$open" ]; then
@@ -46,4 +60,7 @@ jobs:
           fi
       - name: Fail on a change in a pull request
         if: steps.drift.outputs.code != '0' && github.event_name == 'pull_request'
+        run: exit 1
+      - name: Fail when the script's tests failed
+        if: steps.tests.outcome == 'failure'
         run: exit 1
