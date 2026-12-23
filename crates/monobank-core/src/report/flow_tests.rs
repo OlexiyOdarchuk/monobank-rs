@@ -1,0 +1,355 @@
+//! Reports as calls make them: the transport against a mock server, with bodies full of
+//! personal data. The process remembers every signature it warned about, and the tests
+//! run in one process, so each test uses a value or a route of its own.
+
+use std::collections::HashMap;
+
+use serde::Deserialize;
+use serde_json::Value;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use super::payload::{Behaviour, Sending};
+use super::state::NOTICED;
+use crate::{ApiRequest, Error, NoAuth, Transport};
+
+crate::string_enum! {
+    /// An account type.
+    pub enum AccountType {
+        /// Black.
+        Black = "black",
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code, reason = "only decoded")]
+struct Account {
+    id: String,
+    #[serde(rename = "type")]
+    kind: AccountType,
+    balance: i64,
+    iban: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code, reason = "only decoded")]
+struct ClientInfo {
+    client_id: String,
+    name: String,
+    accounts: Vec<Account>,
+}
+
+/// Values that must never reach a report.
+const PRIVATE: [&str; 6] = [
+    "kKGVoZuHWzqVoZuH",
+    "Петренко",
+    "UA213223130000026007233566001",
+    "987654321",
+    "leak-comment-7f3a",
+    "4149",
+];
+
+fn client_info(account_type: &str, balance: &str) -> String {
+    format!(
+        r#"{{"clientId":"kKGVoZuHWzqVoZuH","name":"Петренко Іван","UA213223130000026007233566001":"leak-comment-7f3a",
+        "accounts":[{{"id":"acc-4149","type":"{account_type}","balance":{balance},"iban":"UA213223130000026007233566001",
+        "maskedPan":["537541******4149"]}}]}}"#
+    )
+}
+
+async fn server(route: &str, status: u16, body: &str, content_type: &str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(route))
+        .respond_with(
+            ResponseTemplate::new(status)
+                .insert_header("content-type", content_type)
+                .insert_header("x-private-4149", "leak-comment-7f3a")
+                .set_body_string(body),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
+fn transport(server: &MockServer) -> Transport {
+    Transport::builder("https://api.monobank.ua")
+        .base_url(server.uri())
+        .retry(crate::RetryPolicy::none())
+        .build()
+        .unwrap()
+}
+
+/// The reports noticed for `place` and `kind`, checked to hold no private value.
+fn noticed(place: &str, kind: &str) -> Vec<Behaviour> {
+    let reports: Vec<Behaviour> = NOTICED
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.place == place && r.kind.as_str() == kind)
+        .cloned()
+        .collect();
+    for report in &reports {
+        let link: String = url::Url::parse(&report.issue_url())
+            .unwrap()
+            .query_pairs()
+            .map(|(k, v)| format!("{k}={v}\n"))
+            .collect();
+        for text in [report.payload(), &link, &report.warn(Sending::Off)] {
+            for private in PRIVATE {
+                assert!(!text.contains(private), "{private} in {text}");
+            }
+        }
+    }
+    reports
+}
+
+fn payload(report: &Behaviour) -> Value {
+    serde_json::from_str(report.payload()).unwrap()
+}
+
+#[tokio::test]
+async fn an_unknown_value_is_reported_and_the_call_succeeds() {
+    let route = "/personal/client-info";
+    let server = server(
+        route,
+        200,
+        &client_info("platinumCard", "987654321"),
+        "application/json",
+    )
+    .await;
+    let answer = transport(&server)
+        .execute::<ClientInfo>(ApiRequest::get(route), &NoAuth)
+        .await
+        .unwrap();
+    assert_eq!(
+        answer.body.accounts[0].kind,
+        AccountType::Unknown("platinumCard".to_owned())
+    );
+    let reports = noticed("GET /personal/client-info", "unknown-value");
+    let report = reports
+        .iter()
+        .find(|r| r.value == "platinumCard")
+        .expect("a report");
+    let payload = payload(report);
+    assert_eq!(payload["expected"]["path"], "accounts[].type");
+    assert_eq!(payload["got"]["class"], "camelCase");
+    assert_eq!(payload["got"]["length"], 12);
+    assert_eq!(payload["request"]["client"], "personal");
+    assert_eq!(payload["options"], serde_json::json!(["base-url", "retry"]));
+    assert_eq!(
+        payload["response"]["body"],
+        serde_json::json!({"clientId":"string","name":"string","accounts":[
+            {"id":"string","type":"string","balance":"integer","iban":"string","?":["string"]}],
+            "?":"string"})
+    );
+    assert!(!report.payload().contains("platinumCard"));
+}
+
+#[tokio::test]
+async fn a_body_that_does_not_decode_is_reported_with_the_decode_error() {
+    // Statement is a different route from the other tests: its signatures are its own.
+    let route = "/personal/statement/{account}/{from}/{to}";
+    let filled = "/personal/statement/acc-4149/1/2";
+    let server = server(
+        filled,
+        200,
+        &format!("[{}]", client_info("black", "1.5")),
+        "application/json",
+    )
+    .await;
+    let request = ApiRequest::get(route)
+        .param("account", "acc-4149")
+        .param("from", "1")
+        .param("to", "2");
+    let error = transport(&server)
+        .execute::<Vec<ClientInfo>>(request, &NoAuth)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::Decode(_)), "{error:?}");
+    let reports = noticed("GET /personal/statement/{account}/{from}/{to}", "unparsed");
+    let report = reports.first().expect("a report");
+    let payload = payload(report);
+    assert_eq!(
+        payload["expected"],
+        serde_json::json!({"path":"[].accounts[].balance","type":"integer"})
+    );
+    assert_eq!(payload["got"], serde_json::json!({"type":"number"}));
+    assert_eq!(payload["action"], "returned-decode-error");
+    assert_eq!(
+        report.reason(),
+        "GET /personal/statement/{account}/{from}/{to} answered 200, and [].accounts[].balance \
+         was a number where the SDK expects an integer; returned a decode error."
+    );
+}
+
+#[tokio::test]
+async fn an_unlisted_status_is_reported_and_excluded_ones_are_not() {
+    // `GET /api/merchant/invoice/status` documents 200, 400, 403, 404, 405, 429, 500.
+    let route = "/api/merchant/invoice/status";
+    let place = "GET /api/merchant/invoice/status";
+    let body = r#"{"PRIVATE":"leak-comment-7f3a","errCode":4149}"#;
+    for (status, body, content_type) in [
+        (401, body, "application/json"),
+        (403, body, "application/json"),
+        (429, body, "application/json"),
+        (502, body, "application/json"),
+        (409, "<html>Петренко</html>", "text/html"),
+        (409, "", "application/json"),
+        // Listed, in a known format (`errCode`).
+        (400, body, "application/json"),
+    ] {
+        let server = server(route, status, body, content_type).await;
+        let error = transport(&server)
+            .execute::<Value>(ApiRequest::get(route), &NoAuth)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Api(_)), "{error:?}");
+        assert!(noticed(place, "unexpected-status").is_empty(), "{status}");
+    }
+    let server = server(route, 409, body, "application/json").await;
+    let _ = transport(&server)
+        .execute::<Value>(ApiRequest::get(route), &NoAuth)
+        .await;
+    let reports = noticed(place, "unexpected-status");
+    assert_eq!(reports.len(), 1);
+    let payload = payload(&reports[0]);
+    assert_eq!(payload["response"]["status"], 409);
+    assert_eq!(
+        payload["response"]["body"],
+        serde_json::json!({"?":"integer|string"})
+    );
+    assert_eq!(payload["got"], serde_json::json!({"type":"object"}));
+    assert_eq!(payload["request"]["client"], "acquiring");
+}
+
+#[tokio::test]
+async fn a_listed_status_in_an_unknown_format_is_reported() {
+    let route = "/api/merchant/invoice/receipt";
+    let place = "GET /api/merchant/invoice/receipt";
+    let server = server(
+        route,
+        400,
+        r#"{"PRIVATE":["leak-comment-7f3a"]}"#,
+        "application/json",
+    )
+    .await;
+    let _ = transport(&server)
+        .execute::<Value>(ApiRequest::get(route), &NoAuth)
+        .await;
+    let reports = noticed(place, "unexpected-status");
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(
+        payload(&reports[0])["response"]["body"],
+        serde_json::json!({"?":["string"]})
+    );
+}
+
+#[tokio::test]
+async fn a_404_on_a_path_with_an_id_is_not_reported() {
+    let route = "/personal/statement/{account}/{from}/{to}";
+    let filled = "/personal/statement/x/3/4";
+    let server = server(filled, 404, r#"{"other":"x"}"#, "application/json").await;
+    let request = ApiRequest::get(route)
+        .param("account", "x")
+        .param("from", "3")
+        .param("to", "4");
+    let _ = transport(&server).execute::<Value>(request, &NoAuth).await;
+    let place = "GET /personal/statement/{account}/{from}/{to}";
+    assert!(noticed(place, "unexpected-status").is_empty());
+}
+
+#[tokio::test]
+async fn new_fields_are_looked_for_only_with_autoreport_and_once_per_endpoint() {
+    let route = "/personal/client-info";
+    let body = client_info("black", "1");
+    let server = server(route, 200, &body, "application/json").await;
+    let transport = transport(&server);
+    for _ in 0..2 {
+        transport
+            .execute::<ClientInfo>(ApiRequest::get(route), &NoAuth)
+            .await
+            .unwrap();
+    }
+    let reports = noticed("GET /personal/client-info", "new-field");
+    if cfg!(feature = "autoreport") {
+        let paths: HashMap<String, Value> = reports
+            .iter()
+            .map(|r| {
+                let p = payload(r);
+                (
+                    p["expected"]["path"].as_str().unwrap().to_owned(),
+                    p["got"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(paths["?"], serde_json::json!({"type":"string"}));
+        assert_eq!(paths["accounts[].?"], serde_json::json!({"type":"array"}));
+        assert_eq!(reports.len(), 2);
+    } else {
+        assert!(reports.is_empty());
+    }
+}
+
+#[test]
+fn a_signed_webhook_body_that_does_not_decode_is_reported_with_the_answer() {
+    let mut headers = http::HeaderMap::new();
+    headers.insert("x-sign", "c2lnbmVkLTQxNDk=".parse().unwrap());
+    let body = client_info("black", r#""987654321""#);
+    super::webhook::<ClientInfo>(
+        "webhook:acquiring",
+        &super::Via::DIRECT,
+        &headers,
+        body.as_bytes(),
+        400,
+        Some(super::Action::Answered400),
+        false,
+    );
+    let reports = noticed("webhook:acquiring", "unparsed");
+    assert_eq!(reports.len(), 1);
+    let payload = payload(&reports[0]);
+    assert_eq!(payload["request"], Value::Null);
+    assert_eq!(
+        payload["webhook"],
+        serde_json::json!({"signature":"valid","answer":400})
+    );
+    assert_eq!(payload["response"]["status"], Value::Null);
+    assert_eq!(
+        payload["expected"],
+        serde_json::json!({"path":"accounts[].balance","type":"integer"})
+    );
+    assert_eq!(payload["got"], serde_json::json!({"type":"string"}));
+    assert_eq!(payload["action"], "answered-400");
+}
+
+#[test]
+fn an_unknown_webhook_type_stays_out_of_the_payload_and_may_show_in_the_link() {
+    let headers = http::HeaderMap::new();
+    let body = r#"{"type":"PetrenkoTransfer","data":{"account":"UA213223130000026007233566001"}}"#;
+    super::webhook_unknown_type(
+        "webhook:installment",
+        &super::Via::DIRECT,
+        &headers,
+        body.as_bytes(),
+        "type",
+        "PetrenkoTransfer",
+    );
+    let reports = noticed("webhook:installment", "unknown-value");
+    assert_eq!(reports.len(), 1);
+    let payload = payload(&reports[0]);
+    assert_eq!(
+        payload["expected"],
+        serde_json::json!({"enum":true,"path":"type","type":"string"})
+    );
+    assert_eq!(
+        payload["got"],
+        serde_json::json!({"class":"PascalCase","length":16,"type":"string"})
+    );
+    assert_eq!(payload["action"], "answered-200-to-OnUnknownType");
+    // The payload never holds the value; the local link may, as a short plain word
+    // (#127, 2026-12-18), for the developer to read before submitting.
+    assert!(!reports[0].payload().contains("Petrenko"));
+    assert!(reports[0].warn(Sending::Off).contains("PetrenkoTransfer"));
+}

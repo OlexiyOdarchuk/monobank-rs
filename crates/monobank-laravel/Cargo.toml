@@ -28,6 +28,9 @@ installment = ["monobank/installment", "dep:sha2"]
 business = ["monobank/business", "dep:sha2"]
 corporate = ["monobank/corporate", "dep:zeroize"]
 openbanking = ["monobank/openbanking", "dep:zeroize"]
+# Sends reports of undocumented API behaviour (names and JSON types, no values) to the
+# SDK's issue tracker; without it they are only logged with a prefilled issue link.
+autoreport = ["monobank/autoreport"]
 rustls = ["monobank/rustls"]
 native-tls = ["monobank/native-tls"]
 

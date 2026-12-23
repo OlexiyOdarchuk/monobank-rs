@@ -121,3 +121,6 @@ pub use monobank_core::{
     TransportError,
 };
 pub use monobank_types::{Currency, Money};
+
+#[cfg(test)]
+mod report_names_tests;
