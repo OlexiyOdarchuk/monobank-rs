@@ -120,6 +120,19 @@
 //! A 4xx answer has a fixed text (`invalid signature`, `invalid body`, `body too
 //! large`): nothing from the request goes back to the sender.
 //!
+//! # What reaches the Laravel log
+//!
+//! Laravel reports a 5xx with its whole cause chain. For a key that could not be
+//! fetched, a deduper that failed and a token lookup that failed, the routes give it the
+//! kind of failure without its source, which may hold connection details, a URL or what
+//! another server answered. The source goes to the receiver's `on_rejected` hook: set one
+//! on a receiver of your own to see it. A listener's error is your app's own and is
+//! reported with its text.
+//!
+//! The SDK writes a warning of its own when it fetches the bank's key and fails, with the
+//! error of the request: the call, the status and the bank's description, without the
+//! query string.
+//!
 //! # When a listener fails
 //!
 //! Laravel runs an event's listeners one after another and stops at the first error.
@@ -710,25 +723,47 @@ fn answer<P: std::error::Error + Send + Sync + 'static>(
         Ok(Ok(())) => Ok(StatusCode::OK),
         // 4xx are expected outcomes, with a fixed text as monobank-core's axum answer
         // has: Laravel shows a client error's message to the sender, and nothing from
-        // the request goes back. 5xx keep the error, which Laravel reports and does not
+        // the request goes back. A 5xx is an error, which Laravel reports and does not
         // show outside debug mode.
         Ok(Err(error)) if error.status().is_client_error() => {
             Err(laravel::abort_with(error.status(), client_text(&error)))
         }
-        // The token store's error may name its host or credentials, and Laravel logs the
-        // whole cause chain: the report keeps the variant, the store's error stays with
-        // the receiver's `on_rejected`.
-        Ok(Err(monobank::webhook::WebhookError::TokensUnavailable(Some(_)))) => {
-            Err(laravel::Error::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                monobank::webhook::WebhookError::TokensUnavailable(None),
-            ))
-        }
-        Ok(Err(error)) => Err(laravel::Error::new(error.status(), error)),
+        Ok(Err(error)) => Err(laravel::Error::new(error.status(), without_source(error))),
         Err(panic) => Err(laravel::Error::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             panic,
         )),
+    }
+}
+
+/// The error as Laravel may log it. Laravel writes the whole cause chain, and the source
+/// of a failed key fetch, deduper or token lookup may hold connection details, a URL or
+/// what another server answered: the report keeps the variant alone. The source stays
+/// with the receiver's `on_rejected`. A listener's error is the app's own, reported as
+/// any error of the app's code.
+#[cfg_attr(
+    not(any(
+        feature = "personal",
+        feature = "acquiring",
+        feature = "installment",
+        feature = "business"
+    )),
+    expect(dead_code, reason = "used only by the webhook handlers")
+)]
+fn without_source(error: monobank::webhook::WebhookError) -> monobank::webhook::WebhookError {
+    use monobank::webhook::WebhookError;
+    match error {
+        WebhookError::KeyUnavailable(_) => {
+            WebhookError::KeyUnavailable(monobank::webhook::KeyUnavailable::new())
+        }
+        // `Error::Deduper` cannot be empty.
+        WebhookError::Deduper(_) => WebhookError::Deduper(monobank::Error::Deduper(
+            "the store's error is not logged".into(),
+        )),
+        WebhookError::TokensUnavailable(_) => WebhookError::TokensUnavailable(None),
+        // `WebhookError` is `#[non_exhaustive]`, so the compiler does not ask: a new
+        // variant that carries a source must get its own arm here, or Laravel logs it.
+        other => other,
     }
 }
 
