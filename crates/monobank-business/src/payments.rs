@@ -1,6 +1,7 @@
 //! Payments from the company's account: prepare one, then follow its state.
 
 use std::fmt;
+use std::ops::RangeInclusive;
 
 use monobank_core::{ApiRequest, IdempotencyKey, Result};
 use monobank_types::{Currency, Money};
@@ -28,6 +29,15 @@ pub(crate) fn check_amount(minor: i64) -> Result<()> {
         Err(invalid(
             "an amount must be 1 to 10000000000 minor units (0.01 to 100000000.00)",
         ))
+    }
+}
+
+/// Refuses a text whose length in characters is outside what the spec allows.
+fn check_length(value: &str, range: RangeInclusive<usize>, what: &'static str) -> Result<()> {
+    if range.contains(&value.chars().count()) {
+        Ok(())
+    } else {
+        Err(invalid(what))
     }
 }
 
@@ -165,7 +175,8 @@ impl PaymentRequest {
         self
     }
 
-    /// More about a budget payment (`additionalInfo`, 6 to 130 characters).
+    /// More about a budget payment (`additionalInfo`, 6 to 130 characters, no line
+    /// break).
     pub fn additional_info(mut self, info: impl Into<String>) -> Self {
         self.additional_info = Some(info.into());
         self
@@ -183,6 +194,47 @@ impl PaymentRequest {
     pub fn ultimate_debit(mut self, payer: UltimateDebit) -> Self {
         self.ultimate_debit = Some(payer);
         self
+    }
+}
+
+impl PaymentRequest {
+    /// The limits of the texts in the spec, counted in characters.
+    fn check_texts(&self) -> Result<()> {
+        check_length(
+            &self.destination,
+            6..=420,
+            "the payment purpose (destination) must have 6 to 420 characters",
+        )?;
+        if let Some(code) = &self.pay_code {
+            check_length(
+                code,
+                3..=3,
+                "the payment code (payCode) must have 3 characters",
+            )?;
+        }
+        if let Some(info) = &self.additional_info {
+            const WHAT: &str = "additionalInfo must have 6 to 130 characters and no line break";
+            check_length(info, 6..=130, WHAT)?;
+            // `.` of the spec's pattern matches none of these.
+            if info.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+                return Err(invalid(WHAT));
+            }
+        }
+        if let Some(reference) = &self.external_reference {
+            check_length(
+                reference.as_str(),
+                3..=256,
+                "externalReference must have 3 to 256 characters",
+            )?;
+        }
+        if let Some(payer) = &self.ultimate_debit {
+            check_length(
+                &payer.name,
+                3..=240,
+                "the payer's name (ultimateDebit.name) must have 3 to 240 characters",
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -292,9 +344,10 @@ impl Client {
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is not in
-    ///   hryvnias or not 1 to 10 000 000 000 kopiyky, or the sender's IBAN or the
-    ///   purpose is empty;
-    ///   nothing was sent.
+    ///   hryvnias or not 1 to 10 000 000 000 kopiyky, the sender's IBAN or the purpose
+    ///   is empty, or a text is outside its length (purpose 6 to 420 characters,
+    ///   `payCode` 3, `additionalInfo` 6 to 130 and no line break,
+    ///   `externalReference` 3 to 256, the payer's name 3 to 240); nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 for a request the bank refuses (its
     ///   [`description`](crate::ApiError::description) says why); 403 for a wrong
     ///   token or a token without the right to pay; 406. A 5xx: the bank may have the
@@ -342,7 +395,11 @@ impl Client {
         }
         check_amount(payment.amount.minor())?;
         require_text(payment.sender_iban.as_str(), "the sender's IBAN is empty")?;
-        require_text(&payment.destination, "the payment purpose is empty")?;
+        require_text(
+            &payment.destination,
+            "the payment purpose (destination) is empty",
+        )?;
+        payment.check_texts()?;
         let request = ApiRequest::post(PREPARE)
             .json(payment)?
             .idempotency_key(key.clone());
