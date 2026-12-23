@@ -13,6 +13,9 @@ fn every_field_name_the_models_read_is_in_the_report_vocabulary() {
         };
     }
     check!(
+        crate::webhook::Payload,
+        crate::webhook::Payment,
+        crate::webhook::Reported,
         // The wrapper, with a leaf inside: its own name is what is checked.
         crate::payslips::Wrapped<bool>,
         crate::accounts::Account,

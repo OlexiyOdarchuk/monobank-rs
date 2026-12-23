@@ -80,7 +80,8 @@ pub fn __deserialize_models_in(src: &Path) -> Vec<String> {
 fn derived_models(text: &str) -> Vec<String> {
     // A checkout on Windows may have CRLF line ends.
     let text = text.replace("\r\n", "\n");
-    let text = text.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
+    // An inline test module ends what is looked at; `mod tests;` (a file) does not.
+    let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap_or("");
     let mut models = Vec::new();
     let mut lines = text.lines();
     while let Some(line) = lines.next() {
@@ -719,6 +720,8 @@ mod tests {
     fn a_test_module_is_left_out_with_either_line_end() {
         for end in ["\n", "\r\n"] {
             let text = [
+                "#[cfg(test)]",
+                "mod tests;",
                 "#[derive(Deserialize)]",
                 "struct Page {}",
                 "#[cfg(test)]",

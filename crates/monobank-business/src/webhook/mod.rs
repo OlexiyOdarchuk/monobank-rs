@@ -169,12 +169,20 @@ pub struct PaymentEvent {
 // `version` is not read: the spec asks receivers to ignore unknown fields so later
 // compatible versions keep working, and a refused event would be lost.
 #[derive(Deserialize)]
-struct Payload {
+pub(crate) struct Payload {
     payment: Payment,
-    // Named, though not read, so a report of undocumented behaviour does not call the
-    // documented `version` a new field.
+}
+
+/// The payload as a report of undocumented behaviour reads it: `version` named, though
+/// not read, so the documented field is not called new. Not the model the receiver
+/// decodes with: serde refuses a named key that comes twice, and a body Go's fixtures
+/// read (`version` twice) must not become `Unparsed`.
+#[derive(Deserialize)]
+pub(crate) struct Reported {
+    #[serde(rename = "payment")]
+    _payment: Payment,
     #[serde(default, rename = "version")]
-    _version: Option<serde::de::IgnoredAny>,
+    _version: Option<de::IgnoredAny>,
 }
 
 /// The payment as described by `WebhookPayment`. Unknown JSON fields are ignored.
@@ -750,7 +758,7 @@ impl Receiver {
                 drop(watch);
                 let payment = parsed
                     .ok()
-                    .map(|Payload { payment, .. }| payment)
+                    .map(|Payload { payment }| payment)
                     .filter(|payment| {
                         !payment.id.as_str().trim().is_empty()
                             && !payment.status.as_str().trim().is_empty()
@@ -759,7 +767,7 @@ impl Receiver {
                     .is_none()
                     .then_some(monobank_core::report::Action::Answered200ToOnUnparsed);
                 // No client of its own: a receiver checks a token, so reports go direct.
-                monobank_core::report::webhook::<Payload>(
+                monobank_core::report::webhook::<Reported>(
                     "webhook:business",
                     &monobank_core::report::Via::DIRECT,
                     headers,
