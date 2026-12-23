@@ -21,6 +21,7 @@ mod contract_tests;
 #[cfg(test)]
 #[allow(unreachable_pub, reason = "the test enum of `string_enum!` is public")]
 mod flow_tests;
+#[cfg(any(test, feature = "__report-names"))]
 #[allow(unreachable_pub, reason = "the test enum of `string_enum!` is public")]
 mod names;
 mod payload;
@@ -34,8 +35,9 @@ mod tree;
 mod validate;
 mod vocab;
 
+#[cfg(feature = "__report-names")]
 #[doc(hidden)]
-pub use names::__names_outside_vocabulary;
+pub use names::{__deserialize_models_in, __names_outside_vocabulary};
 #[doc(hidden)]
 pub use payload::Via;
 use payload::{Behaviour, Env, What};
@@ -334,7 +336,6 @@ pub(crate) enum Outcome {
     Failed(Action),
 }
 
-/// The place as a report names it.
 /// Whether `place` is looked at for new fields now: once per process. Listed places
 /// need no allocation or lock; others go to the bounded set in `state`.
 fn first_look(place: Place<'_>) -> bool {
@@ -345,6 +346,7 @@ fn first_look(place: Place<'_>) -> bool {
     vocab::first_look(method, path).unwrap_or_else(|| state::first_look(&place_name(place)))
 }
 
+/// The place as a report names it.
 fn place_name(place: Place<'_>) -> String {
     match place {
         Place::Request { method, route } => format!("{method} {route}"),

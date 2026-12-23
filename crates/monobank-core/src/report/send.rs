@@ -17,14 +17,17 @@ pub(crate) const ENDPOINT: &str = "https://monobank.ishawyha.dev/report/v1";
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Why `report` is not sent, if it is not: not a release, a `debug` build, a client
+/// Why `report` is not sent, if it is not: not a release, a `debug` build, a process
+/// cargo started (`cargo test --release`, whatever client the receiver has), a client
 /// set up for tests (its base URL overridden) or with an HTTP client the app adjusts,
 /// or a part outside the shared vocabulary.
-pub(crate) fn held(report: &Behaviour, debug: bool) -> Option<&'static str> {
+pub(crate) fn held(report: &Behaviour, build: Build) -> Option<&'static str> {
     if !validate::release(&report.env.sdk) {
         Some("not a release version")
-    } else if debug {
+    } else if build.debug {
         Some("a debug build")
+    } else if build.under_cargo {
+        Some("the process was started by cargo")
     } else if let Some(why) = report.via.held {
         Some(why)
     } else if let Err(part) = validate::check(report) {
@@ -32,6 +35,27 @@ pub(crate) fn held(report: &Behaviour, debug: bool) -> Option<&'static str> {
         Some("a part is outside the shared vocabulary")
     } else {
         None
+    }
+}
+
+/// What the running program is, as [`held`] reads it; [`Build::current`] in the SDK,
+/// any value in tests.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Build {
+    /// Built with `debug_assertions` (`cargo test`, `cargo run`).
+    pub(crate) debug: bool,
+    /// Started by cargo, which sets `CARGO` and `CARGO_MANIFEST_DIR` for what it runs:
+    /// `cargo test --release` and `cargo run --release`.
+    pub(crate) under_cargo: bool,
+}
+
+impl Build {
+    pub(crate) fn current() -> Self {
+        Self {
+            debug: cfg!(debug_assertions),
+            under_cargo: std::env::var_os("CARGO").is_some()
+                || std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
+        }
     }
 }
 

@@ -37,6 +37,8 @@ url = { workspace = true }
 futures-util = { workspace = true }
 
 [dev-dependencies]
+# The report vocabulary check of the models (`src/report_names_tests.rs`).
+monobank-core = { workspace = true, features = ["__report-names"] }
 tower = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 wiremock = { workspace = true }

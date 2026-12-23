@@ -86,6 +86,8 @@ monobank = { version = "1", features = ["autoreport"] }
 
 - версії з pre-release-тегом або `0.0.0` (збірка з git);
 - debug-збірки (увімкнено `debug_assertions`, як у `cargo test` і `cargo run`);
+- процесу, який запустив cargo (задано `CARGO` або `CARGO_MANIFEST_DIR`), як
+  `cargo test --release` і `cargo run --release`;
 - клієнта з іншою базовою адресою (`base_url`, `allow_insecure_base_url`), як для
   мок-сервера;
 - клієнта, чий HTTP-клієнт налаштовує застосунок (`configure_reqwest_0_13`): там може

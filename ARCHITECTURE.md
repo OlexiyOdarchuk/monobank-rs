@@ -761,7 +761,8 @@ a known error format) and `new-field` (a key the model does not have).
   `https://monobank.ishawyha.dev/report/v1`, through the client's proxy; a failure is
   logged at `debug` only. Nothing is sent, and the warn says why, from a version that is
   not a plain release (a pre-release tag, or `0.0.0`, the workspace's version between
-  releases), a debug build, a client with an overridden base URL (a mock server) or one
+  releases), a debug build, a process cargo started (`CARGO` or `CARGO_MANIFEST_DIR`
+  set: `cargo test --release`), a client with an overridden base URL (a mock server) or one
   whose HTTP client the app adjusts (its proxy is unseen). Only the final application
   should turn it on: Cargo unifies features across the build.
 - Every part comes from a closed vocabulary: `src/report/vocabulary.json` (endpoints with
@@ -769,7 +770,10 @@ a known error format) and `new-field` (a key the model does not have).
   `edge/report/where.json` and `fields.json`, which the Worker uses; a test keeps them
   equal and another that every endpoint the API crates document is listed. Each API
   crate's `report_names_tests` walks every `Deserialize` model with an explorer
-  deserializer and checks each field name it asks for is in `fields.json`.
+  deserializer and checks each field name it asks for is in `fields.json`, and that
+  every top-level model deriving `Deserialize` is walked or left out with a reason (the
+  explorer's blind spots are listed in `report/names.rs`; it is behind the internal
+  `__report-names` feature that only the API crates' dev-dependencies turn on).
   `scripts/report-vocab.py` rebuilds them from the specs, Go's `json` tags and the crates.
 - Limits, written down: integers past 64 bits are read as `number`; a body over 256 KiB
   is reported without its shape; a model with `flatten` or an internally tagged enum shows

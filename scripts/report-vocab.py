@@ -49,8 +49,9 @@ for f in (root/"crates").glob("monobank-*/src/**/*.rs"):
             client=f.relative_to(root).parts[1].removeprefix('monobank-')
             routes.setdefault(method+" "+path,{"client":client,"statuses":[]})
 # Names a Rust model reads from its field's own name (no rename), which the scan above
-# does not see; each crate's `report_names_tests` lists any new one.
-fields.update(["closed", "pending"])
+# does not see; each crate's `report_names_tests` lists any new one. `tppMessages` is
+# read by a function-local struct (openbanking's `client_messages`) the tests cannot name.
+fields.update(["closed", "pending", "tppMessages"])
 fields=sorted(f for f in fields if re.fullmatch('[A-Za-z0-9_]+',f))
 where=sorted([*routes, *("webhook:"+name for name in ["statement","acquiring","installment","business"])])
 for file, obj in [("edge/report/where.json",where),("edge/report/fields.json",fields),("crates/monobank-core/src/report/vocabulary.json",dict(fields=fields,routes=routes))]:

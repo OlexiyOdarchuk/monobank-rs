@@ -143,6 +143,6 @@ digits), otherwise `?`. Nothing is sent until you submit the issue. Statuses tha
 With the `autoreport` feature the SDK sends the report by itself, in the background, through
 the client's proxy: the shape only, never a value (an unknown enum value as its class and
 length), once per behaviour, at most 20 an hour. Nothing is sent from a debug build, a
-pre-release or `0.0.0`, or a client with an overridden base URL or an adjusted HTTP client.
+process cargo started, a pre-release or `0.0.0`, or a client with an overridden base URL or an adjusted HTTP client.
 Turn the feature on in the final application only: Cargo unifies features across the build. What exactly goes
 out is in the README ([Undocumented behaviour reports](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/README.en.md#undocumented-behaviour-reports)).

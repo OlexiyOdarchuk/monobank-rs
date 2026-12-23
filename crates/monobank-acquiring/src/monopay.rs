@@ -91,7 +91,7 @@ pub(crate) struct ImportResult {
 }
 
 #[derive(Deserialize)]
-struct ResultBody<T> {
+pub(crate) struct ResultBody<T> {
     result: T,
 }
 

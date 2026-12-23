@@ -13,6 +13,9 @@ fn every_field_name_the_models_read_is_in_the_report_vocabulary() {
         };
     }
     check!(
+        // The wrappers, with a leaf inside: their own names are what is checked.
+        crate::common::ListBody<bool>,
+        crate::monopay::ResultBody<bool>,
         crate::invoice::CreatedInvoice,
         crate::invoice::PaymentInfo,
         crate::invoice::CancelOperation,
@@ -59,5 +62,25 @@ fn every_field_name_the_models_read_is_in_the_report_vocabulary() {
         outside.is_empty(),
         "add these to edge/report/fields.json and its crate copy \
          (scripts/report-vocab.py): {outside:#?}"
+    );
+}
+
+/// Every model at the top level that derives `Deserialize` is walked above, or left out
+/// there with its reason in a comment ("Not `path::Name`: ...").
+#[test]
+fn every_derived_model_is_walked_or_left_out_with_a_reason() {
+    let listed = include_str!("report_names_tests.rs");
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let missing: Vec<String> = monobank_core::report::__deserialize_models_in(&src)
+        .into_iter()
+        .filter(|name| {
+            ![",", "<", "`"]
+                .iter()
+                .any(|end| listed.contains(&format!("::{name}{end}")))
+        })
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "walk these in report_names_tests.rs, or say why not: {missing:#?}"
     );
 }

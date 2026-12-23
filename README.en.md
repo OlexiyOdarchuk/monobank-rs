@@ -85,6 +85,8 @@ your error. Nothing is sent, and the warn says why, from:
 
 - a version with a pre-release tag, or `0.0.0` (a build from git);
 - a debug build (`debug_assertions` on, as in `cargo test` and `cargo run`);
+- a process cargo started (`CARGO` or `CARGO_MANIFEST_DIR` set), as `cargo test --release`
+  and `cargo run --release`;
 - a client whose base URL is overridden (`base_url`, `allow_insecure_base_url`), as
   against a mock server;
 - a client whose HTTP client the app adjusts (`configure_reqwest_0_13`), as it may hold a

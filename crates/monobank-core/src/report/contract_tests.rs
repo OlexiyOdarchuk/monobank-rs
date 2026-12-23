@@ -465,18 +465,43 @@ fn release(mut report: Behaviour) -> Behaviour {
     report
 }
 
-/// The maintainer's decision of 2026-12-23: nothing is sent from a debug build or from
-/// a client whose base URL is overridden (tests and mock servers), besides the version
-/// rules; and, as a custom HTTP client may hold a proxy the SDK cannot see, nothing
-/// from one either.
+/// The maintainer's decisions of 2026-12-23: nothing is sent from a debug build, from a
+/// process cargo started (`cargo test --release`, `cargo run --release`: it sets
+/// `CARGO` and `CARGO_MANIFEST_DIR`), or from a client whose base URL is overridden
+/// (tests and mock servers), besides the version rules; and, as a custom HTTP client
+/// may hold a proxy the SDK cannot see, nothing from one either.
 #[cfg(feature = "autoreport")]
 #[test]
 fn reports_are_held_back_from_tests_and_builds_that_are_no_release() {
-    use super::send::held;
+    use super::send::{Build, held};
+    let shipped = Build {
+        debug: false,
+        under_cargo: false,
+    };
+    let debug = Build {
+        debug: true,
+        under_cargo: false,
+    };
+    let cargo = Build {
+        debug: false,
+        under_cargo: true,
+    };
     for (kind, report) in reports() {
         let mut report = release(report);
-        assert_eq!(held(&report, false), None, "{kind}");
-        assert_eq!(held(&report, true), Some("a debug build"), "{kind}");
+        assert_eq!(held(&report, shipped), None, "{kind}");
+        assert_eq!(held(&report, debug), Some("a debug build"), "{kind}");
+        assert_eq!(
+            held(&report, cargo),
+            Some("the process was started by cargo"),
+            "{kind}"
+        );
+        // A receiver with no client of its own, under `cargo test --release`.
+        report.via = Via::DIRECT;
+        assert_eq!(
+            held(&report, cargo),
+            Some("the process was started by cargo"),
+            "{kind}"
+        );
         for (options, why) in [
             (
                 &["retry", "base-url"][..],
@@ -492,19 +517,23 @@ fn reports_are_held_back_from_tests_and_builds_that_are_no_release() {
             ),
         ] {
             report.via = Via::of(options, None);
-            assert_eq!(held(&report, false), Some(why), "{kind} {options:?}");
+            assert_eq!(held(&report, shipped), Some(why), "{kind} {options:?}");
         }
         report.via = Via::of(&["proxy", "retry", "timeout"], None);
-        assert_eq!(held(&report, false), None, "{kind}");
+        assert_eq!(held(&report, shipped), None, "{kind}");
         for version in ["monobank-rs 0.0.0", "monobank-rs 1.0.0-rc.1"] {
             report.env.sdk = version.to_owned();
             assert_eq!(
-                held(&report, false),
+                held(&report, shipped),
                 Some("not a release version"),
                 "{kind}"
             );
             // The version decides first.
-            assert_eq!(held(&report, true), Some("not a release version"), "{kind}");
+            assert_eq!(
+                held(&report, debug),
+                Some("not a release version"),
+                "{kind}"
+            );
         }
     }
 }

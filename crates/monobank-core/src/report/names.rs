@@ -4,10 +4,26 @@
 //! The API crates' tests run it over their models and check each name against the
 //! vocabulary, so a name only Rust has (say `closed` of a jar) cannot make every report
 //! on that body fail validation unnoticed.
+//!
+//! What the explorer cannot see, so a name there is not checked:
+//! - `#[serde(flatten)]`: the struct is read as a map, so the flattened fields' names
+//!   are not offered as fields;
+//! - untagged and internally tagged enums: they buffer the input through
+//!   `deserialize_any` and match on content, so only a variant that takes a plain
+//!   candidate value is walked;
+//! - `#[serde(alias)]` and aliases of nested enum variants: serde lists only the main
+//!   name in `fields` and `variants`;
+//! - variants of an enum reached only on a pass the walk does not get to: it stops after
+//!   more than 16 passes in a row with nothing new (`quiet > 16`), or at 512 passes;
+//! - a hand-written `Deserialize` that reads a map by its own keys (`deserialize_map`):
+//!   its keys are data to the explorer, not names;
+//! - a leaf no candidate value gets through: listed as a gap, and the rest of its parent
+//!   is not walked.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::path::Path;
 
 use serde::de::{self, DeserializeOwned, DeserializeSeed, IntoDeserializer, Visitor};
 
@@ -26,6 +42,92 @@ pub fn __names_outside_vocabulary<T: DeserializeOwned>() -> Vec<String> {
         .into_iter()
         .map(|(owner, field)| format!("(not walked past {owner}.{field})"));
     outside.chain(gaps).collect()
+}
+
+/// The names of the types at the top level of the `.rs` files under `src` (tests left
+/// out) that derive `Deserialize`, so a crate's test can check each one is walked or
+/// left out with a reason. A function-local type is indented, so it is not listed.
+/// Internal to the SDK's crates, for their tests.
+#[doc(hidden)]
+#[must_use]
+pub fn __deserialize_models_in(src: &Path) -> Vec<String> {
+    let mut models = Vec::new();
+    let mut files = vec![src.to_path_buf()];
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&path) {
+                files.extend(entries.filter_map(|entry| entry.ok().map(|e| e.path())));
+            }
+            continue;
+        }
+        let is_source = path.extension().is_some_and(|e| e == "rs");
+        let is_test = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.contains("test"));
+        if !is_source || is_test {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let text = text.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
+        models.extend(derived_models(text));
+    }
+    models.sort();
+    models
+}
+
+fn derived_models(text: &str) -> Vec<String> {
+    let mut models = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if !line.starts_with("#[derive(") {
+            continue;
+        }
+        let mut derive = line.to_owned();
+        while !derive.contains(")]") {
+            let Some(next) = lines.next() else { break };
+            derive.push_str(next);
+        }
+        if !derive.contains("Deserialize") {
+            continue;
+        }
+        // Past the other attributes and doc comments, to the item.
+        let mut depth = 0_i32;
+        for line in lines.by_ref() {
+            let trimmed = line.trim_start();
+            if depth > 0 || trimmed.starts_with("#[") {
+                depth += bracket_balance(trimmed);
+                continue;
+            }
+            if trimmed.starts_with("//") || trimmed.is_empty() {
+                continue;
+            }
+            let item = trimmed
+                .trim_start_matches("pub(crate) ")
+                .trim_start_matches("pub ");
+            let name = item
+                .strip_prefix("struct ")
+                .or_else(|| item.strip_prefix("enum "))
+                .map(|rest| {
+                    rest.chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_')
+                        .collect::<String>()
+                });
+            models.extend(name);
+            break;
+        }
+    }
+    models
+}
+
+fn bracket_balance(line: &str) -> i32 {
+    line.chars().fold(0, |sum, c| match c {
+        '[' => sum + 1,
+        ']' => sum - 1,
+        _ => sum,
+    })
 }
 
 /// The deepest nesting walked: past it an option is `None` and an array or map empty,
@@ -594,6 +696,21 @@ mod tests {
             __names_outside_vocabulary::<Odd>(),
             ["notAFieldOfAnyModelXyz"]
         );
+    }
+
+    #[test]
+    fn top_level_derived_models_are_found_and_local_ones_left_out() {
+        let text = "#[derive(Debug, Deserialize)]\n\
+            #[serde(\n    rename_all = \"camelCase\"\n)]\n\
+            /// A page.\n\
+            pub struct Page {\n}\n\
+            #[derive(\n    Debug,\n    Clone,\n    serde::Deserialize,\n)]\n\
+            #[non_exhaustive]\n\
+            pub(crate) enum Kind {\n}\n\
+            #[derive(Serialize)]\nstruct Request {}\n\
+            #[derive(Deserialize)]\nstruct Wrapper<T> { data: T }\n\
+            fn f() {\n    #[derive(Deserialize)]\n    struct Local {}\n}\n";
+        assert_eq!(derived_models(text), ["Page", "Kind", "Wrapper"]);
     }
 
     #[test]

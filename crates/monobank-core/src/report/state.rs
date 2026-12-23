@@ -148,7 +148,7 @@ pub(crate) fn notice(report: &Behaviour) -> bool {
         Some(false) => false,
         Some(true) => {
             #[cfg(feature = "autoreport")]
-            let sending = super::send::held(report, cfg!(debug_assertions))
+            let sending = super::send::held(report, super::send::Build::current())
                 .map_or(super::payload::Sending::On, super::payload::Sending::Held);
             #[cfg(not(feature = "autoreport"))]
             let sending = super::payload::Sending::Off;

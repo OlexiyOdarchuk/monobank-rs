@@ -78,7 +78,9 @@ of `UnparsedEvent::report`) stays as it is: Go also keeps the released form of i
   sent (maintainer, 2026-12-23), and the warn says why, from: a version with a
   pre-release tag or `0.0.0`, the workspace's version between releases (a build from
   git, as Go's `(devel)`); a debug build (`debug_assertions`, so `cargo test` of an app
-  with the feature on sends nothing); a client whose base URL is overridden (`base-url`,
+  with the feature on sends nothing); a process cargo started (`CARGO` or
+  `CARGO_MANIFEST_DIR` set at runtime: `cargo test --release`, `cargo run --release`,
+  which also covers receivers with no client of their own); a client whose base URL is overridden (`base-url`,
   `insecure-base-url`: a mock server); a client whose HTTP client the app adjusts
   (`http-client`: its hook may hold a proxy the SDK cannot see). A webhook receiver
   sends through its client's proxy; the business receiver has no client and sends
