@@ -317,7 +317,10 @@ fn is_json_number(text: &str) -> bool {
 /// token endpoint issued that have not expired, or an error when they cannot be read.
 ///
 /// Implemented for `Option<Secret>`, `Vec<Secret>`, `[Secret; N]` and
-/// `Result<T, E>` of any of them, `E` any error. An error, or no token that is not
+/// `Result<T, E>` of any of them, `E` any error. Other collections and iterators
+/// (`HashSet<Secret>`, `vec::IntoIter<Secret>`, a `map` over your records) are not:
+/// end the closure with `.collect::<Vec<_>>()`. (One impl for every `IntoIterator`
+/// would overlap with the one for `Result`, which is an iterator too.) An error, or no token that is not
 /// blank, answers 503 ([`WebhookError::TokensUnavailable`]), so the bank delivers the
 /// event again once a token is known; a token that is not among them answers 401.
 pub trait ActiveTokens {
@@ -376,6 +379,7 @@ type TokenSource = Arc<dyn Fn() -> Result<Vec<Secret>, BoxError> + Send + Sync +
 ///
 /// | Check | Fails with | Status |
 /// |---|---|---|
+/// | (`into_router`, while it reads the body) The body arrived whole | [`WebhookError::IncompleteBody`] | 408 |
 /// | The body is at most [`max_body_bytes`](ReceiverBuilder::max_body_bytes) | [`WebhookError::TooLarge`] | 413 |
 /// | One `Authorization: Bearer <token>` header | [`WebhookError::Signature`] | 401 |
 /// | `active_tokens` gave a token that is not blank | [`WebhookError::TokensUnavailable`] | 503 |
@@ -388,7 +392,6 @@ type TokenSource = Arc<dyn Fn() -> Result<Vec<Secret>, BoxError> + Send + Sync +
 /// | No other delivery of the event is being processed ([`Deduper`]) | [`WebhookError::InProgress`] | 503 |
 /// | The deduper's store answers | [`WebhookError::Deduper`] | 503 |
 /// | Your handler (in `handle`) | [`WebhookError::Handler`] | 500 |
-/// | (`into_router`) The body arrived whole | [`WebhookError::IncompleteBody`] | 408 |
 ///
 /// `Content-Type` refuses nothing: one other than `application/json` is logged at
 /// `debug`, and the signature and the body decide. A signed body the SDK cannot read,

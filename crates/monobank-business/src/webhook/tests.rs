@@ -531,6 +531,23 @@ fn a_malformed_event_type_is_401() {
     }
 }
 
+// A well-formed type the SDK does not know becomes Unparsed only under a valid MAC.
+#[test]
+fn an_unknown_event_type_with_a_bad_mac_is_401() {
+    let r = receiver();
+    let kind = "payment.PRIVATE_1";
+    // Signed for another body.
+    let h = signed("{}", 1000, EVENT, kind);
+    let error = r.verify(&h, BODY.as_bytes(), 1000).unwrap_err();
+    assert!(matches!(error, WebhookError::Signature(_)), "{error:?}");
+    // Signed as a known type, sent as an unknown one.
+    let mut h = signed(BODY, 1000, EVENT, "payment.incoming");
+    h.insert("x-bank-event-type", kind.parse().unwrap());
+    let error = r.verify(&h, BODY.as_bytes(), 1000).unwrap_err();
+    assert!(matches!(error, WebhookError::Signature(_)), "{error:?}");
+    assert_eq!(error.status(), 401);
+}
+
 // The key is `<id>|<status>|<reverse>|<event type>` (maintainer's decision, 2026-12-23):
 // a redelivery repeats all four, while a reversal with the same id and status, or the
 // incoming leg of a transfer between the company's own accounts, is a new event.

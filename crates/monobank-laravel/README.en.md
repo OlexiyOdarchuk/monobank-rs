@@ -208,7 +208,8 @@ pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
 - Before acting on an acquiring webhook, match its `invoiceId`, amount, currency and
   `reference` to an invoice your app created.
 - The bank gets 200 (handled, or a repeat; on the personal and corp-api routes also a
-  signed body the SDK could not parse, which listeners get as `WebhookEvent::Unparsed`),
+  signed body the SDK could not parse, or on the corp-api route an event type it does not
+  know, which listeners get as `WebhookEvent::Unparsed`),
   401 (no signature, or not the bank's; corp-api: a token that is not among yours), 400
   (acquiring and installment: the body is not the API's event; any route: not JSON while
   sent as `application/json`), 413, 503 (on the corp-api route also: no token, a lookup of

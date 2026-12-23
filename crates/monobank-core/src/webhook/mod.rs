@@ -675,8 +675,9 @@ impl WebhookError {
 
     /// The level a receiver logs this rejection at. `debug` for what anyone who knows
     /// the URL can cause, where a flood at `warn` would bury everything else, and for
-    /// a shutdown; `warn` for a body the sender signed and for failures on your side;
-    /// `error` for a signature version the SDK does not know, which stops every
+    /// a shutdown; `warn` for a body the sender signed and for failures on your side,
+    /// even when anyone can trigger them, as with `TokensUnavailable` while the token
+    /// store is empty or down: whoever runs the service has to see that; `error` for a signature version the SDK does not know, which stops every
     /// delivery until the SDK is updated.
     #[doc(hidden)]
     #[must_use]

@@ -68,8 +68,10 @@ impl BusinessWebhookTokens {
     }
 
     /// As [`new`](Self::new), for a lookup that can fail (a database, a cache): its
-    /// error answers 503, so the bank delivers the event again. The error goes to the
-    /// receiver's `on_rejected`, never to the logs; keep tokens out of it.
+    /// error answers 503, so the bank delivers the event again. Laravel logs the 503
+    /// without the error itself (it may name the store's host or credentials); the
+    /// error reaches only the `on_rejected` hook of a `Receiver` the app registers
+    /// itself.
     pub fn try_new<T, E>(active: impl Fn() -> Result<T, E> + Send + Sync + 'static) -> Self
     where
         T: IntoIterator<Item = Secret>,

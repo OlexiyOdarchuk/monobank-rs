@@ -238,6 +238,34 @@ async fn a_failing_or_empty_token_store_is_503() {
     assert_eq!(runs.seen(), ["payment"]);
 }
 
+// #202 review (decision 2026-12-23, owner may overrule): a store's error may carry
+// connection details, so the 503 Laravel reports does not have it as a cause.
+#[laravel::test]
+async fn a_failing_token_store_stays_out_of_the_laravel_log() {
+    let capture = Capture::default();
+    let _guard = tracing::subscriber::set_default(capture.clone());
+    let runs = Runs::new(0);
+    let app = configured_with(&runs, || {
+        BusinessWebhookTokens::try_new(|| {
+            Err::<Vec<Secret>, _>(std::io::Error::other("tokens-db.internal:5432 refused"))
+        })
+    })
+    .create();
+
+    post(&app, signed(BODY), BODY).await.assert_status(503);
+    let lines = capture.lines.lock().unwrap().clone();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("no access token in force")),
+        "Laravel reports the 503: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("tokens-db.internal")),
+        "{lines:?}"
+    );
+}
+
 #[laravel::test]
 async fn a_failed_listener_answers_500_and_the_redelivery_runs_it_again() {
     let runs = Runs::new(1);

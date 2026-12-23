@@ -599,6 +599,15 @@ fn answer<P: std::error::Error + Send + Sync + 'static>(
         Ok(Err(error)) if error.status().is_client_error() => {
             Err(laravel::abort_with(error.status(), client_text(&error)))
         }
+        // The token store's error may name its host or credentials, and Laravel logs the
+        // whole cause chain: the report keeps the variant, the store's error stays with
+        // the receiver's `on_rejected`.
+        Ok(Err(monobank::webhook::WebhookError::TokensUnavailable(Some(_)))) => {
+            Err(laravel::Error::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                monobank::webhook::WebhookError::TokensUnavailable(None),
+            ))
+        }
         Ok(Err(error)) => Err(laravel::Error::new(error.status(), error)),
         Err(panic) => Err(laravel::Error::new(
             StatusCode::INTERNAL_SERVER_ERROR,
