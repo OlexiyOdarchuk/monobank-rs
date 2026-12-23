@@ -246,13 +246,16 @@ pub struct ReceiverInfo {
 }
 
 /// Destination in a status response.
+///
+/// The spec marks no field required, so each may be missing; the bank normally sends
+/// the type.
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct StatusReceiver {
-    /// Which identifier was used.
-    #[serde(rename = "type")]
-    pub receiver_type: ReceiverType,
+    /// Which identifier was used. The bank normally sends it.
+    #[serde(default, rename = "type")]
+    pub receiver_type: Option<ReceiverType>,
     /// Masked IBAN, card or phone.
     #[serde(default)]
     pub masked: Option<String>,
