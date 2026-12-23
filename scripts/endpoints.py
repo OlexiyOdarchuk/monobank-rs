@@ -4,7 +4,8 @@ Only a downloaded spec that still matches its pin in specs/checksums.json is che
 A changed or unreachable spec is reported by the spec drift workflow, and must not
 fail unrelated pull requests here. The acquiring portal routes are read from the
 pinned page names and from the spec the portal ships in its JavaScript
-(acquiring-portal.json, the newer acquiring spec).
+(acquiring-portal.json, the newer acquiring spec); the portal's monobank section
+(monobank-portal.json) is checked against personal.
 """
 
 import hashlib
@@ -27,7 +28,7 @@ SPEC_FILES = {
        ("personal", "corporate", "acquiring", "installment", "openbanking")},
 }
 # More specs of the same APIs: "<file>": "<api>".
-EXTRA_SPEC_FILES = {"acquiring-portal.json": "acquiring"}
+EXTRA_SPEC_FILES = {"acquiring-portal.json": "acquiring", "monobank-portal.json": "personal"}
 
 
 def paths(spec):

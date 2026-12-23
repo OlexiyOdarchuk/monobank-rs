@@ -115,6 +115,14 @@ class BundleSpecTest(unittest.TestCase):
         self.assertEqual(spec["info"]["version"], "v2412")
         self.assertEqual(spec["paths"][PATH]["post"]["x"], 5000)
 
+    def test_each_source_finds_its_own_spec_in_one_file(self):
+        # The portal ships the acquiring spec and the monobank section's in one file.
+        text = f"var n={SPEC_A},t={SPEC_M};"
+        for name, want in (("acquiring-portal", "v2412"), ("monobank-portal", "v2303")):
+            with self.subTest(name=name):
+                _, title, path = drift.SOURCES[name][1].split(":", 2)
+                self.assertEqual(drift.bundle_spec([text], title, path)["info"]["version"], want)
+
     def test_needs_both_the_title_and_the_path(self):
         other_path = SPEC_A.replace(PATH, "/api/other")
         other_title = SPEC_A.replace('"Acquiring"', '"Checkout"')
