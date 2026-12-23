@@ -46,6 +46,10 @@ agent's review adds to your own check; it does not replace it.
   the caller as `Unknown(..)`, not as a decode error at 3 a.m.
 - **Nothing private in logs.** Tokens, bodies, query strings, names and IBANs never reach
   `tracing`; logs end up in places with weaker access rules than the bank account.
+- **Tests before code for pure logic.** Parsers, validation, money and time rules are
+  functions: the same input always gives the same output. A test written after the code
+  tends to copy the code's own misreading of the spec and pass anyway, so the expected
+  values come from the spec, the docs or the maths first, then the code.
 - **Few dependencies.** Each one is code we trust with money and tokens. A dependency
   stays only if it is worth more than the lines it replaces (ARCHITECTURE.md lists why
   each is here).

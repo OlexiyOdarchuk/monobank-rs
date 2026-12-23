@@ -12,7 +12,7 @@ use serde::Serialize;
 use url::Url;
 
 use crate::client_info::{AccountId, ClientInfo};
-use crate::pages::{self, MAX_WINDOW_SECONDS, ROUTE};
+use crate::pages::{self, ROUTE, check_window};
 use crate::public::API_BASE_URL;
 use crate::statement::StatementItem;
 use crate::webhook::relay::Filter;
@@ -105,9 +105,14 @@ impl Client {
     /// [`IntervalLimiter::per_key`](crate::IntervalLimiter::per_key) it shares one
     /// interval with the other calls that have none.
     ///
+    /// A persistent HTTP 500 with `ibus.DealsDepo 500` can affect just one client.
+    /// Bank staff confirmed a bank-side incident in October 2026. Contact the bank
+    /// if it persists after retries. Webhooks may still arrive.
+    /// For HTTP 400 `VPN_BLOCKED`, see [`ApiError::is_vpn_blocked`](crate::ApiError::is_vpn_blocked).
+    ///
     /// # Errors
     ///
-    /// - [`Error::Api`]: HTTP 401 or 403 for a wrong or revoked token
+    /// - [`Error::Api`]: HTTP 401 or 403 for a wrong or revoked token or denied access
     ///   ([`is_unauthorized`](crate::ApiError::is_unauthorized),
     ///   [`is_forbidden`](crate::ApiError::is_forbidden)); HTTP 429 when called more
     ///   than once in 60 s ([`is_rate_limited`](crate::ApiError::is_rate_limited)). The
@@ -145,7 +150,12 @@ impl Client {
     /// `POST /personal/webhook` with `{"webHookUrl": url}`.
     /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Kliyentski-personalni-dani/paths/~1personal~1webhook/post).
     ///
-    /// Before it answers, the bank sends a `GET` to `url`, which must answer HTTP 200.
+    /// The spec requires a validation `GET` to `url` that answers HTTP 200.
+    /// Developers have reported HTTP 200 from registration even when the bank
+    /// neither checked nor saved the URL. After success, compare
+    /// [`ClientInfo::web_hook_url`] from [`client_info`](Self::client_info) with
+    /// the URL you sent, respecting the one-call-per-minute limit.
+    ///
     /// Then each event is a `POST` that must be answered with 200 within 5 s; the bank
     /// tries again after 60 and 600 s, and after the third failure turns the webhook
     /// off: call this again to turn it back on. Events of a managed client's accounts
@@ -163,7 +173,7 @@ impl Client {
     /// # Errors
     ///
     /// - [`Error::Api`]: the bank refused, for example because `url` did not answer
-    ///   its `GET` with 200; 401 or 403 for a wrong token; 429 when called too often.
+    ///   its `GET` with 200, 401 or 403 for denied access, 429 when called too often.
     /// - [`Error::InvalidRequest`]: `url` is not an absolute `https` URL as above
     ///   (nothing is sent); the token is empty or not a valid header.
     /// - [`Error::InsecureUrl`]: `url` is plain `http` to another machine (nothing is
@@ -226,7 +236,9 @@ impl Client {
     /// - `account`: an [`AccountId`] or a jar's id (`AccountId::from(jar_id)`), or
     ///   [`AccountId::default_account`] (`"0"`).
     /// - `from`, `to`: both included, in whole seconds (a fraction is dropped).
-    ///   `to = None` leaves `{to}` out, which the bank reads as now.
+    ///   `to = None` leaves `{to}` out, which the bank reads as now. The SDK checks
+    ///   the period against the local clock. If the clocks differ, the SDK or the
+    ///   bank may reject a period close to the limit that the other would accept.
     ///
     /// The bank answers at most 500 rows, newest first, and leaves older ones out
     /// without saying so (observed: the spec does not say). The bank allows one call
@@ -240,8 +252,9 @@ impl Client {
     ///
     /// - [`Error::InvalidRequest`]: `to` is not after `from`, or more than 2 682 000 s
     ///   after it (nothing is sent); the token is empty or not a valid header.
-    /// - [`Error::Api`]: 400 for an unknown account or a period the bank refuses; 401
-    ///   or 403 for a wrong token; 429 when called more than once in 60 s.
+    /// - [`Error::Api`]: 400 for an unknown account, a period the bank refuses or
+    ///   [`VPN_BLOCKED`](crate::ApiError::is_vpn_blocked), 401 or 403 for denied access,
+    ///   429 when called more than once in 60 s.
     /// - [`Error::Transport`]: no answer.
     /// - [`Error::Decode`]: the answer has another shape.
     /// - [`Error::ResponseTooLarge`]: the answer is past the size limit the SDK reads (a
@@ -273,6 +286,11 @@ impl Client {
         to: Option<Timestamp>,
     ) -> Result<Vec<StatementItem>> {
         let from = from.as_second();
+        check_window(
+            from,
+            to.map(Timestamp::as_second),
+            Timestamp::now().as_second(),
+        )?;
         let Some(to) = to else {
             let request = ApiRequest::get("/personal/statement/{account}/{from}")
                 .param("account", account.as_str())
@@ -280,17 +298,7 @@ impl Client {
                 .limiter_key(account.as_str());
             return Ok(self.transport.execute(request, &self.auth).await?.body);
         };
-        let to = to.as_second();
-        if to <= from {
-            return Err(invalid("the statement period must end after it starts"));
-        }
-        if to.saturating_sub(from) > MAX_WINDOW_SECONDS {
-            return Err(invalid(
-                "a statement call covers at most 2682000 s (31 days and 1 hour); \
-                 use statement_stream for longer periods",
-            ));
-        }
-        self.statement_window(account, from, to).await
+        self.statement_window(account, from, to.as_second()).await
     }
 
     /// One call for `[from, to]` in Unix seconds, `from < to`, within the bank's limit.
@@ -343,6 +351,9 @@ impl Client {
     /// - [`Error::ResponseTooLarge`]: an answer is past the size limit the SDK reads (a
     ///   proxy or a wrong base URL, not the bank).
     /// - The errors of [`statement`](Self::statement), from any of its calls.
+    ///
+    /// A runnable program that writes a statement to CSV with this stream:
+    /// [`examples/statement_csv.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/statement_csv.rs).
     ///
     /// # Examples
     ///

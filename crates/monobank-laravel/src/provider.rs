@@ -9,14 +9,18 @@ use crate::config::MonobankConfig;
     feature = "personal",
     feature = "acquiring",
     feature = "business",
-    feature = "installment"
+    feature = "installment",
+    feature = "corporate",
+    feature = "openbanking"
 ))]
 use crate::config::usable;
 #[cfg(any(
     feature = "personal",
     feature = "acquiring",
     feature = "business",
-    feature = "installment"
+    feature = "installment",
+    feature = "corporate",
+    feature = "openbanking"
 ))]
 use std::future::ready;
 
@@ -54,6 +58,13 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// | `acquiring` | `monobank::acquiring::Client` built with `Mode::Test` | `MONOBANK_ACQUIRING_TEST_TOKEN` is set |
 /// | `business` | `monobank::business::Client` | `MONOBANK_BUSINESS_TOKEN` is set |
 /// | `installment` | `monobank::installment::Client` (production) | `MONOBANK_INSTALLMENT_STORE_ID` and `MONOBANK_INSTALLMENT_SECRET` are set |
+/// | `corporate` | `monobank::corporate::Client` | `MONOBANK_CORPORATE_KEY_FILE` is set |
+/// | `openbanking` | `monobank::openbanking::Client` | `MONOBANK_OPENBANKING_CERT_FILE` and `MONOBANK_OPENBANKING_KEY_FILE` are set (`MONOBANK_OPENBANKING_ENVIRONMENT`, `production` or `stage`, and `MONOBANK_OPENBANKING_ROOT_CERT_FILE` are optional) |
+///
+/// The corporate key and the Open Banking certificate and key are files: the variables
+/// hold paths. The boot reads them (no call to the bank), so a file that is missing,
+/// unreadable or not a usable key or certificate stops the start, with a message that
+/// names the variable and the path and never the file's content.
 ///
 /// The two acquiring variables give the same type, `monobank::acquiring::Client`; the
 /// test one declares [`Mode::Test`](monobank::acquiring::Mode::Test), so the client
@@ -69,15 +80,16 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// The app does not start (its `boot` fails, with no call to the bank) when a variable of
 /// a compiled-in API is set but blank, only one of the installment pair is set,
 /// `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`, both
-/// `MONOBANK_ACQUIRING_TOKEN` and `MONOBANK_ACQUIRING_TEST_TOKEN` are set, or a webhook
-/// path secret is set but not at least 32 characters of `A-Z a-z 0-9 - _` (or is missing
-/// while its route is mounted; see [`webhook`](crate::webhook#the-path-secret)). The
-/// message names the variable and never its value. A variable set while its API's
-/// feature is off is not an error: the boot logs a warning that names the variable and
-/// the feature. So does `MONOBANK_ACQUIRING_TEST_TOKEN` set while `APP_ENV` is
-/// `production` (the default): the app starts, because the variable may be there on
-/// purpose (a staging copy that kept the name), but invoices made with a test token take
-/// no money.
+/// `MONOBANK_ACQUIRING_TOKEN` and `MONOBANK_ACQUIRING_TEST_TOKEN` are set, the Open Banking
+/// certificate or its key is set without the other, `MONOBANK_OPENBANKING_ENVIRONMENT` is
+/// neither `production` nor `stage`, or a webhook path secret is set but not at least 32
+/// characters of `A-Z a-z 0-9 - _` (or is missing while its route is mounted; see
+/// [`webhook`](crate::webhook#the-path-secret)). The message names the variable and never
+/// its value. A variable set while its API's feature is off is not an error: the boot logs
+/// a warning that names the variable and the feature. So does
+/// `MONOBANK_ACQUIRING_TEST_TOKEN` set while `APP_ENV` is `production` (the default): the
+/// app starts, because the variable may be there on purpose (a staging copy that kept the
+/// name), but invoices made with a test token take no money.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MonobankServiceProvider;
 
@@ -93,7 +105,9 @@ impl ServiceProvider for MonobankServiceProvider {
             feature = "personal",
             feature = "acquiring",
             feature = "business",
-            feature = "installment"
+            feature = "installment",
+            feature = "corporate",
+            feature = "openbanking"
         ))]
         if let Some(config) = app.config().get::<MonobankConfig>().cloned() {
             register_clients(app, &config);
@@ -102,6 +116,10 @@ impl ServiceProvider for MonobankServiceProvider {
         register_receivers(app);
         #[cfg(any(feature = "personal", feature = "acquiring"))]
         register_path_secrets(app);
+        // Added by name, not found by `app.discover`: discovery rests on linker sections,
+        // and a linker may drop the object file of a command nothing refers to.
+        #[cfg(feature = "personal")]
+        app.commands().add::<crate::command::WebhookCommand>();
     }
 
     async fn boot(&self, app: &Container) -> laravel::Result<()> {
@@ -125,6 +143,7 @@ impl ServiceProvider for MonobankServiceProvider {
                      cabinet, or set APP_ENV to another environment"
                 );
             }
+            check_files(app, config).await?;
         }
         check_webhooks(app).await
     }
@@ -134,7 +153,9 @@ impl ServiceProvider for MonobankServiceProvider {
     feature = "personal",
     feature = "acquiring",
     feature = "business",
-    feature = "installment"
+    feature = "installment",
+    feature = "corporate",
+    feature = "openbanking"
 ))]
 fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
     // The config is final before `register`, so the values are copied into the
@@ -172,6 +193,52 @@ fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
         });
     }
 
+    // The files are read when the client is first asked for, which the boot does for
+    // each one that is set, so a wrong file stops the start (`check_files`). A relative
+    // path is relative to the app's base path, as laravel-rust reads its own files, and
+    // not to the directory the process happens to run in; an absolute one stays as it is.
+    #[cfg(any(feature = "corporate", feature = "openbanking"))]
+    let base = app.config().app.base_path.clone();
+    #[cfg(feature = "corporate")]
+    if let Some(path) = config
+        .corporate_key_file
+        .as_deref()
+        .filter(|path| usable(Some(path)))
+        .map(|path| base.join(path))
+    {
+        app.singleton(move |_: Container| {
+            ready(crate::files::corporate_client(&path).map_err(laravel::Error::msg))
+        });
+    }
+
+    #[cfg(feature = "openbanking")]
+    if let (Some(cert), Some(key)) = (
+        config
+            .openbanking_cert_file
+            .as_deref()
+            .filter(|path| usable(Some(path)))
+            .map(|path| base.join(path)),
+        config
+            .openbanking_key_file
+            .as_deref()
+            .filter(|path| usable(Some(path)))
+            .map(|path| base.join(path)),
+    ) {
+        let files = crate::files::OpenBankingFiles {
+            cert,
+            key,
+            environment: config.openbanking_environment.clone(),
+            root: config
+                .openbanking_root_cert_file
+                .as_deref()
+                .filter(|path| usable(Some(path)))
+                .map(|path| base.join(path)),
+        };
+        app.singleton(move |_: Container| {
+            ready(crate::files::openbanking_client(&files).map_err(laravel::Error::msg))
+        });
+    }
+
     #[cfg(feature = "installment")]
     if let (Some(store_id), Some(secret)) = (
         config
@@ -187,6 +254,32 @@ fn register_clients(app: &mut Registrar, config: &MonobankConfig) {
             )))
         });
     }
+}
+
+/// Resolves each client that is made from files. Resolving runs its factory, which reads
+/// the files, and the container keeps the client, so the files are read once. A file that
+/// is missing or not a usable key or certificate then stops the start.
+///
+/// A client of the same type that the app registers in `with_services` replaces ours:
+/// the app's factory is the one that runs, our files are not read, and a wrong path in
+/// `.env` goes unnoticed. That is the app's choice, as the variable is unused then.
+#[cfg_attr(
+    not(any(feature = "corporate", feature = "openbanking")),
+    expect(clippy::unused_async, reason = "awaits only with these APIs")
+)]
+async fn check_files(app: &Container, config: &MonobankConfig) -> laravel::Result<()> {
+    #[cfg(feature = "corporate")]
+    if usable(config.corporate_key_file.as_deref()) {
+        app.resolve::<monobank::corporate::Client>().await?;
+    }
+    #[cfg(feature = "openbanking")]
+    if usable(config.openbanking_cert_file.as_deref())
+        && usable(config.openbanking_key_file.as_deref())
+    {
+        app.resolve::<monobank::openbanking::Client>().await?;
+    }
+    let _ = (app, config);
+    Ok(())
 }
 
 /// The receivers, whenever their feature is on. Acquiring and installment build theirs
@@ -314,7 +407,7 @@ async fn check_webhooks(app: &Container) -> laravel::Result<()> {
 }
 
 #[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
-fn mounted<H, T>(handler: H) -> bool
+pub(crate) fn mounted<H, T>(handler: H) -> bool
 where
     H: laravel::routing::RouteHandler<T>,
 {

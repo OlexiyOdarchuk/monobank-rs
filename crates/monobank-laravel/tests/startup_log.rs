@@ -13,67 +13,10 @@
 
 mod support;
 
-use std::fmt::{self, Write as _};
-use std::sync::{Arc, Mutex};
-
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
 use monobank_laravel::MonobankServiceProvider;
-use support::VARIABLES;
-use tracing::field::{Field, Visit};
-use tracing::span::{Attributes, Id, Record};
-use tracing::{Event, Level, Metadata, Subscriber};
-
-/// Keeps every event as a line of text: its level and its fields.
-#[derive(Clone, Default)]
-struct Capture {
-    lines: Arc<Mutex<Vec<String>>>,
-}
-
-struct Line(String);
-
-impl Visit for Line {
-    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        let _ = write!(self.0, " {}={:?}", field.name(), value);
-    }
-}
-
-impl Subscriber for Capture {
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn new_span(&self, _: &Attributes<'_>) -> Id {
-        Id::from_u64(1)
-    }
-
-    fn record(&self, _: &Id, _: &Record<'_>) {}
-
-    fn record_follows_from(&self, _: &Id, _: &Id) {}
-
-    fn event(&self, event: &Event<'_>) {
-        let mut line = Line(format!("{}:", event.metadata().level()));
-        event.record(&mut line);
-        self.lines.lock().unwrap().push(line.0);
-    }
-
-    fn enter(&self, _: &Id) {}
-
-    fn exit(&self, _: &Id) {}
-}
-
-impl Capture {
-    fn warnings(&self) -> Vec<String> {
-        let warn = format!("{}:", Level::WARN);
-        self.lines
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|line| line.starts_with(&warn))
-            .cloned()
-            .collect()
-    }
-}
+use support::{Capture, VARIABLES};
 
 /// A test app with the test token and no other `MONOBANK_*` variable; `APP_ENV` is
 /// whatever the test sets.

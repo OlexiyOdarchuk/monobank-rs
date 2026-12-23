@@ -39,9 +39,17 @@
 //! [`accounts`](ReceiverBuilder::accounts) hands your handler only the accounts and
 //! jars you name; the others are answered 200 and set aside. An app that acts on money
 //! arriving also matches the amount and comment to its own order, and deduplicates
-//! (the receiver's deduper drops the bank's redeliveries). Cards others shared with you
-//! and auxiliary jars send events under ids that client-info does not list: add them to
-//! `accounts` if you need them.
+//! (the receiver's deduper drops the bank's redeliveries).
+//!
+//! Bank staff confirmed that shared cards can send events for accounts missing from
+//! `client_info()`. Without [`accounts`](ReceiverBuilder::accounts), the handler
+//! receives these. If you filter with it, include the ids explicitly. For forwarding, add
+//! [`relay_accounts`](ReceiverBuilder::relay_accounts) and check each target's filter.
+//!
+//! Developers report that auxiliary jars can have an empty `sendId` and answer
+//! `400 invalid 'account'` for statements while still sending events. Treat events
+//! as new transactions only. Later comments, notes, tags and hold settlement have
+//! not produced updates. Where statements are available, read them for final amounts.
 //!
 //! The receiver takes the request's [`HeaderMap`] and its body as bytes, which every
 //! framework gives, and returns [`WebhookError`], whose
@@ -137,15 +145,41 @@
 //!
 //! # Laravel for Rust
 //!
-//! [Laravel for Rust](https://laravel.com/rust/docs) runs on axum 0.8, http 1 and tokio
-//! 1, as the SDK does. Register the receiver once (`app.instance(Receiver::new())` in
-//! `src/app.rs`), route the URL in a route file without the `web` group (no session,
-//! no CSRF check), and give the receiver `request.headers()` and `request.content()`,
-//! the body as sent. With the `axum` feature `WebhookError` is a response.
+//! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.4.0)
+//! runs on axum 0.8, http 1 and tokio 1, as the SDK does. Four things differ from a
+//! plain axum handler:
+//!
+//! - **The handler returns `laravel::Result<StatusCode>`.** Laravel has its own
+//!   `IntoResponse`, which covers a fixed list of axum types, so `Result<_,
+//!   WebhookError>` is not a valid return type (the `axum` feature's `IntoResponse` is
+//!   axum's). Map a 4xx (a forged or
+//!   malformed delivery) with `laravel::abort_with` and a fixed text, as Laravel shows a
+//!   client error's message to the sender; Laravel does not report it. Map a 5xx (key
+//!   unavailable, handler failed) with `laravel::Error::new(error.status(), error)`, which
+//!   is reported as a failure.
+//! - **`request.content()` is an `Option`**, `None` for a multipart body, which the bank
+//!   never sends: read the body, as sent, with `request.content().or_abort(400)?`.
+//! - **Run the receiver in `laravel::task::spawn`**, not `tokio::spawn`, which loses the
+//!   app's context (`resolve`, `event::dispatch`, logging). Register the receiver once,
+//!   in `with_services` in `src/app.rs` (`app.instance(receiver)`), and take it in the
+//!   handler as `Inject<Receiver>`. Shutdown does not wait for such a task by itself: it
+//!   is waited for only while the handler is awaiting it.
+//! - **Mount the route where the bank is not turned away.** A route file without a
+//!   group (`routing.routes(..)`: no session, no CSRF check, none of the app's own
+//!   `api` middleware) is the best place; `routes/api.rs` works too (its routes are under
+//!   `/api`, with the `api` middleware). In the `web` group the CSRF check answers the
+//!   bank 403 (`TokenMismatch`, since `laravel-rust` 0.3.0), unless the route has
+//!   `.without_middleware::<PreventRequestForgery>()`.
+//!
+//! The sample below sets no body limit of its own; `monobank-laravel` puts 1 MiB on each
+//! route (`LimitBody::bytes(monobank::webhook::DEFAULT_MAX_BODY_BYTES)`), and a
+//! hand-mounted route should too.
 //!
 //! The `monobank-laravel` package does all of this: its `webhook::personal_routes`
 //! mounts the receiver at the secret path from `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`.
-//! By hand, not compiled here (it needs the `laravel` crate):
+//! By hand, not compiled here (it needs the `laravel` crate; `monobank-laravel`'s
+//! `tests/manual_pattern.rs` compiles and runs the same pattern, in each of the places
+//! above, against `laravel-rust` 0.4.0):
 //!
 //! ```ignore
 //! // src/routes/webhooks.rs, registered with `routing.routes(routes::webhooks::routes)`
@@ -164,16 +198,13 @@
 //!     route.post(&path, monobank);
 //! }
 //!
-//! async fn monobank(
-//!     receiver: Inject<Receiver>,
-//!     request: Request,
-//! ) -> Result<StatusCode, WebhookError> {
+//! async fn monobank(receiver: Inject<Receiver>, request: Request) -> laravel::Result<StatusCode> {
 //!     let receiver = Receiver::clone(&receiver);
 //!     let headers = request.headers().clone();
-//!     let body = request.content().unwrap_or_default().to_vec();
+//!     let body = request.content().or_abort(400)?.clone();
 //!     // A task of its own: it finishes even if the bank hangs up and the request is
 //!     // dropped.
-//!     tokio::spawn(async move {
+//!     laravel::task::spawn(async move {
 //!         receiver
 //!             .handle(&headers, &body, |event| async move {
 //!                 if let WebhookEvent::StatementItem(event) = event {
@@ -184,7 +215,15 @@
 //!             .await
 //!     })
 //!     .await
-//!     .map_err(WebhookError::handler)??;
+//!     .map_err(WebhookError::handler)?
+//!     .map_err(|error| {
+//!         // Laravel shows a client error's message to the sender: a fixed text.
+//!         if error.status().is_client_error() {
+//!             laravel::abort_with(error.status(), "invalid request")
+//!         } else {
+//!             laravel::Error::new(error.status(), error)
+//!         }
+//!     })?;
 //!     Ok(StatusCode::OK)
 //! }
 //! ```

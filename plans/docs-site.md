@@ -107,7 +107,9 @@ compiles and, where it needs no bank, runs:
 - **Endpoint map**: Rust's side comes from the `#[doc(alias = "<wire path>")]` every API
   call already carries (rustdoc JSON, nightly, or a small source scan); Go's side from
   its own marker. A script writes one JSON file per repository; each site reads both, so
-  both maps show both languages. A missing entry in either is a CI warning.
+  both maps show both languages. A missing entry in either is a CI warning. The Rust
+  file is published with the site at
+  <https://monobank.ishawyha.dev/rust/endpoints-rust.json>.
 - **llms.txt**: `llms.txt`, `llms-full.txt` and `llms-small.txt` built from the English pages
   of the site (`site/scripts/build-llms.mjs`), so assistants read the guides as text.
   Replaces the hand-written `llms.txt` in #15.

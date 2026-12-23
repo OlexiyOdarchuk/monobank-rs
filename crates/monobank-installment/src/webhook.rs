@@ -93,11 +93,84 @@
 //!
 //! # Laravel for Rust
 //!
+//! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.4.0)
+//! runs on axum 0.8, http 1 and tokio 1, as the SDK does. Four things differ from a
+//! plain axum handler:
+//!
+//! - **The handler returns `laravel::Result<StatusCode>`.** Laravel has its own
+//!   `IntoResponse`, which covers a fixed list of axum types, so `Result<_,
+//!   WebhookError>` is not a valid return type (the `axum` feature's `IntoResponse` is
+//!   axum's). Map a 4xx (a forged or
+//!   malformed delivery) with `laravel::abort_with` and a fixed text, as Laravel shows a
+//!   client error's message to the sender; Laravel does not report it. Map a 5xx (key
+//!   unavailable, handler failed) with `laravel::Error::new(error.status(), error)`, which
+//!   is reported as a failure.
+//! - **`request.content()` is an `Option`**, `None` for a multipart body, which the bank
+//!   never sends: read the body, as sent, with `request.content().or_abort(400)?`.
+//! - **Run the receiver in `laravel::task::spawn`**, not `tokio::spawn`, which loses the
+//!   app's context (`resolve`, `event::dispatch`, logging). Register the receiver once,
+//!   in `with_services` in `src/app.rs` (`app.instance(receiver)`), and take it in the
+//!   handler as `Inject<Receiver>`. Shutdown does not wait for such a task by itself: it
+//!   is waited for only while the handler is awaiting it.
+//! - **Mount the route where the bank is not turned away.** A route file without a
+//!   group (`routing.routes(..)`: no session, no CSRF check, none of the app's own
+//!   `api` middleware) is the best place; `routes/api.rs` works too (its routes are under
+//!   `/api`, with the `api` middleware). In the `web` group the CSRF check answers the
+//!   bank 403 (`TokenMismatch`, since `laravel-rust` 0.3.0), unless the route has
+//!   `.without_middleware::<PreventRequestForgery>()`.
+//!
+//! The sample below sets no body limit of its own; `monobank-laravel` puts 1 MiB on each
+//! route (`LimitBody::bytes(monobank::webhook::DEFAULT_MAX_BODY_BYTES)`), and a
+//! hand-mounted route should too.
+//!
 //! The `monobank-laravel` package does all of this: its `webhook::installment_routes`
 //! mounts `POST /webhooks/monobank/installment`, builds a [`Receiver`] from the store's
 //! client (exported there as `InstallmentReceiver`) and dispatches an
-//! `InstallmentCallback` event for each new state. By hand, give the receiver
-//! `request.headers()` and `request.content()`, the body as sent, in a task of its own.
+//! `InstallmentCallback` event for each new state. By hand, not compiled here (it needs
+//! the `laravel` crate; `monobank-laravel`'s `tests/manual_pattern.rs` compiles and runs
+//! the same pattern, in each of the places above, against `laravel-rust` 0.4.0):
+//!
+//! ```ignore
+//! // src/routes/webhooks.rs, registered with `routing.routes(routes::webhooks::routes)`
+//! use laravel::http::StatusCode;
+//! use laravel::prelude::*;
+//! use monobank_installment::OrderState;
+//! use monobank_installment::webhook::{Receiver, WebhookError};
+//!
+//! pub fn routes(route: &mut Router) {
+//!     // No secret segment: the store's own secret signs the callback.
+//!     route.post("/webhooks/monobank/installment", monobank);
+//! }
+//!
+//! async fn monobank(receiver: Inject<Receiver>, request: Request) -> laravel::Result<StatusCode> {
+//!     let receiver = Receiver::clone(&receiver);
+//!     let headers = request.headers().clone();
+//!     let body = request.content().or_abort(400)?.clone();
+//!     // A task of its own: it finishes even if the bank hangs up and the request is
+//!     // dropped.
+//!     laravel::task::spawn(async move {
+//!         receiver
+//!             .handle(&headers, &body, |state| async move {
+//!                 if state.state == OrderState::Fail {
+//!                     tracing::info!(order = %state.order_id, "monobank: order failed");
+//!                 }
+//!                 Ok::<_, std::convert::Infallible>(())
+//!             })
+//!             .await
+//!     })
+//!     .await
+//!     .map_err(WebhookError::handler)?
+//!     .map_err(|error| {
+//!         // Laravel shows a client error's message to the sender: a fixed text.
+//!         if error.status().is_client_error() {
+//!             laravel::abort_with(error.status(), "invalid request")
+//!         } else {
+//!             laravel::Error::new(error.status(), error)
+//!         }
+//!     })?;
+//!     Ok(StatusCode::OK)
+//! }
+//! ```
 //!
 //! # Other frameworks, and your own receiver
 //!
@@ -108,12 +181,12 @@
 //! [`parse_callback`] reads the body; the deduper and the errors are re-exported here.
 
 use std::fmt;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Duration;
 
 use monobank_core::Result;
 use monobank_core::webhook::{check_lease, claim, handle_with};
+use tracing::Level;
 
 use crate::client::Client;
 use crate::order::OrderStateInfo;
@@ -443,36 +516,26 @@ impl Receiver {
     /// Logs a failure by its variant and status, and gives it to the `on_rejected`
     /// hook. Never the error's text: a handler's or a deduper's error may quote data.
     fn rejected(&self, error: &WebhookError) {
-        let status = error.status().as_u16();
-        match error {
-            // What anyone who knows the URL can cause: a flood of them at `warn` would
-            // bury everything else in the log.
-            WebhookError::Signature(_)
-            | WebhookError::TooLarge { .. }
-            | WebhookError::InProgress => {
-                tracing::debug!(
-                    variant = variant(error),
-                    status,
-                    "monobank: an installment callback was rejected"
-                );
-            }
-            _ => tracing::warn!(
-                variant = variant(error),
+        let (variant, status) = (error.log_name(), error.status().as_u16());
+        if error.log_level() == Level::WARN {
+            tracing::warn!(
+                variant,
                 status,
                 "monobank: an installment callback was rejected"
-            ),
+            );
+        } else {
+            tracing::debug!(
+                variant,
+                status,
+                "monobank: an installment callback was rejected"
+            );
         }
-        if let Some(hook) = &self.inner.on_rejected {
-            // A panicking hook must not change the answer: uncaught, it would turn a
-            // 401 into a dropped connection, and in `into_router` come back as a
-            // handler failure that calls the hook a second time.
-            if catch_unwind(AssertUnwindSafe(|| hook(error))).is_err() {
-                tracing::warn!(
-                    variant = variant(error),
-                    status,
-                    "monobank: the on_rejected hook panicked; the answer is unchanged"
-                );
-            }
+        if !error.notify(self.inner.on_rejected.as_deref()) {
+            tracing::warn!(
+                variant,
+                status,
+                "monobank: the on_rejected hook panicked; the answer is unchanged"
+            );
         }
     }
 
@@ -485,21 +548,6 @@ impl Receiver {
         self.inner
             .client
             .receive_callback_within(headers, body, self.inner.max_body)
-    }
-}
-
-/// The name of `error`'s variant, for the log.
-fn variant(error: &WebhookError) -> &'static str {
-    match error {
-        WebhookError::Signature(_) => "Signature",
-        WebhookError::InvalidBody(_) => "InvalidBody",
-        WebhookError::TooLarge { .. } => "TooLarge",
-        WebhookError::KeyUnavailable(_) => "KeyUnavailable",
-        WebhookError::InProgress => "InProgress",
-        WebhookError::Deduper(_) => "Deduper",
-        WebhookError::ShuttingDown => "ShuttingDown",
-        WebhookError::Handler(_) => "Handler",
-        _ => "other",
     }
 }
 

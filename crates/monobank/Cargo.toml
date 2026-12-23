@@ -57,6 +57,8 @@ required-features = ["personal"]
 [[example]]
 name = "rates"
 required-features = ["personal"]
+# Its argument parsing has tests: `cargo test` runs them.
+test = true
 
 [[example]]
 name = "jar_progress"
@@ -71,6 +73,12 @@ name = "statements"
 required-features = ["personal"]
 
 [[example]]
+name = "statement_csv"
+required-features = ["personal"]
+# Its CSV writing has tests: `cargo test` runs them.
+test = true
+
+[[example]]
 name = "jar_payments"
 required-features = ["personal"]
 # Its order logic has tests: `cargo test` runs them.
@@ -83,6 +91,12 @@ required-features = ["personal"]
 [[example]]
 name = "webhook_relay"
 required-features = ["personal"]
+
+[[example]]
+name = "acquiring_axum"
+required-features = ["acquiring", "axum"]
+# Its checks of the webhook and the settings have tests: `cargo test` runs them.
+test = true
 
 [[example]]
 name = "acquiring_split_live"

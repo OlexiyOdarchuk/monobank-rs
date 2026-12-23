@@ -10,6 +10,7 @@
 //! Linux and Windows refuse a connect to it, but macOS drops the segment, so the connect
 //! hangs until the connect timeout and the test would no longer check a refusal.
 
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -38,7 +39,7 @@ struct ClientInfo {
 }
 
 #[tokio::test]
-async fn transport_errors_are_retried_only_when_safe() {
+async fn refused_connections_are_retried_for_every_method() {
     // A port nothing listens on: bind, note the port, close.
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -76,20 +77,65 @@ async fn transport_errors_are_retried_only_when_safe() {
         assert!(!text.contains("secret"), "{text}");
     }
 
-    let auth = CountingAuth::default();
-    let err = t
-        .execute::<ClientInfo>(ApiRequest::post("/x"), &auth)
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::Transport(_)));
-    assert_eq!(auth.0.load(Ordering::SeqCst), 1);
+    for (method, request) in [
+        ("POST", ApiRequest::post("/x")),
+        ("DELETE", ApiRequest::delete("/x")),
+    ] {
+        // A fresh port for each case: the previous server may still be closing.
+        let addr = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let t = Transport::builder("https://api.monobank.ua")
+            .base_url(format!("http://{addr}"))
+            .retry(
+                RetryPolicy::default()
+                    .max_attempts(2)
+                    .base_delay(Duration::ZERO),
+            )
+            .build()
+            .unwrap();
+        let auth = StartOnRetry {
+            addr,
+            attempts: AtomicUsize::new(0),
+        };
+        let answer = t.execute::<ClientInfo>(request, &auth).await.unwrap();
+        assert_eq!(answer.body.name, method);
+        assert_eq!(auth.attempts.load(Ordering::SeqCst), 2);
+    }
+}
 
-    // A DELETE may have been applied before the connection broke.
-    let auth = CountingAuth::default();
-    let err = t
-        .execute::<ClientInfo>(ApiRequest::delete("/x"), &auth)
-        .await
-        .unwrap_err();
-    assert!(matches!(err, Error::Transport(_)));
-    assert_eq!(auth.0.load(Ordering::SeqCst), 1);
+// Binding during the second authorization guarantees that the first connect
+// fails and the second has a listener, independent of scheduling and jitter.
+struct StartOnRetry {
+    addr: std::net::SocketAddr,
+    attempts: AtomicUsize,
+}
+
+impl Authorizer for StartOnRetry {
+    #[allow(clippy::unwrap_used, reason = "only the test starts this local server")]
+    fn authorize(&self, _: &mut SignableRequest<'_>) -> monobank_core::Result<()> {
+        if self.attempts.fetch_add(1, Ordering::SeqCst) == 1 {
+            let listener = TcpListener::bind(self.addr).unwrap();
+            std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut head = BufReader::new(&socket).lines().map(Result::unwrap);
+                let line = head.next().unwrap();
+                let method = line.split_whitespace().next().unwrap();
+                for header in head {
+                    if header.is_empty() {
+                        break;
+                    }
+                }
+                let body = serde_json::json!({"name":method}).to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            });
+        }
+        Ok(())
+    }
 }

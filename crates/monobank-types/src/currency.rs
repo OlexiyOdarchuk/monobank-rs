@@ -151,6 +151,57 @@ impl Currency {
             .map_or(DEFAULT_DECIMALS, |entry| entry.decimals)
     }
 
+    /// The sign people write for the currency in a price (`"₴"` for the hryvnia), or `None`
+    /// when this version of the SDK has no symbol for it.
+    ///
+    /// Only the common currencies have one: the hryvnia `₴`, the dollar `$`, the euro `€`,
+    /// the pound `£`, the zloty `zł`, the Swiss franc `CHF`, the yen `¥` and the Czech
+    /// koruna `Kč`. Every other code, in the ISO table or not, gives `None`: write its
+    /// [`alpha3`](Self::alpha3) code, which is never ambiguous.
+    ///
+    /// A symbol can be shared (`$` is also the Canadian and Australian dollar, `¥` the
+    /// yuan), so `$` here means the US dollar only, `¥` the yen only, and the yuan has
+    /// none. This is why [`Money`](crate::Money)'s `Display` is not changed: it writes the
+    /// number and the alpha-3 code (`125.50 UAH`), which says which currency it is. Use the
+    /// symbol where a person reads one currency (a price list in hryvnias), not where
+    /// amounts of several currencies meet.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use monobank_types::{Currency, Money};
+    ///
+    /// assert_eq!(Currency::UAH.symbol(), Some("₴"));
+    /// assert_eq!(Currency::USD.symbol(), Some("$"));
+    /// assert_eq!(Currency::BHD.symbol(), None); // write "BHD"
+    ///
+    /// // `Display` is "125.50 UAH": the number, a space, the code. To show `₴ 125.50`,
+    /// // swap the code for the symbol when there is one.
+    /// let price = Money::new(12550, Currency::UAH);
+    /// assert_eq!(price.to_string(), "125.50 UAH");
+    /// let text = price.to_string();
+    /// let number = text.split_once(' ').map_or(text.as_str(), |(number, _)| number);
+    /// let shown = match price.currency().symbol() {
+    ///     Some(sign) => format!("{sign} {number}"),
+    ///     None => text.clone(),
+    /// };
+    /// assert_eq!(shown, "₴ 125.50");
+    /// ```
+    #[must_use]
+    pub const fn symbol(self) -> Option<&'static str> {
+        match self {
+            Self::UAH => Some("₴"),
+            Self::USD => Some("$"),
+            Self::EUR => Some("€"),
+            Self::GBP => Some("£"),
+            Self::PLN => Some("zł"),
+            Self::CHF => Some("CHF"),
+            Self::JPY => Some("¥"),
+            Self::CZK => Some("Kč"),
+            _ => None,
+        }
+    }
+
     /// Finds a currency by its alpha-3 code (`"UAH"`), `None` if the table has no such
     /// code. The match is exact: `"uah"` is not a currency, as ISO writes the codes in
     /// capitals.
@@ -534,6 +585,54 @@ mod tests {
         assert_eq!(Currency::KWD.decimals(), 3);
         assert_eq!(Currency::CLF.decimals(), 4);
         assert_eq!(Currency::UYW.decimals(), 4);
+    }
+
+    #[test]
+    fn the_common_currencies_have_a_symbol() {
+        for (currency, symbol) in [
+            (Currency::UAH, "₴"),
+            (Currency::USD, "$"),
+            (Currency::EUR, "€"),
+            (Currency::GBP, "£"),
+            (Currency::PLN, "zł"),
+            (Currency::CHF, "CHF"),
+            (Currency::JPY, "¥"),
+            (Currency::CZK, "Kč"),
+        ] {
+            assert_eq!(currency.symbol(), Some(symbol), "{currency}");
+        }
+    }
+
+    #[test]
+    fn other_currencies_have_none_and_a_shared_sign_goes_to_one_currency() {
+        // In the table, with no symbol here.
+        for currency in [Currency::BHD, Currency::KZT, Currency::TRY, Currency::XAU] {
+            assert_eq!(currency.symbol(), None, "{currency}");
+        }
+        // The yuan shares the yen's `¥` and the Canadian and Australian dollars share `$`:
+        // only the yen and the US dollar have them, so a sign never names two currencies.
+        for currency in [Currency::CNY, Currency::CAD, Currency::AUD] {
+            assert_eq!(currency.symbol(), None, "{currency}");
+        }
+        // Not in the table.
+        assert_eq!(Currency::new(7777).symbol(), None);
+        assert_eq!(Currency::new(0).symbol(), None);
+    }
+
+    #[test]
+    fn a_symbol_names_one_currency_and_does_not_change_the_text_of_money() {
+        let signs: Vec<_> = (0..=999)
+            .filter_map(|code| Currency::new(code).symbol())
+            .collect();
+        let mut unique = signs.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(signs.len(), unique.len(), "{signs:?}");
+
+        assert_eq!(
+            crate::Money::new(12550, Currency::UAH).to_string(),
+            "125.50 UAH"
+        );
     }
 
     #[test]

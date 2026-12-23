@@ -35,7 +35,25 @@
 //! MONOBANK_BUSINESS_TOKEN=...
 //! MONOBANK_INSTALLMENT_STORE_ID=...
 //! MONOBANK_INSTALLMENT_SECRET=...
+//! # The files: absolute, or relative to the app's base path (APP_BASE_PATH)
+//! MONOBANK_CORPORATE_KEY_FILE=storage/monobank/corporate.pem
+//! MONOBANK_OPENBANKING_CERT_FILE=storage/monobank/qwac.pem
+//! MONOBANK_OPENBANKING_KEY_FILE=storage/monobank/qwac.key
+//! MONOBANK_OPENBANKING_ENVIRONMENT=production   # or stage; optional
+//! MONOBANK_OPENBANKING_ROOT_CERT_FILE=...       # a private CA of a test host; optional
 //! ```
+//!
+//! The corporate key and the Open Banking certificate are files: the variables hold
+//! paths, absolute or relative to the app's base path (the directory it starts from, or
+//! `APP_BASE_PATH`, as laravel-rust reads its own files), and the app reads the files when
+//! it starts (no call to the bank). A file that
+//! is missing, unreadable or not a usable key or certificate stops the start with a
+//! message that names the variable and the path, never the file's content. The Open
+//! Banking client needs both the certificate and its key.
+//!
+//! Protect the private key files: `chmod 600`, keep them outside `public/`, and never
+//! commit them. On Unix, a key file that the group or others can read logs a warning at
+//! startup that names the variable and the mode; the app still starts.
 //!
 //! No variable falls back to another. The acquiring test token from
 //! <https://api.monobank.ua/> is your personal token, and it has its own variable,
@@ -79,6 +97,25 @@
 //! `#[listener]`; see [`webhook`] for the routes, the path secret, the answers and the
 //! startup checks.
 //!
+//! # Command
+//!
+//! With the `personal` feature the package adds `monobank:webhook [url]`, which registers
+//! the personal webhook with monobank (`set_webhook`) from the app itself. Without a
+//! `url` it builds the address from `APP_URL` and the personal webhook route the app
+//! mounted, with its path secret. It fails, sending nothing, when there is no personal
+//! client or the route is not mounted, and says what is missing. It prints only the
+//! address's origin, never the path, which holds the secret. The built address must be
+//! `https` (the bank takes only those), so set `APP_URL` to the app's public `https`
+//! address; otherwise the command names `APP_URL` and sends nothing.
+//!
+//! ```sh
+//! laravel monobank:webhook
+//! laravel monobank:webhook https://shop.example.com/hooks/monobank
+//! ```
+//!
+//! Prefer the first form: a URL that holds the secret, given as an argument, ends up in
+//! the shell's history and in the process list.
+//!
 //! # Features
 //!
 //! | Feature | Gives |
@@ -87,13 +124,18 @@
 //! | `acquiring` | `monobank::acquiring::Client`, the acquiring webhook route |
 //! | `business` | `monobank::business::Client` |
 //! | `installment` | `monobank::installment::Client`, the installment callback route |
+//! | `corporate` | `monobank::corporate::Client` |
+//! | `openbanking` | `monobank::openbanking::Client` |
 //! | `rustls` (the only default), `native-tls` | The TLS backend of the clients, as in `monobank` |
 //!
 //! The types are the `monobank` crate's, re-exported here as [`monobank`]: an app may
 //! depend on `monobank` itself too, as long as both resolve to the same version.
 
+#[cfg(feature = "personal")]
+mod command;
 mod config;
 mod events;
+mod files;
 mod provider;
 pub mod webhook;
 

@@ -76,8 +76,9 @@ impl TransportError {
     }
 
     /// Whether the transport may repeat the request.
-    pub(crate) fn is_retryable(&self) -> bool {
-        self.kind.retryable
+    pub(crate) fn is_retryable(&self, replay_safe: bool) -> bool {
+        // A connect timeout carries both flags. Keep all timeouts subject to replay safety.
+        self.kind.retryable && (replay_safe || (self.is_connect() && !self.is_timeout()))
     }
 
     /// From reqwest, for a failure before the answer's status arrived (sending, or
@@ -208,13 +209,30 @@ mod tests {
         let error = TransportError::from_reqwest(error);
         assert!(error.is_connect() && error.is_request(), "{error:?}");
         assert!(!error.is_body() && !error.is_timeout());
-        assert!(error.is_retryable());
+        assert!(error.is_retryable(true));
+        assert!(error.is_retryable(false));
         let all = format!("{error} {error:?} {:?}", error.source());
         // The address (IP and port) may show; the URL, its path and query never.
         for hidden in ["SECRET", "token", "/personal"] {
             assert!(!all.contains(hidden), "{hidden} in {all}");
         }
         assert!(error.to_string().contains("connect"), "{error}");
+    }
+
+    #[test]
+    fn a_connect_timeout_still_requires_a_repeatable_request() {
+        let error = TransportError {
+            kind: Kind {
+                connect: true,
+                timeout: true,
+                request: true,
+                retryable: true,
+                ..Kind::default()
+            },
+            source: None,
+        };
+        assert!(!error.is_retryable(false));
+        assert!(error.is_retryable(true));
     }
 
     #[test]

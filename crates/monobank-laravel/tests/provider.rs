@@ -9,32 +9,16 @@
 
 mod support;
 
+#[cfg(feature = "personal")]
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
-use monobank_laravel::{MonobankConfig, MonobankServiceProvider};
-use support::VARIABLES;
-
-/// A test app with the provider. Every `MONOBANK_*` variable starts unset (`null` reads
-/// as no value), so a developer's own environment does not change the results.
-fn configure() -> ApplicationBuilder {
-    Application::configure()
-        .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs(VARIABLES.map(|name| (name, "null")))
-        .with_providers(|providers| {
-            providers.add(MonobankServiceProvider);
-        })
-}
+use monobank_laravel::MonobankConfig;
+#[cfg(any(feature = "acquiring", feature = "installment"))]
+use support::boot_error;
+use support::configure;
 
 fn create() -> Application {
     configure().create()
-}
-
-#[cfg(any(feature = "acquiring", feature = "installment"))]
-async fn boot_error(app: ApplicationBuilder) -> String {
-    format!(
-        "{:#}",
-        app.create().boot().await.expect_err("booting should fail")
-    )
 }
 
 #[laravel::test(app = create)]
