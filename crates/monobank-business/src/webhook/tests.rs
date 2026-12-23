@@ -826,7 +826,7 @@ fn a_valid_mac_outside_the_window_answers_503() {
     for now in [700, 1000, 1300] {
         assert_eq!(status(&r, &h, BODY, now), 200);
     }
-    let mut forged = h.clone();
+    let mut forged = h;
     forged.insert("x-bank-signature", "0".repeat(64).parse().unwrap());
     for now in [699, 1000, 1301] {
         assert_eq!(status(&r, &forged, BODY, now), 401);
@@ -949,7 +949,7 @@ fn an_unknown_signature_version_answers_503() {
         changed.insert("x-bank-signature-version", version.parse().unwrap());
         assert_eq!(status(&r, &changed, BODY, 1000), 401, "{version:?}");
     }
-    let mut missing = h.clone();
+    let mut missing = h;
     missing.remove("x-bank-signature-version");
     assert_eq!(status(&r, &missing, BODY, 1000), 401);
 }
@@ -1005,7 +1005,7 @@ fn the_content_type_refuses_nothing() {
     repeated.append("content-type", "application/json".parse().unwrap());
     let mut other = h.clone();
     other.insert("content-type", "text/plain".parse().unwrap());
-    let mut charset = h.clone();
+    let mut charset = h;
     charset.insert(
         "content-type",
         "Application/JSON; charset=utf-8".parse().unwrap(),
