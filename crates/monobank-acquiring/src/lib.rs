@@ -80,8 +80,11 @@
 //! 3. **The webhook** says what happened: the bank POSTs the invoice, signed, at each
 //!    change of status. [`webhook::Receiver`] checks the signature, filters the bank's
 //!    redeliveries and runs your code once per state; webhooks may come out of order, so
-//!    keep the state with the later `modifiedDate`. No webhook comes when an invoice
-//!    **expires**: [`poll_invoice`](Client::poll_invoice) shows that, and fills in a
+//!    keep the state with the later `modifiedDate`. Not every **expired** invoice sends
+//!    a webhook: the `invoice/create` docs promise one only for a hold not finalized in
+//!    time and for an unpaid invoice created with `saveCardData`, and the
+//!    `payment-direct` and `wallet/payment` docs promise none.
+//!    [`poll_invoice`](Client::poll_invoice) shows `expired` for the rest, and fills in a
 //!    webhook that was lost.
 //! 4. **Refund** with [`cancel_invoice`](Client::cancel_invoice) (a hold is captured
 //!    with [`finalize_invoice`](Client::finalize_invoice)); the refund's outcome comes

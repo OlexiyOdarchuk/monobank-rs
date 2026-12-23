@@ -87,7 +87,7 @@ struct StampedKey {
 /// paid. Before acting on one, match its `invoiceId`, amount, currency and `reference`
 /// to an invoice your app created. Webhooks may come out of order (`success` before
 /// `processing`): keep the state with the later
-/// [`modified_date`](Invoice::modified_date). **Most unpaid invoices send no `expired`
+/// [`modified_date`](Invoice::modified_date). **Not every expired invoice sends a
 /// webhook**: the docs for `invoice/create` promise one only for a hold not finalized in
 /// time and for an unpaid invoice created with `saveCardData`, and those for
 /// `payment-direct` and `wallet/payment` promise none. For the rest ask with

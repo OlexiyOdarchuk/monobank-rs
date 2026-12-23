@@ -22,8 +22,8 @@
 //!
 //! At the end it asks the bank for the invoice's status once more and takes the invoice
 //! away if nobody paid it. Whether the bank sends webhooks for test invoices has not been
-//! checked, and it sends none when an invoice expires, so the last status can come from
-//! this question and not from a webhook.
+//! checked, and this invoice (no hold, no `saveCardData`) gets none when it expires, so
+//! the last status can come from this question and not from a webhook.
 //!
 //! The pieces between `// region: name` and `// endregion` are shown on the
 //! documentation site (the acquiring testing guide).
@@ -216,7 +216,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
     println!("payment page: {}", created.page_url);
     // endregion
 
-    // No webhook comes when an invoice expires, so the wait has an end.
+    // This invoice (no hold, no `saveCardData`) gets no webhook when it expires, so the
+    // wait has an end.
     // Without the server no webhook can come, so its end also ends the wait.
     let server_stopped = tokio::select! {
         waited = tokio::time::timeout(VALIDITY + Duration::from_secs(30), done.notified()) => {

@@ -1512,8 +1512,8 @@ impl Client {
     /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/ia/get--api--merchant--invoice--status).
     ///
     /// The bank asks not to use it as the main way to follow an invoice: webhooks are.
-    /// Call it when a webhook was missed, and to see `expired`, which most unpaid
-    /// invoices get no webhook for (see [`InvoiceStatus`]).
+    /// Call it when a webhook was missed, and to see `expired`: not every expired
+    /// invoice sends a webhook (see [`InvoiceStatus`]).
     /// Retried after a temporary failure (it only reads).
     ///
     /// # Errors

@@ -1335,8 +1335,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   docs: EUR and USD invoices are settled, reported and refunded in UAH; split mode on
   a test token cannot be switched off; the bank answers 400 `VPN_BLOCKED` from hosts
   it takes for proxies or VPS, so there the receiver's key fetch fails and webhooks
-  get 503; no webhook for `expired` (noted before the portal text above named two cases
-  that send one), and after the 2026-11-25 key change the bank's
+  get 503; no webhook for `expired` (the `invoice/create` portal page now names two
+  cases that send one), and after the 2026-11-25 key change the bank's
   repeated deliveries were signed with the new key.
   Test mode (`plans/acquiring-test-mode.md`, #105): `Client::builder(token).mode(Mode::Test)`
   declares that the token is a test token (from api.monobank.ua); `client.mode()` reads it
