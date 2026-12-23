@@ -2,12 +2,12 @@
 name = "monobank-laravel"
 description = "Laravel for Rust package for the monobank SDK: clients from .env, error statuses, startup checks."
 # Its own version line, not the workspace's: the minor follows laravel-rust's, so
-# monobank-laravel 0.4.x works with laravel-rust 0.4 (plans/laravel.md, "Packaging").
+# monobank-laravel 0.5.x works with laravel-rust 0.5 (plans/laravel.md, "Packaging").
 # Each new laravel-rust 0.x minor may break the traits our types implement, so it is a
 # new minor here too.
-version = "0.4.0"
+version = "0.5.0"
 edition.workspace = true
-# The exact number laravel-rust 0.4.0 declares. The workspace's `msrv` job leaves this
+# The exact number laravel-rust 0.5.0 declares. The workspace's `msrv` job leaves this
 # crate out (`--exclude monobank-laravel`).
 rust-version = "1.99"
 license.workspace = true
@@ -35,7 +35,7 @@ native-tls = ["monobank/native-tls"]
 monobank = { workspace = true }
 # No default features: they would force Inertia and MiniJinja on every app that adds
 # this package (laravel-rust's docs/packages.md).
-laravel-rust = { version = "0.4", default-features = false }
+laravel-rust = { version = "0.5", default-features = false }
 tracing = { workspace = true }
 # Wipes the buffers the key and certificate files are read into (the corporate and Open
 # Banking features); already in the tree through monobank-core and monobank-corporate.

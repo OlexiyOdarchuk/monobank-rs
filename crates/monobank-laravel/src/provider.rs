@@ -413,7 +413,7 @@ where
 {
     // `url::route` also fails for a handler that is mounted but has no one URL: at two
     // paths, or at a path with a parameter. Only "no route at all" means not mounted;
-    // laravel-rust 0.4 gives the route table no public way in from a provider.
+    // laravel-rust 0.5 gives the route table no public way in from a provider.
     match laravel::url::route(handler, ()) {
         Ok(_) => true,
         Err(error) => !error.to_string().contains("doesn't handle any route"),

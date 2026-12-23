@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tell when laravel-rust moves to a new minor.
 
-monobank-laravel's version follows laravel-rust's minor: 0.4.x works with laravel-rust 0.4.
+monobank-laravel's version follows laravel-rust's minor: 0.5.x works with laravel-rust 0.5.
 Every 0.x minor of the framework may break the traits our types implement (0.2.0, 0.3.0 and
 0.4.0 all did, within 17 days), so a new minor is work for this repository: port the
 package, re-check the notes that name the tested version, and publish a new minor of ours

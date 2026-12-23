@@ -1,5 +1,5 @@
 //! The same pattern as the handlers in the receivers' docs, for an app that does not use
-//! the provider, compiled and run against `laravel-rust` 0.4.0 (the version these docs were checked
+//! the provider, compiled and run against `laravel-rust` 0.5.0 (the version these docs were checked
 //! with), so a change in the framework that breaks them fails a test here. Each one:
 //!
 //! - returns `laravel::Result<StatusCode>`: Laravel has its own `IntoResponse`, which
