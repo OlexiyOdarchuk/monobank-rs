@@ -340,9 +340,10 @@ impl CreateOrderRequest {
     /// An order `store_order_id` (`store_order_id`, 1 to 64 characters) for the buyer
     /// with `client_phone` (`client_phone`), of `total_sum` hryvnias (`total_sum`, at
     /// least 1; the spec also says 2, see the errors of
-    /// [`create_order`](Client::create_order)), with its `invoice` (`invoice`), the numbers of monthly parts the buyer may
-    /// choose from (`available_programs[0].available_parts_count`, each 3 to 25), and
-    /// the goods (`products`, at least one).
+    /// [`create_order`](Client::create_order)), with its `invoice` (`invoice`), the
+    /// numbers of monthly parts the buyer may choose from
+    /// (`available_programs[0].available_parts_count`, each 3 to 25), and the goods
+    /// (`products`, at least one).
     pub fn new(
         store_order_id: StoreOrderId,
         client_phone: Phone,
@@ -531,9 +532,9 @@ pub struct ReturnRequest {
 }
 
 impl ReturnRequest {
-    /// Returns goods worth `sum` hryvnias (`sum`) of `order` (`order_id`), under your
-    /// id `store_return_id` (`store_return_id`; `sum` is at least 1 UAH), with the money given back by
-    /// `refund` (`return_money_to_card`).
+    /// Returns goods worth `sum` hryvnias (`sum`, at least 1 UAH) of `order`
+    /// (`order_id`), under your id `store_return_id` (`store_return_id`), with the money
+    /// given back by `refund` (`return_money_to_card`).
     ///
     /// For a full return, `sum` is the whole price of the goods: the bank has no "all".
     pub fn new(
@@ -1079,7 +1080,7 @@ mod tests {
             )
         };
         let err = back(99).check().unwrap_err().to_string();
-        assert!(err.contains("sum"), "{err}");
+        assert!(err.contains("(sum)") && err.contains("1 UAH"), "{err}");
         assert!(back(100).check().is_ok());
         assert!(back(101).check().is_ok());
     }
