@@ -121,7 +121,9 @@ the `web` and `api` groups (in `web`, the CSRF check would answer the bank 403):
 
 The corp-api route needs the `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` variable (the
 webhook's `signingSecret`) and a `BusinessWebhookTokens` registered in `with_services`: the
-valid `access_token`s your token endpoint issued.
+valid `access_token`s your token endpoint issued. With neither the variable nor the list,
+`monobank_laravel::webhooks` leaves this route off (404, one `info` line in the log); with
+only one of the two the app does not start.
 
 The personal and acquiring routes end in a secret segment, so the webhook's address is
 one outsiders cannot guess. Make one per route, at least 32 characters of

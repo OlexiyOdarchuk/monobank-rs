@@ -142,6 +142,10 @@ app.singleton(|_: Container| {
 });
 ```
 
+With neither the variable nor the token list, `monobank_laravel::webhooks` leaves this route
+off: it answers 404, and the log gets one `info` line. With only one of the two the app does not
+start, since the setup is half done. `webhook::business_routes` asks for both.
+
 The function runs on every delivery and is not async, so it has to answer at once. With
 several instances, each has to know the tokens that any of them issued. The bank does not
 repeat an event answered 400, 401 or 413, so keep the server's clock within 300 s. The event

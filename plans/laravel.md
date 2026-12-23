@@ -113,7 +113,11 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   /webhooks/monobank/business`. The `signingSecret` is a variable
   (`MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`); the access tokens come from the app's own
   token endpoint, so the app registers `BusinessWebhookTokens` and the provider builds the
-  receiver. Not in the package: the token endpoint itself.
+  receiver. Not in the package: the token endpoint itself. Decided by the maintainer,
+  2026-12-23: these names and the provider building the receiver with the shared deduper;
+  `webhooks` turns the route on only when both the secret and `BusinessWebhookTokens` are
+  there, so an app that takes no corp-api webhooks starts as before (404 there, one `info`
+  line). One of the two without the other stops the start.
 - **Deduper** (#89; in 1.0, maintainer, 2026-12-23). `CacheDeduper` on Laravel's cache:
   the claim is an atomic lock held for the receiver's lease, its owner the claim's token;
   the lock first, then the done key is read under it (a claimant that was refused reads it

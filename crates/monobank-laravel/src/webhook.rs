@@ -65,7 +65,9 @@
 //! corp-api signs each event with the webhook's `signingSecret`
 //! (`MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`) and sends the access token your own token
 //! endpoint issued, so the route needs both: the variable, and a `BusinessWebhookTokens`
-//! the app registers in `with_services`. Its receiver wants `application/json` and a
+//! the app registers in `with_services`. [`webhooks`](crate::webhooks) turns the route on
+//! only when the app has them (see there), `business_routes` asks for them. Its receiver
+//! wants `application/json` and a
 //! timestamp within 300 s of the server's clock, and the bank does not repeat an event
 //! answered 400, 401 or 413.
 //!
@@ -254,9 +256,17 @@ pub const fn body_limit() -> LimitBody {
 /// Mounts the webhook routes of every API feature that is on: with
 /// `features = ["acquiring"]`, the acquiring route alone. Re-exported as
 /// `monobank_laravel::webhooks`, for `routing.routes(monobank_laravel::webhooks)`.
+///
+/// The corp-api route is on only in an app that set it up: with neither
+/// `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` nor `BusinessWebhookTokens` it answers 404
+/// and the app starts, with one `info` line in the log; with one of the two the app does
+/// not start. (`route:list` shows it either way: a route file cannot see the config.)
+/// `business_routes` asks for both.
 pub fn routes(route: &mut Router) {
     #[cfg(feature = "business")]
-    business_routes(route);
+    route
+        .post(BUSINESS_PATH, business_if_configured)
+        .middleware(body_limit());
     #[cfg(feature = "personal")]
     personal_routes(route);
     #[cfg(feature = "acquiring")]
@@ -487,6 +497,17 @@ pub const BUSINESS_PATH: &str = "/webhooks/monobank/business";
 #[cfg(feature = "business")]
 pub fn business_routes(route: &mut Router) {
     route.post(BUSINESS_PATH, business).middleware(body_limit());
+}
+
+/// The corp-api route as [`routes`] mounts it: 404 in an app that does not receive
+/// corp-api webhooks. The provider checks at startup that every other app has a
+/// receiver, so one that cannot be resolved here is a route that is off.
+#[cfg(feature = "business")]
+pub(crate) async fn business_if_configured(request: Request) -> laravel::Result<StatusCode> {
+    match laravel::resolve::<monobank::business::webhook::Receiver>().await {
+        Ok(receiver) => business(receiver, request).await,
+        Err(_) => Ok(StatusCode::NOT_FOUND),
+    }
 }
 
 /// `POST` of the corp-api payment webhook: checks it with the

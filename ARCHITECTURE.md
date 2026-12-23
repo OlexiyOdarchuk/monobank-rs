@@ -686,6 +686,11 @@ secret segment (each event carries a Bearer token and an HMAC). Its receiver nee
 token endpoint issued, which only the app knows: it registers `BusinessWebhookTokens`, a
 synchronous lookup, and the provider builds the receiver (with `CacheDeduper` as the
 others) and dispatches `BusinessWebhook`. The package serves no token endpoint.
+`webhooks` turns this route on only in an app that set it up (maintainer, 2026-12-23):
+with neither the secret nor the tokens it answers 404 and the provider logs one `info`
+line; with one of the two the start fails; an app's own receiver turns it on. A route file
+gets only the `Router` in laravel-rust 0.5, so the route is in the table either way, with
+its own handler, and the provider decides at boot. `business_routes` asks for both.
 `webhook::personal_routes`, `acquiring_routes` and `installment_routes` (or
 `monobank_laravel::webhooks`, every enabled API's) mount the webhook routes outside the
 `web` and `api` groups (`web`'s CSRF check would answer the bank 403), with a 1 MiB

@@ -26,7 +26,7 @@ use monobank::business::webhook::{Receiver, WebhookEvent};
 use monobank_laravel::webhook::BUSINESS_PATH;
 use monobank_laravel::{BusinessWebhook, BusinessWebhookTokens, MonobankServiceProvider};
 use sha2::Sha256;
-use support::{VARIABLES, boot_error, database};
+use support::{Capture, VARIABLES, boot_error, database};
 
 laravel::db::migrations!(fn migrations = "tests/migrations");
 
@@ -295,4 +295,128 @@ async fn an_app_may_register_its_own_receiver() {
 async fn without_the_route_the_app_starts() {
     let app = bare().create();
     app.boot().await.unwrap();
+}
+
+/// An app that mounts `monobank_laravel::webhooks`, with every other enabled API
+/// configured, so only the corp-api part varies.
+fn with_webhooks(builder: ApplicationBuilder) -> ApplicationBuilder {
+    #[cfg(any(feature = "personal", feature = "acquiring"))]
+    let path_secret = "path-secret_0123456789abcdefghijklmnop";
+    // A list and not one `with_envs`: with `business` alone it is empty.
+    let other: &[(&str, &str)] = &[
+        #[cfg(feature = "personal")]
+        ("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET", path_secret),
+        #[cfg(feature = "acquiring")]
+        ("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET", path_secret),
+        #[cfg(feature = "acquiring")]
+        ("MONOBANK_ACQUIRING_TOKEN", "synthetic-merchant-token"),
+        #[cfg(feature = "installment")]
+        ("MONOBANK_INSTALLMENT_STORE_ID", "synthetic-store"),
+        #[cfg(feature = "installment")]
+        ("MONOBANK_INSTALLMENT_SECRET", "synthetic-store-secret"),
+    ];
+    other
+        .iter()
+        .fold(builder, |builder, (name, value)| {
+            builder.with_env(*name, *value)
+        })
+        .with_routing(|routing, _| {
+            routing.routes(monobank_laravel::webhooks);
+        })
+        .with_events(|events, _| {
+            #[cfg(feature = "personal")]
+            events.listen(async |_: Event<monobank_laravel::PersonalWebhook>| {});
+            #[cfg(feature = "acquiring")]
+            events.listen(async |_: Event<monobank_laravel::AcquiringWebhook>| {});
+            #[cfg(feature = "installment")]
+            events.listen(async |_: Event<monobank_laravel::InstallmentCallback>| {});
+            let _ = events;
+        })
+}
+
+#[laravel::test]
+async fn webhooks_serves_a_configured_business_route() {
+    let runs = Runs::new(0);
+    let builder = with_tokens(bare().with_env(SIGNING_VARIABLE, SIGNING_SECRET));
+    let app = with_listener(with_webhooks(builder), &runs).create();
+    app.boot().await.unwrap();
+
+    post(&app, signed(BODY), BODY).await.assert_status(200);
+    assert_eq!(runs.seen(), ["payment"]);
+}
+
+/// Neither the variable nor the tokens: the app does not use corp-api webhooks.
+#[laravel::test]
+async fn webhooks_leaves_an_unconfigured_business_route_off() {
+    let capture = Capture::default();
+    let _guard = tracing::subscriber::set_default(capture.clone());
+
+    let app = with_webhooks(bare()).create();
+    app.boot().await.unwrap();
+
+    post(&app, signed(BODY), BODY).await.assert_status(404);
+    let lines = capture.lines.lock().unwrap().clone();
+    let notes: Vec<_> = lines
+        .iter()
+        .filter(|line| line.contains(SIGNING_VARIABLE))
+        .collect();
+    assert_eq!(notes.len(), 1, "{lines:?}");
+    assert!(notes[0].starts_with("INFO:"), "{notes:?}");
+}
+
+#[laravel::test]
+async fn webhooks_stops_the_start_with_a_secret_and_no_tokens() {
+    let builder = bare().with_env(SIGNING_VARIABLE, SIGNING_SECRET);
+
+    let error = boot_error(with_webhooks(builder)).await;
+    assert!(error.contains("BusinessWebhookTokens"), "{error}");
+    assert!(!error.contains(SIGNING_SECRET), "{error}");
+}
+
+#[laravel::test]
+async fn webhooks_stops_the_start_with_tokens_and_no_secret() {
+    let error = boot_error(with_webhooks(with_tokens(bare()))).await;
+    assert!(error.contains(SIGNING_VARIABLE), "{error}");
+}
+
+/// Tokens that are registered but cannot be built are not "no tokens".
+#[laravel::test]
+async fn webhooks_does_not_hide_tokens_that_fail_to_build() {
+    let builder = bare().with_services(|app| {
+        app.singleton(|_: Container| {
+            ready(Err::<BusinessWebhookTokens, _>(laravel::Error::msg(
+                "the token store is down",
+            )))
+        });
+    });
+
+    let error = boot_error(with_webhooks(builder)).await;
+    assert!(error.contains(SIGNING_VARIABLE), "{error}");
+}
+
+#[laravel::test]
+async fn webhooks_needs_a_listener_for_a_configured_business_route() {
+    let builder = with_tokens(bare().with_env(SIGNING_VARIABLE, SIGNING_SECRET));
+
+    let error = boot_error(with_webhooks(builder)).await;
+    assert!(error.contains("BusinessWebhook has no listener"), "{error}");
+}
+
+/// The app's own receiver is a configuration too.
+#[laravel::test]
+async fn webhooks_serves_the_apps_own_business_receiver() {
+    let runs = Runs::new(0);
+    let builder = bare().with_services(|app| {
+        app.singleton(|_: Container| {
+            ready(
+                Receiver::new(Secret::from(SIGNING_SECRET), || Some(Secret::from(TOKEN)))
+                    .map_err(laravel::Error::from),
+            )
+        });
+    });
+    let app = with_listener(with_webhooks(builder), &runs).create();
+    app.boot().await.unwrap();
+
+    post(&app, signed(BODY), BODY).await.assert_status(200);
+    assert_eq!(runs.seen(), ["payment"]);
 }

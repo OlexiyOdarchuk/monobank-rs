@@ -94,7 +94,7 @@
 //!
 //! The corp-api route (feature `business`) needs `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`
 //! and the access tokens of the app's own token endpoint, registered as
-//! `BusinessWebhookTokens`.
+//! `BusinessWebhookTokens`; without either, [`webhooks`] leaves that route off.
 //!
 //! Each new, signed delivery becomes an event: [`PersonalWebhook`], [`AcquiringWebhook`],
 //! [`InstallmentCallback`] or `BusinessWebhook`. The app handles them in a

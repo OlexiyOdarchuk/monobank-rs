@@ -123,7 +123,9 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
 
 Маршрут corp-api потребує змінної `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`
 (`signingSecret` вебхука) і зареєстрованого в `with_services` `BusinessWebhookTokens`:
-чинних `access_token`, які видав ваш token endpoint.
+чинних `access_token`, які видав ваш token endpoint. Якщо немає ні змінної, ні списку,
+`monobank_laravel::webhooks` лишає цей маршрут вимкненим (404, один рядок `info` у лозі);
+якщо є лише щось одне, застосунок не стартує.
 
 Маршрути особистого API й еквайрингу закінчуються секретним сегментом, тож адресу
 вебхука стороннім не вгадати. Створіть по секрету на маршрут, щонайменше 32 символи з

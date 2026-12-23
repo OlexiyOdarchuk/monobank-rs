@@ -343,8 +343,8 @@ fn register_business_receiver(app: &mut Registrar) {
         async move {
             let Some(secret) = secret else {
                 return Err(laravel::Error::msg(format!(
-                    "{} is not set: set it to the webhook's `signingSecret`",
-                    crate::config::BUSINESS_WEBHOOK_SIGNING_SECRET
+                    "{}: set it to the webhook's `signingSecret`",
+                    business_secret_unset()
                 )));
             };
             let tokens = app
@@ -485,6 +485,8 @@ async fn check_webhooks(app: &Container) -> laravel::Result<()> {
     if mounted(crate::webhook::business) {
         receiver::<monobank::business::webhook::Receiver, ()>(app, "business", "").await?;
         listener::<crate::BusinessWebhook>()?;
+    } else if mounted(crate::webhook::business_if_configured) && business_configured(app).await? {
+        listener::<crate::BusinessWebhook>()?;
     }
     let _ = app;
     Ok(())
@@ -551,11 +553,68 @@ async fn receiver<R: Send + Sync + 'static, C: Send + Sync + 'static>(
     // The variables are the cause only when the receiver's client is not there either
     // (`C = ()`: a receiver that needs no client).
     let no_client = !missing.is_empty() && app.resolve::<C>().await.is_err();
-    Err(laravel::Error::msg(if no_client {
-        format!("{missing}, which the mounted {api} webhook route needs ({error})")
+    Err(if no_client {
+        laravel::Error::msg(format!(
+            "{missing}, which the mounted {api} webhook route needs ({error})"
+        ))
     } else {
-        format!("the {api} webhook route is mounted, but its receiver cannot be built: {error}")
-    }))
+        unbuildable(api, &error)
+    })
+}
+
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
+fn unbuildable(api: &str, error: &laravel::Error) -> laravel::Error {
+    laravel::Error::msg(format!(
+        "the {api} webhook route is mounted, but its receiver cannot be built: {error}"
+    ))
+}
+
+/// Whether the corp-api route of [`webhooks`](crate::webhooks) is on. It is off only
+/// when there is neither a signing secret nor [`BusinessWebhookTokens`](crate::BusinessWebhookTokens):
+/// one without the other is a half-done setup and stops the start. An app's own receiver
+/// turns it on without either.
+///
+/// Decided here and not where the route is mounted: a route file sees neither the
+/// config nor the container.
+#[cfg(feature = "business")]
+async fn business_configured(app: &Container) -> laravel::Result<bool> {
+    let Err(error) = app.resolve::<monobank::business::webhook::Receiver>().await else {
+        return Ok(true);
+    };
+    let no_secret = error.to_string().contains(&business_secret_unset());
+    if no_secret && !registered::<crate::BusinessWebhookTokens>(app).await {
+        tracing::info!(
+            "the business webhook route is off: to receive corp-api webhooks, set {} and \
+             register BusinessWebhookTokens",
+            crate::config::BUSINESS_WEBHOOK_SIGNING_SECRET
+        );
+        return Ok(false);
+    }
+    Err(unbuildable("business", &error))
+}
+
+/// Whether the app registered `T`, built or not. A container gives a provider only
+/// `resolve`, so this reads its "not registered" error.
+#[cfg(feature = "business")]
+async fn registered<T: Send + Sync + 'static>(app: &Container) -> bool {
+    let unregistered = format!("there's no `{}` service", std::any::type_name::<T>());
+    match app.resolve::<T>().await {
+        Ok(_) => true,
+        Err(error) => !error.to_string().contains(&unregistered),
+    }
+}
+
+#[cfg(feature = "business")]
+fn business_secret_unset() -> String {
+    format!(
+        "{} is not set",
+        crate::config::BUSINESS_WEBHOOK_SIGNING_SECRET
+    )
 }
 
 /// Without a listener the deliveries would be answered 200 and recorded as done, and
