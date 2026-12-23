@@ -48,8 +48,8 @@ pub fn check_window(from: i64, to: Option<i64>, now: i64) -> Result<()> {
 /// which nobody has confirmed the bank accepts.
 const WINDOW_SECONDS: i64 = 31 * 24 * 60 * 60;
 
-/// The most rows one answer holds (observed: not in the spec). A full answer may have
-/// left older rows out: the bank keeps the newest.
+/// The personal spec caps an answer at 500 rows. A full answer may have left older
+/// rows out. In practice the bank keeps the newest.
 pub(crate) const PAGE_ROWS: usize = 500;
 
 /// The path template, for [`PageOverflow`].
