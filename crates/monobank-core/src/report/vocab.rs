@@ -468,4 +468,62 @@ mod tests {
         let listed: Vec<String> = serde_json::from_str(&read("where.json")).unwrap();
         assert_eq!(places, listed);
     }
+
+    /// Every endpoint the API crates document (`#[doc(alias = "<wire path>")]` next to
+    /// its method and path) is in the vocabulary: a missing one would be reported as
+    /// `endpoint:unlisted`, which is never sent.
+    #[test]
+    fn every_documented_endpoint_is_listed() {
+        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let crates = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+        let mut files = Vec::new();
+        for name in [
+            "personal",
+            "corporate",
+            "business",
+            "acquiring",
+            "installment",
+            "openbanking",
+        ] {
+            sources(
+                std::path::Path::new(&format!("{crates}/monobank-{name}/src")),
+                &mut files,
+            );
+        }
+        let mut checked = 0;
+        let mut missing = Vec::new();
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for (at, _) in text.match_indices("doc(alias = \"/") {
+                let rest = &text[at + "doc(alias = \"".len()..];
+                let path = &rest[..rest.find('"').unwrap()];
+                for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+                    let call = format!("{method} {path}");
+                    let named = text.match_indices(&call).any(|(i, _)| {
+                        text[i + call.len()..]
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_whitespace() || c == '`' || c == '?')
+                    });
+                    if named {
+                        checked += 1;
+                        if route(&call).is_none() {
+                            missing.push(call);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 80, "only {checked} endpoints found");
+        assert!(missing.is_empty(), "not in vocabulary.json: {missing:?}");
+    }
 }

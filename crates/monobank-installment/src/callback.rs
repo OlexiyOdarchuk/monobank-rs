@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 use http::header::HeaderMap;
+use monobank_core::report;
 use monobank_core::webhook::{
     DEFAULT_MAX_BODY_BYTES, DedupKey, InvalidBody, WebhookError, check_body_size,
 };
@@ -150,7 +151,25 @@ impl Client {
             Err(Error::Signature(e)) => return Err(e.into()),
             Err(e) => return Err(WebhookError::handler(e)),
         }
-        parse_callback(body)
+        // Signed: what the SDK cannot read, or reads with a value it does not know, is
+        // reported (`monobank_core::report`: names and JSON types only).
+        let watch = report::DecodeWatch::start();
+        let parsed = parse_callback(body);
+        let unknown = watch.saw_unknown();
+        drop(watch);
+        let (answer, failed) = match parsed {
+            Ok(_) => (200, None),
+            Err(_) => (400, Some(report::Action::Answered400)),
+        };
+        report::webhook::<OrderStateInfo>(
+            "webhook:installment",
+            headers,
+            body,
+            answer,
+            failed,
+            unknown,
+        );
+        parsed
     }
 }
 

@@ -5,11 +5,14 @@
 //               is "true"; until then a redirect to the Go repository's README
 //   /sitemap.xml             both language versions of the hub
 //   /robots.txt, /llms.txt   written here, because only the root of a host can serve them
+//   POST /report/v1          reports of undocumented API behaviour from the SDKs (report.js)
 //   everything else          the hub, static files from ./hub (Workers static assets)
 //   mono.ishawyha.dev/...    301 to the same path and query on monobank.ishawyha.dev
 //
-// Every response gets the same security headers. Plain JavaScript with no dependencies,
-// so `wrangler deploy` uploads this file as it is. Deployed by hand (edge/README.md).
+// Every response gets the same security headers. Plain JavaScript with no dependencies.
+// Deployed by hand (edge/README.md).
+
+import { REPORT_PATH, handleReport, openPending } from './report.js';
 
 const SECTIONS = {
   rust: { upstreamVar: 'RUST_UPSTREAM', fallback: 'https://olexiyodarchuk.github.io/monobank-rs/' },
@@ -106,9 +109,16 @@ export default {
     try {
       response = await route(request, env ?? {});
     } catch {
-      response = text('The documentation is unreachable right now. Try again in a minute.\n', 502, request, 'no-store');
+      response = new URL(request.url).pathname === REPORT_PATH
+        ? text('Reports are not taken right now\n', 503, request, 'no-store')
+        : text('The documentation is unreachable right now. Try again in a minute.\n', 502, request, 'no-store');
     }
     return secure(response);
+  },
+
+  // The daily cron (wrangler.toml): opens the reports that waited for the cap of new issues.
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(openPending(env ?? {}));
   },
 };
 
@@ -122,6 +132,8 @@ async function route(request, env) {
   // Before the method check: a POST to the alias gets the same answer as a GET.
   const alias = ALIASES.get(url.hostname);
   if (alias) return redirect(`${alias}${path}${url.search}`, 301);
+
+  if (path === REPORT_PATH) return handleReport(request, env);
 
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response('Method not allowed\n', {

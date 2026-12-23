@@ -113,7 +113,13 @@ fn payload(report: &Behaviour) -> Value {
 #[tokio::test]
 async fn an_unknown_value_is_reported_and_the_call_succeeds() {
     let route = "/personal/client-info";
-    let server = server(route, 200, &client_info("platinumCard", "987654321"), "application/json").await;
+    let server = server(
+        route,
+        200,
+        &client_info("platinumCard", "987654321"),
+        "application/json",
+    )
+    .await;
     let answer = transport(&server)
         .execute::<ClientInfo>(ApiRequest::get(route), &NoAuth)
         .await
@@ -147,7 +153,13 @@ async fn a_body_that_does_not_decode_is_reported_with_the_decode_error() {
     // Statement is a different route from the other tests: its signatures are its own.
     let route = "/personal/statement/{account}/{from}/{to}";
     let filled = "/personal/statement/acc-4149/1/2";
-    let server = server(filled, 200, &format!("[{}]", client_info("black", "1.5")), "application/json").await;
+    let server = server(
+        filled,
+        200,
+        &format!("[{}]", client_info("black", "1.5")),
+        "application/json",
+    )
+    .await;
     let request = ApiRequest::get(route)
         .param("account", "acc-4149")
         .param("from", "1")
@@ -160,7 +172,10 @@ async fn a_body_that_does_not_decode_is_reported_with_the_decode_error() {
     let reports = noticed("GET /personal/statement/{account}/{from}/{to}", "unparsed");
     let report = reports.first().expect("a report");
     let payload = payload(report);
-    assert_eq!(payload["expected"], serde_json::json!({"path":"[].accounts[].balance","type":"integer"}));
+    assert_eq!(
+        payload["expected"],
+        serde_json::json!({"path":"[].accounts[].balance","type":"integer"})
+    );
     assert_eq!(payload["got"], serde_json::json!({"type":"number"}));
     assert_eq!(payload["action"], "returned-decode-error");
     assert_eq!(
@@ -202,7 +217,10 @@ async fn an_unlisted_status_is_reported_and_excluded_ones_are_not() {
     assert_eq!(reports.len(), 1);
     let payload = payload(&reports[0]);
     assert_eq!(payload["response"]["status"], 409);
-    assert_eq!(payload["response"]["body"], serde_json::json!({"?":"integer|string"}));
+    assert_eq!(
+        payload["response"]["body"],
+        serde_json::json!({"?":"integer|string"})
+    );
     assert_eq!(payload["got"], serde_json::json!({"type":"object"}));
     assert_eq!(payload["request"]["client"], "acquiring");
 }
@@ -211,13 +229,22 @@ async fn an_unlisted_status_is_reported_and_excluded_ones_are_not() {
 async fn a_listed_status_in_an_unknown_format_is_reported() {
     let route = "/api/merchant/invoice/receipt";
     let place = "GET /api/merchant/invoice/receipt";
-    let server = server(route, 400, r#"{"PRIVATE":["leak-comment-7f3a"]}"#, "application/json").await;
+    let server = server(
+        route,
+        400,
+        r#"{"PRIVATE":["leak-comment-7f3a"]}"#,
+        "application/json",
+    )
+    .await;
     let _ = transport(&server)
         .execute::<Value>(ApiRequest::get(route), &NoAuth)
         .await;
     let reports = noticed(place, "unexpected-status");
     assert_eq!(reports.len(), 1, "{reports:?}");
-    assert_eq!(payload(&reports[0])["response"]["body"], serde_json::json!({"?":["string"]}));
+    assert_eq!(
+        payload(&reports[0])["response"]["body"],
+        serde_json::json!({"?":["string"]})
+    );
 }
 
 #[tokio::test]
@@ -252,7 +279,10 @@ async fn new_fields_are_looked_for_only_with_autoreport_and_once_per_endpoint() 
             .iter()
             .map(|r| {
                 let p = payload(r);
-                (p["expected"]["path"].as_str().unwrap().to_owned(), p["got"].clone())
+                (
+                    p["expected"]["path"].as_str().unwrap().to_owned(),
+                    p["got"].clone(),
+                )
             })
             .collect();
         assert_eq!(paths["?"], serde_json::json!({"type":"string"}));
@@ -261,4 +291,63 @@ async fn new_fields_are_looked_for_only_with_autoreport_and_once_per_endpoint() 
     } else {
         assert!(reports.is_empty());
     }
+}
+
+#[test]
+fn a_signed_webhook_body_that_does_not_decode_is_reported_with_the_answer() {
+    let mut headers = http::HeaderMap::new();
+    headers.insert("x-sign", "c2lnbmVkLTQxNDk=".parse().unwrap());
+    let body = client_info("black", r#""987654321""#);
+    super::webhook::<ClientInfo>(
+        "webhook:acquiring",
+        &headers,
+        body.as_bytes(),
+        400,
+        Some(super::Action::Answered400),
+        false,
+    );
+    let reports = noticed("webhook:acquiring", "unparsed");
+    assert_eq!(reports.len(), 1);
+    let payload = payload(&reports[0]);
+    assert_eq!(payload["request"], Value::Null);
+    assert_eq!(
+        payload["webhook"],
+        serde_json::json!({"signature":"valid","answer":400})
+    );
+    assert_eq!(payload["response"]["status"], Value::Null);
+    assert_eq!(
+        payload["expected"],
+        serde_json::json!({"path":"accounts[].balance","type":"integer"})
+    );
+    assert_eq!(payload["got"], serde_json::json!({"type":"string"}));
+    assert_eq!(payload["action"], "answered-400");
+}
+
+#[test]
+fn a_webhook_event_of_an_unknown_type_is_reported_without_its_type() {
+    let headers = http::HeaderMap::new();
+    let body = r#"{"type":"PetrenkoTransfer","data":{"account":"UA213223130000026007233566001"}}"#;
+    super::webhook_unknown_type(
+        "webhook:installment",
+        &headers,
+        body.as_bytes(),
+        "type",
+        "PetrenkoTransfer",
+    );
+    let reports = noticed("webhook:installment", "unknown-value");
+    assert_eq!(reports.len(), 1);
+    let payload = payload(&reports[0]);
+    assert_eq!(
+        payload["expected"],
+        serde_json::json!({"enum":true,"path":"type","type":"string"})
+    );
+    assert_eq!(
+        payload["got"],
+        serde_json::json!({"class":"PascalCase","length":16,"type":"string"})
+    );
+    assert_eq!(payload["action"], "answered-200-to-OnUnknownType");
+    // The payload never holds the value; the local link may, as a short plain word
+    // (#127, 2026-12-18), for the developer to read before submitting.
+    assert!(!reports[0].payload().contains("Petrenko"));
+    assert!(reports[0].warn(false).contains("PetrenkoTransfer"));
 }

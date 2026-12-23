@@ -11,6 +11,7 @@ use tokio::time::Instant;
 use http::HeaderMap;
 use jiff::{SignedDuration, Timestamp};
 use k256::ecdsa::VerifyingKey;
+use monobank_core::report;
 use monobank_core::webhook::{
     BankKey, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL, Deduper,
     Delivery, KeyCache, KeyUnavailable, MemoryDeduper, Pending, WebhookError, check_body_size,
@@ -433,7 +434,19 @@ impl Receiver {
             WebhookEvent::Unparsed(event) => Some(event.clone()),
             _ => None,
         };
-        pending.handle(handler).await?;
+        let unknown_type = match pending.event() {
+            WebhookEvent::Unknown(event) => Some(event.event_type().to_owned()),
+            _ => None,
+        };
+        let handled = pending.handle(handler).await;
+        report_undocumented(
+            headers,
+            body,
+            unparsed.is_some(),
+            unknown_type,
+            handled.is_ok(),
+        );
+        handled?;
         if let Some(event) = unparsed.filter(|event| !event.was_seen()) {
             tracing::warn!("{}", event.ignored_line(event.first_ignored()));
         }
@@ -1306,6 +1319,41 @@ impl ReceiverBuilder {
             .transpose()?;
         Ok(Receiver::from_builder(self, relay, source))
     }
+}
+
+/// Reports undocumented behaviour of a delivery the handler got (`monobank_core::report`):
+/// a signed body the SDK could not parse, or an event of a type it does not know. The
+/// report holds names and JSON types only; it is logged once per process, and sent only
+/// with the `autoreport` feature.
+fn report_undocumented(
+    headers: &HeaderMap,
+    body: &[u8],
+    unparsed: bool,
+    unknown_type: Option<String>,
+    handled: bool,
+) {
+    // Personal and corporate statement webhooks share this receiver and one `where`.
+    const WHERE: &str = "webhook:statement";
+    if unparsed {
+        let (answer, action) = if handled {
+            (200, report::Action::Answered200ToOnUnparsed)
+        } else {
+            (500, report::Action::Answered500)
+        };
+        report::webhook::<Delivered>(WHERE, headers, body, answer, Some(action), false);
+    } else if let Some(event_type) = unknown_type.filter(|_| handled) {
+        report::webhook_unknown_type(WHERE, headers, body, "type", &event_type);
+    }
+}
+
+/// A statement delivery as the report reads it: the names `type` and `data`, and the
+/// event's own under `data`.
+#[derive(serde::Deserialize)]
+#[allow(dead_code, reason = "only read for the report's shape")]
+struct Delivered {
+    #[serde(rename = "type")]
+    event_type: String,
+    data: StatementEvent,
 }
 
 #[cfg(feature = "axum")]

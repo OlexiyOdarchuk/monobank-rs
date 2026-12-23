@@ -314,7 +314,10 @@ impl Behaviour {
     }
 
     /// The payload, compact JSON.
-    #[cfg_attr(not(feature = "autoreport"), allow(dead_code, reason = "for the sender"))]
+    #[cfg_attr(
+        not(feature = "autoreport"),
+        allow(dead_code, reason = "for the sender")
+    )]
     pub(crate) fn payload(&self) -> &str {
         &self.payload
     }
