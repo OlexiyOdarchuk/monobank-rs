@@ -70,7 +70,7 @@ Do not take `accounts[0]`: the order is the bank's. `ClientInfo` has lookups:
 - **400 `VPN_BLOCKED`** also occurs on statements. Stop retries and try another network.
 - **401 or 403** can indicate an invalid token. For HTML responses check
   [network blocks](/rust/en/solutions/errors-and-retries/) before replacing the token.
-- **500 `ibus.DealsDepo 500`** affected individual clients in October 2026. Bank staff
+- **500 `ibus.DealsDepo 500`** affected one client in October 2026. Bank staff
   confirmed a bank bug. If it persists after SDK retries, contact the bank. Webhooks
   may still arrive.
 - **429** (`is_rate_limited()`): called more than once in 60 seconds.

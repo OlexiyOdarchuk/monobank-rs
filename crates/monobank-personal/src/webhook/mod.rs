@@ -42,8 +42,8 @@
 //! (the receiver's deduper drops the bank's redeliveries).
 //!
 //! Bank staff confirmed that shared cards can send events for accounts missing from
-//! `client_info()`. The default handler receives these. Include the ids explicitly if
-//! you filter with [`accounts`](ReceiverBuilder::accounts). For forwarding, add
+//! `client_info()`. Without [`accounts`](ReceiverBuilder::accounts), the handler
+//! receives these. If you filter with it, include the ids explicitly. For forwarding, add
 //! [`relay_accounts`](ReceiverBuilder::relay_accounts) and check each target's filter.
 //!
 //! Developers report that auxiliary jars can have an empty `sendId` and answer

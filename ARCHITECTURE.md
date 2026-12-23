@@ -344,9 +344,10 @@ bank's text stays one log line and an escape cannot be faked; the accessors retu
 sent. Open Banking's spec (`2026.11.10`) sends `apiClientMessages`
 (`category`, `code`, `text`), not the Berlin Group `tppMessages`; both are read (first
 message). Helpers: `is_unauthorized()`, `is_forbidden()`, `is_not_found()`,
-`is_rate_limited()` (429, or code `TMR`), `is_vpn_blocked()` (400 with the exact code
-or description `VPN_BLOCKED`) and `is_edge_block()` (403 with HTML, a possible IP
-block). Neither block is retried. `Display` and `Debug` of the errors leave out the
+`is_rate_limited()` (429, or code `TMR`), `is_vpn_blocked()` (400 with `VPN_BLOCKED`;
+which field carries it is not confirmed, so the code and the description are both
+checked) and `is_edge_block()` (403 with HTML, a possible IP block). Neither block is
+retried. `Display` and `Debug` of the errors leave out the
 body and the query string, so logging an error is safe; the body is reachable through
 `ApiError::body()` and `DecodeError::body()`. `DecodeError` is opaque like `ApiError`:
 method, route template, status, serde's category, line and column; serde's own message
@@ -694,17 +695,18 @@ route" error means unmounted.
   covers it.
 - Unix seconds → `jiff::Timestamp`; dates → `jiff::civil::Date`.
 
-## Per-API notes (details belong to each crate's issue)
+## Developer chat observations
 
-Developer chat observations (#71), separate from the API contracts:
+Reports from monobank's developer chat (#71), separate from the API contracts:
 
 - Personal tokens are for the owner's accounts only. Bank staff warned around
   2026-07-25 and on 2026-10-21 of sanctions against services using other people's
   tokens. Services should use the providers API with consent.
 - Personal webhook registration (2026-08-01 and 2026-09-29/30): developers saw
   HTTP 200 without the documented validation GET or a saved URL. Check
-  `client_info().web_hook_url` afterwards. On 2026-10-22 to 2026-10-26 staff
-  acknowledged a bank bug affecting individual clients (`ibus.DealsDepo 500`).
+  `client_info().web_hook_url` afterwards.
+- Personal `client_info` (2026-10-22 to 2026-10-26): staff acknowledged a bank bug
+  affecting one client (`ibus.DealsDepo 500`).
 - Shared cards (2026-11-11 to 2026-12-16): staff confirmed events for accounts
   missing from client info. Handler and relay allowlists may need explicit ids.
   Developers reported no new events for later edits or hold settlement (2026-08-14
@@ -718,6 +720,8 @@ Developer chat observations (#71), separate from the API contracts:
   Ukrainian sole proprietor or legal entity and had no connection, monthly or
   per-call fee. Its form refers to the Corporate API. Acquiring excludes the
   physical POS terminal protocol.
+
+## Per-API notes (details belong to each crate's issue)
 
 - **personal**: `/bank/currency` + `Rates::convert` (direct pair or cross through UAH,
   buy/sell side by direction, rounded once; rates are per major unit, so the decimals

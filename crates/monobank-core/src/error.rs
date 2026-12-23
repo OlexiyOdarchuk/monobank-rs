@@ -622,7 +622,8 @@ impl ApiError {
         self.0.status == StatusCode::TOO_MANY_REQUESTS || self.0.code.as_deref() == Some("TMR")
     }
 
-    /// HTTP 400 with the exact code or description `VPN_BLOCKED`.
+    /// HTTP 400 with `VPN_BLOCKED`. Which field of the answer carries it is not
+    /// confirmed, so both the code and the description are checked.
     ///
     /// Developers reported this on personal and acquiring calls when the bank
     /// classified the source IP as a VPN, proxy or hosting provider. The SDK never
