@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What kind of undocumented behaviour a report describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -368,6 +369,10 @@ struct Vocabulary {
     )]
     fields: HashSet<String>,
     routes: HashMap<String, Route>,
+    /// Each listed route's flag for [`first_look`], found by path, then method: so the
+    /// check on every successful call neither allocates nor locks.
+    #[serde(skip)]
+    looked: HashMap<String, Vec<(String, AtomicBool)>>,
 }
 
 fn vocabulary() -> Option<&'static Vocabulary> {
@@ -375,8 +380,42 @@ fn vocabulary() -> Option<&'static Vocabulary> {
     // A file the crate ships and a test reads: it parses. Should it not, nothing is
     // listed, so nothing is sent.
     PARSED
-        .get_or_init(|| serde_json::from_str(VOCABULARY).ok())
+        .get_or_init(|| {
+            let mut vocabulary: Vocabulary = serde_json::from_str(VOCABULARY).ok()?;
+            for place in vocabulary.routes.keys() {
+                if let Some((method, path)) = place.split_once(' ') {
+                    vocabulary
+                        .looked
+                        .entry(path.to_owned())
+                        .or_default()
+                        .push((method.to_owned(), AtomicBool::new(false)));
+                }
+            }
+            Some(vocabulary)
+        })
         .as_ref()
+}
+
+/// Whether a listed route or webhook is looked at for new fields now: `Some(true)` the
+/// first time in the process, `Some(false)` after; `None` for a route the vocabulary
+/// does not list, which the caller tracks itself.
+pub(crate) fn first_look(method: Option<&str>, place: &str) -> Option<bool> {
+    // Each flag stands alone: it publishes nothing else, so Relaxed is enough.
+    static WEBHOOK_LOOKED: [AtomicBool; WEBHOOKS.len()] =
+        [const { AtomicBool::new(false) }; WEBHOOKS.len()];
+    let flag = match method {
+        None => WEBHOOKS
+            .iter()
+            .position(|w| *w == place)
+            .and_then(|at| WEBHOOK_LOOKED.get(at)),
+        Some(method) => vocabulary()?
+            .looked
+            .get(place)?
+            .iter()
+            .find(|(m, _)| m == method)
+            .map(|(_, flag)| flag),
+    }?;
+    Some(!flag.swap(true, Ordering::Relaxed))
 }
 
 /// The route `where` (`GET /personal/client-info`), if the vocabulary has it.
@@ -525,5 +564,20 @@ mod tests {
         }
         assert!(checked > 80, "only {checked} endpoints found");
         assert!(missing.is_empty(), "not in vocabulary.json: {missing:?}");
+    }
+
+    #[test]
+    fn a_listed_place_is_looked_at_once() {
+        // A route and a webhook no other test looks at.
+        assert_eq!(first_look(Some("GET"), "/api/merchant/details"), Some(true));
+        assert_eq!(
+            first_look(Some("GET"), "/api/merchant/details"),
+            Some(false)
+        );
+        assert_eq!(first_look(Some("POST"), "/api/merchant/details"), None);
+        assert_eq!(first_look(Some("GET"), "/personal/PRIVATE"), None);
+        assert_eq!(first_look(None, "webhook:business"), Some(true));
+        assert_eq!(first_look(None, "webhook:business"), Some(false));
+        assert_eq!(first_look(None, "webhook:other"), None);
     }
 }

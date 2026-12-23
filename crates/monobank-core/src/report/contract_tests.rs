@@ -10,7 +10,7 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::payload::{Behaviour, Env, Place, Seen, What};
+use super::payload::{Behaviour, Env, Place, Seen, Sending, Via, What};
 use super::probe::{Findings, Mismatch, probe};
 use super::shape::{self, Shape};
 use super::tree::Node;
@@ -196,6 +196,7 @@ fn reports() -> HashMap<&'static str, Behaviour> {
         status: 200,
         headers: &personal_headers,
         answer: 0,
+        via: &Via::DIRECT,
     };
     let mut out = HashMap::new();
 
@@ -270,6 +271,7 @@ fn reports() -> HashMap<&'static str, Behaviour> {
                 status: 409,
                 headers: &invoice_headers,
                 answer: 0,
+                via: &Via::DIRECT,
             },
             Some(body),
             cut,
@@ -368,6 +370,7 @@ fn the_signature_is_the_hash_of_the_agreed_text() {
             status: 200,
             headers: &server,
             answer: 0,
+            via: &Via::DIRECT,
         },
         Some(body),
         cut,
@@ -394,14 +397,20 @@ fn the_link_fills_the_form_as_go_s_does() {
     }
 }
 
+/// `text` with the query of every link in it decoded and added, so a value cannot hide
+/// in percent-encoding (the warn holds the link too).
 fn decoded(text: &str) -> String {
-    match url::Url::parse(text) {
-        Ok(url) if text.starts_with("https://") => url
-            .query_pairs()
-            .map(|(k, v)| format!("{k}={v}\n"))
-            .collect(),
-        _ => text.to_owned(),
+    let mut out = text.to_owned();
+    for word in text.split_whitespace() {
+        if let Ok(url) = url::Url::parse(word.trim_end_matches(['.', ')']))
+            && word.starts_with("https://")
+        {
+            for (k, v) in url.query_pairs() {
+                out.extend(["\n", &*k, "=", &*v]);
+            }
+        }
     }
+    out
 }
 
 #[test]
@@ -410,7 +419,7 @@ fn no_value_reaches_a_payload_a_link_or_a_warn() {
         for text in [
             report.payload().to_owned(),
             report.issue_url(),
-            report.warn(false),
+            report.warn(Sending::Off),
         ] {
             let text = decoded(&text);
             for private in PRIVATE {
@@ -427,15 +436,77 @@ fn no_value_reaches_a_payload_a_link_or_a_warn() {
 fn the_warn_has_the_link_and_the_hint() {
     let reports = reports();
     let report = &reports["unknown-value"];
-    let off = report.warn(false);
+    let off = report.warn(Sending::Off);
     assert!(off.contains(&report.reason()));
     assert!(off.contains(&report.issue_url()));
     assert!(off.contains("nothing has been sent"));
     assert!(off.contains("Turn on the `autoreport` feature"));
     assert!(off.contains(super::payload::README));
-    let on = report.warn(true);
+    let on = report.warn(Sending::On);
     assert!(on.contains("The `autoreport` feature is on"));
     assert!(!on.contains("nothing has been sent"));
+    // On, but held back: the warn says why, and that nothing went out.
+    let held = report.warn(Sending::Held("a debug build"));
+    assert!(
+        held.contains("The `autoreport` feature is on, but this report is not sent: a debug build")
+    );
+    assert!(held.contains("nothing has been sent"));
+    assert!(held.contains(&report.issue_url()));
+}
+
+#[cfg(feature = "autoreport")]
+fn release(mut report: Behaviour) -> Behaviour {
+    report.env = Env {
+        sdk: "monobank-rs 1.0.0".to_owned(),
+        os: "linux",
+        arch: "x86_64",
+        date: "2026-12-18".to_owned(),
+    };
+    report
+}
+
+/// The maintainer's decision of 2026-12-23: nothing is sent from a debug build or from
+/// a client whose base URL is overridden (tests and mock servers), besides the version
+/// rules; and, as a custom HTTP client may hold a proxy the SDK cannot see, nothing
+/// from one either.
+#[cfg(feature = "autoreport")]
+#[test]
+fn reports_are_held_back_from_tests_and_builds_that_are_no_release() {
+    use super::send::held;
+    for (kind, report) in reports() {
+        let mut report = release(report);
+        assert_eq!(held(&report, false), None, "{kind}");
+        assert_eq!(held(&report, true), Some("a debug build"), "{kind}");
+        for (options, why) in [
+            (
+                &["retry", "base-url"][..],
+                "the client's base URL is overridden",
+            ),
+            (
+                &["insecure-base-url"][..],
+                "the client's base URL is overridden",
+            ),
+            (
+                &["http-client"][..],
+                "the client's HTTP client is adjusted by the app",
+            ),
+        ] {
+            report.via = Via::of(options, None);
+            assert_eq!(held(&report, false), Some(why), "{kind} {options:?}");
+        }
+        report.via = Via::of(&["proxy", "retry", "timeout"], None);
+        assert_eq!(held(&report, false), None, "{kind}");
+        for version in ["monobank-rs 0.0.0", "monobank-rs 1.0.0-rc.1"] {
+            report.env.sdk = version.to_owned();
+            assert_eq!(
+                held(&report, false),
+                Some("not a release version"),
+                "{kind}"
+            );
+            // The version decides first.
+            assert_eq!(held(&report, true), Some("not a release version"), "{kind}");
+        }
+    }
 }
 
 fn client_info_seen(headers: &HeaderMap) -> Seen<'_> {
@@ -448,6 +519,7 @@ fn client_info_seen(headers: &HeaderMap) -> Seen<'_> {
         status: 200,
         headers,
         answer: 0,
+        via: &Via::DIRECT,
     }
 }
 
@@ -521,6 +593,7 @@ fn a_webhook_report_has_no_request_and_no_status() {
             status: 0,
             headers: &delivery,
             answer: 200,
+            via: &Via::DIRECT,
         },
         Some(shape),
         cut,
@@ -569,6 +642,7 @@ fn counts_are_clamped_and_names_sorted() {
             status: 409,
             headers: &map,
             answer: 0,
+            via: &Via::DIRECT,
         },
         None,
         false,

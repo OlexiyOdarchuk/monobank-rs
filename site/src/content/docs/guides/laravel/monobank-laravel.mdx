@@ -34,6 +34,7 @@ monobank-laravel = { version = "0.5", features = ["personal", "acquiring"] }
 | `corporate` | `monobank::corporate::Client` |
 | `openbanking` | `monobank::openbanking::Client` |
 | `rustls` (єдина за замовчуванням), `native-tls` | TLS-бібліотека клієнтів, як у `monobank` |
+| `autoreport` | Надсилає звіти про незадокументовану поведінку API (лише назви й типи JSON), як у `monobank` |
 
 Версія пакета йде за мінорною версією `laravel-rust`: `monobank-laravel` 0.5.x працює з
 `laravel-rust` 0.5. Кожен мінор 0.x фреймворку може зламати пакет, тож новий мінор
@@ -182,6 +183,10 @@ MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET=...
   слухач, що є лише в бінарному крейті, не знаходиться, і застосунок не запуститься.
 - `PersonalWebhook` несе й `WebhookEvent::Unparsed`: подію, яку SDK не зміг прочитати, тож
   обробіть її (або залиште гілку `_`) і перегляньте, що прийшло.
+- Коли банк робить те, чого SDK не описує, це один раз потрапляє в журнал на рівні `warn` із
+  посиланням на заповнений issue. Feature `autoreport` пакета надсилає такі звіти сама, лише
+  назви й типи JSON (див.
+  [Відповіді, яких SDK не описує](/rust/solutions/errors-and-retries/#відповіді-яких-sdk-не-описує)).
 
 - `PersonalWebhook` не можна поставити в чергу; `AcquiringWebhook` і `InstallmentCallback` можна.
   Завдання в черзі зберігає подію з особистими даними в сховищі черги й у `failed_jobs`:

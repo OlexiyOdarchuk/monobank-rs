@@ -23,10 +23,7 @@ pub(crate) fn check(report: &Behaviour) -> Result<(), &'static str> {
     if report.payload().len() > MAX_PAYLOAD {
         return Err("payload");
     }
-    let version = report.env.sdk.strip_prefix("monobank-rs ").ok_or("sdk")?;
-    // 0.0.0 is the workspace's version between releases: a build from git (Go's
-    // "(devel)"), including this repository's own tests, never a release.
-    if !plain_semver(version) || version == "0.0.0" {
+    if !release(&report.env.sdk) {
         return Err("sdk");
     }
     if !vocab::KNOWN_OS.contains(&report.env.os) {
@@ -107,6 +104,13 @@ pub(crate) fn check(report: &Behaviour) -> Result<(), &'static str> {
         return Err("got");
     }
     Ok(())
+}
+
+/// Whether `sdk` is `monobank-rs` of a release: plain semver, not 0.0.0, the workspace's
+/// version between releases (a build from git, Go's "(devel)").
+pub(crate) fn release(sdk: &str) -> bool {
+    sdk.strip_prefix("monobank-rs ")
+        .is_some_and(|version| plain_semver(version) && version != "0.0.0")
 }
 
 /// A release version: three numbers without leading zeros, no pre-release tag and no

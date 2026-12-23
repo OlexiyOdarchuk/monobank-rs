@@ -163,6 +163,7 @@ impl Client {
         };
         report::webhook::<OrderStateInfo>(
             "webhook:installment",
+            self.report_via(),
             headers,
             body,
             answer,

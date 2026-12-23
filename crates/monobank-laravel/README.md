@@ -242,7 +242,8 @@ laravel monobank:webhook https://shop.example.com/hooks/mono  # власна а�
   застосунок має працювати за `APP_URL` зі змонтованим маршрутом.
 
 Feature, по одній на API, жодна не ввімкнена за замовчуванням: `personal`, `acquiring`,
-`business`, `installment`, `corporate`, `openbanking`; TLS `rustls` (за замовчуванням) або `native-tls`. Потрібен
+`business`, `installment`, `corporate`, `openbanking`; TLS `rustls` (за замовчуванням) або `native-tls`;
+`autoreport` (нижче). Потрібен
 Rust 1.99, як і для `laravel-rust` 0.5.
 
 Версія пакета йде за мінорною версією `laravel-rust`: `monobank-laravel` 0.5.x працює з
@@ -250,3 +251,10 @@ Rust 1.99, як і для `laravel-rust` 0.5.
 
 Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust
 SDK для API monobank.
+
+Незадокументовану поведінку API (невідоме значення переліку, тіло, яке SDK не може
+прочитати, статус помилки, якого немає в специфікації, нове поле) SDK один раз пише в
+журнал на рівні `warn` із посиланням на заповнений issue. Увімкніть feature `autoreport` цього пакета
+у застосунку, щоб такі звіти надсилалися самі: лише назви й типи JSON, ніколи
+не значення. Докладно:
+[Звіти про незадокументовану поведінку](https://github.com/OlexiyOdarchuk/monobank-rs#звіти-про-незадокументовану-поведінку).

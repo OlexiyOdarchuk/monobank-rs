@@ -44,3 +44,8 @@ GO_UPSTREAM = "https://olexiyodarchuk.github.io/go-monobank-sdk/"
 # on the next UTC day) or because GitHub failed.
 [triggers]
 crons = ["5 * * * *"]
+
+# No Workers Logs, no Logpush: Cloudflare's request logs hold the client's IP, and the
+# report endpoint keeps none (edge/README.md, "Reports").
+[observability]
+enabled = false

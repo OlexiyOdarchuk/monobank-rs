@@ -30,3 +30,10 @@ async fn status() -> Result<(), Box<dyn std::error::Error>> {
 Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust SDK для
 API monobank. Більшість користувачів натомість залежить від крейту `monobank` з feature
 `openbanking`: `monobank::openbanking::Client`.
+
+Незадокументовану поведінку API (невідоме значення переліку, тіло, яке SDK не може
+прочитати, статус помилки, якого немає в специфікації, нове поле) SDK один раз пише в
+журнал на рівні `warn` із посиланням на заповнений issue. Увімкніть feature `autoreport`
+у кінцевому застосунку, щоб такі звіти надсилалися самі: лише назви й типи JSON, ніколи
+не значення. Докладно:
+[Звіти про незадокументовану поведінку](https://github.com/OlexiyOdarchuk/monobank-rs#звіти-про-незадокументовану-поведінку).

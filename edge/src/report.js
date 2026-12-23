@@ -437,6 +437,17 @@ async function store(env, key, value) {
   await env.REPORTS.put(key, JSON.stringify(value));
 }
 
+// SDK names in order, then their versions by number (1.9.0 before 1.10.0).
+function byVersion(a, b) {
+  const [nameA, versionA] = a.split(' ');
+  const [nameB, versionB] = b.split(' ');
+  if (nameA !== nameB) return nameA < nameB ? -1 : 1;
+  const x = versionA.split('.').map(Number);
+  const y = versionB.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return 0;
+}
+
 function pendingKey(key) {
   return `pending|${key}`;
 }
@@ -473,7 +484,7 @@ export async function record(env, report, now = Date.now()) {
   entry.count += 1;
   entry.last = today;
   if (!entry.versions.includes(report.sdk) && entry.versions.length < MAX_VERSIONS) {
-    entry.versions = [...entry.versions, report.sdk].sort();
+    entry.versions = [...entry.versions, report.sdk].sort(byVersion);
   }
   if (entry.issue === null) {
     await store(env, key, entry);
@@ -548,6 +559,32 @@ function answer(status, text, extra = {}) {
   });
 }
 
+// The body, or null once it passes `cap` bytes: a body sent without Content-Length
+// (chunked) is read only that far, never whole.
+async function readCapped(stream, cap) {
+  if (stream === null) return new Uint8Array(0);
+  const reader = stream.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > cap) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return bytes;
+}
+
 export async function handleReport(request, env, now = Date.now()) {
   if (request.method !== 'POST') return answer(405, 'Method not allowed', { allow: 'POST' });
   const type = (request.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
@@ -557,8 +594,8 @@ export async function handleReport(request, env, now = Date.now()) {
   if (limited(request.headers.get('cf-connecting-ip'), now)) return answer(429, 'Too many reports', { 'retry-after': '3600' });
   if (!configured(env)) return answer(503, 'Reports are not taken right now');
 
-  const bytes = new Uint8Array(await request.arrayBuffer());
-  if (bytes.length > MAX_PAYLOAD) return answer(413, 'A report is at most 16 KiB');
+  const bytes = await readCapped(request.body, MAX_PAYLOAD);
+  if (bytes === null) return answer(413, 'A report is at most 16 KiB');
   let report;
   try {
     report = check(new TextDecoder('utf-8', { fatal: true }).decode(bytes), now);

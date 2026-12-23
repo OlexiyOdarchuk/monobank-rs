@@ -86,7 +86,7 @@ pub struct MonopayKey {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ImportResult {
+pub(crate) struct ImportResult {
     key_id: MonopayKeyId,
 }
 

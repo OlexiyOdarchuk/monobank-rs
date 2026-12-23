@@ -723,7 +723,7 @@ a known error format) and `new-field` (a key the model does not have).
 - Detection. The transport decodes as before, inside a thread-local watch that
   `string_enum!` marks when it makes an `Unknown`. Only when the decode failed, or the
   watch saw an unknown value, or (with `autoreport`) on the first success per endpoint in
-  the process, the body is read again into a tree and the model's own `Deserialize` is
+  the process (a lock-free flag per route), the body is read again into a tree and the model's own `Deserialize` is
   driven over it by a probe deserializer, which records the field names the model asks
   for, the first mismatch (path of names, expected and found JSON type), unknown enum
   values and keys the model lacks. So the models need no list or derive of their own.
@@ -749,13 +749,18 @@ a known error format) and `new-field` (a key the model does not have).
   no code that sends. With it, a report that passes the vocabulary check (the Worker's
   rules, ported) is posted once per signature, at most 20 an hour, in the background
   (the running tokio runtime, or a thread of its own), with a 5 s timeout, to
-  `https://monobank.ishawyha.dev/report/v1`; a failure is logged at `debug` only. A
-  version that is not a plain release (a pre-release tag, or `0.0.0`, the workspace's
-  version between releases) never sends.
+  `https://monobank.ishawyha.dev/report/v1`, through the client's proxy; a failure is
+  logged at `debug` only. Nothing is sent, and the warn says why, from a version that is
+  not a plain release (a pre-release tag, or `0.0.0`, the workspace's version between
+  releases), a debug build, a client with an overridden base URL (a mock server) or one
+  whose HTTP client the app adjusts (its proxy is unseen). Only the final application
+  should turn it on: Cargo unifies features across the build.
 - Every part comes from a closed vocabulary: `src/report/vocabulary.json` (endpoints with
   their client and documented statuses, and the JSON names) is the crate's copy of
   `edge/report/where.json` and `fields.json`, which the Worker uses; a test keeps them
-  equal and another that every endpoint the API crates document is listed.
+  equal and another that every endpoint the API crates document is listed. Each API
+  crate's `report_names_tests` walks every `Deserialize` model with an explorer
+  deserializer and checks each field name it asks for is in `fields.json`.
   `scripts/report-vocab.py` rebuilds them from the specs, Go's `json` tags and the crates.
 - Limits, written down: integers past 64 bits are read as `number`; a body over 256 KiB
   is reported without its shape; a model with `flatten` or an internally tagged enum shows

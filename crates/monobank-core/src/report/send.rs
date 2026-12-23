@@ -17,16 +17,26 @@ pub(crate) const ENDPOINT: &str = "https://monobank.ishawyha.dev/report/v1";
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Sends `report` if it may be sent.
-pub(crate) fn send(report: &Behaviour) {
-    if let Err(part) = validate::check(report) {
-        tracing::debug!(
-            target: "monobank::report",
-            part,
-            "the report is not sent: a part is outside the shared vocabulary"
-        );
-        return;
+/// Why `report` is not sent, if it is not: not a release, a `debug` build, a client
+/// set up for tests (its base URL overridden) or with an HTTP client the app adjusts,
+/// or a part outside the shared vocabulary.
+pub(crate) fn held(report: &Behaviour, debug: bool) -> Option<&'static str> {
+    if !validate::release(&report.env.sdk) {
+        Some("not a release version")
+    } else if debug {
+        Some("a debug build")
+    } else if let Some(why) = report.via.held {
+        Some(why)
+    } else if let Err(part) = validate::check(report) {
+        tracing::debug!(target: "monobank::report", part, "a part is outside the shared vocabulary");
+        Some("a part is outside the shared vocabulary")
+    } else {
+        None
     }
+}
+
+/// Sends `report`; the caller checked [`held`].
+pub(crate) fn send(report: &Behaviour) {
     if !state::start_send(&report.signature(), Instant::now()) {
         tracing::debug!(
             target: "monobank::report",
@@ -34,7 +44,11 @@ pub(crate) fn send(report: &Behaviour) {
         );
         return;
     }
-    spawn(post(ENDPOINT.to_owned(), report.payload().to_owned()));
+    spawn(post(
+        ENDPOINT.to_owned(),
+        report.payload().to_owned(),
+        report.via.proxy.clone(),
+    ));
 }
 
 fn spawn(task: impl Future<Output = ()> + Send + 'static) {
@@ -57,14 +71,25 @@ fn spawn(task: impl Future<Output = ()> + Send + 'static) {
     }
 }
 
-/// Posts the payload. A client of its own each time: a pooled client would be tied to
-/// the runtime it first ran on, and there are at most 20 sends an hour.
-pub(crate) async fn post(url: String, payload: String) {
-    let Ok(client) = reqwest::Client::builder()
+/// A client for one report: through `proxy`, the one the SDK's client sends through,
+/// so a report leaves the way the app's calls do (maintainer, 2026-12-23). Without
+/// one, reqwest's default applies, the `HTTPS_PROXY` of the environment, as for the
+/// SDK's own client.
+fn client(proxy: Option<reqwest::Proxy>) -> Option<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
         .timeout(TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    else {
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(proxy);
+    }
+    builder.build().ok()
+}
+
+/// Posts the payload. A client of its own each time: a pooled client would be tied to
+/// the runtime it first ran on, and there are at most 20 sends an hour. It is built on
+/// the blocking pool, as building one reads the system's certificates.
+pub(crate) async fn post(url: String, payload: String, proxy: Option<reqwest::Proxy>) {
+    let Ok(Some(client)) = tokio::task::spawn_blocking(move || client(proxy)).await else {
         tracing::debug!(target: "monobank::report", "the report is not sent: no HTTP client");
         return;
     };
@@ -111,13 +136,47 @@ mod tests {
         post(
             format!("{}/report/v1", server.uri()),
             "{\"v\":1}".to_owned(),
+            None,
         )
         .await;
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests[0].body, b"{\"v\":1}");
         // A refusal or no server at all is quiet.
-        post(format!("{}/other", server.uri()), String::new()).await;
-        post("http://127.0.0.1:9/report/v1".to_owned(), String::new()).await;
+        post(format!("{}/other", server.uri()), String::new(), None).await;
+        post(
+            "http://127.0.0.1:9/report/v1".to_owned(),
+            String::new(),
+            None,
+        )
+        .await;
+    }
+
+    /// The maintainer's decision of 2026-12-23: a report goes through the proxy the
+    /// client is set up with, not around it.
+    #[tokio::test]
+    async fn a_report_goes_through_the_client_s_proxy() {
+        let proxy = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(202))
+            .expect(1)
+            .mount(&proxy)
+            .await;
+        let transport = crate::Transport::builder("https://api.monobank.ua")
+            .proxy(proxy.uri())
+            .build()
+            .unwrap();
+        let via = transport.report_via();
+        assert_eq!(via.held, None);
+        post(
+            "http://report.invalid/report/v1".to_owned(),
+            "{\"v\":1}".to_owned(),
+            via.proxy.clone(),
+        )
+        .await;
+        let requests = proxy.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1, "the request went to the proxy");
+        assert_eq!(requests[0].url.path(), "/report/v1");
+        assert_eq!(requests[0].body, b"{\"v\":1}");
     }
 
     #[test]

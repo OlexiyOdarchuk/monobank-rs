@@ -496,24 +496,24 @@ pub(super) fn reason_of(body: &[u8]) -> String {
 }
 
 #[derive(serde::Deserialize)]
-struct AmountEnvelope {
+pub(crate) struct AmountEnvelope {
     #[allow(dead_code, reason = "only whether it decodes matters")]
     payment: Amount,
 }
 
 #[derive(serde::Deserialize)]
-struct Amount {
+pub(crate) struct Amount {
     #[allow(dead_code, reason = "only whether it decodes matters")]
     amount: DecimalAmount,
 }
 
 #[derive(serde::Deserialize)]
-struct Strings {
+pub(crate) struct Strings {
     payment: StringFields,
 }
 
 #[derive(serde::Deserialize)]
-struct StringFields {
+pub(crate) struct StringFields {
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]

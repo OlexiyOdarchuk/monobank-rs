@@ -72,16 +72,24 @@ of `UnparsedEvent::report`) stays as it is: Go also keeps the released form of i
   sends an hour.
 - `send` (only with `autoreport`): a POST of the payload, `Content-Type:
   application/json`, 5 s timeout, on `tokio::spawn` when a runtime is running, else on
-  a short-lived thread with its own current-thread runtime. A failure is a `debug` log
-  and nothing else. Never from a version with a pre-release tag, nor from `0.0.0`, the
-  workspace's version between releases (a build from git, as Go's `(devel)`), so this
-  repository's own tests never send.
+  a short-lived thread with its own current-thread runtime, through the proxy the
+  client is set up with (`.proxy(..)`; maintainer, 2026-12-23), on a reqwest client
+  built on the blocking pool. A failure is a `debug` log and nothing else. Nothing is
+  sent (maintainer, 2026-12-23), and the warn says why, from: a version with a
+  pre-release tag or `0.0.0`, the workspace's version between releases (a build from
+  git, as Go's `(devel)`); a debug build (`debug_assertions`, so `cargo test` of an app
+  with the feature on sends nothing); a client whose base URL is overridden (`base-url`,
+  `insecure-base-url`: a mock server); a client whose HTTP client the app adjusts
+  (`http-client`: its hook may hold a proxy the SDK cannot see). A webhook receiver
+  sends through its client's proxy; the business receiver has no client and sends
+  direct.
 
 **How a surprise is noticed.** The fast path does not change: `Transport::execute` still
 decodes with `serde_json::from_slice`. `string_enum!`'s `Deserialize` sets a
 thread-local flag when it makes `Unknown`. After the decode, the transport looks at the
 flag and at the result; only when something happened (or, with `autoreport`, on the
-first answer of each endpoint, for new fields) it reads the body again with the probe
+first answer of each endpoint, for new fields: a lock-free flag per vocabulary route,
+so the hot path takes no lock and formats nothing) it reads the body again with the probe
 and builds the reports. `send_attempts` builds the `unexpected-status` report from the
 final error. The request body's shape comes from `ApiRequest::json`, which also writes
 the value through a serializer that keeps struct field names and types only.
@@ -119,7 +127,9 @@ bank's format.
    past that the entry waits in KV and an hourly cron trigger opens it on the next UTC day.
 5. Known signature: count it; update the issue body at most once an hour per issue (a
    count within the hour is written with the next update). Never a comment.
-6. No IP or other identifier is stored; the payload has none.
+6. No IP or other identifier is stored; the payload has none. Workers Logs, Logpush and
+   the other observability features stay off (`[observability] enabled = false`):
+   Cloudflare's request logs hold the client's IP.
 
 **Failure modes.**
 
@@ -150,6 +160,7 @@ namespace, the `autoreport` label in both repositories, the cron trigger).
 ## Open points for the maintainer
 
 - Rust option names on the wire are native (`timeout`, `proxy`, ...), by the same rule
-  as `platform`; the Worker's list holds both sets.
+  as `platform`; the Worker's list holds both sets (settled, 2026-12-23; noted on #127
+  for Go).
 - A missing required field has no JSON type to report (serde's error gives only the
   name): such a report is warned about but fails validation, so it is not sent.

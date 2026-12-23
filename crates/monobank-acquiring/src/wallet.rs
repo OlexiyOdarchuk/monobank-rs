@@ -41,7 +41,7 @@ pub struct WalletCard {
 }
 
 #[derive(Deserialize)]
-struct WalletBody {
+pub(crate) struct WalletBody {
     #[serde(default, deserialize_with = "crate::common::null_as_default")]
     wallet: Vec<WalletCard>,
 }

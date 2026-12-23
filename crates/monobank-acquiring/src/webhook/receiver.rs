@@ -195,6 +195,8 @@ struct Inner {
     key_timeout: Duration,
     max_age: Option<Duration>,
     on_rejected: Option<RejectionHook>,
+    /// How reports of undocumented behaviour leave: the client's proxy.
+    via: report::Via,
 }
 
 impl fmt::Debug for Receiver {
@@ -269,6 +271,7 @@ impl Receiver {
     where
         F: Fn() -> BoxFuture<'static, Result<WebhookKey>> + Send + Sync + 'static,
     {
+        let via = builder.client.report_via().clone();
         let keys = KeyCache::new(move || {
             // Taken when the cache starts the fetch, not when it ends: a key whose fetch
             // started after a request arrived is the bank's key of that moment.
@@ -292,6 +295,7 @@ impl Receiver {
                 key_timeout: builder.key_timeout,
                 max_age: builder.max_age,
                 on_rejected: builder.on_rejected,
+                via,
             }),
         }
     }
@@ -536,7 +540,15 @@ impl Receiver {
             Ok(_) => (200, None),
             Err(_) => (400, Some(report::Action::Answered400)),
         };
-        report::webhook::<Invoice>("webhook:acquiring", headers, body, answer, failed, unknown);
+        report::webhook::<Invoice>(
+            "webhook:acquiring",
+            &self.inner.via,
+            headers,
+            body,
+            answer,
+            failed,
+            unknown,
+        );
         Ok(parsed?)
     }
 }

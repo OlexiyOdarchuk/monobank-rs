@@ -135,10 +135,14 @@ A `Decode` error, an enum's `Unknown` value, an error status the spec does not g
 endpoint, or a field the model does not have: each means the bank does something the SDK
 does not describe yet. The SDK logs it once per process at `warn` (target
 `monobank::report`), with one sentence on what happened and a link that opens a prefilled
-issue. The issue holds names and JSON types only, no value from the answer, and nothing is
-sent until you submit it. Statuses that are expected anyway (401, 403, 404 for an id, 429,
+issue. Both hold the endpoint, field names and JSON types; an unknown enum value shows only
+when it is a short plain word (letters, digits and `_`, at most 32 bytes, fewer than 5
+digits), otherwise `?`. Nothing is sent until you submit the issue. Statuses that are expected anyway (401, 403, 404 for an id, 429,
 5xx) and non-JSON error pages are not reported.
 
-With the `autoreport` feature the SDK sends the same report by itself, in the background:
-the shape only, never a value, once per behaviour, at most 20 an hour. What exactly goes
+With the `autoreport` feature the SDK sends the report by itself, in the background, through
+the client's proxy: the shape only, never a value (an unknown enum value as its class and
+length), once per behaviour, at most 20 an hour. Nothing is sent from a debug build, a
+pre-release or `0.0.0`, or a client with an overridden base URL or an adjusted HTTP client.
+Turn the feature on in the final application only: Cargo unifies features across the build. What exactly goes
 out is in the README ([Undocumented behaviour reports](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/README.en.md#undocumented-behaviour-reports)).

@@ -9,7 +9,7 @@ use serde_json::Value;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use super::payload::Behaviour;
+use super::payload::{Behaviour, Sending};
 use super::state::NOTICED;
 use crate::{ApiRequest, Error, NoAuth, Transport};
 
@@ -97,7 +97,7 @@ fn noticed(place: &str, kind: &str) -> Vec<Behaviour> {
             .query_pairs()
             .map(|(k, v)| format!("{k}={v}\n"))
             .collect();
-        for text in [report.payload(), &link, &report.warn(false)] {
+        for text in [report.payload(), &link, &report.warn(Sending::Off)] {
             for private in PRIVATE {
                 assert!(!text.contains(private), "{private} in {text}");
             }
@@ -300,6 +300,7 @@ fn a_signed_webhook_body_that_does_not_decode_is_reported_with_the_answer() {
     let body = client_info("black", r#""987654321""#);
     super::webhook::<ClientInfo>(
         "webhook:acquiring",
+        &super::Via::DIRECT,
         &headers,
         body.as_bytes(),
         400,
@@ -324,11 +325,12 @@ fn a_signed_webhook_body_that_does_not_decode_is_reported_with_the_answer() {
 }
 
 #[test]
-fn a_webhook_event_of_an_unknown_type_is_reported_without_its_type() {
+fn an_unknown_webhook_type_stays_out_of_the_payload_and_may_show_in_the_link() {
     let headers = http::HeaderMap::new();
     let body = r#"{"type":"PetrenkoTransfer","data":{"account":"UA213223130000026007233566001"}}"#;
     super::webhook_unknown_type(
         "webhook:installment",
+        &super::Via::DIRECT,
         &headers,
         body.as_bytes(),
         "type",
@@ -349,5 +351,5 @@ fn a_webhook_event_of_an_unknown_type_is_reported_without_its_type() {
     // The payload never holds the value; the local link may, as a short plain word
     // (#127, 2026-12-18), for the developer to read before submitting.
     assert!(!reports[0].payload().contains("Petrenko"));
-    assert!(reports[0].warn(false).contains("PetrenkoTransfer"));
+    assert!(reports[0].warn(Sending::Off).contains("PetrenkoTransfer"));
 }

@@ -21,6 +21,8 @@ mod contract_tests;
 #[cfg(test)]
 #[allow(unreachable_pub, reason = "the test enum of `string_enum!` is public")]
 mod flow_tests;
+#[allow(unreachable_pub, reason = "the test enum of `string_enum!` is public")]
+mod names;
 mod payload;
 mod probe;
 #[cfg(feature = "autoreport")]
@@ -32,6 +34,10 @@ mod tree;
 mod validate;
 mod vocab;
 
+#[doc(hidden)]
+pub use names::__names_outside_vocabulary;
+#[doc(hidden)]
+pub use payload::Via;
 use payload::{Behaviour, Env, What};
 pub(crate) use payload::{Place, Seen};
 pub(crate) use shape::Shape as BodyShape;
@@ -329,6 +335,16 @@ pub(crate) enum Outcome {
 }
 
 /// The place as a report names it.
+/// Whether `place` is looked at for new fields now: once per process. Listed places
+/// need no allocation or lock; others go to the bounded set in `state`.
+fn first_look(place: Place<'_>) -> bool {
+    let (method, path) = match place {
+        Place::Request { method, route } => (Some(method), route),
+        Place::Webhook(kind) => (None, kind),
+    };
+    vocab::first_look(method, path).unwrap_or_else(|| state::first_look(&place_name(place)))
+}
+
 fn place_name(place: Place<'_>) -> String {
     match place {
         Place::Request { method, route } => format!("{method} {route}"),
@@ -352,8 +368,7 @@ pub(crate) fn check_body<T: DeserializeOwned>(
             Outcome::Decoded { unknown } => (true, unknown),
             Outcome::Failed(_) => (false, false),
         };
-        let new_fields =
-            cfg!(feature = "autoreport") && decoded && state::first_look(&place_name(seen.place));
+        let new_fields = cfg!(feature = "autoreport") && decoded && first_look(seen.place);
         if decoded && !unknown && !new_fields {
             return;
         }
@@ -447,13 +462,14 @@ pub(crate) fn check_status(seen: &Seen<'_>, body: &[u8], known_format: bool) {
 #[doc(hidden)]
 pub fn webhook<T: DeserializeOwned>(
     kind: &'static str,
+    via: &Via,
     headers: &HeaderMap,
     body: &[u8],
     answer: u16,
     failed: Option<Action>,
     saw_unknown: bool,
 ) {
-    let seen = webhook_seen(kind, headers, answer);
+    let seen = webhook_seen(kind, via, headers, answer);
     let outcome = match failed {
         Some(action) => Outcome::Failed(action),
         None => Outcome::Decoded {
@@ -468,13 +484,14 @@ pub fn webhook<T: DeserializeOwned>(
 #[doc(hidden)]
 pub fn webhook_unknown_type(
     kind: &'static str,
+    via: &Via,
     headers: &HeaderMap,
     body: &[u8],
     path: &'static str,
     value: &str,
 ) {
     state::guard(|| {
-        let seen = webhook_seen(kind, headers, 200);
+        let seen = webhook_seen(kind, via, headers, 200);
         let tree = (body.len() <= MAX_SCAN).then(|| Node::read(body)).flatten();
         let (body_shape, cut) = match &tree {
             Some(tree) => {
@@ -499,7 +516,12 @@ pub fn webhook_unknown_type(
     });
 }
 
-fn webhook_seen<'a>(kind: &'static str, headers: &'a HeaderMap, answer: u16) -> Seen<'a> {
+fn webhook_seen<'a>(
+    kind: &'static str,
+    via: &'a Via,
+    headers: &'a HeaderMap,
+    answer: u16,
+) -> Seen<'a> {
     Seen {
         place: Place::Webhook(kind),
         options: &[],
@@ -509,6 +531,7 @@ fn webhook_seen<'a>(kind: &'static str, headers: &'a HeaderMap, answer: u16) -> 
         status: 0,
         headers,
         answer,
+        via,
     }
 }
 

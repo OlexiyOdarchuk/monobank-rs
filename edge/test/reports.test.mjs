@@ -188,6 +188,28 @@ describe('the closed vocabulary', () => {
     assert.equal((await post(env, big)).status, 413);
   });
 
+  test('a body with no length is read only up to 16 KiB', async () => {
+    const { env, writes } = setup();
+    let pulled = 0;
+    const chunk = new TextEncoder().encode(' '.repeat(1024));
+    // An endless stream: reading it whole would never end.
+    const body = new ReadableStream({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(chunk);
+      },
+    });
+    const res = await worker.fetch(new Request(`${HOST}/report/v1`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': IP },
+      body,
+      duplex: 'half',
+    }), env);
+    assert.equal(res.status, 413);
+    assert.ok(pulled <= 20, `${pulled} chunks read`);
+    assert.equal(writes.length, 0);
+  });
+
   test('without the token or the KV binding: 503', async () => {
     const { env } = setup();
     assert.equal((await post({ REPORTS: env.REPORTS }, payload())).status, 503);
@@ -231,6 +253,15 @@ describe('issues', () => {
     assert.deepEqual(Object.keys(patch.data), ['body']);
     assert.ok(patch.data.body.includes('Reported 3 times'), patch.data.body);
     assert.ok(patch.data.body.includes('SDK versions: monobank-rs 1.0.0, monobank-rs 1.1.0.'), patch.data.body);
+    // By version, not as text: 1.10.0 after 1.9.0.
+    for (const version of ['1.10.0', '1.9.0']) {
+      await post(env, payload('new-field', (p) => { p.sdk = `monobank-rs ${version}`; }), { now: NOW + 4 * HOUR });
+    }
+    await post(env, payload('new-field'), { now: NOW + 6 * HOUR });
+    assert.ok(
+      github.at(-1).data.body.includes('SDK versions: monobank-rs 1.0.0, monobank-rs 1.1.0, monobank-rs 1.9.0, monobank-rs 1.10.0.'),
+      github.at(-1).data.body,
+    );
     assert.ok(github.every((c) => !c.path.includes('/comments')));
   });
 

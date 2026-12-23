@@ -113,6 +113,11 @@ report holds names and JSON types only. The Worker:
 Without the token or the KV binding the endpoint answers 503 and keeps nothing, so a deploy
 before these steps is safe.
 
+Keep Workers Logs, Logpush and the other observability features off for this Worker
+(`[observability] enabled = false` in `wrangler.toml`, and nothing turned on in the
+dashboard): Cloudflare's request logs hold the client's IP address, and the promise is
+that no IP of a reporting app is kept anywhere.
+
 ### Turn reports on (once)
 
 1. Create the labels `undocumented behaviour` (if missing) and `autoreport` in both

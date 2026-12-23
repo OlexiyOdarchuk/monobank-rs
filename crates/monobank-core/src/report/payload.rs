@@ -62,6 +62,50 @@ pub(crate) enum Place<'a> {
     Webhook(&'static str),
 }
 
+/// How a report would leave this process: through the proxy the client sends through,
+/// and whether the client's settings hold reports back (an overridden base URL, a
+/// custom HTTP client). Built by the transport; webhooks take their client's.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct Via {
+    pub(crate) proxy: Option<reqwest::Proxy>,
+    /// Why reports of this client are never sent, if they are not.
+    pub(crate) held: Option<&'static str>,
+}
+
+impl Via {
+    /// No proxy, nothing held: a receiver without a client.
+    pub const DIRECT: Self = Self {
+        proxy: None,
+        held: None,
+    };
+
+    /// The way for a client set up with `options` and `proxy`.
+    pub(crate) fn of(options: &[&'static str], proxy: Option<reqwest::Proxy>) -> Self {
+        let held = if options
+            .iter()
+            .any(|o| *o == "base-url" || *o == "insecure-base-url")
+        {
+            Some("the client's base URL is overridden")
+        } else if options.contains(&"http-client") {
+            Some("the client's HTTP client is adjusted by the app")
+        } else {
+            None
+        };
+        Self { proxy, held }
+    }
+}
+
+impl std::fmt::Debug for Via {
+    // The proxy's URL may hold a password.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Via")
+            .field("proxy", &self.proxy.is_some())
+            .field("held", &self.held)
+            .finish()
+    }
+}
+
 /// What the SDK saw when it noticed the behaviour. A report takes from it only names
 /// from the fixed lists, the JSON types of the bodies, the status, the answer and the
 /// attempt: never a value.
@@ -82,6 +126,8 @@ pub(crate) struct Seen<'a> {
     pub(crate) headers: &'a HeaderMap,
     /// What the receiver answered a webhook; ignored for a call.
     pub(crate) answer: u16,
+    /// How the report would be sent.
+    pub(crate) via: &'a Via,
 }
 
 /// The parts that differ by kind.
@@ -138,6 +184,12 @@ pub(crate) struct Behaviour {
     payload: String,
     response_depth: usize,
     request_depth: usize,
+    /// How it would be sent; not part of the payload.
+    #[cfg_attr(
+        not(feature = "autoreport"),
+        allow(dead_code, reason = "read by the sender")
+    )]
+    pub(crate) via: Via,
 }
 
 impl Behaviour {
@@ -195,6 +247,7 @@ impl Behaviour {
             options,
             attempt: seen.attempt.clamp(1, MAX_ATTEMPT),
             query,
+            via: seen.via.clone(),
             request_body: seen.request_body.cloned(),
             status: seen.status,
             answer: seen.answer,
@@ -632,17 +685,21 @@ impl Behaviour {
     }
 
     /// The text of the warn: the reason, the link, and what `autoreport` does.
-    pub(crate) fn warn(&self, autoreport: bool) -> String {
+    pub(crate) fn warn(&self, sending: Sending) -> String {
         let reason = self.reason();
         let url = self.issue_url();
-        let hint = if autoreport {
-            "The `autoreport` feature is on, so the SDK sends this report too: the shape \
-             only, no values"
-        } else {
-            "Turn on the `autoreport` feature to send such reports automatically: it sends \
-             only the shape, no values"
+        let hint = match sending {
+            Sending::On => "The `autoreport` feature is on, so the SDK sends this report too: \
+                 the shape only, no values"
+                .to_owned(),
+            Sending::Held(why) => {
+                format!("The `autoreport` feature is on, but this report is not sent: {why}")
+            }
+            Sending::Off => "Turn on the `autoreport` feature to send such reports \
+                 automatically: it sends only the shape, no values"
+                .to_owned(),
         };
-        let nothing = if autoreport {
+        let nothing = if sending == Sending::On {
             ""
         } else {
             " (nothing has been sent)"
@@ -652,6 +709,22 @@ impl Behaviour {
              here{nothing}:\n{url}\n{hint} ({README})."
         )
     }
+}
+
+/// Whether a report is sent, for the warn's last line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sending {
+    /// Without the `autoreport` feature.
+    #[cfg_attr(
+        feature = "autoreport",
+        allow(dead_code, reason = "the warn without the sender's")
+    )]
+    Off,
+    /// With it, and this report goes out.
+    On,
+    /// With it, but this report is held back, for this reason.
+    #[cfg_attr(not(feature = "autoreport"), allow(dead_code, reason = "the sender's"))]
+    Held(&'static str),
 }
 
 /// What a report takes from the headers.

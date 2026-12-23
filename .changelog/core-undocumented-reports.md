@@ -5,3 +5,6 @@
   by default) also sends the report, names and JSON types only and never a value, to
   `https://monobank.ishawyha.dev/report/v1`, where the Worker in `edge/` opens or updates
   one issue per behaviour.
+  Reports go through the client's proxy, and none is sent from a debug build, a
+  pre-release or `0.0.0`, or a client with an overridden base URL or adjusted HTTP
+  client. `monobank-laravel` forwards the feature as its own `autoreport`.

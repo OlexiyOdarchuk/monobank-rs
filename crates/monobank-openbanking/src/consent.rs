@@ -498,7 +498,7 @@ pub struct Consent {
 }
 
 #[derive(Deserialize)]
-struct StatusBody {
+pub(crate) struct StatusBody {
     #[serde(rename = "consentStatus")]
     consent_status: ConsentStatus,
 }

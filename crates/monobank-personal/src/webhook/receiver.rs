@@ -440,6 +440,7 @@ impl Receiver {
         };
         let handled = pending.handle(handler).await;
         report_undocumented(
+            self.inner.key_client.report_via(),
             headers,
             body,
             unparsed.is_some(),
@@ -1326,6 +1327,7 @@ impl ReceiverBuilder {
 /// report holds names and JSON types only; it is logged once per process, and sent only
 /// with the `autoreport` feature.
 fn report_undocumented(
+    via: &report::Via,
     headers: &HeaderMap,
     body: &[u8],
     unparsed: bool,
@@ -1340,9 +1342,9 @@ fn report_undocumented(
         } else {
             (500, report::Action::Answered500)
         };
-        report::webhook::<Delivered>(WHERE, headers, body, answer, Some(action), false);
+        report::webhook::<Delivered>(WHERE, via, headers, body, answer, Some(action), false);
     } else if let Some(event_type) = unknown_type.filter(|_| handled) {
-        report::webhook_unknown_type(WHERE, headers, body, "type", &event_type);
+        report::webhook_unknown_type(WHERE, via, headers, body, "type", &event_type);
     }
 }
 
@@ -1350,7 +1352,7 @@ fn report_undocumented(
 /// event's own under `data`.
 #[derive(serde::Deserialize)]
 #[allow(dead_code, reason = "only read for the report's shape")]
-struct Delivered {
+pub(crate) struct Delivered {
     #[serde(rename = "type")]
     event_type: String,
     data: StatementEvent,

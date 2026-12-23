@@ -298,7 +298,7 @@ impl fmt::Debug for JarPage {
 /// derived `alias` would fail on an answer that has both.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct JarPageWire {
+pub(crate) struct JarPageWire {
     #[serde(default, deserialize_with = "null_as_default")]
     name: String,
     #[serde(default)]
@@ -366,7 +366,7 @@ struct ShortIdRequest<'a> {
 
 /// `send.monobank.ua` answers some errors with HTTP 200 and `{"errCode", "errText"}`.
 #[derive(Deserialize)]
-struct ErrorProbe {
+pub(crate) struct ErrorProbe {
     #[serde(default, rename = "errCode")]
     code: Option<serde_json::Value>,
 }

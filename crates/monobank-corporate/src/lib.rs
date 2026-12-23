@@ -186,3 +186,6 @@ pub use monobank_personal::{
     StatementItemId, Tin,
 };
 pub use monobank_types::{Currency, Mcc, Money};
+
+#[cfg(test)]
+mod report_names_tests;

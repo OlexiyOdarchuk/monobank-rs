@@ -54,6 +54,8 @@ struct Inner {
     /// The builder settings the user changed, by the names a report of undocumented
     /// behaviour gives them (`crate::report`).
     options: Vec<&'static str>,
+    /// How a report of undocumented behaviour would leave: through the same proxy.
+    via: report::Via,
 }
 
 /// The HTTP client, built on first use (or by `TransportBuilder::build` when the user
@@ -129,6 +131,15 @@ impl Transport {
         self.inner.base_url.as_ref().ok()
     }
 
+    /// How this client's reports of undocumented behaviour would leave (its proxy, and
+    /// whether its settings hold them back), for the webhook receivers built on it.
+    /// Internal to the SDK's crates.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn report_via(&self) -> &report::Via {
+        &self.inner.via
+    }
+
     /// The HTTP client, building the SDK's own on first use.
     fn http(&self) -> Result<&reqwest::Client> {
         let Http { settings, client } = &self.inner.http;
@@ -190,6 +201,7 @@ impl Transport {
             status: response.status.as_u16(),
             headers: &response.headers,
             answer: 0,
+            via: &self.inner.via,
         };
         let outcome = match &decoded {
             Ok(_) => report::Outcome::Decoded { unknown },
@@ -408,6 +420,7 @@ impl Transport {
                         status: status.as_u16(),
                         headers: &response_headers,
                         answer: 0,
+                        via: &inner.via,
                     };
                     let known_format = error.description().is_some() || error.code().is_some();
                     report::check_status(&seen, &read.body, known_format);
@@ -728,15 +741,20 @@ impl TransportBuilder {
     /// - [`Error::Transport`] if the user adjusts the HTTP client and it cannot be
     ///   built (TLS start-up failed, or the adjustment is invalid).
     pub fn build(mut self) -> Result<Transport> {
+        let mut report_proxy = None;
         if let Some(proxy) = self.proxy.take() {
             let proxy = parse_proxy(&proxy)?;
+            report_proxy = Some(proxy.clone());
             self = self.configure_client(move |builder| builder.proxy(proxy.clone()));
         }
         for pem in std::mem::take(&mut self.roots) {
             self = with_root(self, &pem)?;
         }
         let eager = self.custom.is_some();
-        let transport = self.into_transport();
+        let mut transport = self.into_transport();
+        if let Some(inner) = Arc::get_mut(&mut transport.inner) {
+            inner.via = report::Via::of(&inner.options, report_proxy);
+        }
         if let Err(deferred) = &transport.inner.base_url {
             return Err(deferred.to_error());
         }
@@ -770,6 +788,7 @@ impl TransportBuilder {
                 base_url,
                 retry: self.retry,
                 limiter: self.limiter,
+                via: report::Via::of(&self.options, None),
                 options: self.options,
             }),
         }

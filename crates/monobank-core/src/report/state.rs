@@ -147,12 +147,17 @@ pub(crate) fn notice(report: &Behaviour) -> bool {
         }
         Some(false) => false,
         Some(true) => {
+            #[cfg(feature = "autoreport")]
+            let sending = super::send::held(report, cfg!(debug_assertions))
+                .map_or(super::payload::Sending::On, super::payload::Sending::Held);
+            #[cfg(not(feature = "autoreport"))]
+            let sending = super::payload::Sending::Off;
             tracing::warn!(
                 target: "monobank::report",
                 kind = report.kind.as_str(),
                 r#where = report.place.as_str(),
                 "{WARN_MESSAGE}: {}",
-                report.warn(cfg!(feature = "autoreport"))
+                report.warn(sending)
             );
             #[cfg(test)]
             NOTICED
@@ -160,7 +165,9 @@ pub(crate) fn notice(report: &Behaviour) -> bool {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(report.clone());
             #[cfg(feature = "autoreport")]
-            super::send::send(report);
+            if sending == super::payload::Sending::On {
+                super::send::send(report);
+            }
             true
         }
     }

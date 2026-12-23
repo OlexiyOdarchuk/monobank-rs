@@ -42,7 +42,7 @@ use crate::{DecimalAmount, ExternalReference, Iban, PaymentId, Secret};
 
 #[cfg(test)]
 mod tests;
-mod unparsed;
+pub(crate) mod unparsed;
 
 pub use unparsed::UnparsedEvent;
 
@@ -441,8 +441,10 @@ impl Receiver {
         let failed = (!matches!(&parsed, Ok(Payload { payment, .. })
             if !payment.id.as_str().trim().is_empty() && !payment.status.as_str().trim().is_empty()))
         .then_some(monobank_core::report::Action::Answered200ToOnUnparsed);
+        // No client of its own: a receiver checks a token, so reports go direct.
         monobank_core::report::webhook::<Payload>(
             "webhook:business",
+            &monobank_core::report::Via::DIRECT,
             headers,
             body,
             200,
