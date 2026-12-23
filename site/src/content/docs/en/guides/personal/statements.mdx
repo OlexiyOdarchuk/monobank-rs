@@ -121,7 +121,8 @@ The CSV is written by hand, with no new dependency. Two things are easy to miss:
 - A field with a comma, a quote or a line break goes in quotes, and the quotes inside are
   doubled (RFC 4180). Descriptions hold all three.
 - Other people write the descriptions. A spreadsheet runs a cell that starts with `=`, `+`,
-  `-` or `@` as a formula, so the program puts an apostrophe before such a description.
+  `-` or `@` as a formula, and may skip a leading tab or carriage return (CR) to find one, so
+  the program puts an apostrophe before a description that starts with any of these.
   Amounts need no such care: they are always numbers.
 
 ## Statement errors and failures mid-stream

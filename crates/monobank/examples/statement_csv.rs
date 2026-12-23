@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::TryStreamExt;
 use monobank::personal::{AccountId, Client, StatementItem, Timestamp};
-use monobank::{Currency, IntervalLimiter, Money};
+use monobank::{Currency, Money};
 
 /// The most days back the example takes: it has to wait a minute for every 31 of them.
 const MAX_DAYS: u32 = 3650;
@@ -44,9 +44,10 @@ fn field(text: &str) -> String {
 }
 
 /// A field with text that other people wrote (a merchant's name, a payer's note). A
-/// spreadsheet runs a cell that starts with `=`, `+`, `-` or `@` as a formula, so a
-/// description made to look like one could do harm when the file is opened. A leading
-/// apostrophe makes the cell plain text.
+/// spreadsheet runs a cell that starts with `=`, `+`, `-` or `@` as a formula, and may
+/// skip a leading tab or carriage return to find one, so a description made to look like
+/// a formula could do harm when the file is opened. A leading apostrophe makes the cell
+/// plain text.
 fn text_field(text: &str) -> String {
     if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         field(&format!("'{text}"))
@@ -127,11 +128,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let token = std::env::var("MONO_TOKEN")
         .map_err(|_| "set MONO_TOKEN to your personal token (api.monobank.ua)")?;
 
-    // The bank allows one statement call per account per minute: with this limiter the
-    // client waits its turn instead of failing with HTTP 429.
-    let client = Client::builder(token)
-        .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
-        .build()?;
+    let client = Client::builder(token).build()?;
 
     let mut out = BufWriter::new(io::stdout().lock());
     let rows = export(&client, wanted, days, &mut out).await?;
@@ -263,6 +260,8 @@ mod tests {
         assert_eq!(text_field("+380"), "'+380");
         assert_eq!(text_field("-1"), "'-1");
         assert_eq!(text_field("@home"), "'@home");
+        assert_eq!(text_field("\t=1+1"), "'\t=1+1");
+        assert_eq!(text_field("\r=1+1"), "\"'\r=1+1\"");
         // The apostrophe goes in before the quoting, so both rules hold at once.
         assert_eq!(
             text_field("=HYPERLINK(\"x\",\"y\")"),
