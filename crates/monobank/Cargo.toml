@@ -31,7 +31,7 @@ axum = ["monobank-core/axum", "monobank-personal?/axum", "monobank-corporate?/ax
 
 [dependencies]
 monobank-core = { workspace = true }
-monobank-types = { workspace = true, features = ["serde"] }
+monobank-types = { workspace = true, features = ["serde", "std"] }
 monobank-personal = { workspace = true, optional = true }
 monobank-corporate = { workspace = true, optional = true }
 monobank-acquiring = { workspace = true, optional = true }

@@ -22,7 +22,7 @@ axum = ["monobank-core/axum", "monobank-personal/axum"]
 
 [dependencies]
 monobank-core = { workspace = true }
-monobank-types = { workspace = true, features = ["serde"] }
+monobank-types = { workspace = true, features = ["serde", "std"] }
 # The account, jar and statement models, the statement pager and the webhook receiver:
 # the same endpoints with another authorization (ARCHITECTURE.md, "Crates").
 monobank-personal = { workspace = true }
