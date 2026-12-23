@@ -3,6 +3,8 @@ Fixes #
 ## What changed
 <!-- What a reader of the diff will see, in a few sentences. -->
 
+<!-- Add .changelog/<pr-or-branch>.md and check REVIEW.md. -->
+
 ## Why
 <!-- The problem, and why this is the way to solve it. What you tried or ruled out. -->
 

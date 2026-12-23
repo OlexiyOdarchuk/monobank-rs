@@ -1561,6 +1561,32 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   to a commit that is on a branch or tag of its repository, with the version in a comment; every
   checkout sets `persist-credentials: false`.
 
+### Release checks
+
+The SDK crates pin internal dependencies to exact versions. The corporate client uses
+the personal crate's hidden statement pager, which may change in a minor release.
+Laravel keeps its own version and uses only the facade's public API, so it has an
+ordinary caret requirement on the facade's release line (`1.0` once that is released),
+and a later SDK minor reaches its users without a new Laravel release. A release
+collects one fragment per pull request. [RELEASING.md](RELEASING.md) covers manual first publication and
+the protected `release` environment for GitHub OIDC on later tags.
+
+The CI job `required` checks the results of every other job in `ci.yml`. Those include
+a workspace publish dry run, `cargo hack` for isolated facade features, a native TLS
+dependency check, and a stable docs.rs-style build. A weekly workflow updates the
+lockfile in a disposable checkout, runs tests and opens an issue on failure.
+
+`scripts/endpoints.py` compares the paths of the six specs and the acquiring portal
+slugs with path aliases per API crate. A spec is checked only while the downloaded copy
+matches its pin in `specs/checksums.json`, and the portal slugs come from the pinned page
+names. A changed or unreachable spec gives a warning, not a failure: drift belongs to the
+spec drift workflow. A path the SDK leaves out on purpose is listed in `EXCLUDED` with
+the reason. The two public paths also in the corporate spec are checked in personal.
+This covers paths, not verbs or query parameters. PyYAML
+(`python3 -m pip install PyYAML==6.0.3`, CI and local tooling only) reads the
+corp-api spec with `safe_load`. Run `python3 scripts/test_release.py` and
+`python3 scripts/endpoints.py` after downloading the specs.
+
 ## How the work is done
 
 Issues first (template: What and why / Design / Acceptance criteria / Where to look /

@@ -124,6 +124,11 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+      - run: cargo doc --workspace --all-features --no-deps --locked
+        env:
+          RUSTDOCFLAGS: "--cfg docsrs -D warnings"
+          RUSTC_BOOTSTRAP: "1"
+
   facade-features:
     # The facade's modules exist only with their features, so its doc tests and its docs
     # are built with the defaults, with no features, with each feature alone, with the
@@ -195,3 +200,60 @@ jobs:
           toolchain: ${{ steps.msrv.outputs.version }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check --workspace --exclude monobank-laravel --all-features --locked
+
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - run: cargo publish --workspace --dry-run --locked
+
+  features:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - name: Check the native TLS dependency tree without development dependencies
+        run: |
+          cargo tree -p monobank --no-default-features --features native-tls,personal,corporate,acquiring,installment,business,openbanking,axum --edges normal,build --locked --prefix none > tree.txt
+          if grep -E '^(rustls|aws-lc-sys) ' tree.txt; then
+            exit 1
+          fi
+      # Keep this last and in its own checkout. Removing dev dependencies changes Cargo.lock.
+      - run: cargo install cargo-hack --version '=0.6.48' --locked
+      - run: cargo hack check -p monobank --each-feature --no-dev-deps
+
+  endpoints:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install PyYAML==6.0.3
+      - run: python3 scripts/test_release.py
+      # A new or unreachable spec is the business of the spec drift workflow: endpoints.py
+      # checks only what still matches its pin, so the exit code is ignored here.
+      - run: python3 scripts/spec-drift.py || true
+      - run: python3 scripts/endpoints.py
+
+  required:
+    if: always()
+    needs: [fmt, clippy, test, native-tls, doc, facade-features, public-deps, msrv, package, features, endpoints]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every CI job to succeed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"
