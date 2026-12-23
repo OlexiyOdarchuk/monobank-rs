@@ -51,7 +51,7 @@ wiremock = { workspace = true }
 k256 = { workspace = true }
 p256 = { workspace = true, features = ["pkcs8"] }
 base64 = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
 
 # The code of the guide on the documentation site (site/): the site reads its
 # `// region:` blocks, and CI compiles it. A build without the features it needs skips it.

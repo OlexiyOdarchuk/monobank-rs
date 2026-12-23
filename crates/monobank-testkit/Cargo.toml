@@ -15,12 +15,12 @@ base64.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
 http.workspace = true
-jiff.workspace = true
+jiff = { workspace = true, features = ["std", "serde"] }
 k256.workspace = true
 monobank-core.workspace = true
 p256.workspace = true
 percent-encoding.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["std"] }
 sha1.workspace = true
 sha2.workspace = true
 wiremock.workspace = true

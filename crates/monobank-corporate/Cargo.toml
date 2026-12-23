@@ -27,8 +27,8 @@ monobank-types = { workspace = true, features = ["serde"] }
 # the same endpoints with another authorization (ARCHITECTURE.md, "Crates").
 monobank-personal = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
-jiff = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
+jiff = { workspace = true, features = ["std", "serde"] }
 http = { workspace = true }
 url = { workspace = true }
 base64 = { workspace = true }
