@@ -11,6 +11,7 @@ categories.workspace = true
 readme = "README.md"
 
 [features]
+autoreport = ["monobank-core/autoreport"]
 default = ["rustls"]
 rustls = ["monobank-core/rustls"]
 native-tls = ["monobank-core/native-tls"]
@@ -31,6 +32,8 @@ base64 = { workspace = true }
 sha2 = { workspace = true }
 
 [dev-dependencies]
+# The report vocabulary check of the models (`src/report_names_tests.rs`).
+monobank-core = { workspace = true, features = ["__report-names"] }
 # The mock-server tests build a client without a certificate through
 # `configure_reqwest_0_13` (the mock speaks plain HTTP); tests/identity.rs presents a
 # certificate over real TLS.

@@ -117,7 +117,7 @@ impl std::error::Error for InvalidWebhookKey {}
 /// The answer of `GET /api/merchant/pubkey` with the key already read, so a key the SDK
 /// cannot use is an [`Error::Decode`](crate::Error::Decode) of that call.
 #[derive(Deserialize)]
-struct PubKeyAnswer {
+pub(crate) struct PubKeyAnswer {
     #[serde(deserialize_with = "webhook_key")]
     key: WebhookKey,
 }
