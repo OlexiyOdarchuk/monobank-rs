@@ -52,10 +52,20 @@ fn body(status: &str) -> String {
 
 /// A mock bank that serves `signer`'s key, and a receiver whose client asks it.
 async fn bank(signer: &SigningKey) -> (MockServer, Receiver) {
+    bank_with_deduper(signer, monobank_acquiring::webhook::MemoryDeduper::new()).await
+}
+
+async fn bank_with_deduper(
+    signer: &SigningKey,
+    deduper: impl monobank_acquiring::webhook::Deduper + 'static,
+) -> (MockServer, Receiver) {
     let (server, client) = setup().await;
     let answer = format!(r#"{{"key":"{}"}}"#, key_field(signer));
     support::mount(&server, "GET", "/api/merchant/pubkey", 200, &answer).await;
-    (server, Receiver::new(client))
+    (
+        server,
+        Receiver::builder(client).deduper(deduper).build().unwrap(),
+    )
 }
 
 async fn key_calls(server: &MockServer) -> usize {
@@ -140,9 +150,10 @@ async fn an_unsigned_post_never_reaches_the_bank() {
 mod router {
     use std::sync::Arc;
     use std::time::Duration;
+    use tokio::sync::Notify;
 
     use monobank_acquiring::invoice::InvoiceStatus;
-    use monobank_acquiring::webhook::{Claim, ClaimToken, Deduper};
+    use monobank_acquiring::webhook::{Claim, ClaimToken, Deduper, MemoryDeduper};
     use monobank_acquiring::{BoxFuture, Result};
 
     use super::*;
@@ -225,27 +236,52 @@ mod router {
         assert_eq!(*rejected.lock().unwrap(), vec![503, 500, 413]);
     }
 
-    /// A router whose handler sleeps `ms` and then counts, panicking on its first run
-    /// for a `failure`.
-    async fn slow_router(
-        ms: u64,
-        started: &Arc<AtomicUsize>,
-        finished: &Arc<AtomicUsize>,
-    ) -> (MockServer, axum::Router) {
-        let (server, receiver) = bank(&bank_key()).await;
-        let started = Arc::clone(started);
-        let finished = Arc::clone(finished);
+    // The handler returns before the receiver confirms its claim. Signal after
+    // confirmation so a redelivery cannot race that last step.
+    #[derive(Default)]
+    struct Gate {
+        dedup: MemoryDeduper,
+        started: AtomicUsize,
+        finished: AtomicUsize,
+        entered: Notify,
+        resume: Notify,
+        confirmed: Notify,
+    }
+
+    impl Deduper for Gate {
+        fn claim<'a>(&'a self, key: &'a str, lease: Duration) -> BoxFuture<'a, Result<Claim>> {
+            self.dedup.claim(key, lease)
+        }
+
+        fn confirm<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async move {
+                self.dedup.confirm(key).await?;
+                self.confirmed.notify_one();
+                Ok(())
+            })
+        }
+
+        fn release<'a>(&'a self, key: &'a str, token: &'a ClaimToken) -> BoxFuture<'a, Result<()>> {
+            self.dedup.release(key, token)
+        }
+    }
+
+    async fn gated_router(gate: &Arc<Gate>) -> (MockServer, axum::Router) {
+        let (server, receiver) = bank_with_deduper(&bank_key(), Arc::clone(gate)).await;
+        let gate = Arc::clone(gate);
         let router = receiver.into_router(move |invoice: Invoice| {
-            let started = Arc::clone(&started);
-            let finished = Arc::clone(&finished);
+            let gate = Arc::clone(&gate);
             async move {
-                let first = started.fetch_add(1, Ordering::SeqCst) == 0;
-                tokio::time::sleep(Duration::from_millis(ms)).await;
+                let first = gate.started.fetch_add(1, Ordering::SeqCst) == 0;
+                if first {
+                    gate.entered.notify_one();
+                    gate.resume.notified().await;
+                }
                 assert!(
                     !(first && invoice.status == InvoiceStatus::Failure),
                     "handler panics on its first run"
                 );
-                finished.fetch_add(1, Ordering::SeqCst);
+                gate.finished.fetch_add(1, Ordering::SeqCst);
                 Ok::<_, std::convert::Infallible>(())
             }
         });
@@ -254,52 +290,66 @@ mod router {
 
     #[tokio::test]
     async fn a_bank_that_hangs_up_does_not_lose_the_state() {
-        // The client gives up after 200 ms while the handler still runs (800 ms). The
-        // handler must finish, so the redelivery is rightly a duplicate.
-        let started = Arc::new(AtomicUsize::new(0));
-        let finished = Arc::new(AtomicUsize::new(0));
-        let (_server, router) = slow_router(800, &started, &finished).await;
+        let gate = Arc::new(Gate::default());
+        let (_server, router) = gated_router(&gate).await;
+        // The request owns this lock until axum drops its future. Wait for
+        // that drop before letting the handler return.
+        let request = Arc::new(tokio::sync::Mutex::new(()));
+        let lock = Arc::clone(&request);
+        let router = router.layer(axum::middleware::from_fn(
+            move |req, next: axum::middleware::Next| {
+                let lock = Arc::clone(&lock);
+                async move {
+                    let _guard = lock.lock().await;
+                    next.run(req).await
+                }
+            },
+        ));
         let url = serve(router).await;
         let paid = body("success");
-        let impatient = reqwest::Client::builder()
-            .timeout(Duration::from_millis(200))
-            .build()
-            .unwrap();
-        let sent = impatient
+        let sent = reqwest::Client::new()
             .post(&url)
             .headers(signed(&bank_key(), &paid))
             .body(paid.clone())
-            .send()
-            .await;
-        assert!(sent.is_err(), "the client gave up first");
-        tokio::time::sleep(Duration::from_millis(1_000)).await;
-        assert_eq!(started.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            finished.load(Ordering::SeqCst),
-            1,
-            "the handler ran to the end"
-        );
+            .send();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            // Drop the pending HTTP request as soon as the handler has the claim.
+            tokio::select! {
+                () = gate.entered.notified() => {}
+                response = sent => panic!("client finished before the handler: {response:?}"),
+            }
+            drop(request.lock().await);
+            gate.resume.notify_one();
+            gate.confirmed.notified().await;
+            assert_eq!(gate.started.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                gate.finished.load(Ordering::SeqCst),
+                1,
+                "the handler ran to the end"
+            );
 
-        let again = reqwest::Client::new()
-            .post(&url)
-            .headers(signed(&bank_key(), &paid))
-            .body(paid)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(again.status(), StatusCode::OK);
-        assert_eq!(
-            started.load(Ordering::SeqCst),
-            1,
-            "a duplicate does not run"
-        );
+            let again = reqwest::Client::new()
+                .post(&url)
+                .headers(signed(&bank_key(), &paid))
+                .body(paid)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(again.status(), StatusCode::OK);
+            assert_eq!(
+                gate.started.load(Ordering::SeqCst),
+                1,
+                "a duplicate does not run"
+            );
+        })
+        .await
+        .expect("disconnect, confirmation and redelivery");
     }
 
     #[tokio::test]
     async fn a_delivery_while_the_handler_runs_is_503_and_the_next_a_duplicate() {
-        let started = Arc::new(AtomicUsize::new(0));
-        let finished = Arc::new(AtomicUsize::new(0));
-        let (_server, router) = slow_router(800, &started, &finished).await;
+        let gate = Arc::new(Gate::default());
+        let (_server, router) = gated_router(&gate).await;
         let url = serve(router).await;
         let paid = body("success");
         let deliver = || {
@@ -309,21 +359,30 @@ mod router {
                 .body(paid.clone())
                 .send()
         };
-        let first = tokio::spawn(deliver());
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let during = deliver().await.unwrap();
-        assert_eq!(during.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
-        let after = deliver().await.unwrap();
-        assert_eq!(after.status(), StatusCode::OK);
-        assert_eq!(started.load(Ordering::SeqCst), 1, "the handler ran once");
+        tokio::time::timeout(Duration::from_secs(20), async {
+            let first = tokio::spawn(deliver());
+            gate.entered.notified().await;
+            let during = deliver().await.unwrap();
+            assert_eq!(during.status(), StatusCode::SERVICE_UNAVAILABLE);
+            gate.resume.notify_one();
+            assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
+            let after = deliver().await.unwrap();
+            assert_eq!(after.status(), StatusCode::OK);
+            assert_eq!(
+                gate.started.load(Ordering::SeqCst),
+                1,
+                "the handler ran once"
+            );
+        })
+        .await
+        .expect("concurrent delivery, completion and duplicate");
     }
 
     #[tokio::test]
     async fn a_panicking_handler_answers_500_and_the_redelivery_runs_it_again() {
-        let started = Arc::new(AtomicUsize::new(0));
-        let finished = Arc::new(AtomicUsize::new(0));
-        let (_server, router) = slow_router(0, &started, &finished).await;
+        let gate = Arc::new(Gate::default());
+        gate.resume.notify_one();
+        let (_server, router) = gated_router(&gate).await;
         let url = serve(router).await;
         let failed = body("failure");
         let http = reqwest::Client::new();
@@ -337,8 +396,8 @@ mod router {
         assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let second = deliver().await.unwrap();
         assert_eq!(second.status(), StatusCode::OK);
-        assert_eq!(started.load(Ordering::SeqCst), 2);
-        assert_eq!(finished.load(Ordering::SeqCst), 1);
+        assert_eq!(gate.started.load(Ordering::SeqCst), 2);
+        assert_eq!(gate.finished.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
