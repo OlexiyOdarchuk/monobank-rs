@@ -254,7 +254,7 @@ impl RelayApi {
                          account_client_id, or a Source::Bank client to read it with",
                     ));
                 }
-                Some(AccountCheck::new(client, self.account_client_id, owner))
+                Some(AccountCheck::new(&client, self.account_client_id, owner))
             }
             None => None,
         };

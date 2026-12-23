@@ -644,7 +644,7 @@ impl std::fmt::Debug for AccountCheck {
 
 impl AccountCheck {
     pub(super) fn new(
-        client: Client,
+        client: &Client,
         client_id: Option<ClientId>,
         owner: Option<Arc<OwnerAccounts>>,
     ) -> Self {
