@@ -12,7 +12,9 @@
 //! **Unofficial.** Neither endpoint is in the bank's published specs. They are known
 //! from the bank's API community chat and go-monobank-sdk, and checked by hand on
 //! 2026-12-16; the shape, the errors and the limits can change without notice. Fields
-//! of the answers that no one has documented are left out.
+//! of the answers that no one has documented are left out. monobank's support confirmed
+//! on 2026-12-23 that there is no official API for jars, so this module follows what
+//! the bank's own pages are seen to use.
 //!
 //! Limits are not published, and both hosts answer HTTP 429 (`errCode` `TMR`) when
 //! called too often (`/bank/jar` did so once on 2026-12-16; how often is too often was

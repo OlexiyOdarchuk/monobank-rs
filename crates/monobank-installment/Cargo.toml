@@ -23,8 +23,8 @@ axum = ["dep:axum", "monobank-core/axum", "dep:tokio", "tokio/rt"]
 
 [dependencies]
 monobank-core = { workspace = true }
-monobank-types = { workspace = true, features = ["serde"] }
-serde = { workspace = true }
+monobank-types = { workspace = true, features = ["serde", "std"] }
+serde = { workspace = true, features = ["std"] }
 # `raw_value`: amounts are JSON decimals (`2499.99`); reading the number's text keeps
 # every kopeck, where serde's `f64` would round it.
 serde_json = { workspace = true, features = ["std", "raw_value"] }

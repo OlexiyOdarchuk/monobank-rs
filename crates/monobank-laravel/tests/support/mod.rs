@@ -25,11 +25,12 @@ use tracing::{Event, Level, Metadata, Subscriber};
 /// Every `MONOBANK_*` variable the package reads. A test app sets each to `null` (which
 /// reads as no value) before it sets its own, so a developer's environment does not change
 /// the results.
-pub(crate) const VARIABLES: [&str; 13] = [
+pub(crate) const VARIABLES: [&str; 14] = [
     "MONOBANK_PERSONAL_TOKEN",
     "MONOBANK_ACQUIRING_TOKEN",
     "MONOBANK_ACQUIRING_TEST_TOKEN",
     "MONOBANK_BUSINESS_TOKEN",
+    "MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET",
     "MONOBANK_INSTALLMENT_STORE_ID",
     "MONOBANK_INSTALLMENT_SECRET",
     "MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET",

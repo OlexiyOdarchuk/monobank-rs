@@ -22,8 +22,8 @@ axum = ["dep:axum", "monobank-core/axum", "tokio/rt"]
 
 [dependencies]
 monobank-core = { workspace = true }
-monobank-types = { workspace = true, features = ["serde"] }
-serde = { workspace = true }
+monobank-types = { workspace = true, features = ["serde", "std"] }
+serde = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std", "raw_value"] }
 sha2 = { workspace = true }
 jiff = { workspace = true, features = ["std", "serde"] }

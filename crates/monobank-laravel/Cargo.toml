@@ -25,7 +25,7 @@ default = ["rustls"]
 personal = ["monobank/personal", "dep:url", "dep:sha2"]
 acquiring = ["monobank/acquiring", "dep:sha2"]
 installment = ["monobank/installment", "dep:sha2"]
-business = ["monobank/business"]
+business = ["monobank/business", "dep:sha2"]
 corporate = ["monobank/corporate", "dep:zeroize"]
 openbanking = ["monobank/openbanking", "dep:zeroize"]
 # Sends reports of undocumented API behaviour (names and JSON types, no values) to the
@@ -50,6 +50,9 @@ url = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The business webhook tests sign deliveries as the bank does.
+hmac = { workspace = true }
+sha2 = { workspace = true }
 # The shared deduper's tests run it on the database cache store, on SQLite: the store that
 # several instances of an app share.
 laravel-rust = { version = "0.5", default-features = false, features = ["database-sqlite"] }

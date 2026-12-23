@@ -169,7 +169,17 @@ fn base_with(bank: &MockServer, own_acquiring_client: bool) -> ApplicationBuilde
         .with_providers(|providers| {
             providers.add(MonobankServiceProvider);
         })
+        .with_envs(
+            cfg!(feature = "business")
+                .then_some(("MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET", "signing secret")),
+        )
         .with_services(move |app| {
+            #[cfg(feature = "business")]
+            app.singleton(|_: Container| {
+                ready(Ok(monobank_laravel::BusinessWebhookTokens::new(
+                    Vec::<monobank::Secret>::new,
+                )))
+            });
             let personal = uri.clone();
             app.singleton(move |_: Container| {
                 let key_client = monobank::personal::PublicClient::builder()
@@ -211,6 +221,8 @@ fn app(bank: &MockServer, runs: &Arc<Runs>) -> Application {
             routing.routes(monobank_laravel::webhooks);
         })
         .with_events(move |events, _| {
+            #[cfg(feature = "business")]
+            events.listen(async |_: Event<monobank_laravel::BusinessWebhook>| {});
             let personal = Arc::clone(&runs);
             events.listen(move |event: Event<PersonalWebhook>| {
                 assert_eq!(event.event.event_type(), "StatementItem");
@@ -944,6 +956,8 @@ async fn instance_on(store: &str, bank: &MockServer, runs: &Arc<Runs>, url: &str
             routing.routes(monobank_laravel::webhooks);
         })
         .with_events(move |events, _| {
+            #[cfg(feature = "business")]
+            events.listen(async |_: Event<monobank_laravel::BusinessWebhook>| {});
             events.listen(async |_: Event<PersonalWebhook>| {});
             events.listen(move |_: Event<AcquiringWebhook>| ready(acquiring.run()));
             events.listen(move |_: Event<InstallmentCallback>| ready(installment.run()));
@@ -1053,4 +1067,21 @@ async fn a_failover_store_does_not_fall_over_for_webhooks() {
 
     signed_acquiring(&app).await.assert_status(503);
     assert_eq!(runs.count(), 0);
+}
+
+/// `monobank_laravel::webhooks` mounts the corp-api route with the others: an unsigned
+/// delivery gets as far as its receiver.
+#[cfg(feature = "business")]
+#[laravel::test]
+async fn webhooks_mounts_the_business_route_too() {
+    let bank = bank().await;
+    let runs = Runs::failing_first(0);
+    let app = app(&bank, &runs);
+
+    app.post(monobank_laravel::webhook::BUSINESS_PATH)
+        .header("sec-fetch-site", "cross-site")
+        .header("content-type", "application/json")
+        .body("{}")
+        .await
+        .assert_status(401);
 }

@@ -33,7 +33,7 @@ reqwest-0_13 = []
 [dependencies]
 reqwest = { workspace = true }
 tokio = { workspace = true, features = ["time", "sync"] }
-serde = { workspace = true }
+serde = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }
 jiff = { workspace = true, features = ["std", "serde"] }
 # The signature of a report of undocumented behaviour.

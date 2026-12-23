@@ -86,7 +86,9 @@ Rules:
   `monobank_personal::__private`). Its client info is its own type: balances depend on
   the permissions and there is `isAdult`. No cycles, no shared "utils" crate.
 - `monobank-types` has no I/O and no async; `serde` is an optional feature there (on in
-  every API crate). Everything else needs serde anyway.
+  every API crate). Everything else needs serde anyway. It is `no_std` + `alloc`, for
+  devices (`plans/embedded-and-blocking.md`): its default `std` feature only turns on
+  `std` of its dependencies, and the API is the same without it.
 - The facade has a feature per API (`personal`, `corporate`, `business`, `acquiring`,
   `installment`, `openbanking`), `axum` for webhook handlers, `rustls` (default) or
   `native-tls`, and `reqwest-0_13` (see "Public dependencies"). Default features:
@@ -115,7 +117,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 |---|---|
 | `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. Only `monobank-core` depends on it (the personal webhook relay reaches it through core's hidden path), and no reqwest type is public unless the user turns on `reqwest-0_13` (see "Public dependencies"). The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler on the build machine (CMake only for special builds such as FIPS). |
 | `tokio` (`time`, `sync`) | Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"). `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key). |
-| `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). `monobank-business` turns it on too: corp-api sends balances as decimal JSON numbers, and reading their text keeps every digit, where `f64` would not. |
+| `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. The workspace entry of `serde` has no default features, so that `monobank-types` builds `no_std` + `alloc`; the other crates turn on `std`. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). `monobank-business` turns it on too: corp-api sends balances as decimal JSON numbers, and reading their text keeps every digit, where `f64` would not. |
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. |
 | `thiserror` 2 | Error enums. |
 | `http` 1 | `Method`, `StatusCode`, `HeaderMap`: in errors, responses and the framework-agnostic webhook APIs. reqwest uses the same types, so nothing is converted. |
@@ -680,6 +682,18 @@ one, so done keys would not be where the claim is. The claim is
 a cache lock for the lease whose owner is the token, the done key is read under it and
 kept 24 h, key names are SHA-256 hashes, a store failure is 503. Otherwise they keep their
 `MemoryDeduper`. A claim cut off by a deploy or a kill runs out with its lease.
+The corp-api route (#91), `business_routes`, is `POST /webhooks/monobank/business` with no
+secret segment (each event carries a Bearer token and an HMAC). Its receiver needs the
+`signingSecret`, `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`, and the tokens the app's own
+token endpoint issued, which only the app knows: it registers `BusinessWebhookTokens`, a
+synchronous lookup, and the provider builds the receiver (with `CacheDeduper` as the
+others) and dispatches `BusinessWebhook`. The package serves no token endpoint.
+`webhooks` turns this route on only in an app that set it up (maintainer, 2026-12-23):
+with neither the secret nor the tokens it answers 404 and the provider logs one `info`
+line; with one of the two the start fails; an app's own receiver turns it on. A route file
+gets only the `Router` in laravel-rust 0.5, so the route is in the table either way, with
+its own handler, and the provider decides at boot. "No tokens" is the provider's placeholder
+`BusinessWebhookTokens` still being there: the app's registration comes later and replaces it. `business_routes` asks for both.
 `webhook::personal_routes`, `acquiring_routes` and `installment_routes` (or
 `monobank_laravel::webhooks`, every enabled API's) mount the webhook routes outside the
 `web` and `api` groups (`web`'s CSRF check would answer the bank 403), with a 1 MiB

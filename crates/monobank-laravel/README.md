@@ -117,8 +117,21 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
 | `personal` | `personal_routes` | `GET`, `POST /webhooks/monobank/personal/<secret>` | `PersonalWebhook` |
 | `acquiring` | `acquiring_routes` | `POST /webhooks/monobank/acquiring/<secret>` | `AcquiringWebhook` |
 | `installment` | `installment_routes` | `POST /webhooks/monobank/installment` | `InstallmentCallback` |
+| `business` | `business_routes` | `POST /webhooks/monobank/business` | `BusinessWebhook` |
 
 `monobank_laravel::webhooks` додає маршрути всіх увімкнених API.
+
+Маршрут corp-api потребує змінної `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`
+(`signingSecret` вебхука) і зареєстрованого в `with_services` `BusinessWebhookTokens`:
+чинних `access_token`, які видав ваш token endpoint. Якщо немає ні змінної, ні списку,
+`monobank_laravel::webhooks` лишає цей маршрут вимкненим (404, один рядок `info` у лозі);
+якщо є лише щось одне, застосунок не стартує.
+
+Власний `monobank::business::webhook::Receiver` застосунку теж вмикає маршрут, тож потрібен
+слухач `BusinessWebhook`. `hook_url` вебхука складайте з вашого домену та
+`monobank_laravel::webhook::BUSINESS_PATH`: `url::route(webhook::business, ())` під
+`webhooks` адреси не дає. `BusinessWebhookTokens` реєструйте в `with_services`, функцією
+`#[singleton]` або в провайдері, доданому після `MonobankServiceProvider`.
 
 Маршрути особистого API й еквайрингу закінчуються секретним сегментом, тож адресу
 вебхука стороннім не вгадати. Створіть по секрету на маршрут, щонайменше 32 символи з
