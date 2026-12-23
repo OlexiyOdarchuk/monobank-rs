@@ -28,3 +28,10 @@ assert_eq!(total.to_string(), "125.60 UAH");
 
 Без вводу-виводу й без залежностей. Feature `serde` (типово вимкнена) додає `Serialize` і
 `Deserialize` для `Currency` і `Mcc`. Посібник у документації крейту.
+
+Крейт збирається як `no_std` + `alloc`, зокрема для пристроїв
+(`riscv32imc-unknown-none-elf`, ESP32-C3): вимкніть типову feature `std`.
+
+```toml
+monobank-types = { version = "...", default-features = false, features = ["serde"] }
+```

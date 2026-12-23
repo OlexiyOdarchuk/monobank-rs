@@ -1,0 +1,1 @@
+- `monobank-types` builds `no_std` + `alloc` with its new default feature `std` off.

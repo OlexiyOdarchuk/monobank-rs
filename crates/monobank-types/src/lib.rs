@@ -15,6 +15,7 @@
 //! | [`Category`] | a group of MCC codes for reports | (computed by [`Mcc::category`]) |
 //!
 //! There is no I/O, no async, and no dependency unless the `serde` feature is on. The
+//! crate builds `no_std` with `alloc` (see [Features](#features)). The
 //! API crates of the SDK (`monobank-personal`, `monobank-acquiring`, ...) are built on
 //! these types and the `monobank` crate re-exports them, so most users meet them in
 //! the fields of the bank's answers.
@@ -119,6 +120,11 @@
 //!
 //! # Features
 //!
+//! - `std` (on by default): the standard library support of the dependencies (today
+//!   `serde/std`). With it off the crate is `no_std` and needs only `alloc`, so it builds
+//!   for a device (`riscv32imc-unknown-none-elf`, ESP32-C3):
+//!   `monobank-types = { version = "...", default-features = false, features = ["serde"] }`.
+//!   The types and their methods are the same either way.
 //! - `serde` (off by default; the API crates turn it on): [`Currency`] and [`Mcc`]
 //!   implement `Serialize` as a number and `Deserialize` from a number; [`Currency`] also
 //!   reads `"UAH"` and `"980"`. [`Money`] has no impl on purpose: the bank never sends
@@ -162,6 +168,12 @@
 //! policy is in the [`Currency`] docs. The merchant groups follow the Go SDK
 //! ([go-monobank-sdk](https://github.com/OlexiyOdarchuk/go-monobank-sdk), `mcc`
 //! package), not the whole of ISO 18245.
+
+// Unconditionally, not only without `std`, so every build checks that the code needs no
+// more than `alloc`. Unit tests use `std`.
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
 
 mod currency;
 mod mcc;

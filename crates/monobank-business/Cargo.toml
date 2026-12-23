@@ -21,7 +21,7 @@ reqwest-0_13 = ["monobank-core/reqwest-0_13"]
 [dependencies]
 monobank-core = { workspace = true }
 monobank-types = { workspace = true, features = ["serde"] }
-serde = { workspace = true }
+serde = { workspace = true, features = ["std"] }
 # `raw_value`: balances are decimal JSON numbers, read from their text, never via f64.
 serde_json = { workspace = true, features = ["raw_value"] }
 jiff = { workspace = true }

@@ -26,7 +26,7 @@ monobank-types = { workspace = true, features = ["serde"] }
 # The account, jar and statement models, the statement pager and the webhook receiver:
 # the same endpoints with another authorization (ARCHITECTURE.md, "Crates").
 monobank-personal = { workspace = true }
-serde = { workspace = true }
+serde = { workspace = true, features = ["std"] }
 serde_json = { workspace = true }
 jiff = { workspace = true }
 http = { workspace = true }

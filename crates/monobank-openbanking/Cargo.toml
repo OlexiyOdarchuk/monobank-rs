@@ -20,7 +20,7 @@ reqwest-0_13 = ["monobank-core/reqwest-0_13"]
 [dependencies]
 monobank-core = { workspace = true }
 monobank-types = { workspace = true, features = ["serde"] }
-serde = { workspace = true }
+serde = { workspace = true, features = ["std"] }
 serde_json = { workspace = true }
 jiff = { workspace = true }
 http = { workspace = true }
