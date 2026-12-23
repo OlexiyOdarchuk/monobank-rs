@@ -68,7 +68,7 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// names the variable and the path and never the file's content.
 ///
 /// The two acquiring variables give the same type, `monobank::acquiring::Client`; the
-/// test one declares [`Mode::Test`](monobank::acquiring::Mode::Test), so the client
+/// test one declares `monobank::acquiring::Mode::Test`, so the client
 /// refuses the calls that go wrong on a test token (split payments, receipts). The webhook
 /// receiver works with either: the bank's webhook key is the same for both.
 ///
