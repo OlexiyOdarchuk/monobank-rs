@@ -1,0 +1,506 @@
+//! A call without I/O: the request to send and how to read the answer.
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::fmt;
+
+use serde::de::DeserializeOwned;
+
+use crate::error::{DecodeError, Error, Result};
+use crate::request::ApiRequest;
+use crate::wire::{Headers, Method, StatusCode};
+
+/// The answer to a [`Call`] as a front-end received it: the status, the headers and the
+/// body (read up to [`ApiRequest::read_limit`]).
+#[derive(Clone, Copy)]
+pub struct Answer<'a> {
+    status: StatusCode,
+    headers: &'a Headers,
+    body: &'a [u8],
+}
+
+impl<'a> Answer<'a> {
+    /// An answer with `status`, `headers` and `body`.
+    #[must_use]
+    pub fn new(status: StatusCode, headers: &'a Headers, body: &'a [u8]) -> Self {
+        Self {
+            status,
+            headers,
+            body,
+        }
+    }
+
+    /// The status.
+    #[must_use]
+    pub fn status(&self) -> StatusCode {
+        self.status
+    }
+
+    /// The headers.
+    #[must_use]
+    pub fn headers(&self) -> &'a Headers {
+        self.headers
+    }
+
+    /// The body.
+    #[must_use]
+    pub fn body(&self) -> &'a [u8] {
+        self.body
+    }
+}
+
+impl fmt::Debug for Answer<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The body and headers may hold personal data.
+        f.debug_struct("Answer")
+            .field("status", &self.status)
+            .field("headers", &self.headers.len())
+            .field("body_len", &self.body.len())
+            .finish()
+    }
+}
+
+/// How a call reads an answer with an expected status.
+type Parse<T> = Box<dyn FnOnce(&Answer<'_>) -> Result<T> + Send + Sync>;
+
+/// One call to an API without I/O: the [`ApiRequest`] to send and the step that reads
+/// the answer into a `T`.
+///
+/// The `calls` module of each API crate makes them (`calls::client_info()`), and every
+/// front-end runs them the same way: the async client, the blocking one, a device. A
+/// front-end sends [`request`](Self::request) (with the credentials of an
+/// [`Authorizer`](crate::Authorizer)), repeats it as the
+/// [`RetryPolicy`](crate::RetryPolicy) decides, and hands the last answer to
+/// [`finish`](Self::finish).
+///
+/// ```
+/// use monobank_core::{Answer, ApiRequest, Call, Headers, StatusCode};
+///
+/// #[derive(serde::Deserialize)]
+/// struct Rate {
+///     #[serde(rename = "currencyCodeA")]
+///     code: u16,
+/// }
+///
+/// # fn main() -> monobank_core::Result<()> {
+/// let call: Call<Vec<Rate>> = Call::json(ApiRequest::get("/bank/currency"));
+/// assert_eq!(call.request().path_and_query()?, "/bank/currency");
+///
+/// // What a front-end received:
+/// let headers = Headers::new();
+/// let answer = Answer::new(StatusCode::OK, &headers, br#"[{"currencyCodeA":840}]"#);
+/// let rates = call.finish(&answer, None)?;
+/// assert_eq!(rates[0].code, 840);
+/// # Ok(())
+/// # }
+/// ```
+#[must_use]
+pub struct Call<T> {
+    request: ApiRequest,
+    parse: Parse<T>,
+    /// The report check of the model the body decodes into (`crate::report`).
+    #[cfg(feature = "tokio")]
+    pub(crate) model: Option<crate::report::ModelCheck>,
+}
+
+impl<T> fmt::Debug for Call<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Call")
+            .field("method", self.request.method())
+            .field("route", &self.request.route())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T> Call<T> {
+    /// A call that reads an answer with an expected status with `parse`: for answers
+    /// that are not one JSON value (a PDF, data in the headers).
+    pub fn new(
+        request: ApiRequest,
+        parse: impl FnOnce(&Answer<'_>) -> Result<T> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            request,
+            parse: Box::new(parse),
+            #[cfg(feature = "tokio")]
+            model: None,
+        }
+    }
+
+    /// The request to send.
+    pub fn request(&self) -> &ApiRequest {
+        &self.request
+    }
+
+    /// The same call, its result passed through `f` (an answer wrapped in an object,
+    /// say).
+    pub fn map<U>(self, f: impl FnOnce(T) -> U + Send + Sync + 'static) -> Call<U>
+    where
+        T: 'static,
+    {
+        let parse = self.parse;
+        Call {
+            request: self.request,
+            parse: Box::new(move |answer: &Answer<'_>| parse(answer).map(f)),
+            #[cfg(feature = "tokio")]
+            model: self.model,
+        }
+    }
+
+    /// The same call, its result passed through `f`, which may refuse it.
+    pub fn and_then<U>(self, f: impl FnOnce(T) -> Result<U> + Send + Sync + 'static) -> Call<U>
+    where
+        T: 'static,
+    {
+        let parse = self.parse;
+        Call {
+            request: self.request,
+            parse: Box::new(move |answer: &Answer<'_>| parse(answer).and_then(f)),
+            #[cfg(feature = "tokio")]
+            model: self.model,
+        }
+    }
+
+    /// Reads `answer`: an expected status goes through the call's parse step, any other
+    /// becomes [`Error::Api`] (see [`ApiRequest::error`] for `now`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Api`] for a status the request does not expect, [`Error::Decode`] for a
+    /// body that is not the call's answer.
+    pub fn finish(self, answer: &Answer<'_>, now: Option<jiff::Timestamp>) -> Result<T> {
+        let _ = now;
+        let _ = answer;
+        Err(Error::invalid("not yet"))
+    }
+
+    /// Runs the parse step on `answer` without looking at its status: for a front-end
+    /// that has already checked it with [`ApiRequest::expects`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Decode`] for a body that is not the call's answer.
+    pub fn parse(self, answer: &Answer<'_>) -> Result<T> {
+        let _ = answer;
+        Err(Error::invalid("not yet"))
+    }
+
+    /// The request and the parse step apart, for a front-end that needs to keep the
+    /// request after it has sent it.
+    #[cfg(feature = "tokio")]
+    pub(crate) fn into_parts(self) -> (ApiRequest, Parse<T>, Option<crate::report::ModelCheck>) {
+        (self.request, self.parse, self.model)
+    }
+}
+
+impl<T: DeserializeOwned + 'static> Call<T> {
+    /// A call whose answer is one JSON value. An empty body reads as JSON `null`, so
+    /// `T = ()` or `Option<_>` fits answers without a body; [`serde::de::IgnoredAny`]
+    /// accepts any answer.
+    pub fn json(request: ApiRequest) -> Self {
+        let (method, route) = (*request.method(), request.route());
+        let mut call = Self::new(request, move |answer: &Answer<'_>| {
+            let _ = (method, route, answer);
+            Err(Error::invalid("not yet"))
+        });
+        #[cfg(feature = "tokio")]
+        {
+            call.model = Some(crate::report::ModelCheck::of::<T>());
+        }
+        #[cfg(not(feature = "tokio"))]
+        let _ = &mut call;
+        call
+    }
+}
+
+impl Call<Vec<u8>> {
+    /// A call whose answer is the body as it came (a PDF).
+    pub fn bytes(request: ApiRequest) -> Self {
+        Self::new(request, |answer: &Answer<'_>| Ok(answer.body().to_vec()))
+    }
+}
+
+/// Reads one JSON value from an answer to `method route`; an empty body is `null`.
+pub(crate) fn decode_json<T: DeserializeOwned>(
+    method: Method,
+    route: &'static str,
+    answer: &Answer<'_>,
+) -> Result<T> {
+    let raw = answer.body().trim_ascii();
+    let json = if raw.is_empty() { b"null".as_slice() } else { raw };
+    serde_json::from_slice(json).map_err(|source| {
+        Error::Decode(DecodeError::new(
+            method,
+            route,
+            answer.status(),
+            source,
+            answer.body(),
+        ))
+    })
+}
+
+impl<T: DeserializeOwned + 'static> From<ApiRequest> for Call<T> {
+    /// [`Call::json`].
+    fn from(request: ApiRequest) -> Self {
+        Self::json(request)
+    }
+}
+
+/// Writes each endpoint of an API crate once, in two forms: a pure one in a `calls`
+/// module that returns a [`Call`], and an `async` method of the client that runs it.
+///
+/// ```
+/// use monobank_core::{ApiRequest, Call, Error, Result, endpoints};
+///
+/// #[derive(Debug, PartialEq, serde::Deserialize)]
+/// pub struct Jar {
+///     pub balance: i64,
+/// }
+///
+/// pub struct Client;
+///
+/// impl Client {
+///     /// The client's front-end: sends a call and reads its answer (here, a canned one).
+///     async fn send<T>(&self, call: Call<T>) -> Result<T> {
+///         let headers = monobank_core::Headers::new();
+///         let answer = monobank_core::Answer::new(
+///             monobank_core::StatusCode::OK,
+///             &headers,
+///             br#"{"balance":500}"#,
+///         );
+///         call.finish(&answer, None)
+///     }
+/// }
+///
+/// endpoints! {
+///     /// The pure forms of the endpoints.
+///     pub mod calls;
+///     impl Client via send;
+///
+///     /// A jar. `GET /bank/jar/{id}`.
+///     #[doc(alias = "/bank/jar/{id}")]
+///     pub fn jar(&self, id: &str) -> Jar {
+///         if id.is_empty() {
+///             return Err(Error::from(monobank_core::InvalidRequest::new("the jar id is empty")));
+///         }
+///         ApiRequest::get("/bank/jar/{id}").param("id", id)
+///     }
+/// }
+///
+/// # fn main() -> Result<()> {
+/// let call = calls::jar("abc")?;
+/// assert_eq!(call.request().path()?, "/bank/jar/abc");
+/// assert!(calls::jar("").is_err());
+/// # let jar = futures_executor_free::block_on(Client.jar("abc"))?;
+/// # assert_eq!(jar, Jar { balance: 500 });
+/// # Ok(())
+/// # }
+/// # mod futures_executor_free {
+/// #     pub fn block_on<F: std::future::Future>(f: F) -> F::Output {
+/// #         let mut f = std::pin::pin!(f);
+/// #         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+/// #         loop {
+/// #             if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+/// #                 return v;
+/// #             }
+/// #         }
+/// #     }
+/// # }
+/// ```
+///
+/// The list starts with the module the pure forms go into (`pub mod calls;`, with its
+/// docs) and the client with the method that runs a call (`impl Client via send;`:
+/// `async fn send<T>(&self, call: Call<T>) -> Result<T>`). Attributes before `impl`
+/// (`#[cfg(feature = "tokio")]`) go onto the generated `impl` block. Then each
+/// endpoint, written like a method:
+///
+/// - `&self` and arguments `name: Type` (no patterns, no generics of its own);
+/// - the answer type `T`, not `Result<T>`;
+/// - a body whose last expression is an [`ApiRequest`] (its answer is JSON, read with
+///   [`Call::json`]) or a `Call<T>` (another parse step). `?` and `return Err(..)` in
+///   the body reach the caller of either form, before anything is sent. The body must
+///   not use `self`: the pure form has none.
+///
+/// The macro writes `calls::name(args) -> Result<Call<T>>` (documented as the pure form
+/// of `Client::name`) and `pub async fn name(&self, args) -> Result<T>` on the client,
+/// with the endpoint's own docs and attributes (put `#[doc(alias = "<wire path>")]`
+/// there).
+#[macro_export]
+macro_rules! endpoints {
+    (
+        $(#[$mod_meta:meta])*
+        $mod_vis:vis mod $calls:ident;
+        $(#[$impl_meta:meta])*
+        impl $client:ident via $exec:ident;
+        $(
+            $(#[$meta:meta])*
+            $vis:vis fn $name:ident(&self $(, $arg:ident : $ty:ty)* $(,)?) -> $ret:ty $body:block
+        )*
+    ) => {
+        $(#[$mod_meta])*
+        $mod_vis mod $calls {
+            #[allow(unused_imports)]
+            use super::*;
+
+            $(
+                #[doc = concat!(
+                    "The pure form of [`", stringify!($client), "::", stringify!($name),
+                    "`]: builds the request and the step that reads its answer, and sends ",
+                    "nothing. Run the [`Call`](", stringify!($crate), "::Call) with a ",
+                    "front-end."
+                )]
+                #[doc = ""]
+                #[doc = "# Errors"]
+                #[doc = ""]
+                #[doc = concat!(
+                    "What [`", stringify!($client), "::", stringify!($name),
+                    "`] returns before it sends anything: an argument it refuses."
+                )]
+                $vis fn $name($($arg: $ty),*) -> $crate::Result<$crate::Call<$ret>> {
+                    let call: $crate::Call<$ret> = ::core::convert::Into::into($body);
+                    ::core::result::Result::Ok(call)
+                }
+            )*
+        }
+
+        $(#[$impl_meta])*
+        impl $client {
+            $(
+                $(#[$meta])*
+                $vis async fn $name(&self $(, $arg: $ty)*) -> $crate::Result<$ret> {
+                    self.$exec($calls::$name($($arg),*)?).await
+                }
+            )*
+        }
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::String;
+    use alloc::vec;
+
+    use serde::Deserialize;
+
+    use super::*;
+    use crate::wire::HeaderValue;
+
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct Info {
+        name: String,
+    }
+
+    fn answer<'a>(status: u16, headers: &'a Headers, body: &'a [u8]) -> Answer<'a> {
+        Answer::new(StatusCode::from_u16(status).unwrap(), headers, body)
+    }
+
+    #[test]
+    fn json_reads_the_expected_answer() {
+        let h = Headers::new();
+        let call: Call<Info> = Call::json(ApiRequest::get("/personal/client-info"));
+        let info = call.finish(&answer(200, &h, br#"{"name":"A","extra":1}"#), None);
+        assert_eq!(info.unwrap(), Info { name: "A".into() });
+    }
+
+    #[test]
+    fn an_empty_body_is_null() {
+        let h = Headers::new();
+        for body in [&b""[..], b"  \r\n"] {
+            let unit: Call<()> = Call::json(ApiRequest::post("/x"));
+            assert!(unit.finish(&answer(200, &h, body), None).is_ok());
+            let none: Call<Option<Info>> = Call::json(ApiRequest::post("/x"));
+            assert_eq!(none.finish(&answer(200, &h, body), None).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn a_body_of_another_shape_is_a_decode_error() {
+        let h = Headers::new();
+        let call: Call<Info> = Call::json(ApiRequest::get("/personal/client-info"));
+        let err = call.finish(&answer(200, &h, br#"{"nom":"A"}"#), None).unwrap_err();
+        let Error::Decode(e) = err else {
+            panic!("{err:?}");
+        };
+        assert_eq!(e.route(), "/personal/client-info");
+        assert_eq!(e.status(), StatusCode::OK);
+        assert_eq!(*e.method(), crate::Method::GET);
+        assert_eq!(e.body(), r#"{"nom":"A"}"#);
+    }
+
+    #[test]
+    fn an_unexpected_status_is_an_api_error() {
+        let mut h = Headers::new();
+        h.insert("retry-after", "7");
+        let call: Call<Info> =
+            Call::json(ApiRequest::get("/x/{id}").param("id", "42").expect(&[StatusCode::CREATED]));
+        let err = call
+            .finish(&answer(200, &h, br#"{"errorDescription":"no"}"#), None)
+            .unwrap_err();
+        let Error::Api(e) = err else {
+            panic!("{err:?}");
+        };
+        assert_eq!(e.status(), StatusCode::OK);
+        assert_eq!(e.description(), Some("no"));
+        assert_eq!(e.path(), "/x/42");
+        assert_eq!(e.route(), "/x/{id}");
+        assert_eq!(e.retry_after(), Some(core::time::Duration::from_secs(7)));
+    }
+
+    #[test]
+    fn parse_skips_the_status_check() {
+        let h = Headers::new();
+        let call: Call<Info> = Call::json(ApiRequest::get("/x"));
+        assert_eq!(
+            call.parse(&answer(404, &h, br#"{"name":"B"}"#)).unwrap(),
+            Info { name: "B".into() }
+        );
+    }
+
+    #[test]
+    fn map_and_and_then() {
+        let h = Headers::new();
+        let call: Call<Vec<Info>> = Call::json(ApiRequest::get("/x"));
+        let first = call.map(|v| v.into_iter().next());
+        let got = first.finish(&answer(200, &h, br#"[{"name":"C"}]"#), None);
+        assert_eq!(got.unwrap(), Some(Info { name: "C".into() }));
+        let refuse: Call<Info> = Call::json(ApiRequest::get("/x"));
+        let refuse = refuse.and_then(|_| -> Result<u8> { Err(Error::invalid("no")) });
+        assert!(matches!(
+            refuse.finish(&answer(200, &h, br#"{"name":"C"}"#), None),
+            Err(Error::InvalidRequest(_))
+        ));
+    }
+
+    #[test]
+    fn bytes_and_custom_steps() {
+        let mut h = Headers::new();
+        h.insert("x-total", HeaderValue::from(3u64));
+        let pdf = Call::bytes(ApiRequest::get("/doc"));
+        assert_eq!(pdf.finish(&answer(200, &h, b"%PDF"), None).unwrap(), vec![b'%', b'P', b'D', b'F']);
+        let total = Call::new(ApiRequest::get("/x"), |a: &Answer<'_>| {
+            a.headers()
+                .get_str("x-total")
+                .and_then(|v| v.parse::<u32>().ok())
+                .ok_or_else(|| Error::invalid("no total"))
+        });
+        assert_eq!(total.finish(&answer(200, &h, b""), None).unwrap(), 3);
+    }
+
+    #[test]
+    fn a_request_converts_into_a_json_call() {
+        let h = Headers::new();
+        let call: Call<Info> = ApiRequest::get("/x").into();
+        assert_eq!(call.request().route(), "/x");
+        assert!(call.finish(&answer(200, &h, br#"{"name":"D"}"#), None).is_ok());
+    }
+
+    #[test]
+    fn debug_shows_the_call_only() {
+        let call: Call<Info> = Call::json(ApiRequest::get("/x/{id}").param("id", "secret-id"));
+        let debug = alloc::format!("{call:?}");
+        assert!(debug.contains("/x/{id}") && !debug.contains("secret-id"), "{debug}");
+        let h = Headers::new();
+        let debug = alloc::format!("{:?}", answer(200, &h, b"{\"iban\":\"UA21\"}"));
+        assert!(!debug.contains("UA21"), "{debug}");
+    }
+}

@@ -1,18 +1,31 @@
 //! Client-side rate limiting.
 
+use alloc::boxed::Box;
+use core::fmt;
+use core::future::Future;
+use core::pin::Pin;
+#[cfg(feature = "std")]
+use core::time::Duration;
+#[cfg(feature = "std")]
 use std::collections::HashMap;
-use std::fmt;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+#[cfg(feature = "tokio")]
+use std::sync::Arc;
+#[cfg(feature = "std")]
+use std::sync::{Mutex, PoisonError};
 
-use http::Method;
-use tokio::time::Instant;
-
+#[cfg(feature = "tokio")]
 use crate::error::Result;
+use crate::wire::Method;
+
+/// The limiter's clock: tokio's with the `tokio` feature (so a test with a paused
+/// clock runs its waits out at once), else the standard library's.
+#[cfg(feature = "tokio")]
+type Instant = tokio::time::Instant;
+#[cfg(all(feature = "std", not(feature = "tokio")))]
+type Instant = std::time::Instant;
 
 /// About 30 years: a slot that far away is "never" for a client.
+#[cfg(feature = "std")]
 const FAR_FUTURE: Duration = Duration::from_secs(86_400 * 365 * 30);
 
 /// A boxed future that is `Send`, as the object-safe traits of the SDK return.
@@ -60,6 +73,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 ///     }
 /// }
 /// ```
+#[cfg(feature = "tokio")]
 pub trait RateLimiter: Send + Sync {
     /// Waits until the call described by `call` may be sent.
     ///
@@ -69,6 +83,7 @@ pub trait RateLimiter: Send + Sync {
     fn acquire<'a>(&'a self, call: RateLimitContext<'a>) -> BoxFuture<'a, Result<()>>;
 }
 
+#[cfg(feature = "tokio")]
 impl<T: RateLimiter + ?Sized> RateLimiter for Arc<T> {
     fn acquire<'a>(&'a self, call: RateLimitContext<'a>) -> BoxFuture<'a, Result<()>> {
         (**self).acquire(call)
@@ -136,7 +151,7 @@ impl fmt::Debug for RateLimitContext<'_> {
 /// Waiting requests go out in the order they asked. Keys that have been quiet for a
 /// whole interval are forgotten when the limiter is next used, so the memory stays
 /// bounded without a background task. Cheap to share: clone a client, or wrap the
-/// limiter in an [`Arc`] and give it to several clients so they share the limit.
+/// limiter in an [`Arc`](std::sync::Arc) and give it to several clients so they share the limit.
 ///
 /// ```no_run
 /// use std::time::Duration;
@@ -150,18 +165,21 @@ impl fmt::Debug for RateLimitContext<'_> {
 /// # let _ = (strict, per_account);
 /// // monobank::personal::Client::builder(token).rate_limiter(per_account).build()?;
 /// ```
+#[cfg(feature = "std")]
 pub struct IntervalLimiter {
     interval: Duration,
     per_key: bool,
     state: Mutex<State>,
 }
 
+#[cfg(feature = "std")]
 #[derive(Default)]
 struct State {
     /// When the next request of each key may go; `None` is the shared slot.
     next: HashMap<Option<String>, Instant>,
 }
 
+#[cfg(feature = "std")]
 impl fmt::Debug for IntervalLimiter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // The keys are account ids and the like: count them, do not print them.
@@ -179,6 +197,7 @@ impl fmt::Debug for IntervalLimiter {
     }
 }
 
+#[cfg(feature = "std")]
 impl IntervalLimiter {
     /// At most one request per `interval`, whatever its key.
     #[must_use]
@@ -201,8 +220,14 @@ impl IntervalLimiter {
     }
 
     /// Reserves the next free moment for `key` and returns it.
+    #[cfg(feature = "tokio")]
     fn reserve(&self, key: Option<&str>) -> Instant {
-        let now = Instant::now();
+        self.reserve_at(key, Instant::now())
+    }
+
+    /// Reserves the next free moment for `key` at `now` and returns it: the decision,
+    /// without the clock, the same for every front-end.
+    fn reserve_at(&self, key: Option<&str>, now: Instant) -> Instant {
         let key = if self.per_key {
             key.map(str::to_owned)
         } else {
@@ -234,6 +259,7 @@ impl IntervalLimiter {
     }
 }
 
+#[cfg(feature = "tokio")]
 impl RateLimiter for IntervalLimiter {
     /// Never fails.
     fn acquire<'a>(&'a self, call: RateLimitContext<'a>) -> BoxFuture<'a, Result<()>> {
@@ -263,6 +289,21 @@ mod tests {
         let debug = format!("{:?}", call(Some("acc-SECRET")));
         assert!(!debug.contains("acc-SECRET"), "{debug}");
         assert!(debug.contains("/route"), "{debug}");
+    }
+
+    #[test]
+    fn reserve_at_spaces_slots_by_the_interval() {
+        let limiter = IntervalLimiter::per_key(MINUTE);
+        let t0 = Instant::now();
+        assert_eq!(limiter.reserve_at(Some("a"), t0), t0);
+        assert_eq!(limiter.reserve_at(Some("a"), t0), t0 + MINUTE);
+        assert_eq!(limiter.reserve_at(Some("b"), t0), t0);
+        // Later than the reserved slot: now.
+        let later = t0 + MINUTE * 5;
+        assert_eq!(limiter.reserve_at(Some("a"), later), later);
+        let shared = IntervalLimiter::new(MINUTE);
+        assert_eq!(shared.reserve_at(Some("a"), t0), t0);
+        assert_eq!(shared.reserve_at(Some("b"), t0), t0 + MINUTE);
     }
 
     #[tokio::test(start_paused = true)]

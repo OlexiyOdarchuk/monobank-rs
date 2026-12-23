@@ -1,8 +1,10 @@
 //! A string that must not end up in logs.
 
-use std::convert::Infallible;
-use std::fmt;
-use std::str::FromStr;
+use alloc::boxed::Box;
+use alloc::string::String;
+use core::convert::Infallible;
+use core::fmt;
+use core::str::FromStr;
 
 /// A secret value: an API token, a signing key, an HMAC secret.
 ///

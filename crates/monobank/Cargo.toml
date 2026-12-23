@@ -33,7 +33,7 @@ reqwest-0_13 = ["monobank-core/reqwest-0_13", "monobank-personal?/reqwest-0_13",
 axum = ["monobank-core/axum", "monobank-personal?/axum", "monobank-corporate?/axum", "monobank-acquiring?/axum", "monobank-installment?/axum", "monobank-business?/axum"]
 
 [dependencies]
-monobank-core = { workspace = true }
+monobank-core = { workspace = true, features = ["tokio"] }
 monobank-types = { workspace = true, features = ["serde", "std"] }
 monobank-personal = { workspace = true, optional = true }
 monobank-corporate = { workspace = true, optional = true }

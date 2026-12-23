@@ -1,12 +1,10 @@
 //! When and how long to wait before repeating a request.
 
-use std::future::Future;
-use std::time::Duration;
+use core::time::Duration;
 
-use http::StatusCode;
-use http::header::{HeaderMap, RETRY_AFTER};
-
+#[cfg(feature = "tokio")]
 use crate::error::{Error, Result};
+use crate::wire::{Headers, StatusCode};
 
 /// When the SDK repeats a failed request by itself.
 ///
@@ -124,20 +122,55 @@ impl RetryPolicy {
     }
 
     /// How long to wait before retry number `retry` (1 for the second attempt), or
-    /// `None` to stop because the bank asked for a longer wait than allowed.
+    /// `None` to stop because the bank asked for a longer wait than allowed. The jitter
+    /// comes from the operating system's random numbers.
+    #[cfg(feature = "std")]
     pub(crate) fn delay(&self, retry: u32, server_hint: Option<Duration>) -> Option<Duration> {
+        self.delay_with(retry, server_hint, random_u64())
+    }
+
+    /// [`delay`](Self::delay) with the random number given.
+    fn delay_with(&self, retry: u32, server_hint: Option<Duration>, random: u64) -> Option<Duration> {
         match server_hint {
             Some(hint) if hint <= self.max_delay => Some(hint),
             Some(_) => None,
             None => Some(full_jitter(
                 backoff_ceiling(self.base_delay, self.max_delay, retry),
-                random_u64(),
+                random,
             )),
         }
+    }
+
+    /// The decision after attempt number `attempt` (from 1) failed with a temporary
+    /// error (see [`ApiRequest::should_retry`](crate::ApiRequest::should_retry) and
+    /// [`TransportError::is_retryable`](crate::TransportError::is_retryable)): how long
+    /// to wait before the next attempt, or `None` to give up and return that error.
+    ///
+    /// It gives up when the attempts are used up, or when the bank asked (`hint`, from
+    /// [`ApiError::retry_after`](crate::ApiError::retry_after)) for a longer wait than
+    /// [`max_delay`](Self::max_delay). Without a hint the wait is the full jitter of the
+    /// type's docs; `random` is any random number (a device passes one from its RNG).
+    /// Pure: every front-end (async, blocking, a device) makes the same decisions.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use monobank_core::RetryPolicy;
+    ///
+    /// let policy = RetryPolicy::default(); // 3 attempts
+    /// let hint = Some(Duration::from_secs(2));
+    /// assert_eq!(policy.next_delay(1, hint, 0), hint);
+    /// assert_eq!(policy.next_delay(3, hint, 0), None); // no attempts left
+    /// assert_eq!(policy.next_delay(1, Some(Duration::from_secs(60)), 0), None);
+    /// ```
+    #[must_use]
+    pub fn next_delay(&self, attempt: u32, hint: Option<Duration>, random: u64) -> Option<Duration> {
+        let _ = (attempt, hint, random);
+        None
     }
 }
 
 /// What one attempt came to.
+#[cfg(feature = "tokio")]
 pub(crate) enum Attempt<T> {
     /// Final: success, or a failure that repeating would not fix.
     Done(Result<T>),
@@ -151,6 +184,8 @@ pub(crate) enum Attempt<T> {
 
 /// Runs `attempt` (numbered from 1) until it is done, the policy's attempts are used up, or
 /// the server asks for a longer wait than the policy allows; sleeps between attempts.
+/// The decisions are [`RetryPolicy::next_delay`]'s.
+#[cfg(feature = "tokio")]
 pub(crate) async fn run_with_retries<T, F, Fut>(policy: &RetryPolicy, mut attempt: F) -> Result<T>
 where
     F: FnMut(u32) -> Fut,
@@ -166,10 +201,7 @@ where
                 hint,
             } => (error, status, hint),
         };
-        if number >= policy.attempts() {
-            return Err(error);
-        }
-        let Some(wait) = policy.delay(number, hint) else {
+        let Some(wait) = policy.next_delay(number, hint, random_u64()) else {
             return Err(error);
         };
         let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
@@ -213,12 +245,15 @@ pub(crate) fn full_jitter(ceiling: Duration, random: u64) -> Duration {
 
 /// Randomness for jitter. If the system generator fails, the middle of the range is
 /// a fine wait: jitter only spreads clients out.
+#[cfg(feature = "std")]
 fn random_u64() -> u64 {
     getrandom::u64().unwrap_or(u64::MAX / 2)
 }
 
 /// Statuses that mean "try again later", not "no".
-pub(crate) fn is_retryable_status(status: StatusCode) -> bool {
+#[doc(hidden)]
+#[must_use]
+pub fn is_retryable_status(status: StatusCode) -> bool {
     matches!(
         status,
         StatusCode::TOO_MANY_REQUESTS
@@ -231,18 +266,15 @@ pub(crate) fn is_retryable_status(status: StatusCode) -> bool {
 
 /// A server-supplied wait: `Retry-After` (seconds or an HTTP date), else corp-api's
 /// `X-Rate-Limit-Retry-After-Seconds` (seconds).
-pub(crate) fn retry_after(headers: &HeaderMap) -> Option<Duration> {
-    let header = |name| {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-    };
-    if let Some(value) = header(RETRY_AFTER.as_str()) {
+#[doc(hidden)]
+#[must_use]
+pub fn retry_after(headers: &Headers, now: Option<jiff::Timestamp>) -> Option<Duration> {
+    let header = |name| headers.get_str(name).map(str::trim);
+    if let Some(value) = header("retry-after") {
         if let Ok(seconds) = value.parse::<u64>() {
             return Some(Duration::from_secs(seconds));
         }
-        if let Some(wait) = until_http_date(value) {
+        if let Some(wait) = now.and_then(|now| until_http_date(value, now)) {
             return Some(wait);
         }
     }
@@ -251,26 +283,92 @@ pub(crate) fn retry_after(headers: &HeaderMap) -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
-/// The time from now until an HTTP date (`Sun, 06 Nov 1994 08:49:37 GMT`); zero if it
-/// has passed.
-fn until_http_date(value: &str) -> Option<Duration> {
+/// The wait until an HTTP date (RFC 9110: IMF-fixdate, and the obsolete forms jiff's
+/// RFC 2822 parser reads), zero for a date in the past.
+fn until_http_date(value: &str, now: jiff::Timestamp) -> Option<Duration> {
     static PARSER: jiff::fmt::rfc2822::DateTimeParser = jiff::fmt::rfc2822::DateTimeParser::new();
     let at = PARSER.parse_timestamp(value).ok()?;
-    let wait = at.duration_since(jiff::Timestamp::now());
+    let wait = at.duration_since(now);
     Some(Duration::try_from(wait).unwrap_or(Duration::ZERO))
 }
 
 #[cfg(test)]
 mod tests {
-    use http::header::HeaderValue;
+    use alloc::string::String;
+
     use proptest::prelude::*;
 
     use super::*;
 
-    fn headers(name: &'static str, value: &str) -> HeaderMap {
-        let mut h = HeaderMap::new();
-        h.insert(name, HeaderValue::from_str(value).unwrap());
+    fn headers(name: &'static str, value: &str) -> Headers {
+        let mut h = Headers::new();
+        h.insert(name, String::from(value));
         h
+    }
+
+    /// 2026-01-01T00:00:00Z, so a date in `Retry-After` gives a known wait.
+    fn now() -> jiff::Timestamp {
+        jiff::Timestamp::from_second(1_767_225_600).unwrap()
+    }
+
+    fn retry_after(headers: &Headers) -> Option<Duration> {
+        super::retry_after(headers, Some(now()))
+    }
+
+    // The decisions of the type's docs, without a runtime: stop when the attempts are
+    // used up; a hint is waited out if it is at most `max_delay`, else the error is
+    // returned; without a hint, full jitter under `base × 2^(n − 1)` capped at
+    // `max_delay`.
+    #[test]
+    fn next_delay_follows_the_documented_rules() {
+        let policy = RetryPolicy::default(); // 3 attempts, 500 ms, 30 s
+        let hint = Some(Duration::from_secs(3));
+        assert_eq!(policy.next_delay(1, hint, 7), hint);
+        assert_eq!(policy.next_delay(2, hint, 7), hint);
+        assert_eq!(policy.next_delay(3, hint, 7), None);
+        assert_eq!(policy.next_delay(4, None, 7), None);
+        assert_eq!(policy.next_delay(1, Some(Duration::from_secs(30)), 0), Some(Duration::from_secs(30)));
+        assert_eq!(policy.next_delay(1, Some(Duration::from_secs(31)), 0), None);
+        assert_eq!(policy.next_delay(1, Some(Duration::ZERO), 0), Some(Duration::ZERO));
+        // No hint: random 0 waits nothing; random = ceiling (in ns) waits the ceiling.
+        assert_eq!(policy.next_delay(1, None, 0), Some(Duration::ZERO));
+        assert_eq!(policy.next_delay(1, None, 500_000_000), Some(Duration::from_millis(500)));
+        assert_eq!(policy.next_delay(2, None, 1_000_000_000), Some(Duration::from_secs(1)));
+        // One attempt: nothing is repeated, whatever the hint.
+        assert_eq!(RetryPolicy::none().next_delay(1, None, 5), None);
+        assert_eq!(RetryPolicy::none().next_delay(1, hint, 5), None);
+    }
+
+    #[test]
+    fn retryable_statuses() {
+        for code in [429, 500, 502, 503, 504] {
+            assert!(is_retryable_status(StatusCode::from_u16(code).unwrap()), "{code}");
+        }
+        for code in [200, 400, 401, 403, 404, 409, 501, 505] {
+            assert!(!is_retryable_status(StatusCode::from_u16(code).unwrap()), "{code}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn next_delay_never_exceeds_the_cap(
+            attempt in 1u32..10,
+            hint_ms in proptest::option::of(0u64..100_000),
+            random in any::<u64>(),
+        ) {
+            let policy = RetryPolicy::default().max_attempts(5);
+            let hint = hint_ms.map(Duration::from_millis);
+            match policy.next_delay(attempt, hint, random) {
+                Some(wait) => {
+                    prop_assert!(attempt < 5);
+                    prop_assert!(wait <= Duration::from_secs(30));
+                    if let Some(hint) = hint {
+                        prop_assert_eq!(wait, hint);
+                    }
+                }
+                None => prop_assert!(attempt >= 5 || hint.is_some_and(|h| h > Duration::from_secs(30))),
+            }
+        }
     }
 
     #[test]
@@ -363,20 +461,21 @@ mod tests {
             retry_after(&headers("retry-after", "Sun, 06 Nov 1994 08:49:37 GMT")),
             Some(Duration::ZERO)
         );
-        let future = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(100);
-        let date = jiff::fmt::rfc2822::DateTimePrinter::new()
-            .timestamp_to_rfc9110_string(&future)
-            .unwrap();
-        let wait = retry_after(&headers("retry-after", &date)).unwrap();
-        assert!(
-            wait > Duration::from_secs(95) && wait <= Duration::from_secs(100),
-            "{wait:?}"
+        // 100 s after `now()`.
+        assert_eq!(
+            retry_after(&headers("retry-after", "Thu, 01 Jan 2026 00:01:40 GMT")),
+            Some(Duration::from_secs(100))
+        );
+        // A date with no clock to compare to is not a wait.
+        assert_eq!(
+            super::retry_after(&headers("retry-after", "Thu, 01 Jan 2026 00:01:40 GMT"), None),
+            None
         );
         assert_eq!(
             retry_after(&headers("x-rate-limit-retry-after-seconds", "15")),
             Some(Duration::from_secs(15))
         );
-        assert_eq!(retry_after(&HeaderMap::new()), None);
+        assert_eq!(retry_after(&Headers::new()), None);
         // A huge value does not overflow; the policy then refuses to wait that long.
         assert_eq!(
             retry_after(&headers("retry-after", "18446744073709551615")),

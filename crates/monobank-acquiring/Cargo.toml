@@ -21,7 +21,7 @@ reqwest-0_13 = ["monobank-core/reqwest-0_13"]
 axum = ["dep:axum", "monobank-core/axum", "tokio/rt"]
 
 [dependencies]
-monobank-core = { workspace = true }
+monobank-core = { workspace = true, features = ["tokio"] }
 monobank-types = { workspace = true, features = ["serde", "std"] }
 serde = { workspace = true, features = ["std"] }
 jiff = { workspace = true, features = ["std", "serde"] }
