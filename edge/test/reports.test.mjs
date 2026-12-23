@@ -236,13 +236,13 @@ describe('issues', () => {
 
   test('at most 5 new issues a day; the rest wait, and the cron opens them the next day', async () => {
     const { env, github, rows } = setup();
-    const wheres = [
+    const places = [
       'GET /personal/client-info', 'POST /api/merchant/invoice/create', 'GET /api/merchant/invoice/status',
       'GET /api/merchant/details', 'GET /api/merchant/invoice/receipt', 'GET /api/merchant/employee/list',
       'GET /api/merchant/monopay/pubkey-list',
     ];
     const outcomes = [];
-    for (const [at, where] of wheres.entries()) {
+    for (const [at, where] of places.entries()) {
       const p = payload('unexpected-status', (q) => {
         q.where = where;
         q.request.client = where.includes('personal') ? 'personal' : 'acquiring';
