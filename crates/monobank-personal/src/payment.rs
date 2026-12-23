@@ -9,8 +9,8 @@ use serde::Deserialize;
 use crate::{Currency, Iban, MaskedPan, Money, Secret, Timestamp};
 
 monobank_core::id_type! {
-    #[no_debug]
-    /// The bank's `paymentId`, used for status and cancellation.
+    /// The bank's `paymentId`, used for status and cancellation. Not personal data,
+    /// so `Debug` shows it: a log line needs it to find the payment.
     pub struct PaymentId;
 }
 
@@ -26,7 +26,7 @@ monobank_core::id_type! {
 #[doc(alias = "ClientPaymentCreateRequest")]
 pub struct PaymentRequest {
     pub(crate) external_id: ExternalId,
-    pub(crate) receiver: Receiver,
+    pub(crate) payee: Payee,
     pub(crate) amount: Money,
     pub(crate) purpose: String,
     pub(crate) callback_url: Option<Secret>,
@@ -37,13 +37,13 @@ impl PaymentRequest {
     /// The external id must be unique for the client for 24 hours.
     pub fn new(
         external_id: ExternalId,
-        receiver: Receiver,
+        payee: Payee,
         amount: Money,
         purpose: impl Into<String>,
     ) -> Self {
         Self {
             external_id,
-            receiver,
+            payee,
             amount,
             purpose: purpose.into(),
             callback_url: None,
@@ -51,10 +51,15 @@ impl PaymentRequest {
     }
 
     /// HTTPS URL (up to 2000 characters) for a POST with the final [`PaymentStatus`].
-    /// If omitted, the bank uses the token's webhook if configured. Use a separate
-    /// callback URL if [`crate::webhook::Receiver`] handles that webhook. It expects
-    /// a statement event, while a payment callback carries a [`PaymentStatus`].
-    /// Confirm the status through the API.
+    ///
+    /// If omitted, the bank sends that POST to the token's webhook, if one is set
+    /// ([`Client::set_webhook`](crate::Client::set_webhook)). There
+    /// [`webhook::Receiver`](crate::webhook::Receiver), which expects statement
+    /// events, hands it to your handler as
+    /// [`WebhookEvent::Unparsed`](crate::webhook::WebhookEvent::Unparsed), or answers
+    /// 401 if the callback comes unsigned. Whether and how the bank signs payment
+    /// callbacks is not documented and needs a live check, so set a separate URL here
+    /// and confirm the status through [`Client::payment_status`](crate::Client::payment_status).
     #[doc(alias = "callbackUrl")]
     pub fn callback_url(mut self, url: impl Into<Secret>) -> Self {
         self.callback_url = Some(url.into());
@@ -65,20 +70,20 @@ impl PaymentRequest {
 /// A Ukrainian IBAN. If supplied, name and code must match the company's details.
 ///
 /// ```
-/// use monobank_personal::{Iban, payment::{IbanReceiver, Receiver}};
-/// let receiver = Receiver::Iban(IbanReceiver::new(Iban::new("UA213223130000026007233566001"))
+/// use monobank_personal::{Iban, payment::{IbanPayee, Payee}};
+/// let receiver = Payee::Iban(IbanPayee::new(Iban::new("UA213223130000026007233566001"))
 ///     .name("ТОВ Ромашка")
 ///     .code("12345678"));
 /// ```
 #[derive(Clone)]
 #[must_use]
-pub struct IbanReceiver {
+pub struct IbanPayee {
     pub(crate) iban: Iban,
     pub(crate) name: Option<String>,
     pub(crate) code: Option<String>,
 }
 
-impl IbanReceiver {
+impl IbanPayee {
     /// A recipient by IBAN (UA followed by 27 digits).
     pub fn new(iban: Iban) -> Self {
         Self {
@@ -101,21 +106,23 @@ impl IbanReceiver {
     }
 }
 
-/// Destination of a client payment. Only fields for the chosen type go on the wire.
+/// Destination of a client payment (`receiver` on the wire). Only fields for the
+/// chosen type go on the wire.
 ///
 /// The wire representation may contain a full card number. Serialization is
 /// restricted to the client.
 ///
 /// ```compile_fail
-/// # use monobank_personal::payment::Receiver;
-/// # fn log(receiver: Receiver) {
+/// # use monobank_personal::payment::Payee;
+/// # fn log(receiver: Payee) {
 /// let _ = serde_json::to_string(&receiver);
 /// # }
 /// ```
 #[derive(Clone)]
-pub enum Receiver {
+#[doc(alias = "ClientPaymentReceiver")]
+pub enum Payee {
     /// A Ukrainian IBAN.
-    Iban(IbanReceiver),
+    Iban(IbanPayee),
     /// A card by its full number.
     Card {
         /// 13 to 19 digits with a Luhn check digit.
@@ -203,11 +210,14 @@ pub struct CreatedPayment {
     /// Initially [`PaymentState::AwaitingConfirmation`].
     pub status: PaymentState,
     /// Deadline for confirmation.
-    pub expires_at: Timestamp,
+    #[serde(default)]
+    pub expires_at: Option<Timestamp>,
     /// Card chosen by the bank.
-    pub payer: Payer,
+    #[serde(default)]
+    pub payer: Option<Payer>,
     /// Name displayed to the payer.
-    pub receiver: ReceiverInfo,
+    #[serde(default)]
+    pub receiver: Option<ReceiverInfo>,
 }
 
 /// Source card on creation.
@@ -228,7 +238,8 @@ pub struct Payer {
 #[non_exhaustive]
 pub struct ReceiverInfo {
     /// Display name, possibly a full company name for an IBAN.
-    pub masked_name: String,
+    #[serde(default)]
+    pub masked_name: Option<String>,
 }
 
 /// Destination in a status response.
@@ -240,9 +251,11 @@ pub struct StatusReceiver {
     #[serde(rename = "type")]
     pub receiver_type: ReceiverType,
     /// Masked IBAN, card or phone.
-    pub masked: String,
+    #[serde(default)]
+    pub masked: Option<String>,
     /// Display name.
-    pub masked_name: String,
+    #[serde(default)]
+    pub masked_name: Option<String>,
 }
 
 /// One debit from one card.
@@ -270,29 +283,25 @@ pub struct PaymentStatus {
     pub external_id: ExternalId,
     /// Overall state.
     pub status: PaymentState,
-    /// Requested total in minor units.
+    /// Requested total in minor units of [`Self::ccy`], even when only partly paid.
     pub amount: i64,
     /// Payment currency.
     pub ccy: Currency,
     /// Payment purpose.
-    pub purpose: String,
+    #[serde(default)]
+    pub purpose: Option<String>,
     /// Destination.
-    pub receiver: StatusReceiver,
+    #[serde(default)]
+    pub receiver: Option<StatusReceiver>,
     /// Per-card debits.
     #[serde(default)]
     pub legs: Vec<PaymentLeg>,
     /// Confirmation deadline.
-    pub expires_at: Timestamp,
+    #[serde(default)]
+    pub expires_at: Option<Timestamp>,
     /// Last status update.
-    pub modified: Timestamp,
-}
-
-impl PaymentStatus {
-    /// Requested total with its currency, even when only partly paid.
-    #[must_use]
-    pub fn amount(&self) -> Money {
-        Money::new(self.amount, self.ccy)
-    }
+    #[serde(default)]
+    pub modified: Option<Timestamp>,
 }
 
 // The request and both destination shapes can contain full personal details.
@@ -307,11 +316,10 @@ macro_rules! redacted {
 }
 
 redacted!(
-    PaymentId,
     ExternalId,
     PaymentRequest,
-    IbanReceiver,
-    Receiver,
+    IbanPayee,
+    Payee,
     ReceiverInfo,
     StatusReceiver
 );
@@ -319,6 +327,7 @@ redacted!(
 impl fmt::Debug for PaymentStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PaymentStatus")
+            .field("payment_id", &self.payment_id)
             .field("status", &self.status)
             .finish_non_exhaustive()
     }

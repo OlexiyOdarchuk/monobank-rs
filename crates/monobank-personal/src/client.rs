@@ -146,8 +146,20 @@ impl Client {
     /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Platezhi-kliyenta/paths/~1personal~1payment~1create/post).
     ///
     /// Enable payments for the token at <https://api.monobank.ua/>. The bank chooses
-    /// the source card. Confirmation expires after three minutes. No automatic replay
-    /// once sent. The spec lists HTTP 429 without a rate. No limiter key.
+    /// the source card. Confirmation expires after three minutes. The spec lists
+    /// HTTP 429 without a rate. No limiter key.
+    ///
+    /// The call is never repeated automatically. After a timeout, a 5xx or an answer
+    /// that cannot be decoded, the payment may exist. Repeating it with the same
+    /// `externalId` is safe, because the bank checks that id for 24 hours; the second
+    /// answer may then be a 400 for the duplicate, so confirm the outcome through
+    /// [`Self::payment_status`].
+    ///
+    /// Without [`callback_url`](PaymentRequest::callback_url) the bank sends the final
+    /// status to the token's webhook, where [`webhook::Receiver`](crate::webhook::Receiver)
+    /// hands it over as [`WebhookEvent::Unparsed`](crate::webhook::WebhookEvent::Unparsed)
+    /// (or answers 401 if it comes unsigned). How the bank signs these callbacks is
+    /// unknown until a live check, so give a callback URL of its own.
     ///
     /// # Errors
     ///
@@ -159,18 +171,18 @@ impl Client {
     /// failure (400), disabled payments or unknown client (403), unsupported method
     /// (405), throttling (429) or an internal or confirmation service error (500).
     /// After a 500, [`Error::Transport`], [`Error::Decode`] or [`Error::ResponseTooLarge`],
-    /// creation is uncertain. Check in the app before attempting another payment.
+    /// the payment may exist: see above.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// use monobank_personal::{Client, Currency, Money, Secret};
-    /// use monobank_personal::payment::{ExternalId, PaymentRequest, Receiver};
+    /// use monobank_personal::payment::{ExternalId, Payee, PaymentRequest};
     ///
     /// # async fn run(client: &Client, phone: Secret) -> monobank_personal::Result<()> {
     /// let request = PaymentRequest::new(
     ///     ExternalId::new("order-2026-000123"),
-    ///     Receiver::Phone { phone },
+    ///     Payee::Phone { phone },
     ///     Money::new(15_000, Currency::UAH),
     ///     "Оплата за послуги",
     /// ).callback_url("https://example.com/payment-callback");
@@ -493,6 +505,8 @@ impl Client {
 }
 
 fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
+    // The spec (`v250818`, `ClientPaymentCreateRequest.ccy`): "поки підтримується лише
+    // гривня (980)" (only the hryvnia for now), and `amount` has `minimum: 100`.
     if payment.amount.currency() != crate::Currency::UAH || payment.amount.minor() < 100 {
         return Err(invalid("payment amount must be at least 1 UAH"));
     }
@@ -510,7 +524,7 @@ fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
         check_webhook_url(url)?;
     }
 
-    use crate::payment::Receiver;
+    use crate::payment::Payee;
 
     #[derive(Serialize)]
     #[serde(tag = "type", rename_all = "lowercase")]
@@ -543,16 +557,16 @@ fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
     }
     ApiRequest::post("/personal/payment/create").json(&Body {
         external_id: &payment.external_id,
-        receiver: match &payment.receiver {
-            Receiver::Iban(details) => Destination::Iban {
+        receiver: match &payment.payee {
+            Payee::Iban(details) => Destination::Iban {
                 iban: &details.iban,
                 name: details.name.as_deref(),
                 code: details.code.as_deref(),
             },
-            Receiver::Card { card } => Destination::Card {
+            Payee::Card { card } => Destination::Card {
                 card: card.expose_secret(),
             },
-            Receiver::Phone { phone } => Destination::Phone {
+            Payee::Phone { phone } => Destination::Phone {
                 phone: phone.expose_secret(),
             },
         },

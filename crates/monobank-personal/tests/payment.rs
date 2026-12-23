@@ -13,8 +13,8 @@ const PURPOSE: &str = "Оплата за послуги";
 const CALLBACK: &str = "https://example.com/payment-callback";
 const CARD: &str = "4441111111111111";
 
-fn card() -> Receiver {
-    Receiver::Card {
+fn card() -> Payee {
+    Payee::Card {
         card: Secret::new(CARD),
     }
 }
@@ -47,15 +47,15 @@ async fn create_sends_only_the_selected_receiver_fields() {
     for (receiver, wire, callback) in [
         (card(), json!({"type":"card","card":CARD}), true),
         (
-            Receiver::Phone {
+            Payee::Phone {
                 phone: Secret::new("380501234567"),
             },
             json!({"type":"phone","phone":"380501234567"}),
             false,
         ),
         (
-            Receiver::Iban(
-                IbanReceiver::new(Iban::new("UA213223130000026007233566001"))
+            Payee::Iban(
+                IbanPayee::new(Iban::new("UA213223130000026007233566001"))
                     .name("ТОВ Ромашка")
                     .code("12345678"),
             ),
@@ -63,9 +63,7 @@ async fn create_sends_only_the_selected_receiver_fields() {
             false,
         ),
         (
-            Receiver::Iban(IbanReceiver::new(Iban::new(
-                "UA213223130000026007233566001",
-            ))),
+            Payee::Iban(IbanPayee::new(Iban::new("UA213223130000026007233566001"))),
             json!({"type":"iban","iban":"UA213223130000026007233566001"}),
             false,
         ),
@@ -98,9 +96,18 @@ async fn create_sends_only_the_selected_receiver_fields() {
         let created = client.create_payment(&request).await.unwrap();
         assert_eq!(created.payment_id.as_str(), ID);
         assert_eq!(created.status, PaymentState::AwaitingConfirmation);
-        assert_eq!(created.expires_at.to_string(), "2026-12-15T10:03:00Z");
-        assert_eq!(created.payer.card_type, CardType::Personal);
-        assert_eq!(created.receiver.masked_name, "Іван П.");
+        assert_eq!(
+            created.expires_at.unwrap().to_string(),
+            "2026-12-15T10:03:00Z"
+        );
+        assert_eq!(
+            created.payer.as_ref().unwrap().card_type,
+            CardType::Personal
+        );
+        assert_eq!(
+            created.receiver.as_ref().unwrap().masked_name.as_deref(),
+            Some("Іван П.")
+        );
         let debug = format!("{request:?} {receiver:?} {created:?}");
         for hidden in [
             CARD,
@@ -111,7 +118,6 @@ async fn create_sends_only_the_selected_receiver_fields() {
             EXTERNAL,
             PURPOSE,
             "payment-callback",
-            ID,
             "444111",
             "Іван",
         ] {
@@ -155,14 +161,20 @@ async fn status_and_cancel_decode_the_same_shape() {
         assert_eq!(payment.payment_id, id);
         assert_eq!(payment.external_id.as_str(), EXTERNAL);
         assert_eq!(payment.status.as_str(), state);
-        assert_eq!(payment.amount(), Money::new(15000, Currency::UAH));
-        assert_eq!(payment.modified.to_string(), "2026-12-15T10:00:21.123456Z");
-        assert_eq!(payment.receiver.receiver_type, ReceiverType::Card);
+        assert_eq!((payment.amount, payment.ccy), (15000, Currency::UAH));
+        assert_eq!(
+            payment.modified.unwrap().to_string(),
+            "2026-12-15T10:00:21.123456Z"
+        );
+        let receiver = payment.receiver.as_ref().unwrap();
+        assert_eq!(receiver.receiver_type, ReceiverType::Card);
         let debug = format!(
             "{payment:?} {:?} {:?}",
             payment.receiver, payment.external_id
         );
-        for hidden in [EXTERNAL, PURPOSE, ID, "444111", "Іван"] {
+        // The bank's payment id is no personal data; logs need it to find the payment.
+        assert!(format!("{payment:?}").contains(ID));
+        for hidden in [EXTERNAL, PURPOSE, "444111", "Іван"] {
             assert!(!debug.contains(hidden));
         }
         if state == "success" {
@@ -174,7 +186,7 @@ async fn status_and_cancel_decode_the_same_shape() {
             let future: PaymentStatus = serde_json::from_value(response).unwrap();
             assert_eq!(future.status, PaymentState::Unknown("new".into()));
             assert_eq!(
-                future.receiver.receiver_type,
+                future.receiver.unwrap().receiver_type,
                 ReceiverType::Unknown("other".into())
             );
             assert_eq!(future.legs[0].status, LegState::Unknown("later".into()));
@@ -271,5 +283,43 @@ async fn valid_boundaries_reach_the_bank_and_disabled_payments_are_forbidden() {
         .callback_url("https://example.org/".to_owned() + &"x".repeat(1980));
         let error = client.create_payment(&request).await.unwrap_err();
         assert!(error.api_error().unwrap().is_forbidden());
+    }
+}
+
+// The spec marks no response field as required. The SDK needs `paymentId` and `status`
+// to do anything with a payment (and the status the amount it reports), so only those
+// stay required; everything else may be missing without failing the call.
+#[test]
+fn minimal_responses_decode() {
+    let created: CreatedPayment =
+        serde_json::from_value(json!({"paymentId": ID, "status": "awaiting_confirmation"}))
+            .unwrap();
+    assert_eq!(created.payment_id.as_str(), ID);
+    assert_eq!(created.status, PaymentState::AwaitingConfirmation);
+    assert!(created.expires_at.is_none() && created.payer.is_none());
+    assert!(created.receiver.is_none());
+
+    let status: PaymentStatus = serde_json::from_value(json!({
+        "paymentId": ID, "externalId": EXTERNAL, "status": "expired", "amount": 15000, "ccy": 980
+    }))
+    .unwrap();
+    assert_eq!(status.status, PaymentState::Expired);
+    assert!(status.legs.is_empty());
+    assert!(status.purpose.is_none() && status.receiver.is_none());
+    assert!(status.expires_at.is_none() && status.modified.is_none());
+
+    let bare_receiver: PaymentStatus = serde_json::from_value(json!({
+        "paymentId": ID, "externalId": EXTERNAL, "status": "success", "amount": 15000,
+        "ccy": 980, "receiver": {"type": "phone"}
+    }))
+    .unwrap();
+    let receiver = bare_receiver.receiver.unwrap();
+    assert_eq!(receiver.receiver_type, ReceiverType::Phone);
+    assert!(receiver.masked.is_none() && receiver.masked_name.is_none());
+
+    for missing in ["paymentId", "status"] {
+        let mut body = json!({"paymentId": ID, "status": "awaiting_confirmation"});
+        body.as_object_mut().unwrap().remove(missing);
+        assert!(serde_json::from_value::<CreatedPayment>(body).is_err());
     }
 }
