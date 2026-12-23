@@ -270,7 +270,12 @@ impl Transport {
                 }
                 _ => report::Outcome::Decoded { unknown },
             };
-            model.check(&seen, &response.body, outcome, report::Action::DecodedAsUnknown);
+            model.check(
+                &seen,
+                &response.body,
+                outcome,
+                report::Action::DecodedAsUnknown,
+            );
         }
         decoded
     }

@@ -226,7 +226,11 @@ pub(crate) fn decode_json<T: DeserializeOwned>(
     answer: &Answer<'_>,
 ) -> Result<T> {
     let raw = answer.body().trim_ascii();
-    let json = if raw.is_empty() { b"null".as_slice() } else { raw };
+    let json = if raw.is_empty() {
+        b"null".as_slice()
+    } else {
+        raw
+    };
     serde_json::from_slice(json).map_err(|source| {
         Error::Decode(DecodeError::new(
             method,
@@ -405,7 +409,9 @@ mod tests {
     fn a_body_of_another_shape_is_a_decode_error() {
         let h = Headers::new();
         let call: Call<Info> = Call::json(ApiRequest::get("/personal/client-info"));
-        let err = call.finish(&answer(200, &h, br#"{"nom":"A"}"#), None).unwrap_err();
+        let err = call
+            .finish(&answer(200, &h, br#"{"nom":"A"}"#), None)
+            .unwrap_err();
         let Error::Decode(e) = err else {
             panic!("{err:?}");
         };
@@ -419,8 +425,11 @@ mod tests {
     fn an_unexpected_status_is_an_api_error() {
         let mut h = Headers::new();
         h.insert("retry-after", "7");
-        let call: Call<Info> =
-            Call::json(ApiRequest::get("/x/{id}").param("id", "42").expect(&[StatusCode::CREATED]));
+        let call: Call<Info> = Call::json(
+            ApiRequest::get("/x/{id}")
+                .param("id", "42")
+                .expect(&[StatusCode::CREATED]),
+        );
         let err = call
             .finish(&answer(200, &h, br#"{"errorDescription":"no"}"#), None)
             .unwrap_err();
@@ -464,7 +473,10 @@ mod tests {
         let mut h = Headers::new();
         h.insert("x-total", HeaderValue::from(3u64));
         let pdf = Call::bytes(ApiRequest::get("/doc"));
-        assert_eq!(pdf.finish(&answer(200, &h, b"%PDF"), None).unwrap(), vec![b'%', b'P', b'D', b'F']);
+        assert_eq!(
+            pdf.finish(&answer(200, &h, b"%PDF"), None).unwrap(),
+            vec![b'%', b'P', b'D', b'F']
+        );
         let total = Call::new(ApiRequest::get("/x"), |a: &Answer<'_>| {
             a.headers()
                 .get_str("x-total")
@@ -479,14 +491,20 @@ mod tests {
         let h = Headers::new();
         let call: Call<Info> = ApiRequest::get("/x").into();
         assert_eq!(call.request().route(), "/x");
-        assert!(call.finish(&answer(200, &h, br#"{"name":"D"}"#), None).is_ok());
+        assert!(
+            call.finish(&answer(200, &h, br#"{"name":"D"}"#), None)
+                .is_ok()
+        );
     }
 
     #[test]
     fn debug_shows_the_call_only() {
         let call: Call<Info> = Call::json(ApiRequest::get("/x/{id}").param("id", "secret-id"));
         let debug = alloc::format!("{call:?}");
-        assert!(debug.contains("/x/{id}") && !debug.contains("secret-id"), "{debug}");
+        assert!(
+            debug.contains("/x/{id}") && !debug.contains("secret-id"),
+            "{debug}"
+        );
         let h = Headers::new();
         let debug = alloc::format!("{:?}", answer(200, &h, b"{\"iban\":\"UA21\"}"));
         assert!(!debug.contains("UA21"), "{debug}");

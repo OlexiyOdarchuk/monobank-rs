@@ -136,10 +136,15 @@ async fn question_mark_reaches_the_caller_before_sending() {
         canned::calls::invoice("").map(|_| ()),
         canned::calls::invoice_by_return("").map(|_| ()),
     ] {
-        assert!(matches!(result, Err(Error::InvalidRequest(_))), "{result:?}");
+        assert!(
+            matches!(result, Err(Error::InvalidRequest(_))),
+            "{result:?}"
+        );
     }
     let err = client.invoice("").await.unwrap_err();
-    assert!(matches!(err, Error::InvalidRequest(ref e) if e.message() == "the invoice id is empty"));
+    assert!(
+        matches!(err, Error::InvalidRequest(ref e) if e.message() == "the invoice id is empty")
+    );
     let err = client.invoice_by_return("").await.unwrap_err();
     assert!(matches!(err, Error::InvalidRequest(_)));
     assert_eq!(client.sent.load(Ordering::SeqCst), 0, "nothing was sent");
@@ -178,7 +183,7 @@ mod live {
 async fn the_transport_sends_what_the_call_says() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/api/merchant/invoice/create/a b"))
+        .and(path("/api/merchant/invoice/create/a%20b"))
         .and(query_param("v", "2"))
         .and(body_json(serde_json::json!({"amount": 4200})))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(INVOICE))
@@ -211,7 +216,8 @@ async fn the_transport_turns_an_unexpected_status_into_an_api_error() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(
-            ResponseTemplate::new(400).set_body_bytes(&br#"{"errCode":"BAD_REQUEST","errText":"no"}"#[..]),
+            ResponseTemplate::new(400)
+                .set_body_bytes(&br#"{"errCode":"BAD_REQUEST","errText":"no"}"#[..]),
         )
         .mount(&server)
         .await;

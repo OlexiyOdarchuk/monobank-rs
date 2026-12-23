@@ -396,7 +396,11 @@ impl ApiRequest {
     /// A front-end reads at most [`read_limit`](Self::read_limit) bytes; a body that
     /// reached the limit is not parsed for a message.
     #[must_use]
-    pub fn error(&self, answer: &crate::call::Answer<'_>, now: Option<jiff::Timestamp>) -> ApiError {
+    pub fn error(
+        &self,
+        answer: &crate::call::Answer<'_>,
+        now: Option<jiff::Timestamp>,
+    ) -> ApiError {
         let path = self.path().unwrap_or_else(|_| String::from(self.route));
         ApiError::from_answer(self.method, self.route, &path, answer, now)
     }
@@ -428,7 +432,9 @@ fn fill_route(route: &'static str, params: &[(&'static str, String)]) -> Result<
         let (before, after) = rest.split_at(open);
         out.push_str(before);
         let Some(close) = after.find('}') else {
-            return Err(Error::invalid(alloc::format!("route {route} has an unclosed {{")));
+            return Err(Error::invalid(alloc::format!(
+                "route {route} has an unclosed {{"
+            )));
         };
         let name = after.get(1..close).unwrap_or_default();
         let Some((_, value)) = params.iter().find(|(n, _)| *n == name) else {
@@ -514,7 +520,12 @@ mod tests {
 
     #[test]
     fn keeps_pchar_and_encodes_the_rest() {
-        let path = |value: &str| ApiRequest::get("/x/{id}").param("id", value).path().unwrap();
+        let path = |value: &str| {
+            ApiRequest::get("/x/{id}")
+                .param("id", value)
+                .path()
+                .unwrap()
+        };
         // Sub-delims, `:` and `@` are sent as they are.
         let kept = "aZ09-._~!$&'()*+,;=:@";
         assert_eq!(path(kept), format!("/x/{kept}"));
@@ -554,7 +565,10 @@ mod tests {
         assert!(ApiRequest::get("/x").param("id", "1").path().is_err());
         assert!(ApiRequest::get("x").path().is_err());
         // ".." inside a longer value is a plain segment.
-        let path = ApiRequest::get("/x/{id}").param("id", "..a").path().unwrap();
+        let path = ApiRequest::get("/x/{id}")
+            .param("id", "..a")
+            .path()
+            .unwrap();
         assert_eq!(path, "/x/..a");
     }
 
@@ -576,7 +590,12 @@ mod tests {
         assert!(req.is_replay_safe());
         assert_eq!(req.headers().get("Idempotency-Key").unwrap(), "key-1");
         assert_eq!(req.retry, RetryClass::Idempotent(key));
-        assert!(ApiRequest::get("/").headers().get("idempotency-key").is_none());
+        assert!(
+            ApiRequest::get("/")
+                .headers()
+                .get("idempotency-key")
+                .is_none()
+        );
     }
 
     #[test]
@@ -600,7 +619,10 @@ mod tests {
             .json(&serde_json::json!({"a": 1}))
             .unwrap();
         assert_eq!(req.body_bytes(), Some(&b"{\"a\":1}"[..]));
-        assert_eq!(req.headers().get("content-type").unwrap(), "application/json");
+        assert_eq!(
+            req.headers().get("content-type").unwrap(),
+            "application/json"
+        );
         assert!(
             ApiRequest::get("/")
                 .try_header("x-request-id", "a\nb")

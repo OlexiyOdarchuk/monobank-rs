@@ -103,9 +103,9 @@ pub use error::{
 pub use id::IdempotencyKey;
 #[cfg(feature = "std")]
 pub use limit::IntervalLimiter;
-pub use limit::{BoxFuture, RateLimitContext};
 #[cfg(feature = "tokio")]
 pub use limit::RateLimiter;
+pub use limit::{BoxFuture, RateLimitContext};
 pub use request::{ApiRequest, RetryClass};
 pub use retry::RetryPolicy;
 pub use secret::Secret;

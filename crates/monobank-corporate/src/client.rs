@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use futures_util::Stream;
 use http::StatusCode;
-use monobank_core::Method;
 use jiff::Timestamp;
+use monobank_core::Method;
 use monobank_core::{
     ApiError, ApiRequest, DecodeError, Error, Result, RetryClass, Transport, TransportBuilder,
 };

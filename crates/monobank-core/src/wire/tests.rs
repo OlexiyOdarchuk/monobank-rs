@@ -55,7 +55,10 @@ fn status_classes() {
 fn status_display_has_the_reason_phrase() {
     assert_eq!(StatusCode::OK.to_string(), "200 OK");
     assert_eq!(StatusCode::BAD_REQUEST.to_string(), "400 Bad Request");
-    assert_eq!(StatusCode::TOO_MANY_REQUESTS.to_string(), "429 Too Many Requests");
+    assert_eq!(
+        StatusCode::TOO_MANY_REQUESTS.to_string(),
+        "429 Too Many Requests"
+    );
     assert_eq!(StatusCode::IM_A_TEAPOT.to_string(), "418 I'm a teapot");
     assert_eq!(
         StatusCode::from_u16(599).unwrap().to_string(),
@@ -64,7 +67,10 @@ fn status_display_has_the_reason_phrase() {
     assert_eq!(alloc::format!("{:?}", StatusCode::NOT_FOUND), "404");
     assert_eq!(StatusCode::NOT_FOUND, 404);
     assert_eq!(404, StatusCode::NOT_FOUND);
-    assert_eq!(StatusCode::GATEWAY_TIMEOUT.canonical_reason(), Some("Gateway Timeout"));
+    assert_eq!(
+        StatusCode::GATEWAY_TIMEOUT.canonical_reason(),
+        Some("Gateway Timeout")
+    );
 }
 
 #[test]
@@ -146,7 +152,10 @@ fn sensitive_values_stay_out_of_debug() {
     h.insert("x-time", "100");
     let debug = alloc::format!("{h:?}");
     assert!(!debug.contains("secret-123"), "{debug}");
-    assert!(debug.contains("Sensitive") && debug.contains("100"), "{debug}");
+    assert!(
+        debug.contains("Sensitive") && debug.contains("100"),
+        "{debug}"
+    );
     assert!(h.get("x-token").unwrap().is_sensitive());
 }
 
@@ -224,7 +233,10 @@ mod against_http {
     fn conversions_to_and_from_http() {
         assert_eq!(Method::GET, http::Method::GET);
         assert_eq!(http::Method::from(Method::PATCH), http::Method::PATCH);
-        assert_eq!(Method::try_from(&http::Method::DELETE).ok(), Some(Method::DELETE));
+        assert_eq!(
+            Method::try_from(&http::Method::DELETE).ok(),
+            Some(Method::DELETE)
+        );
         assert!(Method::try_from(&http::Method::from_bytes(b"BREW").unwrap()).is_err());
 
         let mut theirs = http::HeaderValue::from_static("s");

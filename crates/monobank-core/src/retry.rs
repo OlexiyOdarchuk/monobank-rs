@@ -131,7 +131,12 @@ impl RetryPolicy {
     }
 
     /// [`delay`](Self::delay) with the random number given.
-    fn delay_with(&self, retry: u32, server_hint: Option<Duration>, random: u64) -> Option<Duration> {
+    fn delay_with(
+        &self,
+        retry: u32,
+        server_hint: Option<Duration>,
+        random: u64,
+    ) -> Option<Duration> {
         match server_hint {
             Some(hint) if hint <= self.max_delay => Some(hint),
             Some(_) => None,
@@ -164,7 +169,12 @@ impl RetryPolicy {
     /// assert_eq!(policy.next_delay(1, Some(Duration::from_secs(60)), 0), None);
     /// ```
     #[must_use]
-    pub fn next_delay(&self, attempt: u32, hint: Option<Duration>, random: u64) -> Option<Duration> {
+    pub fn next_delay(
+        &self,
+        attempt: u32,
+        hint: Option<Duration>,
+        random: u64,
+    ) -> Option<Duration> {
         if attempt >= self.max_attempts {
             return None;
         }
@@ -330,13 +340,25 @@ mod tests {
         assert_eq!(policy.next_delay(2, hint, 7), hint);
         assert_eq!(policy.next_delay(3, hint, 7), None);
         assert_eq!(policy.next_delay(4, None, 7), None);
-        assert_eq!(policy.next_delay(1, Some(Duration::from_secs(30)), 0), Some(Duration::from_secs(30)));
+        assert_eq!(
+            policy.next_delay(1, Some(Duration::from_secs(30)), 0),
+            Some(Duration::from_secs(30))
+        );
         assert_eq!(policy.next_delay(1, Some(Duration::from_secs(31)), 0), None);
-        assert_eq!(policy.next_delay(1, Some(Duration::ZERO), 0), Some(Duration::ZERO));
+        assert_eq!(
+            policy.next_delay(1, Some(Duration::ZERO), 0),
+            Some(Duration::ZERO)
+        );
         // No hint: random 0 waits nothing; random = ceiling (in ns) waits the ceiling.
         assert_eq!(policy.next_delay(1, None, 0), Some(Duration::ZERO));
-        assert_eq!(policy.next_delay(1, None, 500_000_000), Some(Duration::from_millis(500)));
-        assert_eq!(policy.next_delay(2, None, 1_000_000_000), Some(Duration::from_secs(1)));
+        assert_eq!(
+            policy.next_delay(1, None, 500_000_000),
+            Some(Duration::from_millis(500))
+        );
+        assert_eq!(
+            policy.next_delay(2, None, 1_000_000_000),
+            Some(Duration::from_secs(1))
+        );
         // One attempt: nothing is repeated, whatever the hint.
         assert_eq!(RetryPolicy::none().next_delay(1, None, 5), None);
         assert_eq!(RetryPolicy::none().next_delay(1, hint, 5), None);
@@ -461,7 +483,10 @@ mod tests {
         );
         // A date with no clock to compare to is not a wait.
         assert_eq!(
-            super::retry_after(&headers("retry-after", "Thu, 01 Jan 2026 00:01:40 GMT"), None),
+            super::retry_after(
+                &headers("retry-after", "Thu, 01 Jan 2026 00:01:40 GMT"),
+                None
+            ),
             None
         );
         assert_eq!(
