@@ -72,7 +72,9 @@ What `statement_stream(&account.id, from, to)` does:
 
 For up to 31 days and up to 500 rows, `client.statement(&account.id, from, Some(to))` is a
 single call. A period with `to <= from`, or longer than 2 682 000 s, is refused locally
-(`Error::InvalidRequest`) and nothing is sent. Use `statement_stream` for anything else.
+(`Error::InvalidRequest`) and nothing is sent. With `to = None` the SDK checks the
+same limits against the local clock, so close to a limit it and the bank may disagree if their
+clocks differ. Use `statement_stream` for anything else.
 `statement` returns at most 500 rows without telling you if there were more.
 
 ## Amounts and currencies in a statement row

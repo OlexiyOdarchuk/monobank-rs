@@ -12,7 +12,7 @@ use serde::Serialize;
 use url::Url;
 
 use crate::client_info::{AccountId, ClientInfo};
-use crate::pages::{self, MAX_WINDOW_SECONDS, ROUTE};
+use crate::pages::{self, ROUTE, check_window};
 use crate::public::API_BASE_URL;
 use crate::statement::StatementItem;
 use crate::webhook::relay::Filter;
@@ -226,7 +226,9 @@ impl Client {
     /// - `account`: an [`AccountId`] or a jar's id (`AccountId::from(jar_id)`), or
     ///   [`AccountId::default_account`] (`"0"`).
     /// - `from`, `to`: both included, in whole seconds (a fraction is dropped).
-    ///   `to = None` leaves `{to}` out, which the bank reads as now.
+    ///   `to = None` leaves `{to}` out, which the bank reads as now. The SDK checks
+    ///   the period against the local clock. If the clocks differ, the SDK or the
+    ///   bank may reject a period close to the limit that the other would accept.
     ///
     /// The bank answers at most 500 rows, newest first, and leaves older ones out
     /// without saying so (observed: the spec does not say). The bank allows one call
@@ -273,6 +275,11 @@ impl Client {
         to: Option<Timestamp>,
     ) -> Result<Vec<StatementItem>> {
         let from = from.as_second();
+        check_window(
+            from,
+            to.map(Timestamp::as_second),
+            Timestamp::now().as_second(),
+        )?;
         let Some(to) = to else {
             let request = ApiRequest::get("/personal/statement/{account}/{from}")
                 .param("account", account.as_str())
@@ -280,17 +287,7 @@ impl Client {
                 .limiter_key(account.as_str());
             return Ok(self.transport.execute(request, &self.auth).await?.body);
         };
-        let to = to.as_second();
-        if to <= from {
-            return Err(invalid("the statement period must end after it starts"));
-        }
-        if to.saturating_sub(from) > MAX_WINDOW_SECONDS {
-            return Err(invalid(
-                "a statement call covers at most 2682000 s (31 days and 1 hour); \
-                 use statement_stream for longer periods",
-            ));
-        }
-        self.statement_window(account, from, to).await
+        self.statement_window(account, from, to.as_second()).await
     }
 
     /// One call for `[from, to]` in Unix seconds, `from < to`, within the bank's limit.
