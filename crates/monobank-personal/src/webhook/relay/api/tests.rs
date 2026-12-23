@@ -2530,6 +2530,337 @@ fn a_dropped_attempt_holds_no_place_in_the_limit() {
     assert_eq!(limiter.lock().unwrap().len(), 0);
 }
 
+// ---------------------------------------------------------------- a client that goes away
+//
+// A client that closes its connection makes the server drop the request's future. The
+// bank call of the account check does not follow it: its answer counts for later checks
+// exactly as if the client had stayed (#223; go-monobank-sdk #365, its
+// `departed_test.go`, whose cases these follow).
+
+const PEER: &str = "192.0.2.1";
+
+/// Waits until the bank has been asked about `credential`.
+async fn bank_reached(server: &MockServer, credential: &str) {
+    while calls(server, credential).await == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Sends `credential` to `whoami` from [`PEER`] and drops the request once the bank has
+/// the call, as a server does when its client goes away.
+async fn leave_during_the_call(api: &Api, server: &MockServer, credential: &str) {
+    let request = call_with(
+        api,
+        Method::GET,
+        "/relay/v1/whoami",
+        token(credential),
+        "",
+        Some(PEER),
+    );
+    tokio::select! {
+        _ = request => panic!("answered before the bank did"),
+        () = bank_reached(server, credential) => {}
+    }
+}
+
+/// Waits, at most 10 s, until no check is in progress.
+async fn checks_done(api: &Api) {
+    let check = api.check.as_ref().unwrap();
+    for _ in 0..1000 {
+        if check.tokens_in_check() == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn retry_after(answer: &Answer) -> Option<&str> {
+    answer
+        .headers
+        .get("retry-after")
+        .map(|value| value.to_str().unwrap())
+}
+
+/// How long the bank takes to answer in these tests.
+const SLOW: Duration = Duration::from_millis(400);
+
+#[tokio::test]
+async fn the_answer_about_the_token_of_a_client_gone_is_kept() {
+    struct Case {
+        name: &'static str,
+        bank: ResponseTemplate,
+        /// The same token is checked again this long after the answer.
+        after: u64,
+        status: u16,
+        retry_after: Option<&'static str>,
+        /// The answer about a token never asked about then, if `after` passed the
+        /// relay's turn: 503 only while every check is held back by a pause.
+        other: Option<u16>,
+    }
+    let ok = |id: &str| ResponseTemplate::new(200).set_body_json(client_info(id));
+    let status = |code: u16, retry_after: Option<&str>| {
+        let response = ResponseTemplate::new(code);
+        match retry_after {
+            Some(value) => response.insert_header("retry-after", value),
+            None => response,
+        }
+    };
+    let cases = [
+        Case {
+            name: "accepted",
+            bank: ok("c1"),
+            after: 30,
+            status: 200,
+            retry_after: None,
+            other: Some(403),
+        },
+        Case {
+            name: "another account",
+            bank: ok("c2"),
+            after: 30,
+            status: 403,
+            retry_after: None,
+            other: Some(403),
+        },
+        Case {
+            name: "401",
+            bank: status(401, None),
+            after: 30,
+            status: 403,
+            retry_after: None,
+            other: Some(403),
+        },
+        Case {
+            name: "403",
+            bank: status(403, None),
+            after: 30,
+            status: 403,
+            retry_after: None,
+            other: Some(403),
+        },
+        Case {
+            name: "403 with a page",
+            bank: edge_block().insert_header("retry-after", "60"),
+            after: 30,
+            status: 503,
+            retry_after: Some("30"),
+            other: Some(503),
+        },
+        Case {
+            name: "429",
+            bank: status(429, Some("60")),
+            after: 30,
+            status: 503,
+            retry_after: Some("30"),
+            other: Some(403),
+        },
+        Case {
+            name: "429 for longer than the maximum",
+            bank: status(429, Some("3600")),
+            after: 30,
+            status: 503,
+            retry_after: Some("270"),
+            other: Some(403),
+        },
+        Case {
+            name: "500",
+            bank: status(500, Some("60")),
+            after: 30,
+            status: 503,
+            retry_after: Some("30"),
+            other: Some(403),
+        },
+        Case {
+            name: "500 without Retry-After",
+            bank: status(500, None),
+            after: 2,
+            status: 503,
+            retry_after: Some("3"),
+            other: None,
+        },
+    ];
+    for case in cases {
+        let name = case.name;
+        let server = MockServer::start().await;
+        let api = account_api(&server).await;
+        answers(&server, "t", case.bank.set_delay(SLOW)).await;
+        answers(&server, "third", ResponseTemplate::new(401)).await;
+        leave_during_the_call(&api, &server, "t").await;
+        checks_done(&api).await;
+
+        skip(&api, Duration::from_secs(case.after));
+        let answer = whoami_as(&api, "t").await;
+        assert_eq!(answer.status, case.status, "{name}");
+        assert_eq!(retry_after(&answer), case.retry_after, "{name}");
+        assert_eq!(calls(&server, "t").await, 1, "{name}: the kept answer needs no call");
+        if let Some(other) = case.other {
+            assert_eq!(whoami_as(&api, "third").await.status, other, "{name}");
+            let asked = usize::from(other != 503);
+            assert_eq!(calls(&server, "third").await, asked, "{name}");
+        }
+    }
+}
+
+/// The acceptance case of #223: a remembered token skips the relay's turn, so only its
+/// own wait keeps it from the bank.
+#[tokio::test]
+async fn a_remembered_tokens_wait_is_kept_when_its_client_goes_away() {
+    for (name, bank, timeout) in [
+        ("500", ResponseTemplate::new(500).set_delay(SLOW), None),
+        (
+            "no answer within the check's timeout",
+            ResponseTemplate::new(200).set_delay(Duration::from_secs(30)),
+            Some(Duration::from_secs(1)),
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let mut api = account_api(&server).await;
+        if let Some(timeout) = timeout {
+            api.check.as_mut().unwrap().set_timeout(timeout);
+        }
+        answers(
+            &server,
+            "t",
+            ResponseTemplate::new(200).set_body_json(client_info("c1")),
+        )
+        .await;
+        assert_eq!(whoami_as(&api, "t").await.status, 200, "{name}");
+        skip(&api, ACCEPTED_FOR);
+        server.reset().await;
+        answers(&server, "t", bank).await;
+        leave_during_the_call(&api, &server, "t").await;
+        checks_done(&api).await;
+
+        let answer = whoami_as(&api, "t").await;
+        assert_eq!((answer.status, code(&answer)), (503, "BANK_UNAVAILABLE"), "{name}");
+        assert_eq!(retry_after(&answer), Some("5"), "{name}");
+        skip(&api, Duration::from_secs(2));
+        let answer = whoami_as(&api, "t").await;
+        assert_eq!(retry_after(&answer), Some("3"), "{name}");
+        assert_eq!(calls(&server, "t").await, 1, "{name}: no second call");
+        assert_eq!(api.check.as_ref().unwrap().tokens_in_check(), 0, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_check_waiting_behind_a_client_gone_gets_its_answer() {
+    for (name, bank, status, wait) in [
+        (
+            "accepted",
+            ResponseTemplate::new(200).set_body_json(client_info("c1")),
+            200,
+            None,
+        ),
+        (
+            "429",
+            ResponseTemplate::new(429).insert_header("retry-after", "60"),
+            503,
+            Some("60"),
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let api = account_api(&server).await;
+        answers(&server, "t", bank.set_delay(SLOW)).await;
+        let mut first = Box::pin(call_with(
+            &api,
+            Method::GET,
+            "/relay/v1/whoami",
+            token("t"),
+            "",
+            Some(PEER),
+        ));
+        tokio::select! {
+            _ = &mut first => panic!("{name}: answered before the bank did"),
+            () = bank_reached(&server, "t") => {}
+        }
+        let mut second = Box::pin(whoami_as(&api, "t"));
+        tokio::select! {
+            _ = &mut second => panic!("{name}: the second check did not wait for the first"),
+            () = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+        // The first client goes away.
+        drop(first);
+        let answer = second.await;
+        assert_eq!(answer.status, status, "{name}");
+        assert_eq!(retry_after(&answer), wait, "{name}");
+        assert_eq!(calls(&server, "t").await, 1, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn only_a_refusal_of_a_client_gone_counts_as_a_failed_credential() {
+    for (name, bank, failed) in [
+        (
+            "accepted",
+            ResponseTemplate::new(200).set_body_json(client_info("c1")),
+            false,
+        ),
+        (
+            "another account",
+            ResponseTemplate::new(200).set_body_json(client_info("c2")),
+            true,
+        ),
+        ("401", ResponseTemplate::new(401), true),
+        ("403", ResponseTemplate::new(403), true),
+        (
+            "429",
+            ResponseTemplate::new(429).insert_header("retry-after", "60"),
+            false,
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let api = account_api(&server).await;
+        answers(&server, "t", bank.set_delay(SLOW)).await;
+        leave_during_the_call(&api, &server, "t").await;
+        checks_done(&api).await;
+        assert_eq!(api.failures.lock().unwrap().holds(PEER), failed, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_client_gone_before_the_call_starts_none_and_takes_no_turn() {
+    let server = MockServer::start().await;
+    answers(
+        &server,
+        OWNER_TOKEN,
+        ResponseTemplate::new(200)
+            .set_body_json(client_info("c1"))
+            .set_delay(SLOW),
+    )
+    .await;
+    answers(
+        &server,
+        "t",
+        ResponseTemplate::new(200).set_body_json(client_info("c1")),
+    )
+    .await;
+    let owner = Arc::new(OwnerAccounts::new(bank_client(&server, OWNER_TOKEN)));
+    let api = api_with(
+        RelayApi::new(INGRESS).account_token_check(bank_client(&server, "x")),
+        Some(Arc::clone(&owner)),
+        &TestClock::new(),
+    );
+    // Gone while the owner's clientId is read, before the bank is asked about `t`.
+    let request = call_with(
+        &api,
+        Method::GET,
+        "/relay/v1/whoami",
+        token("t"),
+        "",
+        Some(PEER),
+    );
+    tokio::select! {
+        _ = request => panic!("answered before the owner's read"),
+        () = bank_reached(&server, OWNER_TOKEN) => {}
+    }
+    assert_eq!(owner.client_id().await.as_deref(), Some("c1"));
+    checks_done(&api).await;
+    assert_eq!(calls(&server, "t").await, 0, "no call for nobody");
+    assert!(!api.failures.lock().unwrap().holds(PEER));
+    // The relay's turn is still free: the next check asks the bank at once.
+    assert_eq!(whoami_as(&api, "t").await.status, 200);
+}
+
 // A value that cannot be a monobank token is refused without asking the bank; the rule is
 // shared with go-monobank-sdk: at most 128 bytes, each from `A-Z a-z 0-9 - _ . ~ + / =`.
 

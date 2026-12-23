@@ -854,6 +854,12 @@ impl AccountCheck {
         self.now()
     }
 
+    /// The tokens whose check is in progress.
+    #[cfg(test)]
+    pub(super) fn tokens_in_check(&self) -> usize {
+        lock(&self.locks.locks).len()
+    }
+
     #[cfg(test)]
     pub(super) fn set_timeout(&mut self, timeout: Duration) {
         self.timeout = timeout;
