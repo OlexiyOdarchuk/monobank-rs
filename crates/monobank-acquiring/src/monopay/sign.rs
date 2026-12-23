@@ -69,7 +69,7 @@ id_type! {
 /// ```
 #[derive(Clone)]
 pub struct MonopaySigningKey {
-    pub(super) signing: SigningKey,
+    signing: SigningKey,
 }
 
 impl fmt::Debug for MonopaySigningKey {
@@ -190,7 +190,7 @@ impl MonopaySigningKey {
     }
 
     /// The DER signature of `payload` followed by `request_id`.
-    pub(super) fn sign_parts(&self, payload: &[u8], request_id: &[u8]) -> Vec<u8> {
+    fn sign_parts(&self, payload: &[u8], request_id: &[u8]) -> Vec<u8> {
         let signature: Signature = self.signing.multipart_sign(&[payload, request_id]);
         signature.to_der().as_bytes().to_vec()
     }
