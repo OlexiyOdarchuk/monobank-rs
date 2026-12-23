@@ -680,6 +680,12 @@ one, so done keys would not be where the claim is. The claim is
 a cache lock for the lease whose owner is the token, the done key is read under it and
 kept 24 h, key names are SHA-256 hashes, a store failure is 503. Otherwise they keep their
 `MemoryDeduper`. A claim cut off by a deploy or a kill runs out with its lease.
+The corp-api route (#91), `business_routes`, is `POST /webhooks/monobank/business` with no
+secret segment (each event carries a Bearer token and an HMAC). Its receiver needs the
+`signingSecret`, `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`, and the tokens the app's own
+token endpoint issued, which only the app knows: it registers `BusinessWebhookTokens`, a
+synchronous lookup, and the provider builds the receiver (with `CacheDeduper` as the
+others) and dispatches `BusinessWebhook`. The package serves no token endpoint.
 `webhook::personal_routes`, `acquiring_routes` and `installment_routes` (or
 `monobank_laravel::webhooks`, every enabled API's) mount the webhook routes outside the
 `web` and `api` groups (`web`'s CSRF check would answer the bank 403), with a 1 MiB

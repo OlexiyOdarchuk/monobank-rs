@@ -28,6 +28,7 @@
 //! | `personal` | `personal_routes` | `GET` and `POST` `/webhooks/monobank/personal/<secret>` | [`PersonalWebhook`](crate::PersonalWebhook) |
 //! | `acquiring` | `acquiring_routes` | `POST` `/webhooks/monobank/acquiring/<secret>` | [`AcquiringWebhook`](crate::AcquiringWebhook) |
 //! | `installment` | `installment_routes` | `POST` [`INSTALLMENT_PATH`] | [`InstallmentCallback`](crate::InstallmentCallback) |
+//! | `business` | `business_routes` | `POST` `/webhooks/monobank/business` | `BusinessWebhook` |
 //!
 //! [`routes`] (re-exported as `monobank_laravel::webhooks`) mounts the routes of every
 //! API feature that is on.
@@ -58,6 +59,15 @@
 //!
 //! Installment's route has no secret segment: the bank signs its callback with the
 //! store's own secret.
+//!
+//! # The business webhook
+//!
+//! corp-api signs each event with the webhook's `signingSecret`
+//! (`MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`) and sends the access token your own token
+//! endpoint issued, so the route needs both: the variable, and a `BusinessWebhookTokens`
+//! the app registers in `with_services`. Its receiver wants `application/json` and a
+//! timestamp within 300 s of the server's clock, and the bank does not repeat an event
+//! answered 400, 401 or 413.
 //!
 //! # Where the address is recorded
 //!
@@ -144,9 +154,19 @@
 //! the lease can overlap with a redelivery, so make them safe to repeat and queue long
 //! work.
 
-#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
 use laravel::OrAbort;
-#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
 use laravel::http::Request;
 use laravel::http::StatusCode;
 use laravel::http::middleware::LimitBody;
@@ -235,6 +255,8 @@ pub const fn body_limit() -> LimitBody {
 /// `features = ["acquiring"]`, the acquiring route alone. Re-exported as
 /// `monobank_laravel::webhooks`, for `routing.routes(monobank_laravel::webhooks)`.
 pub fn routes(route: &mut Router) {
+    #[cfg(feature = "business")]
+    business_routes(route);
     #[cfg(feature = "personal")]
     personal_routes(route);
     #[cfg(feature = "acquiring")]
@@ -454,11 +476,62 @@ pub async fn installment(
     answer(outcome)
 }
 
+/// Where [`business_routes`] mounts the corp-api payment webhook (feature `business`).
+#[cfg(feature = "business")]
+pub const BUSINESS_PATH: &str = "/webhooks/monobank/business";
+
+/// Mounts `POST` [`BUSINESS_PATH`]. Give its URL as the `hook_url` of
+/// `monobank::business::webhooks::WebhookSettings`; the token endpoint (`token_url`) is
+/// the app's own. The route has no secret segment: every event carries a token of that
+/// endpoint and an HMAC signature.
+#[cfg(feature = "business")]
+pub fn business_routes(route: &mut Router) {
+    route.post(BUSINESS_PATH, business).middleware(body_limit());
+}
+
+/// `POST` of the corp-api payment webhook: checks it with the
+/// `monobank::business::webhook::Receiver` singleton and dispatches
+/// [`BusinessWebhook`](crate::BusinessWebhook).
+///
+/// The bank retries only a 408, a 429, a 5xx or no answer: an event answered 400, 401 or
+/// 413 never comes again. So the token endpoint's tokens have to be known here, and the
+/// server's clock right to 300 s.
+///
+/// # Errors
+///
+/// The statuses in the [module docs](self).
+#[cfg(feature = "business")]
+pub async fn business(
+    receiver: laravel::container::Inject<monobank::business::webhook::Receiver>,
+    request: Request,
+) -> laravel::Result<StatusCode> {
+    use monobank::business::webhook::Receiver;
+
+    // The body as sent; `None` only for a multipart body, which no bank sends.
+    let body = request.content().or_abort(400)?.clone();
+    let headers = request.headers().clone();
+    let receiver = Receiver::clone(&receiver);
+    let outcome = laravel::task::spawn(async move {
+        receiver
+            .handle(&headers, &body, |event| {
+                dispatch(crate::BusinessWebhook::new(event))
+            })
+            .await
+    })
+    .await;
+    answer(outcome)
+}
+
 /// Runs the listeners in a task of their own, so a panic in one comes back as an
 /// error: the receiver then releases the event, and the bank's redelivery is
 /// processed, instead of the claim blocking it until the lease runs out.
 #[cfg_attr(
-    not(any(feature = "personal", feature = "acquiring", feature = "installment")),
+    not(any(
+        feature = "personal",
+        feature = "acquiring",
+        feature = "installment",
+        feature = "business"
+    )),
     expect(dead_code, reason = "used only by the webhook handlers")
 )]
 async fn dispatch<E: Send + Sync + 'static>(event: E) -> Result<(), ListenerFailed> {
@@ -471,7 +544,12 @@ async fn dispatch<E: Send + Sync + 'static>(event: E) -> Result<(), ListenerFail
 
 /// The answer to the bank.
 #[cfg_attr(
-    not(any(feature = "personal", feature = "acquiring", feature = "installment")),
+    not(any(
+        feature = "personal",
+        feature = "acquiring",
+        feature = "installment",
+        feature = "business"
+    )),
     expect(dead_code, reason = "used only by the webhook handlers")
 )]
 fn answer<P: std::error::Error + Send + Sync + 'static>(
@@ -495,7 +573,12 @@ fn answer<P: std::error::Error + Send + Sync + 'static>(
 }
 
 #[cfg_attr(
-    not(any(feature = "personal", feature = "acquiring", feature = "installment")),
+    not(any(
+        feature = "personal",
+        feature = "acquiring",
+        feature = "installment",
+        feature = "business"
+    )),
     expect(dead_code, reason = "used only by the webhook handlers")
 )]
 fn client_text(error: &monobank::webhook::WebhookError) -> &'static str {

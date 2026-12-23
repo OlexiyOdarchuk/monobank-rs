@@ -115,8 +115,13 @@ the `web` and `api` groups (in `web`, the CSRF check would answer the bank 403):
 | `personal` | `personal_routes` | `GET`, `POST /webhooks/monobank/personal/<secret>` | `PersonalWebhook` |
 | `acquiring` | `acquiring_routes` | `POST /webhooks/monobank/acquiring/<secret>` | `AcquiringWebhook` |
 | `installment` | `installment_routes` | `POST /webhooks/monobank/installment` | `InstallmentCallback` |
+| `business` | `business_routes` | `POST /webhooks/monobank/business` | `BusinessWebhook` |
 
 `monobank_laravel::webhooks` mounts the routes of every API feature that is on.
+
+The corp-api route needs the `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` variable (the
+webhook's `signingSecret`) and a `BusinessWebhookTokens` registered in `with_services`: the
+valid `access_token`s your token endpoint issued.
 
 The personal and acquiring routes end in a secret segment, so the webhook's address is
 one outsiders cannot guess. Make one per route, at least 32 characters of

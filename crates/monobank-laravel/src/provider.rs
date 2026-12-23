@@ -57,6 +57,7 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// | `acquiring` | `monobank::acquiring::Client` | `MONOBANK_ACQUIRING_TOKEN` is set |
 /// | `acquiring` | `monobank::acquiring::Client` built with `Mode::Test` | `MONOBANK_ACQUIRING_TEST_TOKEN` is set |
 /// | `business` | `monobank::business::Client` | `MONOBANK_BUSINESS_TOKEN` is set |
+/// | `business` | `monobank::business::webhook::Receiver` | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` is set and the app registers `BusinessWebhookTokens` |
 /// | `installment` | `monobank::installment::Client` (production) | `MONOBANK_INSTALLMENT_STORE_ID` and `MONOBANK_INSTALLMENT_SECRET` are set |
 /// | `corporate` | `monobank::corporate::Client` | `MONOBANK_CORPORATE_KEY_FILE` is set |
 /// | `openbanking` | `monobank::openbanking::Client` | `MONOBANK_OPENBANKING_CERT_FILE` and `MONOBANK_OPENBANKING_KEY_FILE` are set (`MONOBANK_OPENBANKING_ENVIRONMENT`, `production` or `stage`, and `MONOBANK_OPENBANKING_ROOT_CERT_FILE` are optional) |
@@ -118,6 +119,8 @@ impl ServiceProvider for MonobankServiceProvider {
         }
         #[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
         register_receivers(app);
+        #[cfg(feature = "business")]
+        register_business_receiver(app);
         #[cfg(any(feature = "personal", feature = "acquiring"))]
         register_path_secrets(app);
         // Added by name, not found by `app.discover`: discovery rests on linker sections,
@@ -326,9 +329,51 @@ fn register_receivers(app: &mut Registrar) {
     });
 }
 
+/// The business webhook's receiver: the signing secret is a variable, and only the app
+/// knows the tokens its endpoint issued. A missing part fails when the receiver is first
+/// asked for, which the boot does when the route is mounted.
+#[cfg(feature = "business")]
+fn register_business_receiver(app: &mut Registrar) {
+    let secret = app
+        .config()
+        .get::<MonobankConfig>()
+        .and_then(|config| usable_secret(config.business_webhook_signing_secret.as_ref()));
+    app.singleton(move |app: Container| {
+        let secret = secret.clone();
+        async move {
+            let Some(secret) = secret else {
+                return Err(laravel::Error::msg(format!(
+                    "{} is not set: set it to the webhook's `signingSecret`",
+                    crate::config::BUSINESS_WEBHOOK_SIGNING_SECRET
+                )));
+            };
+            let tokens = app
+                .resolve::<crate::BusinessWebhookTokens>()
+                .await
+                .map_err(|error| {
+                    laravel::Error::msg(format!(
+                        "the app has to register BusinessWebhookTokens, the access tokens its \
+                         token endpoint issued: {error}"
+                    ))
+                })?;
+            let mut receiver =
+                monobank::business::webhook::Receiver::builder(secret, move || tokens.active());
+            if let Some(deduper) = shared_deduper(&app).await? {
+                receiver = receiver.deduper(deduper);
+            }
+            Ok(receiver.build()?)
+        }
+    });
+}
+
 /// The deduper of the default cache store, or `None` for a store of one process, where
 /// the receiver's own memory does the same.
-#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
 async fn shared_deduper(app: &Container) -> laravel::Result<Option<crate::CacheDeduper>> {
     let config = app.config();
     let Some(name) = crate::dedup::shared_store(&config.cache) else {
@@ -380,7 +425,12 @@ fn usable_secret(secret: Option<&monobank::Secret>) -> Option<monobank::Secret> 
 /// its receiver can be built, and its event has a listener. A route counts as mounted
 /// when its handler has a route, at any path.
 #[cfg_attr(
-    not(any(feature = "personal", feature = "acquiring", feature = "installment")),
+    not(any(
+        feature = "personal",
+        feature = "acquiring",
+        feature = "installment",
+        feature = "business"
+    )),
     expect(clippy::unused_async, reason = "awaits only with an API's routes")
 )]
 async fn check_webhooks(app: &Container) -> laravel::Result<()> {
@@ -431,11 +481,21 @@ async fn check_webhooks(app: &Container) -> laravel::Result<()> {
         .await?;
         listener::<crate::InstallmentCallback>()?;
     }
+    #[cfg(feature = "business")]
+    if mounted(crate::webhook::business) {
+        receiver::<monobank::business::webhook::Receiver, ()>(app, "business", "").await?;
+        listener::<crate::BusinessWebhook>()?;
+    }
     let _ = app;
     Ok(())
 }
 
-#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
 pub(crate) fn mounted<H, T>(handler: H) -> bool
 where
     H: laravel::routing::RouteHandler<T>,
@@ -474,7 +534,12 @@ fn path_secret(
     }
 }
 
-#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
 async fn receiver<R: Send + Sync + 'static, C: Send + Sync + 'static>(
     app: &Container,
     api: &str,
@@ -495,7 +560,12 @@ async fn receiver<R: Send + Sync + 'static, C: Send + Sync + 'static>(
 
 /// Without a listener the deliveries would be answered 200 and recorded as done, and
 /// the events lost.
-#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
 fn listener<E: Send + Sync + 'static>() -> laravel::Result<()> {
     if laravel::event::has_listeners::<E>() {
         return Ok(());

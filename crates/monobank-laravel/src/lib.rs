@@ -92,8 +92,12 @@
 //! MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET=...
 //! ```
 //!
-//! Each new, signed delivery becomes an event: [`PersonalWebhook`],
-//! [`AcquiringWebhook`] or [`InstallmentCallback`]. The app handles them in a
+//! The corp-api route (feature `business`) needs `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`
+//! and the access tokens of the app's own token endpoint, registered as
+//! `BusinessWebhookTokens`.
+//!
+//! Each new, signed delivery becomes an event: [`PersonalWebhook`], [`AcquiringWebhook`],
+//! [`InstallmentCallback`] or `BusinessWebhook`. The app handles them in a
 //! `#[listener]`; see [`webhook`] for the routes, the path secret, the answers and the
 //! startup checks.
 //!
@@ -122,7 +126,7 @@
 //! |---|---|
 //! | `personal` | `monobank::personal::Client`, the personal webhook route |
 //! | `acquiring` | `monobank::acquiring::Client`, the acquiring webhook route |
-//! | `business` | `monobank::business::Client` |
+//! | `business` | `monobank::business::Client`, the corp-api payment webhook route |
 //! | `installment` | `monobank::installment::Client`, the installment callback route |
 //! | `corporate` | `monobank::corporate::Client` |
 //! | `openbanking` | `monobank::openbanking::Client` |
@@ -131,21 +135,37 @@
 //! The types are the `monobank` crate's, re-exported here as [`monobank`]: an app may
 //! depend on `monobank` itself too, as long as both resolve to the same version.
 
+#[cfg(feature = "business")]
+mod business;
 #[cfg(feature = "personal")]
 mod command;
 mod config;
-#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
 mod dedup;
 mod events;
 mod files;
 mod provider;
 pub mod webhook;
 
+#[cfg(feature = "business")]
+pub use business::BusinessWebhookTokens;
 pub use config::MonobankConfig;
-#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
 pub use dedup::CacheDeduper;
 #[cfg(feature = "acquiring")]
 pub use events::AcquiringWebhook;
+#[cfg(feature = "business")]
+pub use events::BusinessWebhook;
 #[cfg(feature = "installment")]
 pub use events::InstallmentCallback;
 #[cfg(feature = "personal")]

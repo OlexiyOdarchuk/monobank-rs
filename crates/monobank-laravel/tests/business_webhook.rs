@@ -1,0 +1,298 @@
+//! The corp-api webhook route in a test app. Deliveries are signed as the protocol says
+//! (HMAC-SHA256 of `timestamp.event.delivery.type.` and the body, with a Bearer token)
+//! and sent with `sec-fetch-site: cross-site`, as the bank's would be.
+
+#![cfg(feature = "business")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "helpers outside #[test] functions: clippy.toml allows them only inside"
+)]
+
+mod support;
+
+use std::fmt::Write as _;
+use std::future::ready;
+use std::sync::{Arc, Mutex};
+
+use hmac::{Hmac, KeyInit as _, Mac as _};
+use laravel::container::Container;
+use laravel::event::Event;
+use laravel::foundation::ApplicationBuilder;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use monobank::Secret;
+use monobank::business::webhook::{Receiver, WebhookEvent};
+use monobank_laravel::webhook::BUSINESS_PATH;
+use monobank_laravel::{BusinessWebhook, BusinessWebhookTokens, MonobankServiceProvider};
+use sha2::Sha256;
+use support::{VARIABLES, boot_error, database};
+
+laravel::db::migrations!(fn migrations = "tests/migrations");
+
+const SIGNING_SECRET: &str = "synthetic signing secret";
+const SIGNING_VARIABLE: &str = "MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET";
+const TOKEN: &str = "synthetic-token";
+const EVENT_ID: &str = "8e2dfb3c-b479-4623-a239-b0cc1b850d41";
+const DELIVERY_ID: &str = "c886ec90-a348-42ad-8340-f8fa25807ec9";
+const BODY: &str = r#"{"version":1,"payment":{"id":"pay","time":1789043696,"amount":10.00,"currencyCode":"UAH","reverse":false,"status":"DONE"}}"#;
+
+/// What the listener saw, one entry a run, and how many first runs fail.
+#[derive(Default)]
+struct Runs {
+    seen: Mutex<Vec<&'static str>>,
+    fail_first: usize,
+}
+
+impl Runs {
+    fn new(fail_first: usize) -> Arc<Self> {
+        Arc::new(Self {
+            seen: Mutex::default(),
+            fail_first,
+        })
+    }
+
+    fn seen(&self) -> Vec<&'static str> {
+        self.seen.lock().unwrap().clone()
+    }
+
+    fn run(&self, event: &WebhookEvent) -> laravel::Result<()> {
+        let mut seen = self.seen.lock().unwrap();
+        seen.push(match event {
+            WebhookEvent::Payment(_) => "payment",
+            WebhookEvent::Unparsed(_) => "unparsed",
+            _ => "other",
+        });
+        if seen.len() <= self.fail_first {
+            return Err(laravel::Error::msg("the listener failed on purpose"));
+        }
+        Ok(())
+    }
+}
+
+/// An app with the provider and every `MONOBANK_*` variable unset.
+fn bare() -> ApplicationBuilder {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs(VARIABLES.map(|name| (name, "null")))
+        .with_providers(|providers| {
+            providers.add(MonobankServiceProvider);
+        })
+}
+
+fn with_tokens(builder: ApplicationBuilder) -> ApplicationBuilder {
+    builder.with_services(|app| {
+        app.singleton(|_: Container| {
+            ready(Ok(BusinessWebhookTokens::new(|| Some(Secret::from(TOKEN)))))
+        });
+    })
+}
+
+fn with_route(builder: ApplicationBuilder) -> ApplicationBuilder {
+    builder.with_routing(|routing, _| {
+        routing.routes(monobank_laravel::webhook::business_routes);
+    })
+}
+
+fn with_listener(builder: ApplicationBuilder, runs: &Arc<Runs>) -> ApplicationBuilder {
+    let runs = Arc::clone(runs);
+    builder.with_events(move |events, _| {
+        let runs = Arc::clone(&runs);
+        events.listen(move |event: Event<BusinessWebhook>| ready(runs.run(&event.event)));
+    })
+}
+
+/// Only the business route, whatever other features are on.
+fn configured(runs: &Arc<Runs>) -> ApplicationBuilder {
+    let builder = with_tokens(bare().with_env(SIGNING_VARIABLE, SIGNING_SECRET));
+    with_listener(with_route(builder), runs)
+}
+
+fn signed(body: &str) -> Vec<(&'static str, String)> {
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let kind = "payment.incoming";
+    let mut mac = Hmac::<Sha256>::new_from_slice(SIGNING_SECRET.as_bytes()).unwrap();
+    mac.update(format!("{time}.{EVENT_ID}.{DELIVERY_ID}.{kind}.").as_bytes());
+    mac.update(body.as_bytes());
+    let signature = mac
+        .finalize()
+        .into_bytes()
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            write!(hex, "{byte:02x}").unwrap();
+            hex
+        });
+    vec![
+        ("authorization", format!("Bearer {TOKEN}")),
+        ("content-type", "application/json".into()),
+        ("x-bank-event-id", EVENT_ID.into()),
+        ("x-bank-delivery-id", DELIVERY_ID.into()),
+        ("x-bank-event-type", kind.into()),
+        ("x-bank-timestamp", time.to_string()),
+        ("x-bank-signature-version", "1".into()),
+        ("x-bank-signature", signature),
+    ]
+}
+
+async fn post(app: &Application, headers: Vec<(&'static str, String)>, body: &str) -> TestResponse {
+    let mut request = app
+        .post(BUSINESS_PATH)
+        .header("sec-fetch-site", "cross-site");
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    request.body(body.to_owned()).await
+}
+
+#[laravel::test]
+async fn a_signed_payment_runs_the_listener_once() {
+    let runs = Runs::new(0);
+    let app = configured(&runs).create();
+
+    post(&app, signed(BODY), BODY).await.assert_status(200);
+    assert_eq!(runs.seen(), ["payment"]);
+
+    post(&app, signed(BODY), BODY).await.assert_status(200);
+    assert_eq!(runs.seen(), ["payment"]);
+}
+
+#[laravel::test]
+async fn a_signed_body_the_sdk_cannot_read_reaches_the_listener() {
+    let runs = Runs::new(0);
+    let app = configured(&runs).create();
+
+    let body = r#"{"version":2,"something":"else"}"#;
+    post(&app, signed(body), body).await.assert_status(200);
+    assert_eq!(runs.seen(), ["unparsed"]);
+}
+
+#[laravel::test]
+async fn a_forged_or_unsigned_delivery_is_401() {
+    let runs = Runs::new(0);
+    let app = configured(&runs).create();
+
+    // Signed for another body.
+    post(&app, signed("{}"), BODY).await.assert_status(401);
+    // Not the app's token.
+    let mut wrong = signed(BODY);
+    wrong[0].1 = "Bearer another-token".into();
+    post(&app, wrong, BODY).await.assert_status(401);
+    post(
+        &app,
+        vec![("content-type", "application/json".into())],
+        BODY,
+    )
+    .await
+    .assert_status(401);
+    assert!(runs.seen().is_empty());
+}
+
+#[laravel::test]
+async fn a_body_over_the_limit_is_413() {
+    let runs = Runs::new(0);
+    let app = configured(&runs).create();
+
+    let padding = "x".repeat(monobank::webhook::DEFAULT_MAX_BODY_BYTES);
+    let body = format!(r#"{{"padding":"{padding}"}}"#);
+    post(&app, signed(&body), &body).await.assert_status(413);
+    assert!(runs.seen().is_empty());
+}
+
+#[laravel::test]
+async fn a_failed_listener_answers_500_and_the_redelivery_runs_it_again() {
+    let runs = Runs::new(1);
+    let app = configured(&runs).create();
+
+    post(&app, signed(BODY), BODY).await.assert_status(500);
+    post(&app, signed(BODY), BODY).await.assert_status(200);
+    assert_eq!(runs.seen(), ["payment", "payment"]);
+    post(&app, signed(BODY), BODY).await.assert_status(200);
+    assert_eq!(runs.seen(), ["payment", "payment"]);
+}
+
+#[laravel::test]
+async fn two_instances_on_one_cache_process_a_payment_once() {
+    let url = database("business_shared");
+    let runs = Runs::new(0);
+    let instance = || {
+        configured(&runs)
+            .with_envs([("CACHE_STORE", "database"), ("DATABASE_URL", url.as_str())])
+            .with_migrations(migrations())
+            .create()
+    };
+    let first = instance();
+    first.boot().await.unwrap();
+    first.command("migrate").await.assert_successful();
+    let second = instance();
+
+    post(&first, signed(BODY), BODY).await.assert_status(200);
+    post(&second, signed(BODY), BODY).await.assert_status(200);
+    assert_eq!(runs.seen(), ["payment"]);
+}
+
+#[laravel::test]
+async fn a_mounted_route_needs_the_signing_secret() {
+    let runs = Runs::new(0);
+    let app = with_listener(with_route(with_tokens(bare())), &runs);
+
+    let error = boot_error(app).await;
+    assert!(error.contains(SIGNING_VARIABLE), "{error}");
+}
+
+#[laravel::test]
+async fn a_blank_signing_secret_stops_the_start() {
+    let app = bare().with_env(SIGNING_VARIABLE, "  ");
+
+    let error = boot_error(app).await;
+    assert!(error.contains(SIGNING_VARIABLE), "{error}");
+}
+
+#[laravel::test]
+async fn a_mounted_route_needs_the_tokens() {
+    let runs = Runs::new(0);
+    let builder = with_route(bare().with_env(SIGNING_VARIABLE, SIGNING_SECRET));
+    let app = with_listener(builder, &runs);
+
+    let error = boot_error(app).await;
+    assert!(error.contains("BusinessWebhookTokens"), "{error}");
+    assert!(!error.contains(SIGNING_SECRET), "{error}");
+}
+
+#[laravel::test]
+async fn a_mounted_route_needs_a_listener() {
+    let app = with_route(with_tokens(
+        bare().with_env(SIGNING_VARIABLE, SIGNING_SECRET),
+    ));
+
+    let error = boot_error(app).await;
+    assert!(error.contains("BusinessWebhook has no listener"), "{error}");
+}
+
+/// The app's own receiver serves the route, without the variable or the tokens.
+#[laravel::test]
+async fn an_app_may_register_its_own_receiver() {
+    let runs = Runs::new(0);
+    let builder = bare().with_services(|app| {
+        app.singleton(|_: Container| {
+            ready(
+                Receiver::new(Secret::from(SIGNING_SECRET), || Some(Secret::from(TOKEN)))
+                    .map_err(laravel::Error::from),
+            )
+        });
+    });
+    let app = with_listener(with_route(builder), &runs).create();
+    app.boot().await.unwrap();
+
+    post(&app, signed(BODY), BODY).await.assert_status(200);
+    assert_eq!(runs.seen(), ["payment"]);
+}
+
+/// Without the route nothing is asked of the app.
+#[laravel::test]
+async fn without_the_route_the_app_starts() {
+    let app = bare().create();
+    app.boot().await.unwrap();
+}

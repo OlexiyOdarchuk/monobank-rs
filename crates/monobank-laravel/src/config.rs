@@ -35,6 +35,12 @@ use monobank::Secret;
 /// | [`personal_webhook_path_secret`](Self::personal_webhook_path_secret) | `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET` | `/webhooks/monobank/personal/<secret>` |
 /// | [`acquiring_webhook_path_secret`](Self::acquiring_webhook_path_secret) | `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET` | `/webhooks/monobank/acquiring/<secret>` |
 ///
+/// and the key that the business webhook's events are signed with:
+///
+/// | Field | Variable | Route |
+/// |---|---|---|
+/// | [`business_webhook_signing_secret`](Self::business_webhook_signing_secret) | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` | `/webhooks/monobank/business` |
+///
 /// Secrets are [`Secret`]s, so `Debug` prints `***` for them. Laravel reads the section
 /// when the app starts; the app may change it in `with_config`:
 ///
@@ -79,6 +85,13 @@ pub struct MonobankConfig {
     /// The corp-api token (`X-Token`) of a legal entity or sole proprietor.
     #[env("MONOBANK_BUSINESS_TOKEN")]
     pub business_token: Option<Secret>,
+
+    /// The `signingSecret` of the company's corp-api payment webhook, as registered with
+    /// `save_webhook`. Needed when
+    /// [`webhook::business_routes`](crate::webhook::business_routes) is mounted, unless the
+    /// app registers its own receiver.
+    #[env("MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET")]
+    pub business_webhook_signing_secret: Option<Secret>,
 
     /// The store id of Покупка частинами (`store-id`), given by the bank with the secret.
     #[env("MONOBANK_INSTALLMENT_STORE_ID")]
@@ -132,6 +145,7 @@ pub(crate) const PERSONAL_TOKEN: &str = "MONOBANK_PERSONAL_TOKEN";
 pub(crate) const ACQUIRING_TOKEN: &str = "MONOBANK_ACQUIRING_TOKEN";
 pub(crate) const ACQUIRING_TEST_TOKEN: &str = "MONOBANK_ACQUIRING_TEST_TOKEN";
 pub(crate) const BUSINESS_TOKEN: &str = "MONOBANK_BUSINESS_TOKEN";
+pub(crate) const BUSINESS_WEBHOOK_SIGNING_SECRET: &str = "MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET";
 pub(crate) const CORPORATE_KEY_FILE: &str = "MONOBANK_CORPORATE_KEY_FILE";
 pub(crate) const OPENBANKING_CERT_FILE: &str = "MONOBANK_OPENBANKING_CERT_FILE";
 pub(crate) const OPENBANKING_KEY_FILE: &str = "MONOBANK_OPENBANKING_KEY_FILE";
@@ -198,6 +212,11 @@ impl MonobankConfig {
                 cfg!(feature = "business"),
                 BUSINESS_TOKEN,
                 exposed(self.business_token.as_ref()),
+            ),
+            (
+                cfg!(feature = "business"),
+                BUSINESS_WEBHOOK_SIGNING_SECRET,
+                exposed(self.business_webhook_signing_secret.as_ref()),
             ),
             (
                 installment,
@@ -394,6 +413,12 @@ impl MonobankConfig {
                 BUSINESS_TOKEN,
                 "business",
                 self.business_token.is_some(),
+            ),
+            (
+                cfg!(feature = "business"),
+                BUSINESS_WEBHOOK_SIGNING_SECRET,
+                "business",
+                self.business_webhook_signing_secret.is_some(),
             ),
             (
                 installment,
@@ -796,6 +821,7 @@ mod tests {
             (ACQUIRING_TOKEN, "a"),
             (ACQUIRING_TEST_TOKEN, "t"),
             (BUSINESS_TOKEN, "b"),
+            (BUSINESS_WEBHOOK_SIGNING_SECRET, "bw"),
             (INSTALLMENT_STORE_ID, "s"),
             (INSTALLMENT_SECRET, "x"),
             (CORPORATE_KEY_FILE, "c"),
@@ -816,6 +842,7 @@ mod tests {
         }
         if !cfg!(feature = "business") {
             expected.push((BUSINESS_TOKEN, "business"));
+            expected.push((BUSINESS_WEBHOOK_SIGNING_SECRET, "business"));
         }
         if !cfg!(feature = "installment") {
             expected.push((INSTALLMENT_STORE_ID, "installment"));
