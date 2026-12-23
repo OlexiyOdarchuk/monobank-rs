@@ -1,0 +1,149 @@
+# Reports of undocumented API behaviour (#127)
+
+Status: records the decisions of #127 (maintainer, 2026-12-18; the issue and its
+comments are the contract) and how the Rust side and the Worker carry them out. Open
+points for the maintainer are at the end. go-monobank-sdk has the same rules in
+`internal/undoc`; its golden snapshots (`testdata/undocumented/snapshots/`) are the
+reference for the payload and the signature, copied into
+`crates/monobank-core/tests/fixtures/reports/`.
+
+## What we do and why
+
+monobank changes its API without notice. The SDK sees it first: an enum value it does
+not know, a body that does not match the model, a status the spec does not list, a field
+the model lacks. The SDK tells the maintainers about it with nothing personal in it:
+
+- **always** one `warn` log per process per signature, with a link that opens the issue
+  form `undocumented.yml` filled in, and a hint to turn on `autoreport`;
+- **with the `autoreport` feature** (off by default; the feature is the consent, there
+  is no runtime switch) it also sends the report to the Worker at
+  `https://monobank.ishawyha.dev/report/v1`, which opens or updates a GitHub issue.
+
+Not in scope: a maintainer page, Telegram, business webhooks (#65), `unexpected-status`
+for jars (no spec), an embedded or blocking mode (Rust has none).
+
+## The four kinds
+
+| Kind | Seen where | `expected` / `got` | Actions |
+|---|---|---|---|
+| `unknown-value` | a `string_enum!` decoded into `Unknown(_)` | `{"enum":true,"path":..,"type":"string"}` / `{"class":..,"length":..,"type":"string"}` | `decoded-as-unknown`, `answered-200-to-OnUnknownType` |
+| `unparsed` | a 2xx body or a signed webhook body that does not decode | the first field that does not fit, its expected and actual JSON type | `returned-decode-error`, `answered-200-to-OnUnparsed`, `answered-400`, `answered-500` |
+| `unexpected-status` | a status the spec does not list for the endpoint, or an error body in no known format | `{"path":"","type":"object"}` / the body's JSON type | `returned-api-error` |
+| `new-field` | a key the model does not read; only with `autoreport`, once per endpoint per process | `{"path":"a.b.?","type":"object"}` / the new value's type | `decoded-as-unknown` |
+
+Not reported as `unexpected-status`: 401, 403, 404 on a path with an id, 429, every 5xx,
+a non-JSON error body. A route with no documented statuses (jars, routes not in a spec)
+has no `unexpected-status`.
+
+## SDK side (`monobank_core::report`)
+
+The module becomes a directory. What exists (`Report`, `Undocumented`, the legacy link
+of `UnparsedEvent::report`) stays as it is: Go also keeps the released form of its
+`Unparsed` link.
+
+- `vocab`: the closed lists. Kinds, actions, JSON types (a bit set; unions written as
+  `integer|string`, names in sorted order), clients, option names, header names,
+  content types, query names, OS and arch names, enum classes. `vocabulary.json` (the
+  routes with their client and documented statuses, and the field names) is the crate's
+  copy of `edge/report/`: a crate on crates.io cannot read files outside itself. A test
+  checks the two agree, and another that every route the API crates send is in it.
+- `class`: `enum_class` and the rule for showing a value in the local link, exactly the
+  rules of the 2026-12-18 comment.
+- `probe`: a deserializer over a tree of the body (integers and numbers told apart by
+  their text, as Go does). It drives the model's own `Deserialize`, so serde's derive
+  tells it the field names at each place (`deserialize_struct`'s `fields`); a map's
+  keys are data and show as `?`. It records the first field that does not fit (path,
+  expected type, actual type, never the decoder's message), the `Unknown` enum values
+  and the keys the model did not ask for. A leaf of the wrong type is recorded and then
+  fed a value of the asked type, so the rest of the body is still walked and the shape
+  keeps its names.
+- `shape`: the body with every value replaced by its JSON type; known keys in the
+  model's order, every other key merged into one `"?"` after them; array elements
+  merged into one; several types at one place make a union. Cut by depth to fit the
+  payload (16 KiB) and the link (6 KiB), as Go does; `bodyCut` says so.
+- `payload`: the v1 payload with Go's field order, the signature
+  `sha256("v1|kind|where|expected|got|action")` over compact JSON with sorted keys, the
+  title, the reason sentence (Go's wording), the link and the warn text.
+- `validate`: the payload is checked against the vocabulary before it is sent, as Go
+  checks it; one that fails is only warned about.
+- `state`: the signatures already warned about (key: signature and shown value, as in
+  Go) and sent, each at most 1024; past that the process stops looking. At most 20
+  sends an hour.
+- `send` (only with `autoreport`): a POST of the payload, `Content-Type:
+  application/json`, 5 s timeout, on `tokio::spawn` when a runtime is running, else on
+  a short-lived thread with its own current-thread runtime. A failure is a `debug` log
+  and nothing else. Never from a version with a pre-release tag.
+
+**How a surprise is noticed.** The fast path does not change: `Transport::execute` still
+decodes with `serde_json::from_slice`. `string_enum!`'s `Deserialize` sets a
+thread-local flag when it makes `Unknown`. After the decode, the transport looks at the
+flag and at the result; only when something happened (or, with `autoreport`, on the
+first answer of each endpoint, for new fields) it reads the body again with the probe
+and builds the reports. `send_attempts` builds the `unexpected-status` report from the
+final error. The request body's shape comes from `ApiRequest::json`, which also writes
+the value through a serializer that keeps struct field names and types only.
+
+**The parts a report takes.** `request.client` is the route's crate from the vocabulary
+(`personal` for the public endpoints and jars, as in Rust they live there). `options`
+are the transport builder's settings that were changed, by native names, as `platform`
+uses native names: `base-url`, `insecure-base-url`, `rate-limiter`, `retry`,
+`http-client`, `timeout`, `connect-timeout`, `proxy`, `root-certificate`,
+`client-identity`. `date` is the UTC day. `sdk` is `monobank-rs <workspace version>`.
+
+**Webhooks.** `webhook:statement` (the personal receiver), `webhook:acquiring` and
+`webhook:installment`. `request` and `status` are `null`; `webhook` is
+`{"signature":"valid","answer":200|400|500}`. Only signed bodies are reported. The
+personal receiver's existing warn for an unseen `Unparsed` event becomes this report.
+
+## Worker side (`edge/`, `POST /report/v1`)
+
+1. Only `POST` with `Content-Type: application/json` and at most 16 KiB (413 beyond,
+   read in a bounded way). A per-IP limit kept in the isolate's memory only (429).
+2. Strict validation, port of Go's `Validate`: every field, type and string from the
+   closed vocabulary (`where.json`, `fields.json`, the fixed lists); both SDK names;
+   both platform sets; the shape markers `...`, `cut to fit the link` and
+   `nested too deep`. Anything else: 400 with a fixed text that never echoes input.
+3. The Worker computes the signature itself. KV key `repo|signature`, value: the issue
+   number, the count, the SDK versions (at most 20), first and last day, the validated
+   payload (names and types only) and the time of the last issue update.
+4. New signature: open the issue in the repo of `sdk`, labels `undocumented behaviour`
+   and `autoreport`, title `Undocumented behaviour: <kind> <where> (<path>)`, body from
+   validated fields only (the form's sections, the counter, the versions, the
+   signature). At most 5 new issues a day over both repos (KV key `day|<UTC day>`);
+   past that the entry waits in KV and a cron trigger opens it on a later day.
+5. Known signature: count it; update the issue body at most once an hour per issue (the
+   cron trigger flushes a count that is waiting). Never a comment.
+6. No IP or other identifier is stored; the payload has none.
+
+**Failure modes.**
+
+| What fails | What happens |
+|---|---|
+| The Worker is down or slow | The SDK's send times out after 5 s, logs at `debug`; the app is not affected. The warn was already logged. |
+| KV write fails (quota, outage) | 503; nothing half-written matters, because the next report of the signature tries again. The SDK does not retry within the process. |
+| GitHub 5xx, timeout or rate limit | The entry stays in KV as pending (no issue number); the cron trigger tries again each hour. |
+| GitHub 4xx (token revoked, label missing) | Same as above, plus a log line in the Worker; the maintainer sees no new issues and checks the token. |
+| KV is eventually consistent | Two first reports of one signature in different places within a minute can open two issues, and the daily cap can be passed by one or two. Accepted: the maintainer closes the duplicate. |
+| Secrets or KV binding missing | `POST /report/v1` answers 503; the rest of the Worker is unchanged. |
+
+**Deploy.** By hand after review (`edge/README.md` lists the steps: the fine-grained
+token with Issues: write on both repositories as the secret `GITHUB_TOKEN`, the KV
+namespace, the `autoreport` label in both repositories, the cron trigger).
+
+## Tests
+
+- TDD from #127 and Go's goldens: the class table, the local value rule, the signature
+  and payload of each golden case built from private bodies, the status exclusions.
+- One snapshot of a full report per kind; no value of a body full of personal data
+  (IBAN, names, amounts, comments, in arrays and as map keys) in any payload or link.
+- Without the feature no send code is compiled (`cargo tree -e features`, a build with
+  `--no-default-features`).
+- Worker (`edge/test`): free text in any field is refused; one signature makes one
+  issue; repeats update a counter and never comment; the cap holds; no IP is stored.
+
+## Open points for the maintainer
+
+- Rust option names on the wire are native (`timeout`, `proxy`, ...), by the same rule
+  as `platform`; the Worker's list holds both sets.
+- A missing required field has no JSON type to report (serde's error gives only the
+  name): such a report is warned about but fails validation, so it is not sent.
