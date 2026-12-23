@@ -114,16 +114,17 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   the lock first, then the done key is read under it (a claimant that was refused reads it
   too, since a confirm leaves the lock to run out); `release` is the lock's release by
   owner; `confirm` writes the done key for 24 h (`window`). Keys are named by a SHA-256 of
-  the webhook's key, which holds account ids, and the cache logs key names. A store failure
-  is `Error::Deduper` (503). The provider's receivers take it when the default store is
-  shared: any but `memory` and `discard`. A failover store is resolved to its first store by
-  name and the deduper takes that one (the failover repository keeps locks in the first store
-  but lets values fall over, so a redelivery could miss the done key; review of #183). A
-  window under 11 minutes, the bank's redelivery span, is refused. Otherwise the receivers keep their `MemoryDeduper`. No config switch: an
-  app registers its own receiver to choose another store. On a deploy, requests in flight
-  finish (`SERVER_SHUTDOWN_TIMEOUT`); a claim cut off anyway runs out with its lease (30 s),
-  before the personal bank's next delivery (60 s). `laravel-rust` gives no hook that would
-  need releasing claims on shutdown: the lease covers it.
+  the webhook's key, which holds account ids, and the cache logs key names. A store
+  failure is `Error::Deduper` (503). The provider's receivers take it when the default
+  store is shared: any but `memory` and `discard`. A failover store is resolved to its
+  first store by name and the deduper takes that one (the failover repository keeps locks
+  in the first store but lets values fall over, so a redelivery could miss the done key;
+  review of #183). A window under 12 minutes (the bank's redeliveries span about 11) is
+  refused. Otherwise the receivers keep their `MemoryDeduper`. No config switch: an app
+  registers its own receiver to choose another store. On a deploy, requests in flight
+  finish (`SERVER_SHUTDOWN_TIMEOUT`); a claim cut off anyway runs out with its lease (30
+  s), before the personal bank's next delivery (60 s). `laravel-rust` gives no hook that
+  would need releasing claims on shutdown: the lease covers it.
 
 Corporate and Open Banking are in the provider too (#90), under the variable names above.
 Each client is made from files that the boot reads (no network): a client is registered

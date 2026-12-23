@@ -55,10 +55,11 @@ impl CacheDeduper {
     /// otherwise: a day.
     pub const DEFAULT_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 
-    /// The shortest [`window`](Self::window): 11 minutes, about how long the personal API's
-    /// bank goes on delivering an event again. Use a day with a receiver that accepts
-    /// relayed events.
-    pub const MIN_WINDOW: Duration = Duration::from_secs(11 * 60);
+    /// The shortest [`window`](Self::window): 12 minutes. The personal API's bank delivers
+    /// an event at about 0, 60 and 600 s, waiting 5 s for each answer, so its last try can
+    /// come a little after 11 minutes. Use a day with a receiver that accepts relayed
+    /// events.
+    pub const MIN_WINDOW: Duration = Duration::from_secs(12 * 60);
 
     /// A deduper in `store`, which has to support locks.
     ///
@@ -276,10 +277,10 @@ mod tests {
         memory()
             .await
             .scope(async || {
-                for window in [Duration::ZERO, Duration::from_secs(11 * 60 - 1)] {
+                for window in [Duration::ZERO, Duration::from_secs(12 * 60 - 1)] {
                     assert!(deduper().window(window).is_err(), "{window:?}");
                 }
-                assert!(deduper().window(Duration::from_secs(11 * 60)).is_ok());
+                assert!(deduper().window(Duration::from_secs(12 * 60)).is_ok());
             })
             .await;
     }
