@@ -424,7 +424,7 @@ impl TransactionsPage {
 }
 
 #[derive(Deserialize)]
-struct AccountsBody {
+pub(crate) struct AccountsBody {
     accounts: Vec<AccountDetails>,
 }
 

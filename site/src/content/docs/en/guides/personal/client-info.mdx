@@ -163,7 +163,10 @@ value replaced by the name of its type (`{"amount":"number"}`), and a key that i
 name the SDK reads is shown as `"?"`, so no account, amount, name or IBAN gets into the issue.
 Nothing is sent: the issue is created only if you submit it. If the handler returns `Ok`
 without looking at the event (a `_ => Ok(())` arm), `handle` logs that message at `warn`,
-once per body. For tests of the `Unparsed` arm, `UnparsedEvent::from_body(bytes)` makes one.
+once per body. Either way the receiver also logs the shared report of the new format once
+per process (and sends it with the `autoreport` feature; see
+[Answers the SDK does not describe](/rust/en/solutions/errors-and-retries/#answers-the-sdk-does-not-describe)).
+For tests of the `Unparsed` arm, `UnparsedEvent::from_body(bytes)` makes one.
 With `accounts`, an unparsed event whose `data.account` can be read and is not on the list
 does not reach the handler, like any other account's event. One whose account cannot be read
 does reach it: nothing tells whose it is, and leaving it out would lose it.

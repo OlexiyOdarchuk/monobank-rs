@@ -1,5 +1,4 @@
 use super::*;
-use sha2::Digest as _;
 use std::fmt::Write as _;
 
 const BODY: &str = r#"{"version":1,"payment":{"id":"pay","time":1789043696,"amount":9007199254740993.00,"currencyCode":"UAH","reverse":false,"status":"PENDING","companyIban":"PRIVATE","counterName":"PRIVATE","ultimateDebit":{"name":"PRIVATE"},"externalReference":null,"new":42}}"#;
@@ -23,8 +22,19 @@ fn signed_by(
     delivery: &str,
     kind: &str,
 ) -> HeaderMap {
+    sign(KEY, body, &time.to_string(), event, delivery, kind)
+}
+
+fn sign(
+    key: &str,
+    body: impl AsRef<[u8]>,
+    time: &str,
+    event: &str,
+    delivery: &str,
+    kind: &str,
+) -> HeaderMap {
     let mut headers = HeaderMap::new();
-    let mut mac = Hmac::<Sha256>::new_from_slice(KEY.as_bytes()).unwrap();
+    let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).unwrap();
     mac.update(format!("{time}.{event}.{delivery}.{kind}.").as_bytes());
     mac.update(body.as_ref());
     for (name, value) in [
@@ -33,7 +43,7 @@ fn signed_by(
         ("x-bank-event-id", event.into()),
         ("x-bank-delivery-id", delivery.into()),
         ("x-bank-event-type", kind.into()),
-        ("x-bank-timestamp", time.to_string()),
+        ("x-bank-timestamp", time.to_owned()),
         ("x-bank-signature-version", "1".into()),
         (
             "x-bank-signature",
@@ -75,7 +85,7 @@ fn sha256_hex(body: &[u8]) -> String {
 #[test]
 fn spec_vector_only_tests_the_mac() {
     verify_signature(
-        &Secret::new("some-hmac-secret"),
+        &[Secret::new("some-hmac-secret")],
         [
             "1753700000",
             "some-event-id",
@@ -99,13 +109,15 @@ fn authenticated_envelope() {
         assert_eq!(event.kind, EventType::Incoming);
         assert!(!format!("{event:?}").contains("PRIVATE"));
     }
+    // A valid MAC outside the window is 503 (the maintainer, 2026-12-23, #177).
     for now in [699, 1301, i64::MIN] {
         assert_eq!(
             r.verify(&h, BODY.as_bytes(), now).unwrap_err().status(),
-            401
+            503
         );
     }
-    for field in h.keys() {
+    // Every header but Content-Type is required once (#177: no refusal on it).
+    for field in h.keys().filter(|field| *field != "content-type") {
         let mut duplicate = h.clone();
         duplicate.append(field, h[field].clone());
         assert!(r.verify(&duplicate, BODY.as_bytes(), 1000).is_err());
@@ -120,7 +132,6 @@ fn authenticated_envelope() {
         ("x-bank-timestamp", "1001"),
         ("x-bank-signature-version", "2"),
         ("x-bank-signature", "bad"),
-        ("content-type", "text/plain"),
     ] {
         let mut changed = h.clone();
         changed.insert(name, value.parse().unwrap());
@@ -132,17 +143,16 @@ fn authenticated_envelope() {
             .status(),
         401
     );
-    assert!(Receiver::new(Secret::new(" "), || None).is_err());
-    for token in [None, Some(Secret::new("")), Some(Secret::new("rotated"))] {
-        let expired = Receiver::new(Secret::new(KEY), move || token.clone()).unwrap();
-        assert_eq!(
-            expired
-                .verify(&h, BODY.as_bytes(), 1000)
-                .unwrap_err()
-                .status(),
-            401
-        );
-    }
+    assert!(Receiver::new(Secret::new(" "), || None::<Secret>).is_err());
+    // An unknown token is 401; no token at all is 503 (#177, see below).
+    let rotated = Receiver::new(Secret::new(KEY), || Some(Secret::new("rotated"))).unwrap();
+    assert_eq!(
+        rotated
+            .verify(&h, BODY.as_bytes(), 1000)
+            .unwrap_err()
+            .status(),
+        401
+    );
 }
 
 // A signed body the SDK cannot read is answered 200 and handed over as `Unparsed`
@@ -497,12 +507,9 @@ fn payment_event_from_spec() {
 }
 
 #[test]
-fn signed_payment_extension_preserves_its_wire_value() {
-    let kind = "payment.new_kind-2";
+fn a_malformed_event_type_is_401() {
     let r = receiver();
-    let mut h = signed(BODY, 1000, EVENT, kind);
-    let event = payment(r.verify(&h, BODY.as_bytes(), 1000).unwrap());
-    assert_eq!(event.kind, EventType::Unknown(kind.to_owned()));
+    let mut h = signed(BODY, 1000, EVENT, "payment.new_kind-2");
     h.insert("x-bank-event-type", "payment.other".parse().unwrap());
     assert_eq!(
         r.verify(&h, BODY.as_bytes(), 1000).unwrap_err().status(),
@@ -522,6 +529,23 @@ fn signed_payment_extension_preserves_its_wire_value() {
             401
         );
     }
+}
+
+// A well-formed type the SDK does not know becomes Unparsed only under a valid MAC.
+#[test]
+fn an_unknown_event_type_with_a_bad_mac_is_401() {
+    let r = receiver();
+    let kind = "payment.PRIVATE_1";
+    // Signed for another body.
+    let h = signed("{}", 1000, EVENT, kind);
+    let error = r.verify(&h, BODY.as_bytes(), 1000).unwrap_err();
+    assert!(matches!(error, WebhookError::Signature(_)), "{error:?}");
+    // Signed as a known type, sent as an unknown one.
+    let mut h = signed(BODY, 1000, EVENT, "payment.incoming");
+    h.insert("x-bank-event-type", kind.parse().unwrap());
+    let error = r.verify(&h, BODY.as_bytes(), 1000).unwrap_err();
+    assert!(matches!(error, WebhookError::Signature(_)), "{error:?}");
+    assert_eq!(error.status(), 401);
 }
 
 // The key is `<id>|<status>|<reverse>|<event type>` (maintainer's decision, 2026-12-23):
@@ -704,7 +728,7 @@ async fn unparsed_dedup_tells_legs_apart_and_drops_redeliveries() {
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
 
-// An unreadable body is delivered only after the token, the time and the MAC passed.
+// An unreadable body is delivered only after the token, the MAC and the time passed.
 #[tokio::test]
 async fn unreadable_body_without_a_valid_mac_or_time_never_reaches_the_handler() {
     let r = receiver();
@@ -712,7 +736,7 @@ async fn unreadable_body_without_a_valid_mac_or_time_never_reaches_the_handler()
     let mut bad_mac = signed("{", now, EVENT, "payment.incoming");
     bad_mac.insert("x-bank-signature", "0".repeat(64).parse().unwrap());
     let stale = signed("{", now - 301, EVENT, "payment.incoming");
-    for headers in [bad_mac, stale] {
+    for (headers, status) in [(bad_mac, 401), (stale, 503)] {
         let error = r
             .handle(&headers, b"{", |_| async {
                 panic!("the handler must not run");
@@ -721,6 +745,991 @@ async fn unreadable_body_without_a_valid_mac_or_time_never_reaches_the_handler()
             })
             .await
             .unwrap_err();
-        assert_eq!(error.status(), 401);
+        assert_eq!(error.status(), status);
+    }
+}
+
+// ---- #177: the maintainer's decisions of 2026-12-23 -------------------------------
+//
+// corp-api retries a timeout, a connection error, a 3xx, a 408, a 429 and a 5xx, and
+// no other 4xx (spec, tag `webhooks`). The expected statuses come from the decisions
+// listed in the issue, the order of the checks from go-monobank-sdk's handler
+// (`business/webhook_handler.go`, `accept`), so both SDKs answer alike.
+
+fn status(r: &Receiver, h: &HeaderMap, body: &str, now: i64) -> u16 {
+    match r.verify(h, body.as_bytes(), now) {
+        Ok(_) => 200,
+        Err(error) => error.status().as_u16(),
+    }
+}
+
+// 1. `active_tokens` can fail; failing or empty answers 503, an unknown token with a
+// nonempty list stays 401.
+#[test]
+fn tokens_that_cannot_be_read_or_are_none_answer_503() {
+    let h = signed(BODY, 1000, EVENT, "payment.incoming");
+    let failing = Receiver::new(Secret::new(KEY), || {
+        Err::<Vec<Secret>, _>(std::io::Error::other("PRIVATE store down"))
+    })
+    .unwrap();
+    let error = failing.verify(&h, BODY.as_bytes(), 1000).unwrap_err();
+    assert!(
+        matches!(error, WebhookError::TokensUnavailable(Some(_))),
+        "{error:?}"
+    );
+    assert_eq!(error.status(), 503);
+    assert!(!error.to_string().contains("PRIVATE"));
+    let empty = |r: Receiver| {
+        let error = r.verify(&h, BODY.as_bytes(), 1000).unwrap_err();
+        assert!(
+            matches!(error, WebhookError::TokensUnavailable(None)),
+            "{error:?}"
+        );
+    };
+    empty(Receiver::new(Secret::new(KEY), || None::<Secret>).unwrap());
+    empty(Receiver::new(Secret::new(KEY), Vec::<Secret>::new).unwrap());
+    empty(Receiver::new(Secret::new(KEY), || Some(Secret::new(""))).unwrap());
+    empty(Receiver::new(Secret::new(KEY), || [Secret::new(""), Secret::new(" ")]).unwrap());
+    empty(Receiver::new(Secret::new(KEY), || Ok::<_, std::io::Error>(None::<Secret>)).unwrap());
+    // A nonempty list without the token: 401, as before.
+    let other = Receiver::new(Secret::new(KEY), || {
+        vec![Secret::new(""), Secret::new("new")]
+    })
+    .unwrap();
+    assert_eq!(status(&other, &h, BODY, 1000), 401);
+    // The list as a `Result`, an array, a vector.
+    for r in [
+        Receiver::new(Secret::new(KEY), || {
+            Ok::<_, std::io::Error>(vec![Secret::new(TOKEN)])
+        })
+        .unwrap(),
+        Receiver::new(Secret::new(KEY), || {
+            [Secret::new("new"), Secret::new(TOKEN)]
+        })
+        .unwrap(),
+        Receiver::new(Secret::new(KEY), || vec![Secret::new(TOKEN)]).unwrap(),
+    ] {
+        assert_eq!(status(&r, &h, BODY, 1000), 200);
+    }
+    // No bearer token at all is 401 before the list is asked for (Go's order).
+    let mut anonymous = h.clone();
+    anonymous.remove("authorization");
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&asked);
+    let counting = Receiver::new(Secret::new(KEY), move || {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        None::<Secret>
+    })
+    .unwrap();
+    assert_eq!(status(&counting, &anonymous, BODY, 1000), 401);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(status(&counting, &h, BODY, 1000), 503);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+// 2. A valid MAC with a timestamp outside ±300 s is 503; the MAC comes first, so a bad
+// one stays 401 whatever the time.
+#[test]
+fn a_valid_mac_outside_the_window_answers_503() {
+    let r = receiver();
+    let h = signed(BODY, 1000, EVENT, "payment.incoming");
+    for (now, behind) in [(1301, 301), (699, -301), (i64::MAX, i64::MAX - 1000)] {
+        let error = r.verify(&h, BODY.as_bytes(), now).unwrap_err();
+        match error {
+            WebhookError::OutsideWindow { seconds_behind } => assert_eq!(seconds_behind, behind),
+            other => panic!("{other:?}"),
+        }
+    }
+    for now in [700, 1000, 1300] {
+        assert_eq!(status(&r, &h, BODY, now), 200);
+    }
+    let mut forged = h;
+    forged.insert("x-bank-signature", "0".repeat(64).parse().unwrap());
+    for now in [699, 1000, 1301] {
+        assert_eq!(status(&r, &forged, BODY, now), 401);
+    }
+    // A time the signature covers but no `i64` holds is malformed: 401.
+    let h = sign(
+        KEY,
+        BODY,
+        "99999999999999999999",
+        EVENT,
+        ATTEMPT,
+        "payment.incoming",
+    );
+    assert_eq!(status(&r, &h, BODY, 1000), 401);
+    // Far outside jiff's range but signed: outside the window, never a panic.
+    let h = sign(
+        KEY,
+        BODY,
+        &i64::MAX.to_string(),
+        EVENT,
+        ATTEMPT,
+        "payment.incoming",
+    );
+    assert_eq!(status(&r, &h, BODY, 1000), 503);
+    let h = sign(KEY, BODY, "", EVENT, ATTEMPT, "payment.incoming");
+    assert_eq!(status(&r, &h, BODY, 1000), 401);
+}
+
+// 3a. An unknown `X-Bank-Event-Type` under a valid MAC is `Unparsed`, whatever the
+// body, with an `unknown-value` report that never shows the value. The bodies, the
+// reason and the report's fields are go-monobank-sdk's
+// (`business/webhook_unparsed_test.go`, `TestUnparsedWebhook_UnknownEventType`).
+#[test]
+fn an_unknown_event_type_is_unparsed() {
+    const SPEC: &str = r#"{"version":1,"payment":{"id":"payment_123","externalReference":"external_ref_456","time":1789043696,"completedTime":1789043700,"description":"Оплата рахунку","amount":1500.00,"currencyCode":"UAH","receiptId":"receipt_789","salaryRegistryId":"42d72595-e256-4fcd-aa2f-bc92ae5fe4e4","counterEdrpou":"12345678","counterIban":"UA000000000000000000000000000","companyIban":"UA000000000000000000000000001","counterName":"Контрагент компанії","reverse":false,"status":"DONE","ultimateDebit":{"name":"Назва кінцевого платника","idCode":"87654321"}}}"#;
+    let kind = "payment.PRIVATE_1";
+    let reason = "X-Bank-Event-Type: a value the SDK does not know (class other, length 17)";
+    for body in [SPEC, BODY, r#"{"payment":{}}"#] {
+        let h = signed(body, 1000, EVENT, kind);
+        let event = unparsed(receiver().verify(&h, body.as_bytes(), 1000).unwrap());
+        assert_eq!(event.kind(), &EventType::Unknown(kind.to_owned()));
+        assert_eq!(event.body(), body.as_bytes());
+        assert_eq!(event.reason(), reason);
+        let key = WebhookEvent::Unparsed(event.clone())
+            .dedup_key()
+            .unwrap()
+            .into_owned();
+        assert_eq!(key, format!("body|{kind}|{}", sha256_hex(body.as_bytes())));
+        let report = event.report();
+        let url = report.issue_url();
+        assert!(url.contains("&kind=unknown-value&"), "{url}");
+        assert!(url.contains("&where=webhook%3Abusiness&"), "{url}");
+        assert!(
+            url.contains(&format!("&reason={}&", encode(reason))),
+            "{url}"
+        );
+        assert!(
+            url.contains(&format!(
+                "&title={}&",
+                encode(
+                    "Undocumented behaviour: unknown-value webhook:business (X-Bank-Event-Type)"
+                )
+            )),
+            "{url}"
+        );
+        assert!(url.contains(&encode(r#""payment":{"#)), "{url}");
+        assert!(report.message().starts_with(&format!(
+            "monobank sent a payment event of a type this SDK does not know: {reason}.\n"
+        )));
+        // The value is for the application (`kind()`, `Debug`), not for a public issue.
+        for public in [event.reason(), report.message(), url] {
+            assert!(!public.contains("PRIVATE"), "{public}");
+        }
+    }
+    // The listed types are payments; the type is compared as sent.
+    for (listed, expected) in [
+        ("payment.incoming", EventType::Incoming),
+        ("payment.outgoing", EventType::Outgoing),
+    ] {
+        let h = signed(SPEC, 1000, EVENT, listed);
+        assert_eq!(
+            payment(receiver().verify(&h, SPEC.as_bytes(), 1000).unwrap()).kind,
+            expected
+        );
+    }
+    let h = signed(SPEC, 1000, EVENT, "payment.Incoming");
+    unparsed(receiver().verify(&h, SPEC.as_bytes(), 1000).unwrap());
+    // The length has a limit, as in every report.
+    let long = format!("payment.{}", "a".repeat(5000));
+    let h = signed(SPEC, 1000, EVENT, &long);
+    let event = unparsed(receiver().verify(&h, SPEC.as_bytes(), 1000).unwrap());
+    assert!(event.reason().ends_with("length 64)"), "{}", event.reason());
+}
+
+// 3b. An unknown `X-Bank-Signature-Version` cannot be verified: 503, so the bank tries
+// again until the SDK is updated. One that is missing or not a version is 401. The
+// token is checked first.
+#[test]
+fn an_unknown_signature_version_answers_503() {
+    let r = receiver();
+    let h = signed(BODY, 1000, EVENT, "payment.incoming");
+    for version in ["2", "1.1", "v2", "2_beta-1", "01"] {
+        let mut changed = h.clone();
+        changed.insert("x-bank-signature-version", version.parse().unwrap());
+        let error = r.verify(&changed, BODY.as_bytes(), 1000).unwrap_err();
+        assert!(
+            matches!(error, WebhookError::UnsupportedVersion),
+            "{version}: {error:?}"
+        );
+        assert_eq!(error.status(), 503);
+        // Before the MAC: it cannot be checked.
+        changed.insert("x-bank-signature", "0".repeat(64).parse().unwrap());
+        assert_eq!(status(&r, &changed, BODY, 1000), 503, "{version}");
+        // After the token.
+        changed.insert("authorization", "Bearer wrong".parse().unwrap());
+        assert_eq!(status(&r, &changed, BODY, 1000), 401, "{version}");
+    }
+    for version in ["", " 1", "1 ", "1/2", "2;x"] {
+        let mut changed = h.clone();
+        changed.insert("x-bank-signature-version", version.parse().unwrap());
+        assert_eq!(status(&r, &changed, BODY, 1000), 401, "{version:?}");
+    }
+    let mut missing = h;
+    missing.remove("x-bank-signature-version");
+    assert_eq!(status(&r, &missing, BODY, 1000), 401);
+}
+
+// 5. Several signing secrets: both keys work while `save_webhook` replaces one.
+#[test]
+fn deliveries_signed_with_any_listed_secret_are_accepted() {
+    let r = Receiver::builder(Secret::new("new key"), || Some(Secret::new(TOKEN)))
+        .add_signing_secret(Secret::new(KEY))
+        .build()
+        .unwrap();
+    for key in ["new key", KEY] {
+        let h = sign(key, BODY, "1000", EVENT, ATTEMPT, "payment.incoming");
+        assert_eq!(status(&r, &h, BODY, 1000), 200, "{key}");
+    }
+    let h = sign(
+        "another key",
+        BODY,
+        "1000",
+        EVENT,
+        ATTEMPT,
+        "payment.incoming",
+    );
+    assert_eq!(status(&r, &h, BODY, 1000), 401);
+    // Only the listed ones: the default receiver knows one key.
+    let h = sign("new key", BODY, "1000", EVENT, ATTEMPT, "payment.incoming");
+    assert_eq!(status(&receiver(), &h, BODY, 1000), 401);
+    for blank in ["", " "] {
+        let built = Receiver::builder(Secret::new(KEY), || Some(Secret::new(TOKEN)))
+            .add_signing_secret(Secret::new(blank))
+            .build();
+        assert!(built.is_err(), "{blank:?}");
+    }
+    let debug = format!(
+        "{:?}",
+        Receiver::builder(Secret::new(KEY), || Some(Secret::new(TOKEN)))
+            .add_signing_secret(Secret::new("new key"))
+    );
+    assert!(
+        !debug.contains(KEY) && !debug.contains("new key"),
+        "{debug}"
+    );
+}
+
+// 6. No refusal on `Content-Type`: the MAC and the body decide.
+#[test]
+fn the_content_type_refuses_nothing() {
+    let r = receiver();
+    let h = signed(BODY, 1000, EVENT, "payment.incoming");
+    let mut missing = h.clone();
+    missing.remove("content-type");
+    let mut repeated = h.clone();
+    repeated.append("content-type", "application/json".parse().unwrap());
+    let mut other = h.clone();
+    other.insert("content-type", "text/plain".parse().unwrap());
+    let mut charset = h;
+    charset.insert(
+        "content-type",
+        "Application/JSON; charset=utf-8".parse().unwrap(),
+    );
+    for headers in [missing, repeated, other, charset] {
+        payment(r.verify(&headers, BODY.as_bytes(), 1000).unwrap());
+    }
+}
+
+// 7. Every rejection of `handle` and `receive` goes to `on_rejected`; answers do not.
+#[tokio::test]
+async fn every_rejection_reaches_on_rejected_and_answers_do_not() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hook = Arc::clone(&seen);
+    let r = Receiver::builder(Secret::new(KEY), || Some(Secret::new(TOKEN)))
+        .max_body_bytes(4096)
+        .on_rejected(move |error: &WebhookError| {
+            hook.lock()
+                .unwrap()
+                .push((error.log_name(), error.status().as_u16()));
+        })
+        .build()
+        .unwrap();
+    assert!(format!("{r:?}").contains("on_rejected: true"));
+    let now = Timestamp::now().as_second();
+    let ok = |_| async { Ok::<_, String>(()) };
+    let h = signed(BODY, now, EVENT, "payment.incoming");
+    // 401, 413, 503 (window), 503 (version), 503 (claim held), 500.
+    let _ = r.handle(&HeaderMap::new(), BODY.as_bytes(), ok).await;
+    let _ = r.handle(&h, &[b' '; 4097], ok).await;
+    let stale = signed(BODY, now - 400, EVENT, "payment.incoming");
+    let _ = r.handle(&stale, BODY.as_bytes(), ok).await;
+    let mut version = h.clone();
+    version.insert("x-bank-signature-version", "2".parse().unwrap());
+    let _ = r.receive(&version, BODY.as_bytes()).await;
+    let pending = r
+        .receive(&h, BODY.as_bytes())
+        .await
+        .unwrap()
+        .into_new()
+        .unwrap();
+    let _ = r.receive(&h, BODY.as_bytes()).await;
+    pending.release().await.unwrap();
+    let _ = r
+        .handle(&h, BODY.as_bytes(), |_| async { Err("PRIVATE") })
+        .await;
+    // 200s: a new event, its duplicate, an unparsed one.
+    r.handle(&h, BODY.as_bytes(), ok).await.unwrap();
+    r.handle(&h, BODY.as_bytes(), ok).await.unwrap();
+    let h = signed("{", now, EVENT, "payment.incoming");
+    r.handle(&h, b"{", ok).await.unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            ("Signature", 401),
+            ("TooLarge", 413),
+            ("OutsideWindow", 503),
+            ("UnsupportedVersion", 503),
+            ("InProgress", 503),
+            ("Handler", 500),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_panicking_hook_keeps_the_answer_and_runs_once() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    let r = Receiver::builder(Secret::new(KEY), || Some(Secret::new(TOKEN)))
+        .on_rejected(move |_: &WebhookError| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            panic!("the hook failed");
+        })
+        .build()
+        .unwrap();
+    let error = r
+        .handle(&HeaderMap::new(), BODY.as_bytes(), |_| async {
+            Ok::<_, String>(())
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), 401);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// The percent-encoding of the report's link (RFC 3986's unreserved characters stay).
+fn encode(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            write!(out, "%{b:02X}").unwrap();
+        }
+    }
+    out
+}
+
+#[cfg(feature = "axum")]
+mod router {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use axum::body::{Body, Bytes};
+    use monobank_core::BoxFuture;
+    use tower::ServiceExt as _;
+
+    use super::*;
+
+    fn post(headers: &HeaderMap, body: Body) -> http::Request<Body> {
+        let mut request = http::Request::post("/").body(body).unwrap();
+        *request.headers_mut() = headers.clone();
+        request
+    }
+
+    fn reporting(seen: &Arc<Mutex<Vec<(&'static str, u16)>>>) -> ReceiverBuilder {
+        let hook = Arc::clone(seen);
+        Receiver::builder(Secret::new(KEY), || Some(Secret::new(TOKEN))).on_rejected(
+            move |error: &WebhookError| {
+                hook.lock()
+                    .unwrap()
+                    .push((error.log_name(), error.status().as_u16()));
+            },
+        )
+    }
+
+    // 4. A body that does not arrive whole is 408 (the bank retries it), not axum's 400;
+    // 7. it and axum's own 413 go to the hook.
+    #[tokio::test]
+    async fn the_router_answers_408_and_413_and_reports_them() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let app = reporting(&seen)
+            .max_body_bytes(64)
+            .build()
+            .unwrap()
+            .into_router(|_| async { Ok::<_, String>(()) });
+        let h = signed(
+            BODY,
+            Timestamp::now().as_second(),
+            EVENT,
+            "payment.incoming",
+        );
+        let broken = futures_util::stream::iter([
+            Ok(Bytes::from_static(b"{\"version\":1,")),
+            Err(std::io::Error::other("connection reset")),
+        ]);
+        let answer = app
+            .clone()
+            .oneshot(post(&h, Body::from_stream(broken)))
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 408);
+        let answer = app
+            .oneshot(post(&h, Body::from(" ".repeat(65))))
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 413);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![("IncompleteBody", 408), ("TooLarge", 413)]
+        );
+    }
+
+    /// A deduper that panics when asked to claim: a panic in `handle` outside the
+    /// handler's own task.
+    struct PanickingDeduper;
+
+    impl Deduper for PanickingDeduper {
+        #[allow(clippy::panic, reason = "the panic is what this test deduper is for")]
+        fn claim<'a>(
+            &'a self,
+            _: &'a str,
+            _: Duration,
+        ) -> BoxFuture<'a, monobank_core::Result<Claim>> {
+            panic!("the store is broken")
+        }
+
+        fn confirm<'a>(&'a self, _: &'a str) -> BoxFuture<'a, monobank_core::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn release<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a ClaimToken,
+        ) -> BoxFuture<'a, monobank_core::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panic_outside_the_handler_answers_500_and_is_reported_once() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let handler_runs = Arc::clone(&runs);
+        let app = reporting(&seen)
+            .deduper(PanickingDeduper)
+            .build()
+            .unwrap()
+            .into_router(move |_| {
+                handler_runs.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, String>(()) }
+            });
+        let h = signed(
+            BODY,
+            Timestamp::now().as_second(),
+            EVENT,
+            "payment.incoming",
+        );
+        let answer = app.oneshot(post(&h, Body::from(BODY))).await.unwrap();
+        assert_eq!(answer.status(), 500);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(*seen.lock().unwrap(), vec![("Handler", 500)]);
+    }
+}
+
+// ---- The body: go-monobank-sdk's fixtures and the four differences ----------------
+//
+// The bodies and reasons below are those of go-monobank-sdk's
+// `business/webhook_event_test.go` (`TestWebhookPayment_Accepted`,
+// `TestWebhookPayment_OptionalFields`, `TestUnparsedWebhook_RequiredFields`,
+// `TestUnparsedWebhook_MoreReasons`, `TestUnparsedWebhook_DeepNesting`), so both SDKs
+// read and refuse the same bodies with the same words. Where this SDK settles one of
+// the four differences of #177 otherwise, the test says so.
+
+fn read(body: &str) -> Payment {
+    let h = signed(body, 1000, EVENT, "payment.incoming");
+    match receiver().verify(&h, body.as_bytes(), 1000) {
+        Ok(WebhookEvent::Payment(event)) => event.payment,
+        other => panic!("{other:?} for {}", &body[..body.len().min(200)]),
+    }
+}
+
+fn refused(body: &str) -> UnparsedEvent {
+    let h = signed(body, 1000, EVENT, "payment.incoming");
+    match receiver().verify(&h, body.as_bytes(), 1000) {
+        Ok(WebhookEvent::Unparsed(event)) => event,
+        other => panic!("{other:?} for {}", &body[..body.len().min(200)]),
+    }
+}
+
+/// `BODY` with its one `old` replaced.
+fn replace(old: &str, with: &str) -> String {
+    assert_eq!(BODY.matches(old).count(), 1, "{old}");
+    BODY.replacen(old, with, 1)
+}
+
+/// Every field, to compare two payments (`Payment` has no `PartialEq`).
+fn fields(p: &Payment) -> String {
+    format!(
+        "{:?}",
+        (
+            p.id.as_str(),
+            p.external_reference.as_ref().map(|r| r.as_str().to_owned()),
+            p.time,
+            p.completed_time,
+            &p.description,
+            p.amount.as_str(),
+            &p.currency_code,
+            p.receipt_id.as_ref().map(|r| r.as_str().to_owned()),
+            p.salary_registry_id.as_ref().map(|r| r.as_str().to_owned()),
+            (
+                &p.counter_edrpou,
+                p.counter_iban.as_ref().map(|i| i.as_str().to_owned()),
+                p.company_iban.as_ref().map(|i| i.as_str().to_owned()),
+                &p.counter_name,
+                p.reverse,
+                p.status.as_str(),
+                p.ultimate_debit
+                    .as_ref()
+                    .map(|u| (u.name.clone(), u.id_code.clone())),
+            ),
+        )
+    )
+}
+
+#[test]
+fn go_fixtures_bodies_that_are_read() {
+    let p = read(BODY);
+    assert_eq!(p.amount.as_str(), "9007199254740993.00");
+    assert!(p.external_reference.is_none() && p.completed_time.is_none());
+    assert_eq!(p.status, OperationStatus::Pending);
+    assert!(read(&replace("\"reverse\":false", "\"reverse\":true")).reverse);
+    // A number in a string is read.
+    assert_eq!(
+        read(&replace("9007199254740993.00", "\"12.50\""))
+            .amount
+            .as_str(),
+        "12.50"
+    );
+    assert_eq!(
+        read(&replace("9007199254740993.00", "1.5E+3"))
+            .amount
+            .as_str(),
+        "1500"
+    );
+    read(&replace("9007199254740993.00", "1e64"));
+    assert_eq!(read(&replace("PENDING", "NEW")).status.as_str(), "NEW");
+    assert_eq!(read(&replace("1789043696", "-5")).time.as_second(), -5);
+    let empty = read(&replace("{\"name\":\"PRIVATE\"}", "{}"))
+        .ultimate_debit
+        .unwrap();
+    assert!(empty.name.is_none() && empty.id_code.is_none());
+    // The spec asks to ignore what it does not list, and `version` is not checked.
+    let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    for body in [
+        replace("\"version\":1,", ""),
+        replace("\"version\":1", "\"version\":2"),
+        replace("\"version\":1", "\"version\":1e400"),
+        replace(
+            "\"version\":1",
+            "\"version\":1,\"version\":\"x\",\"Payment\":7",
+        ),
+        replace(
+            "\"new\":42",
+            r#""new":[[{"id":1}]],"new":"\ud800","Reverse":"x","ID":1"#,
+        ),
+        replace("\"id\":\"pay\"", r#""\u0069d":"pay""#),
+        format!(" \r\n\t{BODY}\n"),
+        // Nesting in a field nobody reads is no reason to refuse.
+        replace("\"new\":42", &format!("\"new\":{deep}")),
+    ] {
+        assert_eq!(
+            fields(&read(&body)),
+            fields(&p),
+            "{}",
+            &body[..body.len().min(200)]
+        );
+    }
+    // Bytes that are not UTF-8 inside a field nobody reads.
+    let mut bytes = replace("\"new\":42", "\"new\":\"#\"").into_bytes();
+    let at = bytes.iter().position(|&b| b == b'#').unwrap();
+    bytes[at] = 0xff;
+    let h = signed(&bytes, 1000, EVENT, "payment.incoming");
+    payment(receiver().verify(&h, &bytes, 1000).unwrap());
+    for code in ["980", "uah", "", "гривня"] {
+        assert_eq!(read(&replace("UAH", code)).currency_code, code);
+    }
+}
+
+#[test]
+fn go_fixtures_optional_fields() {
+    let required =
+        r#""id":"pay","time":1,"amount":2,"currencyCode":"UAH","reverse":true,"status":"DONE""#;
+    let want = fields(&read(&format!(r#"{{"payment":{{{required}}}}}"#)));
+    for f in [
+        "externalReference",
+        "completedTime",
+        "description",
+        "receiptId",
+        "salaryRegistryId",
+        "counterEdrpou",
+        "counterIban",
+        "companyIban",
+        "counterName",
+        "ultimateDebit",
+    ] {
+        let body = format!(r#"{{"payment":{{{required},"{f}":null}}}}"#);
+        assert_eq!(fields(&read(&body)), want, "{f}");
+        let body = format!(r#"{{"payment":{{{required},"{f}":null,"{f}":null}}}}"#);
+        assert_eq!(
+            refused(&body).reason(),
+            format!("payment.{f}: duplicate field")
+        );
+    }
+    let body =
+        format!(r#"{{"payment":{{{required},"ultimateDebit":{{"name":null,"idCode":null}}}}}}"#);
+    let debit = read(&body).ultimate_debit.unwrap();
+    assert!(debit.name.is_none() && debit.id_code.is_none());
+}
+
+#[test]
+fn go_fixtures_required_fields() {
+    let order = ["id", "time", "amount", "currencyCode", "reverse", "status"];
+    let value = |f: &str| match f {
+        "id" => r#""pay""#,
+        "time" => "1789043696",
+        "amount" => "15.5",
+        "currencyCode" => r#""UAH""#,
+        "reverse" => "false",
+        _ => r#""DONE""#,
+    };
+    let noun = |f: &str| match f {
+        "time" => "an integer",
+        "amount" => "a number",
+        "reverse" => "a boolean",
+        _ => "a string",
+    };
+    let build = |field: &str, member: &str| {
+        let members: Vec<String> = order
+            .iter()
+            .map(|f| {
+                if *f == field {
+                    member.to_owned()
+                } else {
+                    format!(r#""{f}":{}"#, value(f))
+                }
+            })
+            .filter(|m| !m.is_empty())
+            .collect();
+        format!(r#"{{"payment":{{{}}}}}"#, members.join(","))
+    };
+    read(&build("", ""));
+    for f in order {
+        let (v, noun) = (value(f), noun(f));
+        let upper = format!("{}{}", f[..1].to_uppercase(), &f[1..]);
+        let mut cases: Vec<(String, String)> = vec![
+            (String::new(), "missing".into()),
+            (format!(r#""{upper}":{v}"#), "missing".into()),
+            (format!(r#""{}":{v}"#, f.to_uppercase()), "missing".into()),
+            (
+                format!(r#""{f}":null"#),
+                format!("expected {noun}, got null"),
+            ),
+            (format!(r#""{f}":{v},"{f}":{v}"#), "duplicate field".into()),
+            (format!(r#""{f}":null,"{f}":{v}"#), "duplicate field".into()),
+            (
+                format!(r#""{f}":{v},"\u00{:02x}{}":{v}"#, f.as_bytes()[0], &f[1..]),
+                "duplicate field".into(),
+            ),
+            (
+                format!(r#""{f}":[{v}]"#),
+                format!("expected {noun}, got an array"),
+            ),
+            (
+                format!(r#""{f}":{{"a":1}}"#),
+                format!("expected {noun}, got an object"),
+            ),
+        ];
+        for (other, got) in [
+            ("true", "a boolean"),
+            ("7", "an integer"),
+            ("1.5", "a number with a fraction or an exponent"),
+            ("-99999999999999999999", "a number outside the 64-bit range"),
+            (r#""PRIVATE""#, "a string"),
+        ] {
+            let accepted = got == noun || (f == "amount" && other != "true" && got != "a string");
+            if !accepted {
+                cases.push((
+                    format!(r#""{f}":{other}"#),
+                    format!("expected {noun}, got {got}"),
+                ));
+            }
+        }
+        for (member, want) in cases {
+            let body = build(f, &member);
+            assert_eq!(
+                refused(&body).reason(),
+                format!("payment.{f}: {want}"),
+                "{body}"
+            );
+        }
+    }
+    let concatenated = format!("{BODY}{BODY}");
+    let bom = format!("\u{feff}{BODY}");
+    let trailing = format!("{BODY},");
+    for (body, want) in [
+        ("null", "body: expected an object, got null"),
+        (r#""PRIVATE""#, "body: expected an object, got a string"),
+        ("12", "body: expected an object, got an integer"),
+        (" true ", "body: expected an object, got a boolean"),
+        ("{}", "payment: missing"),
+        (
+            r#"{"payment":null}"#,
+            "payment: expected an object, got null",
+        ),
+        (
+            r#"{"payment":[]}"#,
+            "payment: expected an object, got an array",
+        ),
+        (r#"{"payment":{},"payment":{}}"#, "payment: duplicate field"),
+        (r#"{"Payment":{}}"#, "payment: missing"),
+        (r#"{"payment":{}}"#, "payment.id: missing"),
+        (trailing.as_str(), "the body is not JSON"),
+        (concatenated.as_str(), "the body is not JSON"),
+        (bom.as_str(), "the body is not JSON"),
+    ] {
+        assert_eq!(refused(body).reason(), want, "{body}");
+    }
+}
+
+#[test]
+fn go_fixtures_more_reasons() {
+    let amount = "9007199254740993.00";
+    for (old, with, want) in [
+        (amount, "1e400", "payment.amount: a number out of range"),
+        (amount, "-1e-400", "payment.amount: a number out of range"),
+        (amount, "1e65", "payment.amount: a number out of range"),
+        (amount, "1e-65", "payment.amount: a number out of range"),
+        (
+            amount,
+            "0e99999999999999999999999",
+            "payment.amount: a number out of range",
+        ),
+        (
+            amount,
+            r#""1e400""#,
+            "payment.amount: expected a number, got a string",
+        ),
+        (
+            amount,
+            r#""""#,
+            "payment.amount: expected a number, got a string",
+        ),
+        (
+            amount,
+            r#"" 12""#,
+            "payment.amount: expected a number, got a string",
+        ),
+        (
+            amount,
+            r#""12,50""#,
+            "payment.amount: expected a number, got a string",
+        ),
+        (
+            amount,
+            r#""+1""#,
+            "payment.amount: expected a number, got a string",
+        ),
+        (
+            amount,
+            r#""\ud800""#,
+            "payment.amount: expected a number, got a string",
+        ),
+        ("\"pay\"", r#"" \t\u00a0""#, "payment.id: empty"),
+        ("\"PENDING\"", r#"" \t""#, "payment.status: empty"),
+        (
+            "\"pay\"",
+            r#""\ud800""#,
+            "payment.id: expected a string, got a string that is not valid Unicode",
+        ),
+        (
+            "\"externalReference\":null",
+            "\"externalReference\":7",
+            "payment.externalReference: expected a string, got an integer",
+        ),
+        (
+            "\"externalReference\":null",
+            "\"completedTime\":\"PRIVATE\"",
+            "payment.completedTime: expected an integer, got a string",
+        ),
+        (
+            "\"externalReference\":null",
+            "\"completedTime\":253402207201",
+            "payment.completedTime: an integer out of range",
+        ),
+        (
+            "{\"name\":\"PRIVATE\"}",
+            "\"PRIVATE\"",
+            "payment.ultimateDebit: expected an object, got a string",
+        ),
+        (
+            "{\"name\":\"PRIVATE\"}",
+            "{\"name\":{\"PRIVATE\":1}}",
+            "payment.ultimateDebit.name: expected a string, got an object",
+        ),
+        (
+            "{\"name\":\"PRIVATE\"}",
+            "{\"idCode\":[\"PRIVATE\"]}",
+            "payment.ultimateDebit.idCode: expected a string, got an array",
+        ),
+        (
+            "{\"name\":\"PRIVATE\"}",
+            "{\"name\":null,\"name\":null}",
+            "payment.ultimateDebit.name: duplicate field",
+        ),
+        (
+            "1789043696",
+            "9223372036854775808",
+            "payment.time: an integer out of range",
+        ),
+        (
+            "1789043696",
+            "18446744073709551616",
+            "payment.time: expected an integer, got a number outside the 64-bit range",
+        ),
+        (
+            "1789043696",
+            "-377705023202",
+            "payment.time: an integer out of range",
+        ),
+        // A field of another type comes before an empty one, whatever the body's order.
+        (
+            "\"id\":\"pay\",\"time\":1789043696",
+            "\"id\":\"\",\"time\":\"PRIVATE\"",
+            "payment.time: expected an integer, got a string",
+        ),
+        // The first field in the order of the spec, not of the body.
+        (
+            "\"reverse\":false,\"status\":\"PENDING\"",
+            "\"status\":1,\"reverse\":1",
+            "payment.reverse: expected a boolean, got an integer",
+        ),
+    ] {
+        assert_eq!(refused(&replace(old, with)).reason(), want, "{with}");
+    }
+    for last in ["253402207200", "-377705023201"] {
+        read(&replace("1789043696", last));
+    }
+}
+
+// The four differences of #177, settled against the spec (2026-12-23, the maintainer
+// may overrule).
+#[test]
+fn the_four_differences() {
+    // 1. `"007"` in a string: the spec types `amount` as a number, and `007` is no JSON
+    // number (RFC 8259, section 6, forbids leading zeros), so it is refused, as Go
+    // does. Refused means `Unparsed`: the event still reaches the handler.
+    for text in ["007", "-01", "00.5", "1e+-3", "1.", ".5", "1e", "0x1"] {
+        let body = replace("9007199254740993.00", &format!("\"{text}\""));
+        assert_eq!(
+            refused(&body).reason(),
+            "payment.amount: expected a number, got a string",
+            "{text}"
+        );
+    }
+    for (text, amount) in [("7", "7"), ("-0.5", "-0.5"), ("1E+2", "100"), ("0", "0")] {
+        let body = replace("9007199254740993.00", &format!("\"{text}\""));
+        assert_eq!(read(&body).amount.as_str(), amount, "{text}");
+    }
+    // 2. Time `-0`: JSON's grammar allows it, and it is the integer 0, which the
+    // reason already calls an integer. Read, as Go does.
+    assert_eq!(read(&replace("1789043696", "-0")).time.as_second(), 0);
+    let body = replace("\"externalReference\":null", "\"completedTime\":-0");
+    assert_eq!(read(&body).completed_time.unwrap().as_second(), 0);
+    for fraction in ["-0.0", "0.0", "0e0", "-0e1"] {
+        let body = replace("1789043696", fraction);
+        assert_eq!(
+            refused(&body).reason(),
+            "payment.time: expected an integer, got a number with a fraction or an exponent",
+            "{fraction}"
+        );
+    }
+    // 3. A string holding `\ud800`: the field is named, as Go does.
+    for (field, old) in [
+        ("id", "\"pay\""),
+        ("status", "\"PENDING\""),
+        ("currencyCode", "\"UAH\""),
+        ("counterName", "\"PRIVATE\",\"ultimate"),
+    ] {
+        let with = old.replacen(old.split('"').nth(1).unwrap(), r"\ud800", 1);
+        let body = replace(old, &with);
+        assert_eq!(
+            refused(&body).reason(),
+            format!("payment.{field}: expected a string, got a string that is not valid Unicode"),
+            "{body}"
+        );
+    }
+    let body = replace("{\"name\":\"PRIVATE\"}", r#"{"name":"a\udc00b"}"#);
+    assert_eq!(
+        refused(&body).reason(),
+        "payment.ultimateDebit.name: expected a string, got a string that is not valid Unicode"
+    );
+    // A pair is Unicode.
+    read(&replace("\"pay\"", r#""\ud83d\ude00""#));
+    // 4. Deep nesting: the field is named with the JSON type that came at any depth
+    // (Go says `a value of another kind` past encoding/json's 10 000 levels).
+    // Go's case is 100 000 levels of arrays; objects are shallower only to keep the
+    // test quick in a debug build.
+    for depth in [200, 100_000] {
+        let deep = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        let event = refused(&replace("\"pay\"", &deep));
+        assert_eq!(
+            event.reason(),
+            "payment.id: expected a string, got an array"
+        );
+        assert!(!event.report().issue_url().is_empty());
+    }
+    for depth in [200, 2_000] {
+        let deep = format!("{}{}", "{\"a\":".repeat(depth), "}".repeat(depth));
+        let deep = deep.replacen("{\"a\":}", "{}", 1);
+        let event = refused(&replace("\"pay\"", &deep));
+        assert_eq!(
+            event.reason(),
+            "payment.id: expected a string, got an object"
+        );
+    }
+}
+
+// RFC 8259, section 6: `-? (0 | [1-9][0-9]*) (\.[0-9]+)? ([eE][+-]?[0-9]+)?`.
+#[test]
+fn json_numbers_by_the_grammar() {
+    for number in [
+        "0",
+        "-0",
+        "7",
+        "10",
+        "-12",
+        "0.5",
+        "-0.0",
+        "12.50",
+        "1e5",
+        "1E5",
+        "1e+5",
+        "1e-5",
+        "1.5E+3",
+        "0e0",
+        "9007199254740993.00",
+        "123456789012345678901234567890",
+    ] {
+        assert!(is_json_number(number), "{number}");
+    }
+    for not in [
+        "", "-", "+1", "007", "01", "-01", "00", "1.", ".5", "-.5", "1e", "1e+", "1e+-3", "1e--3",
+        "1.e5", " 1", "1 ", "1\n", "0x1", "1_000", "NaN", "Infinity", "1,5", "١", "1.5.5", "1e5e5",
+        "--1", "e5",
+    ] {
+        assert!(!is_json_number(not), "{not:?}");
     }
 }

@@ -34,6 +34,7 @@ bank sends webhooks, the route:
 | `corporate` | `monobank::corporate::Client` |
 | `openbanking` | `monobank::openbanking::Client` |
 | `rustls` (the only default), `native-tls` | The TLS library of the clients, as in `monobank` |
+| `autoreport` | Sends reports of undocumented API behaviour (names and JSON types only), as in `monobank` |
 
 The package's version follows `laravel-rust`'s minor: `monobank-laravel` 0.5.x works with
 `laravel-rust` 0.5. Each 0.x minor of the framework may break the package, so a new minor of
@@ -154,9 +155,11 @@ address under `webhooks`. Register `BusinessWebhookTokens` in `with_services`, a
 
 The function runs on every delivery and is not async, so it has to answer at once. With
 several instances, each has to know the tokens that any of them issued. The bank does not
-repeat an event answered 400, 401 or 413, so keep the server's clock within 300 s. The event
-arrives as `BusinessWebhook`: a payment (`WebhookEvent::Payment`), or a body the SDK could
-not read (`WebhookEvent::Unparsed`, store it). Before crediting funds, check that the
+repeat an event answered 400, 401 or 413. With no token (or a lookup of
+`BusinessWebhookTokens::try_new` that fails), a server clock more than 300 s off the bank's,
+or a signature version the SDK does not know, the route answers 503 and the bank delivers the
+event again. The event arrives as `BusinessWebhook`: a payment (`WebhookEvent::Payment`), or a
+body or event type the SDK could not read (`WebhookEvent::Unparsed`, store it). Before crediting funds, check that the
 payment is incoming, done and not a reversal.
 
 ### The address and its secret
@@ -215,6 +218,10 @@ returns as soon as its job is on the queue, so the bank gets its 200 at once:
   lives only in the binary is not found, and the app does not start.
 - `PersonalWebhook` carries `WebhookEvent::Unparsed` too: an event the SDK could not read, so
   match it (or keep a `_` arm) and look into it.
+- When the bank does something the SDK does not describe, it is logged once at `warn` with a
+  link to a prefilled issue. The package's `autoreport` feature sends such reports by itself,
+  names and JSON types only (see
+  [Answers the SDK does not describe](/rust/en/solutions/errors-and-retries/#answers-the-sdk-does-not-describe)).
 
 - `PersonalWebhook` cannot be queued; `AcquiringWebhook` and `InstallmentCallback` can. The
   queued job holds the event, with its personal data, in the queue store and in `failed_jobs`:

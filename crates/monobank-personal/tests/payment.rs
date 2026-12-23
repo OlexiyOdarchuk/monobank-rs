@@ -102,7 +102,7 @@ async fn create_sends_only_the_selected_receiver_fields() {
         );
         assert_eq!(
             created.payer.as_ref().unwrap().card_type,
-            CardType::Personal
+            Some(CardType::Personal)
         );
         assert_eq!(
             created.receiver.as_ref().unwrap().masked_name.as_deref(),
@@ -159,15 +159,18 @@ async fn status_and_cancel_decode_the_same_shape() {
             client.cancel_payment(&id).await.unwrap()
         };
         assert_eq!(payment.payment_id, id);
-        assert_eq!(payment.external_id.as_str(), EXTERNAL);
+        assert_eq!(payment.external_id.as_ref().unwrap().as_str(), EXTERNAL);
         assert_eq!(payment.status.as_str(), state);
-        assert_eq!((payment.amount, payment.ccy), (15000, Currency::UAH));
+        assert_eq!(
+            (payment.amount, payment.ccy),
+            (Some(15000), Some(Currency::UAH))
+        );
         assert_eq!(
             payment.modified.unwrap().to_string(),
             "2026-12-15T10:00:21.123456Z"
         );
         let receiver = payment.receiver.as_ref().unwrap();
-        assert_eq!(receiver.receiver_type, ReceiverType::Card);
+        assert_eq!(receiver.receiver_type, Some(ReceiverType::Card));
         let debug = format!(
             "{payment:?} {:?} {:?}",
             payment.receiver, payment.external_id
@@ -178,8 +181,8 @@ async fn status_and_cancel_decode_the_same_shape() {
             assert!(!debug.contains(hidden));
         }
         if state == "success" {
-            assert_eq!(payment.legs[0].status, LegState::Success);
-            assert_eq!(payment.legs[0].amount, 15000);
+            assert_eq!(payment.legs[0].status, Some(LegState::Success));
+            assert_eq!(payment.legs[0].amount, Some(15000));
             response["status"] = json!("new");
             response["receiver"]["type"] = json!("other");
             response["legs"][0]["status"] = json!("later");
@@ -187,9 +190,12 @@ async fn status_and_cancel_decode_the_same_shape() {
             assert_eq!(future.status, PaymentState::Unknown("new".into()));
             assert_eq!(
                 future.receiver.unwrap().receiver_type,
-                ReceiverType::Unknown("other".into())
+                Some(ReceiverType::Unknown("other".into()))
             );
-            assert_eq!(future.legs[0].status, LegState::Unknown("later".into()));
+            assert_eq!(
+                future.legs[0].status,
+                Some(LegState::Unknown("later".into()))
+            );
         } else {
             assert!(payment.legs.is_empty());
         }
@@ -287,8 +293,8 @@ async fn valid_boundaries_reach_the_bank_and_disabled_payments_are_forbidden() {
 }
 
 // The spec marks no response field as required. The SDK needs `paymentId` and `status`
-// to do anything with a payment (and the status the amount it reports), so only those
-// stay required; everything else may be missing without failing the call.
+// to do anything with a payment, so only those stay required; everything else may be
+// missing without failing the call.
 #[test]
 fn minimal_responses_decode() {
     let created: CreatedPayment =
@@ -299,27 +305,100 @@ fn minimal_responses_decode() {
     assert!(created.expires_at.is_none() && created.payer.is_none());
     assert!(created.receiver.is_none());
 
-    let status: PaymentStatus = serde_json::from_value(json!({
-        "paymentId": ID, "externalId": EXTERNAL, "status": "expired", "amount": 15000, "ccy": 980
-    }))
-    .unwrap();
+    let status: PaymentStatus =
+        serde_json::from_value(json!({"paymentId": ID, "status": "expired"})).unwrap();
     assert_eq!(status.status, PaymentState::Expired);
+    assert!(status.external_id.is_none() && status.amount.is_none() && status.ccy.is_none());
     assert!(status.legs.is_empty());
     assert!(status.purpose.is_none() && status.receiver.is_none());
     assert!(status.expires_at.is_none() && status.modified.is_none());
 
     let bare_receiver: PaymentStatus = serde_json::from_value(json!({
-        "paymentId": ID, "externalId": EXTERNAL, "status": "success", "amount": 15000,
-        "ccy": 980, "receiver": {"type": "phone"}
+        "paymentId": ID, "status": "success", "receiver": {"type": "phone"}
     }))
     .unwrap();
     let receiver = bare_receiver.receiver.unwrap();
-    assert_eq!(receiver.receiver_type, ReceiverType::Phone);
+    assert_eq!(receiver.receiver_type, Some(ReceiverType::Phone));
     assert!(receiver.masked.is_none() && receiver.masked_name.is_none());
+
+    // The spec requires no field of the receiver either: one without `type` still
+    // decodes, and the payment's own id and state are still there.
+    let typeless: PaymentStatus = serde_json::from_value(json!({
+        "paymentId": ID, "status": "success",
+        "receiver": {"masked": "+38067*****67", "maskedName": "Іван П."}
+    }))
+    .unwrap();
+    assert_eq!(typeless.status, PaymentState::Success);
+    let receiver = typeless.receiver.unwrap();
+    assert_eq!(receiver.receiver_type, None);
+    assert_eq!(receiver.masked_name.as_deref(), Some("Іван П."));
 
     for missing in ["paymentId", "status"] {
         let mut body = json!({"paymentId": ID, "status": "awaiting_confirmation"});
         body.as_object_mut().unwrap().remove(missing);
-        assert!(serde_json::from_value::<CreatedPayment>(body).is_err());
+        assert!(serde_json::from_value::<CreatedPayment>(body.clone()).is_err());
+        assert!(serde_json::from_value::<PaymentStatus>(body).is_err());
+    }
+}
+
+// The spec marks no field of these three schemas required. Each field the SDK does not need
+// to identify a payment may be missing on its own, and the rest of the answer still decodes.
+// The values are the spec's per-field examples.
+#[test]
+fn each_optional_payment_field_may_be_missing() {
+    let full_payer = json!({"maskedPan": "444111******1111", "type": "personal"});
+    let payer: Payer = serde_json::from_value(full_payer.clone()).unwrap();
+    assert_eq!(payer.card_type, Some(CardType::Personal));
+    assert!(payer.masked_pan.is_some());
+    for missing in ["maskedPan", "type"] {
+        let mut body = full_payer.clone();
+        body.as_object_mut().unwrap().remove(missing);
+        let payer: Payer = serde_json::from_value(body).unwrap();
+        assert_eq!(payer.masked_pan.is_none(), missing == "maskedPan");
+        assert_eq!(payer.card_type.is_none(), missing == "type");
+    }
+
+    let full_leg = json!({"maskedPan": "444111******1111", "amount": 15000, "status": "success"});
+    let leg: PaymentLeg = serde_json::from_value(full_leg.clone()).unwrap();
+    assert_eq!(
+        (leg.amount, leg.status),
+        (Some(15000), Some(LegState::Success))
+    );
+    assert!(leg.masked_pan.is_some());
+    for missing in ["maskedPan", "amount", "status"] {
+        let mut body = full_leg.clone();
+        body.as_object_mut().unwrap().remove(missing);
+        let leg: PaymentLeg = serde_json::from_value(body).unwrap();
+        assert_eq!(leg.masked_pan.is_none(), missing == "maskedPan");
+        assert_eq!(leg.amount.is_none(), missing == "amount");
+        assert_eq!(leg.status.is_none(), missing == "status");
+    }
+
+    let full_status = json!({
+        "paymentId": ID, "externalId": EXTERNAL, "status": "success", "amount": 15000, "ccy": 980,
+        "legs": [full_leg]
+    });
+    for missing in ["externalId", "amount", "ccy"] {
+        let mut body = full_status.clone();
+        body.as_object_mut().unwrap().remove(missing);
+        let status: PaymentStatus = serde_json::from_value(body).unwrap();
+        assert_eq!(status.payment_id.as_str(), ID);
+        assert_eq!(status.status, PaymentState::Success);
+        assert_eq!(status.legs.len(), 1);
+        assert_eq!(status.external_id.is_none(), missing == "externalId");
+        assert_eq!(status.amount.is_none(), missing == "amount");
+        assert_eq!(status.ccy.is_none(), missing == "ccy");
+    }
+    // A missing amount is not a zero amount.
+    let mut body = full_status.clone();
+    body.as_object_mut().unwrap().remove("amount");
+    let status: PaymentStatus = serde_json::from_value(body).unwrap();
+    assert_eq!(status.amount, None);
+
+    // The id and the state still identify the payment, so they stay required.
+    for missing in ["paymentId", "status"] {
+        let mut body = full_status.clone();
+        body.as_object_mut().unwrap().remove(missing);
+        assert!(serde_json::from_value::<PaymentStatus>(body).is_err());
     }
 }

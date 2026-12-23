@@ -53,6 +53,9 @@ pub struct ApiRequest {
     pub(crate) params: Vec<(&'static str, String)>,
     pub(crate) query: Vec<(&'static str, String)>,
     pub(crate) body: Option<Bytes>,
+    /// The JSON body's shape (field names and types only), for a report of undocumented
+    /// behaviour (`crate::report`).
+    pub(crate) body_shape: Option<crate::report::BodyShape>,
     pub(crate) headers: HeaderMap,
     pub(crate) retry: RetryClass,
     pub(crate) expect: &'static [StatusCode],
@@ -76,6 +79,7 @@ impl ApiRequest {
             params: Vec::new(),
             query: Vec::new(),
             body: None,
+            body_shape: None,
             headers: HeaderMap::new(),
             retry,
             expect: &[StatusCode::OK],
@@ -139,13 +143,16 @@ impl ApiRequest {
     pub fn json<T: serde::Serialize + ?Sized>(self, body: &T) -> Result<Self> {
         let bytes = serde_json::to_vec(body)
             .map_err(|_| Error::invalid("the request body could not be serialized to JSON"))?;
-        Ok(self.body(bytes, HeaderValue::from_static("application/json")))
+        let mut request = self.body(bytes, HeaderValue::from_static("application/json"));
+        request.body_shape = crate::report::shape_of(body);
+        Ok(request)
     }
 
     /// Sets the body as is, with its content type. Signatures cover exactly these
     /// bytes.
     pub fn body(mut self, body: impl Into<Bytes>, content_type: HeaderValue) -> Self {
         self.body = Some(body.into());
+        self.body_shape = None;
         self.headers.insert(CONTENT_TYPE, content_type);
         self
     }

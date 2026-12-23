@@ -26,7 +26,8 @@ pub use self::keys::{IssuedKey, KeyError, KeyId, KeyInfo, KeyRequest, KeyUpdate}
 
 use self::body::{BodyError, read_key_fields};
 use self::credentials::{
-    AccountCheck, Attempt, Credential, FailureLimiter, IpNet, Outcome, client_addr, client_key,
+    AccountCheck, Attempt, Credential, FailureLimiter, IpNet, Outcome, can_be_token, client_addr,
+    client_key,
 };
 use self::keys::{Clock, Digest, KeyStore, digests_equal, parse_key, sha256, system_clock};
 use super::accounts::OwnerAccounts;
@@ -138,7 +139,10 @@ impl RelayApi {
     /// `clientId` of the receiver's [`Source::Bank`](super::Source::Bank) client.
     ///
     /// The token is never stored or logged. The answer is kept by the token's SHA-256:
-    /// 10 minutes for a token accepted, 1 minute for one refused. The relay asks the
+    /// 10 minutes for a token accepted, 1 minute for one refused. A value that cannot be
+    /// a monobank token (longer than 128 bytes, or with a byte outside
+    /// `A-Z a-z 0-9 - _ . ~ + / =`) is refused without asking the bank, as one failed
+    /// credential; the rule is shared with go-monobank-sdk. The relay asks the
     /// bank at most once per 5 s; a token the bank accepted in the last 24 hours
     /// (remembered in memory, at most 1024) does not wait for that, until the bank
     /// refuses it. Only the bank's 401 and its own 403 refuse a token: when the relay
@@ -755,6 +759,10 @@ impl Api {
             return Ok(Credential::Admin);
         }
         if let Some(check) = &self.check {
+            // A value that cannot be a monobank token is refused without asking the bank.
+            if !can_be_token(bytes) {
+                return Err(Refusal::forbidden());
+            }
             match check.check(value).await {
                 (Outcome::Accepted, _) => return Ok(Credential::Account),
                 (Outcome::Unavailable, wait) => {

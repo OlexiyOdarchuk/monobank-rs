@@ -411,7 +411,7 @@ pub struct PayslipsSent {
 
 /// The `{"result": ...}` around the payslip answers.
 #[derive(Deserialize)]
-struct Wrapped<T> {
+pub(crate) struct Wrapped<T> {
     result: T,
 }
 

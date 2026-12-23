@@ -11,6 +11,7 @@ categories.workspace = true
 readme = "README.md"
 
 [features]
+autoreport = ["monobank-core/autoreport"]
 default = ["rustls"]
 rustls = ["monobank-core/rustls"]
 native-tls = ["monobank-core/native-tls"]
@@ -39,6 +40,8 @@ tokio = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The report vocabulary check of the models (`src/report_names_tests.rs`).
+monobank-core = { workspace = true, features = ["__report-names"] }
 monobank-testkit.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util", "net"] }
 wiremock = { workspace = true }

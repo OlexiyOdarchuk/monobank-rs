@@ -66,3 +66,9 @@ The jar endpoints are not in the bank's published specs and can change without n
 Features: `rustls` (default) or `native-tls` for TLS.
 
 Licence: MIT OR Apache-2.0.
+
+Undocumented API behaviour (an unknown enum value, a body the SDK cannot read, an error
+status the spec does not list, a new field) is logged once at `warn` with a link to a
+prefilled issue. Turn on the `autoreport` feature in your final application to send such
+reports automatically: names and JSON types only, never a value. Details:
+[Undocumented behaviour reports](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/README.en.md#undocumented-behaviour-reports).

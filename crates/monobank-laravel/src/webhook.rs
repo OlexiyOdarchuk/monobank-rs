@@ -66,10 +66,12 @@
 //! (`MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`) and sends the access token your own token
 //! endpoint issued, so the route needs both: the variable, and a `BusinessWebhookTokens`
 //! the app registers in `with_services`. [`webhooks`](crate::webhooks) turns the route on
-//! only when the app has them (see there), `business_routes` asks for them. Its receiver
-//! wants `application/json` and a
-//! timestamp within 300 s of the server's clock, and the bank does not repeat an event
-//! answered 400, 401 or 413.
+//! only when the app has them (see there), `business_routes` asks for them. The bank
+//! does not repeat an event answered 400, 401 or 413, so the tokens have to be known
+//! here. No token at all (or a lookup of `BusinessWebhookTokens::try_new` that
+//! fails), a valid signature more than 300 s off the server's clock and a signature
+//! version the SDK does not know are answered 503, and the bank delivers the event
+//! again.
 //!
 //! # Where the address is recorded
 //!
@@ -104,13 +106,13 @@
 //! | Status | When |
 //! |---|---|
 //! | 200 | a new event the listeners handled, a repeat of one already handled, or (personal route) a POST with no body, the corporate bank's test of a new URL: the listeners do not run |
-//! | 200 | (personal and business routes) a signed body the SDK cannot parse: the listeners get it as `WebhookEvent::Unparsed` |
-//! | 400 | (acquiring, installment) the body is not the API's event; (any route) not JSON while sent as `application/json` (Laravel parses it before the handler), or multipart; (business) a `Content-Type` other than `application/json` |
-//! | 401 | no signature, or not the bank's |
+//! | 200 | (personal and business routes) a signed body the SDK cannot parse, or (business) an event type it does not know: the listeners get it as `WebhookEvent::Unparsed` |
+//! | 400 | (acquiring, installment) the body is not the API's event; (any route) not JSON while sent as `application/json` (Laravel parses it before the handler), or multipart |
+//! | 401 | no signature, or not the bank's; (business) a token that is not among the app's |
 //! | 404 | (business route under [`webhooks`](crate::webhooks)) the app set up neither the signing secret nor the tokens: the route is off |
 //! | 405 | a method the route does not take, such as `GET` on the business route, off or on |
 //! | 413 | the body is over 1 MiB |
-//! | 503 | the bank's key could not be fetched, the cache store could not be reached, or another delivery of the event is being handled |
+//! | 503 | the bank's key could not be fetched, the cache store could not be reached, or another delivery of the event is being handled; (business) no token, a token lookup that failed, a signature more than 300 s off the server's clock, or a signature version the SDK does not know |
 //! | 500 | a listener failed or panicked: the event is released, the bank's redelivery runs the listeners again |
 //!
 //! A 4xx answer has a fixed text (`invalid signature`, `invalid body`, `body too
@@ -526,8 +528,9 @@ pub(crate) async fn business_if_configured(
 /// [`BusinessWebhook`](crate::BusinessWebhook).
 ///
 /// The bank retries only a 408, a 429, a 5xx or no answer: an event answered 400, 401 or
-/// 413 never comes again. So the token endpoint's tokens have to be known here, and the
-/// server's clock right to 300 s.
+/// 413 never comes again. So the token endpoint's tokens have to be known here. No token,
+/// a failing token lookup, a clock more than 300 s off and an unknown signature version
+/// are answered 503, which the bank retries.
 ///
 /// # Errors
 ///
@@ -595,6 +598,15 @@ fn answer<P: std::error::Error + Send + Sync + 'static>(
         // show outside debug mode.
         Ok(Err(error)) if error.status().is_client_error() => {
             Err(laravel::abort_with(error.status(), client_text(&error)))
+        }
+        // The token store's error may name its host or credentials, and Laravel logs the
+        // whole cause chain: the report keeps the variant, the store's error stays with
+        // the receiver's `on_rejected`.
+        Ok(Err(monobank::webhook::WebhookError::TokensUnavailable(Some(_)))) => {
+            Err(laravel::Error::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                monobank::webhook::WebhookError::TokensUnavailable(None),
+            ))
         }
         Ok(Err(error)) => Err(laravel::Error::new(error.status(), error)),
         Err(panic) => Err(laravel::Error::new(

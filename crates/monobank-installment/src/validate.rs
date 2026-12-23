@@ -18,7 +18,7 @@ struct PhoneBody<'a> {
 }
 
 #[derive(Deserialize)]
-struct Found {
+pub(crate) struct Found {
     found: bool,
 }
 

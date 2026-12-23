@@ -557,6 +557,10 @@ async fn confirm_or_warn<D: Deduper + ?Sized>(dedup: &D, key: &str) {
 /// | [`InProgress`](Self::InProgress) | 503 | Another delivery of the webhook is being processed now. |
 /// | [`Deduper`](Self::Deduper) | 503 | Your [`Deduper`]'s store failed. |
 /// | [`ShuttingDown`](Self::ShuttingDown) | 503 | The receiver is shutting down. |
+/// | [`TokensUnavailable`](Self::TokensUnavailable) | 503 | No access token to check the request with (business). |
+/// | [`OutsideWindow`](Self::OutsideWindow) | 503 | Signed, but its time is too far from this server's clock (business). |
+/// | [`UnsupportedVersion`](Self::UnsupportedVersion) | 503 | A signature version this SDK does not know (business). |
+/// | [`IncompleteBody`](Self::IncompleteBody) | 408 | The body did not arrive whole (business, axum router). |
 /// | [`Handler`](Self::Handler) | 500 | Your handler failed. |
 ///
 /// Every answer other than 200 makes the bank deliver the webhook again later (the
@@ -609,6 +613,37 @@ pub enum WebhookError {
     #[error("the webhook receiver is shutting down")]
     ShuttingDown,
 
+    /// There is no access token to check the request's bearer token with: your list of
+    /// the tokens in force failed (its error is the source) or held none. Answered 503,
+    /// so the bank delivers again once a token is known. (The business receiver.)
+    #[error("no access token in force to check the webhook with")]
+    TokensUnavailable(#[source] Option<Box<dyn std::error::Error + Send + Sync + 'static>>),
+
+    /// The signature is valid, but the request's time is more than the allowed window
+    /// (300 s) from this server's clock: `seconds_behind` is how far it is behind the
+    /// clock, negative when ahead. Answered 503, so the bank delivers again; while the
+    /// clock is off, every delivery fails this way. (The business receiver.)
+    #[error(
+        "webhook rejected for now: it was signed {} s {} this server's clock",
+        seconds_behind.unsigned_abs(),
+        if *seconds_behind < 0 { "ahead of" } else { "behind" }
+    )]
+    OutsideWindow {
+        /// This server's time minus the request's, in seconds.
+        seconds_behind: i64,
+    },
+
+    /// The request names a signature version this SDK does not know, so it cannot be
+    /// checked. Answered 503 and logged as an error: the bank delivers again, and an
+    /// update of the SDK can take it. (The business receiver.)
+    #[error("webhook rejected for now: its signature version is not supported by this SDK")]
+    UnsupportedVersion,
+
+    /// The body did not arrive whole (the connection broke or stalled while it was
+    /// read). Answered 408, which the bank retries. (The business receiver's router.)
+    #[error("the webhook body did not arrive whole")]
+    IncompleteBody,
+
     /// Your handler of the event failed. The receivers' closure form (`handle`,
     /// [`handle_with`]) has released the event's claim (or logged a `warn` if the
     /// deduper could not), so the bank's next delivery is processed. Made by you with
@@ -631,12 +666,19 @@ impl WebhookError {
             Self::Deduper(_) => "Deduper",
             Self::ShuttingDown => "ShuttingDown",
             Self::Handler(_) => "Handler",
+            Self::TokensUnavailable(_) => "TokensUnavailable",
+            Self::OutsideWindow { .. } => "OutsideWindow",
+            Self::UnsupportedVersion => "UnsupportedVersion",
+            Self::IncompleteBody => "IncompleteBody",
         }
     }
 
     /// The level a receiver logs this rejection at. `debug` for what anyone who knows
     /// the URL can cause, where a flood at `warn` would bury everything else, and for
-    /// a shutdown; `warn` for a body the sender signed and for failures on your side.
+    /// a shutdown; `warn` for a body the sender signed and for failures on your side,
+    /// even when anyone can trigger them, as with `TokensUnavailable` while the token
+    /// store is empty or down: whoever runs the service has to see that; `error` for a signature version the SDK does not know, which stops every
+    /// delivery until the SDK is updated.
     #[doc(hidden)]
     #[must_use]
     pub fn log_level(&self) -> tracing::Level {
@@ -645,8 +687,14 @@ impl WebhookError {
             | Self::TooLarge { .. }
             | Self::KeyUnavailable(_)
             | Self::InProgress
-            | Self::ShuttingDown => tracing::Level::DEBUG,
-            Self::InvalidBody(_) | Self::Deduper(_) | Self::Handler(_) => tracing::Level::WARN,
+            | Self::ShuttingDown
+            | Self::IncompleteBody => tracing::Level::DEBUG,
+            Self::InvalidBody(_)
+            | Self::Deduper(_)
+            | Self::Handler(_)
+            | Self::TokensUnavailable(_)
+            | Self::OutsideWindow { .. } => tracing::Level::WARN,
+            Self::UnsupportedVersion => tracing::Level::ERROR,
         }
     }
 
@@ -671,9 +719,14 @@ impl WebhookError {
             Self::Signature(_) => StatusCode::UNAUTHORIZED,
             Self::InvalidBody(_) => StatusCode::BAD_REQUEST,
             Self::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::KeyUnavailable(_) | Self::InProgress | Self::Deduper(_) | Self::ShuttingDown => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            Self::KeyUnavailable(_)
+            | Self::InProgress
+            | Self::Deduper(_)
+            | Self::ShuttingDown
+            | Self::TokensUnavailable(_)
+            | Self::OutsideWindow { .. }
+            | Self::UnsupportedVersion => StatusCode::SERVICE_UNAVAILABLE,
+            Self::IncompleteBody => StatusCode::REQUEST_TIMEOUT,
             Self::Handler(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -693,9 +746,14 @@ impl axum::response::IntoResponse for WebhookError {
             Self::Signature(_) => "invalid signature",
             Self::InvalidBody(_) => "invalid body",
             Self::TooLarge { .. } => "body too large",
-            Self::KeyUnavailable(_) | Self::Deduper(_) => "temporarily unavailable",
+            Self::KeyUnavailable(_) | Self::Deduper(_) | Self::TokensUnavailable(_) => {
+                "temporarily unavailable"
+            }
             Self::InProgress => "being processed",
             Self::ShuttingDown => "shutting down",
+            Self::OutsideWindow { .. } => "timestamp outside the allowed window",
+            Self::UnsupportedVersion => "signature version not supported",
+            Self::IncompleteBody => "request body did not arrive whole",
             Self::Handler(_) => "handler failed",
         };
         (self.status(), text).into_response()

@@ -11,6 +11,7 @@ categories.workspace = true
 readme = "README.md"
 
 [features]
+autoreport = ["monobank-core/autoreport"]
 default = ["rustls"]
 rustls = ["monobank-core/rustls"]
 native-tls = ["monobank-core/native-tls"]
@@ -43,13 +44,16 @@ url = { workspace = true }
 axum = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The report vocabulary check of the models (`src/report_names_tests.rs`).
+monobank-core = { workspace = true, features = ["__report-names"] }
 # An HTTP client for the tests of the webhook router and the relay.
 reqwest = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util", "net"] }
 wiremock = { workspace = true }
 proptest = { workspace = true }
-# A real server for the router's tests.
-axum = { workspace = true, features = ["tokio", "http1"] }
+# A real server for the router's tests; `http2` for the HTTP/2 test of a space around
+# `X-Token`.
+axum = { workspace = true, features = ["tokio", "http1", "http2"] }
 # The decoding benchmark (`benches/decode.rs`).
 criterion = { workspace = true }
 

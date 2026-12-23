@@ -207,11 +207,15 @@ pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
 
 - Before acting on an acquiring webhook, match its `invoiceId`, amount, currency and
   `reference` to an invoice your app created.
-- The bank gets 200 (handled, or a repeat; on the personal route also a signed body the
-  SDK could not parse, which listeners get as `WebhookEvent::Unparsed`), 401 (no
-  signature, or not the bank's), 400 (acquiring and installment: the body is not the API's
-  event; any route: not JSON while sent as `application/json`), 413, 503, and 500 when a
-  listener returned an error or panicked. On a 500 the bank
+- The bank gets 200 (handled, or a repeat; on the personal and corp-api routes also a
+  signed body the SDK could not parse, or on the corp-api route an event type it does not
+  know, which listeners get as `WebhookEvent::Unparsed`),
+  401 (no signature, or not the bank's; corp-api: a token that is not among yours), 400
+  (acquiring and installment: the body is not the API's event; any route: not JSON while
+  sent as `application/json`), 413, 503 (on the corp-api route also: no token, a lookup of
+  `BusinessWebhookTokens::try_new` that failed, a server clock more than 300 s off the
+  bank's, or an unknown signature version), and 500 when a listener returned an error or
+  panicked. On a 500 the bank
   sends the event again and all listeners run again, including those that had already
   succeeded, so make listeners safe to repeat.
 - A queued listener counts as done once its job is on the queue: a later failure is
@@ -260,7 +264,8 @@ laravel monobank:webhook https://shop.example.com/hooks/mono  # a URL of your ow
   `APP_URL` with the route mounted when the command is run.
 
 Features, one per API, none on by default: `personal`, `acquiring`, `business`,
-`installment`, `corporate`, `openbanking`; TLS `rustls` (default) or `native-tls`. Needs
+`installment`, `corporate`, `openbanking`; TLS `rustls` (default) or `native-tls`;
+`autoreport` (below). Needs
 Rust 1.99, as `laravel-rust` 0.5 does.
 
 The package's version follows `laravel-rust`'s minor: `monobank-laravel` 0.5.x works with
@@ -268,3 +273,9 @@ The package's version follows `laravel-rust`'s minor: `monobank-laravel` 0.5.x w
 
 Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial Rust
 SDK for the monobank APIs.
+
+Undocumented API behaviour (an unknown enum value, a body the SDK cannot read, an error
+status the spec does not list, a new field) is logged once at `warn` with a link to a
+prefilled issue. Turn on this package's `autoreport` feature in your application to send such
+reports automatically: names and JSON types only, never a value. Details:
+[Undocumented behaviour reports](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/README.en.md#undocumented-behaviour-reports).

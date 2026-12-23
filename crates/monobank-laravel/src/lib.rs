@@ -131,6 +131,7 @@
 //! | `corporate` | `monobank::corporate::Client` |
 //! | `openbanking` | `monobank::openbanking::Client` |
 //! | `rustls` (the only default), `native-tls` | The TLS backend of the clients, as in `monobank` |
+//! | `autoreport` | Sends reports of undocumented API behaviour, names and JSON types only, as in `monobank` |
 //!
 //! The types are the `monobank` crate's, re-exported here as [`monobank`]: an app may
 //! depend on `monobank` itself too, as long as both resolve to the same version.

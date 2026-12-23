@@ -53,6 +53,10 @@
 //!   `configure_reqwest_0_13`, which adjusts the `reqwest` 0.13 client the SDK builds.
 //!   Without it no type of reqwest is part of the SDK's API, so a new reqwest is not a
 //!   breaking change of the SDK: it comes with a feature of its own.
+//! - `autoreport` (off by default): sends the reports of undocumented API behaviour that
+//!   [`report`] warns about to the SDK's issue tracker, the shape only, never a value
+//!   (see the README's "Undocumented behaviour reports"). Without it the crate has no
+//!   code that sends one; the warn with a prefilled issue link appears either way.
 
 mod auth;
 mod error;

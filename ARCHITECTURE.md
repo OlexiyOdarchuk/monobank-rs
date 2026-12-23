@@ -126,7 +126,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tracing` | One span per request; no tokens or bodies at any level. The webhook receivers log a rejected delivery by its variant and status only. |
 | `k256` | secp256k1: corporate request signing, personal webhook verification. |
 | `p256` | P-256: acquiring webhook verification. |
-| `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate, and the digests the personal relay keeps of its keys, its admin secret and the account tokens it checked), installment and business HMAC with constant-time compare, and the dedup key of business webhook bodies the SDK cannot read. In `monobank-laravel`, SHA-256 names the cache entries of `CacheDeduper`, so ids in a webhook's key do not reach the cache or its logs. |
+| `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate, and the digests the personal relay keeps of its keys, its admin secret and the account tokens it checked; in monobank-core, the signature of a report of undocumented behaviour), installment and business HMAC with constant-time compare, and the dedup key of business webhook bodies the SDK cannot read. In `monobank-laravel`, SHA-256 names the cache entries of `CacheDeduper`, so ids in a webhook's key do not reach the cache or its logs. |
 | `subtle`, `uuid` | Constant-time comparison of Bearer token bytes, and parsing the signed UUID headers on business webhooks. `subtle` also compares the personal relay's key and admin-secret digests and the account's `clientId`: a hand-written loop can be turned back into an early exit by the optimizer. |
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
@@ -513,7 +513,10 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   an event past a receiver's age limit, and `OtherAccount(O)` for an event of an account
   the receiver was not told to handle; the deduper records neither) and `WebhookError` with
   `status()`: signature 401, invalid body 400, too large 413, key unavailable or
-  deduper failed 503, handler failed 500. `InvalidBody` never quotes the body in `Display`/`Debug`.
+  deduper failed 503, handler failed 500; for the business receiver (#177) no access
+  token 503, a signed time outside the window 503, an unknown signature version 503
+  and a body that did not arrive whole 408. `log_level()` is `debug` for what anyone
+  can cause, `error` for an unknown signature version, `warn` for the rest. `InvalidBody` never quotes the body in `Display`/`Debug`.
   `KeyUnavailable::new()` lets a receiver answer 503 itself: for a webhook that names a
   key it could not fetch yet, or when it stopped waiting for the fetch.
   `WebhookError::InProgress` (503): another delivery holds the event's claim.
@@ -736,6 +739,67 @@ route is missing, and prints only the origin (`url::Url`, so a backslash or user
 read as the bank's side reads it) of the address: the path holds the secret, and is
 removed from the bank's own messages too. The README advises the form without `url`: an
 argument lands in shell history and `ps`.
+
+### Undocumented behaviour reports
+
+`monobank_core::report` (#127; the plan is `plans/autoreport.md`, the rules are shared
+with go-monobank-sdk's `internal/undoc`, maintainer 2026-12-18) notices when the bank does
+something the SDK does not describe. Four kinds: `unknown-value` (a string enum got a value
+it does not list: `Unknown(String)`), `unparsed` (a body the model refuses: the call
+returns the decode error, a webhook goes on as the receiver says), `unexpected-status` (an
+error status the spec does not list for the endpoint, or a listed one whose body is not in
+a known error format) and `new-field` (a key the model does not have).
+
+- Detection. The transport decodes as before, inside a thread-local watch that
+  `string_enum!` marks when it makes an `Unknown`. Only when the decode failed, or the
+  watch saw an unknown value, or (with `autoreport`) on the first success per endpoint in
+  the process (a lock-free flag per route), the body is read again into a tree and the model's own `Deserialize` is
+  driven over it by a probe deserializer, which records the field names the model asks
+  for, the first mismatch (path of names, expected and found JSON type), unknown enum
+  values and keys the model lacks. So the models need no list or derive of their own.
+  `unexpected-status` leaves out 401, 403, 404 on a path with an id, 429, every 5xx,
+  empty and non-JSON bodies, and endpoints with no statuses in the vocabulary (jars).
+  Webhook receivers (statement, acquiring, installment, business) report a signed body
+  they cannot read; the statement receiver also an event of an unknown type.
+- The report holds names and JSON types only: where (an endpoint template from the spec,
+  or `webhook:statement`, `webhook:acquiring`, `webhook:installment`,
+  `webhook:business`), the client crate,
+  the names of the options set, query names, header names from a short list, the body
+  shapes (JSON type names as leaves, a model's keys in its order, any other key `?`),
+  expected and got. For `unknown-value` the payload has the value's class and length,
+  never the value; the local link shows it only when it is a short plain word. The
+  signature is the hex SHA-256 of `v1|kind|where|expected|got|action` with canonical
+  JSON, equal to Go's for the same behaviour (`tests/fixtures/reports/` are Go's goldens,
+  checked byte for byte).
+- Always: one `warn` (target `monobank::report`) per signature per process, with the
+  reason and a link that opens the issue form filled in, and a line on what `autoreport`
+  does. There is no switch to silence it other than the logger's filter.
+- `autoreport` (a feature of monobank-core, forwarded by every API crate and the facade;
+  off by default): the feature is the application's consent, and without it the crate has
+  no code that sends. With it, a report that passes the vocabulary check (the Worker's
+  rules, ported) is posted once per signature, at most 20 an hour, in the background
+  (the running tokio runtime, or a thread of its own), with a 5 s timeout, to
+  `https://monobank.ishawyha.dev/report/v1`, through the client's proxy; a failure is
+  logged at `debug` only. Nothing is sent, and the warn says why, from a version that is
+  not a plain release (a pre-release tag, or `0.0.0`, the workspace's version between
+  releases), a debug build, a process cargo started (`CARGO` or `CARGO_MANIFEST_DIR`
+  set: `cargo test --release`), a client with an overridden base URL (a mock server) or one
+  whose HTTP client the app adjusts (its proxy is unseen). Only the final application
+  should turn it on: Cargo unifies features across the build.
+- Every part comes from a closed vocabulary: `src/report/vocabulary.json` (endpoints with
+  their client and documented statuses, and the JSON names) is the crate's copy of
+  `edge/report/where.json` and `fields.json`, which the Worker uses; a test keeps them
+  equal and another that every endpoint the API crates document is listed. Each API
+  crate's `report_names_tests` walks every `Deserialize` model with an explorer
+  deserializer and checks each field name it asks for is in `fields.json`, and that
+  every top-level model deriving `Deserialize` is walked or left out with a reason (the
+  explorer's blind spots are listed in `report/names.rs`; it is behind the internal
+  `__report-names` feature that only the API crates' dev-dependencies turn on).
+  `scripts/report-vocab.py` rebuilds them from the specs, Go's `json` tags and the crates.
+- Limits, written down: integers past 64 bits are read as `number`; a body over 256 KiB
+  is reported without its shape; a model with `flatten` or an internally tagged enum shows
+  `?` keys where the probe cannot see names; a missing required field has no found type,
+  so its report is warned about but not sent.
 
 ### Security rules
 
@@ -1016,7 +1080,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   The relay's HTTP API (#56, `relay/api/`), its wire behaviour matched with
   go-monobank-sdk #231: `relay_api(RelayApi)` on the builder (the ingress URL, an
   optional admin secret of at least 32 characters not in the key form, kept only as its
-  SHA-256; `account_token_check(client)` with `account_client_id` or a bank source;
+  SHA-256; `account_token_check(client)` with `account_client_id` or a bank source,
+  where a value that cannot be a monobank token (over 128 bytes, or a byte outside
+  `A-Z a-z 0-9 - _ . ~ + / =`) is refused without asking the bank, a rule shared with
+  go-monobank-sdk (2026-12-23);
   `state_file`, `trusted_proxies` as IPs or CIDR text, `max_keys`, 256 by default);
   `Relay::serve(method, path_and_query, &headers, &body, client_addr) ->
   http::Response<Bytes>`, framework-free, and with `axum` `Receiver::relay_api_router`
@@ -1153,26 +1220,52 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   none for them. Webhook URLs must be `https` (the bank calls them; no loopback
   exception). The separate `webhook::Receiver` checks the Bearer token against
   the unexpired access tokens supplied by the company's token endpoint, the
-  signed timestamp (±5 min) and HMAC-SHA256 over the four headers and raw body
-  before parsing JSON. Signed `payment.<kind>` extensions reach handlers as
-  `EventType::Unknown`. The suffix is a nonempty sequence of ASCII letters,
-  digits, hyphens or underscores to keep the signed field boundaries unambiguous.
+  HMAC-SHA256 over the four headers and raw body, then the signed timestamp
+  (±5 min), before parsing JSON. corp-api retries only timeouts and connection
+  errors, 3xx, 408, 429 and 5xx, so the answers follow the maintainer's decisions of
+  2026-12-23 (#177, agreed for both SDKs with go-monobank-sdk, whose handler checks in
+  the same order): `active_tokens` returns `impl ActiveTokens` (`Option<Secret>`,
+  `Vec<Secret>`, `[Secret; N]` or a `Result` of them), and a failed lookup or no
+  token that is not blank is 503 (`WebhookError::TokensUnavailable`), while an
+  unknown token with a nonempty list stays 401; tokens are compared as SHA-256
+  digests. A valid MAC outside the window is 503 (`OutsideWindow`, with how far the
+  clock is off); a bad MAC is 401 whatever the time. `X-Bank-Signature-Version`
+  missing or not made of letters, digits, `.`, `_`, `-` is 401; any version but `1` is
+  503 (`UnsupportedVersion`, logged at `error`), checked after the token and before
+  the other headers. Several signing secrets (`ReceiverBuilder::add_signing_secret`)
+  are all tried, for rotation while `save_webhook` replaces the secret. `Content-Type`
+  refuses nothing (a `debug` line). In `into_router`, a body that does not arrive
+  whole is 408 (`IncompleteBody`), not axum's 400. Every failure of `handle`,
+  `receive` and the router (axum's 413, the 408 and a panic outside the handler
+  included) is logged by variant and status at `WebhookError::log_level` and goes to
+  `on_rejected`, as in acquiring (#145). Docs say the bank waits 15 s and does not
+  follow redirects. A signed `payment.<kind>` the spec does not list (the suffix a
+  nonempty sequence of ASCII letters, digits, hyphens or underscores, to keep the
+  signed field boundaries unambiguous) is `WebhookEvent::Unparsed` whatever the body,
+  with an `unknown-value` report (reason `X-Bank-Event-Type: a value the SDK does not
+  know (class other, length N)`, N at most 64, never the value); other malformed
+  types are 401.
   Payment amounts retain their decimal digits and `currencyCode` is kept as sent.
   `version` is not read (the spec says to ignore unknown fields of later compatible
   versions). A signed body the SDK cannot read (a field of another JSON type, a
   missing field, an empty id, not JSON) is answered 200 and handed over as
   `WebhookEvent::Unparsed` with the body, a reason and a report
-  (`where=webhook:business`), as in every receiver (#109/#130): corp-api retries
-  only timeouts and connection errors, 3xx, 408, 429 and 5xx, so a 400 would lose
-  the event. Every refusal
-  (401 for the token, the signature or a clock more than 300 s off; 400 for the
-  content type) is final for the same reason. Retries may change both UUIDs. The
+  (`where=webhook:business`), as in every receiver (#109/#130). The reasons and what
+  is refused are go-monobank-sdk's, held by its fixtures; the four cases the two read
+  differently were settled on 2026-12-23 (the maintainer may overrule): an amount
+  written as a string must be a JSON number by RFC 8259 (`"007"` is refused, as in
+  Go); a time `-0` is the integer 0 (read, as in Go); a string with a lone surrogate
+  escape names its field (`expected a string, got a string that is not valid
+  Unicode`, as in Go); a field nested deeper than any reader goes is named with the
+  JSON type that came (`an array`), where Go says `a value of another kind` past
+  10 000 levels (Go should follow). Retries may change both UUIDs. The
   claim key is `payment.id|status|reverse|X-Bank-Event-Type` (escape `%` and `|` in
   each part; the maintainer, 2026-12-23), so a final status after `PENDING`, a
   reversal with the same id and status and the incoming leg of a transfer between
   the company's own accounts are each delivered; an unparsed body's key is
   `body|<X-Bank-Event-Type>|<hex SHA-256>`, so the two legs of a transfer with
-  byte-identical unreadable bodies both get through. The optional axum router serves POST at the hook URL.
+  byte-identical unreadable bodies both get through. Both keys are Go's. The optional
+  axum router serves POST at the hook URL.
   Verified against the 1.0.2 spec and HMAC vector only, pending a live check.
 - **acquiring**: invoices, holds, QR, wallet/tokens, subscriptions, monopay keys, split,
   T2P, POS, statement, receipts. `poll_invoice` (the only way to see `expired`), basket
@@ -1597,9 +1690,21 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
 - `mono.ishawyha.dev` (maintainer, 2026-12-17) is a second custom domain of the same
   Worker: every request there, whatever the method, gets a 301 to the same path and query on
   `monobank.ishawyha.dev`, so nothing is served twice.
+- `POST /report/v1` (`edge/src/report.js`, #127) takes the SDKs' reports of
+  undocumented behaviour: every part checked against the closed vocabulary (400
+  otherwise), the signature computed by the Worker, KV entries keyed `repo|signature`
+  (no IP or other identifier stored; a per-sender limit in memory), one issue per
+  signature opened with a fine-grained token (Issues: write on the two repositories
+  only, a Worker secret), labels `undocumented behaviour` and `autoreport`, title and body
+  written from the checked parts; repeats rewrite a counter in the body (at most once an
+  hour, never a comment); at most 5 new issues a day, the rest (and those GitHub failed)
+  opened by an hourly cron.
+  KV is eventually consistent: two first reports of one signature in the same second could
+  open two issues, accepted at this volume. Without the token or the KV binding it answers
+  503.
 - The maintainer deploys the Worker by hand from `edge/` with wrangler. CI runs only its
   tests (`.github/workflows/edge.yml`); no Cloudflare token or other secret is in either
-  repository. Deploy, the Go switch and rollback: `edge/README.md`.
+  repository (the report endpoint's GitHub token lives only in the Worker's secrets). Deploy, the Go switch and rollback: `edge/README.md`.
 
 ### Search and link previews
 
