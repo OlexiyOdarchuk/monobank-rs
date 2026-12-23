@@ -40,7 +40,7 @@ change with their content, so not a year; the rest of the hub is revalidated on 
 | Path | What it is |
 |---|---|
 | `src/worker.js` | The Worker. Plain JavaScript, no build step, no dependencies. |
-| `src/report.js` | `POST /report/v1` and the daily cron that opens reports which waited for the cap. |
+| `src/report.js` | `POST /report/v1` and the hourly cron that opens the reports which waited. |
 | `report/where.json`, `report/fields.json` | The closed vocabulary shared with go-monobank-sdk: every `where` (endpoint or webhook kind) and every JSON name a report may hold. monobank-core's tests check its own copy (`crates/monobank-core/src/report/vocabulary.json`) against them; `scripts/report-vocab.py` rebuilds all three after a spec change. |
 | `wrangler.toml` | Name, custom domain, static assets (`hub/`), and the variables below. |
 | `hub/` | The hub: two HTML pages, a 404 page, one CSS file, `theme.js` (the theme, applied before the first paint) and `hub.js` (the theme button and the copy buttons), the courier icons (`*-bare-light.svg`, `*-bare-dark.svg`, copies from `assets/brand`), the fonts in `hub/fonts/` with their licence texts (copies from `assets/fonts`), link previews. |
@@ -106,7 +106,9 @@ report holds names and JSON types only. The Worker:
 - on a repeat, rewrites the issue's body with the counter and the versions, at most once
   an hour per issue, and never comments;
 - opens at most 5 new issues a day across both repositories; a report over the cap waits
-  in KV and the cron (`[triggers]` in `wrangler.toml`, 00:05 UTC) opens it the next day.
+  in KV and the hourly cron (`[triggers]` in `wrangler.toml`) opens it on the next UTC
+  day. A report GitHub refused or did not answer waits the same way and is tried again
+  each hour.
 
 Without the token or the KV binding the endpoint answers 503 and keeps nothing, so a deploy
 before these steps is safe.

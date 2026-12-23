@@ -116,7 +116,8 @@ export default {
     return secure(response);
   },
 
-  // The daily cron (wrangler.toml): opens the reports that waited for the cap of new issues.
+  // The hourly cron (wrangler.toml): opens the reports that waited, for the cap of new
+  // issues or because GitHub failed.
   async scheduled(controller, env, ctx) {
     ctx.waitUntil(openPending(env ?? {}));
   },

@@ -1,4 +1,14 @@
-"""Rebuild the shared v1 report vocabulary after a spec or SDK change."""
+"""Rebuild the shared v1 report vocabulary after a spec or SDK change (#127).
+
+Writes edge/report/where.json, edge/report/fields.json and
+crates/monobank-core/src/report/vocabulary.json from monobank's specs (run
+scripts/spec-drift.py first), go-monobank-sdk's `json` tags and this workspace's
+serde renames and doc aliases. Needs PyYAML.
+
+    python3 scripts/report-vocab.py ../go-monobank-sdk
+
+Review the diff: a name added here becomes one the Worker accepts in a report.
+"""
 import json
 import re
 import sys

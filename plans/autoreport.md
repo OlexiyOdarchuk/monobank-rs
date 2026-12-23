@@ -46,7 +46,8 @@ of `UnparsedEvent::report`) stays as it is: Go also keeps the released form of i
   content types, query names, OS and arch names, enum classes. `vocabulary.json` (the
   routes with their client and documented statuses, and the field names) is the crate's
   copy of `edge/report/`: a crate on crates.io cannot read files outside itself. A test
-  checks the two agree, and another that every route the API crates send is in it.
+  checks the two agree, and another that every endpoint the API crates document (doc
+  alias next to its method and path) is in it.
 - `class`: `enum_class` and the rule for showing a value in the local link, exactly the
   rules of the 2026-12-18 comment.
 - `probe`: a deserializer over a tree of the body (integers and numbers told apart by
@@ -72,7 +73,9 @@ of `UnparsedEvent::report`) stays as it is: Go also keeps the released form of i
 - `send` (only with `autoreport`): a POST of the payload, `Content-Type:
   application/json`, 5 s timeout, on `tokio::spawn` when a runtime is running, else on
   a short-lived thread with its own current-thread runtime. A failure is a `debug` log
-  and nothing else. Never from a version with a pre-release tag.
+  and nothing else. Never from a version with a pre-release tag, nor from `0.0.0`, the
+  workspace's version between releases (a build from git, as Go's `(devel)`), so this
+  repository's own tests never send.
 
 **How a surprise is noticed.** The fast path does not change: `Transport::execute` still
 decodes with `serde_json::from_slice`. `string_enum!`'s `Deserialize` sets a
@@ -93,7 +96,9 @@ uses native names: `base-url`, `insecure-base-url`, `rate-limiter`, `retry`,
 **Webhooks.** `webhook:statement` (the personal receiver), `webhook:acquiring` and
 `webhook:installment`. `request` and `status` are `null`; `webhook` is
 `{"signature":"valid","answer":200|400|500}`. Only signed bodies are reported. The
-personal receiver's existing warn for an unseen `Unparsed` event becomes this report.
+personal receiver keeps its existing lines for `Unparsed` (the event passed on, and the
+handler that ignored it): they are about the app's handling, the report is about the
+bank's format.
 
 ## Worker side (`edge/`, `POST /report/v1`)
 
@@ -110,9 +115,9 @@ personal receiver's existing warn for an unseen `Unparsed` event becomes this re
    and `autoreport`, title `Undocumented behaviour: <kind> <where> (<path>)`, body from
    validated fields only (the form's sections, the counter, the versions, the
    signature). At most 5 new issues a day over both repos (KV key `day|<UTC day>`);
-   past that the entry waits in KV and a cron trigger opens it on a later day.
-5. Known signature: count it; update the issue body at most once an hour per issue (the
-   cron trigger flushes a count that is waiting). Never a comment.
+   past that the entry waits in KV and an hourly cron trigger opens it on the next UTC day.
+5. Known signature: count it; update the issue body at most once an hour per issue (a
+   count within the hour is written with the next update). Never a comment.
 6. No IP or other identifier is stored; the payload has none.
 
 **Failure modes.**
@@ -122,7 +127,7 @@ personal receiver's existing warn for an unseen `Unparsed` event becomes this re
 | The Worker is down or slow | The SDK's send times out after 5 s, logs at `debug`; the app is not affected. The warn was already logged. |
 | KV write fails (quota, outage) | 503; nothing half-written matters, because the next report of the signature tries again. The SDK does not retry within the process. |
 | GitHub 5xx, timeout or rate limit | The entry stays in KV as pending (no issue number); the cron trigger tries again each hour. |
-| GitHub 4xx (token revoked, label missing) | Same as above, plus a log line in the Worker; the maintainer sees no new issues and checks the token. |
+| GitHub 4xx (token revoked) | Same as above; the maintainer sees no new issues and checks the token. |
 | KV is eventually consistent | Two first reports of one signature in different places within a minute can open two issues, and the daily cap can be passed by one or two. Accepted: the maintainer closes the duplicate. |
 | Secrets or KV binding missing | `POST /report/v1` answers 503; the rest of the Worker is unchanged. |
 

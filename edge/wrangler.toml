@@ -40,6 +40,7 @@ GO_UPSTREAM = "https://olexiyodarchuk.github.io/go-monobank-sdk/"
 # binding = "REPORTS"
 # id = "<the id `wrangler kv namespace create monobank-reports` prints>"
 
-# Opens the reports that waited for the cap of 5 new issues a day, just after midnight UTC.
+# Every hour: opens the reports that waited, for the cap of 5 new issues a day (they open
+# on the next UTC day) or because GitHub failed.
 [triggers]
-crons = ["5 0 * * *"]
+crons = ["5 * * * *"]

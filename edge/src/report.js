@@ -9,7 +9,8 @@
 // the labels "undocumented behaviour" and "autoreport". A later report of the same
 // signature counts: the issue's body is rewritten with the counter and the SDK versions, at
 // most once an hour per issue, and no comment is added. At most 5 new issues a day across
-// both repositories; a report over the cap waits in KV and the daily cron opens it.
+// both repositories; a report over the cap, or one GitHub failed, waits in KV and the hourly
+// cron opens it.
 //
 // Stored (KV binding REPORTS): per `repo|signature`, the checked report, the counter, the
 // versions, the issue number and the days; per UTC day, the count of issues opened. No IP

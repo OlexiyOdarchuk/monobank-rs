@@ -1570,7 +1570,8 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   signature opened with a fine-grained token (Issues: write on the two repositories
   only, a Worker secret), labels `undocumented behaviour` and `autoreport`, title and body
   written from the checked parts; repeats rewrite a counter in the body (at most once an
-  hour, never a comment); at most 5 new issues a day, the rest opened by a daily cron.
+  hour, never a comment); at most 5 new issues a day, the rest (and those GitHub failed)
+  opened by an hourly cron.
   KV is eventually consistent: two first reports of one signature in the same second could
   open two issues, accepted at this volume. Without the token or the KV binding it answers
   503.
