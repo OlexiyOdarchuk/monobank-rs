@@ -1,0 +1,471 @@
+//! The closed vocabulary of a report: every string a payload holds comes from here, from
+//! the JSON names of the SDK's models (checked against `vocabulary.json`), or from the
+//! build (version, platform, day). The lists are shared with go-monobank-sdk
+//! (`internal/undoc/vocab.go`) and the report Worker (`edge/report/`); where Rust has
+//! names of its own (options, platform), both sets are in the Worker's list.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+
+/// What kind of undocumented behaviour a report describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A value of a string enum the SDK does not know.
+    UnknownValue,
+    /// A body that does not decode into the SDK's model.
+    Unparsed,
+    /// A status, or an error body, the spec does not list.
+    UnexpectedStatus,
+    /// A key the SDK's model does not read.
+    NewField,
+}
+
+impl Kind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::UnknownValue => "unknown-value",
+            Self::Unparsed => "unparsed",
+            Self::UnexpectedStatus => "unexpected-status",
+            Self::NewField => "new-field",
+        }
+    }
+}
+
+/// What the SDK did with the behaviour. The names are the shared ones, Go's handler
+/// names included (`OnUnparsed` is the personal receiver's `WebhookEvent::Unparsed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum Action {
+    /// The value was kept as `Unknown`, or the new key was skipped.
+    DecodedAsUnknown,
+    /// The call returned `Error::Decode`.
+    ReturnedDecodeError,
+    /// The call returned `Error::Api`.
+    ReturnedApiError,
+    /// The receiver answered 200 and passed the event to the handler as `Unparsed`.
+    Answered200ToOnUnparsed,
+    /// The receiver answered 200 and passed the event to the handler as `Unknown`.
+    Answered200ToOnUnknownType,
+    /// The receiver answered 400.
+    Answered400,
+    /// The receiver answered 500.
+    Answered500,
+}
+
+impl Action {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::DecodedAsUnknown => "decoded-as-unknown",
+            Self::ReturnedDecodeError => "returned-decode-error",
+            Self::ReturnedApiError => "returned-api-error",
+            Self::Answered200ToOnUnparsed => "answered-200-to-OnUnparsed",
+            Self::Answered200ToOnUnknownType => "answered-200-to-OnUnknownType",
+            Self::Answered400 => "answered-400",
+            Self::Answered500 => "answered-500",
+        }
+    }
+
+    /// The action as the reason sentence says it (Go's `actionText`).
+    pub(crate) fn text(self) -> &'static str {
+        match self {
+            Self::DecodedAsUnknown => "decoded as unknown",
+            Self::ReturnedDecodeError => "returned a decode error",
+            Self::ReturnedApiError => "returned an API error",
+            Self::Answered200ToOnUnparsed => "answered 200 and passed the event to OnUnparsed",
+            Self::Answered200ToOnUnknownType => {
+                "answered 200 and passed the event to OnUnknownType"
+            }
+            Self::Answered400 => "answered 400",
+            Self::Answered500 => "answered 500",
+        }
+    }
+
+    /// The answer a webhook action implies, if it implies one.
+    #[cfg_attr(
+        not(feature = "autoreport"),
+        allow(dead_code, reason = "for the sender's check")
+    )]
+    pub(crate) fn answer(self) -> Option<u16> {
+        match self {
+            Self::Answered200ToOnUnparsed | Self::Answered200ToOnUnknownType => Some(200),
+            Self::Answered400 => Some(400),
+            Self::Answered500 => Some(500),
+            _ => None,
+        }
+    }
+
+    /// Whether `kind` may come with this action (Go's `kindActions`).
+    #[cfg_attr(
+        not(feature = "autoreport"),
+        allow(dead_code, reason = "for the sender's check")
+    )]
+    pub(crate) fn fits(self, kind: Kind) -> bool {
+        match kind {
+            Kind::UnknownValue => {
+                matches!(
+                    self,
+                    Self::DecodedAsUnknown | Self::Answered200ToOnUnknownType
+                )
+            }
+            Kind::Unparsed => matches!(
+                self,
+                Self::ReturnedDecodeError
+                    | Self::Answered200ToOnUnparsed
+                    | Self::Answered400
+                    | Self::Answered500
+            ),
+            Kind::UnexpectedStatus => self == Self::ReturnedApiError,
+            Kind::NewField => self == Self::DecodedAsUnknown,
+        }
+    }
+
+    #[cfg_attr(
+        not(feature = "autoreport"),
+        allow(dead_code, reason = "for the sender's check")
+    )]
+    pub(crate) fn webhook_only(self) -> bool {
+        self.answer().is_some()
+    }
+
+    #[cfg_attr(
+        not(feature = "autoreport"),
+        allow(dead_code, reason = "for the sender's check")
+    )]
+    pub(crate) fn response_only(self) -> bool {
+        matches!(self, Self::ReturnedDecodeError | Self::ReturnedApiError)
+    }
+}
+
+/// A set of JSON types. An expected or a received type is one type; a shape may merge
+/// several into a union, written in the order the names sort (`integer|string`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) struct JsonType(u8);
+
+impl JsonType {
+    pub(crate) const NONE: Self = Self(0);
+    pub(crate) const ARRAY: Self = Self(1);
+    pub(crate) const BOOLEAN: Self = Self(1 << 1);
+    pub(crate) const INTEGER: Self = Self(1 << 2);
+    pub(crate) const NULL: Self = Self(1 << 3);
+    pub(crate) const NUMBER: Self = Self(1 << 4);
+    pub(crate) const OBJECT: Self = Self(1 << 5);
+    pub(crate) const STRING: Self = Self(1 << 6);
+
+    /// The one place the type names are spelled, in the order of the bits.
+    pub(crate) const NAMES: [&'static str; 7] = [
+        "array", "boolean", "integer", "null", "number", "object", "string",
+    ];
+
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub(crate) fn is_none(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Exactly one type.
+    pub(crate) fn single(self) -> bool {
+        self.0 != 0 && self.0 & (self.0 - 1) == 0 && self.0 < 1 << Self::NAMES.len()
+    }
+
+    /// The names joined by `|`, or `""` for none.
+    pub(crate) fn name(self) -> String {
+        let mut out = String::new();
+        for (bit, name) in Self::NAMES.iter().enumerate() {
+            if self.0 & (1 << bit) != 0 {
+                if !out.is_empty() {
+                    out.push('|');
+                }
+                out.push_str(name);
+            }
+        }
+        out
+    }
+
+    /// The type with its article, for the reason sentence (Go's `article`).
+    pub(crate) fn article(self) -> String {
+        match self {
+            Self::ARRAY | Self::INTEGER | Self::OBJECT => format!("an {}", self.name()),
+            Self::NULL => "null".to_owned(),
+            Self::BOOLEAN => "a boolean".to_owned(),
+            t if t.single() => format!("a {}", t.name()),
+            _ => "a value of another kind".to_owned(),
+        }
+    }
+}
+
+/// The kinds of webhook. Personal and corporate statement webhooks share one: the
+/// receiver cannot tell them apart.
+#[cfg_attr(
+    not(feature = "autoreport"),
+    allow(dead_code, reason = "for the sender's check")
+)]
+pub(crate) const WEBHOOKS: [&str; 4] = [
+    "webhook:statement",
+    "webhook:acquiring",
+    "webhook:installment",
+    "webhook:business",
+];
+
+/// The `where` of a request whose route is not in the vocabulary. Its report gives the
+/// warn and the link, and is never sent.
+pub(crate) const UNLISTED: &str = "endpoint:unlisted";
+
+/// The response headers a report names; others are only counted.
+pub(crate) const HEADER_NAMES: [&str; 7] = [
+    "Content-Length",
+    "Content-Type",
+    "Date",
+    "Retry-After",
+    "Server",
+    "Trace-Id",
+    "X-Request-Id",
+];
+
+/// The rate limit headers corp-api sends start with this (lowercase, as `http` keeps
+/// names). A report says whether there were any, not which.
+pub(crate) const RATE_LIMIT_PREFIX: &str = "x-rate-limit-";
+
+/// The media types a report names; any other is [`OTHER_CONTENT_TYPE`].
+pub(crate) const CONTENT_TYPES: [&str; 8] = [
+    "application/json",
+    "application/octet-stream",
+    "application/pdf",
+    "application/xml",
+    "text/csv",
+    "text/html",
+    "text/plain",
+    "text/xml",
+];
+
+pub(crate) const OTHER_CONTENT_TYPE: &str = "other";
+
+/// The query parameters the SDKs' clients set: Go's list and the two only Rust sets
+/// (`requestId`, `withBalance`). A report names a parameter only when it is here.
+pub(crate) const QUERY_NAMES: [&str; 28] = [
+    "bookingStatus",
+    "cancelRef",
+    "cardToken",
+    "code",
+    "dateFrom",
+    "dateTo",
+    "direction",
+    "email",
+    "externalPaymentId",
+    "externalReference",
+    "from",
+    "id",
+    "identification",
+    "invoiceId",
+    "limit",
+    "offset",
+    "page",
+    "pageId",
+    "period",
+    "qrId",
+    "query",
+    "requestId",
+    "splitReceiverId",
+    "status",
+    "subscriptionId",
+    "to",
+    "walletId",
+    "withBalance",
+];
+
+/// The client options a Rust report may name, by their own names (the Worker's list
+/// also has Go's).
+pub(crate) const OPTION_NAMES: [&str; 10] = [
+    "base-url",
+    "client-identity",
+    "connect-timeout",
+    "http-client",
+    "insecure-base-url",
+    "proxy",
+    "rate-limiter",
+    "retry",
+    "root-certificate",
+    "timeout",
+];
+
+/// The values of `std::env::consts::OS` a report may give; any other build sends
+/// nothing.
+#[cfg_attr(
+    not(feature = "autoreport"),
+    allow(dead_code, reason = "for the sender's check")
+)]
+pub(crate) const KNOWN_OS: [&str; 16] = [
+    "aix",
+    "android",
+    "dragonfly",
+    "freebsd",
+    "fuchsia",
+    "haiku",
+    "illumos",
+    "ios",
+    "linux",
+    "macos",
+    "netbsd",
+    "openbsd",
+    "redox",
+    "solaris",
+    "wasi",
+    "windows",
+];
+
+/// The values of `std::env::consts::ARCH` a report may give.
+#[cfg_attr(
+    not(feature = "autoreport"),
+    allow(dead_code, reason = "for the sender's check")
+)]
+pub(crate) const KNOWN_ARCH: [&str; 16] = [
+    "aarch64",
+    "arm",
+    "loongarch64",
+    "mips",
+    "mips64",
+    "powerpc",
+    "powerpc64",
+    "riscv32",
+    "riscv64",
+    "s390x",
+    "sparc",
+    "sparc64",
+    "wasm32",
+    "wasm64",
+    "x86",
+    "x86_64",
+];
+
+/// The statuses a webhook answer may have in a report.
+#[cfg_attr(
+    not(feature = "autoreport"),
+    allow(dead_code, reason = "for the sender's check")
+)]
+pub(crate) const WEBHOOK_ANSWERS: [u16; 3] = [200, 400, 500];
+
+/// The crate's copy of `edge/report/`: the routes (method and path template of the
+/// spec) with the crate that sends them and the statuses the spec documents, and the
+/// JSON names of both SDKs' models. `scripts/report-vocab.py` writes both copies; a
+/// test checks they agree.
+const VOCABULARY: &str = include_str!("vocabulary.json");
+
+/// A route of the vocabulary.
+#[derive(Debug, serde::Deserialize)]
+pub(crate) struct Route {
+    /// The crate whose client sends it (`personal`, `acquiring`, ...).
+    pub(crate) client: String,
+    /// The statuses the spec documents; empty when no spec covers the route.
+    pub(crate) statuses: Vec<u16>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Vocabulary {
+    #[cfg_attr(
+        not(feature = "autoreport"),
+        allow(dead_code, reason = "for the sender's check")
+    )]
+    fields: HashSet<String>,
+    routes: HashMap<String, Route>,
+}
+
+fn vocabulary() -> Option<&'static Vocabulary> {
+    static PARSED: OnceLock<Option<Vocabulary>> = OnceLock::new();
+    // A file the crate ships and a test reads: it parses. Should it not, nothing is
+    // listed, so nothing is sent.
+    PARSED
+        .get_or_init(|| serde_json::from_str(VOCABULARY).ok())
+        .as_ref()
+}
+
+/// The route `where` (`GET /personal/client-info`), if the vocabulary has it.
+pub(crate) fn route(place: &str) -> Option<&'static Route> {
+    vocabulary()?.routes.get(place)
+}
+
+/// Whether `name` is a JSON name of the SDKs' models.
+#[cfg_attr(
+    not(feature = "autoreport"),
+    allow(dead_code, reason = "for the sender's check")
+)]
+pub(crate) fn is_field(name: &str) -> bool {
+    vocabulary().is_some_and(|v| v.fields.contains(name))
+}
+
+/// Whether `place` may be the `where` of a sent report.
+#[cfg_attr(
+    not(feature = "autoreport"),
+    allow(dead_code, reason = "for the sender's check")
+)]
+pub(crate) fn is_where(place: &str) -> bool {
+    WEBHOOKS.contains(&place) || route(place).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn type_names_and_unions() {
+        assert_eq!(JsonType::STRING.name(), "string");
+        assert_eq!(JsonType::BOOLEAN.name(), "boolean");
+        assert_eq!(
+            JsonType::STRING.union(JsonType::INTEGER).name(),
+            "integer|string"
+        );
+        assert_eq!(JsonType::STRING.union(JsonType::NULL).name(), "null|string");
+        assert_eq!(JsonType::NONE.name(), "");
+        assert!(JsonType::OBJECT.single());
+        assert!(!JsonType::NONE.single());
+        assert!(!JsonType::STRING.union(JsonType::NULL).single());
+        assert_eq!(JsonType::INTEGER.article(), "an integer");
+        assert_eq!(JsonType::STRING.article(), "a string");
+        assert_eq!(JsonType::NULL.article(), "null");
+        assert_eq!(JsonType::BOOLEAN.article(), "a boolean");
+        assert_eq!(JsonType::NONE.article(), "a value of another kind");
+    }
+
+    #[test]
+    fn the_lists_are_sorted_and_the_vocabulary_parses() {
+        for list in [
+            &HEADER_NAMES[..],
+            &CONTENT_TYPES,
+            &QUERY_NAMES,
+            &OPTION_NAMES,
+            &KNOWN_OS,
+            &KNOWN_ARCH,
+        ] {
+            assert!(list.is_sorted(), "{list:?}");
+        }
+        assert!(vocabulary().is_some());
+        assert_eq!(
+            route("GET /personal/client-info").map(|r| r.client.as_str()),
+            Some("personal")
+        );
+        assert!(is_field("statementItem"));
+        assert!(!is_field("?"));
+        assert!(is_where("webhook:statement"));
+        assert!(!is_where(UNLISTED));
+        assert!(OPTION_NAMES.contains(&"retry"));
+    }
+
+    #[test]
+    fn the_crate_copy_matches_the_worker_lists() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../edge/report/");
+        let read = |name: &str| std::fs::read_to_string(format!("{root}{name}")).unwrap();
+        let vocabulary: serde_json::Value = serde_json::from_str(VOCABULARY).unwrap();
+        let fields: serde_json::Value = serde_json::from_str(&read("fields.json")).unwrap();
+        assert_eq!(vocabulary["fields"], fields);
+        let mut places: Vec<String> = vocabulary["routes"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .chain(WEBHOOKS.iter().map(|w| (*w).to_owned()))
+            .collect();
+        places.sort();
+        let listed: Vec<String> = serde_json::from_str(&read("where.json")).unwrap();
+        assert_eq!(places, listed);
+    }
+}

@@ -1,0 +1,135 @@
+//! A body read into a tree of its own, so the probe can walk it as often as it needs and
+//! tell an integer from a number, as Go does: a number with a fraction or an exponent is
+//! a `number`, one without is an `integer`.
+//!
+//! An integer past the 64-bit range is read as a number by `serde_json` (without its
+//! `arbitrary_precision` feature, which would change the whole tree's numbers); Go calls
+//! it an integer. Such a value is far outside what the bank sends.
+
+use std::fmt;
+
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+
+use super::vocab::JsonType;
+
+/// One JSON value. Strings are kept because the model's own `Deserialize` reads them
+/// (an enum, a date); the tree lives only while the report is made.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Node {
+    Null,
+    Bool(bool),
+    Unsigned(u64),
+    Signed(i64),
+    Number(f64),
+    Str(String),
+    Array(Vec<Node>),
+    Object(Vec<(String, Node)>),
+}
+
+impl Node {
+    /// The tree of `body`, or `None` when it is not JSON. An empty body is `null`, as
+    /// the transport decodes it.
+    pub(crate) fn read(body: &[u8]) -> Option<Self> {
+        let body = body.trim_ascii();
+        if body.is_empty() {
+            return Some(Self::Null);
+        }
+        serde_json::from_slice(body).ok()
+    }
+
+    pub(crate) fn json_type(&self) -> JsonType {
+        match self {
+            Self::Null => JsonType::NULL,
+            Self::Bool(_) => JsonType::BOOLEAN,
+            Self::Unsigned(_) | Self::Signed(_) => JsonType::INTEGER,
+            Self::Number(_) => JsonType::NUMBER,
+            Self::Str(_) => JsonType::STRING,
+            Self::Array(_) => JsonType::ARRAY,
+            Self::Object(_) => JsonType::OBJECT,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Node {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(NodeVisitor)
+    }
+}
+
+struct NodeVisitor;
+
+impl<'de> Visitor<'de> for NodeVisitor {
+    type Value = Node;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JSON")
+    }
+
+    fn visit_unit<E>(self) -> Result<Node, E> {
+        Ok(Node::Null)
+    }
+
+    fn visit_bool<E>(self, v: bool) -> Result<Node, E> {
+        Ok(Node::Bool(v))
+    }
+
+    fn visit_u64<E>(self, v: u64) -> Result<Node, E> {
+        Ok(Node::Unsigned(v))
+    }
+
+    fn visit_i64<E>(self, v: i64) -> Result<Node, E> {
+        Ok(Node::Signed(v))
+    }
+
+    fn visit_f64<E>(self, v: f64) -> Result<Node, E> {
+        Ok(Node::Number(v))
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Node, E> {
+        Ok(Node::Str(v.to_owned()))
+    }
+
+    fn visit_string<E>(self, v: String) -> Result<Node, E> {
+        Ok(Node::Str(v))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Node, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element()? {
+            items.push(item);
+        }
+        Ok(Node::Array(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Node, A::Error> {
+        let mut entries = Vec::new();
+        while let Some((key, value)) = map.next_entry::<String, Node>()? {
+            entries.push((key, value));
+        }
+        Ok(Node::Object(entries))
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<Node, E> {
+        Ok(Node::Null)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integers_and_numbers_are_told_apart() {
+        let node = Node::read(br#"[1, -1, 1.0, 1e2, "1", null, true, {"a": []}]"#).unwrap();
+        let Node::Array(items) = node else { panic!() };
+        let types: Vec<String> = items.iter().map(|n| n.json_type().name()).collect();
+        assert_eq!(
+            types,
+            [
+                "integer", "integer", "number", "number", "string", "null", "boolean", "object"
+            ]
+        );
+        assert_eq!(Node::read(b"  "), Some(Node::Null));
+        assert_eq!(Node::read(b"<html>"), None);
+    }
+}

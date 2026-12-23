@@ -19,6 +19,9 @@ rustls = ["reqwest/rustls", "dep:zeroize"]
 native-tls = ["reqwest/native-tls"]
 # `WebhookError` implements `axum::response::IntoResponse`.
 axum = ["dep:axum"]
+# Sends reports of undocumented API behaviour to the SDK's report server (names and JSON
+# types only, no values; see the README). Off by default: turning it on is the consent.
+autoreport = ["tokio/rt"]
 # `configure_reqwest_0_13` on the client builders: adjust the reqwest 0.13 client.
 # Without it no reqwest type is public; a later reqwest gets a feature of its own.
 reqwest-0_13 = []
@@ -29,6 +32,8 @@ tokio = { workspace = true, features = ["time", "sync"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 jiff = { workspace = true }
+# The signature of a report of undocumented behaviour.
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 bytes = { workspace = true }
 url = { workspace = true }

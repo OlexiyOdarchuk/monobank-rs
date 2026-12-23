@@ -1,0 +1,639 @@
+//! Rust against go-monobank-sdk's golden snapshots (`testdata/undocumented/snapshots/`
+//! of go-monobank-sdk #233, copied unchanged into `tests/fixtures/reports/`). The inputs
+//! are the ones of Go's `report_test.go`: the same bodies full of personal data, the
+//! same models (here as Rust types), the same headers. The expected payload, signature,
+//! title, reason and link shape are Go's, never this code's own output.
+
+use std::collections::{BTreeMap, HashMap};
+
+use http::{HeaderMap, HeaderName, HeaderValue};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::payload::{Behaviour, Env, Place, Seen, What};
+use super::probe::{Findings, Mismatch, probe};
+use super::shape::{self, Shape};
+use super::tree::Node;
+use super::vocab::{Action, JsonType};
+
+const GOLDENS: [(&str, &str); 4] = [
+    (
+        "unknown-value",
+        include_str!("../../tests/fixtures/reports/unknown-value.json"),
+    ),
+    (
+        "new-field",
+        include_str!("../../tests/fixtures/reports/new-field.json"),
+    ),
+    (
+        "unparsed",
+        include_str!("../../tests/fixtures/reports/unparsed.json"),
+    ),
+    (
+        "unexpected-status",
+        include_str!("../../tests/fixtures/reports/unexpected-status.json"),
+    ),
+];
+
+crate::string_enum! {
+    /// Go's test `accountType`.
+    pub enum AccountType {
+        /// Black.
+        Black = "black",
+        /// White.
+        White = "white",
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code, reason = "only decoded")]
+struct Account {
+    id: String,
+    #[serde(rename = "type")]
+    kind: AccountType,
+    balance: i64,
+    currency_code: i64,
+    iban: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code, reason = "only decoded")]
+struct ClientInfo {
+    client_id: String,
+    name: String,
+    accounts: Vec<Account>,
+}
+
+/// Go's string fields take `null` and may be missing; Rust's say so.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code, reason = "only decoded")]
+struct StatementItem {
+    id: String,
+    time: i64,
+    amount: i64,
+    comment: Option<String>,
+    #[serde(default)]
+    counter_iban: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InvoiceRequest {
+    amount: i64,
+    ccy: i64,
+    merchant_paym_info: PaymInfo,
+    metadata: BTreeMap<String, String>,
+}
+
+#[derive(Serialize)]
+struct PaymInfo {
+    reference: String,
+    destination: String,
+}
+
+/// Go's `clientInfoBody`.
+const CLIENT_INFO_BODY: &str = concat!(
+    r#"{"clientId":"kKGVoZuHWzqVoZuH","name":"Петренко Іван","webHookUrl":"https://example.com/hook","#,
+    r#""accounts":[{"id":"acc1","type":"black","balance":987654321,"currencyCode":980,"iban":"UA213223130000026007233566001"},"#,
+    r#"{"id":"acc2","type":"newCard","balance":4567890123,"currencyCode":980,"iban":"UA213223130000026007233566001","#,
+    r#""maskedPan":["537541******1234"]}]}"#
+);
+
+const STATEMENT_BODY: &str = concat!(
+    r#"[{"id":"kKGVoZuHWzqVoZuH","time":1554466347,"amount":"-100","comment":"leak-comment-7f3a","#,
+    r#""counterIban":"UA213223130000026007233566001"},{"id":"x","time":1,"amount":5,"comment":null}]"#
+);
+
+const INVOICE_ERROR_BODY: &str = r#"{"errCode":"leak-comment-7f3a","errText":"Петренко Іван"}"#;
+
+/// The values the inputs carry; none may reach a payload, a link or a warn.
+const PRIVATE: [&str; 13] = [
+    "kKGVoZuHWzqVoZuH",
+    "Петренко",
+    "example.com",
+    "987654321",
+    "4567890123",
+    "UA213223130000026007233566001",
+    "537541",
+    "1554466347",
+    "-100",
+    "leak-comment-7f3a",
+    "IvanPetrenko",
+    "order-987654321",
+    "webHookUrl",
+];
+
+fn go_env() -> Env {
+    Env {
+        sdk: "go-monobank-sdk 2.4.0".to_owned(),
+        os: "linux",
+        arch: "amd64",
+        date: "2026-12-18".to_owned(),
+    }
+}
+
+fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+    let mut map = HeaderMap::new();
+    for (name, value) in pairs {
+        map.append(
+            HeaderName::from_static(name),
+            HeaderValue::from_static(value),
+        );
+    }
+    map
+}
+
+fn personal_headers() -> HeaderMap {
+    headers(&[
+        ("content-type", "application/json; charset=utf-8"),
+        ("date", "Thu, 18 Dec 2026 10:00:00 GMT"),
+        ("x-leak-comment-7f3a", "IvanPetrenko"),
+    ])
+}
+
+fn invoice_request() -> InvoiceRequest {
+    InvoiceRequest {
+        amount: 4200,
+        ccy: 980,
+        merchant_paym_info: PaymInfo {
+            reference: "order-987654321".to_owned(),
+            destination: "Петренко Іван".to_owned(),
+        },
+        metadata: BTreeMap::from([(
+            "IvanPetrenko".to_owned(),
+            "UA213223130000026007233566001".to_owned(),
+        )]),
+    }
+}
+
+fn read<T: serde::de::DeserializeOwned>(body: &str) -> (Findings, Shape, bool) {
+    let tree = Node::read(body.as_bytes()).unwrap();
+    let found = probe::<T>(&tree);
+    let (shape, cut) = shape::of_tree(&tree, &found.schema);
+    (found, shape, cut)
+}
+
+fn get(route: &'static str) -> Place<'static> {
+    Place::Request {
+        method: "GET",
+        route,
+    }
+}
+
+/// One report per kind, as Go's `snapshotReports` builds them.
+fn reports() -> HashMap<&'static str, Behaviour> {
+    let options = ["retry", "rate-limiter"];
+    let personal_headers = personal_headers();
+    let personal = |attempt: u32, route: &'static str| Seen {
+        place: get(route),
+        options: &options,
+        attempt,
+        query: &[],
+        request_body: None,
+        status: 200,
+        headers: &personal_headers,
+        answer: 0,
+    };
+    let mut out = HashMap::new();
+
+    let (found, body, cut) = read::<ClientInfo>(CLIENT_INFO_BODY);
+    let (path, value) = found.unknown.first().cloned().unwrap();
+    out.insert(
+        "unknown-value",
+        Behaviour::new(
+            go_env(),
+            What::UnknownValue { path, value },
+            Action::DecodedAsUnknown,
+            &personal(1, "/personal/client-info"),
+            Some(body.clone()),
+            cut,
+        ),
+    );
+    let (path, got) = found
+        .new_fields
+        .iter()
+        .find(|(path, _)| path == "accounts[].?")
+        .cloned()
+        .unwrap();
+    out.insert(
+        "new-field",
+        Behaviour::new(
+            go_env(),
+            What::NewField { path, got },
+            Action::DecodedAsUnknown,
+            &personal(1, "/personal/client-info"),
+            Some(body),
+            cut,
+        ),
+    );
+
+    let (found, body, cut) = read::<Vec<StatementItem>>(STATEMENT_BODY);
+    out.insert(
+        "unparsed",
+        Behaviour::new(
+            go_env(),
+            What::Unparsed(found.mismatch),
+            Action::ReturnedDecodeError,
+            &personal(2, "/personal/statement/{account}/{from}/{to}"),
+            Some(body),
+            cut,
+        ),
+    );
+
+    // Go's options here are `http-client` and `logger`; Rust has no `logger` option, so
+    // only `http-client` is given (options are not in the signature or the link).
+    let invoice_headers = headers(&[
+        ("content-type", "application/json"),
+        ("x-request-id", "kKGVoZuHWzqVoZuH"),
+    ]);
+    let request_body = shape::of_value(&invoice_request()).unwrap();
+    let tree = Node::read(INVOICE_ERROR_BODY.as_bytes()).unwrap();
+    let (body, cut) = shape::of_tree(&tree, &HashMap::new());
+    out.insert(
+        "unexpected-status",
+        Behaviour::new(
+            go_env(),
+            What::UnexpectedStatus(tree.json_type()),
+            Action::ReturnedApiError,
+            &Seen {
+                place: Place::Request {
+                    method: "POST",
+                    route: "/api/merchant/invoice/create",
+                },
+                options: &["http-client"],
+                attempt: 1,
+                query: &["IvanPetrenko"],
+                request_body: Some(&request_body),
+                status: 409,
+                headers: &invoice_headers,
+                answer: 0,
+            },
+            Some(body),
+            cut,
+        ),
+    );
+    out
+}
+
+fn golden(kind: &str) -> Value {
+    let (_, text) = GOLDENS.iter().find(|(k, _)| *k == kind).unwrap();
+    serde_json::from_str(text).unwrap()
+}
+
+/// The link's fields, decoded.
+fn link_fields(url: &str) -> HashMap<String, String> {
+    url::Url::parse(url)
+        .unwrap()
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect()
+}
+
+#[test]
+fn every_kind_gives_go_s_payload_and_signature() {
+    for (kind, report) in reports() {
+        let snapshot = golden(kind);
+        let mut expected = snapshot["payload"].clone();
+        if kind == "unexpected-status" {
+            expected["options"] = serde_json::json!(["http-client"]);
+        }
+        let payload: Value = serde_json::from_str(report.payload()).unwrap();
+        assert_eq!(payload, expected, "{kind}");
+        assert_eq!(
+            report.signature(),
+            snapshot["signature"].as_str().unwrap(),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn the_payload_is_compact_json_in_the_shared_field_order() {
+    let reports = reports();
+    let payload = reports["unknown-value"].payload();
+    assert!(payload.starts_with(concat!(
+        r#"{"v":1,"sdk":"go-monobank-sdk 2.4.0","platform":{"os":"linux","arch":"amd64"},"#,
+        r#""date":"2026-12-18","kind":"unknown-value","where":"GET /personal/client-info","#,
+        r#""options":["rate-limiter","retry"],"request":{"client":"personal","query":[],"#,
+        r#""body":null,"attempt":1},"webhook":null,"response":{"status":200,"#,
+        r#""contentType":"application/json","headers":["Content-Type","Date"],"#,
+        r#""otherHeaders":1,"rateLimitHeaders":false,"retryAfter":false,"body":"#
+    )));
+    assert!(payload.ends_with(concat!(
+        r#","bodyCut":false},"expected":{"enum":true,"path":"accounts[].type","type":"string"},"#,
+        r#""got":{"class":"camelCase","length":7,"type":"string"},"action":"decoded-as-unknown"}"#
+    )));
+}
+
+#[test]
+fn the_signature_is_the_hash_of_the_agreed_text() {
+    // Go's `TestSignature`.
+    use sha2::{Digest as _, Sha256};
+    let text = concat!(
+        r#"v1|unknown-value|GET /personal/client-info|{"enum":true,"path":"accounts[].type","type":"string"}|"#,
+        r#"{"class":"camelCase","length":7,"type":"string"}|decoded-as-unknown"#
+    );
+    let hex: String = Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let reports = reports();
+    assert_eq!(reports["unknown-value"].signature(), hex);
+    assert_ne!(hex, reports["new-field"].signature());
+
+    // What changes between processes and builds stays out of it.
+    let other = Env {
+        sdk: "monobank-rs 1.2.3".to_owned(),
+        os: "macos",
+        arch: "aarch64",
+        date: "2027-01-02".to_owned(),
+    };
+    let server = headers(&[("server", "x")]);
+    let (found, body, cut) =
+        read::<ClientInfo>(r#"{"accounts":[{"type":"newCard","extra":{"a":[1,2]}}]}"#);
+    let (path, value) = found.unknown.first().cloned().unwrap();
+    let report = Behaviour::new(
+        other,
+        What::UnknownValue { path, value },
+        Action::DecodedAsUnknown,
+        &Seen {
+            place: get("/personal/client-info"),
+            options: &["timeout"],
+            attempt: 3,
+            query: &[],
+            request_body: None,
+            status: 200,
+            headers: &server,
+            answer: 0,
+        },
+        Some(body),
+        cut,
+    );
+    assert_eq!(report.signature(), hex);
+}
+
+#[test]
+fn the_link_fills_the_form_as_go_s_does() {
+    for (kind, report) in reports() {
+        let snapshot = golden(kind);
+        let issue = &snapshot["issue"];
+        let url = report.issue_url();
+        let fields = link_fields(&url);
+        assert!(url.len() <= super::MAX_ISSUE_URL);
+        assert!(url.starts_with(
+            "https://github.com/OlexiyOdarchuk/monobank-rs/issues/new?template=undocumented.yml&"
+        ));
+        for name in ["template", "title", "kind", "where", "reason", "shape"] {
+            assert_eq!(fields[name], issue[name].as_str().unwrap(), "{kind} {name}");
+        }
+        assert_eq!(fields["sdk"], "go-monobank-sdk 2.4.0");
+        assert_eq!(fields["platform"], "linux amd64");
+    }
+}
+
+fn decoded(text: &str) -> String {
+    match url::Url::parse(text) {
+        Ok(url) if text.starts_with("https://") => url
+            .query_pairs()
+            .map(|(k, v)| format!("{k}={v}\n"))
+            .collect(),
+        _ => text.to_owned(),
+    }
+}
+
+#[test]
+fn no_value_reaches_a_payload_a_link_or_a_warn() {
+    for (kind, report) in reports() {
+        for text in [
+            report.payload().to_owned(),
+            report.issue_url(),
+            report.warn(false),
+        ] {
+            let text = decoded(&text);
+            for private in PRIVATE {
+                assert!(!text.contains(private), "{kind}: {private} in {text}");
+            }
+        }
+        // The local link may show the unknown value `newCard`, a plain word; the
+        // payload never does.
+        assert!(!report.payload().contains("newCard"), "{kind}");
+    }
+}
+
+#[test]
+fn the_warn_has_the_link_and_the_hint() {
+    let reports = reports();
+    let report = &reports["unknown-value"];
+    let off = report.warn(false);
+    assert!(off.contains(&report.reason()));
+    assert!(off.contains(&report.issue_url()));
+    assert!(off.contains("nothing has been sent"));
+    assert!(off.contains("Turn on the `autoreport` feature"));
+    assert!(off.contains(super::payload::README));
+    let on = report.warn(true);
+    assert!(on.contains("The `autoreport` feature is on"));
+    assert!(!on.contains("nothing has been sent"));
+}
+
+fn client_info_seen(headers: &HeaderMap) -> Seen<'_> {
+    Seen {
+        place: get("/personal/client-info"),
+        options: &[],
+        attempt: 1,
+        query: &[],
+        request_body: None,
+        status: 200,
+        headers,
+        answer: 0,
+    }
+}
+
+#[test]
+fn an_unknown_value_sends_its_class_and_length_only() {
+    let personal_headers = personal_headers();
+    let seen = client_info_seen(&personal_headers);
+    let unknown = |value: &str| {
+        Behaviour::new(
+            go_env(),
+            What::UnknownValue {
+                path: "accounts[].type".to_owned(),
+                value: value.to_owned(),
+            },
+            Action::DecodedAsUnknown,
+            &seen,
+            None,
+            false,
+        )
+    };
+    let base = unknown("newCard");
+    for (value, class, length, shown) in [
+        ("ї".repeat(3), "other", 3, "?"),
+        ("ї".repeat(65), "other", 64, "?"),
+        (
+            "UA213223130000026007233566001".to_owned(),
+            "UPPERCASE",
+            29,
+            "?",
+        ),
+        ("NEW_CARD".to_owned(), "SCREAMING_SNAKE_CASE", 8, "NEW_CARD"),
+    ] {
+        let report = unknown(&value);
+        let payload: Value = serde_json::from_str(report.payload()).unwrap();
+        assert_eq!(
+            payload["got"],
+            serde_json::json!({"class": class, "length": length, "type": "string"})
+        );
+        assert!(!report.payload().contains(&value));
+        assert_eq!(report.value, shown);
+        assert_ne!(report.signature(), base.signature());
+        let link = link_fields(&report.issue_url());
+        assert!(link["shape"].contains(&format!(r#""value":"{shown}""#)));
+    }
+}
+
+#[test]
+fn a_webhook_report_has_no_request_and_no_status() {
+    let delivery = headers(&[("content-type", "application/json"), ("x-sign", "PRIVATE")]);
+    let body =
+        r#"{"type":"StatementItem","data":{"account":"PRIVATE","statementItem":{"amount":1.5}}}"#;
+    let tree = Node::read(body.as_bytes()).unwrap();
+    let (shape, cut) = shape::of_tree(&tree, &HashMap::new());
+    let report = Behaviour::new(
+        go_env(),
+        What::Unparsed(Some(Mismatch {
+            path: "data.statementItem.amount".to_owned(),
+            expected: JsonType::INTEGER,
+            got: JsonType::NUMBER,
+            is_enum: false,
+            in_map: false,
+            missing: false,
+        })),
+        Action::Answered200ToOnUnparsed,
+        &Seen {
+            place: Place::Webhook("webhook:statement"),
+            options: &[],
+            attempt: 1,
+            query: &[],
+            request_body: None,
+            status: 0,
+            headers: &delivery,
+            answer: 200,
+        },
+        Some(shape),
+        cut,
+    );
+    let payload: Value = serde_json::from_str(report.payload()).unwrap();
+    assert_eq!(payload["request"], Value::Null);
+    assert_eq!(
+        payload["webhook"],
+        serde_json::json!({"signature":"valid","answer":200})
+    );
+    assert_eq!(payload["response"]["status"], Value::Null);
+    assert_eq!(payload["response"]["otherHeaders"], 1);
+    assert_eq!(
+        report.reason(),
+        "webhook:statement delivered an event, and data.statementItem.amount was a number \
+         where the SDK expects an integer; answered 200 and passed the event to OnUnparsed."
+    );
+    assert_eq!(
+        report.title(),
+        "Undocumented behaviour: unparsed webhook:statement (data.statementItem.amount)"
+    );
+    let shape = &link_fields(&report.issue_url())["shape"];
+    assert!(shape.starts_with("{\n  \"webhook\": {\"signature\":\"valid\",\"answer\":200},\n"));
+    assert!(!report.payload().contains("PRIVATE"));
+}
+
+#[test]
+fn counts_are_clamped_and_names_sorted() {
+    let mut map = HeaderMap::new();
+    for at in 0..20 {
+        map.append(
+            HeaderName::from_bytes(format!("x-other-{at}").as_bytes()).unwrap(),
+            HeaderValue::from_static("v"),
+        );
+    }
+    let report = Behaviour::new(
+        go_env(),
+        What::UnexpectedStatus(JsonType::OBJECT),
+        Action::ReturnedApiError,
+        &Seen {
+            place: get("/personal/client-info"),
+            options: &["retry", "rate-limiter", "retry", "not-an-option"],
+            attempt: 300,
+            query: &["to", "from", "PRIVATE"],
+            request_body: None,
+            status: 409,
+            headers: &map,
+            answer: 0,
+        },
+        None,
+        false,
+    );
+    let payload: Value = serde_json::from_str(report.payload()).unwrap();
+    assert_eq!(payload["request"]["attempt"], 100);
+    assert_eq!(
+        payload["options"],
+        serde_json::json!(["rate-limiter", "retry"])
+    );
+    assert_eq!(
+        payload["request"]["query"],
+        serde_json::json!(["from", "to"])
+    );
+    assert_eq!(payload["response"]["otherHeaders"], 20);
+    assert_eq!(payload["response"]["contentType"], "other");
+}
+
+#[test]
+fn an_unlisted_route_is_warned_about_but_never_sent() {
+    let empty = HeaderMap::new();
+    let mut seen = client_info_seen(&empty);
+    seen.place = get("/personal/PRIVATE");
+    seen.status = 409;
+    let env = Env {
+        sdk: "monobank-rs 1.0.0".to_owned(),
+        ..Env::current()
+    };
+    let report = Behaviour::new(
+        env,
+        What::UnexpectedStatus(JsonType::OBJECT),
+        Action::ReturnedApiError,
+        &seen,
+        None,
+        false,
+    );
+    assert_eq!(report.place, "endpoint:unlisted");
+    assert!(
+        report
+            .reason()
+            .starts_with("An endpoint the SDK does not list answered 409")
+    );
+    assert_eq!(super::validate::check(&report), Err("where"));
+}
+
+#[test]
+fn only_reports_inside_the_vocabulary_may_be_sent() {
+    let reports = reports();
+    // Go's environment is not Rust's: the SDK's name fails first.
+    assert_eq!(
+        super::validate::check(&reports["unknown-value"]),
+        Err("sdk")
+    );
+    for (kind, mut report) in reports {
+        report.env = Env {
+            sdk: "monobank-rs 1.0.0".to_owned(),
+            os: "linux",
+            arch: "x86_64",
+            date: "2026-12-18".to_owned(),
+        };
+        assert_eq!(super::validate::check(&report), Ok(()), "{kind}");
+        report.env.sdk = "monobank-rs 1.0.0-rc.1".to_owned();
+        assert_eq!(super::validate::check(&report), Err("sdk"), "{kind}");
+        // The workspace's version between releases: a build from git, as Go's "(devel)".
+        report.env.sdk = "monobank-rs 0.0.0".to_owned();
+        assert_eq!(super::validate::check(&report), Err("sdk"), "{kind}");
+    }
+}
