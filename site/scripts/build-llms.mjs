@@ -11,6 +11,7 @@
 //   - <Example example="crate/file#region" /> becomes a rust code block, the same text
 //     the page shows (lib/regions.mjs);
 //   - <Only site="rust">...</Only> keeps the block when it is for sites.current;
+//   - <EndpointMap /> lists each HTTP method and path with its SDK links;
 //   - <figure>...</figure> (pictures) is dropped;
 //   - <a href={sitePath('slug')}>text</a> (a page of this site) and
 //     <a href={pageUrl('go', 'en')}>text</a> (a page of either site) become Markdown links;
@@ -20,6 +21,8 @@ import { readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { generateEndpoints } from './endpoints.mjs';
+import { goLink, rustLink } from '../lib/endpoints.mjs';
 import llms from '../llms.config.mjs';
 import { extract, parseReference } from '../lib/regions.mjs';
 import { pageUrl, sites } from '../theme/sites.mjs';
@@ -53,12 +56,19 @@ function frontMatter(id, text) {
   return { title: quoted('title'), description: quoted('description'), order: order ? Number(order[1]) : 99, body: text.slice(m[0].length) };
 }
 
-function toMarkdown(id, body, url) {
+function toMarkdown(id, body, url, endpoints) {
   let text = body.replace(/\r\n/g, '\n');
   text = text.replace(/^import .*\n/gm, '');
   text = text.replace(/<Only site="(\w+)">\n?([\s\S]*?)<\/Only>\n?/g, (_, which, inner) =>
     which === sites.current ? inner : '',
   );
+  text = text.replace('<EndpointMap />', () => endpoints.map(row => {
+    const method = `${row.method} ${row.path}`;
+    const bank = row.bank ? `[${method}](${row.bank})` : method;
+    const rust = row.rust.map(e => `[${e.crate}::${e.item}](${rustLink(e)})`);
+    const go = row.go.map(e => `[${e.package}.${e.item}](${goLink(e)})`);
+    return `- ${row.api} ${bank} — Rust: ${rust.join(', ') || '—'} / Go: ${go.join(', ') || '—'}`;
+  }).join('\n'));
   text = text.replace(/<figure[\s\S]*?<\/figure>\n?/g, '');
   const helpers = { sitePath: (slug, locale) => pageUrl(sites.current, locale, slug), pageUrl };
   text = text.replace(/<a href=\{(\w+)\(([^)]*)\)\}>([^<]*)<\/a>/g, (_, name, args, label) => {
@@ -92,13 +102,13 @@ function toMarkdown(id, body, url) {
 }
 
 /** Builds the three files. Returns how many pages are in llms-full.txt. */
-export async function buildLlms() {
+export async function buildLlms(endpoints) {
   const loaded = [];
   for (const { id, file } of await walk(pages)) {
     if (id === 'index') continue; // the home page is cards; llms.txt says the same in its summary
     const fm = frontMatter(id, await readFile(file, 'utf8'));
     const url = pageUrl(sites.current, 'en', id);
-    loaded.push({ id, url, ...fm, markdown: toMarkdown(id, fm.body, url) });
+    loaded.push({ id, url, ...fm, markdown: toMarkdown(id, fm.body, url, endpoints) });
   }
   const group = (id) => {
     const index = ORDER.indexOf(id.split('/')[0]);
@@ -145,5 +155,5 @@ export async function buildLlms() {
 
 // Run directly: `node scripts/build-llms.mjs`.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  console.log(`build-llms: ${await buildLlms()} pages`);
+  console.log(`build-llms: ${await buildLlms(generateEndpoints())} pages`);
 }

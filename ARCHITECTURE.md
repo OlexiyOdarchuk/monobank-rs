@@ -1309,11 +1309,29 @@ The guides live in a documentation site, `site/` (decisions and reasons: `plans/
 | `site/` | A Starlight (Astro) site with its own `package.json` and lock file; Node 22 (`site/.nvmrc`). Cargo does not see it. |
 | `site/src/content/docs/` and `…/en/` | The pages: Ukrainian is the root locale (default, served at the site root), English is under `en/`, with the same file names. Interface strings are in `site/src/content/i18n/{en,uk}.json`. |
 | `site/theme/` | The theme: CSS custom properties (one accent variable), `locales.mjs` (the two languages, shared by both sites), `sites.mjs` (the two sites: addresses, repositories, which one is a rewrite of which; the Go copy changes only `current`), the Rust \| Go header switch, the language link, the theme button (`ThemeToggle.astro`, in place of Starlight's theme menu), and `route-data.ts` (head tags that depend on the language and on `sites.mjs`: `og:locale`, the link-preview picture, JSON-LD). It copies into the Go SDK's site as it is. |
+| `site/scripts/endpoints.mjs` | Scans Rust method aliases and rustdoc before a site build, writes `site/src/data/endpoints-rust.json` (and a copy in `site/public/`, served at `/rust/endpoints-rust.json`) and joins the Go snapshot for the bilingual endpoint map and the English text files. Matches on API, HTTP method and path. Missing peers produce CI warnings. |
 | `site/scripts/build-llms.mjs` | Writes `llms.txt`, `llms-full.txt` and `llms-small.txt` from the English pages (before every build, into `site/public/`). |
 | `site/scripts/check-translations.mjs` | Lists pages where one language was changed in git after the other, and pages that exist in one language only. A warning, not a failure. |
 | `crates/monobank/examples/` | The code of the guides. A page never holds typed-in code: it names a region, `<Example example="monobank/rates#convert" />`, and the build copies the lines between `// region: convert` and `// endregion` (nested regions allowed, markers stripped). A missing example or region fails the build. |
 | `skills/monobank/` | The Agent Skill (`SKILL.md` and `references/`): which module for which task, the rules that are easy to get wrong, and short examples taken from the same regions. |
 | `scripts/check-skill.mjs` | Fails when the skill names a type or method that is not in `crates/*/src`, or when a code block in it differs from the example it says it came from (`--fix` rewrites it). A grep, not a compiler: it catches invented names; the compiled examples catch misplaced ones. |
+
+The endpoint map groups helpers with the call they wrap. Keep the full wire path as
+the first path alias, and put the method, path and official link first in the call's
+rustdoc. Check the generated docs.rs URLs against `target/doc` when adding a client
+type. Until the crates are on docs.rs, `rustLink` in `site/lib/endpoints.mjs` links
+to the source. At the first release change it to use `entry.docs` for published calls
+and update both endpoint pages.
+
+`site/src/data/endpoints-go.json` is a vendored snapshot of
+[go-monobank-sdk v2.3.0](https://github.com/OlexiyOdarchuk/go-monobank-sdk/tree/v2.3.0)
+(commit `7470f05e8a213c975ed92d89b45d3520153ff42d`). That release has no generated
+map. To refresh it, compare the exported client methods and request builders of each
+package with the new tag. Keep `api`, `method`, `path` (template without query),
+`package` and `item` (the pkg.go.dev anchor). Include Go-only routes. Update
+`goVersion` in `site/lib/endpoints.mjs`. Once Go publishes its own JSON,
+use that snapshot instead. Run `npm run build` in `site/` and check the warnings and
+pkg.go.dev anchors against the new tag.
 
 Why the examples are in `crates/monobank/examples/`: they use the same crate as users,
 `cargo clippy --all-targets` and `cargo test` compile them with no CI change, and the

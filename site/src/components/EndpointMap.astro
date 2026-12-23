@@ -1,0 +1,48 @@
+---
+import { joinEndpoints, goLink, goVersion, rustLink } from '../../lib/endpoints.mjs';
+import rust from '../data/endpoints-rust.json';
+import go from '../data/endpoints-go.json';
+
+const rows = joinEndpoints(rust, go);
+const en = Astro.currentLocale === 'en';
+const apis = [...new Set(rows.map(row => row.api))];
+---
+
+<nav aria-label={en ? 'APIs' : 'Перелік API'}>
+  {apis.map(api => <a href={`#${api}`}>{api}</a>)}
+</nav>
+<table>
+  <thead>
+    <tr><th>HTTP · monobank</th><th>Rust</th><th>Go {goVersion}</th></tr>
+  </thead>
+  {apis.map(api => (
+    <tbody>
+      <tr><th id={api} colspan="3" scope="rowgroup">monobank-{api}</th></tr>
+      {rows.filter(row => row.api === api).map(row => (
+        <tr>
+          <td>
+            {row.bank
+              ? <a href={row.bank}><code>{row.method} {row.path}</code></a>
+              : <code>{row.method} {row.path}</code>}
+          </td>
+          <td>
+            {!row.rust.length && '—'}
+            {row.rust.map(entry => <a href={rustLink(entry)}><code>{entry.item}</code></a>)}
+          </td>
+          <td>
+            {!row.go.length && '—'}
+            {row.go.map(entry => <a href={goLink(entry)}><code>{entry.package}.{entry.item}</code></a>)}
+          </td>
+        </tr>
+      ))}
+    </tbody>
+  ))}
+</table>
+
+<style>
+  nav { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; }
+  nav a, td a { margin: 0; }
+  td a { display: block; }
+  th[scope="rowgroup"] { scroll-margin-top: calc(var(--sl-nav-height) + 1rem); }
+  td code { white-space: normal; overflow-wrap: anywhere; }
+</style>
