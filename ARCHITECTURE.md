@@ -513,7 +513,10 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   an event past a receiver's age limit, and `OtherAccount(O)` for an event of an account
   the receiver was not told to handle; the deduper records neither) and `WebhookError` with
   `status()`: signature 401, invalid body 400, too large 413, key unavailable or
-  deduper failed 503, handler failed 500. `InvalidBody` never quotes the body in `Display`/`Debug`.
+  deduper failed 503, handler failed 500; for the business receiver (#177) no access
+  token 503, a signed time outside the window 503, an unknown signature version 503
+  and a body that did not arrive whole 408. `log_level()` is `debug` for what anyone
+  can cause, `error` for an unknown signature version, `warn` for the rest. `InvalidBody` never quotes the body in `Display`/`Debug`.
   `KeyUnavailable::new()` lets a receiver answer 503 itself: for a webhook that names a
   key it could not fetch yet, or when it stopped waiting for the fetch.
   `WebhookError::InProgress` (503): another delivery holds the event's claim.
@@ -1153,26 +1156,52 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   none for them. Webhook URLs must be `https` (the bank calls them; no loopback
   exception). The separate `webhook::Receiver` checks the Bearer token against
   the unexpired access tokens supplied by the company's token endpoint, the
-  signed timestamp (±5 min) and HMAC-SHA256 over the four headers and raw body
-  before parsing JSON. Signed `payment.<kind>` extensions reach handlers as
-  `EventType::Unknown`. The suffix is a nonempty sequence of ASCII letters,
-  digits, hyphens or underscores to keep the signed field boundaries unambiguous.
+  HMAC-SHA256 over the four headers and raw body, then the signed timestamp
+  (±5 min), before parsing JSON. corp-api retries only timeouts and connection
+  errors, 3xx, 408, 429 and 5xx, so the answers follow the maintainer's decisions of
+  2026-12-23 (#177, agreed for both SDKs with go-monobank-sdk, whose handler checks in
+  the same order): `active_tokens` returns `impl ActiveTokens` (`Option<Secret>`,
+  `Vec<Secret>`, `[Secret; N]` or a `Result` of them), and a failed lookup or no
+  token that is not blank is 503 (`WebhookError::TokensUnavailable`), while an
+  unknown token with a nonempty list stays 401; tokens are compared as SHA-256
+  digests. A valid MAC outside the window is 503 (`OutsideWindow`, with how far the
+  clock is off); a bad MAC is 401 whatever the time. `X-Bank-Signature-Version`
+  missing or not made of letters, digits, `.`, `_`, `-` is 401; any version but `1` is
+  503 (`UnsupportedVersion`, logged at `error`), checked after the token and before
+  the other headers. Several signing secrets (`ReceiverBuilder::add_signing_secret`)
+  are all tried, for rotation while `save_webhook` replaces the secret. `Content-Type`
+  refuses nothing (a `debug` line). In `into_router`, a body that does not arrive
+  whole is 408 (`IncompleteBody`), not axum's 400. Every failure of `handle`,
+  `receive` and the router (axum's 413, the 408 and a panic outside the handler
+  included) is logged by variant and status at `WebhookError::log_level` and goes to
+  `on_rejected`, as in acquiring (#145). Docs say the bank waits 15 s and does not
+  follow redirects. A signed `payment.<kind>` the spec does not list (the suffix a
+  nonempty sequence of ASCII letters, digits, hyphens or underscores, to keep the
+  signed field boundaries unambiguous) is `WebhookEvent::Unparsed` whatever the body,
+  with an `unknown-value` report (reason `X-Bank-Event-Type: a value the SDK does not
+  know (class other, length N)`, N at most 64, never the value); other malformed
+  types are 401.
   Payment amounts retain their decimal digits and `currencyCode` is kept as sent.
   `version` is not read (the spec says to ignore unknown fields of later compatible
   versions). A signed body the SDK cannot read (a field of another JSON type, a
   missing field, an empty id, not JSON) is answered 200 and handed over as
   `WebhookEvent::Unparsed` with the body, a reason and a report
-  (`where=webhook:business`), as in every receiver (#109/#130): corp-api retries
-  only timeouts and connection errors, 3xx, 408, 429 and 5xx, so a 400 would lose
-  the event. Every refusal
-  (401 for the token, the signature or a clock more than 300 s off; 400 for the
-  content type) is final for the same reason. Retries may change both UUIDs. The
+  (`where=webhook:business`), as in every receiver (#109/#130). The reasons and what
+  is refused are go-monobank-sdk's, held by its fixtures; the four cases the two read
+  differently were settled on 2026-12-23 (the maintainer may overrule): an amount
+  written as a string must be a JSON number by RFC 8259 (`"007"` is refused, as in
+  Go); a time `-0` is the integer 0 (read, as in Go); a string with a lone surrogate
+  escape names its field (`expected a string, got a string that is not valid
+  Unicode`, as in Go); a field nested deeper than any reader goes is named with the
+  JSON type that came (`an array`), where Go says `a value of another kind` past
+  10 000 levels (Go should follow). Retries may change both UUIDs. The
   claim key is `payment.id|status|reverse|X-Bank-Event-Type` (escape `%` and `|` in
   each part; the maintainer, 2026-12-23), so a final status after `PENDING`, a
   reversal with the same id and status and the incoming leg of a transfer between
   the company's own accounts are each delivered; an unparsed body's key is
   `body|<X-Bank-Event-Type>|<hex SHA-256>`, so the two legs of a transfer with
-  byte-identical unreadable bodies both get through. The optional axum router serves POST at the hook URL.
+  byte-identical unreadable bodies both get through. Both keys are Go's. The optional
+  axum router serves POST at the hook URL.
   Verified against the 1.0.2 spec and HMAC vector only, pending a live check.
 - **acquiring**: invoices, holds, QR, wallet/tokens, subscriptions, monopay keys, split,
   T2P, POS, statement, receipts. `poll_invoice` (the only way to see `expired`), basket

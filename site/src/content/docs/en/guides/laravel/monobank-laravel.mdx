@@ -154,9 +154,11 @@ address under `webhooks`. Register `BusinessWebhookTokens` in `with_services`, a
 
 The function runs on every delivery and is not async, so it has to answer at once. With
 several instances, each has to know the tokens that any of them issued. The bank does not
-repeat an event answered 400, 401 or 413, so keep the server's clock within 300 s. The event
-arrives as `BusinessWebhook`: a payment (`WebhookEvent::Payment`), or a body the SDK could
-not read (`WebhookEvent::Unparsed`, store it). Before crediting funds, check that the
+repeat an event answered 400, 401 or 413. With no token (or a lookup of
+`BusinessWebhookTokens::try_new` that fails), a server clock more than 300 s off the bank's,
+or a signature version the SDK does not know, the route answers 503 and the bank delivers the
+event again. The event arrives as `BusinessWebhook`: a payment (`WebhookEvent::Payment`), or a
+body or event type the SDK could not read (`WebhookEvent::Unparsed`, store it). Before crediting funds, check that the
 payment is incoming, done and not a reversal.
 
 ### The address and its secret

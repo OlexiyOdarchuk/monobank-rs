@@ -30,31 +30,39 @@ replaces the previous settings.
 
 ## Handle a delivery
 
-`Receiver` checks the Bearer token, required headers, timestamp within ±5 minutes
-and HMAC-SHA256 over the original request bytes. Synchronise the server clock.
+`Receiver` checks the Bearer token, the required headers, the HMAC-SHA256 over the
+original request bytes and then a timestamp within ±5 minutes. Synchronise the
+server clock.
 
-Every refusal is final: the bank retries only a timeout or a connection error, a
-3xx, a 408, a 429 or a 5xx. A
-token your service does not know yet or no longer accepts, a clock more than 300
-seconds off the bank's, a wrong signature or a content type other than
-`application/json` is answered 401 or 400, and that event never comes again. Keep
-the clock synced and accept each token for its whole lifetime.
+The bank retries only a timeout or a connection error, a 3xx, a 408, a 429 or a
+5xx; any other 4xx is final. So the receiver answers 503 when the same delivery can
+pass later: your token lookup failed or returned no token, the signature is valid
+but the clock is more than 300 seconds off the bank's, or the bank uses a signature
+version this SDK does not know yet (logged as an error: update the SDK). A token
+your service does not know or no longer accepts, or a wrong signature, is answered
+401, and that event never comes again: accept each token for its whole lifetime.
+The content type refuses nothing. With axum, a body that breaks off is answered 408.
+
+While `save_webhook` replaces `signingSecret`, give the receiver both secrets
+(`Receiver::builder(..).add_signing_secret(old)`), so deliveries signed with either
+pass. Every refusal is logged with its variant and status only; `on_rejected` gets
+it for metrics and alerts.
 Without axum, limit the body before buffering it and pass the headers and untouched
 body to `handle`. For manual control, call `receive` and, for a new delivery,
 `confirm` after storage or `release` on failure.
 
 The handler gets a `WebhookEvent`: `Payment` with the payment, or `Unparsed` when
 the bank signed a body the SDK could not read (a field of another JSON type, a
-missing field, an empty id). The bank gets 200 for `Unparsed` too once the handler
+missing field, an empty id) or an event type it does not know. The bank gets 200 for `Unparsed` too once the handler
 succeeds, so the event is not lost. Store `body()` and alert someone; `report()`
 gives a link to the issue form so the SDK learns the new format. The report holds
 no value from the body.
 
 Before crediting funds, check that `event.kind` is `EventType::Incoming`, the
 payment status is `DONE` and `payment.reverse` is `false`. Handle reversals
-separately. If the bank adds a new
-`payment.<kind>` type, the verified event carries `EventType::Unknown`.
-Save it for review without crediting funds automatically.
+separately. If the bank adds a new `payment.<kind>` type, the event comes as
+`Unparsed` whatever its body, with `kind()` returning `EventType::Unknown`: save it
+for review without crediting funds automatically, and send its `report()`.
 
 `payment.amount` is an exact decimal in major currency units and `currency_code`
 is the currency as the bank sent it (three ISO letters in the spec). Store the
