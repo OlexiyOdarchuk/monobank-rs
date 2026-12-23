@@ -3,6 +3,7 @@
 //! validation, so it would never be sent.
 
 #[test]
+#[allow(deprecated)] // the deprecated models are still read
 fn every_field_name_the_models_read_is_in_the_report_vocabulary() {
     let mut outside = Vec::new();
     macro_rules! check {

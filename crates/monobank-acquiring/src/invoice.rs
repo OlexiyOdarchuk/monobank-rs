@@ -16,9 +16,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::{Client, require_id, require_no_verification, require_positive};
 use crate::common::{
-    CardToken, Decimal, Email, EmployeeId, InitiationKind, InvoiceId, MaskedPan, PaymentType, Rrn,
+    CardToken, Decimal, Email, InitiationKind, InvoiceId, MaskedPan, PaymentType, Rrn,
     SaveCardData, SplitReceiverId, SubmerchantCode, WalletId, null_as_default,
 };
+// Deprecated, but the SDK still sends and reads tips while the bank takes them.
+#[allow(deprecated)]
+use crate::common::EmployeeId;
 use crate::order::{FiscalItem, MerchantPaymInfo};
 use crate::qr::QrId;
 use crate::redact::{Len, PanMask, Redacted, origin_opt, redact_opt};
@@ -116,6 +119,7 @@ monobank_core::string_enum! {
 ///
 /// `Debug` shows only the origin of each URL (`https://shop.example/***`), and the
 /// order data as [`MerchantPaymInfo`]'s `Debug` does.
+#[allow(deprecated)] // `tipsEmployeeId` is still sent while the bank takes it
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[must_use]
@@ -276,6 +280,12 @@ impl InvoiceRequest {
     /// An employee who may get tips (`tipsEmployeeId`), from
     /// [`Client::employees`]. In the `ReDoc` spec `v2410` only; the portal no longer
     /// lists it.
+    #[deprecated(
+        since = "1.0.0",
+        note = "gone from monobank's current acquiring docs (spec v2412 and the portal); \
+                may stop working"
+    )]
+    #[allow(deprecated)] // it names the deprecated `EmployeeId`
     pub fn tips_employee(mut self, employee: EmployeeId) -> Self {
         self.tips_employee_id = Some(employee);
         self
@@ -482,6 +492,12 @@ pub struct WalletData {
 }
 
 /// Tips paid with the invoice (`tipsInfo`; `ReDoc` spec `v2410` only).
+#[allow(deprecated)] // the derived impls name the deprecated types
+#[deprecated(
+    since = "1.0.0",
+    note = "gone from monobank's current acquiring docs (spec v2412 and the portal); \
+            may stop working"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -501,6 +517,7 @@ pub struct TipsInfo {
 /// and `destination`, which may name the buyer. `Serialize` writes the SDK's JSON
 /// form, which `Deserialize` reads back; it writes the card token in clear, on purpose,
 /// so you can store it to charge the card later. Treat that JSON as a credential.
+#[allow(deprecated)] // `tipsInfo` is still read while the bank may send it
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -548,6 +565,11 @@ pub struct Invoice {
     pub wallet_data: Option<WalletData>,
     /// Tips (`tipsInfo`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deprecated(
+        since = "1.0.0",
+        note = "gone from monobank's current acquiring docs (spec v2412 and the portal); \
+                may stop working"
+    )]
     pub tips_info: Option<TipsInfo>,
     /// The SHA-256 of the webhook body the invoice was read from, set by
     /// [`webhook::parse`](crate::webhook::parse) only: the dedup key of a webhook
@@ -558,6 +580,7 @@ pub struct Invoice {
 }
 
 impl std::fmt::Debug for Invoice {
+    #[allow(deprecated)] // `Debug` still shows every field
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Invoice")
             .field("invoice_id", &self.invoice_id)
@@ -606,6 +629,12 @@ impl Invoice {
 
     /// The tips paid as [`Money`].
     #[must_use]
+    #[deprecated(
+        since = "1.0.0",
+        note = "gone from monobank's current acquiring docs (spec v2412 and the portal); \
+                may stop working"
+    )]
+    #[allow(deprecated)] // it reads the deprecated `tips_info`
     pub fn tips(&self) -> Option<Money> {
         Some(Money::new(self.tips_info.as_ref()?.amount?, self.ccy))
     }
@@ -1876,6 +1905,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)] // `tips()` is still tested while it exists
     fn invoice_money_accessors() {
         let invoice: Invoice = serde_json::from_str(
             r#"{"invoiceId":"i","status":"success","amount":4200,"ccy":980,"finalAmount":4000,
