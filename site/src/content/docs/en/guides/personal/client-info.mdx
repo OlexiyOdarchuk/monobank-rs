@@ -22,9 +22,11 @@ The whole program (also in the repository as
 MONO_TOKEN=... cargo run
 ```
 
-A token reads only the accounts of the person who made it. It is as sensitive as a
-password: keep it in the environment or a secret store, never in the source, and never in
-logs. The SDK keeps it in a `Secret`, whose `Debug` prints `***`.
+Use a personal token only for your own accounts. The bank can block services that use
+other people's tokens. To work with clients' accounts with their consent, use the
+[providers API](/rust/en/start/choosing-an-api/). Keep your token in the environment
+or a secret store, out of source code and logs. The SDK stores it in a `Secret`,
+whose `Debug` prints `***`.
 
 ## The client
 
@@ -65,8 +67,12 @@ Do not take `accounts[0]`: the order is the bank's. `ClientInfo` has lookups:
 - **One call per 60 seconds** (the bank's spec). Keep the `ClientInfo` and read it from
   your copy. If something calls `client_info()` in a loop, give the client a rate limiter
   so it waits instead of failing: see [Rate limits](/rust/en/solutions/rate-limits/).
-- **401 or 403** (`is_unauthorized()`, `is_forbidden()`): the token is wrong or revoked.
-  Repeating does not help; get a new token.
+- **400 `VPN_BLOCKED`** also occurs on statements. Stop retries and try another network.
+- **401 or 403** can indicate an invalid token. For HTML responses check
+  [network blocks](/rust/en/solutions/errors-and-retries/) before replacing the token.
+- **500 `ibus.DealsDepo 500`** affected one client in October 2026. Bank staff
+  confirmed a bank bug. If it persists after SDK retries, contact the bank. Webhooks
+  may still arrive.
 - **429** (`is_rate_limited()`): called more than once in 60 seconds.
 - Anything else is in [Errors and retries](/rust/en/solutions/errors-and-retries/).
 
@@ -91,7 +97,10 @@ your accounts and jars to `url`. The rules of the bank, as the SDK documents the
   (`openssl rand -base64 32 | tr '+/' '-_' | tr -d '='` makes one). To change it, serve
   the new path, call `set_webhook` with the new address, and keep the old path for about
   11 minutes, since the bank redelivers after 60 and 600 seconds.
-- Before it answers, the bank sends a `GET` to `url`, which must answer `200`.
+- The spec requires a validation `GET` to `url` that must answer `200`. Three developers
+  reported a successful registration response without a validation request or a saved
+  URL. Even after `200 ok`, compare `client_info().await?.web_hook_url` with the URL
+  you sent. Respect the 60-second limit.
 - Each event is then a `POST` that must be answered `200` **within 5 seconds**. The bank
   tries again after 60 and after 600 seconds, and after the third failure turns the
   webhook off. Call `set_webhook` again to turn it back on.
@@ -107,8 +116,20 @@ the signature, limits the body, filters redelivered events and hands your code a
 The bank signs the events of every customer with one key, so a signed event can be about
 an account that is not yours. An app that handles only some accounts names them with
 `ReceiverBuilder::accounts`: events of other accounts are answered `200` and do not reach
-the handler. Cards others shared with you and auxiliary jars send events under ids that
-`client_info()` does not list, so add those ids if you need their events.
+the handler.
+
+Bank staff confirmed in the developer chat that shared cards can send events for
+accounts missing from `client_info()`. By default the handler receives them. If you
+filter accounts, include those ids explicitly. For [relay targets](/rust/en/guides/personal/webhook-relay/),
+check `relay_accounts` and each target's filter separately.
+
+Developers also reported these behaviours:
+
+- Events announce new transactions. Adding a comment, note or tag later
+  sends no update. Neither does settling a hold. Read the statement again for the final amount.
+- An auxiliary jar can have an empty `sendId` and return `400 invalid 'account'` for
+  statements while its events still arrive.
+
 A complete receiver is in the guide [Payments into a jar](/rust/en/guides/personal/jar-payments/).
 For another framework or API, `monobank::webhook` has the pieces a receiver is built from:
 `KeyCache` for the bank's key, `Deduper` (with `MemoryDeduper`), `check_body_size`,

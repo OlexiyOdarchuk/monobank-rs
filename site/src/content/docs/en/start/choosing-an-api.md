@@ -47,3 +47,15 @@ Each API authenticates its requests in its own way: a token header (personal, ac
 corp-api), an ECDSA signature (providers), HMAC (Покупка частинами), a client certificate
 (Open Banking). The SDK does the signing; all you bring is what the right-hand column of
 the table says.
+
+## Registering as a provider
+
+The following details are unofficial reports from the developer chat, reviewed on
+2026-12-17. Confirm the current terms with the bank.
+
+- The form «Заява про приєднання до Корпоративного API» is for the
+  [providers API](https://api.monobank.ua/docs/corporate.html) (`monobank-corporate`).
+  A business managing its own account uses corp-api (`monobank-business`).
+- One developer reported no connection, monthly or per-request fee.
+- Signing required a Ukrainian sole proprietor (ФОП) or legal entity. Foreign apps
+  were waiting for a new provider agreement.

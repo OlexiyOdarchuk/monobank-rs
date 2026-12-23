@@ -344,8 +344,10 @@ bank's text stays one log line and an escape cannot be faked; the accessors retu
 sent. Open Banking's spec (`2026.11.10`) sends `apiClientMessages`
 (`category`, `code`, `text`), not the Berlin Group `tppMessages`; both are read (first
 message). Helpers: `is_unauthorized()`, `is_forbidden()`, `is_not_found()`,
-`is_rate_limited()` (429, or code `TMR`), `is_edge_block()` (AWS edge 403 with an HTML
-body, which blocks the IP for about a day: never retried). `Display` and `Debug` of the errors leave out the
+`is_rate_limited()` (429, or code `TMR`), `is_vpn_blocked()` (400 with `VPN_BLOCKED`;
+which field carries it is not confirmed, so the code and the description are both
+checked) and `is_edge_block()` (403 with HTML, a possible IP block). Neither block is
+retried. `Display` and `Debug` of the errors leave out the
 body and the query string, so logging an error is safe; the body is reachable through
 `ApiError::body()` and `DecodeError::body()`. `DecodeError` is opaque like `ApiError`:
 method, route template, status, serde's category, line and column; serde's own message
@@ -738,6 +740,32 @@ argument lands in shell history and `ps`.
   amounts keep the text as received too (`LetterAmount`), because the bank's signature
   covers it.
 - Unix seconds → `jiff::Timestamp`; dates → `jiff::civil::Date`.
+
+## Developer chat observations
+
+Reports from monobank's developer chat (#71), separate from the API contracts:
+
+- Personal tokens are for the owner's accounts only. Bank staff warned around
+  2026-07-25 and on 2026-10-21 of sanctions against services using other people's
+  tokens. Services should use the providers API with consent.
+- Personal webhook registration (2026-08-01 and 2026-09-29/30): developers saw
+  HTTP 200 without the documented validation GET or a saved URL. Check
+  `client_info().web_hook_url` afterwards.
+- Personal `client_info` (2026-10-22 to 2026-10-26): staff acknowledged a bank bug
+  affecting one client (`ibus.DealsDepo 500`).
+- Shared cards (2026-11-11 to 2026-12-16): staff confirmed events for accounts
+  missing from client info. Handler and relay allowlists may need explicit ids.
+  Developers reported no new events for later edits or hold settlement (2026-08-14
+  to 2026-11-06), and auxiliary jar events despite empty `sendId` and statement
+  errors (`400 invalid 'account'`, 2026-08-09 to 2026-10-24).
+- Personal client info, statements and acquiring (2026-11-27 to 2026-12-11):
+  developers reported HTTP 400 `VPN_BLOCKED` for proxy or hosting IPs. Switch
+  networks. For corp-api one developer linked a 403 HTML page to a missing
+  `User-Agent` (2026-09-18). An HTML 403 alone cannot establish the cause.
+- Unofficial reports reviewed 2026-12-17: the provider agreement required a
+  Ukrainian sole proprietor or legal entity and had no connection, monthly or
+  per-call fee. Its form refers to the Corporate API. Acquiring excludes the
+  physical POS terminal protocol.
 
 ## Per-API notes (details belong to each crate's issue)
 
@@ -1181,7 +1209,8 @@ argument lands in shell history and `ps`.
 |---|---|
 | Network / TLS | `Error::Transport`; retried only if the request is safe to repeat. |
 | 429 | Retried with backoff if allowed; else `ApiError` with `retry_after`. |
-| Edge 403 (HTML) | `is_edge_block()`, never retried. |
+| 403 with HTML | `is_edge_block()`, never retried. Check for an IP block or missing `User-Agent`. |
+| 400 `VPN_BLOCKED` | `is_vpn_blocked()`, never retried. Try another network. |
 | Response not JSON / new shape | `Error::Decode` with the truncated body; unknown enum values never fail. |
 | Success body past the limit (8 MiB, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops and the rest is discarded (HTTP/1.1 closes the connection, HTTP/2 resets the stream), not retried. |
 | Error body past 64 KiB | The first 64 KiB are kept, no message is parsed; classified by status as usual (a 5xx is still retried if allowed). |
