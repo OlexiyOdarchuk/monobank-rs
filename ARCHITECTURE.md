@@ -1040,7 +1040,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   refuse, its HTML 403 (an edge block, `ApiError::is_edge_block`) is an outage like a
   5xx and also pauses every bank check of the relay for its wait (overlapping blocks:
   the later end wins), every account check that would call the bank answering 503
-  meanwhile, while kept answers still hold (maintainer, 2026-12-23, agreed with Go);
+  meanwhile with the longer of the token's own hold and the pause's time left, while
+  kept answers still hold (maintainer, 2026-12-23, agreed with Go);
   answers cached by
   digest (accepted 10 min, refused 1 min, a bank failure for its wait of max(`Retry-After`,
   5 s), at most 5 min: `503 BANK_UNAVAILABLE`); one check per token at a time, one bank

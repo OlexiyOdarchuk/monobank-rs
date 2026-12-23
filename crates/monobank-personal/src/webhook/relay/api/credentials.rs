@@ -717,21 +717,32 @@ impl AccountCheck {
         if !wait.is_zero() {
             return (Outcome::Unavailable, wait);
         }
-        let (outcome, wait) = self.ask(token, &want).await;
-        lock(&self.state).store(digest, outcome, wait, self.now());
+        let (outcome, mut wait) = self.ask(token, &want).await;
+        let now = self.now();
+        let mut state = lock(&self.state);
+        if outcome == Outcome::Unavailable {
+            // A block met by this call, or by another meanwhile, may hold longer.
+            wait = wait.max(state.paused(now).unwrap_or_default());
+        }
+        state.store(digest, outcome, wait, now);
         (outcome, wait)
     }
 
     /// The kept answer, if any: it needs no bank call, so it holds during an
     /// edge-block pause too. Otherwise, during a pause, 503 for the time left, before
-    /// anything (the owner's `clientId` included) is read from the bank.
+    /// anything (the owner's `clientId` included) is read from the bank. A 503 waits
+    /// for the longer of the token's own hold and the pause.
     fn paused_or_cached(&self, digest: &Digest) -> Option<(Outcome, Duration)> {
         let now = self.now();
         let mut state = lock(&self.state);
-        if let Some(cached) = state.cached(digest, now) {
-            return Some(cached);
+        let paused = state.paused(now);
+        match (state.cached(digest, now), paused) {
+            (Some((Outcome::Unavailable, hold)), Some(left)) => {
+                Some((Outcome::Unavailable, hold.max(left)))
+            }
+            (Some(cached), _) => Some(cached),
+            (None, paused) => paused.map(|left| (Outcome::Unavailable, left)),
         }
-        state.paused(now).map(|left| (Outcome::Unavailable, left))
     }
 
     /// The `clientId` a token must have: the configured one, or the owner's. `None` when

@@ -2174,6 +2174,33 @@ async fn only_an_edge_block_pauses_the_relay() {
         let check = api.check.as_ref().unwrap();
         assert_eq!(check.state().paused(check.now_for_tests()), None, "{token}");
     }
+    // Both halves of the page rule start it: an HTML type whatever the body, and a
+    // body that is not JSON whatever the type. The token is remembered, so it needs no
+    // turn, and the bank would be asked again only after the 5 s turn and the pause.
+    for (token, response) in [
+        (
+            "html-type-json-body",
+            ResponseTemplate::new(403).set_body_raw(r#"{"errorDescription":"no"}"#, "text/html"),
+        ),
+        (
+            "plain-text-body",
+            ResponseTemplate::new(403).set_body_raw("Forbidden", "text/plain"),
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let api = account_api(&server).await;
+        let ok = ResponseTemplate::new(200).set_body_json(client_info("c1"));
+        answers(&server, "known", ok).await;
+        assert_eq!(whoami_as(&api, "known").await.status, 200);
+        skip(&api, ACCEPTED_FOR);
+        answers(&server, token, response.insert_header("retry-after", "60")).await;
+        assert_eq!(whoami_as(&api, token).await.status, 503, "{token}");
+        skip(&api, BANK_CHECK_INTERVAL * 2);
+        let answer = whoami_as(&api, "known").await;
+        assert_eq!(answer.status, 503, "{token}");
+        assert_eq!(answer.headers["retry-after"], "50", "{token}");
+        assert_eq!(calls(&server, "known").await, 1, "{token}");
+    }
     // Nor does a network error.
     let dead = Client::builder("x")
         .base_url("http://127.0.0.1:9")
@@ -2236,12 +2263,52 @@ async fn a_check_in_flight_keeps_its_answer_and_a_block_never_shortens_the_pause
     assert_eq!(a.status, 503);
     // Sent before the pause began: its real answer.
     assert_eq!(k1.status, 200);
-    // Its own block answer, which does not cut A's 30 s down to 5.
+    // Its own block answer, which does not cut A's 30 s down to 5; it is told the
+    // longer wait, the pause's.
     assert_eq!(k2.status, 503);
+    assert_eq!(k2.headers["retry-after"], "30");
     let answer = whoami_as(&api, "N").await;
     assert_eq!(answer.status, 503);
     assert_eq!(answer.headers["retry-after"], "30");
     assert_eq!(calls(&server, "N").await, 0);
+}
+
+#[tokio::test]
+async fn retry_after_is_the_longer_of_the_tokens_hold_and_the_pause() {
+    let server = MockServer::start().await;
+    let api = account_api(&server).await;
+    answers(
+        &server,
+        "long",
+        ResponseTemplate::new(429).insert_header("retry-after", "60"),
+    )
+    .await;
+    answers(
+        &server,
+        "short",
+        ResponseTemplate::new(429).insert_header("retry-after", "10"),
+    )
+    .await;
+    answers(
+        &server,
+        "A",
+        edge_block().insert_header("retry-after", "30"),
+    )
+    .await;
+    assert_eq!(whoami_as(&api, "long").await.headers["retry-after"], "60");
+    skip(&api, BANK_CHECK_INTERVAL);
+    assert_eq!(whoami_as(&api, "short").await.headers["retry-after"], "10");
+    skip(&api, BANK_CHECK_INTERVAL);
+    assert_eq!(whoami_as(&api, "A").await.headers["retry-after"], "30");
+    // Held 50 s more by its own 429: longer than the pause.
+    assert_eq!(whoami_as(&api, "long").await.headers["retry-after"], "50");
+    // Held 5 s more by its own 429, 30 s by the pause.
+    assert_eq!(whoami_as(&api, "short").await.headers["retry-after"], "30");
+    skip(&api, Duration::from_secs(1));
+    assert_eq!(whoami_as(&api, "short").await.headers["retry-after"], "29");
+    for token in ["long", "short", "A"] {
+        assert_eq!(calls(&server, token).await, 1, "{token}");
+    }
 }
 
 /// A rate limiter that never lets a call through.
