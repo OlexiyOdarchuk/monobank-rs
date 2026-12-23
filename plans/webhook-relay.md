@@ -170,6 +170,10 @@ A missing field, or an empty object, matches everything.
 | `categories` | names, case-sensitive | the category of `statementItem.mcc` from the shared MCC table (monobank-types `Category::as_str`, go-monobank-sdk `mcc.Category`): `Unknown`, …, `Charity` |
 | `hold` | boolean | `statementItem.hold` |
 
+2026-12-23: the MCC table behind `categories` changed in both SDKs together (blocks
+7210-7299, 7300-7399, 7500-7599, 7600-7699 and 8100-8199). The golden table
+`crates/monobank-types/tests/data/mcc-golden.txt`, committed by both, pins it.
+
 Rules both implementations follow:
 
 - Unknown field, bad value or unknown category name: `400 BAD_FILTER`. A typo never
