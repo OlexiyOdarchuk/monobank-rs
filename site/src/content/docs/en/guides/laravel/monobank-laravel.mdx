@@ -211,12 +211,29 @@ by the bank.
 
 For the personal API the bank waits 5 s for the answer, sends the event again after 60 s and
 after 600 s, and switches the webhook off after the third failure. It can also send an event of
-any API twice. The receivers recognise repeats in the process's memory
-(`MemoryDeduper`). That memory is lost when the process restarts, and several processes do not
-share it, so after a deploy a repeat can run the listeners a second time. Make the listeners
-idempotent (check the order's state before changing it). To share the memory between
-processes, register your own receiver with
-`Receiver::builder(client).deduper(..).build()?` in `with_services`.
+any API twice.
+
+When the default cache store is shared (`CACHE_STORE=database`, `redis` or another one that
+all processes see), the receivers remember processed events in it for a day (`CacheDeduper`):
+a repeat does not run the listeners on another instance or after a deploy. The `database`
+store needs the cache tables (`laravel::cache::tables!()` in a migration), and `redis` needs
+the `redis` feature of `laravel-rust`. While the store cannot be reached, webhooks get 503 and
+the bank sends them again. `cache:clear` also forgets the processed events.
+
+With the `memory` store (the default when `CACHE_STORE` is not set) repeats are recognised in
+the process's memory only (`MemoryDeduper`): it is lost on restart, and several processes do
+not share it.
+
+**Deploys.** On shutdown Laravel lets the requests in flight finish (`SERVER_SHUTDOWN_TIMEOUT`,
+20 s). If the handling is cut off anyway (the process was killed, or the bank had already hung
+up while listeners were still running), the event stays claimed until its lease ends, 30 s
+after the handling began. A repeat before that gets 503, a later one runs all the listeners
+from the beginning, so in the personal API the repeat after 60 s processes the event. In the
+same way, listeners that run longer than 30 s can overlap with a repeat. So make listeners
+idempotent (check the order's state before changing it) and queue long work.
+
+For another store or a longer memory, register your own receiver in `with_services`:
+`Receiver::builder(client).deduper(CacheDeduper::new(store).window(..)).build()?`.
 
 ## Errors
 

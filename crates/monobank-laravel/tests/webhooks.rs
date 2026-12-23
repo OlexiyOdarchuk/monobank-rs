@@ -32,6 +32,8 @@ use support::VARIABLES;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+laravel::db::migrations!(fn migrations = "tests/migrations");
+
 /// The path secrets of the test app, and the addresses they give.
 const PERSONAL_SECRET: &str = "personal-path-secret_0123456789abcdef";
 const ACQUIRING_SECRET: &str = "acquiring-path-secret_0123456789abcdef";
@@ -923,4 +925,74 @@ async fn the_installment_route_needs_no_path_secret() {
         .await
         .assert_status(200);
     assert_eq!(runs.count(), 1);
+}
+
+/// One instance of an app whose cache is the database at `url`, with the acquiring and
+/// installment receivers the provider builds.
+async fn instance(bank: &MockServer, runs: &Arc<Runs>, url: &str) -> Application {
+    let installment = Arc::clone(runs);
+    let acquiring = Arc::clone(runs);
+    let app = base(bank)
+        .with_envs([("CACHE_STORE", "database"), ("DATABASE_URL", url)])
+        .with_migrations(migrations())
+        .with_routing(|routing, _| {
+            routing.routes(monobank_laravel::webhooks);
+        })
+        .with_events(move |events, _| {
+            events.listen(async |_: Event<PersonalWebhook>| {});
+            events.listen(move |_: Event<AcquiringWebhook>| ready(acquiring.run()));
+            events.listen(move |_: Event<InstallmentCallback>| ready(installment.run()));
+        })
+        .create();
+    app.boot().await.unwrap();
+    app
+}
+
+#[laravel::test]
+async fn two_instances_on_one_cache_process_a_delivery_once() {
+    let bank = bank().await;
+    let url = support::database("webhooks_shared");
+    let runs = Runs::failing_first(0);
+    let first = instance(&bank, &runs, &url).await;
+    first.command("migrate").await.assert_successful();
+    let second = instance(&bank, &runs, &url).await;
+
+    signed_acquiring(&first).await.assert_status(200);
+    installment_with(&first, INSTALLMENT_SIGNATURE)
+        .await
+        .assert_status(200);
+    assert_eq!(runs.count(), 2);
+
+    signed_acquiring(&second).await.assert_status(200);
+    installment_with(&second, INSTALLMENT_SIGNATURE)
+        .await
+        .assert_status(200);
+    assert_eq!(runs.count(), 2);
+}
+
+/// A claim the listener's failure releases is free for the other instance.
+#[laravel::test]
+async fn a_delivery_that_failed_on_one_instance_runs_on_the_other() {
+    let bank = bank().await;
+    let url = support::database("webhooks_released");
+    let runs = Runs::failing_first(1);
+    let first = instance(&bank, &runs, &url).await;
+    first.command("migrate").await.assert_successful();
+    let second = instance(&bank, &runs, &url).await;
+
+    signed_acquiring(&first).await.assert_status(500);
+    signed_acquiring(&second).await.assert_status(200);
+    assert_eq!(runs.count(), 2);
+}
+
+/// A shared store that cannot be written answers 503, so the bank delivers again.
+#[laravel::test]
+async fn a_delivery_the_cache_cannot_claim_is_503() {
+    let bank = bank().await;
+    let url = support::database("webhooks_unmigrated");
+    let runs = Runs::failing_first(0);
+    let app = instance(&bank, &runs, &url).await;
+
+    signed_acquiring(&app).await.assert_status(503);
+    assert_eq!(runs.count(), 0);
 }

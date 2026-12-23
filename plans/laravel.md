@@ -109,9 +109,19 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   by `app.discover` rests on linker sections, and a build that links differently lost it
   (review of #137). The origin is read with `url::Url`; a built URL that is not `https` is
   refused naming `APP_URL`.
-- **Deduper.** In 1.0 the receivers' `MemoryDeduper` (lost on restart; said in the
-  guide). Later a deduper on Laravel's cache locks, which already have leases and
-  owner tokens: lock first, then check the done key under the lock.
+- **Deduper** (#89; in 1.0, maintainer, 2026-12-23). `CacheDeduper` on Laravel's cache:
+  the claim is an atomic lock held for the receiver's lease, its owner the claim's token;
+  the lock first, then the done key is read under it (a claimant that was refused reads it
+  too, since a confirm leaves the lock to run out); `release` is the lock's release by
+  owner; `confirm` writes the done key for 24 h (`window`). Keys are named by a SHA-256 of
+  the webhook's key, which holds account ids, and the cache logs key names. A store failure
+  is `Error::Deduper` (503). The provider's receivers take it when the default store is
+  shared: any but `memory` and `discard`, and a failover store by its first store, which
+  holds the locks. Otherwise the receivers keep their `MemoryDeduper`. No config switch: an
+  app registers its own receiver to choose another store. On a deploy, requests in flight
+  finish (`SERVER_SHUTDOWN_TIMEOUT`); a claim cut off anyway runs out with its lease (30 s),
+  before the personal bank's next delivery (60 s). `laravel-rust` gives no hook that would
+  need releasing claims on shutdown: the lease covers it.
 
 Corporate and Open Banking are in the provider too (#90), under the variable names above.
 Each client is made from files that the boot reads (no network): a client is registered
@@ -210,8 +220,8 @@ Sizes are guesses in agent working days, without review rounds.
 6. Deduper on Laravel cache locks. 1 to 2 days.
 7. Go module, in go-monobank-sdk. 2 to 3 days.
 
-Order: 1, 2, 3, then 4, 5 and 7 in parallel; 6 last. 1.0.0 needs 1, 2, 3 and 5. Can
-slip to 1.x: 6, 4, the business webhook route (monobank-business does not check
+Order: 1, 2, 3, then 4, 5 and 7 in parallel; 6 last. 1.0.0 needs 1, 2, 3, 5 and 6 (#89). Can
+slip to 1.x: 4, the business webhook route (monobank-business does not check
 incoming events yet); corporate and Open Banking in the provider (#90) came after 1, 2
 and 3. A new `laravel-rust`
 minor during the work costs a port of a few hours; the small surface above keeps it so.
@@ -223,7 +233,8 @@ minor during the work costs a port of a few hours; the small surface above keeps
 2. **Routes by one line or by the provider itself?** Recommendation: the explicit line.
    Laravel registers providers explicitly so the startup stays visible; a provider that
    opens public URLs because a token is set would surprise.
-3. **Deduper in 1.0.** Recommendation: memory in 1.0, the cache-lock deduper in 1.x.
+3. **Deduper in 1.0.** Decided: the cache-lock deduper is in 1.0 (maintainer,
+   2026-12-23; section 4).
 
 ## 7. As built (#88)
 

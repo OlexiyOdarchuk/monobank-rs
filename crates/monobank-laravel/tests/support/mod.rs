@@ -172,3 +172,11 @@ impl Capture {
             .collect()
     }
 }
+
+/// The URL of an empty SQLite file of the test's own.
+pub(crate) fn database(test: &str) -> String {
+    let path = dir(test).join("cache.sqlite");
+    let _ = fs::remove_file(&path);
+    fs::write(&path, "").unwrap();
+    format!("sqlite://{}?busy_timeout=5000", path.display())
+}

@@ -208,8 +208,15 @@ pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
   (acquiring and installment: their variables, or the app's own client in
   `with_services`) or its event has no listener: the bank would get 200 and the events
   would be lost.
-- Repeats are recognised in the process's memory, so after a restart a repeat can run
-  the listeners a second time.
+- When the default cache store is shared (`CACHE_STORE=database`, `redis` and the like),
+  processed events are remembered in it for a day: a repeat does not run the listeners on
+  another instance or after a deploy. The `database` store needs the cache tables
+  (`laravel::cache::tables!()`); while the store cannot be reached the bank gets 503 and
+  sends the event again. With the `memory` store repeats are recognised in the process's
+  memory only.
+- An event whose handling was cut off (the process was killed) stays claimed for at most
+  30 s from its start: a repeat before that gets 503, a later one runs the listeners from
+  the beginning.
 - `PersonalWebhook` cannot be queued; the other two can.
 
 ## Command
