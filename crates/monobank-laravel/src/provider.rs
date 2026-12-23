@@ -57,6 +57,7 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// | `acquiring` | `monobank::acquiring::Client` | `MONOBANK_ACQUIRING_TOKEN` is set |
 /// | `acquiring` | `monobank::acquiring::Client` built with `Mode::Test` | `MONOBANK_ACQUIRING_TEST_TOKEN` is set |
 /// | `business` | `monobank::business::Client` | `MONOBANK_BUSINESS_TOKEN` is set |
+/// | `business` | `monobank::business::webhook::Receiver` | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` is set and the app registers `BusinessWebhookTokens` |
 /// | `installment` | `monobank::installment::Client` (production) | `MONOBANK_INSTALLMENT_STORE_ID` and `MONOBANK_INSTALLMENT_SECRET` are set |
 /// | `corporate` | `monobank::corporate::Client` | `MONOBANK_CORPORATE_KEY_FILE` is set |
 /// | `openbanking` | `monobank::openbanking::Client` | `MONOBANK_OPENBANKING_CERT_FILE` and `MONOBANK_OPENBANKING_KEY_FILE` are set (`MONOBANK_OPENBANKING_ENVIRONMENT`, `production` or `stage`, and `MONOBANK_OPENBANKING_ROOT_CERT_FILE` are optional) |
@@ -118,6 +119,8 @@ impl ServiceProvider for MonobankServiceProvider {
         }
         #[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
         register_receivers(app);
+        #[cfg(feature = "business")]
+        register_business_receiver(app);
         #[cfg(any(feature = "personal", feature = "acquiring"))]
         register_path_secrets(app);
         // Added by name, not found by `app.discover`: discovery rests on linker sections,
@@ -326,9 +329,63 @@ fn register_receivers(app: &mut Registrar) {
     });
 }
 
+/// The business webhook's receiver: the signing secret is a variable, and only the app
+/// knows the tokens its endpoint issued. A missing part fails when the receiver is first
+/// asked for, which the boot does when the route is mounted.
+#[cfg(feature = "business")]
+fn register_business_receiver(app: &mut Registrar) {
+    let secret = app
+        .config()
+        .get::<MonobankConfig>()
+        .and_then(|config| usable_secret(config.business_webhook_signing_secret.as_ref()));
+    app.instance(crate::BusinessWebhookTokens::unset());
+    app.instance(crate::business::BusinessRouteOff::default());
+    app.singleton(move |app: Container| {
+        let secret = secret.clone();
+        async move {
+            let tokens = app.resolve::<crate::BusinessWebhookTokens>().await;
+            let Some(secret) = secret else {
+                // Nothing set up at all: the route of `webhooks` is then off. The boot
+                // reads this; an app's own receiver never gets here.
+                if tokens.is_ok_and(|tokens| tokens.is_unset()) {
+                    app.resolve::<crate::business::BusinessRouteOff>()
+                        .await?
+                        .set();
+                }
+                return Err(laravel::Error::msg(format!(
+                    "{} is not set: set it to the webhook's `signingSecret`",
+                    crate::config::BUSINESS_WEBHOOK_SIGNING_SECRET
+                )));
+            };
+            let tokens = tokens.map_err(|error| {
+                laravel::Error::msg(format!(
+                    "BusinessWebhookTokens is registered but could not be built: {error}"
+                ))
+            })?;
+            if tokens.is_unset() {
+                return Err(laravel::Error::msg(
+                    "the app has to register BusinessWebhookTokens, the access tokens its \
+                     token endpoint issued",
+                ));
+            }
+            let mut receiver =
+                monobank::business::webhook::Receiver::builder(secret, move || tokens.active());
+            if let Some(deduper) = shared_deduper(&app).await? {
+                receiver = receiver.deduper(deduper);
+            }
+            Ok(receiver.build()?)
+        }
+    });
+}
+
 /// The deduper of the default cache store, or `None` for a store of one process, where
 /// the receiver's own memory does the same.
-#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
 async fn shared_deduper(app: &Container) -> laravel::Result<Option<crate::CacheDeduper>> {
     let config = app.config();
     let Some(name) = crate::dedup::shared_store(&config.cache) else {
@@ -380,7 +437,12 @@ fn usable_secret(secret: Option<&monobank::Secret>) -> Option<monobank::Secret> 
 /// its receiver can be built, and its event has a listener. A route counts as mounted
 /// when its handler has a route, at any path.
 #[cfg_attr(
-    not(any(feature = "personal", feature = "acquiring", feature = "installment")),
+    not(any(
+        feature = "personal",
+        feature = "acquiring",
+        feature = "installment",
+        feature = "business"
+    )),
     expect(clippy::unused_async, reason = "awaits only with an API's routes")
 )]
 async fn check_webhooks(app: &Container) -> laravel::Result<()> {
@@ -431,11 +493,23 @@ async fn check_webhooks(app: &Container) -> laravel::Result<()> {
         .await?;
         listener::<crate::InstallmentCallback>()?;
     }
+    #[cfg(feature = "business")]
+    if mounted(crate::webhook::business) {
+        receiver::<monobank::business::webhook::Receiver, ()>(app, "business", "").await?;
+        listener::<crate::BusinessWebhook>()?;
+    } else if mounted(crate::webhook::business_if_configured) && business_configured(app).await? {
+        listener::<crate::BusinessWebhook>()?;
+    }
     let _ = app;
     Ok(())
 }
 
-#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
 pub(crate) fn mounted<H, T>(handler: H) -> bool
 where
     H: laravel::routing::RouteHandler<T>,
@@ -474,7 +548,12 @@ fn path_secret(
     }
 }
 
-#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
 async fn receiver<R: Send + Sync + 'static, C: Send + Sync + 'static>(
     app: &Container,
     api: &str,
@@ -486,16 +565,62 @@ async fn receiver<R: Send + Sync + 'static, C: Send + Sync + 'static>(
     // The variables are the cause only when the receiver's client is not there either
     // (`C = ()`: a receiver that needs no client).
     let no_client = !missing.is_empty() && app.resolve::<C>().await.is_err();
-    Err(laravel::Error::msg(if no_client {
-        format!("{missing}, which the mounted {api} webhook route needs ({error})")
+    Err(if no_client {
+        laravel::Error::msg(format!(
+            "{missing}, which the mounted {api} webhook route needs ({error})"
+        ))
     } else {
-        format!("the {api} webhook route is mounted, but its receiver cannot be built: {error}")
-    }))
+        unbuildable(api, &error)
+    })
+}
+
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
+fn unbuildable(api: &str, error: &laravel::Error) -> laravel::Error {
+    laravel::Error::msg(format!(
+        "the {api} webhook route is mounted, but its receiver cannot be built: {error}"
+    ))
+}
+
+/// Whether the corp-api route of [`webhooks`](crate::webhooks) is on. It is off only
+/// when there is neither a signing secret nor [`BusinessWebhookTokens`](crate::BusinessWebhookTokens):
+/// one without the other is a half-done setup and stops the start. An app's own receiver
+/// turns it on without either.
+///
+/// Decided here and not where the route is mounted: a route file sees neither the
+/// config nor the container.
+#[cfg(feature = "business")]
+async fn business_configured(app: &Container) -> laravel::Result<bool> {
+    let Err(error) = app.resolve::<monobank::business::webhook::Receiver>().await else {
+        return Ok(true);
+    };
+    if app
+        .resolve::<crate::business::BusinessRouteOff>()
+        .await?
+        .get()
+    {
+        tracing::info!(
+            "the business webhook route is off: to receive corp-api webhooks, set {} and \
+             register BusinessWebhookTokens",
+            crate::config::BUSINESS_WEBHOOK_SIGNING_SECRET
+        );
+        return Ok(false);
+    }
+    Err(unbuildable("business", &error))
 }
 
 /// Without a listener the deliveries would be answered 200 and recorded as done, and
 /// the events lost.
-#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
 fn listener<E: Send + Sync + 'static>() -> laravel::Result<()> {
     if laravel::event::has_listeners::<E>() {
         return Ok(());

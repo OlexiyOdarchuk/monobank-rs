@@ -109,6 +109,16 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   by `app.discover` rests on linker sections, and a build that links differently lost it
   (review of #137). The origin is read with `url::Url`; a built URL that is not `https` is
   refused naming `APP_URL`.
+- **The corp-api route** (#91, after the receiver of #65). `POST
+  /webhooks/monobank/business`. The `signingSecret` is a variable
+  (`MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`); the access tokens come from the app's own
+  token endpoint, so the app registers `BusinessWebhookTokens` and the provider builds the
+  receiver. Not in the package: the token endpoint itself. Decided by the maintainer,
+  2026-12-23: these names and the provider building the receiver with the shared deduper;
+  `webhooks` turns the route on only when both the secret and `BusinessWebhookTokens` are
+  there, so an app that takes no corp-api webhooks starts as before (404 there, one `info`
+  line). One of the two without the other stops the start. An app's own receiver counts as set
+  up (2026-12-23, the implementer's extension; the maintainer may overrule).
 - **Deduper** (#89; in 1.0, maintainer, 2026-12-23). `CacheDeduper` on Laravel's cache:
   the claim is an atomic lock held for the receiver's lease, its owner the claim's token;
   the lock first, then the done key is read under it (a claimant that was refused reads it
@@ -224,8 +234,7 @@ Sizes are guesses in agent working days, without review rounds.
 7. Go module, in go-monobank-sdk. 2 to 3 days.
 
 Order: 1, 2, 3, then 4, 5 and 7 in parallel; 6 last. 1.0.0 needs 1, 2, 3, 5 and 6 (#89). Can
-slip to 1.x: 4, the business webhook route (monobank-business does not check
-incoming events yet); corporate and Open Banking in the provider (#90) came after 1, 2
+slip to 1.x: 4; corporate and Open Banking in the provider (#90) came after 1, 2
 and 3. A new `laravel-rust`
 minor during the work costs a port of a few hours; the small surface above keeps it so.
 

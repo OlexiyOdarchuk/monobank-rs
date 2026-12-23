@@ -30,7 +30,7 @@ monobank-laravel = { version = "0.5", features = ["personal", "acquiring"] }
 | `personal` | `monobank::personal::Client`, маршрут вебхука особистого API, команду `monobank:webhook` |
 | `acquiring` | `monobank::acquiring::Client`, маршрут вебхука еквайрингу |
 | `installment` | `monobank::installment::Client`, маршрут callback Покупки частинами |
-| `business` | `monobank::business::Client` (маршруту вебхука ще немає) |
+| `business` | `monobank::business::Client`, маршрут вебхука corp-api |
 | `corporate` | `monobank::corporate::Client` |
 | `openbanking` | `monobank::openbanking::Client` |
 | `rustls` (єдина за замовчуванням), `native-tls` | TLS-бібліотека клієнтів, як у `monobank` |
@@ -68,6 +68,7 @@ middleware вашого API, і перевірка авторизації там
 | Покупка частинами | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `monobank::installment::Client` |
 | corporate (провайдери) | `MONOBANK_CORPORATE_KEY_FILE` | `monobank::corporate::Client` |
 | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, за потреби `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
+| вебхук corp-api | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` | підпис подій, див. [Вебхук corp-api](#вебхук-corp-api) |
 | адреси вебхуків | `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`, `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET` | секретний останній сегмент маршрутів, див. [Вебхуки](#вебхуки) |
 
 - Жодна змінна не підміняє іншу. `MONOBANK_PERSONAL_TOKEN` ніколи не береться для еквайрингу.
@@ -122,10 +123,45 @@ middleware вашого API, і перевірка авторизації там
 | `personal` | `personal_routes` | `GET`, `POST /webhooks/monobank/personal/<secret>` | `PersonalWebhook` |
 | `acquiring` | `acquiring_routes` | `POST /webhooks/monobank/acquiring/<secret>` | `AcquiringWebhook` |
 | `installment` | `installment_routes` | `POST /webhooks/monobank/installment` | `InstallmentCallback` |
+| `business` | `business_routes` | `POST /webhooks/monobank/business` | `BusinessWebhook` |
 
 `monobank_laravel::webhooks` додає маршрути всіх API, чиї feature ввімкнено. Кожен маршрут
 обмежує тіло до 1 MiB ще до його читання. Далі приймач API перевіряє підпис, розмір і повтори, а
 нова подія йде вашим слухачам.
+
+### Вебхук corp-api
+
+Банк підписує кожну подію ключем `signingSecret` і надсилає з нею `access_token`, який видав
+ваш власний token endpoint (`tokenUrl` у `save_webhook`). Тому маршрут потребує двох речей:
+змінної `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` і зареєстрованого в `with_services` списку
+чинних токенів:
+
+```rust
+app.singleton(|_: Container| {
+    ready(Ok(BusinessWebhookTokens::new(|| {
+        // Усі токени, строк яких ще не минув.
+        std::env::var("WEBHOOK_ACCESS_TOKEN").ok().map(Secret::from)
+    })))
+});
+```
+
+Якщо немає ні змінної, ні списку токенів, `monobank_laravel::webhooks` лишає цей маршрут
+вимкненим: він відповідає 404, а в лозі з'являється один рядок `info`. Якщо є лише щось одне,
+застосунок не стартує: налаштування зроблене наполовину. `webhook::business_routes` вимагає
+обидва.
+
+Власний `monobank::business::webhook::Receiver` застосунку теж вмикає маршрут, тож потрібен
+слухач `BusinessWebhook`. `hook_url` вебхука складайте з вашого домену та
+`monobank_laravel::webhook::BUSINESS_PATH`: `url::route(webhook::business, ())` під
+`webhooks` адреси не дає. `BusinessWebhookTokens` реєструйте в `with_services`, функцією
+`#[singleton]` або в провайдері, доданому після `MonobankServiceProvider`.
+
+Функція викликається на кожну доставку й не є асинхронною, тож має відповідати одразу. Коли
+екземплярів кілька, кожен мусить знати токени, видані будь-яким із них. Подію з відповіддю
+400, 401 чи 413 банк більше не надсилає, тому стежте, щоб годинник сервера не відставав і не
+випереджав більш ніж на 300 с. Подія приходить як `BusinessWebhook`: платіж
+(`WebhookEvent::Payment`) або тіло, яке SDK не розібрав (`WebhookEvent::Unparsed`, збережіть
+його). Перш ніж зарахувати кошти, перевірте, що платіж вхідний, виконаний і не є сторно.
 
 ### Адреса й секрет у ній
 

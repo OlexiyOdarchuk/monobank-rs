@@ -30,7 +30,7 @@ bank sends webhooks, the route:
 | `personal` | `monobank::personal::Client`, the personal webhook route, the `monobank:webhook` command |
 | `acquiring` | `monobank::acquiring::Client`, the acquiring webhook route |
 | `installment` | `monobank::installment::Client`, the installment callback route |
-| `business` | `monobank::business::Client` (no webhook route yet) |
+| `business` | `monobank::business::Client`, the corp-api webhook route |
 | `corporate` | `monobank::corporate::Client` |
 | `openbanking` | `monobank::openbanking::Client` |
 | `rustls` (the only default), `native-tls` | The TLS library of the clients, as in `monobank` |
@@ -67,6 +67,7 @@ One variable per credential, only for the APIs you use:
 | Покупка частинами (installments) | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `monobank::installment::Client` |
 | corporate (providers) | `MONOBANK_CORPORATE_KEY_FILE` | `monobank::corporate::Client` |
 | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, optional `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
+| corp-api webhook | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` | the key of the events' signature, see [The corp-api webhook](#the-corp-api-webhook) |
 | webhook addresses | `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`, `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET` | the secret last segment of the routes, see [Webhooks](#webhooks) |
 
 - No variable falls back to another. `MONOBANK_PERSONAL_TOKEN` is never used for acquiring.
@@ -119,10 +120,44 @@ The routes, and the event each one dispatches:
 | `personal` | `personal_routes` | `GET`, `POST /webhooks/monobank/personal/<secret>` | `PersonalWebhook` |
 | `acquiring` | `acquiring_routes` | `POST /webhooks/monobank/acquiring/<secret>` | `AcquiringWebhook` |
 | `installment` | `installment_routes` | `POST /webhooks/monobank/installment` | `InstallmentCallback` |
+| `business` | `business_routes` | `POST /webhooks/monobank/business` | `BusinessWebhook` |
 
 `monobank_laravel::webhooks` mounts the routes of every API whose feature is on. Each route
 limits the body to 1 MiB before it is read. The API's receiver then checks the signature, the
 size and repeats, and a new event goes to your listeners.
+
+### The corp-api webhook
+
+The bank signs each event with the webhook's `signingSecret` and sends with it the
+`access_token` that your own token endpoint issued (`tokenUrl` of `save_webhook`). So the
+route needs two things: the `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` variable, and the
+list of valid tokens registered in `with_services`:
+
+```rust
+app.singleton(|_: Container| {
+    ready(Ok(BusinessWebhookTokens::new(|| {
+        // Every token that has not expired yet.
+        std::env::var("WEBHOOK_ACCESS_TOKEN").ok().map(Secret::from)
+    })))
+});
+```
+
+With neither the variable nor the token list, `monobank_laravel::webhooks` leaves this route
+off: it answers 404, and the log gets one `info` line. With only one of the two the app does not
+start, since the setup is half done. `webhook::business_routes` asks for both.
+
+The app's own `monobank::business::webhook::Receiver` turns the route on too, so it needs a
+`BusinessWebhook` listener. Make the webhook's `hook_url` from your origin and
+`monobank_laravel::webhook::BUSINESS_PATH`: `url::route(webhook::business, ())` gives no
+address under `webhooks`. Register `BusinessWebhookTokens` in `with_services`, a
+`#[singleton]` function, or a provider added after `MonobankServiceProvider`.
+
+The function runs on every delivery and is not async, so it has to answer at once. With
+several instances, each has to know the tokens that any of them issued. The bank does not
+repeat an event answered 400, 401 or 413, so keep the server's clock within 300 s. The event
+arrives as `BusinessWebhook`: a payment (`WebhookEvent::Payment`), or a body the SDK could
+not read (`WebhookEvent::Unparsed`, store it). Before crediting funds, check that the
+payment is incoming, done and not a reversal.
 
 ### The address and its secret
 
