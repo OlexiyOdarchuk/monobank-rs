@@ -170,7 +170,7 @@ async fn status_and_cancel_decode_the_same_shape() {
             "2026-12-15T10:00:21.123456Z"
         );
         let receiver = payment.receiver.as_ref().unwrap();
-        assert_eq!(receiver.receiver_type, ReceiverType::Card);
+        assert_eq!(receiver.receiver_type, Some(ReceiverType::Card));
         let debug = format!(
             "{payment:?} {:?} {:?}",
             payment.receiver, payment.external_id
@@ -190,7 +190,7 @@ async fn status_and_cancel_decode_the_same_shape() {
             assert_eq!(future.status, PaymentState::Unknown("new".into()));
             assert_eq!(
                 future.receiver.unwrap().receiver_type,
-                ReceiverType::Unknown("other".into())
+                Some(ReceiverType::Unknown("other".into()))
             );
             assert_eq!(
                 future.legs[0].status,
@@ -318,8 +318,20 @@ fn minimal_responses_decode() {
     }))
     .unwrap();
     let receiver = bare_receiver.receiver.unwrap();
-    assert_eq!(receiver.receiver_type, ReceiverType::Phone);
+    assert_eq!(receiver.receiver_type, Some(ReceiverType::Phone));
     assert!(receiver.masked.is_none() && receiver.masked_name.is_none());
+
+    // The spec requires no field of the receiver either: one without `type` still
+    // decodes, and the payment's own id and state are still there.
+    let typeless: PaymentStatus = serde_json::from_value(json!({
+        "paymentId": ID, "status": "success",
+        "receiver": {"masked": "+38067*****67", "maskedName": "Іван П."}
+    }))
+    .unwrap();
+    assert_eq!(typeless.status, PaymentState::Success);
+    let receiver = typeless.receiver.unwrap();
+    assert_eq!(receiver.receiver_type, None);
+    assert_eq!(receiver.masked_name.as_deref(), Some("Іван П."));
 
     for missing in ["paymentId", "status"] {
         let mut body = json!({"paymentId": ID, "status": "awaiting_confirmation"});
