@@ -109,13 +109,6 @@ async fn contract() {
     take(&deduper, "", DEFAULT_LEASE).await;
     assert!(!first.as_str().is_empty());
 
-    // A done key is forgotten after the window.
-    let brief = CacheDeduper::new(store()).window(SHORT);
-    brief.confirm("tx-4").await.unwrap();
-    assert_eq!(claim(&brief, "tx-4").await, Claim::Done);
-    laravel::task::sleep(PAST_SHORT).await;
-    take(&brief, "tx-4", DEFAULT_LEASE).await;
-
     // Concurrent deliveries: one claim for each key.
     let claims = (0..32).map(|i| {
         let deduper = deduper.clone();

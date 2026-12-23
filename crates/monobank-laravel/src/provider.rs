@@ -330,11 +330,12 @@ fn register_receivers(app: &mut Registrar) {
 /// the receiver's own memory does the same.
 #[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
 async fn shared_deduper(app: &Container) -> laravel::Result<Option<crate::CacheDeduper>> {
-    if !crate::dedup::shared(&app.config().cache) {
+    let config = app.config();
+    let Some(name) = crate::dedup::shared_store(&config.cache) else {
         return Ok(None);
-    }
+    };
     let cache = app.resolve::<laravel::cache::CacheManager>().await?;
-    Ok(Some(crate::CacheDeduper::new(cache.default_store()?)))
+    Ok(Some(crate::CacheDeduper::new(cache.store(name)?)))
 }
 
 /// The path secrets the personal and acquiring routes compare with, the valid ones only.

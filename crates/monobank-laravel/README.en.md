@@ -212,8 +212,9 @@ pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
   processed events are remembered in it for a day: a repeat does not run the listeners on
   another instance or after a deploy. The `database` store needs the cache tables
   (`laravel::cache::tables!()`); while the store cannot be reached the bank gets 503 and
-  sends the event again. With the `memory` store repeats are recognised in the process's
-  memory only.
+  sends the event again. A custom cache driver counts as shared too; without locks every
+  webhook gets 503. With a `failover` store everything is in the first store of its list.
+  With the `memory` store repeats are recognised in the process's memory only.
 - An event whose handling was cut off (the process was killed) stays claimed for at most
   30 s from its start: a repeat before that gets 503, a later one runs the listeners from
   the beginning.

@@ -96,7 +96,7 @@
 //! | 400 | (acquiring, installment) the body is not the API's event; (any route) not JSON while sent as `application/json` (Laravel parses it before the handler), or multipart |
 //! | 401 | no signature, or not the bank's |
 //! | 413 | the body is over 1 MiB |
-//! | 503 | the bank's key could not be fetched, or another delivery of the event is being handled |
+//! | 503 | the bank's key could not be fetched, the cache store could not be reached, or another delivery of the event is being handled |
 //! | 500 | a listener failed or panicked: the event is released, the bank's redelivery runs the listeners again |
 //!
 //! A 4xx answer has a fixed text (`invalid signature`, `invalid body`, `body too
@@ -137,12 +137,12 @@
 //!
 //! ## A deploy
 //!
-//! Laravel lets the requests in flight finish (`SERVER_SHUTDOWN_TIMEOUT`). A delivery cut
-//! off anyway (the process killed, or the bank already gone while the listeners still
-//! ran) leaves its claim in the cache until the receiver's lease ends, 30 s after it was
-//! made: a redelivery before that is answered 503, a later one runs the listeners from
-//! the beginning. Listeners that run longer than the lease can overlap with a
-//! redelivery, so make them safe to repeat and queue long work.
+//! Laravel lets the requests in flight finish (`SERVER_SHUTDOWN_TIMEOUT`). A process
+//! killed before a delivery's handling ends leaves its claim in the cache until the
+//! receiver's lease ends, 30 s after it was made: a redelivery before that is answered
+//! 503, a later one runs the listeners from the beginning. Listeners that run longer than
+//! the lease can overlap with a redelivery, so make them safe to repeat and queue long
+//! work.
 
 #[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
 use laravel::OrAbort;

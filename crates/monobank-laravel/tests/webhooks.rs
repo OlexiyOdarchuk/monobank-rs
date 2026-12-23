@@ -930,10 +930,15 @@ async fn the_installment_route_needs_no_path_secret() {
 /// One instance of an app whose cache is the database at `url`, with the acquiring and
 /// installment receivers the provider builds.
 async fn instance(bank: &MockServer, runs: &Arc<Runs>, url: &str) -> Application {
+    instance_on("database", bank, runs, url).await
+}
+
+/// [`instance`] with another default cache store.
+async fn instance_on(store: &str, bank: &MockServer, runs: &Arc<Runs>, url: &str) -> Application {
     let installment = Arc::clone(runs);
     let acquiring = Arc::clone(runs);
     let app = base(bank)
-        .with_envs([("CACHE_STORE", "database"), ("DATABASE_URL", url)])
+        .with_envs([("CACHE_STORE", store), ("DATABASE_URL", url)])
         .with_migrations(migrations())
         .with_routing(|routing, _| {
             routing.routes(monobank_laravel::webhooks);
@@ -992,6 +997,59 @@ async fn a_delivery_the_cache_cannot_claim_is_503() {
     let url = support::database("webhooks_unmigrated");
     let runs = Runs::failing_first(0);
     let app = instance(&bank, &runs, &url).await;
+
+    signed_acquiring(&app).await.assert_status(503);
+    assert_eq!(runs.count(), 0);
+}
+
+/// The provider's receivers claim in the shared store: a processed delivery leaves its
+/// lock and its done key in the database. The personal receiver is not covered: it takes
+/// the bank's key from the real bank only.
+#[laravel::test]
+async fn the_providers_receivers_claim_in_the_cache_store() {
+    let bank = bank().await;
+    let url = support::database("webhooks_wiring");
+    let runs = Runs::failing_first(0);
+    let app = instance(&bank, &runs, &url).await;
+    app.command("migrate").await.assert_successful();
+
+    signed_acquiring(&app).await.assert_status(200);
+    installment_with(&app, INSTALLMENT_SIGNATURE)
+        .await
+        .assert_status(200);
+
+    app.scope(async || {
+        for count in [
+            laravel::db::query!(
+                "SELECT COUNT(*) FROM cache_locks WHERE key LIKE '%monobank:webhook:claim:%'"
+            ),
+            laravel::db::query!(
+                "SELECT COUNT(*) FROM cache WHERE key LIKE '%monobank:webhook:done:%'"
+            ),
+        ] {
+            assert_eq!(count.scalar::<i64>().await.unwrap(), Some(2));
+        }
+    })
+    .await;
+}
+
+/// A `failover` store keeps its locks in its first store and lets values fall over to
+/// the next: the done keys would then live elsewhere. So a first store that cannot hold
+/// a done key is a 503, not a delivery handled and remembered in one process.
+#[laravel::test]
+async fn a_failover_store_does_not_fall_over_for_webhooks() {
+    let bank = bank().await;
+    let url = support::database("webhooks_failover");
+    let runs = Runs::failing_first(0);
+    let app = instance_on("failover", &bank, &runs, &url).await;
+    app.command("migrate").await.assert_successful();
+    app.scope(async || {
+        laravel::db::query!("DROP TABLE cache")
+            .statement()
+            .await
+            .unwrap();
+    })
+    .await;
 
     signed_acquiring(&app).await.assert_status(503);
     assert_eq!(runs.count(), 0);

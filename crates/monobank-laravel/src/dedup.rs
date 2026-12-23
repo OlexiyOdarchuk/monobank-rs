@@ -26,7 +26,7 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 ///
 /// # fn example() -> laravel::Result<()> {
 /// let week = Duration::from_secs(7 * 24 * 60 * 60);
-/// let deduper = CacheDeduper::new(laravel::cache::manager().store("redis")?).window(week);
+/// let deduper = CacheDeduper::new(laravel::cache::manager().store("redis")?).window(week)?;
 /// # Ok(())
 /// # }
 /// ```
@@ -55,7 +55,16 @@ impl CacheDeduper {
     /// otherwise: a day.
     pub const DEFAULT_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 
+    /// The shortest [`window`](Self::window): 11 minutes, about how long the personal API's
+    /// bank goes on delivering an event again. Use a day with a receiver that accepts
+    /// relayed events.
+    pub const MIN_WINDOW: Duration = Duration::from_secs(11 * 60);
+
     /// A deduper in `store`, which has to support locks.
+    ///
+    /// Do not pass a `failover` store: it keeps locks in its first store only, while values
+    /// fall over to the next, so a redelivery could miss the done key. Pass the store that
+    /// should hold both.
     #[must_use]
     pub fn new(store: Repository) -> Self {
         Self {
@@ -65,10 +74,26 @@ impl CacheDeduper {
     }
 
     /// Remember a processed webhook for `window`.
-    #[must_use]
-    pub fn window(mut self, window: Duration) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// A window shorter than [`MIN_WINDOW`](Self::MIN_WINDOW): a redelivery after it would
+    /// run the listeners again.
+    pub fn window(mut self, window: Duration) -> laravel::Result<Self> {
+        if window < Self::MIN_WINDOW {
+            return Err(laravel::Error::msg(format!(
+                "a webhook deduper's window of {window:?} is shorter than the bank's \
+                 redeliveries: use at least {:?}",
+                Self::MIN_WINDOW
+            )));
+        }
         self.window = window;
-        self
+        Ok(self)
+    }
+
+    fn failed(&self, error: laravel::Error) -> monobank::Error {
+        let error = error.context(format!("cache store `{}`", self.store.name()));
+        monobank::Error::Deduper(error.into())
     }
 }
 
@@ -86,14 +111,14 @@ impl Deduper for CacheDeduper {
             let lock = self.store.lock(&names.claim, lease);
             // The lock first, so that of two deliveries only one reads "not done" and
             // goes on.
-            let taken = lock.acquire().await.map_err(failed)?;
+            let taken = lock.acquire().await.map_err(|error| self.failed(error))?;
             let done = self.store.has(&names.done).await;
             if taken && !matches!(done, Ok(false)) {
                 // Nothing will be processed under this claim. A failed release leaves it
                 // to the lease.
                 let _ = lock.release().await;
             }
-            Ok(match (done.map_err(failed)?, taken) {
+            Ok(match (done.map_err(|error| self.failed(error))?, taken) {
                 (true, _) => Claim::Done,
                 (false, true) => Claim::Claimed(ClaimToken::new(lock.owner())),
                 (false, false) => Claim::InProgress,
@@ -109,7 +134,7 @@ impl Deduper for CacheDeduper {
             self.store
                 .put(&Names::of(key).done, true, self.window)
                 .await
-                .map_err(failed)
+                .map_err(|error| self.failed(error))
         })
     }
 
@@ -125,7 +150,10 @@ impl Deduper for CacheDeduper {
             let lock = self
                 .store
                 .restore_lock(&Names::of(key).claim, token.as_str());
-            lock.release().await.map(drop).map_err(failed)
+            lock.release()
+                .await
+                .map(drop)
+                .map_err(|error| self.failed(error))
         })
     }
 }
@@ -151,34 +179,33 @@ impl Names {
     }
 }
 
-fn failed(error: laravel::Error) -> monobank::Error {
-    monobank::Error::Deduper(error.into())
-}
-
-/// Whether the default cache store is one that instances of the app can share: not the
-/// process's memory, and not `discard`, which keeps nothing and takes no locks. A
-/// failover store is what its first store is, since that one holds the locks.
-pub(crate) fn shared(cache: &Cache) -> bool {
+/// The store the provider's receivers deduplicate in, when the default cache store is one
+/// that instances of the app can share: not the process's memory, and not `discard`, which
+/// keeps nothing and takes no locks.
+///
+/// A `failover` store is resolved to its first store. It keeps locks there, but lets values
+/// fall over to the next one, so a done key would not be where its claim is.
+pub(crate) fn shared_store(cache: &Cache) -> Option<&str> {
     let mut name = &cache.default;
     // As many steps as there are stores, so that one that names itself ends too.
     for _ in 0..cache.stores.len() {
         match cache.stores.get(name) {
-            Some(StoreConfig::Failover(failover)) => match failover.stores.first() {
-                Some(first) => name = first,
-                None => return false,
-            },
-            Some(StoreConfig::Memory | StoreConfig::Discard) | None => return false,
-            Some(_) => return true,
+            Some(StoreConfig::Failover(failover)) => name = failover.stores.first()?,
+            Some(StoreConfig::Memory | StoreConfig::Discard) | None => return None,
+            Some(_) => return Some(name),
         }
     }
-    false
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use laravel::config::cache::{Cache, StoreConfig};
 
-    use super::shared;
+    use std::time::Duration;
+
+    use super::{CacheDeduper, shared_store};
+    use monobank::webhook::{Claim, DEFAULT_LEASE, Deduper as _};
 
     fn cache(default: &str) -> Cache {
         let mut cache = Cache {
@@ -199,10 +226,18 @@ mod tests {
         cache
     }
 
+    /// The name of the store that holds both the locks and the done keys: a failover
+    /// store's first, since only that one holds its locks.
     #[test]
     fn shared_stores() {
-        for name in ["database", "redis", "own", "db-first", "nested"] {
-            assert!(shared(&cache(name)), "{name}");
+        for (name, store) in [
+            ("database", "database"),
+            ("redis", "redis"),
+            ("own", "own"),
+            ("db-first", "database"),
+            ("nested", "database"),
+        ] {
+            assert_eq!(shared_store(&cache(name)), Some(store), "{name}");
         }
     }
 
@@ -216,7 +251,53 @@ mod tests {
             "empty",
             "unset",
         ] {
-            assert!(!shared(&cache(name)), "{name}");
+            assert_eq!(shared_store(&cache(name)), None, "{name}");
         }
+    }
+
+    /// A booted app and its default store, in the process's memory.
+    async fn memory() -> laravel::Application {
+        let app = laravel::Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_env("CACHE_STORE", "memory")
+            .create();
+        app.boot().await.unwrap();
+        app
+    }
+
+    fn deduper() -> CacheDeduper {
+        CacheDeduper::new(laravel::cache::manager().default_store().unwrap())
+    }
+
+    /// The bank redelivers for about 11 minutes, so a shorter memory would run a
+    /// redelivery again; zero would record nothing.
+    #[laravel::test]
+    async fn a_window_shorter_than_the_redeliveries_is_refused() {
+        memory()
+            .await
+            .scope(async || {
+                for window in [Duration::ZERO, Duration::from_secs(11 * 60 - 1)] {
+                    assert!(deduper().window(window).is_err(), "{window:?}");
+                }
+                assert!(deduper().window(Duration::from_secs(11 * 60)).is_ok());
+            })
+            .await;
+    }
+
+    #[laravel::test]
+    async fn a_done_key_is_forgotten_after_the_window() {
+        memory()
+            .await
+            .scope(async || {
+                let mut deduper = deduper();
+                deduper.window = Duration::from_millis(100);
+                deduper.confirm("tx").await.unwrap();
+                let claim = deduper.claim("tx", DEFAULT_LEASE).await.unwrap();
+                assert_eq!(claim, Claim::Done);
+                laravel::task::sleep(Duration::from_millis(300)).await;
+                let claim = deduper.claim("tx", DEFAULT_LEASE).await.unwrap();
+                assert!(matches!(claim, Claim::Claimed(_)), "{claim:?}");
+            })
+            .await;
     }
 }

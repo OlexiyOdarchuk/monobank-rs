@@ -116,8 +116,10 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   owner; `confirm` writes the done key for 24 h (`window`). Keys are named by a SHA-256 of
   the webhook's key, which holds account ids, and the cache logs key names. A store failure
   is `Error::Deduper` (503). The provider's receivers take it when the default store is
-  shared: any but `memory` and `discard`, and a failover store by its first store, which
-  holds the locks. Otherwise the receivers keep their `MemoryDeduper`. No config switch: an
+  shared: any but `memory` and `discard`. A failover store is resolved to its first store by
+  name and the deduper takes that one (the failover repository keeps locks in the first store
+  but lets values fall over, so a redelivery could miss the done key; review of #183). A
+  window under 11 minutes, the bank's redelivery span, is refused. Otherwise the receivers keep their `MemoryDeduper`. No config switch: an
   app registers its own receiver to choose another store. On a deploy, requests in flight
   finish (`SERVER_SHUTDOWN_TIMEOUT`); a claim cut off anyway runs out with its lease (30 s),
   before the personal bank's next delivery (60 s). `laravel-rust` gives no hook that would

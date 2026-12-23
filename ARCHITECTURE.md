@@ -671,7 +671,9 @@ mode, and the app still starts (maintainer, 2026-12-23); certificates are public
 not checked.
 The provider's webhook receivers take `CacheDeduper`, a `Deduper` on Laravel's cache
 (#89; maintainer, 2026-12-23), when the default store is shared, that is not `memory` or
-`discard` (a failover store counts as its first store, which holds its locks): the claim is
+`discard`. A failover store is resolved to its first store by name, and the deduper takes
+that store: the failover repository keeps locks there but lets values fall over to the next
+one, so done keys would not be where the claim is. The claim is
 a cache lock for the lease whose owner is the token, the done key is read under it and
 kept 24 h, key names are SHA-256 hashes, a store failure is 503. Otherwise they keep their
 `MemoryDeduper`. A claim cut off by a deploy or a kill runs out with its lease.
