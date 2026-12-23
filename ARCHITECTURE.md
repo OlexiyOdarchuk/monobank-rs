@@ -1457,8 +1457,10 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   while `laravel-rust` is 0.x, a major from 1.0) and opens one issue per line, titled
   "laravel-rust 0.N is out: check monobank-laravel", that links the new version's
   `docs/upgrade.md`. An issue of that title, open or closed, stops a second one. A pull
-  request or a manual run only reports (`--open-issue` is what opens); the script's tests
-  (`scripts/test_laravel_watch.py`) run in the same workflow.
+  request or a manual run only reports, unless the manual run has `open_issue` set
+  (`--open-issue` is what opens). The workflow's `check` job (`contents: read`) runs the
+  script's tests (`scripts/test_laravel_watch.py`) and a dry run on every trigger; the
+  `open` job (`issues: write`) runs only on the schedule or such a manual run.
 - Licence: MIT OR Apache-2.0; LICENSE-MIT keeps the Go SDK's copyright lines.
 - Workflow security: `zizmor` (`.github/workflows/actions-audit.yml`) audits the workflows and
   `dependabot.yml` when they change and weekly, and fails on a finding. Every action is pinned

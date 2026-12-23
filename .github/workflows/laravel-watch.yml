@@ -3,7 +3,8 @@ name: Laravel watch
 # monobank-laravel follows laravel-rust's minor, and each 0.x minor of the framework may
 # break it. Weekly, scripts/laravel-watch.py asks crates.io for a new minor and opens one
 # issue per minor (never a second for the same one) that links its docs/upgrade.md.
-# A pull request and a manual run only report what it finds and open nothing.
+# A pull request and a manual run only report what it finds and open nothing, unless the
+# manual run has `open_issue` set. Only the job that opens issues may write them.
 on:
   schedule:
     - cron: "29 7 * * 1"
@@ -24,7 +25,21 @@ permissions:
   contents: read
 
 jobs:
-  watch:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the script
+        run: python3 -m unittest scripts/test_laravel_watch.py
+      - name: Look for a new laravel-rust minor (dry run)
+        run: python3 scripts/laravel-watch.py
+
+  open:
+    needs: check
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.open_issue)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -34,17 +49,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test the script
-        run: python3 -m unittest scripts/test_laravel_watch.py
-      - name: Look for a new laravel-rust minor
+      - name: Open an issue for a new laravel-rust minor
         env:
           GH_TOKEN: ${{ github.token }}
           # Named, so `gh` does not depend on finding the repository in the checkout.
           GH_REPO: ${{ github.repository }}
-          OPEN_ISSUE: ${{ github.event_name == 'schedule' || inputs.open_issue }}
-        run: |
-          if [ "$OPEN_ISSUE" = "true" ]; then
-            python3 scripts/laravel-watch.py --open-issue
-          else
-            python3 scripts/laravel-watch.py
-          fi
+        run: python3 scripts/laravel-watch.py --open-issue

@@ -4,7 +4,10 @@ The script runs as a program, as CI runs it. crates.io's answer comes from a fil
 `gh` is a fake that records what it was asked, so nothing goes to the network and no
 issue is opened.
 """
+import contextlib
+import http.client
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -14,6 +17,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
+from unittest import mock
 
 SCRIPT = pathlib.Path(__file__).resolve().parent / "laravel-watch.py"
 CARGO = '[dependencies]\nlaravel-rust = { version = "0.4", default-features = false }\n'
@@ -37,6 +42,22 @@ def versions(*nums):
             for n in nums
         ]
     }
+
+
+def load():
+    """The script as a module, for what a fake program on PATH cannot do."""
+    spec = importlib.util.spec_from_file_location("laravel_watch", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def call(module, *args):
+    """Runs `main` and returns (status, stdout, stderr)."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = module.main(list(args))
+    return code, out.getvalue(), err.getvalue()
 
 
 class Run:
@@ -115,9 +136,7 @@ class LaravelWatch(unittest.TestCase):
         self.assertEqual(run.opened(), ["laravel-rust 2 is out: check monobank-laravel"])
 
     def test_the_issue_links_the_upgrade_guide_of_the_new_version(self):
-        spec = importlib.util.spec_from_file_location("laravel_watch", SCRIPT)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = load()
         text = module.body((0, 5), (0, 5, 0), "2026-12-30T00:00:00Z", (0, 4))
         self.assertIn("https://docs.rs/crate/laravel-rust/0.5.0/source/docs/upgrade.md", text)
 
@@ -130,6 +149,55 @@ class LaravelWatch(unittest.TestCase):
         self.assertIn("no `laravel-rust", run.err)
         run = Run(self, {"versions": []})
         self.assertEqual(run.code, 1)
+
+    def test_only_a_date_from_crates_io_goes_into_the_issue(self):
+        module = load()
+        good = module.body((0, 5), (0, 5, 0), "2026-12-30T00:00:00Z", (0, 4))
+        self.assertIn("(2026-12-30)", good)
+        for created in ["", "@someone [x](http://e.example)", "26-12-30", None, 20261230]:
+            text = module.body((0, 5), (0, 5, 0), created, (0, 4))
+            self.assertIn("(date unknown)", text, repr(created))
+            self.assertNotIn("@someone", text)
+
+    def test_only_plain_ascii_versions_are_stable(self):
+        for num in ["0.5.0\n", "\u0660.\u0665.\u0660", "0.5.0+build", " 0.5.0"]:
+            run = Run(self, versions("0.4.0", num), "--open-issue")
+            self.assertIn("Up to date", run.out, repr(num))
+
+    def test_a_network_failure_says_crates_io_was_not_reached(self):
+        module = load()
+        for error in [urllib.error.URLError("no route"), TimeoutError("timed out"),
+                      ConnectionResetError("reset"), http.client.IncompleteRead(b"")]:
+            with mock.patch.object(module.urllib.request, "urlopen", side_effect=error):
+                code, _, err = call(module)
+            self.assertEqual(code, 1, repr(error))
+            self.assertIn("cannot reach crates.io", err, repr(error))
+
+    def test_an_answer_over_the_size_cap_is_refused(self):
+        module = load()
+        big = io.BytesIO(b" " * (module.MAX_ANSWER_BYTES + 1))
+        with mock.patch.object(module.urllib.request, "urlopen", return_value=big):
+            code, _, err = call(module)
+        self.assertEqual(code, 1)
+        self.assertIn("larger than", err)
+
+    def test_every_gh_call_has_a_time_limit_and_running_out_is_an_error(self):
+        module = load()
+        run = Run(self, versions("0.5.0", "0.4.0"))
+        args = ["--open-issue", "--crate-json", str(run.dir / "crate.json"),
+                "--cargo-toml", str(run.dir / "Cargo.toml")]
+        done = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with mock.patch.object(module.subprocess, "run", return_value=done) as gh:
+            code, _, err = call(module, *args)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([c.kwargs.get("timeout") for c in gh.call_args_list], [60, 60])
+        expired = subprocess.TimeoutExpired("gh", 60)
+        for answers in [[expired], [done, expired]]:
+            with mock.patch.object(module.subprocess, "run", side_effect=answers):
+                code, _, err = call(module, *args)
+            self.assertEqual(code, 1)
+            self.assertIn("`gh` failed", err)
+            self.assertIn("timed out", err)
 
 
 if __name__ == "__main__":

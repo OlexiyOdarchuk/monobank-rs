@@ -21,13 +21,18 @@ Usage:  laravel-watch.py                    report what it finds; opens nothing 
 
 Exit status: 0 when it ran (a new minor is not a failure: the issue is the signal),
 1 when it could not read an input or reach crates.io or `gh`.
+
+The weekly run and a manual run with `open_issue` open the issues; a pull request and a manual
+run without it only report.
 """
 import argparse
+import http.client
 import json
 import pathlib
 import re
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -36,7 +41,12 @@ CRATE_URL = "https://crates.io/api/v1/crates/laravel-rust"
 # crates.io refuses a client with no User-Agent that says who it is.
 UA = "monobank-rs laravel-watch (+https://github.com/OlexiyOdarchuk/monobank-rs)"
 LABEL = "crate: laravel"
-STABLE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+# `[0-9]` and `fullmatch`: `\d` takes other alphabets' digits and `$` a trailing newline.
+STABLE = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)")
+DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+# The answer is a few tens of kilobytes; more than this is not the answer asked for.
+MAX_ANSWER_BYTES = 5 * 1024 * 1024
+TIMEOUT_SECONDS = 60
 
 
 def line_of(version):
@@ -65,7 +75,7 @@ def stable_versions(answer):
     """(version tuple, created_at) of every stable, not yanked version in crates.io's answer."""
     found = []
     for entry in answer["versions"]:
-        match = STABLE.match(entry["num"])
+        match = STABLE.fullmatch(entry["num"])
         if match and not entry.get("yanked", False):
             found.append((tuple(int(part) for part in match.groups()), entry.get("created_at", "")))
     return found
@@ -81,6 +91,12 @@ def newer_lines(versions, pinned):
     return [(line, *best[line]) for line in sorted(best)]
 
 
+def date_of(created):
+    """The day in crates.io's `created_at`. Anything else is not repeated: it goes into an issue."""
+    match = DATE.match(created) if isinstance(created, str) else None
+    return match.group(0) if match else "date unknown"
+
+
 def title(line):
     return f"laravel-rust {name_of(line)} is out: check monobank-laravel"
 
@@ -89,7 +105,7 @@ def body(line, version, created, pinned):
     new = name_of(version)
     return (
         f"The weekly check found laravel-rust {new} on crates.io"
-        f" ({created[:10] or 'date unknown'}), a new {'minor' if line[0] == 0 else 'major'}."
+        f" ({date_of(created)}), a new {'minor' if line[0] == 0 else 'major'}."
         f" monobank-laravel is on laravel-rust {name_of(pinned)}, and each new line of the"
         " framework may break the traits our types implement.\n\n"
         f"What changed: [docs/upgrade.md of {new}](https://docs.rs/crate/laravel-rust/{new}/source/docs/upgrade.md).\n\n"
@@ -108,8 +124,11 @@ def body(line, version, created, pinned):
 
 def fetch(url):
     request = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return json.loads(response.read())
+    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        answer = response.read(MAX_ANSWER_BYTES + 1)
+    if len(answer) > MAX_ANSWER_BYTES:
+        raise ValueError(f"crates.io's answer is larger than {MAX_ANSWER_BYTES} bytes")
+    return json.loads(answer)
 
 
 def issue_exists(issue_title):
@@ -117,7 +136,7 @@ def issue_exists(issue_title):
     out = subprocess.run(
         ["gh", "issue", "list", "--state", "all", "--limit", "50",
          "--search", f'"{issue_title}" in:title', "--json", "title", "--jq", ".[].title"],
-        check=True, capture_output=True, text=True,
+        check=True, capture_output=True, text=True, timeout=TIMEOUT_SECONDS,
     ).stdout
     return issue_title in out.splitlines()
 
@@ -125,7 +144,7 @@ def issue_exists(issue_title):
 def open_issue(issue_title, issue_body):
     subprocess.run(
         ["gh", "issue", "create", "--title", issue_title, "--label", LABEL, "--body-file", "-"],
-        input=issue_body, check=True, capture_output=True, text=True,
+        input=issue_body, check=True, capture_output=True, text=True, timeout=TIMEOUT_SECONDS,
     )
 
 
@@ -140,11 +159,12 @@ def main(argv):
         pinned = pinned_line(args.cargo_toml)
         answer = json.loads(args.crate_json.read_text(encoding="utf-8")) if args.crate_json else fetch(CRATE_URL)
         versions = stable_versions(answer)
+    except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as error:
+        # Before `OSError`, which most of these are.
+        print(f"laravel-watch: cannot reach crates.io: {error}", file=sys.stderr)
+        return 1
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"laravel-watch: cannot read the input: {error}", file=sys.stderr)
-        return 1
-    except Exception as error:  # noqa: BLE001 - a network failure of any kind is one message
-        print(f"laravel-watch: cannot reach crates.io: {error}", file=sys.stderr)
         return 1
     if not versions:
         print("laravel-watch: crates.io lists no stable version of laravel-rust", file=sys.stderr)
@@ -152,7 +172,7 @@ def main(argv):
 
     newest, created = max(versions)
     print(f"monobank-laravel is on laravel-rust {name_of(pinned)}.")
-    print(f"crates.io: {len(versions)} stable versions, the newest is {name_of(newest)} ({created[:10]}).")
+    print(f"crates.io: {len(versions)} stable versions, the newest is {name_of(newest)} ({date_of(created)}).")
     found = newer_lines(versions, pinned)
     if not found:
         print("Up to date: nothing to open.")
@@ -160,7 +180,7 @@ def main(argv):
 
     for line, version, when in found:
         issue_title = title(line)
-        print(f"New {'minor' if line[0] == 0 else 'major'}: {name_of(line)} (newest {name_of(version)}, {when[:10]}).")
+        print(f"New {'minor' if line[0] == 0 else 'major'}: {name_of(line)} (newest {name_of(version)}, {date_of(when)}).")
         if not args.open_issue:
             print(f'Dry run: would open "{issue_title}". Nothing opened.')
             continue
@@ -170,7 +190,7 @@ def main(argv):
             else:
                 open_issue(issue_title, body(line, version, when, pinned))
                 print(f'Opened "{issue_title}".')
-        except (OSError, subprocess.CalledProcessError) as error:
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             detail = getattr(error, "stderr", "") or error
             print(f"laravel-watch: `gh` failed: {detail}", file=sys.stderr)
             return 1
