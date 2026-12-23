@@ -11,3 +11,5 @@
   and a string with a lone surrogate escape names its field.
 - `monobank-core`: `WebhookError` gains `TokensUnavailable`, `OutsideWindow`,
   `UnsupportedVersion` (503) and `IncompleteBody` (408); `report::KIND_UNKNOWN_VALUE`.
+- `monobank-laravel`: `BusinessWebhookTokens::try_new` takes a token lookup that can
+  fail; its error, like an empty list, answers 503 on the business route.

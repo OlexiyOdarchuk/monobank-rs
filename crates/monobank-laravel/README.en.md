@@ -207,11 +207,14 @@ pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
 
 - Before acting on an acquiring webhook, match its `invoiceId`, amount, currency and
   `reference` to an invoice your app created.
-- The bank gets 200 (handled, or a repeat; on the personal route also a signed body the
-  SDK could not parse, which listeners get as `WebhookEvent::Unparsed`), 401 (no
-  signature, or not the bank's), 400 (acquiring and installment: the body is not the API's
-  event; any route: not JSON while sent as `application/json`), 413, 503, and 500 when a
-  listener returned an error or panicked. On a 500 the bank
+- The bank gets 200 (handled, or a repeat; on the personal and corp-api routes also a
+  signed body the SDK could not parse, which listeners get as `WebhookEvent::Unparsed`),
+  401 (no signature, or not the bank's; corp-api: a token that is not among yours), 400
+  (acquiring and installment: the body is not the API's event; any route: not JSON while
+  sent as `application/json`), 413, 503 (on the corp-api route also: no token, a lookup of
+  `BusinessWebhookTokens::try_new` that failed, a server clock more than 300 s off the
+  bank's, or an unknown signature version), and 500 when a listener returned an error or
+  panicked. On a 500 the bank
   sends the event again and all listeners run again, including those that had already
   succeeded, so make listeners safe to repeat.
 - A queued listener counts as done once its job is on the queue: a later failure is

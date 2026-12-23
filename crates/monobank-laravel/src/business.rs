@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use monobank::Secret;
 
+type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
+
 /// The `access_token`s your token endpoint has issued and that have not expired, which
 /// the business webhook route accepts as `Authorization: Bearer ...`.
 ///
@@ -44,22 +46,41 @@ use monobank::Secret;
 /// `MonobankServiceProvider`.
 ///
 /// The lookup runs on every delivery and is not async: keep it local and quick. With
-/// several instances, every one has to know a token that any of them issued.
+/// several instances, every one has to know a token that any of them issued. No token,
+/// or a lookup of [`try_new`](Self::try_new) that fails, answers 503, so the bank
+/// delivers the event again; a token that is not among them answers 401, which it
+/// does not.
 #[derive(Clone)]
 pub struct BusinessWebhookTokens {
-    lookup: Arc<dyn Fn() -> Vec<Secret> + Send + Sync>,
+    lookup: Arc<dyn Fn() -> Result<Vec<Secret>, BoxError> + Send + Sync>,
     /// The provider's placeholder, which stands until the app registers its own.
     unset: bool,
 }
 
 impl BusinessWebhookTokens {
     /// `active` returns every token that is still valid (an `Option<Secret>`, a
-    /// `Vec<Secret>`); none refuses the delivery.
+    /// `Vec<Secret>`); none answers 503. For a lookup that can fail, use
+    /// [`try_new`](Self::try_new).
     pub fn new<T: IntoIterator<Item = Secret>>(
         active: impl Fn() -> T + Send + Sync + 'static,
     ) -> Self {
+        Self::try_new(move || Ok::<_, std::convert::Infallible>(active()))
+    }
+
+    /// As [`new`](Self::new), for a lookup that can fail (a database, a cache): its
+    /// error answers 503, so the bank delivers the event again. The error goes to the
+    /// receiver's `on_rejected`, never to the logs; keep tokens out of it.
+    pub fn try_new<T, E>(active: impl Fn() -> Result<T, E> + Send + Sync + 'static) -> Self
+    where
+        T: IntoIterator<Item = Secret>,
+        E: Into<BoxError>,
+    {
         Self {
-            lookup: Arc::new(move || active().into_iter().collect()),
+            lookup: Arc::new(move || {
+                active()
+                    .map(|tokens| tokens.into_iter().collect())
+                    .map_err(Into::into)
+            }),
             unset: false,
         }
     }
@@ -75,7 +96,7 @@ impl BusinessWebhookTokens {
         self.unset
     }
 
-    pub(crate) fn active(&self) -> Vec<Secret> {
+    pub(crate) fn active(&self) -> Result<Vec<Secret>, BoxError> {
         (self.lookup)()
     }
 }
