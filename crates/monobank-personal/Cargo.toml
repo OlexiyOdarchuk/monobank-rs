@@ -46,9 +46,8 @@ wiremock = { workspace = true }
 proptest = { workspace = true }
 # A real server for the router's tests.
 axum = { workspace = true, features = ["tokio", "http1"] }
-# The decoding benchmark (`benches/decode.rs`). No plots and no rayon: a text report is
-# enough, and it keeps the dev tree small.
-criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+# The decoding benchmark (`benches/decode.rs`).
+criterion = { workspace = true }
 
 # `cargo bench` runs the benchmark below with criterion's own arguments (`--save-baseline`
 # and the like); the default test harness of the library would refuse them.
