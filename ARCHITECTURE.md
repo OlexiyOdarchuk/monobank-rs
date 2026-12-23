@@ -130,7 +130,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `getrandom` | Randomness for UUIDs, jitter and webhook claim tokens (`ClaimToken::random`) (already in the tree through the crypto crates). Corporate signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the corporate key's SEC1 structure, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` 0.4 (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
-| `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). Optional in `monobank-personal`, `monobank-acquiring` and `monobank-installment` for `Receiver::into_router`; a dev-dependency of those crates (the router's tests serve it) and of the facade, whose `jar_payments` example serves the webhook with it. |
+| `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). Optional in `monobank-personal`, `monobank-acquiring` and `monobank-installment` for `Receiver::into_router`; a dev-dependency of those crates (the router's tests serve it) and of the facade, whose `jar_payments` and `acquiring_axum` examples serve the webhook with it. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
 | `zeroize` (core, with `rustls`; `monobank-laravel`, with `corporate` or `openbanking`) | Wipes the temporary certificate-plus-key buffer `tls::backend_identity` builds for reqwest (not `Secret`, and not reqwest's own copy); already in the tree through rustls. `monobank-laravel` wipes the buffer a key or certificate file is read into, before the key goes into its `Secret`. |
@@ -1217,7 +1217,9 @@ argument lands in shell history and `ps`.
   also needs the opt-in `MONO_ALLOW_REFUND=yes-refund-real-money` because it takes a real
   payment and refunds it, and the `acquiring_split_live` example needs
   `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good`; Open Banking: `MONO_OB_CERT`, `MONO_OB_KEY`, `MONO_OB_PSU_IP`),
-  run by hand; never in CI, never committed.
+  run by hand; never in CI, never committed. The `acquiring_axum` example is run by hand too: it
+  needs `MONOBANK_ACQUIRING_TEST_TOKEN` (it reads no other token), the address of a tunnel in
+  `MONOBANK_PUBLIC_URL` and `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`.
 - Fuzz targets for webhook parsing/verification (later issue).
 
 ## Documentation

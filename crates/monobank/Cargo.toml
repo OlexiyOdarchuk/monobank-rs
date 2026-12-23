@@ -93,6 +93,12 @@ name = "webhook_relay"
 required-features = ["personal"]
 
 [[example]]
+name = "acquiring_axum"
+required-features = ["acquiring", "axum"]
+# Its checks of the webhook and the settings have tests: `cargo test` runs them.
+test = true
+
+[[example]]
 name = "acquiring_split_live"
 required-features = ["acquiring"]
 # Its consent check has tests: `cargo test` runs them.
