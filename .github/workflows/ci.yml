@@ -169,7 +169,7 @@ jobs:
   msrv:
     # The rust-version of Cargo.toml must stay true: build with exactly that Rust.
     # monobank-laravel is left out: it has its own rust-version, 1.99, the one laravel-rust
-    # 0.4 needs, and the stable jobs above build it.
+    # 0.5 needs, and the stable jobs above build it.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

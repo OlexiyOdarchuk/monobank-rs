@@ -2,14 +2,14 @@
 
 🇺🇦 Українська · [🇬🇧 English](README.en.md)
 
-monobank для [Laravel for Rust](https://laravel.com/rust/docs) (`laravel-rust` 0.4): один
+monobank для [Laravel for Rust](https://laravel.com/rust/docs) (`laravel-rust` 0.5): один
 сервіс-провайдер дає застосунку клієнти monobank, налаштовані з `.env`.
 [Посібник](https://monobank.ishawyha.dev/rust/guides/laravel/monobank-laravel/) на сайті
 документації проводить через це крок за кроком.
 
 ```toml
 [dependencies]
-monobank-laravel = { version = "0.4", features = ["personal", "acquiring"] }
+monobank-laravel = { version = "0.5", features = ["personal", "acquiring"] }
 ```
 
 Жоден API не ввімкнено за замовчуванням: перелічіть ті, якими користується застосунок.
@@ -160,7 +160,7 @@ mono.set_webhook(&laravel::url::to(path.expose_secret()))
   такого вигляду, а також якщо змінну задано не такого вигляду, хай навіть маршрут не
   додано (як і для порожнього токена). Повідомлення називає змінну й ніколи її значення. Секрет зберігається
   як `Secret`, а `route:list` показує `{secret}`, не значення.
-- laravel-rust 0.4 записує шлях запиту разом із секретом у кожен рядок журналу,
+- laravel-rust 0.5 записує шлях запиту разом із секретом у кожен рядок журналу,
   написаний під час запиту (`request.path`, у тексті й у JSON): також у звіт про помилку
   5xx, наприклад слухача, що не спрацював, і в журнали слухачів, які виконуються в
   межах запиту. Він є і в рядку доступу (`debug` поза `local`), і в `url.path` спану
@@ -243,10 +243,10 @@ laravel monobank:webhook https://shop.example.com/hooks/mono  # власна а�
 
 Feature, по одній на API, жодна не ввімкнена за замовчуванням: `personal`, `acquiring`,
 `business`, `installment`, `corporate`, `openbanking`; TLS `rustls` (за замовчуванням) або `native-tls`. Потрібен
-Rust 1.99, як і для `laravel-rust` 0.4.
+Rust 1.99, як і для `laravel-rust` 0.5.
 
-Версія пакета йде за мінорною версією `laravel-rust`: `monobank-laravel` 0.4.x працює з
-`laravel-rust` 0.4.
+Версія пакета йде за мінорною версією `laravel-rust`: `monobank-laravel` 0.5.x працює з
+`laravel-rust` 0.5.
 
 Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust
 SDK для API monobank.

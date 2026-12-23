@@ -37,7 +37,7 @@ This skill covers what the table lists. For the `corporate`, `business`, `instal
 `openbanking` features read the docs of their module (`cargo doc -p monobank --all-features`) first
 and use only names you find there: never invent an API for them.
 
-In a Laravel for Rust app (`laravel-rust` 0.4) do not wire the clients by hand: add the
+In a Laravel for Rust app (`laravel-rust` 0.5) do not wire the clients by hand: add the
 `monobank-laravel` crate (`cargo add monobank-laravel --features personal`, one feature per
 API). `monobank_laravel::MonobankServiceProvider` builds the clients from `MONOBANK_*`
 variables, `monobank_laravel::webhooks` mounts the webhook routes outside the `web` group (its CSRF
