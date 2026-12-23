@@ -96,7 +96,7 @@
 //! | 400 | (acquiring, installment) the body is not the API's event; (any route) not JSON while sent as `application/json` (Laravel parses it before the handler), or multipart |
 //! | 401 | no signature, or not the bank's |
 //! | 413 | the body is over 1 MiB |
-//! | 503 | the bank's key could not be fetched, or another delivery of the event is being handled |
+//! | 503 | the bank's key could not be fetched, the cache store could not be reached, or another delivery of the event is being handled |
 //! | 500 | a listener failed or panicked: the event is released, the bank's redelivery runs the listeners again |
 //!
 //! A 4xx answer has a fixed text (`invalid signature`, `invalid body`, `body too
@@ -122,12 +122,27 @@
 //! container, so an app's own client in `with_services` serves the routes too. When
 //! there is no client either, the error names the variables.
 //!
-//! Redeliveries are recognised by the receivers' [`MemoryDeduper`](monobank::webhook::MemoryDeduper):
-//! per process and lost on restart, so after a deploy a redelivery can run the listeners
-//! a second time. Make listeners safe to repeat, or replace the receivers with ones that
-//! share a deduper (`Receiver::builder(client).deduper(..).build()?`, registered in
-//! `with_services`; installment's receiver is `monobank::installment::webhook::Receiver`,
-//! also exported as [`InstallmentReceiver`](crate::InstallmentReceiver)).
+//! # Redeliveries
+//!
+//! When the default cache store is shared (any but `memory` and `discard`), the provider's
+//! receivers remember processed events in it for a day with a
+//! [`CacheDeduper`](crate::CacheDeduper): every instance of the app, and the app after a
+//! deploy, answers a repeat 200 without running the listeners. A store that cannot be
+//! reached answers 503, and the bank delivers again. Otherwise they use
+//! [`MemoryDeduper`](monobank::webhook::MemoryDeduper), per process and lost on restart.
+//! A receiver of the app's own takes a deduper with `Receiver::builder(..).deduper(..)`;
+//! register it in `with_services` (installment's is
+//! `monobank::installment::webhook::Receiver`, also exported as
+//! [`InstallmentReceiver`](crate::InstallmentReceiver)).
+//!
+//! ## A deploy
+//!
+//! Laravel lets the requests in flight finish (`SERVER_SHUTDOWN_TIMEOUT`). A process
+//! killed before a delivery's handling ends leaves its claim in the cache until the
+//! receiver's lease ends, 30 s after it was made: a redelivery before that is answered
+//! 503, a later one runs the listeners from the beginning. Listeners that run longer than
+//! the lease can overlap with a redelivery, so make them safe to repeat and queue long
+//! work.
 
 #[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
 use laravel::OrAbort;
