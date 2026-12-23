@@ -283,7 +283,7 @@ impl InvoiceRequest {
     #[deprecated(
         since = "1.0.0",
         note = "gone from monobank's current acquiring docs (spec v2412 and the portal); \
-                the bank still answered on 2026-12-23, and it may stop working"
+                may stop working"
     )]
     #[allow(deprecated)] // it names the deprecated `EmployeeId`
     pub fn tips_employee(mut self, employee: EmployeeId) -> Self {
@@ -496,7 +496,7 @@ pub struct WalletData {
 #[deprecated(
     since = "1.0.0",
     note = "gone from monobank's current acquiring docs (spec v2412 and the portal); \
-            the bank still answered on 2026-12-23, and it may stop working"
+            may stop working"
 )]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -568,7 +568,7 @@ pub struct Invoice {
     #[deprecated(
         since = "1.0.0",
         note = "gone from monobank's current acquiring docs (spec v2412 and the portal); \
-                the bank still answered on 2026-12-23, and it may stop working"
+                may stop working"
     )]
     pub tips_info: Option<TipsInfo>,
     /// The SHA-256 of the webhook body the invoice was read from, set by
@@ -632,7 +632,7 @@ impl Invoice {
     #[deprecated(
         since = "1.0.0",
         note = "gone from monobank's current acquiring docs (spec v2412 and the portal); \
-                the bank still answered on 2026-12-23, and it may stop working"
+                may stop working"
     )]
     #[allow(deprecated)] // it reads the deprecated `tips_info`
     pub fn tips(&self) -> Option<Money> {

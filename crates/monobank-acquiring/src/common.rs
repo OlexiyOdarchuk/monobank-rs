@@ -47,7 +47,7 @@ mod employee_id {
         #[deprecated(
             since = "1.0.0",
             note = "gone from monobank's current acquiring docs (spec v2412 and the portal); \
-                    the bank still answered on 2026-12-23, and it may stop working"
+                    may stop working"
         )]
         #[doc(alias = "tipsEmployeeId")]
         #[doc(alias = "employeeId")]

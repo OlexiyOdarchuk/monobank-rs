@@ -24,14 +24,14 @@ async fn pay() -> monobank_acquiring::Result<()> {
 }
 ```
 
+Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
+Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead.
+
 Tips and employees (`EmployeeId`, `Employee`, `employees()`,
 `InvoiceRequest::tips_employee`, `TipsInfo`, `Invoice::tips_info` and `tips()`) are
 marked `#[deprecated]`: they are gone from the bank's current docs (spec `v2412` and the
 portal). The bank still answered `GET /api/merchant/employee/list` on 2026-12-23, but
 they may stop working.
-
-Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial
-Rust SDK for the monobank APIs. Most users depend on the `monobank` crate instead.
 
 Undocumented API behaviour (an unknown enum value, a body the SDK cannot read, an error
 status the spec does not list, a new field) is logged once at `warn` with a link to a

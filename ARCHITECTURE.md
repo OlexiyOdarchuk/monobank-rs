@@ -1283,6 +1283,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `#[deprecated]` and kept (owner, 2026-12-23, #201): they are gone from the bank's
   current docs (spec `v2412` and the portal), the bank still answered
   `GET /api/merchant/employee/list` on 2026-12-23, and they may stop working.
+  The portal's QR intro (`specs/acquiring-portal/index.txt`, `methods/qr.txt`) still
+  mentions the employee list for tips, though no method page documents it.
   `payment_direct` and `wallet_payment` refuse `paymentType: verification` before sending:
   spec `v2412` gives `debit` and `hold` there (#198).
   Webhook receiver (`monobank_acquiring::webhook`, #11): `WebhookKey` reads the
