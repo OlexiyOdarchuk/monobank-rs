@@ -82,8 +82,10 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   secret is checked there, and the docs recommend a random segment. The mount functions
   use their own handlers (`personal_at_secret_path`), so the boot check tells the two
   apart through `url::route`.
-- **Handler.** `request.content().or_abort(400)?` (the body as sent; `None` only for
-  multipart), `receiver.handle(..)` run in `laravel::task::spawn` (not `tokio::spawn`,
+- **Handler.** It takes `webhook::RawDelivery`, not `laravel::http::Request`: Laravel
+  answers 400 before the handler for a body that is not JSON while sent as
+  `application/json` (#192). The extractor reads the bytes with the `Content-Type` set
+  aside, so the route's `LimitBody` still holds (multipart is 400), `receiver.handle(..)` run in `laravel::task::spawn` (not `tokio::spawn`,
   which loses the app context that `event::dispatch` needs), so a bank that hangs up
   does not stop processing halfway. Errors go out as
   `laravel::Error::new(e.status(), e)`: 401 forged, 400 bad body, 413 too large,

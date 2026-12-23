@@ -328,8 +328,6 @@ async fn a_body_over_the_limit_is_413() {
     let runs = Runs::failing_first(0);
     let app = app(&bank, &runs);
 
-    // Valid JSON: Laravel reads a JSON body before the handler and answers 400 for a
-    // broken one, which would hide the receiver's limit.
     let padding = "x".repeat(monobank::webhook::DEFAULT_MAX_BODY_BYTES);
     let body = format!(r#"{{"padding":"{padding}"}}"#);
     post_personal(&app, Some("AAAA"), &body)
@@ -1067,6 +1065,141 @@ async fn a_failover_store_does_not_fall_over_for_webhooks() {
 
     signed_acquiring(&app).await.assert_status(503);
     assert_eq!(runs.count(), 0);
+}
+
+/// Not JSON, though sent as `application/json`: the body is the receiver's to judge, not
+/// Laravel's (#192).
+const NOT_JSON: &str = "not json {";
+
+/// A signed personal delivery the SDK cannot parse is kept, as `Unparsed`, and answered
+/// 200: the decision of 2026-12-23 (#177).
+#[laravel::test]
+async fn a_signed_personal_body_that_is_not_json_reaches_the_listener() {
+    let bank = bank().await;
+    let unparsed = Arc::new(Runs::default());
+    let listener = Arc::clone(&unparsed);
+    let app = base(&bank)
+        .with_routing(|routing, _| {
+            routing.routes(monobank_laravel::webhook::personal_routes);
+        })
+        .with_events(move |events, _| {
+            events.listen(move |event: Event<PersonalWebhook>| {
+                assert!(matches!(
+                    event.event,
+                    monobank::personal::webhook::WebhookEvent::Unparsed(_)
+                ));
+                ready(listener.run())
+            });
+        })
+        .create();
+
+    let x_sign = personal_sign(&personal_key(), NOT_JSON);
+    post_personal(&app, Some(&x_sign), NOT_JSON)
+        .await
+        .assert_status(200);
+    assert_eq!(unparsed.count(), 1);
+}
+
+/// The acquiring receiver judges a body that is not JSON: 401 unless the bank signed it,
+/// then its own 400.
+#[laravel::test]
+async fn an_acquiring_body_that_is_not_json_reaches_the_receiver() {
+    let bank = bank().await;
+    let runs = Runs::failing_first(0);
+    let app = app(&bank, &runs);
+    let post = |x_sign: String| {
+        app.post(acquiring_path())
+            .header("sec-fetch-site", "cross-site")
+            .header("content-type", "application/json")
+            .header("accept", "application/json")
+            .header("x-sign", x_sign)
+            .body(NOT_JSON)
+    };
+
+    post(acquiring_sign(&acquiring_key(), ACQUIRING_BODY))
+        .await
+        .assert_status(401);
+    post(acquiring_sign(&acquiring_key(), NOT_JSON))
+        .await
+        .assert_status(400)
+        .assert_json_path("message", "invalid body");
+    assert_eq!(runs.count(), 0);
+}
+
+/// As the acquiring one, for the installment callback.
+#[laravel::test]
+async fn an_installment_body_that_is_not_json_reaches_the_receiver() {
+    use hmac::{Hmac, KeyInit as _, Mac as _};
+
+    let bank = bank().await;
+    let runs = Runs::failing_first(0);
+    let app = app(&bank, &runs);
+    let post = |signature: String| {
+        app.post(INSTALLMENT_PATH)
+            .header("sec-fetch-site", "cross-site")
+            .header("content-type", "application/json")
+            .header("accept", "application/json")
+            .header("signature", signature)
+            .body(NOT_JSON)
+    };
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(STORE_SECRET.as_bytes()).unwrap();
+    mac.update(NOT_JSON.as_bytes());
+    let signed = STANDARD.encode(mac.finalize().into_bytes());
+
+    post(INSTALLMENT_SIGNATURE.to_owned())
+        .await
+        .assert_status(401);
+    post(signed)
+        .await
+        .assert_status(400)
+        .assert_json_path("message", "invalid body");
+    assert_eq!(runs.count(), 0);
+}
+
+/// No bank sends a form with files; such a body stays 400.
+#[laravel::test]
+async fn a_multipart_body_is_400() {
+    let bank = bank().await;
+    let runs = Runs::failing_first(0);
+    let app = app(&bank, &runs);
+
+    app.post(acquiring_path())
+        .header("sec-fetch-site", "cross-site")
+        .header("content-type", "multipart/form-data; boundary=x")
+        .header("x-sign", acquiring_sign(&acquiring_key(), ACQUIRING_BODY))
+        .body("--x\r\ncontent-disposition: form-data; name=\"a\"\r\n\r\nb\r\n--x--\r\n")
+        .await
+        .assert_status(400);
+    assert_eq!(runs.count(), 0);
+}
+
+/// The route's `LimitBody` still holds the body as the handler reads it: here a limit
+/// smaller than the receiver's own. The `Content-Length` claims less than the body has,
+/// so the router's check of that header lets it through and only the read can refuse it.
+#[laravel::test]
+async fn the_routes_own_body_limit_still_applies() {
+    let bank = bank().await;
+    let app = base(&bank)
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route
+                    .post("/tight", monobank_laravel::webhook::acquiring)
+                    .middleware(laravel::http::middleware::LimitBody::bytes(16));
+            });
+        })
+        .with_events(|events, _| {
+            events.listen(async |_: Event<AcquiringWebhook>| {});
+        })
+        .create();
+
+    app.post("/tight")
+        .header("sec-fetch-site", "cross-site")
+        .header("content-type", "application/json")
+        .header("content-length", "1")
+        .header("x-sign", acquiring_sign(&acquiring_key(), ACQUIRING_BODY))
+        .body(ACQUIRING_BODY)
+        .await
+        .assert_status(413);
 }
 
 /// `monobank_laravel::webhooks` mounts the corp-api route with the others: an unsigned

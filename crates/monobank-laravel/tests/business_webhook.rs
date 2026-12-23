@@ -170,6 +170,18 @@ async fn a_signed_body_the_sdk_cannot_read_reaches_the_listener() {
     assert_eq!(runs.seen(), ["unparsed"]);
 }
 
+/// Sent as `application/json` all the same: Laravel must not answer it 400 before the
+/// receiver, since the bank does not deliver that event again (#192).
+#[laravel::test]
+async fn a_signed_body_that_is_not_json_reaches_the_listener() {
+    let runs = Runs::new(0);
+    let app = configured(&runs).create();
+
+    let body = "not json {";
+    post(&app, signed(body), body).await.assert_status(200);
+    assert_eq!(runs.seen(), ["unparsed"]);
+}
+
 #[laravel::test]
 async fn a_forged_or_unsigned_delivery_is_401() {
     let runs = Runs::new(0);

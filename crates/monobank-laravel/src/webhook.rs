@@ -95,10 +95,11 @@
 //! random last segment too, as the routes above have. The startup checks below cover
 //! such a path as well.
 //!
-//! The routes limit the body to 1 MiB ([`body_limit`]), so Laravel stops reading and
-//! parsing it there, before the signature is checked, whatever the app's global limit.
-//! Each handler takes the body as sent, gives it with the headers to the API's receiver
-//! (signature, size, parsing, deduplication) and, for a new event, dispatches the event
+//! The routes limit the body to 1 MiB ([`body_limit`]), so Laravel stops reading it
+//! there, before the signature is checked, whatever the app's global limit. Each handler
+//! takes the body as sent ([`RawDelivery`]: Laravel does not parse it, whatever its
+//! `Content-Type`), gives it with the headers to the API's receiver (signature, size,
+//! parsing, deduplication) and, for a new event, dispatches the event
 //! to the app's listeners. The work runs in a task of its own
 //! ([`laravel::task::spawn`], which keeps the app's context), so a bank that hangs up
 //! after its 5 s does not stop it halfway. The answer:
@@ -107,7 +108,7 @@
 //! |---|---|
 //! | 200 | a new event the listeners handled, a repeat of one already handled, or (personal route) a POST with no body, the corporate bank's test of a new URL: the listeners do not run |
 //! | 200 | (personal and business routes) a signed body the SDK cannot parse, or (business) an event type it does not know: the listeners get it as `WebhookEvent::Unparsed` |
-//! | 400 | (acquiring, installment) the body is not the API's event; (any route) not JSON while sent as `application/json` (Laravel parses it before the handler), or multipart |
+//! | 400 | (acquiring, installment) a signed body that is not the API's event; (any route) a multipart body, or one that did not arrive whole |
 //! | 401 | no signature, or not the bank's; (business) a token that is not among the app's |
 //! | 404 | (business route under [`webhooks`](crate::webhooks)) the app set up neither the signing secret nor the tokens: the route is off |
 //! | 405 | a method the route does not take, such as `GET` on the business route, off or on |
@@ -166,7 +167,14 @@
     feature = "installment",
     feature = "business"
 ))]
-use laravel::OrAbort;
+use laravel::axum::body::Bytes;
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
+use laravel::axum::extract::FromRequest;
 #[cfg(any(
     feature = "personal",
     feature = "acquiring",
@@ -175,6 +183,13 @@ use laravel::OrAbort;
 ))]
 use laravel::http::Request;
 use laravel::http::StatusCode;
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
+use laravel::http::header::{self, HeaderMap};
 use laravel::http::middleware::LimitBody;
 #[cfg(any(feature = "personal", feature = "acquiring"))]
 use laravel::http::{Middleware, Next, Response};
@@ -249,7 +264,7 @@ pub fn acquiring_path(secret: &Secret) -> Secret {
 }
 
 /// The body limit of the webhook routes: the receivers' own, so Laravel stops reading
-/// (and parsing JSON) at 1 MiB before the signature is checked, even when the app raised
+/// at 1 MiB before the signature is checked, even when the app raised
 /// its global limit. Put it on a handler mounted at a path of your own:
 /// `route.post("/pay/mono", webhook::acquiring).middleware(webhook::body_limit())`.
 #[must_use]
@@ -382,23 +397,111 @@ fn same_secret(expected: &[u8], given: &[u8]) -> bool {
     std::hint::black_box(difference) == 0
 }
 
+/// A delivery as the bank sent it, headers and body: what the webhook handlers take in
+/// place of [`laravel::http::Request`]. Laravel reads a `Request` before the handler runs
+/// and answers 400 for a body that is not JSON while sent as `application/json`, so such a
+/// body would never reach the receiver, and the bank does not deliver a corp-api event
+/// again after a 400. Here the body is read as bytes, whatever its `Content-Type`, under
+/// the route's [`body_limit`]. The exception is `multipart/form-data`, which no bank
+/// sends: it is answered 400.
+///
+/// A handler of your own that wraps one of this module's takes it as its last argument
+/// and passes it on.
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
+pub struct RawDelivery {
+    headers: HeaderMap,
+    // The failure is the handler's to answer: a route that is off says 404 first.
+    body: Result<Bytes, Unread>,
+}
+
+/// Why there is no body.
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
+enum Unread {
+    /// A form with files: refused, since no bank sends one.
+    Multipart,
+    /// Over the limit, too slow, or cut off.
+    Failed(laravel::Error),
+}
+
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
+impl RawDelivery {
+    fn read(self) -> laravel::Result<(HeaderMap, Bytes)> {
+        match self.body {
+            Ok(body) => Ok((self.headers, body)),
+            Err(Unread::Multipart) => Err(laravel::abort(400)),
+            Err(Unread::Failed(error)) => Err(error),
+        }
+    }
+}
+
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
+impl<S: Send + Sync> FromRequest<S> for RawDelivery {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request(
+        mut request: laravel::axum::extract::Request,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let headers = request.headers().clone();
+        // Without a `Content-Type` Laravel reads the bytes and nothing else, and still
+        // holds them to the route's limit and body timeout.
+        let content_type = request.headers_mut().remove(header::CONTENT_TYPE);
+        let multipart = content_type
+            .as_ref()
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("multipart/form-data"));
+        let body = if multipart {
+            Err(Unread::Multipart)
+        } else {
+            let mut request = Request::from_http(request);
+            match request.load_input().await {
+                // `None` when a middleware of the app's already read a form with files.
+                Ok(()) => request.content().cloned().ok_or(Unread::Multipart),
+                Err(error) => Err(Unread::Failed(error)),
+            }
+        };
+        Ok(Self { headers, body })
+    }
+}
+
 /// [`personal`] as [`personal_routes`] mounts it: its own handler, so the startup checks
 /// tell the route with the path secret from a path of the app's own.
 #[cfg(feature = "personal")]
 pub(crate) async fn personal_at_secret_path(
     receiver: laravel::container::Inject<monobank::personal::webhook::Receiver>,
-    request: Request,
+    delivery: RawDelivery,
 ) -> laravel::Result<StatusCode> {
-    personal(receiver, request).await
+    personal(receiver, delivery).await
 }
 
 /// [`acquiring`] as [`acquiring_routes`] mounts it, as [`personal_at_secret_path`].
 #[cfg(feature = "acquiring")]
 pub(crate) async fn acquiring_at_secret_path(
     receiver: laravel::container::Inject<monobank::acquiring::webhook::Receiver>,
-    request: Request,
+    delivery: RawDelivery,
 ) -> laravel::Result<StatusCode> {
-    acquiring(receiver, request).await
+    acquiring(receiver, delivery).await
 }
 
 /// `GET` on the personal webhook: 200, the answer the bank needs before it accepts the
@@ -418,13 +521,11 @@ pub async fn personal_check() -> StatusCode {
 #[cfg(feature = "personal")]
 pub async fn personal(
     receiver: laravel::container::Inject<monobank::personal::webhook::Receiver>,
-    request: Request,
+    delivery: RawDelivery,
 ) -> laravel::Result<StatusCode> {
     use monobank::personal::webhook::Receiver;
 
-    // The body as sent; `None` only for a multipart body, which no bank sends.
-    let body = request.content().or_abort(400)?.clone();
-    let headers = request.headers().clone();
+    let (headers, body) = delivery.read()?;
     let receiver = Receiver::clone(&receiver);
     let outcome = laravel::task::spawn(async move {
         receiver
@@ -447,13 +548,11 @@ pub async fn personal(
 #[cfg(feature = "acquiring")]
 pub async fn acquiring(
     receiver: laravel::container::Inject<monobank::acquiring::webhook::Receiver>,
-    request: Request,
+    delivery: RawDelivery,
 ) -> laravel::Result<StatusCode> {
     use monobank::acquiring::webhook::Receiver;
 
-    // The body as sent; `None` only for a multipart body, which no bank sends.
-    let body = request.content().or_abort(400)?.clone();
-    let headers = request.headers().clone();
+    let (headers, body) = delivery.read()?;
     let receiver = Receiver::clone(&receiver);
     let outcome = laravel::task::spawn(async move {
         receiver
@@ -477,11 +576,9 @@ pub async fn acquiring(
 #[cfg(feature = "installment")]
 pub async fn installment(
     receiver: laravel::container::Inject<crate::InstallmentReceiver>,
-    request: Request,
+    delivery: RawDelivery,
 ) -> laravel::Result<StatusCode> {
-    // The body as sent; `None` only for a multipart body, which no bank sends.
-    let body = request.content().or_abort(400)?.clone();
-    let headers = request.headers().clone();
+    let (headers, body) = delivery.read()?;
     let receiver = crate::InstallmentReceiver::clone(&receiver);
     let outcome = laravel::task::spawn(async move {
         receiver
@@ -514,13 +611,13 @@ pub fn business_routes(route: &mut Router) {
 #[cfg(feature = "business")]
 pub(crate) async fn business_if_configured(
     off: laravel::container::Inject<crate::business::BusinessRouteOff>,
-    request: Request,
+    delivery: RawDelivery,
 ) -> laravel::Result<StatusCode> {
     if off.get() {
         return Ok(StatusCode::NOT_FOUND);
     }
     let receiver = laravel::resolve::<monobank::business::webhook::Receiver>().await?;
-    business(receiver, request).await
+    business(receiver, delivery).await
 }
 
 /// `POST` of the corp-api payment webhook: checks it with the
@@ -538,13 +635,11 @@ pub(crate) async fn business_if_configured(
 #[cfg(feature = "business")]
 pub async fn business(
     receiver: laravel::container::Inject<monobank::business::webhook::Receiver>,
-    request: Request,
+    delivery: RawDelivery,
 ) -> laravel::Result<StatusCode> {
     use monobank::business::webhook::Receiver;
 
-    // The body as sent; `None` only for a multipart body, which no bank sends.
-    let body = request.content().or_abort(400)?.clone();
-    let headers = request.headers().clone();
+    let (headers, body) = delivery.read()?;
     let receiver = Receiver::clone(&receiver);
     let outcome = laravel::task::spawn(async move {
         receiver
