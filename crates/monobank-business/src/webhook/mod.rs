@@ -11,8 +11,8 @@
 //! [`Unparsed`](WebhookEvent::Unparsed) when the bank signed a body this SDK cannot
 //! read. Both are answered 200 once the handler succeeds and 500 when it fails.
 //!
-//! Every refusal is final for this bank: corp-api retries only a timeout, a 408, a
-//! 429 or a 5xx. A token your endpoint has not issued yet or no longer accepts, a clock
+//! Every refusal is final for this bank: corp-api retries only a timeout or a
+//! connection error, a 3xx, a 408, a 429 or a 5xx (the spec's table). A token your endpoint has not issued yet or no longer accepts, a clock
 //! more than 300 s off the bank's, a wrong signature or a content type other than
 //! `application/json` is answered 401 or 400, and the event never comes again.
 
@@ -111,7 +111,8 @@ impl WebhookEvent {
 ///   delivery UUIDs and its time may be new), while a reversal with the same id and
 ///   status, or the incoming and the outgoing leg of a transfer between the company's
 ///   own accounts, is another event;
-/// - an [`Unparsed`](WebhookEvent::Unparsed) event: `body|<hex SHA-256 of the body>`.
+/// - an [`Unparsed`](WebhookEvent::Unparsed) event:
+///   `body|<X-Bank-Event-Type>|<hex SHA-256 of the body>`, the type escaped the same way.
 impl DedupKey for WebhookEvent {
     fn dedup_key(&self) -> Option<Cow<'_, str>> {
         let escape = |s: &str| s.replace('%', "%25").replace('|', "%7C");
@@ -212,8 +213,8 @@ impl fmt::Debug for Payment {
 /// default in-memory deduper loses its history on restart. Persist the payment status
 /// in the same transaction as any side effects and guard against out-of-order events.
 ///
-/// Every refusal is final: corp-api retries only a timeout, a 408, a 429 or a 5xx. A
-/// token you do not know yet (or no longer accept), a clock more than 300 s off the
+/// Every refusal is final: corp-api retries only a timeout or a connection error, a
+/// 3xx, a 408, a 429 or a 5xx. A token you do not know yet (or no longer accept), a clock more than 300 s off the
 /// bank's, a wrong signature or a content type other than `application/json` is
 /// answered 401 or 400, and that event never comes again. Keep the clock synced and
 /// accept each token for its whole lifetime.
@@ -489,9 +490,11 @@ impl Receiver {
 }
 
 /// The token of an `Authorization: Bearer <token>` header. The scheme is
-/// case-insensitive (RFC 9110, section 11.1); the token must not be blank.
+/// case-insensitive (RFC 9110, section 11.1), and one or more spaces may follow it
+/// (`1*SP`, section 11.4); the token must not be blank.
 fn bearer(value: &str) -> Option<&str> {
     let (scheme, token) = value.split_once(' ')?;
+    let token = token.trim_start_matches(' ');
     (scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty()).then_some(token)
 }
 

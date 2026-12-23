@@ -33,7 +33,8 @@ replaces the previous settings.
 `Receiver` checks the Bearer token, required headers, timestamp within ±5 minutes
 and HMAC-SHA256 over the original request bytes. Synchronise the server clock.
 
-Every refusal is final: the bank retries only a timeout, a 408, a 429 or a 5xx. A
+Every refusal is final: the bank retries only a timeout or a connection error, a
+3xx, a 408, a 429 or a 5xx. A
 token your service does not know yet or no longer accepts, a clock more than 300
 seconds off the bank's, a wrong signature or a content type other than
 `application/json` is answered 401 or 400, and that event never comes again. Keep
@@ -61,7 +62,7 @@ payment status in the same transaction as the action it triggers. The key
 `payment.id|status|reverse|X-Bank-Event-Type` filters retries even if both UUIDs
 change, but lets through a reversal with the same id and status and the incoming
 leg of a transfer between the company's own accounts. For `Unparsed` the key is the
-body's SHA-256. History lives in memory in one process by default. For multiple processes,
+event type from `X-Bank-Event-Type` and the body's SHA-256. History lives in memory in one process by default. For multiple processes,
 configure a shared `Deduper` per company. Guard final states against late `PENDING`
 events.
 

@@ -1072,14 +1072,16 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   missing field, an empty id, not JSON) is answered 200 and handed over as
   `WebhookEvent::Unparsed` with the body, a reason and a report
   (`where=webhook:business`), as in every receiver (#109/#130): corp-api retries
-  only timeouts, 408, 429 and 5xx, so a 400 would lose the event. Every refusal
+  only timeouts and connection errors, 3xx, 408, 429 and 5xx, so a 400 would lose
+  the event. Every refusal
   (401 for the token, the signature or a clock more than 300 s off; 400 for the
   content type) is final for the same reason. Retries may change both UUIDs. The
   claim key is `payment.id|status|reverse|X-Bank-Event-Type` (escape `%` and `|` in
   each part; the maintainer, 2026-12-23), so a final status after `PENDING`, a
   reversal with the same id and status and the incoming leg of a transfer between
   the company's own accounts are each delivered; an unparsed body's key is
-  `body|<hex SHA-256>`. The optional axum router serves POST at the hook URL.
+  `body|<X-Bank-Event-Type>|<hex SHA-256>`, so the two legs of a transfer with
+  byte-identical unreadable bodies both get through. The optional axum router serves POST at the hook URL.
   Verified against the 1.0.2 spec and HMAC vector only, pending a live check.
 - **acquiring**: invoices, holds, QR, wallet/tokens, subscriptions, monopay keys, split,
   T2P, POS, statement, receipts. `poll_invoice` (the only way to see `expired`), basket

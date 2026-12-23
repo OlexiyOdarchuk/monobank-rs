@@ -210,7 +210,7 @@ fn signed_body_that_cannot_be_read_is_unparsed() {
             .dedup_key()
             .unwrap()
             .into_owned();
-        assert_eq!(key, format!("body|{}", sha256_hex(&body)));
+        assert_eq!(key, format!("body|payment.outgoing|{}", sha256_hex(&body)));
         let report = event.report();
         assert!(report.issue_url().contains("&where=webhook%3Abusiness&"));
         assert!(report.issue_url().contains("&kind=unparsed&"));
@@ -248,16 +248,17 @@ fn unparsed_report_shape_keeps_only_known_keys() {
 #[test]
 fn unparsed_shape_is_cut_inside_the_json() {
     let deep = format!("{}1{}", "[".repeat(100), "]".repeat(100));
-    let value: serde_json::Value = serde_json::from_str(&deep).unwrap();
     for limit in [0, 10, 40, 200] {
-        let shape = unparsed::shape_of(&value, limit);
+        let shape = unparsed::shape_of_text(&deep, limit).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&shape).unwrap();
         assert!(shape.contains("cut to fit the link"), "{shape}");
         assert!(shape.len() <= limit.max(31), "{limit}: {shape}");
         let _ = parsed;
     }
-    let small: serde_json::Value = serde_json::from_str(r#"{"payment":{}}"#).unwrap();
-    assert_eq!(unparsed::shape_of(&small, 6144), r#"{"payment":{}}"#);
+    assert_eq!(
+        unparsed::shape_of_text(r#"{"payment":{}}"#, 6144).unwrap(),
+        r#"{"payment":{}}"#
+    );
 }
 
 #[tokio::test]
@@ -573,7 +574,12 @@ async fn dedup_key_tells_reversals_and_directions_apart() {
 fn bearer_scheme_is_case_insensitive() {
     let r = receiver();
     let mut h = signed(BODY, 1000, EVENT, "payment.incoming");
-    for value in ["bearer synthetic-token", "BEARER synthetic-token"] {
+    // RFC 9110, section 11.4: `1*SP` between the scheme and the token.
+    for value in [
+        "bearer synthetic-token",
+        "BEARER synthetic-token",
+        "Bearer   synthetic-token",
+    ] {
         h.insert("authorization", value.parse().unwrap());
         assert!(r.verify(&h, BODY.as_bytes(), 1000).is_ok(), "{value}");
     }
@@ -609,5 +615,112 @@ fn debug_shows_no_secrets_or_personal_data() {
     for text in [builder_debug, receiver_debug] {
         assert!(!text.contains(KEY) && !text.contains(TOKEN), "{text}");
         assert!(text.contains("max_body_bytes"), "{text}");
+    }
+}
+
+// `1e400` is out of `f64` range, so `serde_json::Value` refuses it, but it is JSON: the
+// reason and the shape must still read the body.
+#[test]
+fn numbers_out_of_range_are_still_json() {
+    for (body, reason) in [
+        (r#"{"version":1e400}"#.to_owned(), "payment: missing"),
+        (
+            BODY.replace("1789043696", "1e400"),
+            "payment.time: expected an integer, got a number with a fraction or an exponent",
+        ),
+        (
+            BODY.replace("1789043696", "99999999999999999999"),
+            "payment.time: expected an integer, got a number outside the 64-bit range",
+        ),
+    ] {
+        let h = signed(&body, 1000, EVENT, "payment.incoming");
+        let event = unparsed(receiver().verify(&h, body.as_bytes(), 1000).unwrap());
+        assert_eq!(event.reason(), reason);
+        assert!(!event.report().issue_url().contains("not%20JSON"));
+    }
+    assert_eq!(
+        unparsed::shape_of_text(r#"{"version":1e400}"#, 6144).unwrap(),
+        r#"{"version":"number"}"#
+    );
+}
+
+#[test]
+fn a_repeated_field_is_named_as_such() {
+    let body = BODY.replace(
+        "\"status\":\"PENDING\"",
+        "\"status\":\"PENDING\",\"status\":\"DONE\"",
+    );
+    let h = signed(&body, 1000, EVENT, "payment.incoming");
+    let event = unparsed(receiver().verify(&h, body.as_bytes(), 1000).unwrap());
+    assert_eq!(event.reason(), "payment.status: duplicate field");
+}
+
+// Unknown keys all show as `"?"`; their order must not depend on their names or on
+// `serde_json/preserve_order`, so ties are sorted by the shape written for them.
+#[test]
+fn unknown_keys_sort_by_their_shape() {
+    let a = unparsed::shape_of_text(r#"{"b":"x","a":1,"c":{"version":true}}"#, 6144).unwrap();
+    let b = unparsed::shape_of_text(r#"{"z":{"version":true},"y":"x","a":1}"#, 6144).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(
+        a,
+        r#"{"?":"number","?":"string","?":{"version":"boolean"}}"#
+    );
+}
+
+#[test]
+fn not_json_is_reported_by_its_length() {
+    let h = signed("{", 1000, EVENT, "payment.incoming");
+    let event = unparsed(receiver().verify(&h, b"{", 1000).unwrap());
+    // "(not JSON: 1 bytes)", percent-encoded.
+    assert!(
+        event
+            .report()
+            .issue_url()
+            .ends_with("&shape=%28not%20JSON%3A%201%20bytes%29")
+    );
+}
+
+// The signed event type is part of the key (maintainer's decision, 2026-12-23): two
+// legs with byte-identical unreadable bodies both get through, while a redelivery
+// (new UUIDs and time, same type and body) is a duplicate.
+#[tokio::test]
+async fn unparsed_dedup_tells_legs_apart_and_drops_redeliveries() {
+    let r = receiver();
+    let now = Timestamp::now().as_second();
+    let body = "{";
+    let calls = &std::sync::atomic::AtomicUsize::new(0);
+    let count = |event: WebhookEvent| {
+        let _ = unparsed(event);
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async { Ok::<_, String>(()) }
+    };
+    for kind in ["payment.outgoing", "payment.incoming"] {
+        let h = signed(body, now, EVENT, kind);
+        r.handle(&h, body.as_bytes(), count).await.unwrap();
+    }
+    let retry = signed_by(body, now + 60, ATTEMPT, EVENT, "payment.incoming");
+    r.handle(&retry, body.as_bytes(), count).await.unwrap();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+// An unreadable body is delivered only after the token, the time and the MAC passed.
+#[tokio::test]
+async fn unreadable_body_without_a_valid_mac_or_time_never_reaches_the_handler() {
+    let r = receiver();
+    let now = Timestamp::now().as_second();
+    let mut bad_mac = signed("{", now, EVENT, "payment.incoming");
+    bad_mac.insert("x-bank-signature", "0".repeat(64).parse().unwrap());
+    let stale = signed("{", now - 301, EVENT, "payment.incoming");
+    for headers in [bad_mac, stale] {
+        let error = r
+            .handle(&headers, b"{", |_| async {
+                panic!("the handler must not run");
+                #[allow(unreachable_code)]
+                Ok::<_, String>(())
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), 401);
     }
 }
