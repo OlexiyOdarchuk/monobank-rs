@@ -1774,11 +1774,18 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   MSRV, `cargo deny` (licences, advisories), weekly spec drift job. `scripts/spec-drift.py`
   downloads the specs into `specs/` (git-ignored, for reading while working) and compares
   their hashes with `specs/checksums.json` (committed).
-  The acquiring pages of the portal, which are rendered from an unpublished
-  spec, are pinned one by one as `acquiring-portal/<page>`: their text (not the markup
-  around it) is saved in `specs/acquiring-portal/`, and a page that appears or disappears
-  in the portal's navigation counts as a change. The pages for AI tools (`dev/ai-tools`) are
-  not API documentation and are left out.
+  The acquiring pages of the portal are pinned one by one as `acquiring-portal/<page>`:
+  their text (not the markup around it) is saved in `specs/acquiring-portal/`, and a page
+  that appears or disappears in the portal's navigation counts as a change. The pages for
+  AI tools (`dev/ai-tools`) are not API documentation and are left out. The page text
+  leaves out response schemas, samples and nested request objects, so the spec the pages
+  are rendered from (`v2412`, which the portal ships inside its JavaScript as
+  `openapi-data-*.js`, reached by following the imports from the page) is pinned too, as
+  `acquiring-portal`, and saved in `specs/acquiring-portal.json`. It is picked by
+  `info.title` and one path, never by file name or version, read as data by a small
+  literal parser (the bundle is never run), and hashed canonically with whole numbers as
+  integers, as go-monobank-sdk does, so both SDKs pin the same hash. The script's tests
+  (`scripts/test_spec_drift.py`) run in the spec drift workflow.
   A weekly `laravel-rust` watch job
   (`scripts/laravel-watch.py`, `.github/workflows/laravel-watch.yml`) asks crates.io for a
   stable version in a newer line than the one `monobank-laravel` depends on (a 0.N minor
@@ -1810,8 +1817,9 @@ a workspace publish dry run, `cargo hack` for isolated facade features, a native
 dependency check, and a stable docs.rs-style build. A weekly workflow updates the
 lockfile in a disposable checkout, runs tests and opens an issue on failure.
 
-`scripts/endpoints.py` compares the paths of the six specs and the acquiring portal
-slugs with path aliases per API crate. A spec is checked only while the downloaded copy
+`scripts/endpoints.py` compares the paths of the six specs, of the acquiring spec the
+portal ships in its JavaScript (`acquiring-portal.json`) and the acquiring portal slugs
+with path aliases per API crate. A spec is checked only while the downloaded copy
 matches its pin in `specs/checksums.json`, and the portal slugs come from the pinned page
 names. A changed or unreachable spec gives a warning, not a failure: drift belongs to the
 spec drift workflow. A path the SDK leaves out on purpose is listed in `EXCLUDED` with
