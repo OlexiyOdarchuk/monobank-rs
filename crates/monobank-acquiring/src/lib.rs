@@ -35,6 +35,7 @@
 //! | A basket checked against the amount | [`basket::Basket`] |
 //! | Compare the statement with your records | [`reconcile::reconcile`] |
 //! | What a failed subscription charge means | [`subscription::classify_charge`] |
+//! | Sign the order of the monopay button | [`monopay::MonopaySigningKey`] |
 //!
 //! # First invoice
 //!

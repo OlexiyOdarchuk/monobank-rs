@@ -2772,6 +2772,7 @@ dependencies = [
  "p256",
  "proptest",
  "reqwest",
+ "sec1",
  "serde",
  "serde_json",
  "sha2",
