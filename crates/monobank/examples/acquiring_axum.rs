@@ -9,7 +9,7 @@
 //! ```sh
 //! export MONO_ACQUIRING_TEST_TOKEN=...          # a test token from https://api.monobank.ua/
 //! export MONO_PUBLIC_URL=https://example.trycloudflare.com
-//! export MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+//! export MONO_ACQUIRING_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
 //! cargo run -p monobank --features acquiring,axum --example acquiring_axum
 //! ```
 //!
@@ -43,7 +43,7 @@ use tokio::sync::Notify;
 
 const TOKEN_VAR: &str = "MONO_ACQUIRING_TEST_TOKEN";
 const URL_VAR: &str = "MONO_PUBLIC_URL";
-const SECRET_VAR: &str = "MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET";
+const SECRET_VAR: &str = "MONO_ACQUIRING_WEBHOOK_PATH_SECRET";
 /// Where the server listens. Only this machine can reach it: the tunnel does.
 const LISTEN: &str = "127.0.0.1:8080";
 /// How long the invoice can be paid, and how long the program waits for it.
@@ -185,7 +185,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     );
     // Listening before the invoice exists, so that no webhook can come to a closed port.
     let listener = tokio::net::TcpListener::bind(LISTEN).await?;
-    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let mut server = tokio::spawn(async move { axum::serve(listener, app).await });
     println!(
         "listening on {LISTEN}; the bank is told {}/webhooks/monobank/acquiring/...",
         config.public_url
@@ -204,8 +204,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
                 .validity(VALIDITY),
         )
         .await?;
-    // What the webhooks are checked against. Set before the page is shown, so that no
-    // payment can come before it.
+    // A `created` webhook may beat this line and is set aside: fine, nobody can pay yet.
     // Set once: nothing else sets it, so the result is not needed.
     expected
         .set(Expected {
@@ -218,10 +217,19 @@ async fn run() -> Result<(), Box<dyn Error>> {
     // endregion
 
     // No webhook comes when an invoice expires, so the wait has an end.
-    let waited = tokio::time::timeout(VALIDITY + Duration::from_secs(30), done.notified()).await;
-    if waited.is_err() {
-        println!("no final status came by webhook");
-    }
+    // Without the server no webhook can come, so its end also ends the wait.
+    let server_stopped = tokio::select! {
+        waited = tokio::time::timeout(VALIDITY + Duration::from_secs(30), done.notified()) => {
+            if waited.is_err() {
+                println!("no final status came by webhook");
+            }
+            false
+        }
+        stopped = &mut server => {
+            eprintln!("the webhook server stopped: {stopped:?}");
+            true
+        }
+    };
 
     // The webhook is what to act on, and asking is the check. `Expired` is shown only by
     // asking.
@@ -232,6 +240,9 @@ async fn run() -> Result<(), Box<dyn Error>> {
         println!("invoice removed");
     }
     server.abort();
+    if server_stopped {
+        return Err("the webhook server stopped before the invoice had a final status".into());
+    }
     Ok(())
 }
 

@@ -119,12 +119,12 @@ makes a test invoice of 1 UAH, receives its webhook on an axum server, checks it
 every status. The bank POSTs the webhook to an `https` address, so a program on your machine
 needs a tunnel to port 8080 (for example `cloudflared tunnel --url http://localhost:8080`).
 Give the tunnel's address in `MONO_PUBLIC_URL` and the secret segment of the path in
-`MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`:
+`MONO_ACQUIRING_WEBHOOK_PATH_SECRET`:
 
 ```sh
 export MONO_ACQUIRING_TEST_TOKEN=...
 export MONO_PUBLIC_URL=https://example.trycloudflare.com
-export MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+export MONO_ACQUIRING_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
 cargo run -p monobank --features acquiring,axum --example acquiring_axum
 ```
 

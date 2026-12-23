@@ -125,12 +125,12 @@ monobank не публікує списку тестових карток. На 
 кожен статус. Банк шле вебхук на адресу `https`, тож програмі на вашому комп'ютері потрібен
 тунель до порту 8080 (наприклад, `cloudflared tunnel --url http://localhost:8080`). Адресу
 тунелю дайте в `MONO_PUBLIC_URL`, а таємний сегмент шляху в
-`MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`:
+`MONO_ACQUIRING_WEBHOOK_PATH_SECRET`:
 
 ```sh
 export MONO_ACQUIRING_TEST_TOKEN=...
 export MONO_PUBLIC_URL=https://example.trycloudflare.com
-export MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+export MONO_ACQUIRING_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
 cargo run -p monobank --features acquiring,axum --example acquiring_axum
 ```
 
