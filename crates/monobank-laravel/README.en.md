@@ -66,6 +66,9 @@ starts, with no call to the bank.
   of its own: set without the certificate and key, they stop the start.
 - A file that is missing, unreadable or not a usable key or certificate stops the start.
   The message names the variable and the path, never the file's content.
+- Protect the private key files: `chmod 600`, keep them outside `public/`, and never commit
+  them. On Unix, a key file that the group or others can read does not stop the start, but
+  the app logs a warning that names the variable and the file's mode.
 
 A handler takes a client by its type:
 

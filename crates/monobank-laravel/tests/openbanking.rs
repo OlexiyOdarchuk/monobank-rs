@@ -14,29 +14,11 @@
 
 mod support;
 
-use support::{boot_error, configure, dir, missing, write, write_bytes};
+use support::{
+    OPENBANKING_CERT as CERT, OPENBANKING_KEY as KEY, boot_error, configure, dir, missing, write,
+    write_bytes,
+};
 
-/// A certificate and its key made for these tests with `openssl req -x509 -newkey ec
-/// -pkeyopt ec_paramgen_curve:prime256v1 -nodes`, valid for a hundred years, signed by
-/// nobody and trusted by nobody. They are no credential of the bank's.
-const CERT: &str = "-----BEGIN CERTIFICATE-----
-MIIBgDCCASagAwIBAgIURpf3YlCPE2r3LOM0VDzCcmdXGcQwCgYIKoZIzj0EAwIw
-JTEjMCEGA1UEAwwabW9ub2JhbmstbGFyYXZlbCB0ZXN0IG9ubHkwIBcNMjYxMjE4
-MDEyNjI3WhgPMjEyNjExMjQwMTI2MjdaMCUxIzAhBgNVBAMMGm1vbm9iYW5rLWxh
-cmF2ZWwgdGVzdCBvbmx5MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2GIBKd1U
-908uXHjrPl5Fk9/WUGltak5dCoeHZm5IvELjKpGP360TEUtPwOyPVDK8NXmbXyJr
-8zm8viIDg/5FzaMyMDAwHQYDVR0OBBYEFAISsMr0o9oaSGEG87z2/mE97MDPMA8G
-A1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIgW7RCaHwydq4uK7tht1MR
-YFTNhSobkT1kDY5W7mKRb68CIQC6qlLncH62+uNamf/6V5bTQUY2mlwBwMOtMBmr
-PrPOAw==
------END CERTIFICATE-----
-";
-const KEY: &str = "-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgMCzCr7oMPd0BdO55
-8FqRbzrbU+wocQliUfbcebZvr3ehRANCAATYYgEp3VT3Ty5ceOs+XkWT39ZQaW1q
-Tl0Kh4dmbki8QuMqkY/frRMRS0/A7I9UMrw1eZtfImvzOby+IgOD/kXN
------END PRIVATE KEY-----
-";
 /// A line of the key's body, to look for in what must not show it.
 const KEY_BODY: &str = "8FqRbzrbU+wocQliUfbc";
 const CONTENT: &str = "FILE-CONTENT-THAT-MUST-NOT-SHOW";

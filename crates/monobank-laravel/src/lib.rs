@@ -51,6 +51,10 @@
 //! message that names the variable and the path, never the file's content. The Open
 //! Banking client needs both the certificate and its key.
 //!
+//! Protect the private key files: `chmod 600`, keep them outside `public/`, and never
+//! commit them. On Unix, a key file that the group or others can read logs a warning at
+//! startup that names the variable and the mode; the app still starts.
+//!
 //! No variable falls back to another. The acquiring test token from
 //! <https://api.monobank.ua/> is your personal token, and it has its own variable,
 //! `MONOBANK_ACQUIRING_TEST_TOKEN`: the acquiring client it gives is built with

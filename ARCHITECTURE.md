@@ -634,7 +634,10 @@ a PEM path) and the Open Banking client (`MONOBANK_OPENBANKING_CERT_FILE`,
 path (`app.config().app.base_path`) unless absolute: the boot asks the container for
 each one that is set, which reads its files, and a file that is missing, not UTF-8 or
 not a usable key or certificate stops the start with the variable and the path in the
-message and none of the file.
+message and none of the file. On Unix, a private key file that the group or others can
+read (mode `& 0o044`, read from the open file) logs a warning naming the variable and the
+mode, and the app still starts (maintainer, 2026-12-23); certificates are public and are
+not checked.
 `webhook::personal_routes`, `acquiring_routes` and `installment_routes` (or
 `monobank_laravel::webhooks`, every enabled API's) mount the webhook routes outside the
 `web` and `api` groups (`web`'s CSRF check would answer the bank 403), with a 1 MiB

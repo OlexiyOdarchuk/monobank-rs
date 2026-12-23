@@ -1,6 +1,6 @@
 //! What the test files of this crate share: the list of every `MONOBANK_*` variable, an
-//! app with all of them unset, files in the target directory, and the error of a failed
-//! start. Each test file is its own crate and includes this with `mod support;`, and uses
+//! app with all of them unset, files in the target directory, the error of a failed
+//! start, the keys and certificate the tests read, and a subscriber that keeps the log. Each test file is its own crate and includes this with `mod support;`, and uses
 //! part of it.
 
 #![allow(
@@ -10,12 +10,17 @@
 )]
 #![allow(dead_code, reason = "each test file uses part of what is here")]
 
+use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
 use monobank_laravel::MonobankServiceProvider;
+use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id, Record};
+use tracing::{Event, Level, Metadata, Subscriber};
 
 /// Every `MONOBANK_*` variable the package reads. A test app sets each to `null` (which
 /// reads as no value) before it sets its own, so a developer's environment does not change
@@ -85,4 +90,85 @@ pub(crate) async fn boot_error(app: ApplicationBuilder) -> String {
         "{:#}",
         app.create().boot().await.expect_err("booting should fail")
     )
+}
+
+/// The key of the corporate crate's own docs.
+pub(crate) const CORPORATE_KEY: &str = "-----BEGIN EC PRIVATE KEY-----
+MHQCAQEEILRmTjxr+CQlx738nebsA2oF19zDYdah2DUQ/LusIkfvoAcGBSuBBAAK
+oUQDQgAESD9xl/SigVh/Lmyca4mubQcHcIses7UW6q+J5kfkfBBtFHJIcCWWZWAe
+rpC1/deaqGYMVZ/LnMOaKO12rpD8og==
+-----END EC PRIVATE KEY-----
+";
+
+/// A certificate and its key made for these tests with `openssl req -x509 -newkey ec
+/// -pkeyopt ec_paramgen_curve:prime256v1 -nodes`, valid for a hundred years, signed by
+/// nobody and trusted by nobody. They are no credential of the bank's.
+pub(crate) const OPENBANKING_CERT: &str = "-----BEGIN CERTIFICATE-----
+MIIBgDCCASagAwIBAgIURpf3YlCPE2r3LOM0VDzCcmdXGcQwCgYIKoZIzj0EAwIw
+JTEjMCEGA1UEAwwabW9ub2JhbmstbGFyYXZlbCB0ZXN0IG9ubHkwIBcNMjYxMjE4
+MDEyNjI3WhgPMjEyNjExMjQwMTI2MjdaMCUxIzAhBgNVBAMMGm1vbm9iYW5rLWxh
+cmF2ZWwgdGVzdCBvbmx5MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2GIBKd1U
+908uXHjrPl5Fk9/WUGltak5dCoeHZm5IvELjKpGP360TEUtPwOyPVDK8NXmbXyJr
+8zm8viIDg/5FzaMyMDAwHQYDVR0OBBYEFAISsMr0o9oaSGEG87z2/mE97MDPMA8G
+A1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIgW7RCaHwydq4uK7tht1MR
+YFTNhSobkT1kDY5W7mKRb68CIQC6qlLncH62+uNamf/6V5bTQUY2mlwBwMOtMBmr
+PrPOAw==
+-----END CERTIFICATE-----
+";
+pub(crate) const OPENBANKING_KEY: &str = "-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgMCzCr7oMPd0BdO55
+8FqRbzrbU+wocQliUfbcebZvr3ehRANCAATYYgEp3VT3Ty5ceOs+XkWT39ZQaW1q
+Tl0Kh4dmbki8QuMqkY/frRMRS0/A7I9UMrw1eZtfImvzOby+IgOD/kXN
+-----END PRIVATE KEY-----
+";
+
+/// Keeps every event as a line of text: its level and its fields.
+#[derive(Clone, Default)]
+pub(crate) struct Capture {
+    pub(crate) lines: Arc<Mutex<Vec<String>>>,
+}
+
+struct Line(String);
+
+impl Visit for Line {
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        let _ = write!(self.0, " {}={:?}", field.name(), value);
+    }
+}
+
+impl Subscriber for Capture {
+    fn enabled(&self, _: &Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+
+    fn event(&self, event: &Event<'_>) {
+        let mut line = Line(format!("{}:", event.metadata().level()));
+        event.record(&mut line);
+        self.lines.lock().unwrap().push(line.0);
+    }
+
+    fn enter(&self, _: &Id) {}
+
+    fn exit(&self, _: &Id) {}
+}
+
+impl Capture {
+    pub(crate) fn warnings(&self) -> Vec<String> {
+        let warn = format!("{}:", Level::WARN);
+        self.lines
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| line.starts_with(&warn))
+            .cloned()
+            .collect()
+    }
 }

@@ -11,15 +11,9 @@
 
 mod support;
 
-use support::{boot_error, configure, dir, missing, write, write_bytes};
+use support::{CORPORATE_KEY as KEY, boot_error, configure, dir, missing, write, write_bytes};
 
-/// The key of the corporate crate's own docs, and the id the bank computes for it.
-const KEY: &str = "-----BEGIN EC PRIVATE KEY-----
-MHQCAQEEILRmTjxr+CQlx738nebsA2oF19zDYdah2DUQ/LusIkfvoAcGBSuBBAAK
-oUQDQgAESD9xl/SigVh/Lmyca4mubQcHcIses7UW6q+J5kfkfBBtFHJIcCWWZWAe
-rpC1/deaqGYMVZ/LnMOaKO12rpD8og==
------END EC PRIVATE KEY-----
-";
+/// The id the bank computes for `support::CORPORATE_KEY`.
 const KEY_ID: &str = "27be533dc9936c940c86dd8dcac89aaf67d9b92f";
 /// A line of the key's body, to look for in what must not show it.
 const KEY_BODY: &str = "MHQCAQEEILRmTjxr";

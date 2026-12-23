@@ -116,7 +116,8 @@ does; the environment is exactly `production` or `stage`. A relative path is rel
 the app's base path (`app.config().app.base_path`, as laravel-rust reads its own files),
 not to the working directory; an absolute one stays. The files are read as UTF-8 into
 buffers that are wiped (`zeroize`), and the Open Banking client is built once from the
-certificate, key and root certificate together. A client the app registers itself in
+certificate, key and root certificate together. A private key file readable by the group
+or others is a warning at startup, not an error (maintainer). A client the app registers itself in
 `with_services` replaces ours, and its files are not read.
 
 ## 2. Packaging
