@@ -148,7 +148,8 @@ impl RelayApi {
     /// token again for as long as the bank's `Retry-After` says, from 5 s to 5 minutes.
     /// After the edge's block the relay asks about no token at all for that long, since
     /// every call from the blocked IP may lengthen the block: meanwhile every account
-    /// token, one accepted earlier too, gets 503 at once.
+    /// token whose check would call the bank, one accepted earlier too, gets 503 at
+    /// once; a kept answer still holds.
     ///
     /// These calls skip `client`'s [rate limiter](crate::ClientBuilder::rate_limiter):
     /// the relay limits them itself, so they neither spend your app's budget nor wait in

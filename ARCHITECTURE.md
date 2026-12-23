@@ -353,8 +353,9 @@ sent. Open Banking's spec (`2026.11.10`) sends `apiClientMessages`
 message). Helpers: `is_unauthorized()`, `is_forbidden()`, `is_not_found()`,
 `is_rate_limited()` (429, or code `TMR`), `is_vpn_blocked()` (400 with `VPN_BLOCKED`;
 which field carries it is not confirmed, so the code and the description are both
-checked) and `is_edge_block()` (403 with HTML, a possible IP block). Neither block is
-retried. `Display` and `Debug` of the errors leave out the
+checked) and `is_edge_block()` (a 403 that is a page, not an API answer: `Content-Type`
+`text/html` with any case and parameters, or a body neither blank nor JSON; the Go SDK's
+rule since 2026-12-23; a possible IP block). Neither block is retried. `Display` and `Debug` of the errors leave out the
 body and the query string, so logging an error is safe; the body is reachable through
 `ApiError::body()` and `DecodeError::body()`. `DecodeError` is opaque like `ApiError`:
 method, route template, status, serde's category, line and column; serde's own message
@@ -1037,9 +1038,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   enough, and the app's budget and queue are not touched; maintainer, 2026-12-23) with
   the value as a raw `X-Token`, no retries, 5 s; only 401 and the bank's JSON 403
   refuse, its HTML 403 (an edge block, `ApiError::is_edge_block`) is an outage like a
-  5xx and also pauses every bank check of the relay for its wait, restarted by a later
-  block answer, every account check answering 503 meanwhile (maintainer, 2026-12-23,
-  agreed with Go); answers cached by
+  5xx and also pauses every bank check of the relay for its wait (overlapping blocks:
+  the later end wins), every account check that would call the bank answering 503
+  meanwhile, while kept answers still hold (maintainer, 2026-12-23, agreed with Go);
+  answers cached by
   digest (accepted 10 min, refused 1 min, a bank failure for its wait of max(`Retry-After`,
   5 s), at most 5 min: `503 BANK_UNAVAILABLE`); one check per token at a time, one bank
   call per 5 s for the relay except for tokens accepted within 24 h (at most 1024, in
@@ -1323,7 +1325,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 |---|---|
 | Network / TLS | `Error::Transport`. Every method can retry a failed connection before sending. Timeouts and other failures before an answer require a request that is safe to repeat. |
 | 429 | Retried with backoff if allowed; else `ApiError` with `retry_after`. |
-| 403 with HTML | `is_edge_block()`, never retried. Check for an IP block or missing `User-Agent`. |
+| 403 with HTML, or a body neither blank nor JSON | `is_edge_block()`, never retried. Check for an IP block or missing `User-Agent`. |
 | 400 `VPN_BLOCKED` | `is_vpn_blocked()`, never retried. Try another network. |
 | Response not JSON / new shape | `Error::Decode` with the truncated body; unknown enum values never fail. |
 | Success body past the limit (8 MiB, or the request's `max_body`) | `Error::ResponseTooLarge`; reading stops and the rest is discarded (HTTP/1.1 closes the connection, HTTP/2 resets the stream), not retried. |

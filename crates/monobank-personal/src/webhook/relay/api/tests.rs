@@ -472,17 +472,16 @@ fn an_edge_block_pauses_every_bank_call_of_the_relay() {
         state.reserve(&digest(2), now + Duration::from_secs(10)),
         Duration::from_secs(20)
     );
-    // A second block answer (a call already in flight) restarts the pause from its own
-    // wait, longer or shorter.
-    state.pause(Duration::from_secs(60), now + Duration::from_secs(1));
+    // When two blocks overlap the later end wins: a block never shortens the pause.
+    state.pause(Duration::from_secs(5), now + Duration::from_secs(1));
     assert_eq!(
-        state.paused(now + Duration::from_secs(1)),
-        Some(Duration::from_secs(60))
+        state.paused(now + Duration::from_secs(10)),
+        Some(Duration::from_secs(20))
     );
-    state.pause(Duration::from_secs(5), now + Duration::from_secs(25));
+    state.pause(Duration::from_secs(20), now + Duration::from_secs(10));
     assert_eq!(
-        state.paused(now + Duration::from_secs(25)),
-        Some(Duration::from_secs(5))
+        state.paused(now + Duration::from_secs(10)),
+        Some(Duration::from_secs(20))
     );
     let after = now + Duration::from_secs(30);
     assert_eq!(state.paused(after), None);
@@ -494,6 +493,20 @@ fn an_edge_block_pauses_every_bank_call_of_the_relay() {
     assert_eq!(state.reserve(&digest(2), after), Duration::ZERO);
     // What is known about the token is untouched.
     assert!(state.known().has(&digest(1), after));
+}
+
+#[test]
+fn a_later_block_that_ends_later_lengthens_the_pause() {
+    let mut state = CheckState::default();
+    let now = Instant::now();
+    state.pause(Duration::from_secs(5), now);
+    state.pause(Duration::from_secs(29), now + Duration::from_secs(2));
+    state.pause(Duration::from_secs(20), now + Duration::from_secs(3));
+    assert_eq!(
+        state.paused(now + Duration::from_secs(30)),
+        Some(Duration::from_secs(1))
+    );
+    assert_eq!(state.paused(now + Duration::from_secs(31)), None);
 }
 
 #[test]
@@ -2071,13 +2084,24 @@ async fn an_html_403_from_the_bank_is_an_outage_not_a_refusal() {
 async fn while_the_edge_blocks_the_relay_no_token_reaches_the_bank() {
     let server = MockServer::start().await;
     let api = account_api(&server).await;
+    for token in ["B", "C", "D"] {
+        answers(
+            &server,
+            token,
+            ResponseTemplate::new(200).set_body_json(client_info("c1")),
+        )
+        .await;
+    }
     answers(
         &server,
-        "C",
-        ResponseTemplate::new(200).set_body_json(client_info("c1")),
+        "A",
+        edge_block().insert_header("retry-after", "30"),
     )
     .await;
+    // C is remembered, but its kept answer is over; D's kept answer is fresh.
     assert_eq!(whoami_as(&api, "C").await.status, 200);
+    skip(&api, ACCEPTED_FOR);
+    assert_eq!(whoami_as(&api, "D").await.status, 200);
     server.reset().await;
     answers(
         &server,
@@ -2085,7 +2109,7 @@ async fn while_the_edge_blocks_the_relay_no_token_reaches_the_bank() {
         edge_block().insert_header("retry-after", "30"),
     )
     .await;
-    for token in ["B", "C"] {
+    for token in ["B", "C", "D"] {
         answers(
             &server,
             token,
@@ -2098,7 +2122,10 @@ async fn while_the_edge_blocks_the_relay_no_token_reaches_the_bank() {
     let answer = whoami_as(&api, "A").await;
     assert_eq!((answer.status, code(&answer)), (503, "BANK_UNAVAILABLE"));
     assert_eq!(answer.headers["retry-after"], "30");
-    // A new token, and one accepted earlier: 503 at once, with the same wait.
+    // A kept answer needs no bank call, so it still holds.
+    assert_eq!(whoami_as(&api, "D").await.status, 200);
+    // A new token, and one remembered whose answer would need the bank: 503 at once,
+    // with the time left.
     for token in ["B", "C"] {
         let answer = whoami_as(&api, token).await;
         assert_eq!(
@@ -2112,6 +2139,7 @@ async fn while_the_edge_blocks_the_relay_no_token_reaches_the_bank() {
     assert_eq!(whoami_as(&api, "B").await.headers["retry-after"], "20");
     assert_eq!(calls(&server, "B").await, 0);
     assert_eq!(calls(&server, "C").await, 0);
+    assert_eq!(calls(&server, "D").await, 0);
     assert_eq!(calls(&server, "A").await, 1);
 
     // Retry-After is the time left, rounded up to whole seconds, at least 1.
@@ -2162,6 +2190,58 @@ async fn only_an_edge_block_pauses_the_relay() {
     assert_eq!(whoami_as(&api, "t").await.status, 503);
     let check = api.check.as_ref().unwrap();
     assert_eq!(check.state().paused(check.now_for_tests()), None);
+}
+
+#[tokio::test]
+async fn a_check_in_flight_keeps_its_answer_and_a_block_never_shortens_the_pause() {
+    let server = MockServer::start().await;
+    let api = account_api(&server).await;
+    let ok = || ResponseTemplate::new(200).set_body_json(client_info("c1"));
+    for token in ["K1", "K2", "N"] {
+        answers(&server, token, ok()).await;
+    }
+    // K1 and K2 are remembered, with their kept answers over: they need no turn.
+    assert_eq!(whoami_as(&api, "K1").await.status, 200);
+    skip(&api, BANK_CHECK_INTERVAL);
+    assert_eq!(whoami_as(&api, "K2").await.status, 200);
+    skip(&api, ACCEPTED_FOR);
+    server.reset().await;
+    let slow = Duration::from_millis(800);
+    answers(&server, "K1", ok().set_delay(slow)).await;
+    answers(
+        &server,
+        "K2",
+        edge_block()
+            .insert_header("retry-after", "5")
+            .set_delay(slow),
+    )
+    .await;
+    answers(
+        &server,
+        "A",
+        edge_block().insert_header("retry-after", "30"),
+    )
+    .await;
+    answers(&server, "N", ok()).await;
+
+    let block_meanwhile = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        whoami_as(&api, "A").await
+    };
+    let (k1, k2, a) = tokio::join!(
+        whoami_as(&api, "K1"),
+        whoami_as(&api, "K2"),
+        block_meanwhile
+    );
+    assert_eq!(a.status, 503);
+    // Sent before the pause began: its real answer.
+    assert_eq!(k1.status, 200);
+    // Its own block answer, which does not cut A's 30 s down to 5.
+    assert_eq!(k2.status, 503);
+    let answer = whoami_as(&api, "N").await;
+    assert_eq!(answer.status, 503);
+    assert_eq!(answer.headers["retry-after"], "30");
+    assert_eq!(calls(&server, "N").await, 0);
 }
 
 /// A rate limiter that never lets a call through.

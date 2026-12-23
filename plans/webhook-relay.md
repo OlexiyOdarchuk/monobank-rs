@@ -110,11 +110,17 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
    SDKs): every call from the blocked IP may lengthen the block, and the app's own
    requests share that IP. Only an HTML `403` starts the pause (not a JSON `401`/`403`,
    a `5xx`, a `431` or a network error); it lasts `max(Retry-After, 5 s)`, at most 5
-   min, and a second block answer (a call already in flight) restarts it from its own
-   wait. Meanwhile every account check, remembered tokens included, answers `503
-   BANK_UNAVAILABLE` at once with `Retry-After` the time left, in whole seconds rounded
-   up, at least 1. What is remembered about tokens and the count of failed credentials
-   do not change.
+   min. When blocks overlap (a call already in flight meets one too) the later end wins;
+   a block never shortens the pause, and a call sent before the pause began keeps its
+   real answer. Meanwhile every check that would call the bank (a remembered token
+   whose kept answer is over included, and the check's own read of the owner's
+   `clientId`) answers `503 BANK_UNAVAILABLE` at once with `Retry-After` the time left,
+   in whole seconds rounded up, at least 1; a kept answer (accepted 10 min, refused
+   1 min) needs no bank call and still holds. The pause does not stop the account
+   rule's own `client-info` reads for incoming events. What is remembered about tokens
+   and the count of failed credentials do not change. "A page" is the core rule shared
+   with Go: a `403` whose `Content-Type` is `text/html` (any case, any parameters) or
+   whose body is neither blank nor JSON.
    The check is limited only by the relay's own rules here: it does not go through the
    rate limiter of the client it is given, so it neither spends the app's budget nor
    waits in its queue (maintainer, 2026-12-23).

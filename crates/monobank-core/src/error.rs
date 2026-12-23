@@ -488,6 +488,7 @@ struct ApiErrorInner {
     retry_after: Option<Duration>,
     body: String,
     html: bool,
+    edge_block: bool,
 }
 
 impl ApiError {
@@ -504,6 +505,7 @@ impl ApiError {
         body: &[u8],
     ) -> Self {
         let html = is_html(headers, body);
+        let edge_block = status == StatusCode::FORBIDDEN && is_edge_page(headers, body);
         let parsed = if html {
             ParsedBody::default()
         } else {
@@ -525,6 +527,7 @@ impl ApiError {
             retry_after: retry_after(headers),
             body: truncated_text(body),
             html,
+            edge_block,
         }))
     }
 
@@ -634,15 +637,18 @@ impl ApiError {
             && (self.code() == Some("VPN_BLOCKED") || self.description() == Some("VPN_BLOCKED"))
     }
 
-    /// HTTP 403 with an HTML page. This can mean the bank's edge (AWS) blocked
-    /// the IP after too many requests, typically for about a day. Stop calling
-    /// from this address. Each retry can extend the block. The SDK never retries it.
+    /// HTTP 403 that is a page, not an answer of the API: its `Content-Type` is
+    /// `text/html`, or its body is neither blank nor JSON (the rule of the Go SDK too).
+    /// This can mean the bank's edge (AWS) blocked the IP after too many requests,
+    /// typically for about a day. Stop calling from this address. Each retry can
+    /// extend the block. The SDK never retries it. A 403 with a JSON or blank body is
+    /// the bank refusing, see [`is_forbidden`](Self::is_forbidden).
     ///
     /// A corp-api developer also reported this response with a missing `User-Agent`.
     /// The SDK sends `monobank-rs/<version>` by default. Check that proxies preserve it.
     #[must_use]
     pub fn is_edge_block(&self) -> bool {
-        self.0.status == StatusCode::FORBIDDEN && self.0.html
+        self.0.edge_block
     }
 }
 
@@ -810,6 +816,19 @@ fn is_html(headers: &HeaderMap, body: &[u8]) -> bool {
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("text/html"));
     by_type || body.trim_ascii_start().starts_with(b"<")
+}
+
+/// A page rather than an answer of the API: an HTML type, with any parameters, or a
+/// body that is neither blank nor JSON (the bank's API answers JSON or nothing).
+fn is_edge_page(headers: &HeaderMap, body: &[u8]) -> bool {
+    let html_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/html"));
+    html_type
+        || (!body.trim_ascii().is_empty()
+            && serde_json::from_slice::<serde::de::IgnoredAny>(body).is_err())
 }
 
 /// The start of a body as text: at most [`MAX_ERROR_BODY`] bytes, cut at a character
@@ -1097,6 +1116,47 @@ mod tests {
         assert!(api_error(403, &[], "  <!DOCTYPE html>").is_edge_block());
         // A JSON 403 is an ordinary refusal.
         assert!(!api_error(403, &[], r#"{"errorDescription":"no"}"#).is_edge_block());
+    }
+
+    /// The rule agreed with the Go SDK (go-monobank-sdk #295): a 403 is the edge's block
+    /// when its type is `text/html` (any case, any parameters) or its body is not blank
+    /// and not JSON. A JSON body, or a blank body that is not HTML, is the bank refusing;
+    /// so is every 401.
+    #[test]
+    fn edge_block_classification_matches_go() {
+        let json = ("content-type", "application/json");
+        let html = ("content-type", "text/html");
+        for (status, headers, body, block) in [
+            (403, vec![html], "", true),
+            (
+                403,
+                vec![("content-type", "Text/HTML; charset=UTF-8")],
+                "",
+                true,
+            ),
+            (
+                403,
+                vec![("content-type", " text/html;charset=utf-8")],
+                "x",
+                true,
+            ),
+            (403, vec![html], r#"{"errorDescription":"no"}"#, true),
+            (403, vec![("content-type", "text/plain")], "Forbidden", true),
+            (403, vec![], "Forbidden", true),
+            (403, vec![json], "<html>403</html>", true),
+            (403, vec![json], r#"{"errorDescription":"no"}"#, false),
+            (403, vec![], r#" {"errText":"no"} "#, false),
+            (403, vec![], "null", false),
+            (403, vec![], "", false),
+            (403, vec![("content-type", "text/plain")], " \r\n\t", false),
+            (403, vec![("content-type", "text/htmlx")], "", false),
+            (401, vec![html], "<html>401</html>", false),
+            (401, vec![], "Unauthorized", false),
+            (500, vec![html], "<html>500</html>", false),
+        ] {
+            let e = api_error(status, &headers, body);
+            assert_eq!(e.is_edge_block(), block, "{status} {headers:?} {body:?}");
+        }
     }
 
     #[test]

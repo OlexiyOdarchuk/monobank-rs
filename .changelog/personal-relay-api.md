@@ -4,3 +4,6 @@
   address. Keys are kept as SHA-256 digests, optionally in a `0600` state file. Serve the
   API with `Relay::serve`, or with `Receiver::relay_api_router` when the `axum` feature
   is on.
+- `ApiError::is_edge_block` now also counts a 403 whose body is neither blank nor JSON
+  (plain text, for example) as the edge's block, and compares the media type exactly. This
+  changes the classification for every client, as in the Go SDK.

@@ -489,10 +489,11 @@ impl CheckState {
         Some(until.saturating_duration_since(now))
     }
 
-    /// Stops every bank call for `wait`. A later block answer (a call already in
-    /// flight) starts it again from its own wait, as Go does.
+    /// Stops every bank call for `wait`. When blocks overlap (a call already in flight
+    /// meets one too) the later end wins: a block never shortens the pause.
     pub(super) fn pause(&mut self, wait: Duration, now: Instant) {
-        self.paused_until = Some(now + wait);
+        let until = now + wait;
+        self.paused_until = Some(self.paused_until.map_or(until, |was| was.max(until)));
     }
 
     /// Takes the relay's next bank call, or says how long until it may. A token the
@@ -721,15 +722,16 @@ impl AccountCheck {
         (outcome, wait)
     }
 
-    /// During an edge-block pause every token gets 503, even one with a kept answer, as
-    /// agreed for both SDKs; otherwise the kept answer, if any.
+    /// The kept answer, if any: it needs no bank call, so it holds during an
+    /// edge-block pause too. Otherwise, during a pause, 503 for the time left, before
+    /// anything (the owner's `clientId` included) is read from the bank.
     fn paused_or_cached(&self, digest: &Digest) -> Option<(Outcome, Duration)> {
         let now = self.now();
         let mut state = lock(&self.state);
-        if let Some(left) = state.paused(now) {
-            return Some((Outcome::Unavailable, left));
+        if let Some(cached) = state.cached(digest, now) {
+            return Some(cached);
         }
-        state.cached(digest, now)
+        state.paused(now).map(|left| (Outcome::Unavailable, left))
     }
 
     /// The `clientId` a token must have: the configured one, or the owner's. `None` when

@@ -188,8 +188,9 @@
 //!   [`account_client_id`](RelayApi::account_client_id)). The relay asks the bank at
 //!   most once per 5 s, except for a token it accepted within a day; only the bank's
 //!   401 and its own 403 refuse a token (the HTML 403 of monobank's edge blocking the
-//!   relay's IP is 503, and pauses every account check for its `Retry-After`, at least
-//!   5 s). The token is never stored or logged.
+//!   relay's IP is 503, and pauses every bank check of the relay for its `Retry-After`,
+//!   at least 5 s; answers already kept still hold). The token is never stored or
+//!   logged.
 //!
 //! Errors have the bank's shape, `{"errCode","errText"}`:
 //!
