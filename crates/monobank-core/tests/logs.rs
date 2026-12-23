@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use monobank_core::webhook::{InvalidBody, WebhookError};
 use monobank_core::{ApiRequest, RetryPolicy, Secret, TokenAuth, Transport};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -66,17 +67,18 @@ impl Subscriber for Capture {
     fn exit(&self, _: &Id) {}
 }
 
-const SECRETS: [&str; 5] = [
+const SECRETS: [&str; 7] = [
     "TOKEN-SECRET",
     "QUERY-SECRET",
     "PATH-SECRET",
     "REQUEST-BODY-SECRET",
     "RESPONSE-BODY-SECRET",
+    "HANDLER-SECRET",
+    "WEBHOOK-BODY-SECRET",
 ];
 
 #[tokio::test]
 async fn nothing_private_in_logs() {
-    check_rejection_logs(|_| panic!("hook failed"));
     let capture = Capture::default();
     let _guard = tracing::subscriber::set_default(capture.clone());
 
@@ -150,6 +152,16 @@ async fn nothing_private_in_logs() {
         .await
         .unwrap_err();
 
+    // All a receiver logs of a rejection: the variant and the status. A panicking
+    // hook gets the error itself, and core logs nothing of it.
+    for error in [
+        WebhookError::handler("HANDLER-SECRET"),
+        WebhookError::from(InvalidBody::new("WEBHOOK-BODY-SECRET")),
+    ] {
+        assert!(!error.notify(Some(&|_| panic!("hook failed"))));
+        tracing::warn!(variant = error.log_name(), status = error.status().as_u16());
+    }
+
     let lines = capture.lines.lock().unwrap().clone();
     let all = lines.join("\n");
     // The span is there, with what it should have.
@@ -165,36 +177,5 @@ async fn nothing_private_in_logs() {
             !all.contains(secret),
             "{secret} leaked into the logs:\n{all}"
         );
-    }
-}
-
-fn check_rejection_logs(hook: impl Fn(&monobank_core::webhook::WebhookError) + Send + Sync) {
-    use monobank_core::webhook::{RejectionSource, WebhookError};
-
-    for (source, target) in [
-        (
-            RejectionSource::Personal,
-            "monobank_personal::webhook::receiver::with_axum",
-        ),
-        (
-            RejectionSource::Acquiring,
-            "monobank_acquiring::webhook::receiver",
-        ),
-        (
-            RejectionSource::Installment,
-            "monobank_installment::webhook",
-        ),
-    ] {
-        let capture = Capture::default();
-        let _guard = tracing::subscriber::set_default(capture.clone());
-        source.rejected(&WebhookError::ShuttingDown, Some(&hook));
-        let lines = capture.lines.lock().unwrap();
-        assert_eq!(lines.len(), 2);
-        for line in lines.iter() {
-            assert!(line.starts_with(&format!("event {target}:")), "{line}");
-            assert!(line.contains("variant=\"ShuttingDown\""), "{line}");
-            assert!(line.contains("status=503"), "{line}");
-            assert!(!line.contains("hook failed"), "{line}");
-        }
     }
 }

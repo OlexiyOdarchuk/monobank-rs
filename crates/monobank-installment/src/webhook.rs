@@ -107,13 +107,13 @@
 //! [`Client::receive_callback`] checks and reads a callback without a deduper,
 //! [`parse_callback`] reads the body; the deduper and the errors are re-exported here.
 
-use monobank_core::webhook::RejectionSource::Installment;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
 use monobank_core::Result;
 use monobank_core::webhook::{check_lease, claim, handle_with};
+use tracing::Level;
 
 use crate::client::Client;
 use crate::order::OrderStateInfo;
@@ -376,7 +376,7 @@ impl Receiver {
             handle_with(&*self.inner.dedup, state, self.inner.lease, handler).await
         }
         .await;
-        result.inspect_err(|error| Installment.rejected(error, self.inner.on_rejected.as_deref()))
+        result.inspect_err(|error| self.rejected(error))
     }
 
     /// Checks a callback and returns its state, for full control over what follows.
@@ -437,7 +437,33 @@ impl Receiver {
             claim(Arc::clone(&self.inner.dedup), state, self.inner.lease).await
         }
         .await;
-        result.inspect_err(|error| Installment.rejected(error, self.inner.on_rejected.as_deref()))
+        result.inspect_err(|error| self.rejected(error))
+    }
+
+    /// Logs a failure by its variant and status, and gives it to the `on_rejected`
+    /// hook. Never the error's text: a handler's or a deduper's error may quote data.
+    fn rejected(&self, error: &WebhookError) {
+        let (variant, status) = (error.log_name(), error.status().as_u16());
+        if error.log_level() == Level::WARN {
+            tracing::warn!(
+                variant,
+                status,
+                "monobank: an installment callback was rejected"
+            );
+        } else {
+            tracing::debug!(
+                variant,
+                status,
+                "monobank: an installment callback was rejected"
+            );
+        }
+        if !error.notify(self.inner.on_rejected.as_deref()) {
+            tracing::warn!(
+                variant,
+                status,
+                "monobank: the on_rejected hook panicked; the answer is unchanged"
+            );
+        }
     }
 
     /// Size, signature and parsing: everything but the deduper.
@@ -573,7 +599,6 @@ impl ReceiverBuilder {
 
 #[cfg(feature = "axum")]
 mod with_axum {
-    use super::Installment;
     use axum::Router;
     use axum::body::Bytes;
     use axum::extract::DefaultBodyLimit;
@@ -649,7 +674,7 @@ mod with_axum {
                         // reported here, so the hook sees every failure.
                         Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
                             let error = WebhookError::TooLarge { limit };
-                            Installment.rejected(&error, receiver.inner.on_rejected.as_deref());
+                            receiver.rejected(&error);
                             return error.into_response();
                         }
                         Err(rejection) => return rejection.into_response(),
@@ -678,7 +703,7 @@ mod with_axum {
                         // comes back above); the claim then runs out with its lease.
                         Err(join_error) => {
                             let error = WebhookError::handler(join_error);
-                            Installment.rejected(&error, reporter.inner.on_rejected.as_deref());
+                            reporter.rejected(&error);
                             error.into_response()
                         }
                     }

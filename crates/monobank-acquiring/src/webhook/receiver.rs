@@ -1,6 +1,5 @@
 //! The receiver: key, signature, body, freshness, redeliveries, in one call.
 
-use monobank_core::webhook::RejectionSource::Acquiring;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,6 +13,7 @@ use monobank_core::webhook::{
 };
 use monobank_core::{BoxFuture, InvalidRequest, Result, SignatureError};
 use tokio::time::Instant;
+use tracing::Level;
 
 use super::event::parse;
 use super::key::WebhookKey;
@@ -368,7 +368,7 @@ impl Receiver {
             handle_with(&*self.inner.dedup, invoice, self.inner.lease, handler).await
         }
         .await;
-        result.inspect_err(|error| Acquiring.rejected(error, self.inner.on_rejected.as_deref()))
+        result.inspect_err(|error| self.rejected(error))
     }
 
     /// Checks a delivery and returns its invoice, for full control over what follows.
@@ -447,7 +447,33 @@ impl Receiver {
             )
         }
         .await;
-        result.inspect_err(|error| Acquiring.rejected(error, self.inner.on_rejected.as_deref()))
+        result.inspect_err(|error| self.rejected(error))
+    }
+
+    /// Logs a failure by its variant and status, and gives it to the `on_rejected`
+    /// hook. Never the error's text: a handler's or a deduper's error may quote data.
+    fn rejected(&self, error: &WebhookError) {
+        let (variant, status) = (error.log_name(), error.status().as_u16());
+        if error.log_level() == Level::WARN {
+            tracing::warn!(
+                variant,
+                status,
+                "monobank: an acquiring webhook was rejected"
+            );
+        } else {
+            tracing::debug!(
+                variant,
+                status,
+                "monobank: an acquiring webhook was rejected"
+            );
+        }
+        if !error.notify(self.inner.on_rejected.as_deref()) {
+            tracing::warn!(
+                variant,
+                status,
+                "monobank: the on_rejected hook panicked; the answer is unchanged"
+            );
+        }
     }
 
     /// The bank's key the receiver holds now, if it has fetched one. Does no I/O.
@@ -750,7 +776,6 @@ impl ReceiverBuilder {
 
 #[cfg(feature = "axum")]
 mod with_axum {
-    use super::Acquiring;
     use axum::Router;
     use axum::body::Bytes;
     use axum::extract::DefaultBodyLimit;
@@ -830,7 +855,7 @@ mod with_axum {
                         // reported here, so the hook sees every failure.
                         Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
                             let error = WebhookError::TooLarge { limit };
-                            Acquiring.rejected(&error, receiver.inner.on_rejected.as_deref());
+                            receiver.rejected(&error);
                             return error.into_response();
                         }
                         Err(rejection) => return rejection.into_response(),
@@ -859,7 +884,7 @@ mod with_axum {
                         // comes back above); the claim then runs out with its lease.
                         Err(join_error) => {
                             let error = WebhookError::handler(join_error);
-                            Acquiring.rejected(&error, reporter.inner.on_rejected.as_deref());
+                            reporter.rejected(&error);
                             error.into_response()
                         }
                     }

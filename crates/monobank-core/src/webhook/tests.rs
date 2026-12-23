@@ -999,3 +999,24 @@ fn log_names_only_identify_the_variant() {
         assert_eq!(error.log_name(), expected);
     }
 }
+
+#[test]
+fn only_what_needs_a_look_is_logged_as_a_warning() {
+    use tracing::Level;
+
+    for (error, expected) in [
+        (WebhookError::from(SignatureError::Mismatch), Level::DEBUG),
+        (WebhookError::TooLarge { limit: 42 }, Level::DEBUG),
+        (WebhookError::from(KeyUnavailable::new()), Level::DEBUG),
+        (WebhookError::InProgress, Level::DEBUG),
+        (WebhookError::ShuttingDown, Level::DEBUG),
+        (WebhookError::from(InvalidBody::new("field")), Level::WARN),
+        (
+            WebhookError::Deduper(Error::Deduper("store".into())),
+            Level::WARN,
+        ),
+        (WebhookError::handler("failed"), Level::WARN),
+    ] {
+        assert_eq!(error.log_level(), expected, "{}", error.log_name());
+    }
+}

@@ -1310,18 +1310,28 @@ impl ReceiverBuilder {
 
 #[cfg(feature = "axum")]
 mod with_axum {
-    use monobank_core::webhook::RejectionSource::Personal;
-
     use axum::Router;
     use axum::body::Bytes;
     use axum::extract::DefaultBodyLimit;
     use axum::routing::get;
     use http::{HeaderMap, StatusCode};
+    use tracing::Level;
 
     use super::Receiver;
     use crate::webhook::{WebhookError, WebhookEvent};
 
     type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
+
+    /// Logs a POST the router answers with an error: the variant and status only,
+    /// never the body, URL or ids.
+    fn rejected(error: &WebhookError) {
+        let (variant, status) = (error.log_name(), error.status().as_u16());
+        if error.log_level() == Level::WARN {
+            tracing::warn!(variant, status, "monobank webhook rejected");
+        } else {
+            tracing::debug!(variant, status, "monobank webhook rejected");
+        }
+    }
 
     impl Receiver {
         /// A ready [`axum::Router`] for the webhook URL: GET answers 200 (the bank's
@@ -1389,7 +1399,13 @@ mod with_axum {
                         };
                         let result = receiver.handle(&headers, &body, handler).await;
                         if let Err(error) = &result {
-                            Personal.rejected(error, receiver.inner.on_rejected.as_deref());
+                            rejected(error);
+                            if !error.notify(receiver.inner.on_rejected.as_deref()) {
+                                tracing::warn!(
+                                    "monobank webhook: the on_rejected hook panicked; \
+                                     the answer is unchanged"
+                                );
+                            }
                         }
                         result
                     });
@@ -1399,7 +1415,7 @@ mod with_axum {
                         // comes back above); the claim then runs out with its lease.
                         Err(join_error) => {
                             let error = WebhookError::handler(join_error);
-                            Personal.rejected(&error, None);
+                            rejected(&error);
                             Err(error)
                         }
                     }
