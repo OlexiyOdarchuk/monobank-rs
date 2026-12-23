@@ -12,7 +12,7 @@ use serde::Serialize;
 use url::Url;
 
 use crate::client_info::{AccountId, ClientInfo};
-use crate::pages::{self, MAX_WINDOW_SECONDS, ROUTE};
+use crate::pages::{self, ROUTE, check_window};
 use crate::public::API_BASE_URL;
 use crate::statement::StatementItem;
 use crate::webhook::relay::Filter;
@@ -275,16 +275,11 @@ impl Client {
         to: Option<Timestamp>,
     ) -> Result<Vec<StatementItem>> {
         let from = from.as_second();
-        let checked_to = to.map_or_else(|| Timestamp::now().as_second(), Timestamp::as_second);
-        if checked_to <= from {
-            return Err(invalid("the statement period must end after it starts"));
-        }
-        if checked_to.saturating_sub(from) > MAX_WINDOW_SECONDS {
-            return Err(invalid(
-                "a statement call covers at most 2682000 s (31 days and 1 hour); \
-                 use statement_stream for longer periods",
-            ));
-        }
+        check_window(
+            from,
+            to.map(Timestamp::as_second),
+            Timestamp::now().as_second(),
+        )?;
         let Some(to) = to else {
             let request = ApiRequest::get("/personal/statement/{account}/{from}")
                 .param("account", account.as_str())

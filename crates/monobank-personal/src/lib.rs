@@ -172,5 +172,5 @@ pub use monobank_types::{Category, Currency, Mcc, Money};
 /// What `monobank-corporate` shares with this crate; not part of the API.
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::pages::{MAX_WINDOW_SECONDS, statement_rows};
+    pub use crate::pages::{check_window, statement_rows};
 }
