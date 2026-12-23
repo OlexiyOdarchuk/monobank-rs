@@ -146,7 +146,9 @@ cargo clippy -p <crate> --all-targets --all-features --locked -- -D warnings
 cargo test -p <crate> --all-features --locked
 ```
 
-Once before you say you are done, everything CI runs:
+Once before you say you are done, the main checks CI runs (CI also has the native-tls,
+public-deps, package, msrv, features and endpoints jobs; their commands are in
+`.github/workflows/ci.yml`):
 
 ```sh
 cargo fmt --all --check

@@ -12,14 +12,14 @@ import Example from '~/components/Example.astro';
 **Задача:** користуватися monobank у застосунку на [Laravel for Rust](https://laravel.com/rust/docs):
 отримати клієнти з `.env`, приймати вебхуки банку як події й не дати застосунку запуститися
 з хибними налаштуваннями. Пакет `monobank-laravel` робить усе це одним сервіс-провайдером.
-Він неофіційний і є частиною monobank-rs. Факти нижче перевірено з `laravel-rust` 0.4.0
+Він неофіційний і є частиною monobank-rs. Факти нижче перевірено з `laravel-rust` 0.5.0
 (Rust 1.99).
 
 ## Встановлення
 
 ```toml
 [dependencies]
-monobank-laravel = { version = "0.4", features = ["personal", "acquiring"] }
+monobank-laravel = { version = "0.5", features = ["personal", "acquiring"] }
 ```
 
 Жоден API не ввімкнено за замовчуванням: перелічіть ті, якими користується застосунок.
@@ -35,8 +35,8 @@ monobank-laravel = { version = "0.4", features = ["personal", "acquiring"] }
 | `openbanking` | `monobank::openbanking::Client` |
 | `rustls` (єдина за замовчуванням), `native-tls` | TLS-бібліотека клієнтів, як у `monobank` |
 
-Версія пакета йде за мінорною версією `laravel-rust`: `monobank-laravel` 0.4.x працює з
-`laravel-rust` 0.4. Кожен мінор 0.x фреймворку може зламати пакет, тож новий мінор
+Версія пакета йде за мінорною версією `laravel-rust`: `monobank-laravel` 0.5.x працює з
+`laravel-rust` 0.5. Кожен мінор 0.x фреймворку може зламати пакет, тож новий мінор
 `laravel-rust` це новий мінор і тут.
 
 ## Підключення
@@ -160,7 +160,7 @@ MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET=...
 Щоб змінити адресу, задайте новий секрет і вкажіть банку нову адресу. Рахунки еквайрингу, створені
 раніше, і далі надсилають на стару адресу, яка тоді отримує 404.
 
-**Секрет потрапляє в журнали Laravel for Rust.** `laravel-rust` 0.4 записує шлях запиту в кожен
+**Секрет потрапляє в журнали Laravel for Rust.** `laravel-rust` 0.5 записує шлях запиту в кожен
 рядок журналу, написаний під час запиту (`request.path`), у рядок доступу (`debug` поза `local`)
 і в `url.path` спану OpenTelemetry; проксі перед застосунком теж його записує. Звіти про помилки
 й трасування часто йдуть до стороннього сервісу: захищайте все це так само, як `.env`, або

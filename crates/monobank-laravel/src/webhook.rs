@@ -61,7 +61,7 @@
 //!
 //! # Where the address is recorded
 //!
-//! laravel-rust 0.4 records the request's path, the secret included, in:
+//! laravel-rust 0.5 records the request's path, the secret included, in:
 //!
 //! - every log line written while the request runs (the `request.path` field, in text
 //!   and in JSON), which includes the error report of a 5xx answer, such as a failed

@@ -152,7 +152,7 @@
 //!
 //! # Laravel for Rust
 //!
-//! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.4.0)
+//! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.5.0)
 //! runs on axum 0.8, http 1 and tokio 1, as the SDK does. Four things differ from a
 //! plain axum handler:
 //!
@@ -186,7 +186,7 @@
 //! mounts the receiver at the secret path from `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`.
 //! By hand, not compiled here (it needs the `laravel` crate; `monobank-laravel`'s
 //! `tests/manual_pattern.rs` compiles and runs the same pattern, in each of the places
-//! above, against `laravel-rust` 0.4.0):
+//! above, against `laravel-rust` 0.5.0):
 //!
 //! ```ignore
 //! // src/routes/webhooks.rs, registered with `routing.routes(routes::webhooks::routes)`
