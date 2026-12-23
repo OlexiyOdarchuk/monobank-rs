@@ -1,5 +1,6 @@
 //! Waiting for an invoice to settle by reading its status: for a lost webhook, and for
-//! `expired`, which has none.
+//! `expired`, which the bank sends a webhook for in two cases only (a hold not finalized
+//! in time, and an unpaid invoice created with `saveCardData`).
 
 use std::time::Duration;
 
@@ -93,16 +94,19 @@ pub enum PollOutcome {
 
 impl Client {
     /// Reads an invoice's status until it settles or the time runs out: what to do
-    /// when a webhook did not come, and the only way to see `expired`.
+    /// when a webhook did not come, and how to see `expired` for an invoice that gets
+    /// no webhook for it (see [`InvoiceStatus`]).
     ///
     /// Calls `GET /api/merchant/invoice/status?invoiceId=...`
     /// ([`invoice_status`](Self::invoice_status);
     /// [official docs](https://monobank.ua/api-docs/acquiring/methods/ia/get--api--merchant--invoice--status))
     /// at once, then after each [`interval`](PollOptions::interval), until the status
     /// [`is_terminal`](InvoiceStatus::is_terminal) (or is `hold`, with
-    /// [`stop_on_hold`](PollOptions::stop_on_hold)). **The bank sends no webhook when an
-    /// invoice expires**, so a receiver alone never learns that an unpaid invoice is
-    /// dead.
+    /// [`stop_on_hold`](PollOptions::stop_on_hold)). **Not every expired invoice sends a
+    /// webhook**: the `invoice/create` docs promise one only for a hold not finalized in
+    /// time and for an unpaid invoice created with `saveCardData`, and the
+    /// `payment-direct` and `wallet/payment` docs promise none. For the rest, a receiver
+    /// alone never learns that an unpaid invoice is dead.
     ///
     /// Every read goes through the client's rate limiter and retries; waiting for them
     /// counts against the timeout. A 429 the retries did not get past is waited out

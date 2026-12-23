@@ -39,9 +39,14 @@ monobank_core::string_enum! {
     ///
     /// `created` → `processing` → `success` or `failure`; a hold stops at `hold` until
     /// it is captured or expires; a refunded payment becomes `reversed`. An invoice
-    /// nobody paid becomes `expired`, and the bank sends no webhook for that (webhooks
-    /// come for every status "окрім статусу `expired`", the spec says): only
-    /// [`Client::invoice_status`] and [`Client::poll_invoice`] show it.
+    /// nobody paid becomes `expired`.
+    ///
+    /// The bank's docs for `invoice/create` promise a webhook with `expired` in two
+    /// cases only: a hold not finalized in time (a `processing` webhook comes before it),
+    /// and an invoice created with `saveCardData` whose term ended unpaid (the webhook may
+    /// be up to 30 s late). For other unpaid invoices none is sent, and the docs for
+    /// `payment-direct` and `wallet/payment` promise none: [`Client::invoice_status`] or
+    /// [`Client::poll_invoice`] shows `expired` there.
     #[doc(alias = "status")]
     pub enum InvoiceStatus {
         /// Created; waiting for the buyer.
@@ -1507,7 +1512,8 @@ impl Client {
     /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/ia/get--api--merchant--invoice--status).
     ///
     /// The bank asks not to use it as the main way to follow an invoice: webhooks are.
-    /// Call it when a webhook was missed, and to see `expired`, which has no webhook.
+    /// Call it when a webhook was missed, and to see `expired`: not every expired
+    /// invoice sends a webhook (see [`InvoiceStatus`]).
     /// Retried after a temporary failure (it only reads).
     ///
     /// # Errors
