@@ -58,6 +58,9 @@ sha1 = "0.11"
 sec1 = { version = "0.8", default-features = false, features = ["der", "std"] }
 sha2 = "0.11"
 hmac = "0.13"
+subtle = "2.6"
+uuid = { version = "1", default-features = false }
+tower = { version = "0.5", features = ["util"] }
 zeroize = "1"
 axum = { version = "0.8", default-features = false }
 

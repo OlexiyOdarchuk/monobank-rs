@@ -1,9 +1,7 @@
 //! The company's payment webhook: where the bank sends payment events, and how it
 //! gets a token to send them.
 //!
-//! Only the registration is here. Checking the events the bank sends (the
-//! `X-Bank-Signature` HMAC, the Bearer token, the time window) is not yet: it needs a
-//! check against real events first.
+//! For incoming events see [`crate::webhook::Receiver`].
 
 use std::fmt;
 

@@ -8,7 +8,7 @@
 //!
 //! # What is here
 //!
-//! Everything goes through one [`Client`] with the company's token (from the business
+//! Outgoing requests go through one [`Client`] with the company's token (from the business
 //! cabinet, <https://web.monobank.ua/?modal=tokens>).
 //!
 //! | Task | Calls |
@@ -22,8 +22,8 @@
 //! | Payslips | [`upload_payslips`](Client::upload_payslips), [`delete_payslips`](Client::delete_payslips), [`payslip_import_status`](Client::payslip_import_status), [`delete_payslip_import`](Client::delete_payslip_import), [`send_payslips`](Client::send_payslips), [`payslip_pdf`](Client::payslip_pdf) |
 //! | Payment webhook | [`save_webhook`](Client::save_webhook) |
 //!
-//! Checking the webhook events the bank sends (their signature and token) is not here
-//! yet.
+//! [`webhook::Receiver`] verifies payment events using the published protocol.
+//! The delivery details still need a live check.
 //!
 //! # First calls
 //!
@@ -87,6 +87,7 @@
 //!
 //! # Features
 //!
+//! - `axum`: mount a payment webhook with `webhook::Receiver::into_router`.
 //! - `rustls` (default): TLS through rustls.
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
 //!   drop rustls.
@@ -104,6 +105,7 @@ pub mod payslips;
 mod redact;
 pub mod salary;
 pub mod statement;
+pub mod webhook;
 pub mod webhooks;
 
 pub use accounts::{Account, DailyBalance};

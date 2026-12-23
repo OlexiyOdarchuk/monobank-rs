@@ -89,6 +89,11 @@ export default defineConfig({
           items: [{ autogenerate: { directory: 'guides/acquiring' } }],
         },
         {
+          label: 'Бізнес (corp-api)',
+          translations: { en: 'Business (corp-api)' },
+          items: [{ autogenerate: { directory: 'guides/business' } }],
+        },
+        {
           label: 'Laravel for Rust',
           items: [{ autogenerate: { directory: 'guides/laravel' } }],
         },
