@@ -619,7 +619,7 @@ Rules that make this so:
   tasks: spawned on the runtime the receiver is called from, bounded, and stopped by
   `shutdown(timeout)` (see the relay under "Per-API notes").
 
-Written against and checked with `laravel-rust` 0.5.0 (2026-12-23; Rust 1.99): each 0.x
+Written against and checked with `laravel-rust` 0.5.0 (released 2026-12-22; Rust 1.99): each 0.x
 minor may break these notes, so a new minor is a re-check of them and of
 `monobank-laravel`'s tests (`tests/manual_pattern.rs` runs the same pattern as the
 by-hand handlers of the receivers' docs). Laravel's own rules for a webhook handler, by hand:

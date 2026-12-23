@@ -60,7 +60,7 @@ def name_of(line):
 
 
 def pinned_line(cargo_toml):
-    """The line our `laravel-rust = { version = "0.4", ... }` dependency is on."""
+    """The line our `laravel-rust = { version = "0.5", ... }` dependency is on."""
     text = cargo_toml.read_text(encoding="utf-8")
     match = re.search(r'^laravel-rust\s*=\s*\{[^}]*\bversion\s*=\s*"([^"]+)"', text, re.M)
     if not match:
