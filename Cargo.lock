@@ -2576,6 +2576,7 @@ dependencies = [
  "axum",
  "futures-util",
  "getrandom 0.4.4",
+ "http",
  "monobank-acquiring",
  "monobank-business",
  "monobank-core",
@@ -2583,6 +2584,7 @@ dependencies = [
  "monobank-installment",
  "monobank-openbanking",
  "monobank-personal",
+ "monobank-testkit",
  "monobank-types",
  "serde_json",
  "tokio",
@@ -2597,6 +2599,7 @@ dependencies = [
  "http",
  "jiff",
  "monobank-core",
+ "monobank-testkit",
  "monobank-types",
  "p256",
  "proptest",
@@ -2684,6 +2687,7 @@ dependencies = [
  "http",
  "jiff",
  "monobank-core",
+ "monobank-testkit",
  "monobank-types",
  "proptest",
  "reqwest",
@@ -2761,6 +2765,25 @@ dependencies = [
 [[package]]
 name = "monobank-testkit"
 version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "getrandom 0.4.4",
+ "hmac",
+ "http",
+ "jiff",
+ "k256",
+ "monobank-acquiring",
+ "monobank-core",
+ "monobank-installment",
+ "monobank-personal",
+ "p256",
+ "percent-encoding",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "tokio",
+ "wiremock",
+]
 
 [[package]]
 name = "monobank-types"

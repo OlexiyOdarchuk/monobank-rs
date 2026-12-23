@@ -46,6 +46,7 @@ http = "1"
 h2 = { version = "0.4", default-features = false }
 bytes = "1"
 url = "2"
+percent-encoding = "2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing = { version = "0.1", default-features = false, features = ["std", "attributes"] }
 base64 = "0.23"
