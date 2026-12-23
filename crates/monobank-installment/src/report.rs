@@ -65,7 +65,7 @@ struct ReportBody {
 }
 
 #[derive(Deserialize)]
-struct Report {
+pub(crate) struct Report {
     #[serde(default, deserialize_with = "null_as_default")]
     orders: Vec<ReportOrder>,
 }

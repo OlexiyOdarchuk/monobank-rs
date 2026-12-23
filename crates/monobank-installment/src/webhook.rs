@@ -179,6 +179,12 @@
 //! [`WebhookError::status`] on `Err`. The pieces are public too:
 //! [`Client::receive_callback`] checks and reads a callback without a deduper,
 //! [`parse_callback`] reads the body; the deduper and the errors are re-exported here.
+//!
+//! A signed body the receiver cannot read (answered 400), or reads with an enum value
+//! the SDK does not know, is logged once at `warn` with a link to a prefilled issue
+//! ([`monobank_core::report`]). With the `autoreport` feature, turned on in the final
+//! application, the receiver sends that report too: names and JSON types only, never a
+//! value.
 
 use std::fmt;
 use std::sync::Arc;

@@ -264,7 +264,8 @@ laravel monobank:webhook https://shop.example.com/hooks/mono  # a URL of your ow
   `APP_URL` with the route mounted when the command is run.
 
 Features, one per API, none on by default: `personal`, `acquiring`, `business`,
-`installment`, `corporate`, `openbanking`; TLS `rustls` (default) or `native-tls`. Needs
+`installment`, `corporate`, `openbanking`; TLS `rustls` (default) or `native-tls`;
+`autoreport` (below). Needs
 Rust 1.99, as `laravel-rust` 0.5 does.
 
 The package's version follows `laravel-rust`'s minor: `monobank-laravel` 0.5.x works with
@@ -272,3 +273,9 @@ The package's version follows `laravel-rust`'s minor: `monobank-laravel` 0.5.x w
 
 Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial Rust
 SDK for the monobank APIs.
+
+Undocumented API behaviour (an unknown enum value, a body the SDK cannot read, an error
+status the spec does not list, a new field) is logged once at `warn` with a link to a
+prefilled issue. Turn on this package's `autoreport` feature in your application to send such
+reports automatically: names and JSON types only, never a value. Details:
+[Undocumented behaviour reports](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/README.en.md#undocumented-behaviour-reports).

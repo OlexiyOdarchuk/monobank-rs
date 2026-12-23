@@ -32,3 +32,20 @@ GO_SITE_LIVE = "false"
 # Where the two sites are published. The Worker maps /rust/ and /go/ onto these.
 RUST_UPSTREAM = "https://olexiyodarchuk.github.io/monobank-rs/"
 GO_UPSTREAM = "https://olexiyodarchuk.github.io/go-monobank-sdk/"
+
+# Reports of undocumented API behaviour (POST /report/v1, src/report.js). Until the KV
+# namespace below is created and uncommented and the GITHUB_TOKEN secret is set, the
+# endpoint answers 503 and keeps nothing. The steps are in edge/README.md ("Reports").
+# [[kv_namespaces]]
+# binding = "REPORTS"
+# id = "<the id `wrangler kv namespace create monobank-reports` prints>"
+
+# Every hour: opens the reports that waited, for the cap of 5 new issues a day (they open
+# on the next UTC day) or because GitHub failed.
+[triggers]
+crons = ["5 * * * *"]
+
+# No Workers Logs, no Logpush: Cloudflare's request logs hold the client's IP, and the
+# report endpoint keeps none (edge/README.md, "Reports").
+[observability]
+enabled = false

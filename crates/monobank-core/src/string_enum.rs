@@ -110,10 +110,19 @@ macro_rules! string_enum {
             fn deserialize<D: $crate::__private::serde::Deserializer<'de>>(
                 deserializer: D,
             ) -> ::std::result::Result<Self, D::Error> {
-                <::std::string::String as $crate::__private::serde::Deserialize>::deserialize(
-                    deserializer,
-                )
-                .map(Self::from)
+                // The report code learns that this is an enum, and of a value kept as
+                // `Unknown` (a thread-local flag; nothing happens unless the SDK is
+                // watching the decode).
+                $crate::report::__note_enum();
+                let value = Self::from(
+                    <::std::string::String as $crate::__private::serde::Deserialize>::deserialize(
+                        deserializer,
+                    )?,
+                );
+                if let Self::Unknown(unknown) = &value {
+                    $crate::report::__note_unknown(unknown);
+                }
+                ::std::result::Result::Ok(value)
             }
         }
     };

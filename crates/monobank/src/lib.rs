@@ -22,6 +22,9 @@
 //! feature adds ready webhook handlers. `reqwest-0_13` adds `configure_reqwest_0_13`
 //! to every client builder, to adjust the reqwest 0.13 client the SDK builds; without
 //! it no reqwest type is part of the API, so a new reqwest is not a breaking change.
+//! `autoreport` sends the reports of undocumented API behaviour, which the SDK always
+//! logs at `warn` with a prefilled issue link, to the issue tracker too: names and JSON
+//! types only, never a value.
 //!
 // The examples below name modules that exist only with their feature. The hidden `# #[cfg(..)]`
 // lines compile them to nothing without it, so `cargo test --doc` passes under every

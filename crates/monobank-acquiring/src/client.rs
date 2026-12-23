@@ -77,6 +77,12 @@ impl fmt::Debug for Client {
 }
 
 impl Client {
+    /// How the reports of undocumented behaviour of a receiver built on this client
+    /// leave: through its proxy, held back by its test settings.
+    pub(crate) fn report_via(&self) -> &monobank_core::report::Via {
+        self.inner.transport.report_via()
+    }
+
     /// A client with the defaults: `https://api.monobank.ua`, the SDK's own HTTP client
     /// (built on the first call), [`RetryPolicy::default`](crate::RetryPolicy::default),
     /// no rate limiter.

@@ -8,7 +8,44 @@
 //! is public. Apps get the [`Report`], such as from the personal webhook's
 //! `UnparsedEvent::report`.
 
+use std::collections::HashMap;
 use std::fmt::{self, Write as _};
+
+use http::HeaderMap;
+use serde::de::DeserializeOwned;
+
+mod class;
+#[cfg(test)]
+#[allow(unreachable_pub, reason = "the test enum of `string_enum!` is public")]
+mod contract_tests;
+#[cfg(test)]
+#[allow(unreachable_pub, reason = "the test enum of `string_enum!` is public")]
+mod flow_tests;
+#[cfg(any(test, feature = "__report-names"))]
+#[allow(unreachable_pub, reason = "the test enum of `string_enum!` is public")]
+mod names;
+mod payload;
+mod probe;
+#[cfg(feature = "autoreport")]
+mod send;
+mod shape;
+mod state;
+mod tree;
+#[cfg(any(test, feature = "autoreport"))]
+mod validate;
+mod vocab;
+
+#[cfg(feature = "__report-names")]
+#[doc(hidden)]
+pub use names::{__deserialize_models_in, __names_outside_vocabulary};
+#[doc(hidden)]
+pub use payload::Via;
+use payload::{Behaviour, Env, What};
+pub(crate) use payload::{Place, Seen};
+pub(crate) use shape::Shape as BodyShape;
+use tree::Node;
+#[doc(hidden)]
+pub use vocab::Action;
 
 /// The page that opens a new issue in the SDK's repository.
 const NEW_ISSUE: &str = "https://github.com/OlexiyOdarchuk/monobank-rs/issues/new";
@@ -251,6 +288,270 @@ impl fmt::Display for Report {
     }
 }
 
+/// The largest body a report reads (Go's `maxScan`); a longer one is reported without
+/// its shape.
+const MAX_SCAN: usize = 256 * 1024;
+
+/// Called by `string_enum!` before it reads its value: the probe marks the place as an
+/// enum. Not part of the API.
+#[doc(hidden)]
+pub fn __note_enum() {
+    probe::note_enum();
+}
+
+/// Called by `string_enum!` when it kept a value as `Unknown`. Not part of the API.
+#[doc(hidden)]
+pub fn __note_unknown(value: &str) {
+    probe::note_unknown(value);
+}
+
+/// The shape of a request body the SDK sends: struct field names and JSON types only.
+pub(crate) fn shape_of<T: serde::Serialize + ?Sized>(value: &T) -> Option<BodyShape> {
+    shape::of_value(value)
+}
+
+/// Watches a decode for enum values kept as `Unknown`. Internal to the SDK's crates.
+#[doc(hidden)]
+#[must_use]
+pub struct DecodeWatch(probe::Watch);
+
+impl fmt::Debug for DecodeWatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DecodeWatch")
+    }
+}
+
+impl DecodeWatch {
+    /// Starts watching this thread's decodes until the watch is dropped.
+    pub fn start() -> Self {
+        Self(probe::Watch::start())
+    }
+
+    /// Whether an `Unknown` value was made since the watch started.
+    #[must_use]
+    pub fn saw_unknown(&self) -> bool {
+        self.0.saw_unknown()
+    }
+}
+
+/// What a call or a receiver made of a body.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Outcome {
+    /// It decoded; `unknown` says an enum value was kept as `Unknown`.
+    Decoded { unknown: bool },
+    /// It did not decode, and this is what the SDK did.
+    Failed(Action),
+}
+
+/// Whether `place` is looked at for new fields now: once per process. Listed places
+/// need no allocation or lock; others go to the bounded set in `state`.
+fn first_look(place: Place<'_>) -> bool {
+    let (method, path) = match place {
+        Place::Request { method, route } => (Some(method), route),
+        Place::Webhook(kind) => (None, kind),
+    };
+    vocab::first_look(method, path).unwrap_or_else(|| state::first_look(&place_name(place)))
+}
+
+/// The place as a report names it.
+fn place_name(place: Place<'_>) -> String {
+    match place {
+        Place::Request { method, route } => format!("{method} {route}"),
+        Place::Webhook(kind) => kind.to_owned(),
+    }
+}
+
+/// Looks at a body decoded (or not) into `T` and reports what does not match: the
+/// first field that does not fit, enum values kept as `Unknown` (with `unknown_action`)
+/// and, with `autoreport` and the first time for this place, keys the model does not
+/// read. The fast path costs nothing: the body is read again only when something
+/// happened.
+pub(crate) fn check_body<T: DeserializeOwned>(
+    seen: &Seen<'_>,
+    body: &[u8],
+    outcome: Outcome,
+    unknown_action: Action,
+) {
+    state::guard(|| {
+        let (decoded, unknown) = match outcome {
+            Outcome::Decoded { unknown } => (true, unknown),
+            Outcome::Failed(_) => (false, false),
+        };
+        let new_fields = cfg!(feature = "autoreport") && decoded && first_look(seen.place);
+        if decoded && !unknown && !new_fields {
+            return;
+        }
+        let too_long = body.len() > MAX_SCAN;
+        let tree = if too_long { None } else { Node::read(body) };
+        let Some(tree) = tree else {
+            if let Outcome::Failed(action) = outcome {
+                let what = What::Unparsed(None);
+                notice(Behaviour::new(
+                    Env::current(),
+                    what,
+                    action,
+                    seen,
+                    None,
+                    too_long,
+                ));
+            }
+            return;
+        };
+        let found = probe::probe::<T>(&tree);
+        let (body_shape, cut) = shape::of_tree(&tree, &found.schema);
+        let report = |what: What, action: Action| {
+            let shape = Some(body_shape.clone());
+            notice(Behaviour::new(
+                Env::current(),
+                what,
+                action,
+                seen,
+                shape,
+                cut,
+            ));
+        };
+        if let Outcome::Failed(action) = outcome {
+            report(What::Unparsed(found.mismatch), action);
+            return;
+        }
+        for (path, value) in found.unknown {
+            report(What::UnknownValue { path, value }, unknown_action);
+        }
+        if new_fields {
+            for (path, got) in found.new_fields {
+                report(What::NewField { path, got }, Action::DecodedAsUnknown);
+            }
+        }
+    });
+}
+
+/// Reports an error answer whose status the spec does not list for the route, or whose
+/// body is in no format the SDK knows (`known_format` false). Not reported: 401, 403,
+/// 404 on a path with an id, 429, every 5xx, a body that is not JSON, and routes the
+/// spec does not cover.
+pub(crate) fn check_status(seen: &Seen<'_>, body: &[u8], known_format: bool) {
+    state::guard(|| {
+        let Place::Request { route, .. } = seen.place else {
+            return;
+        };
+        let Some(listed) = vocab::route(&place_name(seen.place)) else {
+            return;
+        };
+        let status = seen.status;
+        let excluded = matches!(status, 401 | 403 | 429)
+            || status >= 500
+            || (status == 404 && route.contains('{'));
+        if listed.statuses.is_empty() || excluded || body.trim_ascii().is_empty() {
+            return;
+        }
+        if listed.statuses.contains(&status) && known_format {
+            return;
+        }
+        let Some(tree) = (body.len() <= MAX_SCAN).then(|| Node::read(body)).flatten() else {
+            return;
+        };
+        let (body_shape, cut) = shape::of_tree(&tree, &HashMap::new());
+        let what = What::UnexpectedStatus(tree.json_type());
+        let action = Action::ReturnedApiError;
+        notice(Behaviour::new(
+            Env::current(),
+            what,
+            action,
+            seen,
+            Some(body_shape),
+            cut,
+        ));
+    });
+}
+
+/// Reports what a webhook receiver saw in a signed body: an unparsed body (`outcome`
+/// `Failed` with the receiver's action), or enum values kept as `Unknown`, given the
+/// receiver's model `T`. `kind` is the webhook's `where` (`webhook:acquiring`);
+/// `answer` the status the receiver answered. Internal to the SDK's crates.
+#[doc(hidden)]
+pub fn webhook<T: DeserializeOwned>(
+    kind: &'static str,
+    via: &Via,
+    headers: &HeaderMap,
+    body: &[u8],
+    answer: u16,
+    failed: Option<Action>,
+    saw_unknown: bool,
+) {
+    let seen = webhook_seen(kind, via, headers, answer);
+    let outcome = match failed {
+        Some(action) => Outcome::Failed(action),
+        None => Outcome::Decoded {
+            unknown: saw_unknown,
+        },
+    };
+    check_body::<T>(&seen, body, outcome, Action::DecodedAsUnknown);
+}
+
+/// Reports a webhook event of a type the SDK does not know: `unknown-value` at `path`
+/// (the event's `type`), answered 200 to the handler. Internal to the SDK's crates.
+#[doc(hidden)]
+pub fn webhook_unknown_type(
+    kind: &'static str,
+    via: &Via,
+    headers: &HeaderMap,
+    body: &[u8],
+    path: &'static str,
+    value: &str,
+) {
+    state::guard(|| {
+        let seen = webhook_seen(kind, via, headers, 200);
+        let tree = (body.len() <= MAX_SCAN).then(|| Node::read(body)).flatten();
+        let (body_shape, cut) = match &tree {
+            Some(tree) => {
+                let (shape, cut) = shape::of_tree(tree, &HashMap::new());
+                (Some(shape), cut)
+            }
+            None => (None, body.len() > MAX_SCAN),
+        };
+        let what = What::UnknownValue {
+            path: path.to_owned(),
+            value: value.to_owned(),
+        };
+        let action = Action::Answered200ToOnUnknownType;
+        notice(Behaviour::new(
+            Env::current(),
+            what,
+            action,
+            &seen,
+            body_shape,
+            cut,
+        ));
+    });
+}
+
+fn webhook_seen<'a>(
+    kind: &'static str,
+    via: &'a Via,
+    headers: &'a HeaderMap,
+    answer: u16,
+) -> Seen<'a> {
+    Seen {
+        place: Place::Webhook(kind),
+        options: &[],
+        attempt: 1,
+        query: &[],
+        request_body: None,
+        status: 0,
+        headers,
+        answer,
+        via,
+    }
+}
+
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "each report is made to be noticed"
+)]
+fn notice(report: Behaviour) {
+    state::notice(&report);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,7 +669,7 @@ mod tests {
         );
         assert_eq!(report.to_string(), report.message());
         // The form has those ids.
-        let form = include_str!("../../../.github/ISSUE_TEMPLATE/undocumented.yml");
+        let form = include_str!("../../../../.github/ISSUE_TEMPLATE/undocumented.yml");
         for id in ["sdk", "platform", "kind", "where", "reason", "shape"] {
             // By line: a Windows checkout has CRLF.
             assert!(

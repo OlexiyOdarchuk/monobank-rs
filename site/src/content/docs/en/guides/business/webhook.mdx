@@ -56,7 +56,10 @@ the bank signed a body the SDK could not read (a field of another JSON type, a
 missing field, an empty id) or an event type it does not know. The bank gets 200 for `Unparsed` too once the handler
 succeeds, so the event is not lost. Store `body()` and alert someone; `report()`
 gives a link to the issue form so the SDK learns the new format. The report holds
-no value from the body.
+no value from the body. The receiver also logs such a body once at `warn` with that
+link; with the `autoreport` feature, turned on in the final application, it sends the
+report by itself, names and JSON types only (see
+[Answers the SDK does not describe](/rust/en/solutions/errors-and-retries/#answers-the-sdk-does-not-describe)).
 
 Before crediting funds, check that `event.kind` is `EventType::Incoming`, the
 payment status is `DONE` and `payment.reverse` is `false`. Handle reversals
