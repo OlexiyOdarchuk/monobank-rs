@@ -607,10 +607,10 @@ Rules that make this so:
   apps. Laravel for Rust does not take it: its `IntoResponse` is its own trait
   (`laravel::http::IntoResponse`) over a fixed list of types, so `Result<_,
   WebhookError>` is not a valid handler return type there. A Laravel handler returns
-  `laravel::Result<StatusCode>` and maps the error,
-  `receiver.handle(..).await.map_err(|error| laravel::Error::new(error.status(), error))?`:
-  a 4xx is then an expected outcome that Laravel does not report, a 5xx is reported as a
-  failure.
+  `laravel::Result<StatusCode>` and maps the error: a 4xx to
+  `laravel::abort_with(error.status(), "invalid request")` (Laravel shows a client error's
+  message to the sender and does not report it), a 5xx to
+  `laravel::Error::new(error.status(), error)`, which is reported as a failure.
 - Errors implement `std::error::Error + Send + Sync + 'static`, so they pass through
   `anyhow`, `thiserror` wrappers and frameworks' own error types.
 - No tokio runtime is started by the SDK and nothing runs in the background, so it
@@ -621,11 +621,14 @@ Rules that make this so:
 
 Written against and checked with `laravel-rust` 0.4.0 (2026-12-16; Rust 1.99): each 0.x
 minor may break these notes, so a new minor is a re-check of them and of
-`monobank-laravel`'s tests (`tests/manual_pattern.rs` runs the by-hand handlers of the
-receivers' docs). Laravel's own rules for a webhook handler, by hand:
+`monobank-laravel`'s tests (`tests/manual_pattern.rs` runs the same pattern as the
+by-hand handlers of the receivers' docs). Laravel's own rules for a webhook handler, by hand:
 
 - Run the receiver in `laravel::task::spawn`, not `tokio::spawn`: it keeps the app's
-  context (`resolve`, `event::dispatch`, logging).
+  context (`resolve`, `event::dispatch`, logging). Shutdown does not wait for such a task
+  by itself, only while the handler is awaiting it.
+- Put a body limit on the route (`monobank-laravel` uses 1 MiB,
+  `LimitBody::bytes(DEFAULT_MAX_BODY_BYTES)`); the by-hand samples set none.
 - Mount the route in a route file without a group (`routing.routes(..)`: no session, no
   CSRF check, none of the app's own `api` middleware), or in `routes/api.rs` (served
   under `/api`, with the `api` middleware). In the `web` group the CSRF check answers

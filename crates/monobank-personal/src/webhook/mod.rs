@@ -144,15 +144,18 @@
 //! - **The handler returns `laravel::Result<StatusCode>`.** Laravel has its own
 //!   `IntoResponse`, which covers a fixed list of axum types, so `Result<_,
 //!   WebhookError>` is not a valid return type (the `axum` feature's `IntoResponse` is
-//!   axum's). Map the error with `laravel::Error::new(error.status(), error)`: a 4xx
-//!   (a forged or malformed delivery) is then an expected outcome that Laravel does not
-//!   report, and a 5xx (key unavailable, handler failed) is reported as a failure.
+//!   axum's). Map a 4xx (a forged or
+//!   malformed delivery) with `laravel::abort_with` and a fixed text, as Laravel shows a
+//!   client error's message to the sender; Laravel does not report it. Map a 5xx (key
+//!   unavailable, handler failed) with `laravel::Error::new(error.status(), error)`, which
+//!   is reported as a failure.
 //! - **`request.content()` is an `Option`**, `None` for a multipart body, which the bank
 //!   never sends: read the body, as sent, with `request.content().or_abort(400)?`.
 //! - **Run the receiver in `laravel::task::spawn`**, not `tokio::spawn`, which loses the
 //!   app's context (`resolve`, `event::dispatch`, logging). Register the receiver once,
 //!   in `with_services` in `src/app.rs` (`app.instance(receiver)`), and take it in the
-//!   handler as `Inject<Receiver>`.
+//!   handler as `Inject<Receiver>`. Shutdown does not wait for such a task by itself: it
+//!   is waited for only while the handler is awaiting it.
 //! - **Mount the route where the bank is not turned away.** A route file without a
 //!   group (`routing.routes(..)`: no session, no CSRF check, none of the app's own
 //!   `api` middleware) is the best place; `routes/api.rs` works too (its routes are under
@@ -160,10 +163,14 @@
 //!   bank 403 (`TokenMismatch`, since `laravel-rust` 0.3.0), unless the route has
 //!   `.without_middleware::<PreventRequestForgery>()`.
 //!
+//! The sample below sets no body limit of its own; `monobank-laravel` puts 1 MiB on each
+//! route (`LimitBody::bytes(monobank::webhook::DEFAULT_MAX_BODY_BYTES)`), and a
+//! hand-mounted route should too.
+//!
 //! The `monobank-laravel` package does all of this: its `webhook::personal_routes`
 //! mounts the receiver at the secret path from `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`.
 //! By hand, not compiled here (it needs the `laravel` crate; `monobank-laravel`'s
-//! `tests/manual_pattern.rs` compiles and runs this handler, in each of the places
+//! `tests/manual_pattern.rs` compiles and runs the same pattern, in each of the places
 //! above, against `laravel-rust` 0.4.0):
 //!
 //! ```ignore
@@ -201,7 +208,14 @@
 //!     })
 //!     .await
 //!     .map_err(WebhookError::handler)?
-//!     .map_err(|error| laravel::Error::new(error.status(), error))?;
+//!     .map_err(|error| {
+//!         // Laravel shows a client error's message to the sender: a fixed text.
+//!         if error.status().is_client_error() {
+//!             laravel::abort_with(error.status(), "invalid request")
+//!         } else {
+//!             laravel::Error::new(error.status(), error)
+//!         }
+//!     })?;
 //!     Ok(StatusCode::OK)
 //! }
 //! ```

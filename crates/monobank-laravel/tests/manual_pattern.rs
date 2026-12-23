@@ -1,5 +1,5 @@
-//! The handlers the receivers' docs show for an app that does not use the provider,
-//! compiled and run against `laravel-rust` 0.4.0 (the version these docs were checked
+//! The same pattern as the handlers in the receivers' docs, for an app that does not use
+//! the provider, compiled and run against `laravel-rust` 0.4.0 (the version these docs were checked
 //! with), so a change in the framework that breaks them fails a test here. Each one:
 //!
 //! - returns `laravel::Result<StatusCode>`: Laravel has its own `IntoResponse`, which
@@ -8,8 +8,9 @@
 //!   `None` for a multipart body;
 //! - runs the receiver in `laravel::task::spawn`, which keeps the app's context (a
 //!   plain `tokio::spawn` loses it);
-//! - maps `WebhookError` with `laravel::Error::new(error.status(), error)`, so a 4xx is
-//!   an expected outcome that Laravel does not report, and a 5xx is reported.
+//! - maps `WebhookError`: a 4xx to `laravel::abort_with` with a fixed text (an expected
+//!   outcome that Laravel does not report), a 5xx to `laravel::Error::new`, which is
+//!   reported.
 //!
 //! The routes are mounted in the three places that work (a route file without a group,
 //! the `api` group, and the `web` group with CSRF turned off for the route), and in
@@ -32,7 +33,17 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use monobank::webhook::WebhookError;
 
-// ---- the handlers, as the receivers' docs show them ---------------------------------
+// ---- the handlers, the same pattern as in the receivers' docs ------------------------
+
+/// Laravel shows a client error's message to the sender, so a 4xx gets a fixed text, as
+/// the package's routes do; a 5xx keeps the error, which Laravel reports.
+fn refusal(error: WebhookError) -> laravel::Error {
+    if error.status().is_client_error() {
+        laravel::abort_with(error.status(), "invalid request")
+    } else {
+        laravel::Error::new(error.status(), error)
+    }
+}
 
 async fn personal(
     receiver: Inject<monobank::personal::webhook::Receiver>,
@@ -55,7 +66,7 @@ async fn personal(
     })
     .await
     .map_err(WebhookError::handler)?
-    .map_err(|error| laravel::Error::new(error.status(), error))?;
+    .map_err(refusal)?;
     Ok(StatusCode::OK)
 }
 
@@ -75,7 +86,7 @@ async fn acquiring(
     })
     .await
     .map_err(WebhookError::handler)?
-    .map_err(|error| laravel::Error::new(error.status(), error))?;
+    .map_err(refusal)?;
     Ok(StatusCode::OK)
 }
 
@@ -88,16 +99,17 @@ async fn installment(
     let body = request.content().or_abort(400)?.clone();
     laravel::task::spawn(async move {
         receiver
-            .handle(
-                &headers,
-                &body,
-                |_state| async move { Ok::<_, Infallible>(()) },
-            )
+            .handle(&headers, &body, |_state| async move {
+                // Panics without the app's context, which a plain `tokio::spawn` loses:
+                // the signed delivery below would be answered 500, not 200.
+                let _ = laravel::config();
+                Ok::<_, Infallible>(())
+            })
             .await
     })
     .await
     .map_err(WebhookError::handler)?
-    .map_err(|error| laravel::Error::new(error.status(), error))?;
+    .map_err(refusal)?;
     Ok(StatusCode::OK)
 }
 
@@ -234,15 +246,23 @@ async fn a_5xx_is_reported() {
     let signature: p256::ecdsa::Signature = key.sign(BODY.as_bytes());
     let x_sign = base64::engine::general_purpose::STANDARD.encode(signature.to_der().as_bytes());
 
+    // A port that was free a moment ago and has no listener now.
+    let dead = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    };
     let app = base()
-        .with_services(|app| {
-            app.singleton(async |_| {
-                Ok(monobank::acquiring::webhook::Receiver::new(
-                    monobank::acquiring::Client::builder("token")
-                        .base_url("http://127.0.0.1:9")
-                        .retry(monobank::RetryPolicy::none())
-                        .build()?,
-                ))
+        .with_services(move |app| {
+            app.singleton(move |_| {
+                let dead = dead.clone();
+                async move {
+                    Ok(monobank::acquiring::webhook::Receiver::new(
+                        monobank::acquiring::Client::builder("token")
+                            .base_url(dead.clone())
+                            .retry(monobank::RetryPolicy::none())
+                            .build()?,
+                    ))
+                }
             });
         })
         .with_routing(|routing, _| {
@@ -258,4 +278,23 @@ async fn a_5xx_is_reported() {
         .await;
     response.assert_status(503);
     response.assert_reported::<WebhookError>();
+}
+
+/// Laravel gives no raw body for a multipart request, so `or_abort(400)` refuses it
+/// before the receiver sees it.
+#[laravel::test]
+async fn a_multipart_body_is_400() {
+    let app = base()
+        .with_routing(|routing, _| {
+            routing.routes(|route| mount(route, "/webhooks/monobank"));
+        })
+        .create();
+    for api in ["personal", "acquiring", "installment"] {
+        app.post(format!("/webhooks/monobank/{api}"))
+            .header("sec-fetch-site", "cross-site")
+            .header("content-type", "multipart/form-data; boundary=x")
+            .body("--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--x--\r\n")
+            .await
+            .assert_status(400);
+    }
 }
