@@ -108,10 +108,11 @@
 //! |---|---|
 //! | 200 | a new event the listeners handled, a repeat of one already handled, or (personal route) a POST with no body, the corporate bank's test of a new URL: the listeners do not run |
 //! | 200 | (personal and business routes) a signed body the SDK cannot parse, or (business) an event type it does not know: the listeners get it as `WebhookEvent::Unparsed` |
-//! | 400 | (acquiring, installment) a signed body that is not the API's event; (any route) a multipart body, or one that did not arrive whole |
+//! | 400 | (acquiring, installment) a signed body that is not the API's event; (any route) a multipart body; (any route but business) a body that did not arrive whole |
 //! | 401 | no signature, or not the bank's; (business) a token that is not among the app's |
 //! | 404 | (business route under [`webhooks`](crate::webhooks)) the app set up neither the signing secret nor the tokens: the route is off |
 //! | 405 | a method the route does not take, such as `GET` on the business route, off or on |
+//! | 408 | (business route) a body that did not arrive whole; (any route) a body that took longer than the `server` config's `body_timeout` |
 //! | 413 | the body is over 1 MiB |
 //! | 503 | the bank's key could not be fetched, the cache store could not be reached, or another delivery of the event is being handled; (business) no token, a token lookup that failed, a signature more than 300 s off the server's clock, or a signature version the SDK does not know |
 //! | 500 | a listener failed or panicked: the event is released, the bank's redelivery runs the listeners again |
@@ -440,6 +441,13 @@ enum Unread {
     feature = "business"
 ))]
 impl RawDelivery {
+    /// The body's stream failed before its end. Read without a `Content-Type`, Laravel
+    /// answers 400 for that and for nothing else.
+    #[cfg(feature = "business")]
+    fn broke_off(&self) -> bool {
+        matches!(&self.body, Err(Unread::Failed(error)) if error.status() == StatusCode::BAD_REQUEST)
+    }
+
     fn read(self) -> laravel::Result<(HeaderMap, Bytes)> {
         match self.body {
             Ok(body) => Ok((self.headers, body)),
@@ -627,7 +635,9 @@ pub(crate) async fn business_if_configured(
 /// The bank retries only a 408, a 429, a 5xx or no answer: an event answered 400, 401 or
 /// 413 never comes again. So the token endpoint's tokens have to be known here. No token,
 /// a failing token lookup, a clock more than 300 s off and an unknown signature version
-/// are answered 503, which the bank retries.
+/// are answered 503, which the bank retries. A body that does not arrive whole is 408, as
+/// through `Receiver::into_router`; the receiver never gets it, so its `on_rejected` hook
+/// is not called.
 ///
 /// # Errors
 ///
@@ -639,6 +649,17 @@ pub async fn business(
 ) -> laravel::Result<StatusCode> {
     use monobank::business::webhook::Receiver;
 
+    // Laravel says 400 for a body that broke off, after which corp-api never delivers the
+    // event again. 408 it does, as `Receiver::into_router` answers.
+    if delivery.broke_off() {
+        let error = monobank::webhook::WebhookError::IncompleteBody;
+        tracing::debug!(
+            variant = error.log_name(),
+            status = error.status().as_u16(),
+            "monobank: a business webhook was rejected"
+        );
+        return Err(laravel::abort_with(error.status(), error.to_string()));
+    }
     let (headers, body) = delivery.read()?;
     let receiver = Receiver::clone(&receiver);
     let outcome = laravel::task::spawn(async move {

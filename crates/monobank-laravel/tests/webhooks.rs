@@ -1156,6 +1156,36 @@ async fn an_installment_body_that_is_not_json_reaches_the_receiver() {
     assert_eq!(runs.count(), 0);
 }
 
+/// The other routes answer a body that breaks off 400, as their receivers' axum routers
+/// do: only corp-api's retries depend on the status.
+#[laravel::test]
+async fn a_body_that_breaks_off_on_the_other_routes_is_400() {
+    use laravel::axum::body::Body;
+    use laravel::axum::http::Request;
+    use tower::ServiceExt as _;
+
+    let bank = bank().await;
+    for path in [
+        personal_path(),
+        acquiring_path(),
+        INSTALLMENT_PATH.to_owned(),
+    ] {
+        let runs = Runs::failing_first(0);
+        let app = app(&bank, &runs);
+        app.boot().await.unwrap();
+        let broken =
+            futures_util::stream::iter([Ok("{"), Err(std::io::Error::other("connection reset"))]);
+        let request = Request::post(path)
+            .header("sec-fetch-site", "cross-site")
+            .header("content-type", "application/json")
+            .body(Body::from_stream(broken))
+            .unwrap();
+        let response = app.into_router().oneshot(request).await.unwrap();
+        assert_eq!(response.status().as_u16(), 400);
+        assert_eq!(runs.count(), 0);
+    }
+}
+
 /// No bank sends a form with files; such a body stays 400.
 #[laravel::test]
 async fn a_multipart_body_is_400() {

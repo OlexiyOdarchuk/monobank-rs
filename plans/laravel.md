@@ -85,7 +85,8 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
 - **Handler.** It takes `webhook::RawDelivery`, not `laravel::http::Request`: Laravel
   answers 400 before the handler for a body that is not JSON while sent as
   `application/json` (#192). The extractor reads the bytes with the `Content-Type` set
-  aside, so the route's `LimitBody` still holds (multipart is 400), `receiver.handle(..)` run in `laravel::task::spawn` (not `tokio::spawn`,
+  aside, so the route's `LimitBody` still holds (multipart is 400; a body that breaks off is 408
+  on the corp-api route, #206, and 400 on the others), `receiver.handle(..)` run in `laravel::task::spawn` (not `tokio::spawn`,
   which loses the app context that `event::dispatch` needs), so a bank that hangs up
   does not stop processing halfway. Errors go out as
   `laravel::Error::new(e.status(), e)`: 401 forged, 400 bad body, 413 too large,
