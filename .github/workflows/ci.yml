@@ -204,7 +204,7 @@ jobs:
           toolchain: stable
       - name: Check the native TLS dependency tree without development dependencies
         run: |
-          cargo tree -p monobank --no-default-features --features native-tls --edges normal,build --locked --prefix none > tree.txt
+          cargo tree -p monobank --no-default-features --features native-tls,personal,corporate,acquiring,installment,business,openbanking,axum --edges normal,build --locked --prefix none > tree.txt
           if grep -E '^(rustls|aws-lc-sys) ' tree.txt; then
             exit 1
           fi
@@ -221,8 +221,9 @@ jobs:
           persist-credentials: false
       - run: python3 -m pip install PyYAML==6.0.3
       - run: python3 scripts/test_release.py
-      # Only this disposable checkout updates pins. Spec drift has its own workflow.
-      - run: python3 scripts/spec-drift.py --update
+      # A new or unreachable spec is the business of the spec drift workflow: endpoints.py
+      # checks only what still matches its pin, so the exit code is ignored here.
+      - run: python3 scripts/spec-drift.py || true
       - run: python3 scripts/endpoints.py
 
   required:

@@ -57,7 +57,12 @@ Dispatch **Publish to crates.io** on the reviewed tag, for example
 approving the deployment. The workflow checks the tag, repeats the dry run and
 uses [GitHub OIDC](https://github.com/rust-lang/crates-io-auth-action) to get a
 temporary crates.io token for the publish step. No stored registry secret is needed.
-If publication stops, inspect the versions already published before retrying.
+
+By default the workflow publishes the whole workspace. If publication stops, check
+which versions reached the registry and dispatch again with only the missing crates,
+for example
+`gh workflow run release.yml --ref v1.0.1 -f packages="monobank monobank-laravel"`. The same input publishes `monobank-laravel` alone. Cargo
+puts the named crates in dependency order.
 
 After each release check crates.io and docs.rs for every crate, install the facade
 in a fresh project with `cargo add monobank` and run the README example. Check

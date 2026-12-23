@@ -1,8 +1,10 @@
 """Regression tests for the checks used to prepare a release."""
 
+from datetime import date
+import hashlib
 import unittest
 
-from endpoints import aliases, missing, paths
+from endpoints import aliases, missing, paths, portal_routes, unchanged
 from changelog import combine
 
 
@@ -44,21 +46,54 @@ class Coverage(unittest.TestCase):
         self.assertIn("personal /bank/sync", missing(spec, {"personal": set(), "corporate": set()}))
 
 
+    def test_listed_exclusions_are_not_gaps_and_only_for_their_api(self):
+        spec = {"acquiring": {"/old", "/new"}, "installment": {"/old"}}
+        actual = {"acquiring": set(), "installment": set()}
+        excluded = {"acquiring /old": "the bank has switched it off"}
+        self.assertEqual(missing(spec, actual, excluded),
+                         ["acquiring /new", "installment /old"])
+
+
+class Pins(unittest.TestCase):
+    # sha256 of b'{"a": 1, "b": "\xd1\x97"}' (sorted keys, non-ASCII kept) and of b"a: 1\n".
+    JSON_PIN = hashlib.sha256('{"a": 1, "b": "ї"}'.encode()).hexdigest()
+
+    def test_json_is_compared_in_canonical_form(self):
+        self.assertTrue(unchanged("personal.json", '{\n "b": "ї",\n "a": 1\n}'.encode(), self.JSON_PIN))
+        self.assertFalse(unchanged("personal.json", b'{"a": 2}', self.JSON_PIN))
+
+    def test_yaml_is_compared_as_served(self):
+        pin = hashlib.sha256(b"a: 1\n").hexdigest()
+        self.assertTrue(unchanged("corp-api.yaml", b"a: 1\n", pin))
+        self.assertFalse(unchanged("corp-api.yaml", b"a:  1\n", pin))
+
+    def test_portal_routes_come_from_the_pinned_page_names(self):
+        pins = {"personal": {}, "acquiring-portal/dev/errors": {},
+                "acquiring-portal/methods/qr/post--api--merchant--invoice--create": {},
+                "acquiring-portal/methods/ia/post--api--merchant--invoice--create": {}}
+        self.assertEqual(portal_routes(pins), {"/api/merchant/invoice/create"})
+
+    def test_no_pinned_portal_routes_is_an_error(self):
+        with self.assertRaises(ValueError):
+            portal_routes({"personal": {}})
+
+
 class Changelog(unittest.TestCase):
     def test_keep_history_and_unreleased_heading(self):
         self.assertEqual(
-            combine("# Log\n\n## [Unreleased]\n\n## [0.9.0]\n", "1.0.0", ["one\n", "two"]),
-            "# Log\n\n## [Unreleased]\n\n## [1.0.0]\n\none\n\ntwo\n\n## [0.9.0]\n")
+            combine("# Log\n\n## [Unreleased]\n\n## [0.9.0]\n", "1.0.0", ["one\n", "two"], date(2026, 1, 5)),
+            "# Log\n\n## [Unreleased]\n\n## [1.0.0] - 2026-01-05\n\none\n\ntwo\n\n## [0.9.0]\n")
 
     def test_refuse_invalid_or_duplicate_releases_and_empty_fragments(self):
         for version, fragments in [("v1", ["a"]), ("1.0.0", ["a"]), ("1.1.0", []),
                                    ("1.1.0", ["a", "  "]), ("01.1.0", ["x"])]:
             with self.assertRaises(ValueError):
-                combine("## [Unreleased]\n\n## [1.0.0]\n", version, fragments)
+                combine("## [Unreleased]\n\n## [1.0.0] - 2025-12-01\n", version, fragments,
+                        date(2026, 1, 5))
 
     def test_missing_unreleased_heading(self):
         with self.assertRaises(ValueError):
-            combine("# Log\n", "1.0.0", ["one"])
+            combine("# Log\n", "1.0.0", ["one"], date(2026, 1, 5))
 
 
 if __name__ == "__main__":

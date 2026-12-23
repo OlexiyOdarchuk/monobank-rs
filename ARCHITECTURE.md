@@ -1440,9 +1440,13 @@ a workspace publish dry run, `cargo hack` for isolated facade features, a native
 dependency check, and a stable docs.rs-style build. A weekly workflow updates the
 lockfile in a disposable checkout, runs tests and opens an issue on failure.
 
-`scripts/endpoints.py` compares the six downloaded specs and acquiring portal slugs
-with path aliases per API crate. The two public paths also in the corporate spec are
-checked in personal. This covers paths, not verbs or query parameters. PyYAML
+`scripts/endpoints.py` compares the paths of the six specs and the acquiring portal
+slugs with path aliases per API crate. A spec is checked only while the downloaded copy
+matches its pin in `specs/checksums.json`, and the portal slugs come from the pinned page
+names. A changed or unreachable spec gives a warning, not a failure: drift belongs to the
+spec drift workflow. A path the SDK leaves out on purpose is listed in `EXCLUDED` with
+the reason. The two public paths also in the corporate spec are checked in personal.
+This covers paths, not verbs or query parameters. PyYAML
 (`python3 -m pip install PyYAML==6.0.3`, CI and local tooling only) reads the
 corp-api spec with `safe_load`. Run `python3 scripts/test_release.py` and
 `python3 scripts/endpoints.py` after downloading the specs.
