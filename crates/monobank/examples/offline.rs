@@ -1,4 +1,4 @@
-//! Run with `cargo run -p monobank --features acquiring,installment --example offline`.
+//! Run with `cargo run -p monobank --features personal,acquiring,installment --example offline`.
 
 // region: imports
 use http::Method;

@@ -12,6 +12,16 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 /// Mount each route once per server. The first matching response wins.
 pub struct MockMonobank(MockServer);
 
+// The address is all a test needs to tell servers apart; the mocks behind it hold
+// fixture bodies that would only flood a failing assert's output.
+impl std::fmt::Debug for MockMonobank {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MockMonobank")
+            .field("base_url", &self.0.uri())
+            .finish_non_exhaustive()
+    }
+}
+
 impl MockMonobank {
     /// Starts an empty server. Unmatched requests get HTTP 404.
     pub async fn start() -> Self {

@@ -19,16 +19,20 @@ jiff.workspace = true
 k256.workspace = true
 monobank-core.workspace = true
 p256.workspace = true
-percent-encoding = "2"
+percent-encoding.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
 sha2.workspace = true
 wiremock.workspace = true
 
+# Path only, with no version: these crates have the testkit as a dev-dependency, so a
+# versioned entry is a cycle `cargo package` cannot resolve (the testkit is not on
+# crates.io yet when they are packaged). Cargo drops path-only dev-dependencies from the
+# published manifest, so the testkit stays publishable.
 [dev-dependencies]
-monobank-personal.workspace = true
-monobank-acquiring.workspace = true
-monobank-installment.workspace = true
+monobank-personal = { path = "../monobank-personal", default-features = false }
+monobank-acquiring = { path = "../monobank-acquiring", default-features = false }
+monobank-installment = { path = "../monobank-installment", default-features = false }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
