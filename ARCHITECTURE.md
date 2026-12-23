@@ -13,7 +13,7 @@ option); the whole of `monobank-corporate` (#8); the `/api/merchant` endpoints
 and models of `monobank-acquiring` (#10), its webhook receiver, polling, basket and
 reconciliation (#11); the whole of `monobank-installment` (#12), its webhook receiver
 (#103); the corp-api calls of
-`monobank-business` (#9); the whole of `monobank-openbanking` (#13); the provider,
+`monobank-business` (#9) and its webhook receiver (#65); the whole of `monobank-openbanking` (#13); the provider,
 config and client singletons of `monobank-laravel` (#85), its webhook routes and events
 (#86).
 
@@ -114,7 +114,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | Dependency | Why |
 |---|---|
 | `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. Only `monobank-core` depends on it (the personal webhook relay reaches it through core's hidden path), and no reqwest type is public unless the user turns on `reqwest-0_13` (see "Public dependencies"). The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler on the build machine (CMake only for special builds such as FIPS). |
-| `tokio` (`time`, `sync`) | Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"). `monobank-acquiring` and `monobank-installment` take `rt` only with their `axum` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key). |
+| `tokio` (`time`, `sync`) | Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"). `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key). |
 | `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). `monobank-business` turns it on too: corp-api sends balances as decimal JSON numbers, and reading their text keeps every digit, where `f64` would not. |
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. |
 | `thiserror` 2 | Error enums. |
@@ -124,13 +124,15 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tracing` | One span per request; no tokens or bodies at any level. The webhook receivers log a rejected delivery by its variant and status only. |
 | `k256` | secp256k1: corporate request signing, personal webhook verification. |
 | `p256` | P-256: acquiring webhook verification. |
-| `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate), installment HMAC with constant-time compare. |
+| `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate), installment and business HMAC with constant-time compare, and the dedup key of business webhook bodies the SDK cannot read. |
+| `subtle`, `uuid` | Constant-time comparison of Bearer token bytes and parsing the signed UUID headers on business webhooks. |
+| `tower` (dev) | Exercise the business webhook router with in-process HTTP requests. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM. |
 | `url` | `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | Randomness for UUIDs, jitter and webhook claim tokens (`ClaimToken::random`) (already in the tree through the crypto crates). Corporate signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the corporate key's SEC1 structure, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` 0.5 (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
-| `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). Optional in `monobank-personal`, `monobank-acquiring` and `monobank-installment` for `Receiver::into_router`; a dev-dependency of those crates (the router's tests serve it) and of the facade, whose `jar_payments` and `acquiring_axum` examples serve the webhook with it. |
+| `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). Optional in `monobank-personal`, `monobank-acquiring`, `monobank-business` and `monobank-installment` for `Receiver::into_router`; a dev-dependency of personal, acquiring and installment (the router tests serve it) and of the facade, whose `jar_payments` and `acquiring_axum` examples serve the webhook with it. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `percent-encoding` (testkit) | Decode the statement account as one path segment, including escaped slashes. Already in the tree through url. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
@@ -153,7 +155,7 @@ so `default-features = false, features = ["native-tls"]` on the facade really dr
 rustls.
 
 A crate that reqwest or the crypto crates already pull in costs nothing extra and is used
-as is. Written by hand: UUID v4 (corp-api recommends v4 for `Idempotency-Key`), retry
+as is. Written by hand: generation of UUID v4 (corp-api recommends v4 for `Idempotency-Key`), retry
 backoff with jitter, interval rate limiter, bounded dedup set, string-or-number serde
 helpers, the redacting `Secret` type.
 
@@ -1066,8 +1068,29 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   letter), card numbers, salary amounts, payment purposes, decline reasons and the
   webhook URLs' paths and secrets. Payslip calls send `X-Token` though the spec lists
   none for them. Webhook URLs must be `https` (the bank calls them; no loopback
-  exception). Registering the webhook is implemented; verifying its events
-  (HMAC-SHA256 `X-Bank-Signature`, Bearer token, ±5 min) is not, until a live check.
+  exception). The separate `webhook::Receiver` checks the Bearer token against
+  the unexpired access tokens supplied by the company's token endpoint, the
+  signed timestamp (±5 min) and HMAC-SHA256 over the four headers and raw body
+  before parsing JSON. Signed `payment.<kind>` extensions reach handlers as
+  `EventType::Unknown`. The suffix is a nonempty sequence of ASCII letters,
+  digits, hyphens or underscores to keep the signed field boundaries unambiguous.
+  Payment amounts retain their decimal digits and `currencyCode` is kept as sent.
+  `version` is not read (the spec says to ignore unknown fields of later compatible
+  versions). A signed body the SDK cannot read (a field of another JSON type, a
+  missing field, an empty id, not JSON) is answered 200 and handed over as
+  `WebhookEvent::Unparsed` with the body, a reason and a report
+  (`where=webhook:business`), as in every receiver (#109/#130): corp-api retries
+  only timeouts and connection errors, 3xx, 408, 429 and 5xx, so a 400 would lose
+  the event. Every refusal
+  (401 for the token, the signature or a clock more than 300 s off; 400 for the
+  content type) is final for the same reason. Retries may change both UUIDs. The
+  claim key is `payment.id|status|reverse|X-Bank-Event-Type` (escape `%` and `|` in
+  each part; the maintainer, 2026-12-23), so a final status after `PENDING`, a
+  reversal with the same id and status and the incoming leg of a transfer between
+  the company's own accounts are each delivered; an unparsed body's key is
+  `body|<X-Bank-Event-Type>|<hex SHA-256>`, so the two legs of a transfer with
+  byte-identical unreadable bodies both get through. The optional axum router serves POST at the hook URL.
+  Verified against the 1.0.2 spec and HMAC vector only, pending a live check.
 - **acquiring**: invoices, holds, QR, wallet/tokens, subscriptions, monopay keys, split,
   T2P, POS, statement, receipts. `poll_invoice` (the only way to see `expired`), basket
   builder with sum checks, statement reconciliation, subscription health
