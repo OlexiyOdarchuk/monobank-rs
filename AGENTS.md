@@ -92,6 +92,49 @@ is wrong), and write Rust the Rust way. Never translate Go line by line.
   leave; changing a decision (public API shape, wire behaviour, security, scope) goes to
   the maintainer first: stop and ask in the pull request.
 
+## TDD for deterministic logic
+
+Use TDD by default for nontrivial logic of the form `y = f(x)`, where the same inputs
+always produce the same result. Trivial operations like `2 + 2` need no separate TDD
+cycle. Apply TDD to calculations, geometry, parsing, validation,
+data transformations, business rules and state transitions. Pass current state, time and
+other external values as inputs. Keep this logic separate from I/O and platform APIs.
+
+Tests written after the implementation can repeat the same mistaken interpretation of
+the requirements and pass even when the behaviour is wrong.
+
+1. **Specify.** Derive expected results independently from requirements, documentation
+   or mathematical properties.
+2. **Test first.** Cover typical cases, boundaries, invalid inputs and invariants before
+   writing the implementation.
+3. **Red.** Run the tests and confirm they fail because the required behaviour is missing.
+4. **Green.** Implement the behaviour and verify that the tests pass.
+5. **Refactor.** Simplify the code while preserving behaviour, then rerun the tests.
+
+Never use the implementation's own output as the expected result. If a test and the code
+disagree, check both against the original source. Explain why the previous expectation
+was wrong before changing it. For complex logic, add property-based tests for invariants
+and compare with an independent reference implementation where practical.
+
+**Who writes the tests.** Normally the implementer or the main agent that helped agree
+on the design writes them. Reuse existing context to avoid spending tokens briefing
+another agent.
+
+**Only for exceptionally complex tasks**, assign a separate agent to write tests from
+the agreed specification first. A different agent receives the same specification and
+the finished tests, then implements the behaviour.
+
+**If a supplied test looks wrong**, the implementer must leave it unchanged. Show the
+test author the input, the test's expectation and the result implied by the requirements.
+Cite the relevant rule and propose a correction. If the author confirms the mistake
+against the original source, the author corrects the test and explains why. If the
+requirements are ambiguous, clarify them with the maintainer first. The implementer
+then reruns the test.
+
+During the usual independent branch review, check both tests and implementation against
+the original requirements. Verify how expected values were derived, which edge cases are
+covered and whether the tests catch incorrect behaviour.
+
 ## Commands
 
 While working, check only the crates you changed:
