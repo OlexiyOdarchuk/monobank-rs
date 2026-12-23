@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use monobank_core::webhook::{InvalidBody, WebhookError};
 use monobank_core::{ApiRequest, RetryPolicy, Secret, TokenAuth, Transport};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -66,12 +67,14 @@ impl Subscriber for Capture {
     fn exit(&self, _: &Id) {}
 }
 
-const SECRETS: [&str; 5] = [
+const SECRETS: [&str; 7] = [
     "TOKEN-SECRET",
     "QUERY-SECRET",
     "PATH-SECRET",
     "REQUEST-BODY-SECRET",
     "RESPONSE-BODY-SECRET",
+    "HANDLER-SECRET",
+    "WEBHOOK-BODY-SECRET",
 ];
 
 #[tokio::test]
@@ -148,6 +151,16 @@ async fn nothing_private_in_logs() {
         .execute::<serde_json::Value>(unreachable, &auth)
         .await
         .unwrap_err();
+
+    // All a receiver logs of a rejection: the variant and the status. A panicking
+    // hook gets the error itself, and core logs nothing of it.
+    for error in [
+        WebhookError::handler("HANDLER-SECRET"),
+        WebhookError::from(InvalidBody::new("WEBHOOK-BODY-SECRET")),
+    ] {
+        assert!(!error.notify(Some(&|_| panic!("hook failed"))));
+        tracing::warn!(variant = error.log_name(), status = error.status().as_u16());
+    }
 
     let lines = capture.lines.lock().unwrap().clone();
     let all = lines.join("\n");

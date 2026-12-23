@@ -181,12 +181,12 @@
 //! [`parse_callback`] reads the body; the deduper and the errors are re-exported here.
 
 use std::fmt;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Duration;
 
 use monobank_core::Result;
 use monobank_core::webhook::{check_lease, claim, handle_with};
+use tracing::Level;
 
 use crate::client::Client;
 use crate::order::OrderStateInfo;
@@ -516,36 +516,26 @@ impl Receiver {
     /// Logs a failure by its variant and status, and gives it to the `on_rejected`
     /// hook. Never the error's text: a handler's or a deduper's error may quote data.
     fn rejected(&self, error: &WebhookError) {
-        let status = error.status().as_u16();
-        match error {
-            // What anyone who knows the URL can cause: a flood of them at `warn` would
-            // bury everything else in the log.
-            WebhookError::Signature(_)
-            | WebhookError::TooLarge { .. }
-            | WebhookError::InProgress => {
-                tracing::debug!(
-                    variant = variant(error),
-                    status,
-                    "monobank: an installment callback was rejected"
-                );
-            }
-            _ => tracing::warn!(
-                variant = variant(error),
+        let (variant, status) = (error.log_name(), error.status().as_u16());
+        if error.log_level() == Level::WARN {
+            tracing::warn!(
+                variant,
                 status,
                 "monobank: an installment callback was rejected"
-            ),
+            );
+        } else {
+            tracing::debug!(
+                variant,
+                status,
+                "monobank: an installment callback was rejected"
+            );
         }
-        if let Some(hook) = &self.inner.on_rejected {
-            // A panicking hook must not change the answer: uncaught, it would turn a
-            // 401 into a dropped connection, and in `into_router` come back as a
-            // handler failure that calls the hook a second time.
-            if catch_unwind(AssertUnwindSafe(|| hook(error))).is_err() {
-                tracing::warn!(
-                    variant = variant(error),
-                    status,
-                    "monobank: the on_rejected hook panicked; the answer is unchanged"
-                );
-            }
+        if !error.notify(self.inner.on_rejected.as_deref()) {
+            tracing::warn!(
+                variant,
+                status,
+                "monobank: the on_rejected hook panicked; the answer is unchanged"
+            );
         }
     }
 
@@ -558,21 +548,6 @@ impl Receiver {
         self.inner
             .client
             .receive_callback_within(headers, body, self.inner.max_body)
-    }
-}
-
-/// The name of `error`'s variant, for the log.
-fn variant(error: &WebhookError) -> &'static str {
-    match error {
-        WebhookError::Signature(_) => "Signature",
-        WebhookError::InvalidBody(_) => "InvalidBody",
-        WebhookError::TooLarge { .. } => "TooLarge",
-        WebhookError::KeyUnavailable(_) => "KeyUnavailable",
-        WebhookError::InProgress => "InProgress",
-        WebhookError::Deduper(_) => "Deduper",
-        WebhookError::ShuttingDown => "ShuttingDown",
-        WebhookError::Handler(_) => "Handler",
-        _ => "other",
     }
 }
 
