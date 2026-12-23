@@ -1173,8 +1173,9 @@ async fn a_multipart_body_is_400() {
     assert_eq!(runs.count(), 0);
 }
 
-/// The route's `LimitBody` still holds the body as the handler reads it, though no
-/// `Content-Length` says its size: here one smaller than the receiver's own limit.
+/// The route's `LimitBody` still holds the body as the handler reads it: here a limit
+/// smaller than the receiver's own. The `Content-Length` claims less than the body has,
+/// so the router's check of that header lets it through and only the read can refuse it.
 #[laravel::test]
 async fn the_routes_own_body_limit_still_applies() {
     let bank = bank().await;
@@ -1191,7 +1192,14 @@ async fn the_routes_own_body_limit_still_applies() {
         })
         .create();
 
-    signed_acquiring_at(&app, "/tight").await.assert_status(413);
+    app.post("/tight")
+        .header("sec-fetch-site", "cross-site")
+        .header("content-type", "application/json")
+        .header("content-length", "1")
+        .header("x-sign", acquiring_sign(&acquiring_key(), ACQUIRING_BODY))
+        .body(ACQUIRING_BODY)
+        .await
+        .assert_status(413);
 }
 
 /// `monobank_laravel::webhooks` mounts the corp-api route with the others: an unsigned

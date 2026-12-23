@@ -402,7 +402,8 @@ fn same_secret(expected: &[u8], given: &[u8]) -> bool {
 /// and answers 400 for a body that is not JSON while sent as `application/json`, so such a
 /// body would never reach the receiver, and the bank does not deliver a corp-api event
 /// again after a 400. Here the body is read as bytes, whatever its `Content-Type`, under
-/// the route's [`body_limit`].
+/// the route's [`body_limit`]. The exception is `multipart/form-data`, which no bank
+/// sends: it is answered 400.
 ///
 /// A handler of your own that wraps one of this module's takes it as its last argument
 /// and passes it on.
@@ -426,7 +427,7 @@ pub struct RawDelivery {
     feature = "business"
 ))]
 enum Unread {
-    /// A form with files, which no bank sends; Laravel writes its files to disk.
+    /// A form with files: refused, since no bank sends one.
     Multipart,
     /// Over the limit, too slow, or cut off.
     Failed(laravel::Error),
