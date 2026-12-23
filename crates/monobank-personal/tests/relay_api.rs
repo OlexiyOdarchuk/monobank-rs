@@ -214,3 +214,76 @@ async fn the_axum_router_serves_the_api_with_the_client_address() {
         .unwrap();
     assert_eq!(limited.status(), 429);
 }
+
+/// What reaches the relay of an `X-Token` with a space or tab around it depends on the
+/// HTTP version: hyper's HTTP/1.1 parser drops it, as RFC 9110 says (optional whitespace
+/// is not part of a field value), and HTTP/2 passes the value on as sent. A value that
+/// cannot be a monobank token is refused without asking the bank (maintainer,
+/// 2026-12-23), so over HTTP/2 such a value gets 403. The rule is shared with
+/// go-monobank-sdk, which behaves the same.
+#[cfg(feature = "axum")]
+#[tokio::test]
+async fn a_space_around_the_token_over_http_1_and_http_2() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let bank = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/personal/client-info"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"clientId":"c1","name":"N"}"#))
+        .mount(&bank)
+        .await;
+    let check = monobank_personal::Client::builder("check-client-token")
+        .base_url(bank.uri())
+        .retry(monobank_personal::RetryPolicy::none())
+        .build()
+        .unwrap();
+    let r = build(
+        RelayApi::new(INGRESS)
+            .account_token_check(check)
+            .account_client_id(monobank_personal::ClientId::from("c1")),
+    );
+    let app = r.relay_api_router();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let sent_to_bank = || async {
+        bank.received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.headers["x-token"].to_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let whoami = |http: reqwest::Client, value: &'static str| async move {
+        http.get(format!("http://{addr}/relay/v1/whoami"))
+            .header("x-token", value)
+            .send()
+            .await
+            .unwrap()
+    };
+
+    let h1 = reqwest::Client::builder().http1_only().build().unwrap();
+    let answer = whoami(h1, " t1\t").await;
+    assert_eq!(answer.version(), reqwest::Version::HTTP_11);
+    assert_eq!(answer.status(), 200);
+    assert_eq!(sent_to_bank().await, ["t1"]);
+
+    let h2 = reqwest::Client::builder()
+        .http2_prior_knowledge()
+        .build()
+        .unwrap();
+    for value in [" t2", "t2 ", "\tt2"] {
+        let answer = whoami(h2.clone(), value).await;
+        assert_eq!(answer.version(), reqwest::Version::HTTP_2);
+        assert_eq!(answer.status(), 403, "{value:?}");
+    }
+    assert_eq!(sent_to_bank().await, ["t1"]);
+}

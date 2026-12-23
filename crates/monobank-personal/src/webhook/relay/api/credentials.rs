@@ -42,6 +42,8 @@ pub(super) const REFUSED_FOR: Duration = Duration::from_secs(60);
 /// The longest the relay waits before asking the bank about a token again after an
 /// answer the bank could not give, whatever `Retry-After` it sent.
 pub(super) const MAX_BANK_WAIT: Duration = Duration::from_secs(5 * 60);
+/// The longest value that can be a monobank token, in bytes.
+const MAX_TOKEN_LEN: usize = 128;
 /// The answers kept.
 pub(super) const MAX_CHECK_CACHE: usize = 1024;
 /// How long a token the bank accepted is remembered (in memory only), and how many are.
@@ -402,6 +404,7 @@ pub(super) enum Outcome {
 
 /// The tokens the bank accepted lately, by their SHA-256, in memory only.
 #[derive(Debug, Default)]
+#[cfg_attr(test, derive(Clone, PartialEq))]
 pub(super) struct KnownTokens {
     by_digest: HashMap<Digest, (Instant, u64)>,
     /// Oldest first.
@@ -448,6 +451,7 @@ impl KnownTokens {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Cached {
     outcome: Outcome,
     until: Instant,
@@ -455,6 +459,7 @@ struct Cached {
 
 /// What the account check remembers between requests.
 #[derive(Debug, Default)]
+#[cfg_attr(test, derive(Clone, PartialEq))]
 pub(super) struct CheckState {
     cache: HashMap<Digest, Cached>,
     last_call: Option<Instant>,
@@ -561,6 +566,18 @@ impl CheckState {
     pub(super) fn known(&mut self) -> &mut KnownTokens {
         &mut self.known
     }
+}
+
+/// Whether a value can be a monobank token: at most 128 bytes, each from
+/// `A-Z a-z 0-9 - _ . ~ + / =`. For any other value the answer is known without the
+/// bank; the rule is shared with go-monobank-sdk.
+pub(super) fn can_be_token(value: &[u8]) -> bool {
+    // An empty value never comes here: it is answered 401 first.
+    !value.is_empty()
+        && value.len() <= MAX_TOKEN_LEN
+        && value
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.~+/=".contains(b))
 }
 
 /// What a bank status other than 200 says about a token: only 401 and the bank's own
