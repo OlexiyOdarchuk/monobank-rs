@@ -2919,8 +2919,10 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
+ "bytes",
  "criterion",
  "futures-util",
+ "getrandom 0.4.4",
  "http",
  "jiff",
  "k256",
@@ -2931,6 +2933,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "thiserror",
  "tokio",
  "tracing",

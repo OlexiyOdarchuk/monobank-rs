@@ -1,7 +1,10 @@
 # Webhook relay for monobank personal webhooks
 
 Status: draft for the maintainer, 2026-12-16, revised after an independent review the
-same day. Protocol version: `relay/1`.
+same day. Protocol version: `relay/1`. In Rust, done: static targets and the source
+option (#55); the HTTP API's keys and credentials (#56: `/relay/v1/info`, `whoami`,
+`keys`). Still to come: targets over HTTP with the address rules, the bank-compatible
+endpoints and `adopt_existing` (#180).
 Rust: an option of the personal webhook receiver (#7), after #7.
 Go: the same protocol in go-monobank-sdk; the two must work with each other.
 
@@ -98,7 +101,36 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
    for 1 minute. The bank's answer itself is kept in memory for 60 s, so a following
    `client-info` call is served from it instead of hitting the bank's 1-per-60-s limit.
    If the bank cannot answer (network error, `5xx`, `429`) or the relay's own bank-check
-   limit is used up: `503 BANK_UNAVAILABLE` with `Retry-After`, never `403`.
+   limit is used up: `503 BANK_UNAVAILABLE` with `Retry-After`, never `403`. Only the
+   bank's `401` and its JSON `403` refuse a token. An HTML `403` is monobank's edge
+   blocking the relay's IP, not an answer about the token, so it counts as "cannot
+   answer": `503`, not kept as refused, not a failed credential of the caller's address,
+   and a token accepted earlier stays remembered (maintainer, 2026-12-23, both SDKs).
+   An edge block also pauses the whole relay's bank checks (maintainer, 2026-12-23, both
+   SDKs): every call from the blocked IP may lengthen the block, and the app's own
+   requests share that IP. Only an HTML `403` starts the pause (not a JSON `401`/`403`,
+   a `5xx`, a `431` or a network error); it lasts `max(Retry-After, 5 s)`, at most 5
+   min. When blocks overlap (a call already in flight meets one too) the later end wins;
+   a block never shortens the pause, and a call sent before the pause began keeps its
+   real answer. Meanwhile every check that would call the bank (a remembered token
+   whose kept answer is over included, and the check's own read of the owner's
+   `clientId`) answers `503 BANK_UNAVAILABLE` at once with `Retry-After` the time left,
+   in whole seconds rounded up, at least 1; a kept answer (accepted 10 min, refused
+   1 min) needs no bank call and still holds. A `503`'s `Retry-After` is always the
+   longer of the token's own hold (a kept `429` wait, its own block answer) and the
+   pause's time left; that holds for a check already in flight when the pause began
+   whose own answer is a `5xx`, a `429`, a network error or one without `clientId` (or
+   whose read of the owner's `clientId` failed). A refusal or an acceptance in flight
+   still applies. A read the relay serves that needs the bank (the bank-compatible
+   `GET /personal/client-info` of #180) answers `503` during the pause, while `whoami`
+   with the same token still works from the kept answer. The pause does not stop the account
+   rule's own `client-info` reads for incoming events. What is remembered about tokens
+   and the count of failed credentials do not change. "A page" is the core rule shared
+   with Go: a `403` whose `Content-Type` is `text/html` (any case, any parameters) or
+   whose body is neither blank nor JSON.
+   The check is limited only by the relay's own rules here: it does not go through the
+   rate limiter of the client it is given, so it neither spends the app's budget nor
+   waits in its queue (maintainer, 2026-12-23).
 4. Anything else: `403 FORBIDDEN`.
 
 ### Abuse limits
@@ -107,7 +139,10 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
   `Retry-After`. IPv6 addresses are counted per /64. Without a known client address all
   requests share one counter.
 - Bank checks (step 3): one per 5 s for the whole relay. Random tokens therefore cannot
-  make the relay hammer the bank and get the relay's IP blocked.
+  make the relay hammer the bank and get the relay's IP blocked. The price, by design:
+  a few addresses that each stay under the failure limit can keep taking that slot, so
+  new account tokens get `503` meanwhile; tokens accepted within a day, the admin secret
+  and relay keys are not affected.
 - The client address comes from the program, not guessed by the relay: the
   framework-free entry point takes it as an argument (see "Serving"). Behind a reverse
   proxy, `X-Forwarded-For` is read only when the direct peer is in a configured list of
@@ -480,23 +515,43 @@ It always fetches the bank's key from `api.monobank.ua`.
 
 - Framework-free entry point, for any HTTP server:
   `relay.serve(method, path_and_query, &headers, &body, client_addr: Option<IpAddr>) ->
-  http::Response<Bytes>`. It answers the bank-compatible and `/relay/v1` endpoints;
-  events still go to the receiver's ingress handler.
-- With the `axum` feature, `receiver.into_router()` mounts the ingress and, when the API
-  is on, the API routes, taking the client address from `ConnectInfo` and
-  `trusted_proxies([..])`.
+  http::Response<Bytes>`. It answers the `/relay/v1` endpoints (and, once they are
+  built, the bank-compatible ones); events still go to the receiver's ingress handler.
+  The caller reads at most 64 KiB + 1 byte of the body: a longer one is `400
+  BAD_REQUEST`.
+- With the `axum` feature, `receiver.relay_api_router()` serves the API (Rust: a router
+  of its own, next to `into_router()` for the ingress, since the two are usually on
+  different URLs), taking the client address from `ConnectInfo`; `trusted_proxies([..])`
+  on `RelayApi` says whose `X-Forwarded-For` to read.
+- Every answer carries `X-Mono-Relay: 1` and `Cache-Control: no-store`. The order of
+  checks, the same in both languages: an undecodable path `400`; `/bank/*` `404`
+  (before anything else, also while stopping); `503 SHUTTING_DOWN`; no such route
+  `404` (also an empty key id, an id with `/`, a trailing slash); a method the route
+  does not take `405 METHOD_NOT_ALLOWED` with `Allow` (before credentials; `HEAD` and
+  `OPTIONS` too); `info`; then the credential, the rights, and only then the body.
 
 ## Storage
 
-- A store interface for targets and keys, with two built in: in memory, and a JSON file
-  (written atomically: temp file, fsync, rename; mode `0600`, because target URLs are
-  often secrets).
+- Keys (and later targets) live in memory, or with `state_file(path)` in a JSON file
+  (written atomically: temp file `.<name>.tmp-<random>` with mode `0600`, fsync, rename,
+  fsync of the directory; mode `0600`, because target URLs are often secrets). Each
+  implementation has its own file format; Rust's is `{"version": 1, "keys": [{"id",
+  "sha256", "name", "scope", "maxTargets", "expiresAt", "createdAt", "lastUsedAt"}]}`.
+  Loading removes the temp files a crash left, sets the mode back to `0600`, refuses an
+  unknown field or a file it cannot read (the relay does not start), and drops expired
+  keys. There is no store interface (as in Go): one relay is one process, and a shared
+  store is not planned.
+- Key changes are one at a time: an issue or an update writes the file first and only
+  then takes effect; a revocation takes effect at once, and the key comes back if the
+  write fails (`500 INTERNAL_ERROR`; the cause is logged, never sent). A failed write
+  leaves nothing of the change behind, and a change waiting behind it does not save
+  it. `lastUsedAt` is kept in memory and saved with the next change.
 - One relay is one process. Running several replicas needs a user store shared between
   them, and each replica still has its own queue.
 - The delivery queue is in memory: deliveries not sent before the process stops are
   lost. At most 1024 queued deliveries per target; past that the oldest is dropped
   (`dropped` + 1, warn).
-- Bounds: at most 256 targets and 256 keys by default.
+- Bounds: at most 256 targets and 256 keys by default (`409 TOO_MANY_KEYS`).
 
 ## Background work
 
@@ -588,14 +643,14 @@ let receiver = Receiver::builder()
     .relay_api(RelayApi::new("https://relay.example/mono/hook")      // the ingress URL
         .account_token_check(personal_client.clone())                // explicit, off by default
         .admin_secret(Secret::new(admin_secret))
-        .store(FileStore::new("relay.json"))
-        .trusted_proxies(["10.0.0.1".parse()?]))
+        .state_file("relay.json")
+        .trusted_proxies(["10.0.0.0/8"]))
     .build()?;
 
 receiver.register("https://this-app.example/mono").await?;           // with its source
 let issued = receiver.relay().issue_key(KeyRequest::new("family bot")
     .scope(Filter::default().accounts([jar_id]).direction(Direction::Credit))).await?;
-receiver.relay().adopt_existing(&personal_client).await?;
+receiver.relay().adopt_existing(&personal_client).await?;   // not built yet
 receiver.relay().shutdown(Duration::from_secs(10)).await;
 ```
 
@@ -607,8 +662,23 @@ receiver.relay().shutdown(Duration::from_secs(10)).await;
    `"filter"` field, `relay_record(deduper)` for the record of relayed events,
    `Relay::targets()` for counters.
    ARCHITECTURE.md ("Per-API notes", personal) has the details.
-2. Then: the HTTP API (credentials, keys, targets, address rules), `adopt_existing`, the
-   file store.
+2. The HTTP API, in two parts.
+   - Done in #56: credentials, the abuse limits, keys in code and over
+     `/relay/v1/keys`, `info`, `whoami`, the state file, `relay_api_router()`. Its
+     behaviour matches go-monobank-sdk #231: a valid relay key passes even from an
+     address limited for failed credentials (only failures count; at most 10,000
+     addresses, the oldest last failure forgotten first); an accepted account token is
+     remembered by its digest for 24 h (at most 1024, in memory only) and skips the
+     relay-wide 5 s interval, until the bank refuses it with 401 or 403; after the
+     bank's 429, 5xx or a timeout, that token waits max(`Retry-After`, 5 s), at most 5
+     min, with `503 BANK_UNAVAILABLE` and no bank call; only 401 and 403 refuse; the
+     account's `clientId` is the owner's (read with the bank source, on a task of its
+     own with a 5 s timeout, so a request that gives up does not cancel it) unless
+     `account_client_id` sets it; an error text names at most an unknown field (cut to
+     64 characters), and only to the account or admin, since the body is read after
+     the credential.
+   - Next (#180): targets over `/relay/v1/targets` with the address rules,
+     the bank-compatible endpoints, `adopt_existing`.
 
 ## Decided (maintainer, 2026-12-16)
 

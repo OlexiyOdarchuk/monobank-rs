@@ -17,8 +17,9 @@ arm. Printing it is safe (no token, body, query string or personal data).
 
 `ApiError`: branch on `status()` and `code()`, not on `description()` (the bank's text, often
 Ukrainian). Helpers: `is_unauthorized`, `is_forbidden`, `is_not_found`, `is_rate_limited` (429 or
-code `TMR`), `is_edge_block` (an HTML 403: the bank's edge blocked the IP for about a day; never
-retry it), `retry_after`.
+code `TMR`), `is_edge_block` (a 403 that is a page: `text/html`, or a body neither
+blank nor JSON; the bank's edge blocked the IP for about a day; never retry it),
+`retry_after`.
 
 <!-- example: monobank/errors#next_step -->
 ```rust
