@@ -13,6 +13,7 @@ use monobank_core::{
     ApiRequest, Authorizer, Error, RetryClass, SignableRequest, TokenAuth, Transport,
 };
 use tokio::time::Instant;
+use tracing::Instrument as _;
 
 use super::super::accounts::OwnerAccounts;
 use super::keys::{Digest, KeyInfo, sha256};
@@ -338,6 +339,12 @@ impl FailureLimiter {
     pub(super) fn holds(&self, client: &str) -> bool {
         self.clients.contains_key(client)
     }
+
+    /// How many failures of `client` are counted now.
+    #[cfg(test)]
+    pub(super) fn failures_of(&self, client: &str) -> usize {
+        self.clients.get(client).map_or(0, |f| f.times.len())
+    }
 }
 
 /// Forgets the failures older than the window.
@@ -357,23 +364,24 @@ fn expire(failures: &mut Failures, now: Instant, by_last_failure: &mut BTreeMap<
 }
 
 /// An attempt in the failure limiter. Dropped without [`finish`](Self::finish) (the
-/// request was cancelled), it ends as not failed, so a cancelled check never holds a
-/// place in the limit.
-pub(super) struct Attempt<'a> {
-    limiter: &'a Mutex<FailureLimiter>,
+/// request was cancelled before the bank was asked), it ends as not failed, so a
+/// cancelled check never holds a place in the limit. Once the bank is asked, the
+/// account check's own task holds it and ends it with the bank's answer.
+pub(super) struct Attempt {
+    limiter: Arc<Mutex<FailureLimiter>>,
     client: String,
     done: bool,
 }
 
-impl<'a> Attempt<'a> {
+impl Attempt {
     pub(super) fn begin(
-        limiter: &'a Mutex<FailureLimiter>,
+        limiter: &Arc<Mutex<FailureLimiter>>,
         client: String,
         now: Instant,
     ) -> Result<Self, Duration> {
         lock(limiter).begin(&client, now)?;
         Ok(Self {
-            limiter,
+            limiter: Arc::clone(limiter),
             client,
             done: false,
         })
@@ -381,14 +389,14 @@ impl<'a> Attempt<'a> {
 
     pub(super) fn finish(mut self, failed: bool) {
         self.done = true;
-        lock(self.limiter).end(&self.client, failed, Instant::now());
+        lock(&self.limiter).end(&self.client, failed, Instant::now());
     }
 }
 
-impl Drop for Attempt<'_> {
+impl Drop for Attempt {
     fn drop(&mut self) {
         if !self.done {
-            lock(self.limiter).end(&self.client, false, Instant::now());
+            lock(&self.limiter).end(&self.client, false, Instant::now());
         }
     }
 }
@@ -621,28 +629,29 @@ struct TokenLocks {
     locks: Mutex<HashMap<Digest, Arc<tokio::sync::Mutex<()>>>>,
 }
 
-/// A token's turn: frees the lock's entry when no one else waits for it.
-struct TokenTurn<'a> {
+/// A token's turn: frees the lock's entry when no one else waits for it. Owned, so the
+/// bank call's task can hold it after the request is gone.
+struct TokenTurn {
     guard: Option<tokio::sync::OwnedMutexGuard<()>>,
     lock: Arc<tokio::sync::Mutex<()>>,
     digest: Digest,
-    locks: &'a TokenLocks,
+    locks: Arc<TokenLocks>,
 }
 
 impl TokenLocks {
-    async fn turn(&self, digest: Digest) -> TokenTurn<'_> {
+    async fn turn(self: &Arc<Self>, digest: Digest) -> TokenTurn {
         let lock = Arc::clone(lock(&self.locks).entry(digest).or_default());
         let guard = Arc::clone(&lock).lock_owned().await;
         TokenTurn {
             guard: Some(guard),
             lock,
             digest,
-            locks: self,
+            locks: Arc::clone(self),
         }
     }
 }
 
-impl Drop for TokenTurn<'_> {
+impl Drop for TokenTurn {
     fn drop(&mut self) {
         drop(self.guard.take());
         let mut locks = lock(&self.locks.locks);
@@ -675,7 +684,7 @@ pub(super) struct AccountCheck {
     owner: Option<Arc<OwnerAccounts>>,
     /// Set once a `client_id` that is not the owner's has been reported.
     mismatch_reported: AtomicBool,
-    locks: TokenLocks,
+    locks: Arc<TokenLocks>,
     state: Mutex<CheckState>,
     /// One bank call, and the wait for the owner's `clientId`.
     timeout: Duration,
@@ -704,7 +713,7 @@ impl AccountCheck {
             client_id,
             owner,
             mismatch_reported: AtomicBool::new(false),
-            locks: TokenLocks::default(),
+            locks: Arc::default(),
             state: Mutex::new(CheckState::default()),
             timeout: BANK_CHECK_TIMEOUT,
             #[cfg(test)]
@@ -721,12 +730,24 @@ impl AccountCheck {
 
     /// Whether `token` is the account's, and for [`Outcome::Unavailable`] how long to
     /// wait.
-    pub(super) async fn check(&self, token: &HeaderValue) -> (Outcome, Duration) {
+    ///
+    /// The bank call runs on a task of its own, as the owner's read does: a server
+    /// drops the request's future when its client goes away, and the call's answer
+    /// (kept, the token's wait, the relay-wide pause) must count for the next checks
+    /// all the same (#223; go-monobank-sdk #365). That task takes `attempt` and ends it
+    /// with the bank's answer, so a refusal counts as a failed credential of the
+    /// client's address whether or not the client stayed. A request that goes away
+    /// before the call starts none and takes no turn: nothing runs for it any more.
+    pub(super) async fn check(
+        self: &Arc<Self>,
+        token: &HeaderValue,
+        attempt: &mut Option<Attempt>,
+    ) -> (Outcome, Duration) {
         let digest = sha256(token.as_bytes());
         if let Some(answer) = self.paused_or_cached(&digest) {
             return answer;
         }
-        let _turn = self.locks.turn(digest).await;
+        let turn = self.locks.turn(digest).await;
         if let Some(answer) = self.paused_or_cached(&digest) {
             return answer;
         }
@@ -739,14 +760,44 @@ impl AccountCheck {
         if !wait.is_zero() {
             return (Outcome::Unavailable, wait);
         }
-        let (outcome, mut wait) = self.ask(token, &want).await;
-        let now = self.now();
-        let mut state = lock(&self.state);
-        if outcome == Outcome::Unavailable {
-            // A block met by this call, or by another meanwhile, may hold longer.
-            wait = wait.max(state.paused(now).unwrap_or_default());
+        let call = Arc::clone(self).call(token.clone(), want, digest, turn, attempt.take());
+        // No fallback that runs the call in this future: a dropped request would cancel
+        // it again. Without a runtime the bank cannot be asked at all (`ask` needs one).
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return (Outcome::Unavailable, BANK_CHECK_INTERVAL);
+        };
+        // The request's span goes with the call, for the warnings it logs.
+        runtime
+            .spawn(call.instrument(tracing::Span::current()))
+            .await
+            // A task that panicked has kept nothing; the next check asks again.
+            .unwrap_or((Outcome::Unavailable, BANK_CHECK_INTERVAL))
+    }
+
+    /// Asks the bank and keeps its answer, holding the token's turn until it is kept,
+    /// so a check waiting behind this one finds it.
+    async fn call(
+        self: Arc<Self>,
+        token: HeaderValue,
+        want: String,
+        digest: Digest,
+        turn: TokenTurn,
+        attempt: Option<Attempt>,
+    ) -> (Outcome, Duration) {
+        let (outcome, mut wait) = self.ask(&token, &want).await;
+        if let Some(attempt) = attempt {
+            attempt.finish(outcome == Outcome::Refused);
         }
-        state.store(digest, outcome, wait, now);
+        let now = self.now();
+        {
+            let mut state = lock(&self.state);
+            if outcome == Outcome::Unavailable {
+                // A block met by this call, or by another meanwhile, may hold longer.
+                wait = wait.max(state.paused(now).unwrap_or_default());
+            }
+            state.store(digest, outcome, wait, now);
+        }
+        drop(turn);
         (outcome, wait)
     }
 
@@ -812,8 +863,11 @@ impl AccountCheck {
                 }
             },
             Ok(Err(Error::Api(error))) => {
-                let (outcome, wait) =
-                    status_outcome(error.status(), error.is_edge_block(), error.retry_after());
+                let (outcome, wait) = status_outcome(
+                    error.status().into(),
+                    error.is_edge_block(),
+                    error.retry_after(),
+                );
                 if error.is_edge_block() {
                     lock(&self.state).pause(wait, self.now());
                 }
@@ -849,6 +903,12 @@ impl AccountCheck {
     #[cfg(test)]
     pub(super) fn now_for_tests(&self) -> Instant {
         self.now()
+    }
+
+    /// The tokens whose check is in progress.
+    #[cfg(test)]
+    pub(super) fn tokens_in_check(&self) -> usize {
+        lock(&self.locks.locks).len()
     }
 
     #[cfg(test)]

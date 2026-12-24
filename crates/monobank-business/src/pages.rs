@@ -25,9 +25,9 @@ use std::collections::HashSet;
 use std::future::Future;
 
 use futures_util::Stream;
-use http::{Method, StatusCode};
 use jiff::Timestamp;
 use monobank_core::{DecodeError, Error, PageOverflow, Result};
+use monobank_core::{Method, StatusCode};
 
 use crate::common::{Page, PaymentId, invalid, second};
 use crate::salary::{SalaryContact, SalaryContactId, SalaryContactPage};

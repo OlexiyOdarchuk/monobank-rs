@@ -29,11 +29,14 @@ native-tls = ["monobank-core/native-tls", "monobank-personal?/native-tls", "mono
 # `configure_reqwest_0_13` on every client builder: adjust the reqwest 0.13 client.
 # Without it no reqwest type is part of the API; a later reqwest gets its own feature.
 reqwest-0_13 = ["monobank-core/reqwest-0_13", "monobank-personal?/reqwest-0_13", "monobank-corporate?/reqwest-0_13", "monobank-acquiring?/reqwest-0_13", "monobank-installment?/reqwest-0_13", "monobank-business?/reqwest-0_13", "monobank-openbanking?/reqwest-0_13"]
+# `PublicKey` converts to and from `k256::PublicKey` (k256 0.14). Without it no k256 type
+# is part of the API; a later k256 gets its own feature.
+k256-0_14 = ["monobank-personal?/k256-0_14", "monobank-corporate?/k256-0_14"]
 # Ready webhook handlers for axum.
 axum = ["monobank-core/axum", "monobank-personal?/axum", "monobank-corporate?/axum", "monobank-acquiring?/axum", "monobank-installment?/axum", "monobank-business?/axum"]
 
 [dependencies]
-monobank-core = { workspace = true }
+monobank-core = { workspace = true, features = ["tokio"] }
 monobank-types = { workspace = true, features = ["serde", "std"] }
 monobank-personal = { workspace = true, optional = true }
 monobank-corporate = { workspace = true, optional = true }

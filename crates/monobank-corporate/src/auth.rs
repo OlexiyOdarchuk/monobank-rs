@@ -111,10 +111,9 @@ fn invalid(message: &'static str) -> Error {
 mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
-    use http::Method;
-    use http::header::HeaderMap;
     use k256::ecdsa::signature::Verifier as _;
     use k256::ecdsa::{Signature, VerifyingKey};
+    use monobank_core::{Headers as HeaderMap, Method};
 
     use super::*;
     use crate::key::tests::SEC1;
@@ -128,7 +127,8 @@ mod tests {
         let signature = Signature::from_der(&der).unwrap();
         // go-monobank-sdk's signer gives the high `s` half the time, which k256 alone
         // refuses (BIP 62); both are valid ECDSA.
-        VerifyingKey::from(&key().public_key())
+        VerifyingKey::from_sec1_bytes(&key().public_key().to_sec1_bytes())
+            .unwrap()
             .verify(message.as_bytes(), &signature.normalize_s())
             .is_ok()
     }

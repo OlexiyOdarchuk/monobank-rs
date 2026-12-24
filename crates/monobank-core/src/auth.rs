@@ -1,18 +1,17 @@
 //! How a request gets its credentials.
 
-use std::borrow::Cow;
-use std::fmt;
-
-use http::Method;
-use http::header::{HeaderMap, HeaderName, HeaderValue};
+use alloc::borrow::Cow;
+use alloc::format;
+use core::fmt;
 
 use crate::error::{Error, Result};
 use crate::secret::Secret;
+use crate::wire::{HeaderName, HeaderValue, Headers, Method};
 
 /// Adds credentials to a request: a token header, a signature, a request id.
 ///
-/// Each API crate has its own authorizer and passes it to
-/// [`Transport::execute`](crate::Transport::execute). The transport calls it right
+/// Each API crate has its own authorizer and passes it to its front-end (the async
+/// `Transport`, the blocking one, a device). The front-end calls it right
 /// before **every attempt**, retries included, so a signature that covers the time
 /// (corporate `X-Time`) is fresh each time. It is synchronous because signing is CPU
 /// work. A header that must stay the same across retries (Open Banking's
@@ -36,7 +35,7 @@ pub struct SignableRequest<'a> {
     path: &'a str,
     query: Option<&'a str>,
     body: &'a [u8],
-    headers: &'a mut HeaderMap,
+    headers: &'a mut Headers,
 }
 
 impl fmt::Debug for SignableRequest<'_> {
@@ -62,7 +61,7 @@ impl<'a> SignableRequest<'a> {
         path: &'a str,
         query: Option<&'a str>,
         body: &'a [u8],
-        headers: &'a mut HeaderMap,
+        headers: &'a mut Headers,
     ) -> Self {
         Self {
             method,
@@ -109,13 +108,13 @@ impl<'a> SignableRequest<'a> {
 
     /// The headers so far.
     #[must_use]
-    pub fn headers(&self) -> &HeaderMap {
+    pub fn headers(&self) -> &Headers {
         self.headers
     }
 
     /// The headers, to add credentials to. Mark secret values with
     /// [`HeaderValue::set_sensitive`].
-    pub fn headers_mut(&mut self) -> &mut HeaderMap {
+    pub fn headers_mut(&mut self) -> &mut Headers {
         self.headers
     }
 }
@@ -170,8 +169,8 @@ impl Authorizer for TokenAuth {
 mod tests {
     use super::*;
 
-    fn sign(auth: &dyn Authorizer) -> Result<HeaderMap> {
-        let mut headers = HeaderMap::new();
+    fn sign(auth: &dyn Authorizer) -> Result<Headers> {
+        let mut headers = Headers::new();
         let mut req = SignableRequest::new(&Method::GET, "/a", Some("b=1"), b"", &mut headers);
         assert_eq!(req.path_and_query(), "/a?b=1");
         auth.authorize(&mut req)?;
@@ -201,7 +200,7 @@ mod tests {
 
     #[test]
     fn debug_leaves_out_body_and_query() {
-        let mut headers = HeaderMap::new();
+        let mut headers = Headers::new();
         let req = SignableRequest::new(
             &Method::POST,
             "/a",

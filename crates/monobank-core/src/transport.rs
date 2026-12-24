@@ -6,25 +6,26 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
-use http::header::{ACCEPT, HeaderName, HeaderValue, USER_AGENT as USER_AGENT_HEADER};
+use http::HeaderMap;
 use serde::de::DeserializeOwned;
 use tracing::Instrument;
 use tracing::field::Empty;
 use url::{Host, Url};
 
 use crate::auth::{Authorizer, SignableRequest};
-use crate::error::{ApiError, DecodeError, Error, MAX_ERROR_READ, ResponseTooLarge, Result};
+use crate::call::{Answer, Call, decode_json};
+use crate::error::{Error, Result};
 use crate::limit::{RateLimitContext, RateLimiter};
 use crate::report;
-use crate::request::{ApiRequest, ApiResponse, DEFAULT_MAX_BODY, RetryClass};
-use crate::retry::{Attempt, RetryPolicy, is_retryable_status, run_with_retries};
+use crate::request::ApiRequest;
+use crate::retry::{Attempt, RetryPolicy, run_with_retries};
 use crate::secret::Secret;
 use crate::transport_error::TransportError;
+use crate::wire::{HeaderValue, Headers, StatusCode};
 
 /// The `User-Agent` of every request.
 pub const USER_AGENT: &str = concat!("monobank-rs/", env!("CARGO_PKG_VERSION"));
 
-const IDEMPOTENCY_KEY: HeaderName = HeaderName::from_static("idempotency-key");
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -191,64 +192,92 @@ impl Transport {
         request: ApiRequest,
         auth: &dyn Authorizer,
     ) -> Result<ApiResponse<T>> {
-        let (method, route) = (request.method.clone(), request.route);
-        // What a report of undocumented behaviour may say about the request: names and
-        // the body's shape only.
-        let query: Vec<&'static str> = request.query.iter().map(|(name, _)| *name).collect();
-        let body_shape = request.body_shape.clone();
         let span = request_span(&request);
         let (response, attempt) = self
-            .send_attempts(request, auth, &span)
+            .send_attempts(&request, auth, &span)
             .instrument(span.clone())
             .await?;
-        let raw = response.body.trim_ascii();
-        let json = if raw.is_empty() {
-            b"null".as_slice()
-        } else {
-            raw
-        };
+        let (method, route) = (*request.method(), request.route());
+        let body = self.decode(
+            &request,
+            &response,
+            attempt,
+            |answer: &Answer<'_>| decode_json::<T>(method, route, answer),
+            Some(report::ModelCheck::of::<T>()),
+        )?;
+        Ok(ApiResponse {
+            status: response.status,
+            headers: response.headers,
+            body,
+        })
+    }
+
+    /// Runs `call`: sends its request as [`execute_bytes`](Self::execute_bytes) does
+    /// and reads the answer with the call's own step. The async front-end of the
+    /// `calls` layer.
+    ///
+    /// # Errors
+    ///
+    /// As [`execute_bytes`](Self::execute_bytes), and what the call's step returns for
+    /// the body ([`Error::Decode`] for JSON of another shape).
+    pub async fn execute_call<T>(&self, call: Call<T>, auth: &dyn Authorizer) -> Result<T> {
+        let (request, parse, model) = call.into_parts();
+        let span = request_span(&request);
+        let (response, attempt) = self
+            .send_attempts(&request, auth, &span)
+            .instrument(span.clone())
+            .await?;
+        self.decode(&request, &response, attempt, parse, model)
+    }
+
+    /// Reads an answer with an expected status with `parse`, and reports what the
+    /// model `model` does not read (`crate::report`).
+    fn decode<T>(
+        &self,
+        request: &ApiRequest,
+        response: &ApiResponse<Bytes>,
+        attempt: u32,
+        parse: impl FnOnce(&Answer<'_>) -> Result<T>,
+        model: Option<report::ModelCheck>,
+    ) -> Result<T> {
+        let headers = Headers::from(&response.headers);
+        let answer = Answer::new(StatusCode::from(response.status), &headers, &response.body);
         let watch = report::DecodeWatch::start();
-        let decoded = serde_json::from_slice(json);
+        let decoded = parse(&answer);
         let unknown = watch.saw_unknown();
         drop(watch);
-        let seen = report::Seen {
-            place: report::Place::Request {
-                method: method.as_str(),
-                route,
-            },
-            options: &self.inner.options,
-            attempt,
-            query: &query,
-            request_body: body_shape.as_ref(),
-            status: response.status.as_u16(),
-            headers: &response.headers,
-            answer: 0,
-            via: &self.inner.via,
-        };
-        let outcome = match &decoded {
-            Ok(_) => report::Outcome::Decoded { unknown },
-            Err(_) => report::Outcome::Failed(report::Action::ReturnedDecodeError),
-        };
-        report::check_body::<T>(
-            &seen,
-            &response.body,
-            outcome,
-            report::Action::DecodedAsUnknown,
-        );
-        match decoded {
-            Ok(body) => Ok(ApiResponse {
-                status: response.status,
-                headers: response.headers,
-                body,
-            }),
-            Err(source) => Err(Error::Decode(DecodeError::new(
-                method,
-                route,
-                response.status,
-                source,
+        if let Some(model) = model {
+            // What a report of undocumented behaviour may say about the request: names
+            // and the body's shape only.
+            let query: Vec<&'static str> = request.query_pairs().map(|(name, _)| name).collect();
+            let seen = report::Seen {
+                place: report::Place::Request {
+                    method: request.method().as_str(),
+                    route: request.route(),
+                },
+                options: &self.inner.options,
+                attempt,
+                query: &query,
+                request_body: request.body_shape.as_ref(),
+                status: response.status.as_u16(),
+                headers: &response.headers,
+                answer: 0,
+                via: &self.inner.via,
+            };
+            let outcome = match &decoded {
+                Err(Error::Decode(_)) => {
+                    report::Outcome::Failed(report::Action::ReturnedDecodeError)
+                }
+                _ => report::Outcome::Decoded { unknown },
+            };
+            model.check(
+                &seen,
                 &response.body,
-            ))),
+                outcome,
+                report::Action::DecodedAsUnknown,
+            );
         }
+        decoded
     }
 
     /// Sends `request` and returns the body as is (PDF documents).
@@ -277,7 +306,7 @@ impl Transport {
         auth: &dyn Authorizer,
     ) -> Result<ApiResponse<Bytes>> {
         let span = request_span(&request);
-        self.send_attempts(request, auth, &span)
+        self.send_attempts(&request, auth, &span)
             .instrument(span.clone())
             .await
             .map(|(response, _)| response)
@@ -286,68 +315,58 @@ impl Transport {
     /// Sends the attempts; the answer comes with the number of the attempt it answered.
     async fn send_attempts(
         &self,
-        request: ApiRequest,
+        request: &ApiRequest,
         auth: &dyn Authorizer,
         span: &tracing::Span,
     ) -> Result<(ApiResponse<Bytes>, u32)> {
         let inner = &*self.inner;
         let base_url = inner.base_url.as_ref().map_err(Deferred::to_error)?;
-        let target = request.target(base_url)?;
+        let path = request.path()?;
+        let query_string = request.query_string();
+        let url = join_url(base_url, &path, query_string.as_deref());
         let http = self.http()?;
-        let ApiRequest {
-            method,
-            route,
-            query,
-            mut headers,
-            body,
-            body_shape,
-            retry,
-            expect,
-            limiter_key,
-            max_body,
-            ..
-        } = request;
-        let query: Vec<&'static str> = query.iter().map(|(name, _)| *name).collect();
-        let (query, body_shape, options) = (&query, &body_shape, &inner.options);
-        let max_body = max_body.unwrap_or(DEFAULT_MAX_BODY);
-        headers
-            .entry(ACCEPT)
-            .or_insert(HeaderValue::from_static("application/json"));
-        headers
-            .entry(USER_AGENT_HEADER)
-            .or_insert(HeaderValue::from_static(USER_AGENT));
-        let replay_safe = !matches!(retry, RetryClass::Never);
-        if let RetryClass::Idempotent(key) = &retry {
-            let value = HeaderValue::from_str(key.as_str())
-                .map_err(|_| Error::invalid("the idempotency key is not a valid header value"))?;
-            headers.insert(IDEMPOTENCY_KEY, value);
-        }
+        let (method, route) = (*request.method(), request.route());
+        let query: Vec<&'static str> = request.query_pairs().map(|(name, _)| name).collect();
+        let (query, body_shape, options) = (&query, &request.body_shape, &inner.options);
+        let mut headers = request.headers().into_owned();
+        headers.entry_or_insert("accept", HeaderValue::from_static("application/json"));
+        headers.entry_or_insert("user-agent", HeaderValue::from_static(USER_AGENT));
+        // A header a header cannot carry fails the call before the limiter is asked.
+        headers.check()?;
+        let replay_safe = request.is_replay_safe();
         if let Some(limiter) = &inner.limiter {
             limiter
                 .acquire(RateLimitContext::new(
                     &method,
                     route,
-                    limiter_key.as_deref(),
+                    request.limiter_key_str(),
                 ))
                 .await?;
         }
 
+        let body = request.body_bytes().map(Bytes::copy_from_slice);
+        let http_method = http::Method::from(method);
         // Shared references only: each attempt's future copies them.
-        let (method, target, headers, body) = (&method, &target, &headers, &body);
+        let (url, path, query_string, headers, body, http_method) =
+            (&url, &path, &query_string, &headers, &body, &http_method);
         run_with_retries(&inner.retry, |attempt| async move {
             span.record("attempt", attempt);
             let mut attempt_headers = headers.clone();
             if let Err(e) = auth.authorize(&mut SignableRequest::new(
-                method,
-                &target.path,
-                target.query.as_deref(),
+                &method,
+                path,
+                query_string.as_deref(),
                 body.as_deref().unwrap_or_default(),
                 &mut attempt_headers,
             )) {
                 return Attempt::Done(Err(e));
             }
+            let attempt_headers = match HeaderMap::try_from(&attempt_headers) {
+                Ok(headers) => headers,
+                Err(e) => return Attempt::Done(Err(e)),
+            };
             let mut builder = http
-                .request(method.clone(), target.url.clone())
+                .request(http_method.clone(), url.clone())
                 .headers(attempt_headers);
             if let Some(body) = body {
                 builder = builder.body(body.clone());
@@ -356,23 +375,19 @@ impl Transport {
                 Ok(response) => response,
                 Err(e) => return transport_failure(e, replay_safe),
             };
-            if let Err(e) = same_url(&target.url, response.url()) {
+            if let Err(e) = same_url(url, response.url()) {
                 return Attempt::Done(Err(Error::Transport(e)));
             }
-            let status = response.status();
+            let http_status = response.status();
+            let status = StatusCode::from(http_status);
             let response_headers = response.headers().clone();
-            let expected = expect.contains(&status);
+            let expected = request.expects(status);
             // An unexpected status gets the small error limit, so a proxy's page cannot
             // fill memory before the status is looked at.
-            let limit = if expected { max_body } else { MAX_ERROR_READ };
+            let limit = request.read_limit(status);
             let too_large = || {
                 span.record("status", status.as_u16());
-                Attempt::Done(Err(Error::ResponseTooLarge(ResponseTooLarge::new(
-                    method.clone(),
-                    route,
-                    status,
-                    limit,
-                ))))
+                Attempt::Done(Err(request.too_large(status)))
             };
             // The length the host announces settles a plain case without reading
             // anything. A host can lie (or send no length), so the read below counts
@@ -400,7 +415,7 @@ impl Transport {
                 }
                 return Attempt::Done(Ok((
                     ApiResponse {
-                        status,
+                        status: http_status,
                         headers: response_headers,
                         body: read.body,
                     },
@@ -408,18 +423,13 @@ impl Transport {
                 )));
             }
             // An error body that was cut at the limit is not parsed for a message: it may
-            // still be valid JSON (a short object followed by blanks), so `from_response`
+            // still be valid JSON (a short object followed by blanks), so the error
             // skips every body that reaches the limit. The status classifies it, as it
             // does for any other.
-            let error = ApiError::from_response(
-                method.clone(),
-                route,
-                &target.path,
-                status,
-                &response_headers,
-                &read.body,
-            );
-            if replay_safe && is_retryable_status(status) && !error.is_edge_block() {
+            let own_headers = Headers::from(&response_headers);
+            let answer = Answer::new(status, &own_headers, &read.body);
+            let error = request.error(&answer, Some(jiff::Timestamp::now()));
+            if request.should_retry(&error) {
                 let hint = error.retry_after();
                 Attempt::Retry {
                     error: Error::Api(error),
@@ -454,13 +464,35 @@ impl Transport {
     }
 }
 
+/// The URL of a request: the base URL's path, then the API path, then the query.
+fn join_url(base: &Url, path: &str, query: Option<&str>) -> Url {
+    let mut url = base.clone();
+    let prefix = base.path().trim_end_matches('/');
+    url.set_path(&format!("{prefix}{path}"));
+    // Form-encoded already: only ASCII letters, digits, `*-._+%=&`, which the URL keeps.
+    url.set_query(query);
+    url
+}
+
+/// What the bank answered with an expected status.
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct ApiResponse<T> {
+    /// The status, one of the expected ones.
+    pub status: http::StatusCode,
+    /// The response headers (Open Banking returns data in them).
+    pub headers: HeaderMap,
+    /// The decoded body.
+    pub body: T,
+}
+
 /// The span of one call. Only the template of the path: the filled path holds ids, the
 /// query holds more, and the body and headers hold personal data and credentials.
 fn request_span(request: &ApiRequest) -> tracing::Span {
     tracing::info_span!(
         "monobank.request",
-        method = %request.method,
-        path = request.route,
+        method = %request.method(),
+        path = request.route(),
         status = Empty,
         attempt = Empty,
     )
@@ -1214,6 +1246,32 @@ macro_rules! __reqwest_0_13_builder_method {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_a_base_path_prefix() {
+        let request = ApiRequest::get("/bank/currency")
+            .query("a", "1 2")
+            .query("b", "&");
+        let base = Url::parse("http://127.0.0.1:9000/proxy/").unwrap();
+        let url = join_url(
+            &base,
+            &request.path().unwrap(),
+            request.query_string().as_deref(),
+        );
+        assert_eq!(
+            url.as_str(),
+            "http://127.0.0.1:9000/proxy/bank/currency?a=1+2&b=%26"
+        );
+        let base = Url::parse("https://api.monobank.ua").unwrap();
+        let path = ApiRequest::get("/x/{id}")
+            .param("id", "aZ09-._~!$&'()*+,;=:@ /?#")
+            .path()
+            .unwrap();
+        let url = join_url(&base, &path, None);
+        // The URL keeps the path as the SDK encoded it.
+        assert_eq!(url.path(), path);
+        assert_eq!(url.query(), None);
+    }
 
     #[test]
     fn a_copy_without_the_rate_limiter_shares_the_pool() {

@@ -4,8 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::Stream;
-use http::{Method, StatusCode};
+use http::StatusCode;
 use jiff::Timestamp;
+use monobank_core::Method;
 use monobank_core::{
     ApiError, ApiRequest, DecodeError, Error, Result, RetryClass, Transport, TransportBuilder,
 };

@@ -147,6 +147,22 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: python3 scripts/facade-features.py
 
+  laravel-features:
+    # The same for monobank-laravel (#191): its events, routes and receivers exist only
+    # with their API's feature, so a link or an example in a doc shared by every build
+    # breaks for an app that turns that API off.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: python3 scripts/facade-features.py monobank-laravel
+
   public-deps:
     # No type of reqwest (0.x) or of another crate outside ARCHITECTURE.md's "Public
     # dependencies" in the public API of any crate, without the versioned reqwest-*
@@ -236,7 +252,7 @@ jobs:
 
   required:
     if: always()
-    needs: [fmt, clippy, test, native-tls, doc, facade-features, public-deps, msrv, package, features, endpoints]
+    needs: [fmt, clippy, test, native-tls, doc, facade-features, laravel-features, public-deps, msrv, package, features, endpoints]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

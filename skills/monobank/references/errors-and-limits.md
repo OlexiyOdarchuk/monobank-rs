@@ -78,13 +78,13 @@ let client = PublicClient::builder()
     .build()?;
 ```
 
-## Limits the bank enforces
+## Bank limits
 
 | Call | Limit | Source |
 |---|---|---|
 | Rates | updated at most once in 5 minutes; more calls get 429 | spec |
 | `client_info` | one call per 60 s | spec |
-| `statement` | one call per 60 s, per account | spec; per account observed once (2026-12-16) |
+| `statement` | one call per 60 s, per token | spec; per token: monobank's support (2026-12-23); not enforced in a live check on 2026-12-24 |
 | Jars | not published; 429 `TMR` seen once (2026-12-16); `send.monobank.ua` is tighter | observed |
 | Too many calls from one IP | blocked for about a day (`is_edge_block`) | observed |
 

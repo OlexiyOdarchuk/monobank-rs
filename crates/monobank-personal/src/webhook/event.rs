@@ -67,9 +67,12 @@ impl WebhookEvent {
 /// How redeliveries are recognised:
 ///
 /// - a transaction: `account|id`, the account and the transaction's `id`. The account
-///   is part of it because one transfer between the client's own accounts gives two
-///   events, one per account, and nothing says their ids differ. An event with an
-///   empty account or id has no key and is always new.
+///   was made part of it because one transfer between the client's own accounts gives
+///   two events, one per account, and nothing then said their ids differ. monobank's
+///   support said on 2026-12-23 that transaction ids are unique, also across a client's
+///   accounts; the account stays in the key, since a new key would not match the
+///   events a persistent deduper already recorded. An event with an empty account or
+///   id has no key and is always new.
 /// - an [`Unknown`](WebhookEvent::Unknown) event: `unknown|<type>|<hex SHA-256 of
 ///   its data as sent>`, so a replay of a type the SDK does not know yet is not
 ///   processed again. One without `data` has no key and is always new.

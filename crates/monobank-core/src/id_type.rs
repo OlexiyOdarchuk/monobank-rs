@@ -44,7 +44,7 @@ macro_rules! id_type {
     ) => {
         $(#[$meta])*
         #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-        $vis struct $name(::std::string::String);
+        $vis struct $name($crate::__private::String);
 
         $crate::id_type!(@impl $name);
     };
@@ -54,7 +54,7 @@ macro_rules! id_type {
     ) => {
         $(#[$meta])*
         #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-        $vis struct $name(::std::string::String);
+        $vis struct $name($crate::__private::String);
 
         $crate::id_type!(@impl $name);
     };
@@ -62,7 +62,7 @@ macro_rules! id_type {
         impl $name {
             /// Wraps an id as the bank writes it.
             #[must_use]
-            pub fn new(id: impl ::std::convert::Into<::std::string::String>) -> Self {
+            pub fn new(id: impl ::core::convert::Into<$crate::__private::String>) -> Self {
                 Self(id.into())
             }
 
@@ -73,27 +73,27 @@ macro_rules! id_type {
             }
         }
 
-        impl ::std::fmt::Display for $name {
-            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        impl ::core::fmt::Display for $name {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 f.write_str(&self.0)
             }
         }
 
-        impl ::std::convert::AsRef<str> for $name {
+        impl ::core::convert::AsRef<str> for $name {
             fn as_ref(&self) -> &str {
                 &self.0
             }
         }
 
-        impl ::std::convert::From<::std::string::String> for $name {
-            fn from(id: ::std::string::String) -> Self {
+        impl ::core::convert::From<$crate::__private::String> for $name {
+            fn from(id: $crate::__private::String) -> Self {
                 Self(id)
             }
         }
 
-        impl ::std::convert::From<&str> for $name {
+        impl ::core::convert::From<&str> for $name {
             fn from(id: &str) -> Self {
-                Self(::std::borrow::ToOwned::to_owned(id))
+                Self($crate::__private::ToOwned::to_owned(id))
             }
         }
 
@@ -101,7 +101,7 @@ macro_rules! id_type {
             fn serialize<S: $crate::__private::serde::Serializer>(
                 &self,
                 serializer: S,
-            ) -> ::std::result::Result<S::Ok, S::Error> {
+            ) -> ::core::result::Result<S::Ok, S::Error> {
                 serializer.serialize_str(&self.0)
             }
         }
@@ -109,8 +109,8 @@ macro_rules! id_type {
         impl<'de> $crate::__private::serde::Deserialize<'de> for $name {
             fn deserialize<D: $crate::__private::serde::Deserializer<'de>>(
                 deserializer: D,
-            ) -> ::std::result::Result<Self, D::Error> {
-                <::std::string::String as $crate::__private::serde::Deserialize>::deserialize(
+            ) -> ::core::result::Result<Self, D::Error> {
+                <$crate::__private::String as $crate::__private::serde::Deserialize>::deserialize(
                     deserializer,
                 )
                 .map(Self)

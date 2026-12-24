@@ -425,6 +425,23 @@ pub(crate) fn check_body<T: DeserializeOwned>(
     });
 }
 
+/// [`check_body`] for the model a [`Call`](crate::Call) decodes into, kept without its
+/// type: the call's parse step may map the model to another type.
+#[derive(Clone, Copy)]
+pub(crate) struct ModelCheck(fn(&Seen<'_>, &[u8], Outcome, Action));
+
+impl ModelCheck {
+    /// The check of `T`.
+    pub(crate) fn of<T: DeserializeOwned>() -> Self {
+        Self(check_body::<T>)
+    }
+
+    /// Runs it.
+    pub(crate) fn check(self, seen: &Seen<'_>, body: &[u8], outcome: Outcome, action: Action) {
+        (self.0)(seen, body, outcome, action);
+    }
+}
+
 /// Reports an error answer whose status the spec does not list for the route, or whose
 /// body is in no format the SDK knows (`known_format` false). Not reported: 401, 403,
 /// 404 on a path with an id, 429, every 5xx, a body that is not JSON, and routes the

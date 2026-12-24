@@ -62,8 +62,9 @@ Design: `plans/embedded-and-blocking.md`.
 ```
 monobank                facade: re-exports the crates below behind features
 ├── monobank-types      Money, Currency (ISO 4217), Mcc + Category. No I/O.
-├── monobank-core       HTTP transport, errors, auth trait, retry, rate limits,
-│                       webhook building blocks (key cache, dedup), serde helpers
+├── monobank-core       errors, the pure calls layer (Call, endpoints!), auth trait,
+│                       retry, rate limits, HTTP transport, webhook building blocks
+│                       (key cache, dedup), serde helpers
 ├── monobank-personal   public endpoints (rates, bank key, jars), personal API, webhooks
 ├── monobank-corporate  providers API, request signing, monoКЕП   (→ personal models)
 ├── monobank-business   corp-api
@@ -89,6 +90,17 @@ Rules:
   every API crate). Everything else needs serde anyway. It is `no_std` + `alloc`, for
   devices (`plans/embedded-and-blocking.md`): its default `std` feature only turns on
   `std` of its dependencies, and the API is the same without it.
+- `monobank-core` has two default features (#162): `std` (the operating system's random
+  numbers and clock, `IntervalLimiter`, conversions to and from the `http` crate) and
+  `tokio` (implies `std`: the async `Transport` on reqwest, the `RateLimiter` trait,
+  webhook building blocks, reports of undocumented behaviour). With both off it is
+  `no_std` + `alloc`: `Error`, the wire types, `ApiRequest`, `Call`, `endpoints!`, the
+  retry decisions, `Secret`, the serde helpers. `cargo build -p monobank-core
+  --no-default-features --target riscv32imc-unknown-none-elf` builds on Rust 1.88 with
+  `RUSTFLAGS="--cfg portable_atomic_unsafe_assume_single_core"`: `jiff` needs
+  `portable-atomic`'s CAS on a chip without atomics, and only the firmware can choose
+  single-core or critical-section mode (esp-hal turns one on). The API crates turn on
+  core's `tokio` until their own `std`/`tokio` features come (#164 to #168, #174).
 - The facade has a feature per API (`personal`, `corporate`, `business`, `acquiring`,
   `installment`, `openbanking`), `axum` for webhook handlers, `rustls` (default) or
   `native-tls`, and `reqwest-0_13` (see "Public dependencies"). Default features:
@@ -116,11 +128,11 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | Dependency | Why |
 |---|---|
 | `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. Only `monobank-core` depends on it (the personal webhook relay reaches it through core's hidden path), and no reqwest type is public unless the user turns on `reqwest-0_13` (see "Public dependencies"). The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler on the build machine (CMake only for special builds such as FIPS). |
-| `tokio` (`time`, `sync`) | Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"), and, with the relay's HTTP API, the tasks that finish a key change or the owner's client-info read when the request that started it is dropped. `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key). |
+| `tokio` (`time`, `sync`) | (core: with its `tokio` feature, as are `reqwest`, `bytes`, `url`, `tracing`, `h2` and `sha2`) Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"), and, with the relay's HTTP API, the tasks that finish a key change or the owner's client-info read when the request that started it is dropped. `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key). |
 | `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. The workspace entry of `serde` has no default features, so that `monobank-types` builds `no_std` + `alloc`; the other crates turn on `std`. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). `monobank-business` turns it on too: corp-api sends balances as decimal JSON numbers, and reading their text keeps every digit, where `f64` would not. |
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. |
-| `thiserror` 2 | Error enums. |
-| `http` 1 | `Method`, `StatusCode`, `HeaderMap`: in errors, responses and the framework-agnostic webhook APIs. reqwest uses the same types, so nothing is converted. |
+| `thiserror` 2 | Error enums. The workspace entry has no default features (so `monobank-core` builds `no_std`); the crates that need `std` turn it on. |
+| `http` 1 | `HeaderMap` and `StatusCode` in the framework-agnostic webhook APIs, and the types reqwest speaks. Not in core's pure layer (`http` 1.6 does not build `no_std`): errors, `ApiRequest` and `Call` use core's own `Method`, `StatusCode` and `Headers`, which convert to and from `http`'s with the `std` feature (#162). |
 | `futures-util` | `Stream` for paginators. |
 | `h2` 0.4 (core) | Only to recognise the HTTP/2 refusals (`REFUSED_STREAM`, graceful `GOAWAY`) in reqwest's error chain, for the retry rule forced after `configure_reqwest_0_13`. Already in the tree through reqwest's `http2`. Not public. |
 | `tracing` | One span per request; no tokens or bodies at any level. The webhook receivers log a rejected delivery by its variant and status only. |
@@ -131,8 +143,8 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests; in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM. |
-| `url` | `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
-| `getrandom` | Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
+| `url` | (core: with `tokio`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
+| `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` 0.5 (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
 | `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). Optional in `monobank-personal`, `monobank-acquiring`, `monobank-business` and `monobank-installment` for `Receiver::into_router` (and personal's `Receiver::relay_api_router`, which turns on axum's `tokio` feature: the client address comes in `ConnectInfo`, which exists only with it; an app that serves with `axum::serve` has it on anyway); a dev-dependency of personal, acquiring and installment (the router tests serve it) and of the facade, whose `jar_payments` and `acquiring_axum` examples serve the webhook with it. |
@@ -170,13 +182,13 @@ its breaking release would be ours too. So the public API names only crates that
 
 | Crate | Where it is public | Why it may be |
 |---|---|---|
-| `http` 1 | `Method`, `StatusCode`, `HeaderMap` in errors, responses and webhook receivers | The common vocabulary of Rust HTTP; 1.x since 2023. |
+| `http` 1 | `HeaderMap` and `StatusCode` in webhook receivers; with core's `std` feature, `From`/`PartialEq` between core's `Method`, `StatusCode`, `HeaderName`, `HeaderValue`, `Headers` and `http`'s. Errors, `ApiRequest` and `Call` use core's own types since #162, so the pure layer builds `no_std` | The common vocabulary of Rust HTTP; 1.x since 2023. |
 | `bytes` 1 | `Bytes` of the installment PDF documents and of the personal relay API's answers (`http::Response<Bytes>`) | 1.x; what HTTP bodies are made of. |
 | `serde` 1, `serde_json` 1 | `Serialize`/`Deserialize` of the models, `Value` in a few | 1.x; users interoperate with serde anyway. |
 | `jiff` 1 | `Timestamp`, `civil::Date` | 1.x; time in the API. |
 | `futures-core` 0.3 | `Stream` of the paginators | 0.x, but the ecosystem's stream trait, unchanged since 2019; there is no 1.x to use instead. |
 | `axum` 0.8 | `Router`, `IntoResponse`, only with the `axum` feature | Opt-in; the feature is what the user asks for. |
-| `k256` 0.14 | `PublicKey` of the personal webhook key and the corporate signing key | 0.x and public today; whether to hide it before 1.0 is open. |
+| `k256` 0.14 (`k256-0_14`) | `From` both ways between `PublicKey` and `k256::PublicKey`, only with the `k256-0_14` feature | Opt-in, versioned like `reqwest-0_13` (below). |
 | `laravel-rust` 0.5 (`laravel`) | `monobank-laravel` only: `ServiceProvider`, `Inject`, `Router`, `Config` | It is a package for laravel-rust, and its own version line follows laravel-rust's minor, so a laravel-rust break is a new minor of `monobank-laravel`, not of the SDK. It names no reqwest type. |
 
 reqwest is 0.x, so it is not public: `Error::Transport` holds `TransportError` (opaque,
@@ -188,10 +200,24 @@ feature of its own (`reqwest-0_14`), so upgrading reqwest is not a breaking chan
 the SDK. The same shape fits the blocking (ureq) and device transports of
 `plans/embedded-and-blocking.md`: their failures become a `TransportError` too.
 
+k256 is 0.x too (maintainer, 2026-12-23, #100): the secp256k1 keys of the API (the
+bank's webhook key, `ServerKey::public_key`, and the company's, `CorporateKey::public_key`)
+are one opaque `monobank_personal::PublicKey`, re-exported by `monobank-corporate`, with
+SEC1 bytes in (`from_sec1_bytes`: uncompressed or compressed, checked to lie on the
+curve, not the identity) and out (`to_sec1_bytes`: the 65-byte uncompressed point the
+bank sends); `Debug` shows no bytes, and the error is the opaque `InvalidPublicKey`. The
+feature `k256-0_14` of personal, corporate and the facade adds `From` both ways with
+`k256::PublicKey`. The feature is named after the k256 in the tree, 0.14 (maintainer,
+2026-12-24; the first note said `k256-0_13`), and a later k256 gets a feature of its own.
+Corporate builds its key's `PublicKey` once, through `from_sec1_bytes`, and keeps it
+(decided by recommendation while the owner was away, 2026-12-24: no hidden function that
+names a k256 type).
+
 `scripts/public-deps.py` checks it: it builds rustdoc's JSON of every crate with all
-features but the `reqwest-*` ones (nightly), reads every path the public items name,
-and fails on a crate outside its list; the `public-deps` CI job runs it. Hidden items
-(`#[doc(hidden)]`, the glue between our crates) are not public API and are not read:
+features but the versioned `reqwest-*` and `k256-*` ones (nightly), reads every path
+the public items name, and fails on a crate outside its list; the `public-deps` CI job
+runs it. Hidden items (`#[doc(hidden)]`, the glue between our crates) are not public API
+and are not read:
 an API crate that sends requests of its own (the personal webhook relay) reaches reqwest
 through core's hidden `__private::reqwest` and wraps its errors with the hidden
 `TransportError::from_reqwest`, so the URL is removed the same way.
@@ -272,7 +298,43 @@ let request = ApiRequest::get("/personal/statement/{account}/{from}/{to}")
 // .retry(RetryClass::Safe) opts a DELETE in. .max_body(n) raises the answer limit.
 transport.execute::<T>(request, &authorizer).await      // -> ApiResponse { status, headers, body }
 transport.execute_bytes(request, &authorizer).await     // PDFs
+transport.execute_call(call, &authorizer).await         // a Call<T> -> T (below)
 ```
+
+### The calls layer (sans-IO)
+
+Decided (maintainer, 2026-12-17; `plans/embedded-and-blocking.md`, section 2), built in
+#162: request building and answer parsing are pure, and front-ends do the I/O. Public in
+1.0.
+
+- `ApiRequest` is pure: core's own `Method`, `StatusCode` (a `u16` from 100 to 999 with
+  `http`'s constant names and `Display`) and `Headers` (name/value pairs, names
+  lowercased; a name that is not a `token` or a value with a line break is left out and
+  reported by `Headers::check`, so the request fails with `InvalidRequest` before it is
+  sent), a `Vec<u8>` body. A front-end reads it through `method()`, `path()`,
+  `query_string()` (form-encoded by hand, as the WHATWG serializer that `url` used),
+  `headers()` (with `Idempotency-Key`), `body_bytes()`, `read_limit(status)`.
+- `Call<T>` is an `ApiRequest` plus the step that reads an answer with an expected
+  status: `Call::json` (an empty body is `null`), `Call::bytes`, `Call::new` for anything
+  else, `map`/`and_then`. `call.finish(&Answer, now)` turns an unexpected status into
+  `Error::Api` and runs the step; `now` reads a `Retry-After` given as a date (`None` on
+  a device without a clock: only seconds count).
+- `endpoints!` writes each endpoint once: `calls::x(args) -> Result<Call<T>>` and
+  `Client::x(&self, args) -> Result<T>` (async), which runs the call through the
+  client's own method (`impl Client via send;`). Each endpoint starts with its docs and a
+  required `#[doc(alias = "<wire path>")]`; both forms carry them. The body is today's
+  code minus its last line; `?` in it reaches the caller of both forms before anything is
+  sent. The blocking arm comes with #163.
+- Retry decisions are pure and shared: `ApiRequest::should_retry(&ApiError)` (replay-safe,
+  429/500/502/503/504, not an edge block), `TransportError::is_retryable` (hidden: the
+  front-ends' own rule for transport failures, free to change), and
+  `RetryPolicy::next_delay(attempt, hint, random)`; the async loop only sleeps.
+  `IntervalLimiter`'s slot decision takes `now` (`reserve_at`); its clock is tokio's with
+  `tokio`, else the standard library's.
+- The async `Transport` executes calls and still takes a bare `ApiRequest` for the API
+  crates that have not moved; their async signatures do not change. Reports of
+  undocumented behaviour stay in the async front-end: `Call::json` keeps the report check
+  of the model it decodes, so `map` does not lose it.
 
 The `Client::builder` of each crate holds a `TransportBuilder` and gets `base_url`,
 `allow_insecure_base_url`, `retry`, `rate_limiter`, `timeout`, `connect_timeout`,
@@ -307,7 +369,9 @@ pub trait Authorizer: Send + Sync {
 ```
 
 `SignableRequest` exposes method, path (percent-encoded, without the query and without a
-base URL prefix), query, body bytes and mutable headers: enough for every scheme. X-Token
+base URL prefix), query, body bytes and mutable headers (core's `Headers`, which take
+`http`'s names and values too with `std`): enough for every scheme. It has no `http`
+types, so a device signs with the same authorizer. X-Token
 (personal, business, acquiring), corporate ECDSA over
 `X-Time | X-Request-Id or X-Permissions | path`, installment HMAC over the body. It is
 synchronous: signing is CPU work, and it runs again on each retry, so a retried corporate
@@ -437,14 +501,16 @@ refreshes, and webhook handlers serving requests in parallel.
 Paginators return `impl Stream<Item = Result<T, Error>>` (lazy, stop on drop, no
 background task). Personal and corporate statements: 31-day windows, at most 500 rows per
 answer, newest first, no cursor; the stream re-anchors `to` at the oldest row and drops
-duplicates by id (observed by the Go SDK and now in the personal spec). corp-api statements
+duplicates by id (observed by the Go SDK and now in the personal spec; transaction ids are
+unique, also across a client's accounts, monobank's support said on 2026-12-23). corp-api statements
 have no cursor either: the stream narrows the period past each full answer (see
 `monobank-business` below). Salary contacts follow offsets and `hasMore`;
 subscriptions have their own cursors.
 
 The personal statement stream (`monobank-personal`, `pages.rs`) works in whole Unix
 seconds, both ends included, and walks windows of at most 31 days (an hour under the
-spec's maximum, which nobody has confirmed the bank accepts) from the newest to the
+spec's maximum of 31 days and 1 hour, which monobank's support said on 2026-12-23 is
+exact, whatever daylight saving time does) from the newest to the
 oldest, so it yields newest first throughout (each answer is sorted by time). It
 relies on one observed behaviour: an answer with more matches than it holds keeps the
 **newest** 500 rows. A lone second `s` (the bank refuses `to == from`) is asked as
@@ -590,7 +656,8 @@ monoКЕП callbacks (corporate) come through `parse_callback`, carry no account
 filtered.
 
 A POST with an empty body is the bank's test of a new corporate webhook URL (spec
-`v261113`; the personal webhook is tested with a GET), unsigned, with 5 s. The receiver
+`v261113`; the personal spec describes a GET check, which monobank's support said on
+2026-12-23 the bank does not send), unsigned, with 5 s. The receiver
 answers it 200 before the signature, the key fetch, the deduper, the relay and the
 handler (after the shutdown check, so a receiver shutting down still answers 503): `handle`
 returns `Ok`, and `receive` returns `Delivery::Duplicate`, no new variant (maintainer,
@@ -687,7 +754,13 @@ The provider's webhook receivers take `CacheDeduper`, a `Deduper` on Laravel's c
 that store: the failover repository keeps locks there but lets values fall over to the next
 one, so done keys would not be where the claim is. The claim is
 a cache lock for the lease whose owner is the token, the done key is read under it and
-kept 24 h, key names are SHA-256 hashes, a store failure is 503. Otherwise they keep their
+kept 24 h, key names are SHA-256 hashes, a store failure is 503. A failure also logs a
+`warn` of the deduper's (#228): the operation (`claim`, `confirm`, `release`), the store's
+name and the error's class (its Rust type and, when an I/O error is anywhere in the chain,
+its kind), never its text. For confirm and release it sits beside core's own `warn`, which
+says what happens to a redelivery but not which store failed or why. The routes keep the
+source out of the Laravel log (#226) and the provider's receivers have no `on_rejected`, so
+these lines are what an operator sees. Otherwise they keep their
 `MemoryDeduper`. A claim cut off by a deploy or a kill runs out with its lease.
 The corp-api route (#91), `business_routes`, is `POST /webhooks/monobank/business` with no
 secret segment (each event carries a Bearer token and an HMAC). Its receiver needs the
@@ -717,10 +790,17 @@ access line and the OTel span; boot fails, naming the variable, when it is missi
 of that form. A handler the app mounts at its own path has the address the app chose.
 Installment's route has no secret segment (the store's secret signs the callback). The
 receivers are singletons whenever their feature is on, built from the client in the
-container, so an app's own client serves the routes too (installment's is
+container, so an app's own client serves the routes too; the personal receiver's is the
+key client, `monobank::personal::PublicClient`, which the provider registers with the
+`personal` feature (no token needed). Installment's is
 `monobank::installment::webhook::Receiver`, exported by the package as
 `InstallmentReceiver`; to share a deduper, register one built with
-`Receiver::builder(client).deduper(..)` in `with_services`). Each handler gives the raw body to the API's receiver and, for a new
+`Receiver::builder(client).deduper(..)` in `with_services`. An app replaces the
+personal key client with its own `PublicClient` in `with_services` or in a provider added
+after this one (#186; maintainer, 2026-12-24: a container service rather than a provider
+option or a newtype). Handlers can inject it for exchange rates; it shares its rate limiter
+and retries with the key fetch, so rates that need a limiter get a client of their own.
+Each handler gives the raw body to the API's receiver and, for a new
 delivery, dispatches `PersonalWebhook`, `AcquiringWebhook` or `InstallmentCallback`
 inside `laravel::task::spawn`, so a bank that hangs up does not cut the listeners off. A
 listener's error or panic answers 500 and releases the delivery for the redelivery. Boot
@@ -849,7 +929,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   tokens. Services should use the providers API with consent.
 - Personal webhook registration (2026-08-01 and 2026-09-29/30): developers saw
   HTTP 200 without the documented validation GET or a saved URL. Check
-  `client_info().web_hook_url` afterwards.
+  `client_info().web_hook_url` afterwards. monobank's support said on 2026-12-23 that a
+  200 means the address is accepted and saved, and that the bank sends no validation
+  GET; the docs give both, and keep the advice to check.
 - Personal `client_info` (2026-10-22 to 2026-10-26): staff acknowledged a bank bug
   affecting one client (`ibus.DealsDepo 500`).
 - Shared cards (2026-11-11 to 2026-12-16): staff confirmed events for accounts
@@ -916,11 +998,15 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   store, deduplicated by `statementItem.id`. Jars are for fundraising: goods and
   services go through acquiring.
   Personal API (`Client`, X-Token): the statement call's limiter key is the account
-  id. The spec does not say whether its 1-per-60-s limit counts per account or per
-  token; on 2026-12-16 four statement calls for four accounts, right after
-  `client-info`, all succeeded within 0.6 s with no 429, so it counts per account (one
-  observation, not a guarantee), and the docs recommend `IntervalLimiter::per_key` of
-  60 s. `client-info` has no key. `statement_stream` paces its own calls
+  id. The spec allows one statement call per 60 s; monobank's support said on
+  2026-12-23 that it counts per token. A live check on 2026-12-24 (a token with 4
+  accounts: three accounts 5 s apart, the same account again after 20 s, eight
+  31-day calls for one account within 1.1 s, then the other accounts) got 200 every
+  time, no 429 and no rate-limit or `Retry-After` header: the limit was not enforced
+  then, neither per token nor per account. The code stays keyed by account (maintainer, 2026-12-24): the
+  docs suggest `IntervalLimiter::per_key` of 60 s, and `IntervalLimiter::new` of 60 s
+  (which also paces `client-info`) for staying within a per-token limit.
+  `client-info` has no key. `statement_stream` paces its own calls
   (`statement_pacing`, measured from the end of the previous call) and also goes
   through the limiter. Statement money: `currencyCode` is the operation's currency
   (checked live 2026-12-16; the spec says account currency): on the one row of 82
@@ -944,13 +1030,16 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   Webhook signatures: the personal spec (`v250818`) documents no signature on webhook
   events, but a live check (2026-12-16, issue #7) showed every event signed: `X-Key-Id`
   equals `/bank/sync`'s `serverKeyId`, and `X-Sign` is base64 of a raw 64-byte `r||s`
-  ECDSA signature (secp256k1, SHA-256 of the exact body). The validation GET is unsigned.
+  ECDSA signature (secp256k1, SHA-256 of the exact body). The receiver does not check a
+  GET (the spec's validation GET, which monobank's support said on 2026-12-23 is not sent).
   So the receiver requires the signature; its docs say this comes from observation.
   Receiver (`monobank_personal::webhook`): `verify` takes raw `r||s` and DER and either
   `s` (k256 alone accepts only the low one, a generic signer gives the high one half the
   time); `parse` keeps an unknown `type` as `WebhookEvent::Unknown`; the dedup key is
-  `account|id` (one transfer between own accounts gives two events, and nothing says
-  their ids differ), and for an unknown type `unknown|<type>|<hex SHA-256 of the raw
+  `account|id` (one transfer between own accounts gives two events, and nothing then
+  said their ids differ; monobank's support said on 2026-12-23 that transaction ids are
+  unique, also across a client's accounts, and the account stays in the key so that the
+  keys a persistent deduper recorded still match), and for an unknown type `unknown|<type>|<hex SHA-256 of the raw
   data>`, so replays of future types are not processed again (none without data or
   with an empty part). Order: body limit (413), `X-Sign` present and well-formed
   (401, before any key fetch), the key named by `X-Key-Id` through `KeyCache` (waited
@@ -990,16 +1079,19 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   delivery arrived (each key is stamped with its fetch's start, as in acquiring), and
   503 otherwise (throttled, failed, timed out, or a fetch that started before the
   delivery arrived, which may predate a change of key), so the bank's redelivery a minute later is
-  verified with the new key (go-monobank-sdk answers 401 in both cases). The key
+  verified with the new key (go-monobank-sdk answers 401 in both cases). monobank's
+  support said on 2026-12-23 that the key has changed once so far, recently, and
+  advised planning for it (the answer did not name the API), which the fetch again is for. The key
   client is the receiver's own `PublicClient` (default `https://api.monobank.ua`,
   replaceable only explicitly with `key_client`), never derived from the client the
   webhook is set with, so a relay (plans/webhook-relay.md) cannot supply the key. The
   receiver only borrows the headers and body, so after verification they are still the
   bank's exact bytes, `X-Sign` and `X-Key-Id`, for a relay to forward. The
   `axum` feature adds `into_router(handler)`: GET 200, POST `handle`, body limit set on
-  the router. Every POST it answers with an error is logged with its kind only (`debug`
-  for signature, body, in progress and shutting down; `warn` for key, deduper and
-  handler) and passed once to the optional `ReceiverBuilder::on_rejected` hook (a panic in
+  the router. Every POST it answers with an error (axum's 413 for a body over the limit
+  and a panic outside the handler included, as in acquiring; #156) is logged with its
+  kind only (`debug` for signature, body, in progress and shutting down; `warn` for key,
+  deduper and handler) and passed once to the optional `ReceiverBuilder::on_rejected` hook (a panic in
   it is caught with `catch_unwind` and logged; the answer stays as it was). Each POST runs `handle` in `tokio::spawn`: when the bank hangs up after
   5 s, axum drops the request future, and a handler dropped after the claim would
   leave its claim until the lease runs out. A panicking handler answers 500 and the
@@ -1099,7 +1191,12 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   most 10,000 addresses (the oldest last failure forgotten, scanning at most 16), IPv6
   by /64, `X-Forwarded-For` only from a trusted peer and then its right-most untrusted
   hop (one it cannot read counts as `unknown@<proxy>`); an attempt is a guard that
-  counts as not failed when dropped, so a cancelled request holds no place. The account
+  counts as not failed when dropped, so a request cancelled before the bank is asked
+  holds no place. The account check's bank call runs on a spawned task that holds the
+  token's turn and the attempt: a server drops the request's future when its client
+  goes away, and the answer (kept, the token's wait, the pause, a refusal counted as a
+  failed credential) must count as if the client had stayed (#223, as go-monobank-sdk
+  #365); a request gone before the call starts none and takes no turn. The account
   check calls `GET /personal/client-info` through the check client's transport without
   its rate limiter (core's `Transport::without_rate_limiter`: the relay's own limit is
   enough, and the app's budget and queue are not touched; maintainer, 2026-12-23) with
@@ -1352,7 +1449,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   it takes for proxies or VPS, so there the receiver's key fetch fails and webhooks
   get 503; no webhook for `expired` (the `invoice/create` portal page now names two
   cases that send one), and after the 2026-11-25 key change the bank's
-  repeated deliveries were signed with the new key.
+  repeated deliveries were signed with the new key. monobank's support said on
+  2026-12-23 that the key has changed once so far, recently, and advised planning for
+  it (the answer did not name the API; so `refresh_after_failure` stays).
   Test mode (`plans/acquiring-test-mode.md`, #105): `Client::builder(token).mode(Mode::Test)`
   declares that the token is a test token (from api.monobank.ua); `client.mode()` reads it
   back, `Mode::Production` is the default. The SDK cannot see the difference (nothing in
@@ -1550,6 +1649,13 @@ runs `cargo test --doc` and `cargo doc` with the defaults, with no features, wit
 feature alone, with the defaults plus each feature, and with all features (the one set that
 compiles the examples needing two optional features, such as `acquiring` and `axum`); it
 reads the features from the manifest, so a new one is covered.
+
+`monobank-laravel` has the same rule (#191): its events, routes, receivers and
+`CacheDeduper` exist only with their API's feature, so the crate docs, the `webhook`
+module docs and the docs of items every build has (the config fields, the path
+constants) name them in code font; an item behind a feature links freely to items of the
+same feature. The `laravel-features` CI job runs the same script on it
+(`facade-features.py monobank-laravel`).
 
 ### Languages
 

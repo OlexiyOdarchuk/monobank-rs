@@ -361,8 +361,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let url = format!("{address}{path}");
             let account = AccountId::from(jar.id.clone());
             let app = webhook::router(&path, Arc::clone(&orders), account, jar.currency_code)?;
-            // Listening before the webhook is set: the bank sends a GET to the address
-            // first and sets it only if the answer is 200.
+            // Listening before the webhook is set: the spec describes a GET to the
+            // address first (monobank's support said on 2026-12-23 that none is sent),
+            // and events may start right after.
             let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
             let server = tokio::spawn(async move { axum::serve(listener, app).await });
             client.set_webhook(&url).await?;

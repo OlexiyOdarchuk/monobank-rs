@@ -17,12 +17,15 @@ rustls = ["monobank-core/rustls"]
 native-tls = ["monobank-core/native-tls"]
 # `configure_reqwest_0_13` on the client builders: adjust the reqwest 0.13 client.
 reqwest-0_13 = ["monobank-core/reqwest-0_13"]
+# `PublicKey` converts to and from `k256::PublicKey` (k256 0.14). A later k256 gets a
+# feature of its own.
+k256-0_14 = []
 # `Receiver::into_router`, `Receiver::relay_api_router` (axum's `tokio` feature, for the
 # client address in `ConnectInfo`) and `impl IntoResponse for WebhookError`.
 axum = ["dep:axum", "axum/tokio", "monobank-core/axum", "tokio/rt"]
 
 [dependencies]
-monobank-core = { workspace = true }
+monobank-core = { workspace = true, features = ["tokio"] }
 monobank-types = { workspace = true, features = ["serde", "std"] }
 serde = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std", "raw_value"] }
@@ -31,7 +34,7 @@ bytes = { workspace = true }
 getrandom = { workspace = true }
 subtle = { workspace = true }
 jiff = { workspace = true, features = ["std", "serde"] }
-thiserror = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
 base64 = { workspace = true }
 k256 = { workspace = true }
 futures-util = { workspace = true }

@@ -1,14 +1,15 @@
 //! The one error type of the SDK.
 
-use std::borrow::Cow;
-use std::fmt;
-use std::time::Duration;
+use alloc::borrow::{Cow, ToOwned};
+use alloc::boxed::Box;
+use alloc::string::{String, ToString};
+use core::fmt;
+use core::time::Duration;
 
-use http::header::{CONTENT_TYPE, HeaderMap};
-use http::{Method, StatusCode};
-
+use crate::call::Answer;
 use crate::retry::retry_after;
 use crate::transport_error::TransportError;
+use crate::wire::{Headers, Method, StatusCode};
 
 /// How much of a response body an error keeps. Enough for any error message the
 /// banks send, and a bound on what an error drags around (and what may end up in a
@@ -26,8 +27,8 @@ pub(crate) const MAX_ERROR_READ: usize = 64 * 1024;
 /// which ends up in logs.
 const MAX_MESSAGE_CHARS: usize = 512;
 
-/// `std::result::Result` with this crate's [`Error`].
-pub type Result<T> = std::result::Result<T, Error>;
+/// `core::result::Result` with this crate's [`Error`].
+pub type Result<T> = core::result::Result<T, Error>;
 
 /// Everything that can go wrong in a call to a monobank API.
 ///
@@ -132,14 +133,14 @@ pub enum Error {
     /// later is safe. The SDK's [`IntervalLimiter`](crate::IntervalLimiter) never
     /// returns it; your own limiter puts its error inside.
     #[error("the client-side rate limiter failed")]
-    RateLimiter(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+    RateLimiter(#[source] Box<dyn core::error::Error + Send + Sync + 'static>),
 
     /// A webhook [`Deduper`](crate::webhook::Deduper) could not claim, confirm or
     /// release a webhook (its store is unreachable, say). The SDK's
     /// [`MemoryDeduper`](crate::webhook::MemoryDeduper) never returns it; your own
     /// deduper puts its error inside.
     #[error("the webhook deduper failed")]
-    Deduper(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+    Deduper(#[source] Box<dyn core::error::Error + Send + Sync + 'static>),
 
     /// A paginator cannot be sure it got all the data: a whole answer's worth of rows
     /// (or more) share the smallest step it can move by (one second of a statement),
@@ -166,6 +167,7 @@ impl Error {
     }
 
     /// Wraps an error of reqwest, removing its URL (see [`TransportError`]).
+    #[cfg(feature = "tokio")]
     pub(crate) fn transport(error: reqwest::Error) -> Self {
         Self::Transport(TransportError::from_reqwest(error))
     }
@@ -250,14 +252,14 @@ impl DecodeError {
     pub fn new(
         method: Method,
         route: &'static str,
-        status: StatusCode,
+        status: impl Into<StatusCode>,
         source: serde_json::Error,
         body: &[u8],
     ) -> Self {
         Self(Box::new(DecodeErrorInner {
             method,
             route,
-            status,
+            status: status.into(),
             source,
             body: truncated_text(body),
         }))
@@ -352,7 +354,7 @@ impl fmt::Debug for DecodeError {
     }
 }
 
-impl std::error::Error for DecodeError {}
+impl core::error::Error for DecodeError {}
 
 /// The answer to a call is larger than the limit the SDK reads, so it stopped reading
 /// and discarded the rest (HTTP/1.1 closes the connection, HTTP/2 resets the stream).
@@ -376,12 +378,10 @@ struct ResponseTooLargeInner {
 }
 
 impl ResponseTooLarge {
-    pub(crate) fn new(
-        method: Method,
-        route: &'static str,
-        status: StatusCode,
-        limit: usize,
-    ) -> Self {
+    /// An answer to `method route` with `status` that went past `limit` bytes.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn new(method: Method, route: &'static str, status: StatusCode, limit: usize) -> Self {
         Self(Box::new(ResponseTooLargeInner {
             method,
             route,
@@ -439,7 +439,7 @@ impl fmt::Debug for ResponseTooLarge {
     }
 }
 
-impl std::error::Error for ResponseTooLarge {}
+impl core::error::Error for ResponseTooLarge {}
 
 /// The bank answered with a status the call does not expect.
 ///
@@ -493,17 +493,18 @@ struct ApiErrorInner {
 
 impl ApiError {
     /// Reads an error answer to `method route`; `path` is the route filled in, without
-    /// the query string.
+    /// the query string. `now` reads a `Retry-After` given as a date; without it only
+    /// one in seconds counts.
     #[doc(hidden)]
     #[must_use]
-    pub fn from_response(
+    pub fn from_answer(
         method: Method,
         route: &'static str,
         path: &str,
-        status: StatusCode,
-        headers: &HeaderMap,
-        body: &[u8],
+        answer: &Answer<'_>,
+        now: Option<jiff::Timestamp>,
     ) -> Self {
+        let (status, headers, body) = (answer.status(), answer.headers(), answer.body());
         let html = is_html(headers, body);
         let edge_block = status == StatusCode::FORBIDDEN && is_edge_page(headers, body);
         let parsed = if html {
@@ -512,8 +513,7 @@ impl ApiError {
             ParsedBody::parse(body)
         };
         let trace_id = headers
-            .get("trace-id")
-            .and_then(|v| v.to_str().ok())
+            .get_str("trace-id")
             .filter(|v| !v.is_empty())
             .map(str::to_owned);
         Self(Box::new(ApiErrorInner {
@@ -524,11 +524,30 @@ impl ApiError {
             description: parsed.description,
             code: parsed.code,
             trace_id,
-            retry_after: retry_after(headers),
+            retry_after: retry_after(headers, now),
             body: truncated_text(body),
             html,
             edge_block,
         }))
+    }
+
+    /// [`from_answer`](Self::from_answer) for the async front-end and the API crates'
+    /// own requests: the `http` crate's status and headers, and the clock of this
+    /// machine.
+    #[doc(hidden)]
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn from_response(
+        method: Method,
+        route: &'static str,
+        path: &str,
+        status: impl Into<StatusCode>,
+        headers: &http::HeaderMap,
+        body: &[u8],
+    ) -> Self {
+        let headers = Headers::from(headers);
+        let answer = Answer::new(status.into(), &headers, body);
+        Self::from_answer(method, route, path, &answer, Some(jiff::Timestamp::now()))
     }
 
     /// The HTTP status of the answer.
@@ -748,7 +767,7 @@ impl fmt::Debug for ApiError {
     }
 }
 
-impl std::error::Error for ApiError {}
+impl core::error::Error for ApiError {}
 
 /// The fields of the banks' error bodies, whichever format was used.
 #[derive(Default)]
@@ -811,20 +830,18 @@ fn code_text(value: &serde_json::Value) -> Option<String> {
     }
 }
 
-fn is_html(headers: &HeaderMap, body: &[u8]) -> bool {
+fn is_html(headers: &Headers, body: &[u8]) -> bool {
     let by_type = headers
-        .get(CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
+        .get_str("content-type")
         .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("text/html"));
     by_type || body.trim_ascii_start().starts_with(b"<")
 }
 
 /// A page rather than an answer of the API: an HTML type, with any parameters, or a
 /// body that is neither blank nor JSON (the bank's API answers JSON or nothing).
-fn is_edge_page(headers: &HeaderMap, body: &[u8]) -> bool {
+fn is_edge_page(headers: &Headers, body: &[u8]) -> bool {
     let html_type = headers
-        .get(CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
+        .get_str("content-type")
         .and_then(|v| v.split(';').next())
         .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/html"));
     html_type
@@ -836,7 +853,7 @@ fn is_edge_page(headers: &HeaderMap, body: &[u8]) -> bool {
 /// boundary, invalid UTF-8 replaced.
 pub(crate) fn truncated_text(body: &[u8]) -> String {
     let head = body.get(..MAX_ERROR_BODY).unwrap_or(body);
-    match std::str::from_utf8(head) {
+    match core::str::from_utf8(head) {
         Ok(s) => s.to_owned(),
         // The cut went through a multi-byte character: drop its first bytes.
         Err(e) if e.error_len().is_none() => {
@@ -946,7 +963,7 @@ pub enum SignatureError {
 
 #[cfg(test)]
 mod tests {
-    use http::header::HeaderValue;
+    use http::header::{HeaderMap, HeaderValue};
 
     use super::*;
 

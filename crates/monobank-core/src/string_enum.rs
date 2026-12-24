@@ -51,7 +51,7 @@ macro_rules! string_enum {
             )*
             /// A value this version of the SDK does not know yet, exactly as the bank
             /// sent it.
-            Unknown(::std::string::String),
+            Unknown($crate::__private::String),
         }
 
         impl $name {
@@ -65,23 +65,23 @@ macro_rules! string_enum {
             }
         }
 
-        impl ::std::fmt::Display for $name {
-            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        impl ::core::fmt::Display for $name {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 f.write_str(self.as_str())
             }
         }
 
-        impl ::std::convert::From<&str> for $name {
+        impl ::core::convert::From<&str> for $name {
             fn from(value: &str) -> Self {
                 match value {
                     $($wire => Self::$variant,)*
-                    other => Self::Unknown(::std::borrow::ToOwned::to_owned(other)),
+                    other => Self::Unknown($crate::__private::ToOwned::to_owned(other)),
                 }
             }
         }
 
-        impl ::std::convert::From<::std::string::String> for $name {
-            fn from(value: ::std::string::String) -> Self {
+        impl ::core::convert::From<$crate::__private::String> for $name {
+            fn from(value: $crate::__private::String) -> Self {
                 match value.as_str() {
                     $($wire => Self::$variant,)*
                     _ => Self::Unknown(value),
@@ -89,11 +89,11 @@ macro_rules! string_enum {
             }
         }
 
-        impl ::std::str::FromStr for $name {
-            type Err = ::std::convert::Infallible;
+        impl ::core::str::FromStr for $name {
+            type Err = ::core::convert::Infallible;
 
-            fn from_str(value: &str) -> ::std::result::Result<Self, Self::Err> {
-                ::std::result::Result::Ok(Self::from(value))
+            fn from_str(value: &str) -> ::core::result::Result<Self, Self::Err> {
+                ::core::result::Result::Ok(Self::from(value))
             }
         }
 
@@ -101,7 +101,7 @@ macro_rules! string_enum {
             fn serialize<S: $crate::__private::serde::Serializer>(
                 &self,
                 serializer: S,
-            ) -> ::std::result::Result<S::Ok, S::Error> {
+            ) -> ::core::result::Result<S::Ok, S::Error> {
                 serializer.serialize_str(self.as_str())
             }
         }
@@ -109,20 +109,20 @@ macro_rules! string_enum {
         impl<'de> $crate::__private::serde::Deserialize<'de> for $name {
             fn deserialize<D: $crate::__private::serde::Deserializer<'de>>(
                 deserializer: D,
-            ) -> ::std::result::Result<Self, D::Error> {
+            ) -> ::core::result::Result<Self, D::Error> {
                 // The report code learns that this is an enum, and of a value kept as
                 // `Unknown` (a thread-local flag; nothing happens unless the SDK is
                 // watching the decode).
-                $crate::report::__note_enum();
+                $crate::__private::note_enum();
                 let value = Self::from(
-                    <::std::string::String as $crate::__private::serde::Deserialize>::deserialize(
+                    <$crate::__private::String as $crate::__private::serde::Deserialize>::deserialize(
                         deserializer,
                     )?,
                 );
                 if let Self::Unknown(unknown) = &value {
-                    $crate::report::__note_unknown(unknown);
+                    $crate::__private::note_unknown(unknown);
                 }
-                ::std::result::Result::Ok(value)
+                ::core::result::Result::Ok(value)
             }
         }
     };

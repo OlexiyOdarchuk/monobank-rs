@@ -189,8 +189,9 @@ the old path for about 11 minutes, since the bank redelivers after 60 and 600 se
 
 `Client::set_webhook(url)` sets the webhook:
 
-- The server must already be running: before it saves the address, the bank sends it a
-  `GET` and expects `200`.
+- The server must already be running, since events may start right after the call. The
+  spec describes a `GET` to the address before it is saved; monobank's support said on
+  2026-12-23 that none is sent. Answering a `GET` with `200` does no harm.
 - A token has one webhook address, and a new call replaces the old one.
 - The address is `https`, with no trailing slash: the router answers
   `/webhooks/monobank/personal/<secret>`, not the same path with `/` at the end.
@@ -206,8 +207,8 @@ jar's statement:
 <Example example="monobank/jar_payments#poll" />
 
 - The jar's id from `client_info()` works as the account of a statement.
-- The bank allows one statement call a minute per account, so a confirmation can take up
-  to a minute. The client's rate limiter keeps the pace.
+- The spec allows one statement call a minute (per token, says monobank's support), so a
+  confirmation can take up to a minute. The client's rate limiter keeps the pace.
 - After the order's deadline the program reads the statement once more, so a top-up made in
   the last minute is not missed, and prints that the order stayed unpaid.
 - Each call returns everything from the start of the window, so the same rows come again.

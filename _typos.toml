@@ -8,9 +8,10 @@
 
 [default]
 extend-ignore-re = [
-    # Base64 that is not a word: a line of a PEM body (64 characters) in the key tests of
-    # monobank-corporate, and the page token Open Banking's spec gives as an example.
-    "(?m)^[A-Za-z0-9+/]{64}$",
+    # Base64 that is not a word: a line of a PEM body (64 characters or more: the keys
+    # wrapped at 76 and on one line) in the key tests, and the page token Open Banking's
+    # spec gives as an example.
+    "(?m)^[A-Za-z0-9+/]{64,}={0,2}$",
     "Fo-TMxv[-+\\w]*",
     # A commit of the font sources: a hash that starts with digits is not read as hex.
     "commit `[0-9a-f]{7,40}`",

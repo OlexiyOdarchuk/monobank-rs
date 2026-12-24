@@ -25,9 +25,9 @@
 //!
 //! | Feature | Function | Route | Event |
 //! |---|---|---|---|
-//! | `personal` | `personal_routes` | `GET` and `POST` `/webhooks/monobank/personal/<secret>` | [`PersonalWebhook`](crate::PersonalWebhook) |
-//! | `acquiring` | `acquiring_routes` | `POST` `/webhooks/monobank/acquiring/<secret>` | [`AcquiringWebhook`](crate::AcquiringWebhook) |
-//! | `installment` | `installment_routes` | `POST` [`INSTALLMENT_PATH`] | [`InstallmentCallback`](crate::InstallmentCallback) |
+//! | `personal` | `personal_routes` | `GET` and `POST` `/webhooks/monobank/personal/<secret>` | `PersonalWebhook` |
+//! | `acquiring` | `acquiring_routes` | `POST` `/webhooks/monobank/acquiring/<secret>` | `AcquiringWebhook` |
+//! | `installment` | `installment_routes` | `POST` [`INSTALLMENT_PATH`] | `InstallmentCallback` |
 //! | `business` | `business_routes` | `POST` `/webhooks/monobank/business` | `BusinessWebhook` |
 //!
 //! [`routes`] (re-exported as `monobank_laravel::webhooks`) mounts the routes of every
@@ -44,8 +44,8 @@
 //! openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
 //! ```
 //!
-//! and give the bank the full address: [`personal_path`] for `set_webhook`,
-//! [`acquiring_path`] for each invoice's `webHookUrl`. Both return the path as a
+//! and give the bank the full address: `personal_path` for `set_webhook`,
+//! `acquiring_path` for each invoice's `webHookUrl`. Both return the path as a
 //! [`monobank::Secret`], so `Debug` does not show it. A request with another last
 //! segment gets 404, the same answer for every wrong segment. The app does not start when a route is
 //! mounted and its variable is missing or not of that form, and the message names the
@@ -97,7 +97,7 @@
 //!
 //! The routes limit the body to 1 MiB ([`body_limit`]), so Laravel stops reading it
 //! there, before the signature is checked, whatever the app's global limit. Each handler
-//! takes the body as sent ([`RawDelivery`]: Laravel does not parse it, whatever its
+//! takes the body as sent (`RawDelivery`: Laravel does not parse it, whatever its
 //! `Content-Type`), gives it with the headers to the API's receiver (signature, size,
 //! parsing, deduplication) and, for a new event, dispatches the event
 //! to the app's listeners. The work runs in a task of its own
@@ -129,6 +129,10 @@
 //! on a receiver of your own to see it. A listener's error is your app's own and is
 //! reported with its text.
 //!
+//! A failing cache store also gets a warning of its own from the deduper: the operation
+//! (`claim`, `confirm` or `release`), the store's name and the class of the error, such
+//! as `std::io::error::Error (ConnectionRefused)`, never its text.
+//!
 //! The SDK writes a warning of its own when it fetches the bank's key and fails, with the
 //! error of the request: the call, the status and the bank's description, without the
 //! query string.
@@ -149,22 +153,24 @@
 //! The app does not start when a route is mounted (at any path, more than one, or with
 //! parameters) but its receiver cannot be built or its event has no listener: the
 //! bank's deliveries would be confirmed and lost. The receivers are registered whenever
-//! their feature is on; acquiring's and installment's take the client from the
-//! container, so an app's own client in `with_services` serves the routes too. When
-//! there is no client either, the error names the variables.
+//! their feature is on and take their client from the container, so an app's own client
+//! in `with_services` serves the routes too: acquiring's and installment's API client,
+//! and the personal receiver's `monobank::personal::PublicClient`, which fetches the
+//! bank's key (a proxy, another base URL). When there is no client either, the error
+//! names the variables.
 //!
 //! # Redeliveries
 //!
 //! When the default cache store is shared (any but `memory` and `discard`), the provider's
 //! receivers remember processed events in it for a day with a
-//! [`CacheDeduper`](crate::CacheDeduper): every instance of the app, and the app after a
+//! `CacheDeduper`: every instance of the app, and the app after a
 //! deploy, answers a repeat 200 without running the listeners. A store that cannot be
 //! reached answers 503, and the bank delivers again. Otherwise they use
 //! [`MemoryDeduper`](monobank::webhook::MemoryDeduper), per process and lost on restart.
 //! A receiver of the app's own takes a deduper with `Receiver::builder(..).deduper(..)`;
 //! register it in `with_services` (installment's is
 //! `monobank::installment::webhook::Receiver`, also exported as
-//! [`InstallmentReceiver`](crate::InstallmentReceiver)).
+//! `InstallmentReceiver`).
 //!
 //! ## A deploy
 //!
@@ -211,15 +217,15 @@ use laravel::routing::Router;
 #[cfg(any(feature = "personal", feature = "acquiring"))]
 use monobank::Secret;
 
-/// The path of the personal webhook route without its last segment: [`personal_routes`]
+/// The path of the personal webhook route without its last segment: `personal_routes`
 /// mounts `GET` and `POST` `/webhooks/monobank/personal/<secret>`, with the secret from
-/// `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`. [`personal_path`] gives the full path.
+/// `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`. `personal_path` gives the full path.
 pub const PERSONAL_PATH_PREFIX: &str = "/webhooks/monobank/personal";
-/// The path of the acquiring webhook route without its last segment: [`acquiring_routes`]
+/// The path of the acquiring webhook route without its last segment: `acquiring_routes`
 /// mounts `POST` `/webhooks/monobank/acquiring/<secret>`, with the secret from
-/// `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`. [`acquiring_path`] gives the full path.
+/// `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`. `acquiring_path` gives the full path.
 pub const ACQUIRING_PATH_PREFIX: &str = "/webhooks/monobank/acquiring";
-/// Where [`installment_routes`] mounts the installment callback. It has no secret
+/// Where `installment_routes` mounts the installment callback. It has no secret
 /// segment: the bank signs the callback with the store's own secret.
 pub const INSTALLMENT_PATH: &str = "/webhooks/monobank/installment";
 
@@ -265,7 +271,7 @@ pub fn personal_path(secret: &Secret) -> Secret {
 /// The full path of the acquiring webhook route, `/webhooks/monobank/acquiring/<secret>`.
 /// Give the app's URL with it as `webHookUrl` of each invoice:
 /// `InvoiceRequest::webhook_url(laravel::url::to(webhook::acquiring_path(secret).expose_secret()))`,
-/// with the secret read as in [`personal_path`]. The path holds the secret, so it is a
+/// with the secret read as in `personal_path`. The path holds the secret, so it is a
 /// [`Secret`]: `Debug` shows `***`. The invoice request's `Debug` shows only the URL's
 /// origin.
 #[cfg(feature = "acquiring")]
@@ -315,9 +321,10 @@ pub fn routes(route: &mut Router) {
 
 /// Mounts `GET` and `POST` `/webhooks/monobank/personal/<secret>`, with the secret from
 /// `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET` ([`personal_path`]). Set the webhook to this
-/// URL with `monobank::personal::Client::set_webhook`; the bank sends the `GET` first
-/// and sets the webhook only when it gets 200. Another last segment gets 404, the same
-/// answer for every wrong segment.
+/// URL with `monobank::personal::Client::set_webhook`. The `GET` answers 200 because the
+/// spec describes one before the bank saves the address (monobank's support said on
+/// 2026-12-23 that none is sent). Another last segment gets 404, the same answer for
+/// every wrong segment.
 #[cfg(feature = "personal")]
 pub fn personal_routes(route: &mut Router) {
     route
@@ -525,8 +532,9 @@ pub(crate) async fn acquiring_at_secret_path(
     acquiring(receiver, delivery).await
 }
 
-/// `GET` on the personal webhook: 200, the answer the bank needs before it accepts the
-/// URL.
+/// `GET` on the personal webhook: 200. The spec describes a `GET` to the URL before the
+/// bank accepts it; monobank's support said on 2026-12-23 that none is sent, and the
+/// answer does no harm.
 #[cfg(feature = "personal")]
 pub async fn personal_check() -> StatusCode {
     StatusCode::OK

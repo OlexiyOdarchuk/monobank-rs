@@ -229,6 +229,89 @@ fn reads_the_key_from_pem() {
     }
 }
 
+/// [`RFC_SEC1`] and [`RFC_PKCS8`] wrapped at 76 characters (as Java's MIME encoder
+/// writes) and on one line, made with coreutils' `base64 -w 76` and `base64 -w 0` of
+/// the same bytes.
+const RFC_SEC1_76: &str = "-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEIMmvqdhFunUWa1whV2ex1pNOUMPbNuibEnuKYisSD2choAoGCCqGSM49AwEHoUQDQgAE
+YP7UuiVanTHJYet0xjVtaMBJuJI7Yfps5mliLmDyn7Z5A/4QCLi8maQa6elWKLxk8vGyDC1+n1F3
+o8KU1EYimQ==
+-----END EC PRIVATE KEY-----
+";
+const RFC_SEC1_ONE_LINE: &str = "-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEIMmvqdhFunUWa1whV2ex1pNOUMPbNuibEnuKYisSD2choAoGCCqGSM49AwEHoUQDQgAEYP7UuiVanTHJYet0xjVtaMBJuJI7Yfps5mliLmDyn7Z5A/4QCLi8maQa6elWKLxk8vGyDC1+n1F3o8KU1EYimQ==
+-----END EC PRIVATE KEY-----
+";
+const RFC_PKCS8_76: &str = "-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgya+p2EW6dRZrXCFXZ7HWk05Qw9s2
+6JsSe4piKxIPZyGhRANCAARg/tS6JVqdMclh63TGNW1owEm4kjth+mzmaWIuYPKftnkD/hAIuLyZ
+pBrp6VYovGTy8bIMLX6fUXejwpTURiKZ
+-----END PRIVATE KEY-----
+";
+const RFC_PKCS8_ONE_LINE: &str = "-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgya+p2EW6dRZrXCFXZ7HWk05Qw9s26JsSe4piKxIPZyGhRANCAARg/tS6JVqdMclh63TGNW1owEm4kjth+mzmaWIuYPKftnkD/hAIuLyZpBrp6VYovGTy8bIMLX6fUXejwpTURiKZ
+-----END PRIVATE KEY-----
+";
+
+#[test]
+fn a_key_wrapped_at_76_or_on_one_line_is_the_same_key() {
+    let want = rfc_key().sign_order(REQUEST_ID, ORDER).unwrap();
+    for (name, pem) in [
+        ("SEC1, 76", RFC_SEC1_76.to_owned()),
+        ("SEC1, one line", RFC_SEC1_ONE_LINE.to_owned()),
+        ("SEC1, 76, CRLF", RFC_SEC1_76.replace('\n', "\r\n")),
+        ("PKCS#8, 76", RFC_PKCS8_76.to_owned()),
+        ("PKCS#8, one line", RFC_PKCS8_ONE_LINE.to_owned()),
+        (
+            "SEC1, 76, after EC PARAMETERS",
+            format!("{EC_PARAMETERS}{RFC_SEC1_76}"),
+        ),
+    ] {
+        let key = MonopaySigningKey::from_pem(&pem).unwrap_or_else(|e| panic!("{name}: {e}"));
+        // RFC 6979: the same key gives the same signature.
+        assert_eq!(key.sign_order(REQUEST_ID, ORDER).unwrap(), want, "{name}");
+    }
+}
+
+#[test]
+fn a_broken_body_is_refused_whatever_the_wrapping() {
+    let edit = |pem: &str, from: &str, to: &str| {
+        assert!(pem.contains(from), "{from:?} is not in the key");
+        pem.replacen(from, to, 1)
+    };
+    // The first line is 76 characters, the rest are 64.
+    let body = RFC_SEC1_ONE_LINE.lines().nth(1).unwrap();
+    let (first, rest) = body.split_at(76);
+    let rest: Vec<&str> = (0..rest.len())
+        .step_by(64)
+        .map(|i| &rest[i..rest.len().min(i + 64)])
+        .collect();
+    let two_widths = format!(
+        "-----BEGIN EC PRIVATE KEY-----\n{first}\n{}\n-----END EC PRIVATE KEY-----\n",
+        rest.join("\n")
+    );
+    for (name, pem) in [
+        // A character outside base64.
+        ("76, bad character", edit(RFC_SEC1_76, "MHc", "MH!")),
+        (
+            "one line, bad character",
+            edit(RFC_SEC1_ONE_LINE, "MHc", "MH!"),
+        ),
+        // Cut short: the DER inside is incomplete.
+        ("one line, cut", edit(RFC_SEC1_ONE_LINE, "o8KU1EYimQ==", "")),
+        ("lines of two widths", two_widths),
+        ("blank line", edit(RFC_SEC1_76, "\nYP7U", "\n\nYP7U")),
+    ] {
+        assert!(
+            matches!(
+                MonopaySigningKey::from_pem(&pem),
+                Err(MonopayKeyError::Malformed)
+            ),
+            "{name}"
+        );
+    }
+}
+
 /// openssl's two forms of a key with a passphrase.
 const ENCRYPTED_SEC1: &str = "-----BEGIN EC PRIVATE KEY-----
 Proc-Type: 4,ENCRYPTED

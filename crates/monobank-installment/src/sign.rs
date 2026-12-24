@@ -108,8 +108,7 @@ impl Authorizer for StoreAuth {
 
 #[cfg(test)]
 mod tests {
-    use http::Method;
-    use http::header::HeaderMap;
+    use monobank_core::{Headers as HeaderMap, Method};
 
     use super::*;
 
