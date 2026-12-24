@@ -1,0 +1,1 @@
+- Docs: guides for the personal webhook, a month's spending by category and payments from the card, with runnable examples.

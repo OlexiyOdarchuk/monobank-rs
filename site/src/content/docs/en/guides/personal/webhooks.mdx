@@ -1,0 +1,102 @@
+---
+title: "monobank webhooks in Rust: new transactions without polling"
+description: "Receive the monobank personal API webhook in Rust: the bank's signature, registering the address, redeliveries, deduplication and mounting in axum."
+sidebar:
+  order: 5.5
+  label: "Transaction webhooks"
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** learn about every new transaction within seconds instead of reading the
+statement every minute. The bank sends a `POST` to your address. You need a personal token
+and a public `https` address that reaches your server.
+
+The whole program is in the repository as
+[`examples/personal_webhook.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/personal_webhook.rs).
+It needs the `axum` feature:
+
+```sh
+export MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+MONO_TOKEN=... cargo run -p monobank --features axum --example personal_webhook -- \
+    https://hooks.example.com
+```
+
+:::caution
+A token has one webhook address. The program **replaces** the one it had.
+:::
+
+## 1. A secret path
+
+<Example example="monobank/personal_webhook#path" />
+
+The webhook's address needs a secret outsiders cannot guess, in the path and not in the
+query. To change it, serve the new path, register the new address and keep the old path for
+about 11 minutes: the bank redelivers after 60 and 600 seconds.
+
+## 2. The receiver
+
+<Example example="monobank/personal_webhook#receiver" />
+
+[`Receiver`](https://docs.rs/monobank-personal/latest/monobank_personal/webhook/struct.Receiver.html)
+checks the bank's signature (`X-Sign`) with the key of `GET /bank/sync`, reads the event and
+drops redeliveries. The personal API's spec (`v250818`) documents no signature: in a live
+check on 2026-12-16 every event was signed, so the receiver requires one. It is an
+observation, not a promise of the bank.
+
+`source(Source::Bank(..))` says where `register` writes the address.
+
+## 3. The handler
+
+<Example example="monobank/personal_webhook#handler" />
+
+An event the bank signed but the SDK cannot read arrives as `WebhookEvent::Unparsed`: keep
+the bytes and look at them. A failing handler answers 500 and the bank delivers the event
+again.
+
+## 4. The server
+
+<Example example="monobank/personal_webhook#serve" />
+
+`into_router` answers the bank's `GET`, checks every `POST` and runs the handler in a task of
+its own, so it finishes even if the bank has already hung up. Without the `axum` feature,
+give the headers and the body (the bytes as they came) to `Receiver::handle`: the
+[module docs](https://docs.rs/monobank-personal/latest/monobank_personal/webhook/) have
+examples.
+
+## 5. Registration
+
+<Example example="monobank/personal_webhook#register" />
+
+A 200 means the address is accepted (monobank's support said so on 2026-12-23), but
+developers have reported otherwise: compare `client_info().web_hook_url` with what you sent,
+keeping the limit of one call per 60 seconds in mind. `Client::delete_webhook` turns the
+webhook off.
+
+## Redeliveries
+
+- The bank waits **5 seconds** for a 200. Otherwise it delivers again after 60 and 600
+  seconds, and after the third failure it turns the webhook off (the spec). `register` turns
+  it on again.
+- The receiver remembers a processed event by account and transaction id: a repeat gets 200
+  and the handler does not run. By default this is a `MemoryDeduper` of 10 000 events.
+- While the first delivery is being processed, a repeat gets 503. The claim on an event lasts
+  30 seconds (`dedup_lease`, 1 to 59 s): keep it longer than your handler takes.
+- The process's memory is gone after a restart: then a redelivery is processed twice. Several
+  instances need a shared store: implement the `Deduper` trait and pass it to `deduper`.
+
+## What can go wrong
+
+| What you see | Cause | What to do |
+|---|---|---|
+| No events | The address was not saved, or the webhook was turned off after three failures | Check `web_hook_url`, call `register` |
+| `Signature` rejections | Somebody else posts to the address, or the bank changed its key | Process nothing; the receiver fetches a new key itself |
+| 503 answers | The bank's key is unavailable, or the event is being processed | The bank repeats |
+| An event about an unknown account | Shared cards can send events for accounts missing from `client_info` | The `accounts` filter of the builder |
+
+Comments, notes, tags and the settlement of a hold send no new events: read the
+[statement](/rust/en/guides/personal/statements/) for final amounts. One address for several
+programs: the [relay](/rust/en/guides/personal/webhook-relay/).
+
+The bank's page:
+[`POST /personal/webhook`](https://api.monobank.ua/docs/index.html#tag/Kliyentski-personalni-dani/paths/~1personal~1webhook/post).

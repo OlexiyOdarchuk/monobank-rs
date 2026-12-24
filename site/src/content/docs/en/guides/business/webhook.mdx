@@ -37,7 +37,8 @@ body, or one cut off, never reaches `issue`: answer with what `refuse_too_large`
 
 On actix-web (the `actix-web` feature instead of `axum`), the same receiver gives
 `Receiver::into_actix_resource(path, handler)`: an `actix_web::Resource` that answers POST
-only, with the same answers and limits:
+only, with the same answers and limits. The token address is served the same way by
+`TokenEndpoint::into_actix_resource(path)` (the `webhooks_actix` example has both):
 
 <Example example="monobank/webhooks_actix#business" />
 

@@ -51,7 +51,14 @@ Rules, whichever framework you use:
   `Receiver::into_router` is a ready `axum::Router`, with the `actix-web` feature
   `Receiver::into_actix_resource(path, handler)` a ready `actix_web::Resource` with the same
   answers (set the URL without a trailing slash; clone the receiver into the `HttpServer::new`
-  factory). The acquiring, installment and business receivers have both too. Run
+  factory). The acquiring, installment and business receivers have both too; the
+  business `TokenEndpoint` has only `into_router` so far, so on actix-web read the body
+  up to `MAX_TOKEN_REQUEST_BYTES`, call `TokenEndpoint::issue` and answer
+  `IssuedToken::body` or `TokenError::status` with `TokenError::body`
+  (`TokenEndpoint::refuse_too_large` and `refuse_incomplete_body` for a body not read
+  whole). A whole app on either framework (a client in the state, the
+  receiver, the relay's API, the relay stopped before the server on Ctrl+C):
+  `crates/monobank/examples/web_axum.rs` and `web_actix.rs`. Run
   the receiver in a task of its own, as its docs say. Read `cargo doc -p monobank --all-features`
   for the exact signatures. Other APIs (acquiring) and other frameworks: look for a `webhook`
   module before you write one, use only what you find there and do not invent an API; if there is
@@ -83,6 +90,21 @@ Rules, whichever framework you use:
   once; a new epoch, a seq gap or a `204` cursor above your `after` means catch up with
   a statement call, though either may also be events the key's scope no longer passes);
   `RelayApi::max_pull_bytes` caps the mailboxes' memory (at least `max_body_bytes`).
+  A puller checks each pulled event with `Receiver::handle(&headers, &body, handler)`, as a
+  webhook (no server needed); it stores the cursor only after the event is processed, keeps
+  a `204`'s cursor too, skips an event `handle` refuses with a 4xx and pulls it again after a
+  5xx. A gap or a `204` ahead is only a possible loss (scope skips look the same); a `400`
+  ("the cursor is ahead of the relay") means drop the stored cursor and catch up. The
+  relay key cannot read statements: the catch-up needs the account's token, one
+  `Client::statement` per followed account under its real id (past 500 rows,
+  `statement_stream`), starting a little before the newest event processed before the
+  answer that showed the gap, the start kept until it succeeds but clamped again to 31
+  days back when used (older events are lost then); the store drops the overlap by
+  `(account, id)`. The `relay_pull` example tests that step as one function, and its
+  client has an `IntervalLimiter`. The whole loop is
+  `crates/monobank/examples/relay_pull.rs`. A server that serves the relay's API lets a
+  request run more than 26 s (`axum::serve` has no timeout; actix-web's client request
+  timeout covers only reading the request's head).
   With the `axum` or `actix-web` feature, `ReceiverBuilder::on_rejected` sees every
   error `into_router` or `into_actix_resource` answers, the 413 for a body over the
   limit and a panic outside the handler included.
