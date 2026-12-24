@@ -29,9 +29,10 @@ impl Receiver {
     /// a short fixed text (503 for a delivery of an event another one is processing).
     ///
     /// Each POST runs in a task of its own (`tokio::spawn`, on the worker's runtime), so
-    /// the handler must be `Send` here too. A bank that hangs up does not stop it
-    /// (actix-web keeps such a request to the end anyway). A server that stops does: at
-    /// the shutdown timeout each worker's runtime is dropped with its tasks, and the claim
+    /// the handler must be `Send` here too. A bank that hangs up does not stop it:
+    /// actix-web keeps the request of a client that closes its side, and the task finishes
+    /// the delivery even when a request is dropped. A server that stops does: at the
+    /// shutdown timeout each worker's runtime is dropped with its tasks, and the claim
     /// stays until its lease runs out. If the handler panics, the answer is 500
     /// and the event is released, so the redelivery runs it again.
     ///

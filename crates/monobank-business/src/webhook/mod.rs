@@ -3,9 +3,10 @@
 //!
 //! The [corp-api protocol](https://corp-api.monobank.ua/docs/#tag/webhooks)
 //! and its HMAC example are the basis of this receiver. Live behaviour has
-//! not been confirmed. Your application supplies the token endpoint, keeps
-//! the current `access_token` and its expiry, and limits the request body
-//! before buffering it. The optional `axum` router applies the limit for you.
+//! not been confirmed. [`TokenEndpoint`] serves the token endpoint the bank asks for
+//! an `access_token` (or bring your own and give the receiver its tokens). Limit the
+//! request body before buffering it; the optional `axum` routers apply the limits for
+//! you.
 //!
 //! The handler gets a [`WebhookEvent`]: a [`Payment`](WebhookEvent::Payment), or
 //! [`Unparsed`](WebhookEvent::Unparsed) when the bank signed a body this SDK cannot
@@ -54,8 +55,13 @@ mod with_actix;
 
 #[cfg(test)]
 mod tests;
+mod token;
 pub(crate) mod unparsed;
 
+pub use token::{
+    IssuedToken, MAX_TOKEN_REQUEST_BYTES, MalformedTokenRequest, TOKEN_EXPIRES_IN,
+    TokenCredentials, TokenEndpoint, TokenEndpointBuilder, TokenError,
+};
 pub use unparsed::UnparsedEvent;
 
 monobank_core::id_type! {
@@ -589,7 +595,8 @@ impl Receiver {
     /// Use the registered `signingSecret` (more of them with
     /// [`add_signing_secret`](ReceiverBuilder::add_signing_secret)). On each delivery
     /// `active_tokens` returns all unexpired `access_token` values from your token
-    /// endpoint (`Option<Secret>`, `Vec<Secret>`, or a `Result` of either when the
+    /// endpoint ([`TokenEndpoint::active_tokens`] for the SDK's own;
+    /// `Option<Secret>`, `Vec<Secret>`, or a `Result` of either when the
     /// lookup can fail; see [`ActiveTokens`]). Accept each token for its full
     /// `expires_in` lifetime, even when another has been issued. A failed lookup or
     /// no token answers 503, so the bank delivers again. Keep this lookup local and

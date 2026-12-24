@@ -39,6 +39,7 @@ fn every_field_name_the_models_read_is_in_the_report_vocabulary() {
         crate::consent::Consent,
         crate::consent::StatusBody,
         crate::payment::Creditor,
+        crate::payment::PaymentCreditor,
         crate::payment::PaymentLinks,
         crate::payment::CreatedPayment,
         crate::payment::Payment,

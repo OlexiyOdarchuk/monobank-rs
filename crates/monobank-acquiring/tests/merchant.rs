@@ -273,6 +273,28 @@ async fn wallet_lists_and_deletes_cards() {
     );
 }
 
+/// The spec does not require `walletId` on `GET /api/merchant/wallet`: an empty one is
+/// left out of the query.
+#[tokio::test]
+async fn wallet_without_an_id_leaves_it_out() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "GET",
+        "/api/merchant/wallet",
+        200,
+        r#"{"wallet":[]}"#,
+    )
+    .await;
+
+    let cards = client.wallet(&WalletId::new("")).await.unwrap();
+
+    assert!(cards.is_empty());
+    let request = only_request(&server).await;
+    assert_call(&request, "GET", "/api/merchant/wallet");
+    assert!(query(&request).is_empty(), "{:?}", query(&request));
+}
+
 #[tokio::test]
 async fn delete_card_is_not_repeated_and_its_error_hides_the_token() {
     let (server, client) = setup_with(|b| {

@@ -1149,6 +1149,16 @@ mod router {
         )
     }
 
+    /// Only POST is served; the 405 names it in `Allow`, as the actix-web resource's does.
+    #[tokio::test]
+    async fn only_post_is_answered() {
+        let app = receiver().into_router(|_| async { Ok::<_, String>(()) });
+        let get = http::Request::get("/").body(Body::empty()).unwrap();
+        let answer = app.oneshot(get).await.unwrap();
+        assert_eq!(answer.status(), 405);
+        assert_eq!(answer.headers()["allow"], "POST");
+    }
+
     /// A signed delivery is 200 and reaches the handler once; a body signed with another
     /// key is 401, reported, and does not.
     #[tokio::test]
