@@ -5,8 +5,8 @@ use std::time::Duration;
 use futures_util::Stream;
 use jiff::Timestamp;
 use monobank_core::{
-    ApiRequest, Error, InvalidRequest, Result, Secret, TokenAuth, Transport, TransportBuilder,
-    ensure_secure_url,
+    ApiRequest, Error, InvalidRequest, Result, RetryClass, Secret, TokenAuth, Transport,
+    TransportBuilder, ensure_secure_url,
 };
 use serde::Serialize;
 use url::Url;
@@ -212,14 +212,16 @@ impl Client {
     ///
     /// `POST /personal/payment/status`.
     /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Platezhi-kliyenta/paths/~1personal~1payment~1status/post).
-    /// No automatic replay once sent. No limiter key or documented rate.
+    /// Retried after a temporary failure: it only reads, although it is a `POST`. No
+    /// limiter key or documented rate.
     ///
     /// # Errors
     ///
     /// [`Error::Api`] for an invalid request or an unknown or another client's id
     /// (400), disabled payments or unknown client (403), unsupported method (405),
     /// throttling (429) or an internal error (500).
-    /// [`Error::InvalidRequest`] for an invalid token header.
+    /// [`Error::InvalidRequest`] for an empty `id` (nothing is sent) or an invalid token
+    /// header.
     /// [`Error::Transport`], [`Error::Decode`] or [`Error::ResponseTooLarge`] if the
     /// reply is unavailable, malformed or over the limit.
     ///
@@ -231,7 +233,9 @@ impl Client {
     /// ```
     #[doc(alias = "/personal/payment/status")]
     pub async fn payment_status(&self, id: &PaymentId) -> Result<PaymentStatus> {
-        self.payment_by_id("/personal/payment/status", id).await
+        // A read: asking twice changes nothing.
+        self.payment_by_id("/personal/payment/status", id, RetryClass::Safe)
+            .await
     }
 
     /// Cancels a payment awaiting confirmation. The push remains in the app but
@@ -246,7 +250,8 @@ impl Client {
     /// [`Error::Api`] if the payment is unknown or no longer awaiting confirmation
     /// (400), payments are disabled or the client is unknown (403), the method is
     /// unsupported (405), or the bank reports throttling (429) or an internal error (500).
-    /// [`Error::InvalidRequest`] for an invalid token header. After [`Error::Transport`],
+    /// [`Error::InvalidRequest`] for an empty `id` (nothing is sent) or an invalid token
+    /// header. After [`Error::Transport`],
     /// [`Error::Decode`] or [`Error::ResponseTooLarge`], check [`Self::payment_status`].
     ///
     /// ```no_run
@@ -257,17 +262,28 @@ impl Client {
     /// ```
     #[doc(alias = "/personal/payment/cancel")]
     pub async fn cancel_payment(&self, id: &PaymentId) -> Result<PaymentStatus> {
-        self.payment_by_id("/personal/payment/cancel", id).await
+        self.payment_by_id("/personal/payment/cancel", id, RetryClass::Never)
+            .await
     }
 
-    async fn payment_by_id(&self, route: &'static str, id: &PaymentId) -> Result<PaymentStatus> {
+    async fn payment_by_id(
+        &self,
+        route: &'static str,
+        id: &PaymentId,
+        retry: RetryClass,
+    ) -> Result<PaymentStatus> {
+        if id.as_str().is_empty() {
+            return Err(invalid("paymentId is empty"));
+        }
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Body<'a> {
             payment_id: &'a PaymentId,
         }
 
-        let request = ApiRequest::post(route).json(&Body { payment_id: id })?;
+        let request = ApiRequest::post(route)
+            .json(&Body { payment_id: id })?
+            .retry(retry);
         Ok(self.transport.execute(request, &self.auth).await?.body)
     }
 
