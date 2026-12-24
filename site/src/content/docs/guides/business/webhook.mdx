@@ -37,7 +37,9 @@ import Example from '~/components/Example.astro';
 
 На actix-web (фіча `actix-web` замість `axum`) той самий приймач дає
 `Receiver::into_actix_resource(path, handler)`: `actix_web::Resource`, що відповідає лише
-на POST, з тими самими відповідями й лімітами:
+на POST, з тими самими відповідями й лімітами. Адресу токенів так само обслуговує
+`TokenEndpoint::into_actix_resource(path)` (обидва показано в прикладі
+`webhooks_actix`):
 
 <Example example="monobank/webhooks_actix#business" />
 
