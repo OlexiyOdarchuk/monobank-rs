@@ -39,7 +39,7 @@ mod vocab;
 
 #[cfg(feature = "__report-names")]
 #[doc(hidden)]
-pub use names::{__deserialize_models_in, __names_outside_vocabulary};
+pub use names::{__deserialize_models_in, __misread_by, __names_outside_vocabulary};
 #[doc(hidden)]
 pub use payload::Via;
 use payload::{Behaviour, Env, What};

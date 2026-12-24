@@ -12,10 +12,11 @@ use std::time::Duration;
 
 use monobank_acquiring::invoice::WalletStatus;
 use monobank_acquiring::invoice::{
-    CancelRequest, CancelStatus, CardData, CardNumberType, DeviceTokenData, DirectPaymentRequest,
-    DisplayType, FinalizeRequest, FinalizeStatus, FiscalCheckStatus, FiscalCheckType,
-    FiscalizationSource, InvoiceRequest, InvoiceStatus, PaymentMethod, PaymentStatus,
-    PaymentSystem, SyncCardData, SyncPaymentRequest, SyncPaymentSource,
+    CancelRequest, CancelStatus, CardData, CardNumberType, CreatedInvoice, DeviceTokenData,
+    DirectPaymentRequest, DisplayType, FinalizeRequest, FinalizeResult, FinalizeStatus,
+    FiscalCheckStatus, FiscalCheckType, FiscalizationSource, InvoiceRequest, InvoiceStatus,
+    PaymentMethod, PaymentStatus, PaymentSystem, SyncCardData, SyncPaymentRequest,
+    SyncPaymentSource,
 };
 use monobank_acquiring::order::{
     BasketItem, Discount, DiscountMode, DiscountType, FiscalItem, MerchantPaymInfo,
@@ -27,7 +28,10 @@ use monobank_acquiring::{
     RetryPolicy, SaveCardData, SplitReceiverId, WalletId, error_code,
 };
 use serde_json::json;
-use support::{assert_call, body, mount, nothing_sent, only_request, query, setup, setup_with};
+use support::{
+    assert_call, assert_reads_all, body, mount, nothing_sent, only_request, query, setup,
+    setup_with,
+};
 
 const STATUS: &str = r#"{
  "invoiceId": "p2_9ZgpZVsl3",
@@ -75,14 +79,9 @@ fn uah(minor: i64) -> Money {
 #[tokio::test]
 async fn create_invoice_sends_every_field_and_the_cms_headers() {
     let (server, client) = setup_with(|b| b.cms("WooCommerce", "8.9")).await;
-    mount(
-        &server,
-        "POST",
-        "/api/merchant/invoice/create",
-        200,
-        r#"{"invoiceId":"p2_9ZgpZVsl3","pageUrl":"https://pay.mbnk.biz/p2_9ZgpZVsl3","appUrl":"monobank://pay/p2_9ZgpZVsl3"}"#,
-    )
-    .await;
+    let answer = r#"{"invoiceId":"p2_9ZgpZVsl3","pageUrl":"https://pay.mbnk.biz/p2_9ZgpZVsl3","appUrl":"monobank://pay/p2_9ZgpZVsl3"}"#;
+    mount(&server, "POST", "/api/merchant/invoice/create", 200, answer).await;
+    assert_reads_all::<CreatedInvoice>(answer);
 
     let order = MerchantPaymInfo::new()
         .reference("84d0070ee4e44667b31371d8f8813947")
@@ -368,14 +367,16 @@ async fn zero_or_negative_amounts_are_refused_before_sending() {
 #[tokio::test]
 async fn finalize_invoice_sends_the_amount() {
     let (server, client) = setup().await;
+    let answer = r#"{"status":"success"}"#;
     mount(
         &server,
         "POST",
         "/api/merchant/invoice/finalize",
         200,
-        r#"{"status":"success"}"#,
+        answer,
     )
     .await;
+    assert_reads_all::<FinalizeResult>(answer);
 
     let result =
         client
@@ -1190,4 +1191,15 @@ async fn verification_is_refused_for_payments_by_card_data_and_by_token() {
         assert!(err.to_string().contains("paymentType"), "{err}");
     }
     assert!(nothing_sent(&server).await);
+}
+
+/// `tipsInfo` of the `ReDoc` spec v2410 (the portal no longer has it). The schema requires
+/// `employeeId` and gives it no example, so it takes the employee list's example id;
+/// `amount` is the schema's example.
+#[test]
+#[allow(deprecated)] // the deprecated tips are read while the bank may send them
+fn tips_info_reads_the_v2410_schema() {
+    assert_reads_all::<monobank_acquiring::invoice::TipsInfo>(
+        r#"{"employeeId":"3QFX7e7mZfo3R","amount":4200}"#,
+    );
 }

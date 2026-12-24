@@ -1,9 +1,10 @@
 //! Subscriptions, monopay keys, split receivers, T2P and POS refunds against a mock
 //! server. The tests named `..._decodes_the_spec_example` decode exactly the example of
 //! each answer in the portal's spec (`specs/acquiring-portal.json`, v2412), put together
-//! from the examples of its fields. The other bodies are the samples of
-//! go-monobank-sdk's tests, kept for the cases the spec has no example of (a failed
-//! card, a T2P answer with most fields missing, an empty 200).
+//! from the examples of its fields, and check that the model reads all of it
+//! (`assert_reads_all`; the rest of the answers are in `spec_examples.rs`). The other
+//! bodies are the samples of go-monobank-sdk's tests, kept for the cases the spec has no
+//! example of (a failed card, a T2P answer with most fields missing, an empty 200).
 
 #![allow(
     clippy::unwrap_used,
@@ -14,19 +15,27 @@ mod support;
 
 use jiff::Timestamp;
 use monobank_acquiring::invoice::WalletStatus;
-use monobank_acquiring::monopay::{MonopayKeyId, MonopayKeyImport};
-use monobank_acquiring::pos::{CancelRef, PosCancelRequest, PosLanguage, PosRefundStatus};
+use monobank_acquiring::monopay::{MonopayKey, MonopayKeyId, MonopayKeyImport};
+use monobank_acquiring::pos::{
+    CancelRef, PosCancelRequest, PosCancelResult, PosLanguage, PosRefund, PosRefundStatus,
+};
 use monobank_acquiring::split::SplitReceiverStatus;
 use monobank_acquiring::subscription::{
-    Interval, SubscriptionId, SubscriptionListQuery, SubscriptionPaymentStatus,
-    SubscriptionPaymentsQuery, SubscriptionRequest, SubscriptionStatus, SubscriptionWebhooks,
+    Interval, Subscription, SubscriptionId, SubscriptionList, SubscriptionListQuery,
+    SubscriptionPaymentStatus, SubscriptionPayments, SubscriptionPaymentsQuery,
+    SubscriptionRequest, SubscriptionStatus, SubscriptionWebhooks,
 };
-use monobank_acquiring::t2p::{ExternalPaymentId, T2pPaymentType, T2pStatus};
+use monobank_acquiring::t2p::{
+    ExternalPaymentId, T2pPayment, T2pPaymentType, T2pStatus, T2pTerminal,
+};
 use monobank_acquiring::{
     CardToken, Currency, Error, MaskedPan, Money, Rrn, SplitReceiverId, WalletId,
 };
 use serde_json::json;
-use support::{assert_call, body, mount, nothing_sent, only_request, query, setup};
+use support::{
+    assert_call, assert_reads_all, assert_reads_all_in, body, mount, nothing_sent, only_request,
+    query, setup,
+};
 
 fn at(text: &str) -> Timestamp {
     text.parse().unwrap()
@@ -542,19 +551,20 @@ async fn t2p_status_decodes_without_a_status() {
 
 #[tokio::test]
 async fn subscription_status_decodes_the_spec_example() {
+    const STATUS: &str = r#"{"subscriptionId":"s2_AbrCdXyZ13","status":"active","startDate":"2024-06-01T14:15:22Z",
+            "endDate":"2024-06-20T09:30:15Z","amount":4200,"ccy":980,"interval":"1m",
+            "nextChargeDate":"2024-07-01T14:15:22Z",
+            "cancellationDesc":"Скасовано за запитом користувача",
+            "summary":{"totalPaid":3,"totalFailed":1},
+            "walletData":{"cardToken":"67XZtXdR4NpKU3","walletId":"c1376a611e17b059aeaf96b73258da9c",
+                          "status":"created","failureDescription":"Недостатньо коштів на картці"}}"#;
     let (server, client) = setup().await;
     mount(
         &server,
         "GET",
         "/api/merchant/subscription/status",
         200,
-        r#"{"subscriptionId":"s2_AbrCdXyZ13","status":"active","startDate":"2024-06-01T14:15:22Z",
-            "endDate":"2024-06-20T09:30:15Z","amount":4200,"ccy":980,"interval":"1m",
-            "nextChargeDate":"2024-07-01T14:15:22Z",
-            "cancellationDesc":"Скасовано за запитом користувача",
-            "summary":{"totalPaid":3,"totalFailed":1},
-            "walletData":{"cardToken":"67XZtXdR4NpKU3","walletId":"c1376a611e17b059aeaf96b73258da9c",
-                          "status":"created","failureDescription":"Недостатньо коштів на картці"}}"#,
+        STATUS,
     )
     .await;
 
@@ -596,23 +606,18 @@ async fn subscription_status_decodes_the_spec_example() {
         wallet.failure_description.as_deref(),
         Some("Недостатньо коштів на картці")
     );
+    assert_reads_all::<Subscription>(STATUS);
 }
 
 #[tokio::test]
 async fn subscription_list_decodes_the_spec_example() {
-    let (server, client) = setup().await;
-    mount(
-        &server,
-        "GET",
-        "/api/merchant/subscription/list",
-        200,
-        r#"{"list":[{"subscriptionId":"s2_AbrCdXyZ13","amount":4200,"interval":"1m",
+    const LIST: &str = r#"{"list":[{"subscriptionId":"s2_AbrCdXyZ13","amount":4200,"interval":"1m",
             "startDate":"2024-06-01T14:15:22Z","created":"2024-05-30T12:10:05Z",
             "nextChargeDate":"2024-07-01T14:15:22Z","endDate":"2024-09-01T14:15:22Z",
             "status":"active"}],
-            "pagination":{"totalItems":5,"itemsPerPage":20,"currentPage":1,"totalPages":1}}"#,
-    )
-    .await;
+            "pagination":{"totalItems":5,"itemsPerPage":20,"currentPage":1,"totalPages":1}}"#;
+    let (server, client) = setup().await;
+    mount(&server, "GET", "/api/merchant/subscription/list", 200, LIST).await;
 
     let list = client
         .subscriptions(&SubscriptionListQuery::new(at("2024-05-01T00:00:00Z")))
@@ -652,18 +657,21 @@ async fn subscription_list_decodes_the_spec_example() {
         ),
         (5, 20, 1, 1)
     );
+    // The whole page, so a key dropped from `pagination` fails too.
+    assert_reads_all::<SubscriptionList>(LIST);
 }
 
 #[tokio::test]
 async fn subscription_payments_decode_the_spec_example() {
+    const PAYMENTS: &str = r#"{"payments":[{"amount":4200,"status":"success","chargedAt":"2024-06-01T14:15:22Z","ccy":980}],
+            "pagination":{"totalItems":10,"itemsPerPage":20,"currentPage":1,"totalPages":1}}"#;
     let (server, client) = setup().await;
     mount(
         &server,
         "GET",
         "/api/merchant/subscription/payments",
         200,
-        r#"{"payments":[{"amount":4200,"status":"success","chargedAt":"2024-06-01T14:15:22Z","ccy":980}],
-            "pagination":{"totalItems":10,"itemsPerPage":20,"currentPage":1,"totalPages":1}}"#,
+        PAYMENTS,
     )
     .await;
 
@@ -686,18 +694,21 @@ async fn subscription_payments_decode_the_spec_example() {
     );
     let page = payments.pagination.as_ref().unwrap();
     assert_eq!((page.total_items, page.total_pages), (10, 1));
+    assert_reads_all::<SubscriptionPayments>(PAYMENTS);
 }
 
 #[tokio::test]
 async fn monopay_key_list_and_import_decode_the_spec_examples() {
+    const KEYS: &str = r#"{"result":[{"keyId":"28F91hHGtzoSFJ","keyValue":"LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0K...",
+            "keyName":"my_key","expiresAt":"2026-02-02T15:04:05+03:00"}]}"#;
+    const IMPORTED: &str = r#"{"result":{"keyId":"28F91hHGtzoSFJ"}}"#;
     let (server, client) = setup().await;
     mount(
         &server,
         "GET",
         "/api/merchant/monopay/pubkey-list",
         200,
-        r#"{"result":[{"keyId":"28F91hHGtzoSFJ","keyValue":"LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0K...",
-            "keyName":"my_key","expiresAt":"2026-02-02T15:04:05+03:00"}]}"#,
+        KEYS,
     )
     .await;
     mount(
@@ -705,7 +716,7 @@ async fn monopay_key_list_and_import_decode_the_spec_examples() {
         "POST",
         "/api/merchant/monopay/pubkey-import",
         200,
-        r#"{"result":{"keyId":"28F91hHGtzoSFJ"}}"#,
+        IMPORTED,
     )
     .await;
 
@@ -729,18 +740,27 @@ async fn monopay_key_list_and_import_decode_the_spec_examples() {
     // The offset is kept in the instant: 15:04:05 in +03:00 is 12:04:05 UTC.
     assert_eq!(key.expires_at_timestamp(), Some(at("2026-02-02T12:04:05Z")));
     assert_eq!(id, MonopayKeyId::new("28F91hHGtzoSFJ"));
+    assert_reads_all_in::<MonopayKey>(KEYS, "result");
+    // The import answer is read by a type of the crate: `src/report_names_tests.rs`.
 }
 
 #[tokio::test]
 async fn t2p_terminals_and_status_decode_the_spec_examples() {
+    const TERMINALS: &str = r#"{"list":[{"code":"56f27a30b94c4e8db5c3912e7d6af8b1","name":"Cats n Cash inc.","terminal":"MT500001"},
+            {"code":"a4c7e0f19d2b487588e45c6fb2d31e9a","name":"Pobutovyi mahazyn","terminal":"MT000001"}]}"#;
+    const PAYMENT: &str = r#"{"bank":"АТ Універсал Банк","terminal":"MT507582","paymentType":"purchase","amount":3500,
+            "ccy":"UAH","status":"success","dataTime":"2026-04-21 23:01:54",
+            "internalPaymentId":"f2224275-ba0a-4f58-b6f7-bd00df63b01c",
+            "externalPaymentId":"18247112-4eac-4465-aa3c-c42c18f601eb","transactionId":"23417832268",
+            "maskedPan":"44179274******76","cardMask":"visa","approvalCode":"125261",
+            "rrn":"448571901425","responseCode":"1","errorMessage":null,"countryCard":"804"}"#;
     let (server, client) = setup().await;
     mount(
         &server,
         "GET",
         "/api/merchant/t2p/terminal/list",
         200,
-        r#"{"list":[{"code":"56f27a30b94c4e8db5c3912e7d6af8b1","name":"Cats n Cash inc.","terminal":"MT500001"},
-            {"code":"a4c7e0f19d2b487588e45c6fb2d31e9a","name":"Pobutovyi mahazyn","terminal":"MT000001"}]}"#,
+        TERMINALS,
     )
     .await;
     mount(
@@ -748,12 +768,7 @@ async fn t2p_terminals_and_status_decode_the_spec_examples() {
         "GET",
         "/api/merchant/t2p/terminal/payment/external/status",
         200,
-        r#"{"bank":"АТ Універсал Банк","terminal":"MT507582","paymentType":"purchase","amount":3500,
-            "ccy":"UAH","status":"success","dataTime":"2026-04-21 23:01:54",
-            "internalPaymentId":"f2224275-ba0a-4f58-b6f7-bd00df63b01c",
-            "externalPaymentId":"18247112-4eac-4465-aa3c-c42c18f601eb","transactionId":"23417832268",
-            "maskedPan":"44179274******76","cardMask":"visa","approvalCode":"125261",
-            "rrn":"448571901425","responseCode":"1","errorMessage":null,"countryCard":"804"}"#,
+        PAYMENT,
     )
     .await;
 
@@ -798,17 +813,23 @@ async fn t2p_terminals_and_status_decode_the_spec_examples() {
     assert_eq!(payment.response_code.as_deref(), Some("1"));
     assert_eq!(payment.error_message, None);
     assert_eq!(payment.country_card.as_deref(), Some("804"));
+    assert_reads_all_in::<T2pTerminal>(TERMINALS, "list");
+    assert_reads_all::<T2pPayment>(PAYMENT);
 }
 
 #[tokio::test]
 async fn pos_cancel_and_status_decode_the_spec_examples() {
+    const STARTED: &str = r#"{"status":"ok","tranId":"acq123456789"}"#;
+    const REFUND: &str = r#"{"amount":4200,"cancelRef":"1234567890","createTime":"2026-10-01T10:30:00Z",
+            "modifyTime":"2026-10-01T11:30:00Z","originalTranId":"acq123456789",
+            "rrn":"060189181768","status":"new"}"#;
     let (server, client) = setup().await;
     mount(
         &server,
         "POST",
         "/api/merchant/pos-transaction-cancel",
         200,
-        r#"{"status":"ok","tranId":"acq123456789"}"#,
+        STARTED,
     )
     .await;
     mount(
@@ -816,9 +837,7 @@ async fn pos_cancel_and_status_decode_the_spec_examples() {
         "GET",
         "/api/merchant/pos-transaction-cancel/status",
         200,
-        r#"{"amount":4200,"cancelRef":"1234567890","createTime":"2026-10-01T10:30:00Z",
-            "modifyTime":"2026-10-01T11:30:00Z","originalTranId":"acq123456789",
-            "rrn":"060189181768","status":"new"}"#,
+        REFUND,
     )
     .await;
 
@@ -848,6 +867,8 @@ async fn pos_cancel_and_status_decode_the_spec_examples() {
     assert_eq!(refund.original_tran_id.as_deref(), Some("acq123456789"));
     assert_eq!(refund.rrn, Some(Rrn::new("060189181768")));
     assert_eq!(refund.status, Some(PosRefundStatus::New));
+    assert_reads_all::<PosCancelResult>(STARTED);
+    assert_reads_all::<PosRefund>(REFUND);
 }
 
 /// The date fields stay text; their `*_timestamp()` helpers read RFC 3339 only. A plain
