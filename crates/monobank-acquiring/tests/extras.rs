@@ -1,6 +1,9 @@
 //! Subscriptions, monopay keys, split receivers, T2P and POS refunds against a mock
-//! server. The portal renders the answers of these pages client-side; the bodies are
-//! the samples of go-monobank-sdk's tests, which follow the portal's response schemas.
+//! server. The tests named `..._decodes_the_spec_example` decode exactly the example of
+//! each answer in the portal's spec (`specs/acquiring-portal.json`, v2412), put together
+//! from the examples of its fields. The other bodies are the samples of
+//! go-monobank-sdk's tests, kept for the cases the spec has no example of (a failed
+//! card, a T2P answer with most fields missing, an empty 200).
 
 #![allow(
     clippy::unwrap_used,
@@ -12,14 +15,16 @@ mod support;
 use jiff::Timestamp;
 use monobank_acquiring::invoice::WalletStatus;
 use monobank_acquiring::monopay::{MonopayKeyId, MonopayKeyImport};
-use monobank_acquiring::pos::{CancelRef, PosCancelRequest, PosLanguage, PosRefundStatus, Rrn};
+use monobank_acquiring::pos::{CancelRef, PosCancelRequest, PosLanguage, PosRefundStatus};
 use monobank_acquiring::split::SplitReceiverStatus;
 use monobank_acquiring::subscription::{
     Interval, SubscriptionId, SubscriptionListQuery, SubscriptionPaymentStatus,
     SubscriptionPaymentsQuery, SubscriptionRequest, SubscriptionStatus, SubscriptionWebhooks,
 };
 use monobank_acquiring::t2p::{ExternalPaymentId, T2pPaymentType, T2pStatus};
-use monobank_acquiring::{Currency, Error, Money, SplitReceiverId};
+use monobank_acquiring::{
+    CardToken, Currency, Error, MaskedPan, Money, Rrn, SplitReceiverId, WalletId,
+};
 use serde_json::json;
 use support::{assert_call, body, mount, nothing_sent, only_request, query, setup};
 
@@ -533,4 +538,284 @@ async fn t2p_status_decodes_without_a_status() {
 
     assert_eq!(payment.status, None);
     assert_eq!(payment.amount(), Some(Money::new(4200, Currency::UAH)));
+}
+
+#[tokio::test]
+async fn subscription_status_decodes_the_spec_example() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "GET",
+        "/api/merchant/subscription/status",
+        200,
+        r#"{"subscriptionId":"s2_AbrCdXyZ13","status":"active","startDate":"2024-06-01T14:15:22Z",
+            "endDate":"2024-06-20T09:30:15Z","amount":4200,"ccy":980,"interval":"1m",
+            "nextChargeDate":"2024-07-01T14:15:22Z",
+            "cancellationDesc":"Скасовано за запитом користувача",
+            "summary":{"totalPaid":3,"totalFailed":1},
+            "walletData":{"cardToken":"67XZtXdR4NpKU3","walletId":"c1376a611e17b059aeaf96b73258da9c",
+                          "status":"created","failureDescription":"Недостатньо коштів на картці"}}"#,
+    )
+    .await;
+
+    let sub = client
+        .subscription_status(&SubscriptionId::new("s2_AbrCdXyZ13"))
+        .await
+        .unwrap();
+
+    assert_eq!(sub.subscription_id, SubscriptionId::new("s2_AbrCdXyZ13"));
+    assert_eq!(sub.status, SubscriptionStatus::Active);
+    assert_eq!(sub.start_date.as_deref(), Some("2024-06-01T14:15:22Z"));
+    assert_eq!(sub.end_date.as_deref(), Some("2024-06-20T09:30:15Z"));
+    assert_eq!(sub.amount(), Money::new(4200, Currency::UAH));
+    assert_eq!(sub.interval, "1m");
+    assert_eq!(
+        sub.next_charge_date.as_deref(),
+        Some("2024-07-01T14:15:22Z")
+    );
+    assert_eq!(
+        sub.cancellation_desc.as_deref(),
+        Some("Скасовано за запитом користувача")
+    );
+    let summary = sub.summary.as_ref().unwrap();
+    assert_eq!((summary.total_paid, summary.total_failed), (3, 1));
+    let wallet = sub.wallet_data.as_ref().unwrap();
+    assert_eq!(wallet.card_token, Some(CardToken::new("67XZtXdR4NpKU3")));
+    assert_eq!(
+        wallet.wallet_id,
+        WalletId::new("c1376a611e17b059aeaf96b73258da9c")
+    );
+    assert_eq!(wallet.status, WalletStatus::Created);
+    assert_eq!(
+        wallet.failure_description.as_deref(),
+        Some("Недостатньо коштів на картці")
+    );
+}
+
+#[tokio::test]
+async fn subscription_list_decodes_the_spec_example() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "GET",
+        "/api/merchant/subscription/list",
+        200,
+        r#"{"list":[{"subscriptionId":"s2_AbrCdXyZ13","amount":4200,"interval":"1m",
+            "startDate":"2024-06-01T14:15:22Z","created":"2024-05-30T12:10:05Z",
+            "nextChargeDate":"2024-07-01T14:15:22Z","endDate":"2024-09-01T14:15:22Z",
+            "status":"active"}],
+            "pagination":{"totalItems":5,"itemsPerPage":20,"currentPage":1,"totalPages":1}}"#,
+    )
+    .await;
+
+    let list = client
+        .subscriptions(&SubscriptionListQuery::new(at("2024-05-01T00:00:00Z")))
+        .await
+        .unwrap();
+
+    assert_eq!(list.list.len(), 1);
+    let item = &list.list[0];
+    assert_eq!(item.subscription_id, SubscriptionId::new("s2_AbrCdXyZ13"));
+    assert_eq!(item.amount, 4200);
+    assert_eq!(item.interval, "1m");
+    assert_eq!(item.start_date.as_deref(), Some("2024-06-01T14:15:22Z"));
+    assert_eq!(item.created.as_deref(), Some("2024-05-30T12:10:05Z"));
+    assert_eq!(
+        item.next_charge_date.as_deref(),
+        Some("2024-07-01T14:15:22Z")
+    );
+    assert_eq!(item.end_date.as_deref(), Some("2024-09-01T14:15:22Z"));
+    assert_eq!(item.status, SubscriptionStatus::Active);
+    let page = list.pagination.as_ref().unwrap();
+    assert_eq!(
+        (
+            page.total_items,
+            page.items_per_page,
+            page.current_page,
+            page.total_pages
+        ),
+        (5, 20, 1, 1)
+    );
+}
+
+#[tokio::test]
+async fn subscription_payments_decode_the_spec_example() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "GET",
+        "/api/merchant/subscription/payments",
+        200,
+        r#"{"payments":[{"amount":4200,"status":"success","chargedAt":"2024-06-01T14:15:22Z","ccy":980}],
+            "pagination":{"totalItems":10,"itemsPerPage":20,"currentPage":1,"totalPages":1}}"#,
+    )
+    .await;
+
+    let payments = client
+        .subscription_payments(&SubscriptionPaymentsQuery::new(
+            SubscriptionId::new("s2_AbrCdXyZ13"),
+            at("2024-05-01T00:00:00Z"),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(payments.payments.len(), 1);
+    let payment = &payments.payments[0];
+    assert_eq!(payment.amount(), Money::new(4200, Currency::UAH));
+    assert_eq!(payment.status, SubscriptionPaymentStatus::Success);
+    assert_eq!(payment.charged_at, "2024-06-01T14:15:22Z");
+    let page = payments.pagination.as_ref().unwrap();
+    assert_eq!((page.total_items, page.total_pages), (10, 1));
+}
+
+#[tokio::test]
+async fn monopay_key_list_and_import_decode_the_spec_examples() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "GET",
+        "/api/merchant/monopay/pubkey-list",
+        200,
+        r#"{"result":[{"keyId":"28F91hHGtzoSFJ","keyValue":"LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0K...",
+            "keyName":"my_key","expiresAt":"2026-02-02T15:04:05+03:00"}]}"#,
+    )
+    .await;
+    mount(
+        &server,
+        "POST",
+        "/api/merchant/monopay/pubkey-import",
+        200,
+        r#"{"result":{"keyId":"28F91hHGtzoSFJ"}}"#,
+    )
+    .await;
+
+    let keys = client.monopay_keys().await.unwrap();
+    let id = client
+        .monopay_import_key(&MonopayKeyImport::new(
+            "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0K...",
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(keys.len(), 1);
+    let key = &keys[0];
+    assert_eq!(key.key_id, MonopayKeyId::new("28F91hHGtzoSFJ"));
+    assert_eq!(
+        key.key_value.as_deref(),
+        Some("LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0K...")
+    );
+    assert_eq!(key.key_name.as_deref(), Some("my_key"));
+    assert_eq!(key.expires_at.as_deref(), Some("2026-02-02T15:04:05+03:00"));
+    assert_eq!(id, MonopayKeyId::new("28F91hHGtzoSFJ"));
+}
+
+#[tokio::test]
+async fn t2p_terminals_and_status_decode_the_spec_examples() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "GET",
+        "/api/merchant/t2p/terminal/list",
+        200,
+        r#"{"list":[{"code":"56f27a30b94c4e8db5c3912e7d6af8b1","name":"Cats n Cash inc.","terminal":"MT500001"},
+            {"code":"a4c7e0f19d2b487588e45c6fb2d31e9a","name":"Pobutovyi mahazyn","terminal":"MT000001"}]}"#,
+    )
+    .await;
+    mount(
+        &server,
+        "GET",
+        "/api/merchant/t2p/terminal/payment/external/status",
+        200,
+        r#"{"bank":"АТ Універсал Банк","terminal":"MT507582","paymentType":"purchase","amount":3500,
+            "ccy":"UAH","status":"success","dataTime":"2026-04-21 23:01:54",
+            "internalPaymentId":"f2224275-ba0a-4f58-b6f7-bd00df63b01c",
+            "externalPaymentId":"18247112-4eac-4465-aa3c-c42c18f601eb","transactionId":"23417832268",
+            "maskedPan":"44179274******76","cardMask":"visa","approvalCode":"125261",
+            "rrn":"448571901425","responseCode":"1","errorMessage":null,"countryCard":"804"}"#,
+    )
+    .await;
+
+    let terminals = client.t2p_terminals().await.unwrap();
+    let payment = client
+        .t2p_payment_status(&ExternalPaymentId::new(
+            "18247112-4eac-4465-aa3c-c42c18f601eb",
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(terminals.len(), 2);
+    assert_eq!(terminals[0].code, "56f27a30b94c4e8db5c3912e7d6af8b1");
+    assert_eq!(terminals[0].name, "Cats n Cash inc.");
+    assert_eq!(terminals[0].terminal, "MT500001");
+    assert_eq!(terminals[1].terminal, "MT000001");
+
+    assert_eq!(payment.bank.as_deref(), Some("АТ Універсал Банк"));
+    assert_eq!(payment.terminal.as_deref(), Some("MT507582"));
+    assert_eq!(payment.payment_type, Some(T2pPaymentType::Purchase));
+    assert_eq!(payment.amount(), Some(Money::new(3500, Currency::UAH)));
+    assert_eq!(payment.status, Some(T2pStatus::Success));
+    assert_eq!(payment.data_time.as_deref(), Some("2026-04-21 23:01:54"));
+    assert_eq!(
+        payment.internal_payment_id.as_deref(),
+        Some("f2224275-ba0a-4f58-b6f7-bd00df63b01c")
+    );
+    assert_eq!(
+        payment.external_payment_id,
+        Some(ExternalPaymentId::new(
+            "18247112-4eac-4465-aa3c-c42c18f601eb"
+        ))
+    );
+    assert_eq!(payment.transaction_id.as_deref(), Some("23417832268"));
+    assert_eq!(
+        payment.masked_pan.as_ref().map(MaskedPan::as_str),
+        Some("44179274******76")
+    );
+    assert_eq!(payment.card_mask.as_deref(), Some("visa"));
+    assert_eq!(payment.approval_code.as_deref(), Some("125261"));
+    assert_eq!(payment.rrn, Some(Rrn::new("448571901425")));
+    assert_eq!(payment.response_code.as_deref(), Some("1"));
+    assert_eq!(payment.error_message, None);
+    assert_eq!(payment.country_card.as_deref(), Some("804"));
+}
+
+#[tokio::test]
+async fn pos_cancel_and_status_decode_the_spec_examples() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "POST",
+        "/api/merchant/pos-transaction-cancel",
+        200,
+        r#"{"status":"ok","tranId":"acq123456789"}"#,
+    )
+    .await;
+    mount(
+        &server,
+        "GET",
+        "/api/merchant/pos-transaction-cancel/status",
+        200,
+        r#"{"amount":4200,"cancelRef":"1234567890","createTime":"2026-10-01T10:30:00Z",
+            "modifyTime":"2026-10-01T11:30:00Z","originalTranId":"acq123456789",
+            "rrn":"060189181768","status":"new"}"#,
+    )
+    .await;
+
+    let started = client
+        .pos_cancel(&PosCancelRequest::new(Rrn::new("060189181768"), 4200))
+        .await
+        .unwrap();
+    let refund = client
+        .pos_cancel_status(&CancelRef::new("1234567890"))
+        .await
+        .unwrap();
+
+    assert_eq!(started.status, "ok");
+    assert_eq!(started.tran_id.as_deref(), Some("acq123456789"));
+    assert_eq!(refund.amount, Some(4200));
+    assert_eq!(refund.cancel_ref, Some(CancelRef::new("1234567890")));
+    assert_eq!(refund.create_time.as_deref(), Some("2026-10-01T10:30:00Z"));
+    assert_eq!(refund.modify_time.as_deref(), Some("2026-10-01T11:30:00Z"));
+    assert_eq!(refund.original_tran_id.as_deref(), Some("acq123456789"));
+    assert_eq!(refund.rrn, Some(Rrn::new("060189181768")));
+    assert_eq!(refund.status, Some(PosRefundStatus::New));
 }

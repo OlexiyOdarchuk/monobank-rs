@@ -212,6 +212,30 @@ async fn an_unknown_state_decodes() {
 }
 
 #[tokio::test]
+async fn the_spec_example_of_the_state_decodes() {
+    // `OrderStateInfo`'s example gives `order_sub_state` "SUCCESS", which is not in
+    // the field's enum: it is kept as an unknown sub-state, not a decode error.
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "/api/order/state",
+        200,
+        r#"{"order_id":"fa4a8249-336e-4e6d-9b85-79bc8be62377","state":"SUCCESS","order_sub_state":"SUCCESS"}"#,
+    )
+    .await;
+    let info = client
+        .order_state(&OrderId::new("fa4a8249-336e-4e6d-9b85-79bc8be62377"))
+        .await
+        .unwrap();
+    assert_eq!(info.state, OrderState::Success);
+    assert_eq!(
+        info.order_sub_state,
+        Some(OrderSubState::Unknown("SUCCESS".into()))
+    );
+    assert_eq!(info.message, None);
+}
+
+#[tokio::test]
 async fn return_order_sends_the_sum_as_hryvnias() {
     let (server, client) = setup().await;
     mount(&server, "/api/order/return", 200, r#"{"status":"OK"}"#).await;
@@ -350,7 +374,7 @@ async fn calls_that_change_something_are_sent_once() {
     assert!(client.return_order(&request).await.is_err());
     let cart = QrCartRequest::new(
         QrId::new("qr"),
-        StoreOrderId::new("o"),
+        StoreOrderId::new("fa4a8249-336e-4e6d-9b85-79bc8be62377"),
         [Product::new("a", 1, uah(100))],
         "https://shop.example/callback",
     );

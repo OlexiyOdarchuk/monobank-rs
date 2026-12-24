@@ -136,6 +136,9 @@
 //! The types are the `monobank` crate's, re-exported here as [`monobank`]: an app may
 //! depend on `monobank` itself too, as long as both resolve to the same version.
 
+// docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 #[cfg(feature = "business")]
 mod business;
 #[cfg(feature = "personal")]

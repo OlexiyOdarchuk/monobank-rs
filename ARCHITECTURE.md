@@ -135,9 +135,9 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 |---|---|
 | `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. Only `monobank-core` depends on it (the personal webhook relay reaches it through core's hidden path), and no reqwest type is public unless the user turns on `reqwest-0_13` (see "Public dependencies"). The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler on the build machine (CMake only for special builds such as FIPS). |
 | `ureq` 3 (no default features) | (core: with its `blocking` feature) The blocking client: HTTP/1.1, pooling, TLS, proxies. The environment's proxy is picked by the SDK (`proxy_env`, a port of hyper-util 0.1.22's `Matcher`, which reqwest uses, checked against it in a test: the variable by the base URL's scheme, `ALL_PROXY` when that value is not a proxy, the first name set wins even when empty, nothing at all in a CGI script, `NO_PROXY`; a SOCKS proxy means a direct connection), not by ureq's `Proxy::try_from_env`, which takes the first of `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY` for every scheme and panics on every request with a SOCKS one (no `socks-proxy` feature). Chosen over reqwest's blocking client, which runs a tokio runtime on a thread (a crate on ureq with rustls is 21 crates, reqwest's blocking 90). Core's `rustls` turns on ureq's `rustls` (aws-lc-rs, as reqwest's) and `platform-verifier` (the system's roots, as reqwest's rustls backend), `native-tls` its `native-tls-no-default` (the system's roots, no bundled ones). Redirects off, statuses not errors, no gzip. Not public: `blocking::Transport` is hidden and names no ureq type. |
-| `tokio` (`time`, `sync`) | (core: with its `tokio` feature, as are `reqwest`, `bytes`, `url`, `tracing`, `h2` and `sha2`; `url` and `tracing` also with `blocking`) Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"), and, with the relay's HTTP API, the tasks that finish a key change or the owner's client-info read when the request that started it is dropped. `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key). |
+| `tokio` (`time`, `sync`) | (core: with its `tokio` feature, as are `reqwest`, `bytes`, `url`, `tracing`, `h2` and `sha2`; `url` and `tracing` also with `blocking`) Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"), and, with the relay's HTTP API, the tasks that finish a key change or the owner's client-info read when the request that started it is dropped. It also takes `net`: the relay resolves a registered target's host itself (`tokio::net::lookup_host`), so that every address is checked before reqwest connects to it. `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key). |
 | `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. The workspace entry of `serde` has no default features, so that `monobank-types` builds `no_std` + `alloc`; the other crates turn on `std`. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). `monobank-business` turns it on too: corp-api sends balances as decimal JSON numbers, and reading their text keeps every digit, where `f64` would not. |
-| `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. |
+| `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. Also a dev-dependency of the facade: today's date in Kyiv in the business, installment and Open Banking examples, with the time-zone database features (`tzdb-zoneinfo`, `tzdb-bundle-platform`, whose crates are already in the tree). |
 | `thiserror` 2 | Error enums. The workspace entry has no default features (so `monobank-core` builds `no_std`); the crates that need `std` turn it on. |
 | `http` 1 | `HeaderMap` and `StatusCode` in the framework-agnostic webhook APIs, and the types reqwest speaks. Not in core's pure layer (`http` 1.6 does not build `no_std`): errors, `ApiRequest` and `Call` use core's own `Method`, `StatusCode` and `Headers`, which convert to and from `http`'s with the `std` feature (#162). |
 | `futures-util` | `Stream` for paginators. |
@@ -1053,8 +1053,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   attached. `managedClients[].tin` is read as
   a string or a number (the spec's example is a number). `Debug` masks client,
   account, jar and send ids, IBANs (country + last 4), card masks (last 4), names
-  (first letter), the webhook URL's path, the TIN, and a statement row's description,
-  comment, receipt number and counterparty. `set_webhook` requires an `https` URL
+  (first letter), the webhook URL's path, the TIN, a statement row's description,
+  comment, receipt number and counterparty, and a jar's title and description (#265;
+  corporate's `ClientInfo` reuses this `Jar` and hides `is_adult` too). `set_webhook` requires an `https` URL
   (the base-URL rule with a query allowed: absolute, a host, no user info or fragment,
   plain `http` only to loopback), because every transaction travels to it, so it
   refuses an empty URL; `delete_webhook` sends the empty `webHookUrl` the spec
@@ -1092,7 +1093,18 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `data.account` the relay's reader reads and that is not in the list is
   `OtherAccount`; one whose account cannot be read reaches the handler (maintainer,
   2026-12-18, as in go-monobank-sdk: nothing tells whose it is, and leaving it out
-  would lose it). `UnparsedEvent::from_body` builds one for an app's tests. The
+  would lose it). `UnparsedEvent::from_body` builds one for an app's tests.
+  `WebhookEvent` has `Serialize`/`Deserialize` (#102, maintainer 2026-12-24), so an
+  event can go through a queue (monobank-laravel's `PersonalWebhook` is `Queueable`):
+  the bank's envelope for `StatementItem` and an unknown type (its `data` written as
+  sent, kept as raw JSON next to the parsed value), read back as `parse` reads it; an
+  unparsed event as the SDK's own `{"unparsed": "<base64 of the body>"}`, rebuilt by
+  `from_body` (the body may not be JSON at all); serializing it marks it as seen, as
+  `body()` does, since the body goes to whoever stores the form (decided while the
+  maintainer was away, 2026-12-24). The form is JSON, for `serde_json`.
+  `UnknownEvent` compares type and data, not its dedup key: the key is the
+  delivery's, made before the event is handed on, and a trip through
+  `serde_json::Value` loses the spacing of `data` it is the hash of. The
   reason and `UnparsedEvent::report()` (a message and a link to the issue form
   `.github/ISSUE_TEMPLATE/undocumented.yml`, "Undocumented API behaviour", built by
   `monobank_core::report` for every kind of undocumented behaviour (#127), with the
@@ -1270,6 +1282,31 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   INTERNAL_ERROR`, the cause only in a `warn` after the lock is released). The
   receiver's `Debug` and `RelayApi`'s show no secret, URL path or client id; `KeyInfo`
   and the requests mask the key's name; `IssuedKey` holds the key in `Secret`.
+  Targets over HTTP (#180, `relay/registry.rs`, `relay/address.rs`,
+  `relay/api/targets.rs`, `adopt.rs`, `checklimit.rs`), the wire of go-monobank-sdk
+  #246: `POST /personal/webhook` and `GET /personal/client-info` at the API host's
+  root, `/relay/v1/targets` and `targets/<id>`. Keys and targets live in one map under
+  one lock and change one at a time behind the same mutex (a target change is written
+  first, then published to the delivery side; a revocation takes the key's targets
+  with it). A target is a `Registration` (owner as `TargetOwner`, slot, paused, held
+  back, created, filter, a revision for `adopt_existing`'s rollback) around the
+  delivery side's `Target`. Static targets are registrations too, kept by the `Relay`
+  and copied into the API's map, never saved. URLs are parsed as Go's `net/url` parses
+  them, the text kept as sent (`TargetUrl::raw`), compared after lowercasing scheme and
+  host and dropping the default port. Targets of keys use a reqwest client whose DNS
+  resolver (`CheckingResolver`) refuses a name with any address the relay/1 list
+  forbids; the account and admin get another that allows private addresses with
+  `allow_private_targets`. reqwest does not resolve IP literals, so they are checked
+  by the URL rules alone, at registration and at load. The validation `GET` counts as
+  failed past 64 KiB of answer headers (summed after the answer, and HTTP/2's
+  `max_header_list_size`); limits per owner and relay-wide in `checklimit.rs`. Before
+  each attempt, a delivery asks whether the target still gets the event (not removed,
+  not paused, its key's scope as it is now); health (`lastSuccessAt`,
+  `failingSince`) is saved after a delivery changes it, and a target failing longer
+  than `failure_ttl` is removed. The account's client-info answer is the bank's body
+  kept 60 s next to the token's accepted answer, cleared by a task when it ends.
+  `adopt_existing` runs one at a time; its rollback after a definite refusal runs on
+  the change task, so a caller that stops waiting does not stop it.
 - **corporate**: key from PEM, SEC1 (`EC PRIVATE KEY`) or PKCS#8 (`PRIVATE KEY`),
   secp256k1 only (a P-256 key is refused, go-monobank-sdk loads it silently); its
   `Debug` shows only the key id. `X-Key-Id` = hex(SHA-1(uncompressed public point));

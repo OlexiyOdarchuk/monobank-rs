@@ -78,6 +78,9 @@ proptest = "1"
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [workspace.lints.rust]
+# `docsrs` is set by docs.rs (`[package.metadata.docs.rs]` of each crate) to turn on the
+# feature labels; no other build sets it.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(docsrs)'] }
 # An SDK for money has no reason for unsafe code; a crate that ever needs it argues
 # for it in a design note first.
 unsafe_code = "forbid"

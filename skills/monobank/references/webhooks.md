@@ -5,8 +5,8 @@ Rules, whichever framework you use:
 1. **Verify the signature of every webhook** before you act on it. Anyone on the internet can
    post to your URL. The personal API signs events: `X-Key-Id` names the key (the `key_id` of
    `PublicClient::server_key`) and `X-Sign` is the base64 of a raw 64-byte `r||s` ECDSA signature
-   (secp256k1, SHA-256 of the exact body). The spec does not document this; it was observed on
-   2026-12-16. Verify against the exact bytes of the body, before any re-serialising.
+   (secp256k1, SHA-256 of the exact body). The corporate spec v261113 documents this for its
+   webhooks; the personal spec does not, it was observed on 2026-12-16. Verify against the exact bytes of the body, before any re-serialising.
 2. **Answer fast.** The bank waits 5 s for a `200`. It retries after 60 s and 600 s and, after
    the third failure, turns the webhook off; `Client::set_webhook` turns it on again. Do the slow
    work later.
@@ -66,7 +66,14 @@ Rules, whichever framework you use:
   `ReceiverBuilder::relay_api` with a `RelayApi` (admin secret, `account_token_check`,
   `state_file`, `trusted_proxies`), then `Relay::issue_key` with a `KeyRequest` (scope,
   `max_targets`, `expires_at`) and serve `/relay/v1` with `Relay::serve` or, with the `axum`
-  feature, `Receiver::relay_api_router`. The relay does not take targets over HTTP yet. With the `axum` feature, `ReceiverBuilder::on_rejected` sees every error
+  feature, `Receiver::relay_api_router`. `relay_api` needs `source(Source::Bank(..))`,
+  `relay_accounts` or `relay_any_account`. Programs register targets with the bank's own
+  `POST /personal/webhook` (and read them with `GET /personal/client-info`) on the relay's
+  host, or over `/relay/v1/targets`; `RelayApi::allow_private_targets`, `max_targets`,
+  `failure_ttl` tune them, `Relay::targets` lists them as `TargetStatus` (`id`, `owner`:
+  `TargetOwner`). `Relay::adopt_existing(&client)` puts the relay in front of the
+  current webhook (on `AdoptError::is_unknown`, call it again);
+  `Relay::bank_webhook_points_here` checks the bank still points at the relay. With the `axum` feature, `ReceiverBuilder::on_rejected` sees every error
   `into_router` answers, the 413 for a body over the limit and a panic outside the handler
   included.
 - Only some accounts in the handler (personal and corporate receivers):

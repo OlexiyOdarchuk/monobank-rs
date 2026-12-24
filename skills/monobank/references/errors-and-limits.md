@@ -82,7 +82,7 @@ let client = PublicClient::builder()
 
 | Call | Limit | Source |
 |---|---|---|
-| Rates | updated at most once in 5 minutes; more calls get 429 | spec |
+| Rates | updated at most once in 5 minutes; 1 request per minute per IP; more calls get 429 | spec; per minute: corporate spec v261113 |
 | `client_info` | one call per 60 s | spec |
 | `statement` | one call per 60 s, per token | spec; per token: monobank's support (2026-12-23); not enforced in a live check on 2026-12-24 |
 | Jars | not published; 429 `TMR` seen once (2026-12-16); `send.monobank.ua` is tighter | observed |

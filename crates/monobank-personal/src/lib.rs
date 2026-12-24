@@ -148,6 +148,9 @@
 //! - `k256-0_14`: [`PublicKey`] converts to and from `k256::PublicKey` (k256 0.14).
 //!   Without it no k256 type is part of this crate's API.
 
+// docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 mod client;
 mod client_info;
 pub mod jar;

@@ -1,0 +1,109 @@
+---
+title: "monobank providers API: read a client's accounts with their consent"
+description: "Ask a monobank client for access with the providers API in Rust, wait for their consent, then read their accounts and statements, with signed requests."
+sidebar:
+  order: 1
+  label: "Access to a client"
+counterpart: guides/corporate/client-access
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** a service, such as an accounting or budgeting app, that reads the accounts
+of monobank clients who agreed to it. This is the providers API (feature `corporate`).
+It needs registration with the bank. To read only your own accounts, use a personal token
+instead: see [Your accounts and balance](/rust/en/guides/personal/client-info/).
+
+The program of this guide asks a client for access, and once they agree it prints the kind
+and currency of each account they shared and the amounts of last week's transactions,
+nothing that identifies the client. It is in the repository as
+[`examples/corporate_access.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/corporate_access.rs).
+It only reads; nothing in it moves money.
+
+```sh
+MONO_CORPORATE_KEY_FILE=private.pem \
+  cargo run -p monobank --example corporate_access --features corporate
+# after the client agreed:
+MONO_CORPORATE_KEY_FILE=private.pem MONO_CORPORATE_REQUEST_ID=<id> \
+  cargo run -p monobank --example corporate_access --features corporate
+```
+
+## The company's key
+
+There is no token. The company makes a secp256k1 key pair itself, keeps the private key
+and gives the bank the public one when it applies:
+
+```sh
+openssl ecparam -name secp256k1 -genkey -noout -out private.pem
+```
+
+<Example example="monobank/corporate_access#client" />
+
+`CorporateKey::from_pem_file` reads SEC1 or PKCS#8 and checks the key. The SDK signs every
+request (`X-Time`, `X-Sign`) and sends the key's id as `X-Key-Id`; the bank refuses an
+`X-Time` more than 10 minutes from its clock, so keep the server's clock in sync. There is
+no test environment: the calls go to the production API.
+
+:::caution[An approved key can still be refused]
+monobank staff said in the API developer chat (December 2026) that since 2026-12-05 a
+provider that has not signed the bank's new agreement gets `403 Unknown 'X-Key-Id'` or
+`Key is not active: agreement is not signed`, and its webhooks stop. `KeyRefused::of` reads
+these answers. Signing the agreement in the cabinet at [https://api.monobank.ua/](https://api.monobank.ua/) makes the
+same key work again. This is not in the official docs.
+:::
+
+## Ask the client
+
+<Example example="monobank/corporate_access#request" />
+
+- Ask only for the permissions the bank gave your company, or it answers 400.
+- Show `accept_url` as a QR code, or open it on the client's phone. The client confirms in
+  the monobank app.
+- **Store `request_id` with the client's record.** It is how you read their data, for 90
+  days unless the client prolongs the access.
+- With `.callback(url)` on the `AccessRequest`, the bank also calls your URL when the
+  client confirms. Without it you ask, as below.
+
+## Wait for the answer
+
+<Example example="monobank/corporate_access#status" />
+
+`access_status` returns `AuthStatus::Pending` until the client confirms, and
+`AuthStatus::Granted` after. The bank sends no notice when a client declines or revokes the
+access: the next call fails with HTTP 401 (404 for `NotFound`), and
+`AccessDenied::of(&error)` says which case it is:
+
+| `AccessDenied` | What happened |
+|---|---|
+| `Rejected` | The client declined or revoked the access, the company revoked it, or the client confirmed a newer request with the same permissions |
+| `Expired` | The request was not confirmed in time |
+| `AccessPeriodExpired` | The 90 days ended |
+| `NotFound` | No such request, or it was not confirmed within 24 hours and was deleted |
+| `PermissionDenied` | The access does not cover this kind of account (statements) |
+
+## Read the data
+
+<Example example="monobank/corporate_access#read" />
+
+`client_info` returns the accounts the client shared (and their name, which a log should
+not hold). `statement_stream` takes any period: it splits it into calls of at most 31 days
+and 500 rows, so you never write that loop.
+
+A row's `amount` is in the **account's** currency, while its `currency_code` is the
+**operation's**: a payment of 10 USD from a hryvnia card has `amount` in kopecks and
+`currency_code` USD. So `row.amount_in(account.currency_code)` gives the amount as it left
+the account, and `row.operation_amount()` the amount in the operation's currency. Never
+pair `amount` with `currency_code`.
+
+## Before production
+
+- One webhook serves all clients who gave access: serve `webhook::Receiver` first, then
+  call `Client::set_webhook`. `Client::delete_webhook` stops the events.
+- The spec documents no rate limit for this API, only HTTP 429 for too many requests from
+  one IP. Give the client a rate limiter if you call it often.
+- Reads are repeated after a temporary failure; calls that change something are sent once.
+- Names, IBANs, card numbers and taxpayer numbers are masked in `Debug`, and the key's
+  `Debug` shows only its id.
+- The full list of calls, signatures and errors is in the
+  [crate docs](https://docs.rs/monobank-corporate) and the bank's
+  [official documentation](https://api.monobank.ua/docs/corporate.html).

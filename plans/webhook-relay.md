@@ -3,8 +3,8 @@
 Status: draft for the maintainer, 2026-12-16, revised after an independent review the
 same day. Protocol version: `relay/1`. In Rust, done: static targets and the source
 option (#55); the HTTP API's keys and credentials (#56: `/relay/v1/info`, `whoami`,
-`keys`). Still to come: targets over HTTP with the address rules, the bank-compatible
-endpoints and `adopt_existing` (#180).
+`keys`); targets over HTTP with the address rules, the bank-compatible endpoints and
+`adopt_existing` (#180).
 Rust: an option of the personal webhook receiver (#7), after #7.
 Go: the same protocol in go-monobank-sdk; the two must work with each other.
 
@@ -317,11 +317,17 @@ Every error answer has the bank's shape, `{"errCode": "...", "errText": "..."}`:
 | 403 | `OUT_OF_SCOPE` | Filter disjoint from the key's scope |
 | 404 | `NOT_FOUND` | No such target or key (also: any `/bank/*` path) |
 | 409 | `KEY_FULL` | A key with `maxTargets > 1` is full |
+| 409 | `TOO_MANY_KEYS` | The relay holds as many keys as it may |
+| 409 | `TOO_MANY_TARGETS` | The relay holds as many targets as it may (static ones count) |
 | 422 | `TARGET_CHECK_FAILED` | The validation `GET` did not answer `200` within 5 s (a `3xx` counts as failed) |
 | 422 | `TARGET_ADDRESS_FORBIDDEN` | Not `https`, a forbidden address, user info, a bad port, the relay's own ingress |
-| 429 | `RATE_LIMITED` | Abuse limit; `Retry-After` set |
+| 429 | `RATE_LIMITED` | Too many failed credentials, or too many validation `GET`s; `Retry-After` set |
 | 503 | `BANK_UNAVAILABLE` | Account-token check could not reach the bank; `Retry-After` set |
-| 503 | `SHUTTING_DOWN` | The relay is stopping |
+| 503 | `SHUTTING_DOWN` | The relay is stopping; after `shutdown`, also any change of keys or targets made in code |
+
+`403 FORBIDDEN` is also the answer when the target's owner is gone from the relay's
+options (a key revoked meanwhile, the admin secret or account check no longer set).
+A path with a broken `%`-escape is `400 BAD_REQUEST` in the bank's JSON shape.
 
 ### Bank-compatible endpoints (at the root of the API host)
 
@@ -356,7 +362,9 @@ Then:
   set, and where".
 - Account token: the bank's answer (from the 60 s memory when available), parsed as a
   JSON object, with only the `webHookUrl` member replaced by the URL in the token's slot
-  (or `""`); every other member kept as the bank sent it.
+  (or `""`); every other member kept as the bank sent it. The answer is kept 60 s of the
+  10 minutes the token's acceptance is; when it is gone and the bank cannot be read,
+  `503 BANK_UNAVAILABLE` with `Retry-After`, and the token stays accepted.
 
 **Any `/bank/*` path**: `404 NOT_FOUND`. Never proxied.
 
@@ -391,7 +399,26 @@ A target in answers:
 
 `owner` is a key id, `"account"`, `"admin"`, `"static"` (from code) or `"adopted"`.
 Targets are addressed by `id`, never by URL in a path or query, so secret-path URLs do
-not end up in access logs.
+not end up in access logs. `POST /relay/v1/targets` answers the new target; `PATCH`
+answers the changed one; `DELETE` answers `204`. `POST /personal/webhook` answers `200`
+with an empty body.
+
+Static targets are listed too (owner `"static"`, their id derived from the URL and how
+many static targets with that URL come before) and may be paused or deleted over HTTP
+until the process restarts; they are never saved.
+
+Validation `GET`s are limited: at most 16 at once relay-wide, one at a time per owner,
+10 a minute per owner. Over a limit: `429 RATE_LIMITED` with `Retry-After`. The `GET`
+counts as failed when the answer's headers pass 64 KiB.
+
+At load, a stored target the relay's options no longer allow (its owner's credential is
+gone, or its URL no longer passes the address rules) is held back: listed as paused,
+reported once with its id and owner (never the URL), kept in the file as it was, and
+working again once the options allow it. "Gone" means the options have no admin secret
+(or no account check) at all: a new value of the secret keeps the admin's targets working.
+Registering a held-back URL again, or another URL in its slot, gets the error that keeps
+it held back (`409 TOO_MANY_TARGETS` or `KEY_FULL`, `422 TARGET_ADDRESS_FORBIDDEN`), and
+never stores the URL twice.
 
 ### Delivery to a target
 
@@ -429,10 +456,11 @@ For targets registered over HTTP and adopted targets, and for their validation `
   "Globally Reachable = False"): `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`,
   `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`,
   `192.88.99.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`,
-  `203.0.113.0/24`, `224.0.0.0/4`, `240.0.0.0/4`, `::/128`, `::1/128`,
-  `::ffff:0:0/96`, `100::/64`, `2001::/32`, `2001:db8::/32`, `fc00::/7`, `fe80::/10`,
-  `ff00::/8`; `64:ff9b::/96`, `64:ff9b:1::/48` and `2002::/16` are checked by the IPv4
-  address they embed. Both implementations use this list, not their standard library's
+  `203.0.113.0/24`, `224.0.0.0/4`, `240.0.0.0/4`.
+  IPv6: the rule Go uses (an allow-list, 2026-12-24): only `2000::/3` passes, less
+  `2001::/23`, `2001:db8::/32` and `3fff::/20`; `64:ff9b::/96` and `2002::/16` are
+  checked by the IPv4 address they embed. An IPv4-mapped address (`::ffff:a.b.c.d`) is
+  checked as IPv4. Both implementations use these lists, not their standard library's
   idea of "private".
 - The connection goes to the checked address; TLS (SNI and certificate) uses the host
   name. No redirects, no environment proxies.
@@ -513,10 +541,19 @@ removed.
 1. The relay's ingress must already be serving (the bank will validate it in step 3).
 2. Read `webHookUrl` from the bank's `client-info`.
 3. If it is set and is not this relay's ingress: send it a `GET`; on `200` add it as a
-   target with owner `adopted` and an empty filter. If the `GET` fails: stop with an
+   target with owner `adopted` and an empty filter (one adopted before is validated
+   again and gets an empty filter and no pause). If the `GET` fails: stop with an
    error, change nothing.
 4. Set the bank's webhook to the ingress URL.
-5. If that fails, remove the target added in step 3.
+5. If the bank refuses it for sure (a `4xx` other than `408` and `429`), remove the
+   target added in step 3, or put the one adopted before back as it was, unless it was
+   changed meanwhile. After any other failure the bank may have the new webhook: the
+   target stays, so the old URL is not lost, and the error says the result is unknown;
+   calling `adopt_existing()` again finds out and does what is left. Errors carry the
+   bank's status and error code only, never a URL.
+
+Calls run one at a time. The old webhook must pass the address rules of targets
+registered over HTTP.
 
 Documented caveat: a program that checks the bank's `client-info` and re-sets its own
 URL takes the webhook back, and the relay goes silent. Point such a program at the relay
@@ -570,7 +607,14 @@ It always fetches the bank's key from `api.monobank.ua`.
 - The delivery queue is in memory: deliveries not sent before the process stops are
   lost. At most 1024 queued deliveries per target; past that the oldest is dropped
   (`dropped` + 1, warn).
-- Bounds: at most 256 targets and 256 keys by default (`409 TOO_MANY_KEYS`).
+- Bounds: at most 256 targets (static ones count; `409 TOO_MANY_TARGETS`) and 256 keys
+  by default (`409 TOO_MANY_KEYS`).
+- Targets are saved in the same file, with the keys: Rust's adds `"targets": [{"id",
+  "url", "filter", "owner", "slot", "paused", "createdAt", "lastSuccessAt",
+  "failingSince"}]` (`slot` only when true). Target changes are one at a time with the
+  key changes, written first and only then in effect; a revoked or expired key's
+  targets go with it. Health (`lastSuccessAt`, `failingSince`) is saved after a
+  delivery changes it.
 
 ## Background work
 
@@ -669,7 +713,7 @@ let receiver = Receiver::builder()
 receiver.register("https://this-app.example/mono").await?;           // with its source
 let issued = receiver.relay().issue_key(KeyRequest::new("family bot")
     .scope(Filter::default().accounts([jar_id]).direction(Direction::Credit))).await?;
-receiver.relay().adopt_existing(&personal_client).await?;   // not built yet
+receiver.relay().adopt_existing(&personal_client).await?;
 receiver.relay().shutdown(Duration::from_secs(10)).await;
 ```
 
@@ -696,8 +740,12 @@ receiver.relay().shutdown(Duration::from_secs(10)).await;
      `account_client_id` sets it; an error text names at most an unknown field (cut to
      64 characters), and only to the account or admin, since the body is read after
      the credential.
-   - Next (#180): targets over `/relay/v1/targets` with the address rules,
-     the bank-compatible endpoints, `adopt_existing`.
+   - Done in #180: targets over `/relay/v1/targets` with the address rules, the
+     bank-compatible endpoints, `adopt_existing`, with the wire of go-monobank-sdk
+     #246. `RelayApi` options as in Go: `allow_private_targets` (the account and admin
+     only), `max_targets` (256), `failure_ttl` (24 h). `relay_api` needs one of the
+     accounts rules (a bank source, `relay_accounts`, `relay_any_account`), or `build()`
+     fails.
 
 ## Decided (maintainer, 2026-12-16)
 

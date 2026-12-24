@@ -362,8 +362,9 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`]: nothing to change, or a field breaks the spec's
-    ///   limits (see [`CompanyUpdate`]); nothing is sent.
+    /// - [`Error::InvalidRequest`]: nothing to change, an empty permission set, or a
+    ///   logo that breaks the spec's limits; nothing is sent. [`CompanyUpdate`] says
+    ///   what is checked and why.
     /// - [`Error::Api`]: 400 for an invalid field, an e-mail another application uses,
     ///   or a company not `Approved` or with its key switched off; 403
     ///   ([`KeyRefused`](crate::KeyRefused)); 429.
@@ -542,6 +543,10 @@ impl Client {
     ///   ([`KeyRefused`](crate::KeyRefused)).
     /// - [`Error::InvalidRequest`]: `request_id` is empty or not a valid header.
     /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    ///
+    /// For an access with the special permissions `d` (monoID) or `c` (Checkbox) the
+    /// spec says the bank answers in a format it does not describe, so the call may
+    /// fail with [`Error::Decode`].
     #[doc(alias = "/personal/client-info")]
     #[doc(alias = "UserInfo")]
     pub async fn client_info(&self, request_id: &RequestId) -> Result<ClientInfo> {
@@ -564,6 +569,10 @@ impl Client {
     /// At most 500 rows, no pagination. Needs `s`, `f` or `j` for the kind of account.
     /// No rate limit is documented. The account id is the limiter key. Repeated after
     /// a temporary failure.
+    ///
+    /// The client's rate limiter sees only the account as the key of this call, so
+    /// `"0"` (the default account) of different accesses shares one `per_key` bucket.
+    /// To space accesses apart, give each its own [`Client`] with its own limiter.
     ///
     /// # Errors
     ///
@@ -709,8 +718,9 @@ impl Client {
     ///
     /// - [`Error::InvalidRequest`], [`Error::InsecureUrl`]: see
     ///   [`SignatureRequest`]'s checks; nothing is sent.
-    /// - [`Error::Api`]: 400 `invalid hashType`, `invalid document type`, `invalid
-    ///   signingPermission`; 403 ([`KeyRefused`](crate::KeyRefused)).
+    /// - [`Error::Api`]: 400 `invalid hashType`, `invalid document type`; 403
+    ///   ([`KeyRefused`](crate::KeyRefused)). The spec names a `signingPermission` field
+    ///   only in an example of a 400, without a schema, and the SDK does not send it.
     /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
     #[doc(alias = "/personal/signature/create")]
     #[doc(alias = "KepSignRequest")]

@@ -156,24 +156,57 @@
 //! # HTTP API
 //!
 //! With [`relay_api`](super::ReceiverBuilder::relay_api), the relay also answers the
-//! `/relay/v1` endpoints of protocol `relay/1` ([`Relay::serve`], or with the `axum`
-//! feature [`Receiver::relay_api_router`](super::Receiver::relay_api_router)), and
-//! issues keys in code ([`Relay::issue_key`]). Bodies are JSON; times are unix
+//! `/relay/v1` endpoints of protocol `relay/1` and the bank-compatible
+//! `/personal/webhook` and `/personal/client-info` ([`Relay::serve`], or with the `axum`
+//! feature [`Receiver::relay_api_router`](super::Receiver::relay_api_router)), issues
+//! keys in code ([`Relay::issue_key`]) and takes over the account's webhook
+//! ([`Relay::adopt_existing`]). Bodies are JSON; times are unix
 //! seconds, `null` when unset. Every answer carries `X-Mono-Relay: 1`
 //! ([`PROTOCOL_HEADER`]) and `Cache-Control: no-store`.
 //!
 //! | Method and path | Who | Answer |
 //! |---|---|---|
+//! | `POST /personal/webhook` | any credential | `{"webHookUrl"}`, optional `"filter"` → `200`, no body; slots below |
+//! | `GET /personal/client-info` | any credential | `200`: the account gets the bank's answer with its slot's `webHookUrl`; a key or the admin `{"clientId","name","webHookUrl","permissions":"","accounts":[],"jars":[]}` |
 //! | `GET /relay/v1/info` | anyone | `200 {"protocol":"relay/1"}` |
 //! | `GET /relay/v1/whoami` | any credential | `200 {"kind","id","name","scope","maxTargets","expiresAt"}` |
 //! | `GET /relay/v1/keys` | account, admin | `200 {"keys":[…]}`, no secrets |
 //! | `POST /relay/v1/keys` | account, admin | `{"name","scope","maxTargets","expiresAt"}`, all optional → `200 {"id","key"}`; the key is shown only here |
 //! | `PATCH /relay/v1/keys/<id>` | account, admin | the fields to change → `200` with the key |
 //! | `DELETE /relay/v1/keys/<id>` | account, admin | `204`, no body |
+//! | `GET /relay/v1/targets` | any credential | `200 {"targets":[…]}`: its own; the account and admin all |
+//! | `POST /relay/v1/targets` | account, admin | `{"url","filter"}` → `200` with the target, outside the slot |
+//! | `PATCH /relay/v1/targets/<id>` | its owner, account, admin | `{"filter","paused"}`, both optional → `200` with the target |
+//! | `DELETE /relay/v1/targets/<id>` | its owner, account, admin | `204`, no body; its queued deliveries are dropped |
 //!
 //! A key is `{"id","name","scope","maxTargets","expiresAt","createdAt","lastUsedAt"}`.
 //! `whoami` of the admin is `kind`, `id` and `name` `"admin"` with `maxTargets` `null`;
 //! of the account, `"account"` with `maxTargets` 1; both have the scope `{}`.
+//!
+//! A target is `{"id","url","filter","owner","paused","createdAt","lastSuccessAt",
+//! "failingSince","queued","dropped"}` ([`TargetStatus`] in code): `owner` is a key
+//! id, `"account"`, `"admin"`, `"adopted"` or `"static"` ([`TargetOwner`]), and `id` 16
+//! characters of `[a-z2-7]` ([`TargetId`]).
+//!
+//! `POST /personal/webhook` works as at the bank: the account's token has one slot, a
+//! key [`max_targets`](KeyRequest::max_targets) of them, the admin as many as it likes.
+//! A URL fills the slot (one slot: in place of what was there) after a `GET` to it
+//! answers `200` within 5 s, redirects not followed; a URL the credential has already
+//! only takes the `filter`, if one is sent, with no `GET`; `""` empties its slots. The
+//! target gets the events its own filter and its key's scope both let through: a
+//! filter that cannot pass the scope is `403 OUT_OF_SCOPE`.
+//!
+//! Targets registered over HTTP must be `https` on port 443 or above 1024, with no user
+//! info, not the relay's ingress, and every address of the host must be globally
+//! reachable, checked on every connection: the IPv4 ranges of protocol `relay/1`; for
+//! IPv6, the rule Go uses (an allow-list).
+//! [`allow_private_targets`](RelayApi::allow_private_targets) lifts the address rule
+//! for the account and the admin. A target failing longer than
+//! [`failure_ttl`](RelayApi::failure_ttl) (24 h) is removed; the relay holds at most
+//! [`max_targets`](RelayApi::max_targets) (256, static targets included). Static
+//! targets are listed too and can be paused or deleted until the process restarts.
+//! With a [`state_file`](RelayApi::state_file) the targets are saved with the keys; a
+//! saved target the options no longer allow is held back (listed as paused) and kept.
 //!
 //! Credentials come in `X-Token`:
 //!
@@ -197,30 +230,35 @@
 //! | Status | `errCode` | When |
 //! |---|---|---|
 //! | 400 | `BAD_REQUEST` | Not one JSON object, a repeated or unknown field, a wrong type, a name over 256 bytes, `expiresAt` past, `maxTargets` out of 1..=2147483647, a body over 64 KiB |
-//! | 400 | `BAD_FILTER` | `scope` is not a valid [`Filter`] |
+//! | 400 | `BAD_FILTER` | `scope` or `filter` is not a valid [`Filter`] |
 //! | 401 | `UNAUTHORIZED` | No `X-Token`, or an empty one |
 //! | 403 | `FORBIDDEN` | The credential is not accepted, or may not do this |
 //! | 404 | `NOT_FOUND` | No such key or path; any `/bank/*` path, always |
 //! | 405 | `METHOD_NOT_ALLOWED` | The path does not take the method; `Allow` lists those it takes |
+//! | 403 | `OUT_OF_SCOPE` | A target's filter cannot pass its key's scope |
+//! | 409 | `KEY_FULL` | The key's targets fill its slots |
 //! | 409 | `TOO_MANY_KEYS` | [`max_keys`](RelayApi::max_keys) are issued |
-//! | 429 | `RATE_LIMITED` | 10 failed credentials a minute from the address; `Retry-After` |
+//! | 409 | `TOO_MANY_TARGETS` | The relay holds [`max_targets`](RelayApi::max_targets) targets |
+//! | 422 | `TARGET_CHECK_FAILED` | The target did not answer the `GET` with `200` within 5 s |
+//! | 422 | `TARGET_ADDRESS_FORBIDDEN` | The URL breaks the address rules above |
+//! | 429 | `RATE_LIMITED` | 10 failed credentials a minute from the address, or too many validation `GET`s (16 at once, one at a time and 10 a minute per owner); `Retry-After` |
 //! | 500 | `INTERNAL_ERROR` | The state file could not be written; nothing changed |
 //! | 503 | `BANK_UNAVAILABLE` | The bank could not check an account token; `Retry-After` |
-//! | 503 | `SHUTTING_DOWN` | After [`Relay::shutdown`] |
+//! | 503 | `SHUTTING_DOWN` | After [`Relay::shutdown`]; also changes in code ([`KeyError::ShuttingDown`]) |
 //!
 //! Only a refused credential counts toward the limit, so a valid key still works from
 //! an address that is limited. Behind a reverse proxy, give its address to
 //! [`trusted_proxies`](RelayApi::trusted_proxies): `X-Forwarded-For` is read only from
-//! those. An error text names nothing of the request but an unknown field, and that
-//! only to the account or the admin: the body is read after the credential.
+//! those. An error text names nothing of the request but an unknown field of its body,
+//! and that only once the credential is accepted: the body is read after it.
 //!
 //! The once-per-5-s bank check is the relay's whole budget for new account tokens: a
 //! few addresses that each stay under the limit of failed credentials can keep using
 //! it, and new account tokens get 503 meanwhile. Tokens accepted within a day, the
 //! admin secret and relay keys are not affected.
 //!
-//! Registering targets over HTTP, the bank-compatible `/personal/webhook` and
-//! `/personal/client-info`, and taking over an existing webhook are not built yet.
+//! `relay_api` needs one of the rules of "Whose events" (a [`Source::Bank`],
+//! `relay_accounts`, `relay_any_account`), or the receiver does not build.
 //!
 //! # Registering with a relay
 //!
@@ -230,10 +268,12 @@
 //! URL with a GET before it saves it.
 
 mod accounts;
+mod address;
 mod api;
 mod deliver;
 mod filter;
 mod raw;
+mod registry;
 #[cfg(test)]
 mod tests;
 
@@ -258,14 +298,16 @@ pub(crate) use accounts::Accounts;
 pub(crate) use accounts::OwnerAccounts;
 pub(crate) use api::Api;
 pub use api::{
-    DEFAULT_MAX_KEYS, IssuedKey, KeyError, KeyId, KeyInfo, KeyRequest, KeyUpdate, PROTOCOL_HEADER,
-    RelayApi,
+    AdoptError, BankAnswer, DEFAULT_FAILURE_TTL, DEFAULT_MAX_KEYS, DEFAULT_MAX_TARGETS, IssuedKey,
+    KeyError, KeyId, KeyInfo, KeyRequest, KeyUpdate, PROTOCOL_HEADER, RelayApi,
 };
 pub use filter::{Direction, Filter, FilterError};
+pub use registry::{TargetId, TargetOwner};
 
 pub(crate) use self::deliver::Sender;
 pub(crate) use self::raw::RawEvent;
 pub(crate) use self::raw::{body_text, event_time};
+pub(crate) use self::registry::Registration;
 use super::{StatementEvent, WebhookEvent};
 use crate::client::Client;
 
@@ -327,7 +369,7 @@ pub enum Source {
 
 /// What [`Source`] became when the receiver was built: the client that registers.
 #[derive(Debug, Clone)]
-pub(crate) struct Registration {
+pub(crate) struct SourceClient {
     pub(crate) client: Client,
     pub(crate) to_relay: bool,
 }
@@ -351,13 +393,13 @@ impl fmt::Debug for Source {
 }
 
 impl Source {
-    pub(crate) fn into_registration(self) -> Result<Registration> {
+    pub(crate) fn into_registration(self) -> Result<SourceClient> {
         match self {
-            Self::Bank(client) => Ok(Registration {
+            Self::Bank(client) => Ok(SourceClient {
                 client,
                 to_relay: false,
             }),
-            Self::Relay { api_url, key } => Ok(Registration {
+            Self::Relay { api_url, key } => Ok(SourceClient {
                 client: Client::builder(key).base_url(api_url).build()?,
                 to_relay: true,
             }),
@@ -369,28 +411,21 @@ impl Source {
 #[derive(Clone)]
 pub(crate) enum Rule {
     Filter(Filter),
-    Predicate(Arc<dyn Fn(&StatementEvent) -> bool + Send + Sync>),
+    Predicate(Predicate),
 }
 
-impl Rule {
-    /// `raw`: the keys of the body as the bank sent it; `event`: the body as the SDK
-    /// parsed it, `None` when it could not.
-    fn wants(&self, raw: &RawEvent<'_>, event: Option<&WebhookEvent>) -> bool {
-        match self {
-            Self::Filter(filter) => filter.matches_raw(raw),
-            // A code predicate reads transactions the SDK could parse; other events go
-            // only to filters.
-            Self::Predicate(wants) => event
-                .and_then(WebhookEvent::as_statement_item)
-                .is_some_and(|e| wants(e)),
-        }
-    }
-}
+/// A static target's choice made in code.
+pub(crate) type Predicate = Arc<dyn Fn(&StatementEvent) -> bool + Send + Sync>;
 
 /// A target's URL. `Debug` shows only the scheme, host and port: the path and the query
 /// of a webhook URL are often its secret.
 #[derive(Clone)]
-pub(crate) struct TargetUrl(Url);
+pub(crate) struct TargetUrl {
+    url: Url,
+    /// As it was given: what the state file and the API's answers hold, and what URLs
+    /// are compared by.
+    raw: String,
+}
 
 impl TargetUrl {
     /// Checks a static target's URL: absolute, with a host, no user name or password, no
@@ -409,17 +444,45 @@ impl TargetUrl {
             return Err(invalid("a relay target must not have a fragment"));
         }
         ensure_secure_url(&parsed, allow_insecure)?;
-        Ok(Self(parsed))
+        Ok(Self {
+            url: parsed,
+            raw: url.to_owned(),
+        })
+    }
+
+    /// The URL of a target registered over HTTP, which the address rules have checked
+    /// (or will refuse, for one of the state file kept paused): `None` when it cannot be
+    /// sent to.
+    pub(crate) fn registered(raw: &str) -> Option<Self> {
+        let url = Url::parse(raw).ok()?;
+        url.host_str().filter(|host| !host.is_empty())?;
+        Some(Self {
+            url,
+            raw: raw.to_owned(),
+        })
     }
 
     fn host(&self) -> &str {
-        self.0.host_str().unwrap_or("")
+        self.url.host_str().unwrap_or("")
+    }
+
+    pub(crate) fn raw(&self) -> &str {
+        &self.raw
     }
 }
 
 impl fmt::Debug for TargetUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/***", self.0.origin().ascii_serialization())
+        write!(f, "{}/***", self.url.origin().ascii_serialization())
+    }
+}
+
+/// A URL for `Debug`: its origin, without the path and query that hold its secret, or
+/// `***` when it cannot be read.
+pub(crate) fn masked_url(raw: &str) -> String {
+    match Url::parse(raw) {
+        Ok(url) if url.has_host() => format!("{}/***", url.origin().ascii_serialization()),
+        _ => "***".to_owned(),
     }
 }
 
@@ -447,25 +510,76 @@ struct TargetState {
     delivered: u64,
     dropped: u64,
     worker: Option<JoinHandle<()>>,
+    /// Removed from the relay: it gets nothing more. Keeps an event chosen just before
+    /// the change out of the queue.
+    removed: bool,
+    /// Paused (by its owner, or held back): it queues nothing until reopened.
+    paused: bool,
+    /// When a delivery last succeeded, and when the first one after it failed, in unix
+    /// seconds; `None` for never.
+    last_success: Option<i64>,
+    failing_since: Option<i64>,
 }
 
-/// A static target with its queue.
+/// A target with its queue.
 pub(crate) struct Target {
+    id: TargetId,
     url: TargetUrl,
-    rule: Rule,
+    /// A static target's choice made in code: it gets only the transactions the SDK
+    /// parsed that pass it.
+    predicate: Option<Predicate>,
+    /// The filter a static target was given in code.
+    filter: Filter,
+    /// For targets registered over HTTP and adopted ones: a client that checks the
+    /// address of every connection. `None`: the relay's own (static targets).
+    sender: Option<Sender>,
     state: Mutex<TargetState>,
     /// Wakes the target's task: a new delivery, or shutdown.
     wake: Notify,
 }
 
 impl Target {
+    /// A static target; [`Relay::new`] gives it its id.
     pub(crate) fn new(url: TargetUrl, rule: Rule) -> Self {
+        let (filter, predicate) = match rule {
+            Rule::Filter(filter) => (filter, None),
+            Rule::Predicate(predicate) => (Filter::default(), Some(predicate)),
+        };
         Self {
+            id: TargetId::of_static(url.raw(), 0),
             url,
-            rule,
+            predicate,
+            filter,
+            sender: None,
             state: Mutex::new(TargetState::default()),
             wake: Notify::new(),
         }
+    }
+
+    /// A target registered over HTTP, or adopted, sent to with `sender`.
+    pub(crate) fn registered(id: TargetId, url: TargetUrl, sender: Sender) -> Self {
+        Self {
+            id,
+            url,
+            predicate: None,
+            filter: Filter::default(),
+            sender: Some(sender),
+            state: Mutex::new(TargetState::default()),
+            wake: Notify::new(),
+        }
+    }
+
+    pub(crate) fn id(&self) -> &TargetId {
+        &self.id
+    }
+
+    pub(crate) fn url(&self) -> &TargetUrl {
+        &self.url
+    }
+
+    /// Whether it was registered over HTTP or adopted, not given in code.
+    pub(crate) fn is_registered(&self) -> bool {
+        self.sender.is_some()
     }
 
     fn lock(&self) -> MutexGuard<'_, TargetState> {
@@ -485,15 +599,102 @@ impl Target {
         }
         state.waiting.push_back(job);
     }
+
+    /// Whether a static target's choice made in code wants `event` (the body as the SDK
+    /// parsed it, `None` when it could not). A target without one wants every event.
+    fn predicate_wants(&self, event: Option<&WebhookEvent>) -> bool {
+        match &self.predicate {
+            None => true,
+            // A code predicate reads transactions the SDK could parse; other events go
+            // only to filters.
+            Some(wants) => event
+                .and_then(WebhookEvent::as_statement_item)
+                .is_some_and(|e| wants(e)),
+        }
+    }
+
+    /// Drops what it has queued. A target that is removed gets nothing more; a paused
+    /// one does after [`reopen`](Self::reopen).
+    pub(crate) fn close(&self, removed: bool) {
+        let mut state = self.lock();
+        state.removed = state.removed || removed;
+        state.paused = true;
+        let lost = state.waiting.len();
+        state.waiting.clear();
+        state.dropped += u64::try_from(lost).unwrap_or(u64::MAX);
+        drop(state);
+        // Its task ends once nothing is in flight.
+        self.wake.notify_one();
+    }
+
+    pub(crate) fn reopen(&self) {
+        self.lock().paused = false;
+    }
+
+    /// Forgets since when it has failed.
+    pub(crate) fn forgive(&self) {
+        self.lock().failing_since = None;
+    }
+
+    /// Starts paused: a target of the state file that is paused or held back.
+    pub(crate) fn set_paused(&self, paused: bool) {
+        self.lock().paused = paused;
+    }
+
+    /// Its health as the state file keeps it.
+    pub(crate) fn health(&self) -> (Option<i64>, Option<i64>) {
+        let state = self.lock();
+        (state.last_success, state.failing_since)
+    }
+
+    pub(crate) fn set_health(&self, last_success: Option<i64>, failing_since: Option<i64>) {
+        let mut state = self.lock();
+        state.last_success = last_success;
+        state.failing_since = failing_since;
+    }
+
+    /// Records what an attempt says about it at `now` (unix seconds): whether it began
+    /// to fail or stopped failing.
+    pub(crate) fn note_health(&self, ok: bool, now: i64) -> bool {
+        let mut state = self.lock();
+        let was_ok = state.failing_since.is_none();
+        if ok {
+            state.last_success = Some(now);
+            state.failing_since = None;
+        } else if was_ok {
+            state.failing_since = Some(now);
+        }
+        state.failing_since.is_none() != was_ok
+    }
+
+    /// Whether every attempt of the last `ttl` failed, at `now` (unix seconds).
+    pub(crate) fn failing_longer_than(&self, ttl: Duration, now: i64) -> bool {
+        let ttl = i64::try_from(ttl.as_secs()).unwrap_or(i64::MAX);
+        self.lock()
+            .failing_since
+            .is_some_and(|since| now.saturating_sub(since) > ttl)
+    }
+
+    /// Its queue and counters, for answers and [`TargetStatus`].
+    pub(crate) fn counters(&self) -> (usize, usize, u64, u64) {
+        let state = self.lock();
+        (
+            state.waiting.len(),
+            state.in_flight,
+            state.delivered,
+            state.dropped,
+        )
+    }
 }
 
 impl fmt::Debug for Target {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let rule = match &self.rule {
-            Rule::Filter(filter) => format!("{filter:?}"),
-            Rule::Predicate(_) => "<code>".to_owned(),
+        let rule = match &self.predicate {
+            Some(_) => "<code>".to_owned(),
+            None => format!("{:?}", self.filter),
         };
         f.debug_struct("Target")
+            .field("id", &self.id)
             .field("url", &self.url)
             .field("rule", &rule)
             .finish_non_exhaustive()
@@ -504,6 +705,11 @@ impl fmt::Debug for Target {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TargetStatus {
+    /// The target's id, as `/relay/v1/targets` shows it. A static target's is the same
+    /// after a restart.
+    pub id: TargetId,
+    /// Who registered it.
+    pub owner: TargetOwner,
     /// The target's host (never its path or query, which may be secret).
     pub host: String,
     /// Deliveries waiting: new ones and retries not due yet.
@@ -513,8 +719,8 @@ pub struct TargetStatus {
     /// Events the target accepted with `2xx` since the receiver was built.
     pub delivered: u64,
     /// Events dropped for the target: failed three times, refused with an answer that
-    /// is not retried, pushed out of a full queue, or not sent by
-    /// [`shutdown`](Relay::shutdown) in time.
+    /// is not retried, pushed out of a full queue, queued when it was paused or removed,
+    /// or not sent by [`shutdown`](Relay::shutdown) in time.
     pub dropped: u64,
 }
 
@@ -524,8 +730,10 @@ pub struct TargetStatus {
 ///
 /// `Debug` shows each target's scheme, host and port, never its path or query.
 pub struct Relay {
-    targets: Vec<Arc<Target>>,
-    /// `None` only without targets.
+    /// The static targets. With the HTTP API they are in its list too, and that list is
+    /// the one read.
+    statics: Vec<Registration>,
+    /// `None` only without static targets.
     sender: Option<Sender>,
     /// Whose events are passed on.
     accounts: Accounts,
@@ -571,21 +779,48 @@ impl Stop {
 
 impl fmt::Debug for Relay {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let targets: Vec<Arc<Target>> = self
+            .registrations(true)
+            .into_iter()
+            .map(|registration| registration.target)
+            .collect();
         f.debug_struct("Relay")
-            .field("targets", &self.targets)
+            .field("targets", &targets)
             .field("shutting_down", &self.is_shutting_down())
             .finish_non_exhaustive()
     }
 }
 
 impl Relay {
+    /// A relay with static targets, which it gives their ids.
     pub(crate) fn new(
         targets: Vec<Target>,
         sender: Option<Sender>,
         record: Arc<dyn Deduper>,
     ) -> Self {
+        let mut statics: Vec<Registration> = Vec::with_capacity(targets.len());
+        for mut target in targets {
+            // Targets with one URL are told apart by how many come before.
+            let n = statics
+                .iter()
+                .filter(|before| before.target.url.raw() == target.url.raw())
+                .count();
+            target.id = TargetId::of_static(target.url.raw(), n);
+            let filter = target.filter.clone();
+            statics.push(Registration {
+                target: Arc::new(target),
+                owner: TargetOwner::Static,
+                slot: false,
+                paused: false,
+                held_back: false,
+                created: jiff::Timestamp::now().as_second(),
+                filter,
+                revision: 0,
+                recovered: false,
+            });
+        }
         Self {
-            targets: targets.into_iter().map(Arc::new).collect(),
+            statics,
             sender,
             accounts: Accounts::Any,
             stop: Arc::new(Stop::default()),
@@ -594,6 +829,11 @@ impl Relay {
             record,
             api: None,
         }
+    }
+
+    /// The static targets, for the HTTP API's list.
+    pub(crate) fn statics(&self) -> &[Registration] {
+        &self.statics
     }
 
     /// The relay with its HTTP API.
@@ -608,9 +848,9 @@ impl Relay {
         self
     }
 
-    /// Whether the relay has any targets.
+    /// Whether the relay has targets, or an API to register them with.
     pub(crate) fn has_targets(&self) -> bool {
-        !self.targets.is_empty()
+        !self.statics.is_empty() || self.api.is_some()
     }
 
     /// Whether [`shutdown`](Self::shutdown) has been called: the receiver then answers
@@ -620,19 +860,31 @@ impl Relay {
         self.stop.is_set()
     }
 
-    /// How each target is doing, in the order the targets were added.
+    /// The targets there are now; with `live`, without those of a key that has expired
+    /// or is being revoked.
+    fn registrations(&self, live: bool) -> Vec<Registration> {
+        match &self.api {
+            Some(api) => api.registrations(live),
+            None => self.statics.clone(),
+        }
+    }
+
+    /// How each target is doing: the static ones in the order they were added, then
+    /// those registered over HTTP and adopted.
     #[must_use]
     pub fn targets(&self) -> Vec<TargetStatus> {
-        self.targets
-            .iter()
-            .map(|target| {
-                let state = target.lock();
+        self.registrations(true)
+            .into_iter()
+            .map(|registration| {
+                let (queued, in_flight, delivered, dropped) = registration.target.counters();
                 TargetStatus {
-                    host: target.url.host().to_owned(),
-                    queued: state.waiting.len(),
-                    in_flight: state.in_flight,
-                    delivered: state.delivered,
-                    dropped: state.dropped,
+                    id: registration.target.id.clone(),
+                    owner: registration.owner,
+                    host: registration.target.url.host().to_owned(),
+                    queued,
+                    in_flight,
+                    delivered,
+                    dropped,
                 }
             })
             .collect()
@@ -650,6 +902,11 @@ impl Relay {
     /// answered 503. It returns early when everything is sent, or when all that is
     /// left are retries due after the timeout.
     ///
+    /// With [`relay_api`](crate::webhook::ReceiverBuilder::relay_api), changes of keys
+    /// and targets are refused from now on ([`KeyError::ShuttingDown`], 503 over HTTP),
+    /// and `shutdown` waits for one that is being saved, even past `timeout`: once it
+    /// returns, the state file is not written again, so the next process may have it.
+    ///
     /// Call it when your app stops, before the tokio runtime goes away. A second call
     /// waits for the first one to end, then finds nothing left to wait for. A receiver
     /// without relay targets stops accepting events too.
@@ -657,6 +914,9 @@ impl Relay {
         let _one_at_a_time = self.shutting_down.lock().await;
         let deadline = Instant::now() + timeout;
         self.stop.flag.store(true, Ordering::SeqCst);
+        if let Some(api) = &self.api {
+            api.stop_changes();
+        }
         // Every delivery that passed the stop check before the flag was set holds the
         // gate until its events are queued; once the gate is ours, all of them are,
         // and the target tasks may end (they are woken below).
@@ -667,15 +927,20 @@ impl Relay {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(deadline);
         drop(gate);
-        let workers: Vec<_> = self
-            .targets
+        // Also those of an expired key: their tasks have to end too.
+        let targets: Vec<Arc<Target>> = self
+            .registrations(false)
+            .into_iter()
+            .map(|registration| registration.target)
+            .collect();
+        let workers: Vec<_> = targets
             .iter()
             .map(|target| {
                 target.wake.notify_one();
                 target.lock().worker.take()
             })
             .collect();
-        for (target, worker) in self.targets.iter().zip(workers) {
+        for worker in workers {
             if let Some(mut worker) = worker
                 && tokio::time::timeout_at(deadline, &mut worker)
                     .await
@@ -685,6 +950,12 @@ impl Relay {
                 // Wait for the abort to land, so the task no longer touches the counts.
                 let _ = worker.await;
             }
+        }
+        if let Some(api) = &self.api {
+            // Later changes are refused, so the state file is not written after this.
+            api.close().await;
+        }
+        for target in &targets {
             // Whatever is left was not sent: the task ran out of time, or its runtime
             // went away before it could.
             let mut state = target.lock();
@@ -702,6 +973,24 @@ impl Relay {
         }
     }
 
+    /// The targets that get the event `raw` (the body as the bank sent it), `event`
+    /// being the body as the SDK parsed it.
+    fn wanted(&self, raw: &RawEvent<'_>, event: Option<&WebhookEvent>) -> Vec<Arc<Target>> {
+        let registered = match &self.api {
+            Some(api) => api.matching(raw),
+            None => self
+                .statics
+                .iter()
+                .filter(|registration| registration.filter.matches_raw(raw))
+                .map(|registration| Arc::clone(&registration.target))
+                .collect(),
+        };
+        registered
+            .into_iter()
+            .filter(|target| target.predicate_wants(event))
+            .collect()
+    }
+
     /// Queues `event` for every target that wants it, once per event: what a receiver
     /// does with a new event before its handler runs.
     ///
@@ -717,7 +1006,7 @@ impl Relay {
         lease: Duration,
         arrived: Instant,
     ) -> std::result::Result<(), WebhookError> {
-        if self.targets.is_empty() {
+        if !self.has_targets() {
             return Ok(());
         }
         let Some(hops) = incoming_hops(headers).filter(|&hops| hops < MAX_HOPS) else {
@@ -728,11 +1017,7 @@ impl Relay {
             return Ok(());
         };
         let raw = RawEvent::from_body(body);
-        let targets: Vec<&Arc<Target>> = self
-            .targets
-            .iter()
-            .filter(|target| target.rule.wants(&raw, event))
-            .collect();
+        let targets = self.wanted(&raw, event);
         if targets.is_empty() {
             return Ok(());
         }
@@ -789,7 +1074,7 @@ impl Relay {
             }
             return Err(WebhookError::ShuttingDown);
         }
-        for target in targets {
+        for target in &targets {
             self.enqueue(target, &forward, &runtime);
         }
         drop(gate);
@@ -798,7 +1083,7 @@ impl Relay {
     }
 
     fn enqueue(&self, target: &Arc<Target>, forward: &Arc<Forward>, runtime: &Handle) {
-        let Some(sender) = &self.sender else {
+        let Some(sender) = target.sender.as_ref().or(self.sender.as_ref()) else {
             return;
         };
         let job = Job {
@@ -807,6 +1092,9 @@ impl Relay {
             not_before: Instant::now(),
         };
         let mut state = target.lock();
+        if state.removed || state.paused {
+            return;
+        }
         target.push(&mut state, job);
         // A task whose runtime went away (or that ended) is started again.
         if state.worker.as_ref().is_none_or(JoinHandle::is_finished) {
@@ -814,6 +1102,7 @@ impl Relay {
                 Arc::clone(target),
                 sender.clone(),
                 Arc::clone(&self.stop),
+                self.api.as_ref().map(Api::registry),
             )));
         }
         drop(state);
