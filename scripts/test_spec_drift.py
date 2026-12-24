@@ -252,11 +252,6 @@ class FollowBundleTest(unittest.TestCase):
         self.assertEqual(sha, hashlib.sha256(canonical.encode()).hexdigest())
         self.assertEqual(version, "v2412")
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PortalSectionsTest(unittest.TestCase):
     """The portal sections pinned page by page: acquiring and Покупка частинами (chast)."""
 
@@ -331,3 +326,7 @@ class PortalSectionsTest(unittest.TestCase):
             self.assertEqual(
                 current["chast-portal/index"]["sha256"],
                 hashlib.sha256("Покупка частинами, сторінка\n".encode()).hexdigest())
+
+
+if __name__ == "__main__":
+    unittest.main()

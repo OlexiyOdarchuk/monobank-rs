@@ -100,6 +100,34 @@ class DocLinks(unittest.TestCase):
             "src/a.rs: https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--gone",
         ])
 
+    def test_the_section_name_ends_at_a_slash_or_the_link(self):
+        # Without the roots pinned, reading these as the roots would report them.
+        pins = {name: pin for name, pin in self.PINS.items() if not name.endswith("/index")}
+        text = """/// https://monobank.ua/api-docs/acquiring-old/x
+            /// https://monobank.ua/api-docs/chastx/y and https://monobank.ua/api-docs/chast2"""
+        self.assertEqual(dead_doc_links(pins, {"a.rs": text}), [])
+
+    def test_http_and_www_are_checked_too(self):
+        text = """/// http://monobank.ua/api-docs/chast/gone
+            /// https://www.monobank.ua/api-docs/acquiring/methods/ia/old"""
+        self.assertEqual(dead_doc_links(self.PINS, {"a.rs": text}), [
+            "a.rs: http://monobank.ua/api-docs/chast/gone",
+            "a.rs: https://www.monobank.ua/api-docs/acquiring/methods/ia/old",
+        ])
+
+    def test_an_encoded_or_non_ascii_tail_is_part_of_the_link(self):
+        text = """/// https://monobank.ua/api-docs/acquiring/methods/ia%2Fold
+            /// https://monobank.ua/api-docs/chast/servisy/заявки)"""
+        self.assertEqual(dead_doc_links(self.PINS, {"a.rs": text}), [
+            "a.rs: https://monobank.ua/api-docs/acquiring/methods/ia%2Fold",
+            "a.rs: https://monobank.ua/api-docs/chast/servisy/заявки",
+        ])
+
+    def test_index_is_not_a_page_of_the_portal(self):
+        text = "/// https://monobank.ua/api-docs/chast/index"
+        self.assertEqual(dead_doc_links(self.PINS, {"a.rs": text}),
+                         ["a.rs: https://monobank.ua/api-docs/chast/index"])
+
     def test_no_pins_of_a_section_is_an_error(self):
         with self.assertRaises(ValueError):
             dead_doc_links({"acquiring-portal/index": {}}, {"a.rs": "https://monobank.ua/api-docs/chast"})

@@ -92,11 +92,17 @@ def portal_routes(pins):
 
 # Sections of the docs portal that spec-drift.py pins page by page: "<section>": "<group>".
 PORTAL_SECTIONS = {"acquiring": "acquiring-portal", "chast": "chast-portal"}
+# The section is a whole path segment (`acquiring-old` is not `acquiring`), and the rest
+# runs to whitespace or a delimiter of Markdown or code, `%` escapes and non-ASCII
+# included, so a page with such a name is checked as written.
 PORTAL_LINK = re.compile(
-    r"https://monobank\.ua/api-docs/(?P<section>[a-z]+)(?P<path>(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*)"
+    r"https?://(?:www\.)?monobank\.ua/api-docs/(?P<section>[a-z0-9-]+)(?![a-z0-9-])"
+    r"(?P<path>[^\s()<>\[\]{}\"'`|,;]*)"
 )
-# Where the links to the official docs are: the crates (rustdoc, READMEs), the site, the skill.
-DOC_DIRS = ("crates", "site/src/content", "skills")
+# Where the links to the official docs are: the crates (rustdoc, READMEs), the site, the
+# skill, the plans, and the top-level documents.
+DOC_DIRS = ("crates", "site/src/content", "skills", "plans")
+DOC_FILES = ("README.md", "README.en.md", "AGENTS.md", "ARCHITECTURE.md", "site/llms.config.mjs")
 DOC_SUFFIXES = {".rs", ".md", ".mdx"}
 
 
@@ -115,16 +121,20 @@ def dead_doc_links(pins, texts):
                 raise ValueError(f"no {PORTAL_SECTIONS[section]} pages in specs/checksums.json")
             # A sentence may end right after a link.
             url = link[0].rstrip(".")
-            page = url.removeprefix(f"https://monobank.ua/api-docs/{section}").strip("/") or "index"
-            if page not in pages[section]:
+            path = link["path"].rstrip(".").split("#")[0].split("?")[0].strip("/")
+            # The root's pin is named `index`; `.../chast/index` is no page of the portal.
+            exists = "index" in pages[section] if not path else (
+                path != "index" and path in pages[section])
+            if not exists:
                 dead.add(f"{file}: {url}")
     return sorted(dead)
 
 
 def doc_texts():
-    return {str(f.relative_to(ROOT)): f.read_text(encoding="utf-8")
-            for folder in DOC_DIRS for f in sorted((ROOT / folder).rglob("*"))
-            if f.suffix in DOC_SUFFIXES and f.is_file()}
+    files = [f for folder in DOC_DIRS for f in sorted((ROOT / folder).rglob("*"))
+             if f.suffix in DOC_SUFFIXES and f.is_file()]
+    files += [ROOT / name for name in DOC_FILES if (ROOT / name).is_file()]
+    return {str(f.relative_to(ROOT)): f.read_text(encoding="utf-8") for f in files}
 
 
 def missing(expected, actual, excluded=EXCLUDED):
@@ -163,7 +173,7 @@ def main():
     gaps = missing(expected, actual)
     for gap in gaps:
         print(f"No wire path alias for {gap}", file=sys.stderr)
-    # The page names are pinned in checksums.json, so this needs no download.
+    # Reads only the pinned page names in checksums.json, not the downloaded pages.
     dead = dead_doc_links(pins, doc_texts())
     for link in dead:
         print(f"No such page of the docs portal (not in specs/checksums.json): {link}", file=sys.stderr)
