@@ -524,7 +524,8 @@ with a range ending a second before it. `to = None` is resolved when the stream 
 first polled. The walk starts at `to` (or now), cut to now + 1 h (#233, as
 go-monobank-sdk): a window that starts in the future gets the corporate spec's 400
 `Value 'from' must be before current time`, and the hour covers a client clock that is
-behind. A `from` after that end is `InvalidRequest` (`walk_end`). At most one answer
+behind. A `from` after that end is `InvalidRequest` (`walk_end`, in `monobank-core` as
+`statement_walk_end` since #276, shared with `monobank-business`). At most one answer
 and the ids of one second are held. A property test against a fake bank (any answer
 order, bursts of rows at window edges) checks that every row comes once, or the overflow is
 real.
@@ -1376,7 +1377,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   order (oldest or newest first) from the answers rather than from `direction`
   (deprecated). No call spans more than 31 days, the two extra seconds included (the
   spec gives no limit; personal's is 31 days and 1 hour); a longer period is read in
-  parts, oldest first. A `to` in the future is not cut, unlike personal's (#233):
+  parts, oldest first. The walk ends at `to` (or now) but at most an hour after now
+  (#276, `monobank_core::statement_walk_end`, shared with personal): corp-api documents
+  no 400 for a future window, but oldest first a far `to` cost one empty call per 31
+  days. A `to` in the future is not cut, unlike personal's (#233):
   corp-api documents no 400 for a `from` in the future, and the walk starts at `from`,
   so only its last parts reach past now. Whether `{from}` and `{to}` are included is
   not documented (the spec's example suggests `{to}` is), so the stream sends
