@@ -49,7 +49,7 @@ use crate::wire::{Headers, StatusCode};
 ///   like a 5xx. With the defaults that is about 0.5 s and then 1 s, much shorter than
 ///   the personal API's 60-second window, so those retries usually get 429 again and
 ///   the call fails with the last one. To stay under such limits, pace the calls with an
-///   [`IntervalLimiter`](crate::IntervalLimiter) instead of relying on retries.
+///   [`IntervalLimiter`] instead of relying on retries.
 ///
 /// The default: 3 attempts in total, `base_delay` 500 ms, `max_delay` 30 s.
 ///
@@ -72,6 +72,12 @@ use crate::wire::{Headers, StatusCode};
 /// let none = RetryPolicy::none();
 /// # let _ = (default, patient, none);
 /// ```
+///
+#[cfg_attr(feature = "std", doc = "[`IntervalLimiter`]: crate::IntervalLimiter")]
+#[cfg_attr(
+    not(feature = "std"),
+    doc = docs_rs_link!("`IntervalLimiter`", "struct.IntervalLimiter.html")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryPolicy {
     max_attempts: u32,

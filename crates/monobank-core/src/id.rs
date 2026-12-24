@@ -19,13 +19,13 @@ use crate::error::{Error, Result};
 /// with the same key. Store it with the operation (for example in the row of your
 /// payout) as text, and read it back with [`parse`](str::parse).
 ///
-/// [`new`](Self::new) makes a random UUID v4, which is what corp-api recommends. A key of
+/// [`new`] makes a random UUID v4, which is what corp-api recommends. A key of
 /// your own (an order number, say) is read with [`parse`](str::parse): corp-api's
 /// payment endpoint (`POST /ext/v1/payment/prepare`, spec `1.0.2`) defines the header
 /// as `type: string`, `minLength: 3`, `maxLength: 256`, and says: "Алгоритм створення
 /// такого ключа клієнт реалізує на свій розсуд, але зі своєї сторони рекомендуємо
 /// використовувати UUID v4". The salary registry endpoints declare `format: uuid`:
-/// use [`new`](Self::new) there.
+/// use [`new`] there.
 ///
 /// ```
 /// use monobank_core::IdempotencyKey;
@@ -40,6 +40,12 @@ use crate::error::{Error, Result};
 /// # Ok(())
 /// # }
 /// ```
+///
+#[cfg_attr(feature = "std", doc = "[`new`]: Self::new")]
+#[cfg_attr(
+    not(feature = "std"),
+    doc = docs_rs_link!("`new`", "struct.IdempotencyKey.html#method.new")
+)]
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct IdempotencyKey(String);
 

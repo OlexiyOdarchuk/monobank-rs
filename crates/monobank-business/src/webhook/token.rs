@@ -150,9 +150,9 @@ struct Pair {
 ///
 /// | Request | Answer |
 /// |---|---|
-/// | not `POST` (`into_router` only) | 405, `Allow: POST` |
-/// | body over [`MAX_TOKEN_REQUEST_BYTES`] ([`issue`](Self::issue), `into_router`, or [`refuse_too_large`](Self::refuse_too_large) from your handler) | 413 |
-/// | body that did not arrive whole (`into_router`, or [`refuse_incomplete_body`](Self::refuse_incomplete_body) from your handler) | 408 |
+/// | not `POST` ([`into_router`] only) | 405, `Allow: POST` |
+/// | body over [`MAX_TOKEN_REQUEST_BYTES`] ([`issue`](Self::issue), [`into_router`], or [`refuse_too_large`](Self::refuse_too_large) from your handler) | 413 |
+/// | body that did not arrive whole ([`into_router`], or [`refuse_incomplete_body`](Self::refuse_incomplete_body) from your handler) | 408 |
 /// | not a JSON object; `client_id` or `client_secret` missing, empty, repeated or not a string | 400 |
 /// | not one of the pairs (the answer does not tell which field is wrong) | 401 |
 /// | otherwise | 200 `{"access_token":"…","expires_in":600}`, `Cache-Control: no-store` |
@@ -170,6 +170,18 @@ struct Pair {
 ///
 /// Cheap to clone (an `Arc` inside). `Debug` shows how many pairs there are, not the
 /// pairs.
+///
+// Without `axum` the method is not in this build: the link goes to the docs built with
+// every feature, so the table reads the same.
+#[cfg_attr(feature = "axum", doc = "[`into_router`]: Self::into_router")]
+#[cfg_attr(
+    not(feature = "axum"),
+    doc = concat!(
+        "[`into_router`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/webhook/struct.TokenEndpoint.html#method.into_router"
+    )
+)]
 #[derive(Clone)]
 pub struct TokenEndpoint {
     inner: Arc<Inner>,

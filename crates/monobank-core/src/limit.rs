@@ -93,6 +93,11 @@ impl<T: RateLimiter + ?Sized> RateLimiter for Arc<T> {
 
 /// What a [`RateLimiter`] learns about a call. More may be added; read it through the
 /// methods.
+///
+#[cfg_attr(
+    not(feature = "tokio"),
+    doc = docs_rs_link!("`RateLimiter`", "trait.RateLimiter.html")
+)]
 #[non_exhaustive]
 #[derive(Clone, Copy)]
 pub struct RateLimitContext<'a> {
