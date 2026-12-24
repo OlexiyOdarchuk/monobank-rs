@@ -267,10 +267,7 @@ async fn both_front_ends_repeat_alike() {
                 .await;
             let request = || {
                 let request = ApiRequest::new(
-                    monobank_core::Method::try_from(
-                        &http::Method::from_bytes(verb.as_bytes()).unwrap(),
-                    )
-                    .unwrap(),
+                    Method::try_from(&http::Method::from_bytes(verb.as_bytes()).unwrap()).unwrap(),
                     "/x",
                 );
                 if keyed {
@@ -990,7 +987,7 @@ async fn a_retry_after_date_in_an_expected_answer_is_read() {
     let call = || {
         Call::<()>::new_at(ApiRequest::get("/x"), |answer, now| {
             Err(Error::Api(monobank_core::ApiError::from_answer(
-                monobank_core::Method::GET,
+                Method::GET,
                 "/x",
                 "/x",
                 answer,
