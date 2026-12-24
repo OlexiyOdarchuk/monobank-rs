@@ -303,5 +303,71 @@
   },
   "acquiring-portal/methods/subscription/post--api--merchant--subscription--remove": {
     "sha256": "3c70cb024b0988458e20bff396c25c111150c507f53bfc002794bef08f374d04"
+  },
+  "chast-portal/index": {
+    "sha256": "5d05a8ea1a241c89c178dc17fadab89e8acb86a164de17e5bd0d347e649c91eb"
+  },
+  "chast-portal/servisy/harantiini-lysty": {
+    "sha256": "eca15ce33a42e150cffcbe3353d474f6a33e56ffef71a756db291da61b3122a8"
+  },
+  "chast-portal/servisy/harantiini-lysty/post--api--order--data--for--guarantee--letter": {
+    "sha256": "f47c9af2d03dce630caf4666cf4eb07773f90d5c0f6ff7bc41729830ce07b607"
+  },
+  "chast-portal/servisy/harantiini-lysty/post--api--order--guarantee--letter": {
+    "sha256": "e493860d1dd38852296713fc347c2912e33476181206e2ccb2861e686e1507ef"
+  },
+  "chast-portal/servisy/harantiini-lysty/post--api--v2--order--data--for--guarantee--letter": {
+    "sha256": "4abc35cc4305456c5a229ed579ad43e31e956f281759d367e685cb499b057c24"
+  },
+  "chast-portal/servisy/qr-koshyk": {
+    "sha256": "6be8b849484d3831752546bbd47b90eeb819e94f048362d39f39e6bc1b6592db"
+  },
+  "chast-portal/servisy/qr-koshyk/post--api--v1--qr--cart": {
+    "sha256": "1762630b68b1363f1e7395a7dfad71a839104dfc5f571b8f662062aa7d4a648c"
+  },
+  "chast-portal/servisy/qr-koshyk/post--api--v1--qr--cart--cancel": {
+    "sha256": "88f56dfa7e2b04258f7917c191335b229aa501428de46ab7e3ae26701228270e"
+  },
+  "chast-portal/servisy/validatsiia-kliientiv": {
+    "sha256": "6ac479f63bd067aa68dc7d6326e839b5b5a6f7295dbfcfc82057eb02dbd019b8"
+  },
+  "chast-portal/servisy/validatsiia-kliientiv/post--api--client--validate": {
+    "sha256": "7819a1d66ae3cab1f0d6b458e23627ddd0806d03c6a33cc4427ffbb416cf3326"
+  },
+  "chast-portal/servisy/validatsiia-kliientiv/post--api--v2--client--validate": {
+    "sha256": "54b6b735baa12837fd81cc68737a25122ad0be4c4b846a61f849f6393efde710"
+  },
+  "chast-portal/servisy/zaiavky-na-pch": {
+    "sha256": "b2e7932880a6c99674d30fca24357c536f1c53fb1ce158ec218f143f09e5d1e1"
+  },
+  "chast-portal/servisy/zaiavky-na-pch/post--api--order--check--paid": {
+    "sha256": "9ed2e1460b4ae052a4a17c445e36b7af96115a51262914d9c9e27424f16ae406"
+  },
+  "chast-portal/servisy/zaiavky-na-pch/post--api--order--confirm": {
+    "sha256": "6a3f699e22a61cfedc975aa6b735c215e38fa44a2191d49da0c262bc5bf39127"
+  },
+  "chast-portal/servisy/zaiavky-na-pch/post--api--order--create": {
+    "sha256": "dca399773748fa94ec41f9263a3630051f161a6dac9eeaaa3944ef8ce7774a71"
+  },
+  "chast-portal/servisy/zaiavky-na-pch/post--api--order--data": {
+    "sha256": "a78ee616dcfbcdda6bb3f49cec8e817e0a475a51c6246c4a3b752455cd7649ee"
+  },
+  "chast-portal/servisy/zaiavky-na-pch/post--api--order--info": {
+    "sha256": "769fc856a7433ee18ca26496f3e4a1d16bf7d77c29bb2c90dca521fc7f64e43e"
+  },
+  "chast-portal/servisy/zaiavky-na-pch/post--api--order--reject": {
+    "sha256": "1e2ff98c2c7ef07ff03c864da8aae4e5b0798b961197c3f5ff5bb85aae2c8431"
+  },
+  "chast-portal/servisy/zaiavky-na-pch/post--api--order--return": {
+    "sha256": "1076316f121c4b4c6c93160b3b0acaf66934c09b7bff0e1f8161ebfe517e9eb0"
+  },
+  "chast-portal/servisy/zaiavky-na-pch/post--api--order--state": {
+    "sha256": "2d2afbfd1b2fa145a46ebce6b8a3313ed40df63516d956b4589cef995b7babc0"
+  },
+  "chast-portal/servisy/zvitnist": {
+    "sha256": "cad4085ae1f9ce35af1a19d089c9f1901ae9d05c2ceb24dbd79fa18e3a9a0135"
+  },
+  "chast-portal/servisy/zvitnist/post--api--store--report": {
+    "sha256": "c8f1cef638153d3431dfde0ac771e4a7bc2040b41ee6b299aa33e8c1bb71ee86"
   }
 }

@@ -2051,7 +2051,13 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   The acquiring pages of the portal are pinned one by one as `acquiring-portal/<page>`:
   their text (not the markup around it) is saved in `specs/acquiring-portal/`, and a page
   that appears or disappears in the portal's navigation counts as a change. The pages for
-  AI tools (`dev/ai-tools`) are not API documentation and are left out. The page text
+  AI tools (`dev/ai-tools`) are not API documentation and are left out. The Покупка
+  частинами pages (monobank.ua/api-docs/chast) are pinned the same way, as
+  `chast-portal/<page>`, and saved in `specs/chast-portal/`. `scripts/endpoints.py`
+  (CI's endpoints job) checks that every link to a page of the acquiring or chast section
+  (in the crates, the site, the skill, the plans and the top-level documents) names a
+  page pinned in `specs/checksums.json`, so a dead "Official docs" link fails CI. The
+  check reads only the pins; the job downloads the specs for its other checks. The page text
   leaves out response schemas, samples and nested request objects, so the spec the pages
   are rendered from (`v2412`, which the portal ships inside its JavaScript as
   `openapi-data-*.js`, reached by following the imports from the page) is pinned too, as
