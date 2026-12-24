@@ -150,9 +150,9 @@ struct Pair {
 ///
 /// | Request | Answer |
 /// |---|---|
-/// | not `POST` ([`into_router`](Self::into_router) only) | 405, `Allow: POST` |
-/// | body over [`MAX_TOKEN_REQUEST_BYTES`] | 413 |
-/// | body that did not arrive whole ([`into_router`](Self::into_router), or [`refuse_incomplete_body`](Self::refuse_incomplete_body) from your handler) | 408 |
+/// | not `POST` (`into_router` only) | 405, `Allow: POST` |
+/// | body over [`MAX_TOKEN_REQUEST_BYTES`] ([`issue`](Self::issue), `into_router`, or [`refuse_too_large`](Self::refuse_too_large) from your handler) | 413 |
+/// | body that did not arrive whole (`into_router`, or [`refuse_incomplete_body`](Self::refuse_incomplete_body) from your handler) | 408 |
 /// | not a JSON object; `client_id` or `client_secret` missing, empty, repeated or not a string | 400 |
 /// | not one of the pairs (the answer does not tell which field is wrong) | 401 |
 /// | otherwise | 200 `{"access_token":"…","expires_in":600}`, `Cache-Control: no-store` |
@@ -274,11 +274,11 @@ impl TokenEndpoint {
 
     /// Reads a token request and returns the token of the pair it presents: the
     /// framework-free core of the endpoint. `body` is the whole request body; limit
-    /// it to [`MAX_TOKEN_REQUEST_BYTES`] while you read it. A body over it, or one that
-    /// did not arrive whole, never reaches `issue`: report it with
-    /// [`refuse_too_large`](Self::refuse_too_large) or
-    /// [`refuse_incomplete_body`](Self::refuse_incomplete_body) and answer with what
-    /// they return.
+    /// it to [`MAX_TOKEN_REQUEST_BYTES`] while you read it (a longer `body` is refused
+    /// here too). If your server stops reading at the limit, report it with
+    /// [`refuse_too_large`](Self::refuse_too_large), and a body that did not arrive
+    /// whole with [`refuse_incomplete_body`](Self::refuse_incomplete_body); answer with
+    /// what they return.
     ///
     /// Answer `Ok` with 200, [`IssuedToken::body`], `Content-Type: application/json`
     /// and `Cache-Control: no-store`; answer `Err` with [`TokenError::status`] and
@@ -330,7 +330,7 @@ impl TokenEndpoint {
     /// caught and logged, and the answer stays as it was.
     ///
     /// Answer with [`TokenError::status`] (413) and [`TokenError::body`], as
-    /// `application/json`. The ready routers and resources call this themselves; call
+    /// `application/json`. `into_router` (feature `axum`) calls this itself; call
     /// it when your own handler reads the body.
     ///
     /// # Example
@@ -344,11 +344,13 @@ impl TokenEndpoint {
     ///     "shop-webhooks",
     ///     Secret::new("a-random-secret-of-32-bytes-or-more"),
     /// ))?;
-    /// // Your server stopped reading the body at MAX_TOKEN_REQUEST_BYTES + 1 bytes.
-    /// let refusal = tokens.refuse_too_large();
-    /// assert_eq!(refusal.status(), 413);
-    /// let (status, body) = (refusal.status(), refusal.body());
-    /// # let _ = (status, body, MAX_TOKEN_REQUEST_BYTES);
+    /// // Your server reads at most one byte over the limit, and this body has it.
+    /// let read = vec![b' '; MAX_TOKEN_REQUEST_BYTES + 1];
+    /// if read.len() > MAX_TOKEN_REQUEST_BYTES {
+    ///     let refusal = tokens.refuse_too_large();
+    ///     assert_eq!(refusal.status(), 413);
+    ///     // Answer with `refusal.status()` and `refusal.body()`, as application/json.
+    /// }
     /// # Ok(())
     /// # }
     /// # run().unwrap();
