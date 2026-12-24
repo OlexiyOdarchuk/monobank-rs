@@ -540,6 +540,62 @@ async fn create_registry_checks_before_sending() {
     assert!(nothing_sent(&server).await);
 }
 
+/// `CreateSalaryRegistryRequest` requires `registryName` and `salaryRegistryType`, and
+/// `SubmitSalaryRegistryBatchRequest` requires `salaryRegistryType`: a blank one is
+/// refused, naming the field.
+#[tokio::test]
+async fn registries_refuse_blank_required_texts_before_sending() {
+    let (server, client) = setup().await;
+    let key = IdempotencyKey::new().unwrap();
+    let named = || vec![recipient().full_name("Петренко Петро")];
+    for blank in ["", " ", "\t\n"] {
+        let nameless = SalaryRegistryRequest::new(
+            blank,
+            Iban::new("UA293220010000026000000000001"),
+            RegistryTypeAlias::new("SALARY_ADVANCE"),
+            date(2025, 8, 1),
+            date(2025, 8, 31),
+            named(),
+        );
+        let untyped = SalaryRegistryRequest::new(
+            "Заробітна плата за серпень 2025",
+            Iban::new("UA293220010000026000000000001"),
+            RegistryTypeAlias::new(blank),
+            date(2025, 8, 1),
+            date(2025, 8, 31),
+            named(),
+        );
+        for (field, registry) in [("registryName", nameless), ("salaryRegistryType", untyped)] {
+            let error = client
+                .create_salary_registry(&registry, &key)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, Error::InvalidRequest(_)) && error.to_string().contains(field),
+                "{field} {blank:?}: {error:?}"
+            );
+        }
+        let untyped_batch = SalaryRegistryBatch::new(
+            RegistryReference::new("salary-2026-09-acme-001"),
+            Iban::new("UA293220010000026000000000001"),
+            RegistryTypeAlias::new(blank),
+            date(2026, 9, 1),
+            date(2026, 9, 30),
+            vec![recipient()],
+        );
+        let error = client
+            .submit_salary_registry_batch(&untyped_batch, &key)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::InvalidRequest(_))
+                && error.to_string().contains("salaryRegistryType"),
+            "batch {blank:?}: {error:?}"
+        );
+    }
+    assert!(nothing_sent(&server).await);
+}
+
 /// An answer without the registry's `id` is not a registry: an error, never an
 /// empty id.
 #[tokio::test]
