@@ -31,7 +31,7 @@ cargo add monobank --features acquiring   # те саме й еквайринг
 | `personal` (типово) | `monobank::personal` | Публічні запити без токена (курси, ключ банку, банки) і персональний API з токеном (рахунки, виписки, вебхук). |
 | `acquiring` | `monobank::acquiring` | Еквайринг: рахунки на оплату, холди, повернення, квитанції, збережені картки, підписки тощо. |
 | `corporate`, `business`, `installment` | `monobank::corporate`, `monobank::business`, `monobank::installment` | API для провайдерів, corp-api для юросіб, «Покупка частинами». |
-| `openbanking` (заплановано) | `monobank::openbanking` | Open Banking. Ще не готовий. |
+| `openbanking` | `monobank::openbanking` | Open Banking (PSD2, взаємний TLS). |
 | `rustls` (типово), `native-tls` | | TLS-бібліотека HTTP-клієнта. |
 | `axum` | | Готовий обробник вебхуків для axum. |
 
