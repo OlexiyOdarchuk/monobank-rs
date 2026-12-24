@@ -120,6 +120,18 @@ pub fn accepted() -> HttpResponse {
     HttpResponse::Ok().finish()
 }
 
+/// The answer to a method the resource does not serve: 405 with `Allow`, as axum's
+/// method router answers (actix-web's own 405 has no `Allow`). `allow` is axum's
+/// spelling: `"GET,HEAD,POST"` or `"POST"`.
+#[doc(hidden)]
+pub fn not_allowed(allow: &'static str) -> actix_web::Route {
+    actix_web::web::to(move || async move {
+        HttpResponse::MethodNotAllowed()
+            .insert_header((actix_web::http::header::ALLOW, allow))
+            .finish()
+    })
+}
+
 /// The answer to a request whose headers [`request_headers`] could not convert.
 #[doc(hidden)]
 #[must_use]

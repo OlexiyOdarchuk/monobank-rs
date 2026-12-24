@@ -4,7 +4,7 @@
 use actix_web::web::{self, Payload};
 use actix_web::{HttpRequest, ResponseError as _};
 use monobank_core::webhook::__actix::{
-    BodyError, accepted, malformed_headers, read_body, request_headers,
+    BodyError, accepted, malformed_headers, not_allowed, read_body, request_headers,
 };
 
 use super::{BoxError, Receiver, WebhookError, WebhookEvent};
@@ -21,11 +21,13 @@ impl Receiver {
     /// Both are logged and given to [`on_rejected`](super::ReceiverBuilder::on_rejected)
     /// like any failure.
     ///
-    /// Each POST runs in a task of its own (`tokio::spawn`, on the worker's runtime),
-    /// so the handler is not stopped halfway even when actix-web drops the request
-    /// (as it does when a graceful shutdown times out). If the handler panics, the answer is 500 and its claim is released for
-    /// a retry; a panic elsewhere (a deduper's) is answered 500 and reported too, and
-    /// its claim runs out with the lease.
+    /// Each POST runs in a task of its own (`tokio::spawn`, on the worker's runtime), so
+    /// the handler must be `Send` here too. A bank that hangs up does not stop it
+    /// (actix-web keeps such a request to the end anyway). A server that stops does: at
+    /// the shutdown timeout each worker's runtime is dropped with its tasks, and the claim
+    /// stays until its lease runs out. If the handler panics, the answer is 500 and its
+    /// claim is released for a retry; a panic elsewhere (a deduper's) is answered 500 and
+    /// reported too, and its claim runs out with the lease.
     ///
     /// actix-web builds the app once per worker thread, so clone the receiver and the
     /// handler into the factory. Needs the `actix-web` feature.
@@ -91,6 +93,8 @@ impl Receiver {
                 }
             }
         };
-        web::resource(path).route(web::post().to(post))
+        web::resource(path)
+            .route(web::post().to(post))
+            .default_service(not_allowed("POST"))
     }
 }

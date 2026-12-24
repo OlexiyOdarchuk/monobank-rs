@@ -354,6 +354,7 @@ mod router {
 
         let put = http.put(&url).send().await.unwrap();
         assert_eq!(put.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(put.headers()["allow"], "GET,HEAD,POST");
 
         // Each failure reached the hook once, the one axum refused while reading too.
         assert_eq!(*rejected.lock().unwrap(), vec![503, 500, 413]);
@@ -604,6 +605,58 @@ mod router {
         assert_eq!(runs.load(Ordering::SeqCst), 0);
         assert_eq!(*rejected.lock().unwrap(), vec![500]);
     }
+
+    /// A deduper whose store is down.
+    struct DownDeduper;
+
+    impl Deduper for DownDeduper {
+        fn claim<'a>(&'a self, _: &'a str, _: Duration) -> BoxFuture<'a, Result<Claim>> {
+            Box::pin(async { Err(monobank_acquiring::Error::Deduper("store down".into())) })
+        }
+
+        fn confirm<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn release<'a>(&'a self, _: &'a str, _: &'a ClaimToken) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// A store that is down answers 503, which the bank retries, without the handler.
+    async fn a_deduper_that_fails_answers_503_and_is_reported(framework: Framework) {
+        let signer = bank_key();
+        let (server, client) = setup().await;
+        let answer = format!(r#"{{"key":"{}"}}"#, key_field(&signer));
+        support::mount(&server, "GET", "/api/merchant/pubkey", 200, &answer).await;
+        let rejected = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hook = Arc::clone(&rejected);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let handler_runs = Arc::clone(&runs);
+        let router = Receiver::builder(client)
+            .deduper(DownDeduper)
+            .on_rejected(move |error: &WebhookError| {
+                hook.lock().unwrap().push(error.status().as_u16());
+            })
+            .build()
+            .unwrap()
+            .ready(move |_: Invoice| {
+                handler_runs.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, std::convert::Infallible>(()) }
+            });
+        let url = serve(framework, router).await;
+        let paid = body("success");
+        let answer = reqwest::Client::new()
+            .post(&url)
+            .headers(signed(&signer, &paid))
+            .body(paid)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(*rejected.lock().unwrap(), vec![503]);
+    }
     /// Runs each test above once with every framework that is on.
     macro_rules! on_each_framework {
         ($($name:ident),* $(,)?) => {
@@ -635,5 +688,6 @@ mod router {
         a_panicking_handler_answers_500_and_the_redelivery_runs_it_again,
         a_panicking_hook_keeps_the_answer_and_runs_once,
         a_panic_outside_the_handler_answers_500_and_is_reported_once,
+        a_deduper_that_fails_answers_503_and_is_reported,
     );
 }

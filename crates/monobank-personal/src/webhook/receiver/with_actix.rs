@@ -4,7 +4,8 @@
 use actix_web::web::{self, Payload};
 use actix_web::{HttpRequest, ResponseError as _};
 use monobank_core::webhook::__actix::{
-    BodyError, accepted, malformed_headers, read_body, request_headers, request_method, response,
+    BodyError, accepted, malformed_headers, not_allowed, read_body, request_headers,
+    request_method, response,
 };
 
 use super::Receiver;
@@ -27,9 +28,11 @@ impl Receiver {
     /// the bank delivers it again; other failures answer [`WebhookError::status`] with
     /// a short fixed text (503 for a delivery of an event another one is processing).
     ///
-    /// Each POST runs in a task of its own (`tokio::spawn`, on the worker's runtime),
-    /// so the handler is not stopped halfway even when actix-web drops the request
-    /// (as it does when a graceful shutdown times out). If the handler panics, the answer is 500
+    /// Each POST runs in a task of its own (`tokio::spawn`, on the worker's runtime), so
+    /// the handler must be `Send` here too. A bank that hangs up does not stop it
+    /// (actix-web keeps such a request to the end anyway). A server that stops does: at
+    /// the shutdown timeout each worker's runtime is dropped with its tasks, and the claim
+    /// stays until its lease runs out. If the handler panics, the answer is 500
     /// and the event is released, so the redelivery runs it again.
     ///
     /// Every failure (a body over the limit and a panic outside the handler included)
@@ -99,6 +102,7 @@ impl Receiver {
             .route(web::get().to(async || accepted()))
             .route(web::head().to(async || accepted()))
             .route(web::post().to(post))
+            .default_service(not_allowed("GET,HEAD,POST"))
     }
 
     /// A ready [`actix_web::Route`] for the relay's HTTP API ([`RelayApi`]): every
@@ -130,9 +134,13 @@ impl Receiver {
     ///     .build()?;
     /// HttpServer::new(move || {
     ///     App::new()
-    ///         .service(receiver.clone().into_actix_resource("/mono/hook", |_: WebhookEvent| async {
-    ///             Ok::<_, std::convert::Infallible>(())
-    ///         }))
+    ///         .service(
+    ///             receiver
+    ///                 .clone()
+    ///                 .into_actix_resource("/mono/hook", |_: WebhookEvent| async {
+    ///                     Ok::<_, std::convert::Infallible>(())
+    ///                 }),
+    ///         )
     ///         .default_service(receiver.relay_api_actix_service())
     /// })
     /// .bind(("0.0.0.0", 8443))?

@@ -156,8 +156,8 @@ pub use keys::{BankKey, DEFAULT_MIN_REFRESH_INTERVAL, KeyCache, KeyUnavailable};
 #[doc(hidden)]
 pub mod __actix {
     pub use super::actix::{
-        BodyError, accepted, malformed_headers, read_body, request_headers, request_method,
-        response,
+        BodyError, accepted, malformed_headers, not_allowed, read_body, request_headers,
+        request_method, response,
     };
 }
 #[cfg(any(feature = "axum", feature = "actix-web"))]

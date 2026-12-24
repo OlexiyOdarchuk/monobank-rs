@@ -6,9 +6,11 @@ members = ["crates/*"]
 version = "0.0.0"
 edition = "2024"
 # Lowest Rust the code and its dependencies build with; the `msrv` CI job checks it.
-# 1.88: let-chains in edition 2024. Raise it in the commit that needs more.
+# 1.89: actix-web 4.24.2 (the `actix-web` feature), the first with the fixes of
+# RUSTSEC-2026-0446 to -0554 in actix-http (1.88 was let-chains in edition 2024). Raise it
+# in the commit that needs more.
 # monobank-laravel sets its own (1.99, from laravel-rust) and is not in the `msrv` job.
-rust-version = "1.88"
+rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/OlexiyOdarchuk/monobank-rs"
 keywords = ["monobank", "bank", "api", "sdk", "ukraine"]

@@ -54,7 +54,8 @@ actix-web = { workspace = true, optional = true }
 monobank-core = { workspace = true, features = ["__report-names"] }
 # An HTTP client for the tests of the webhook router and the relay.
 reqwest = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util", "net"] }
+# io-util: a raw chunked POST in tests/webhook.rs (reqwest has no streaming body here).
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util", "net", "io-util"] }
 wiremock = { workspace = true }
 proptest = { workspace = true }
 # A real server for the router's tests; `http2` for the HTTP/2 test of a space around

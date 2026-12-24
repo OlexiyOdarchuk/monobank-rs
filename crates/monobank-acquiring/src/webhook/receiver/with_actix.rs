@@ -4,7 +4,7 @@
 use actix_web::web::{self, Payload};
 use actix_web::{HttpRequest, ResponseError as _};
 use monobank_core::webhook::__actix::{
-    BodyError, accepted, malformed_headers, read_body, request_headers,
+    BodyError, accepted, malformed_headers, not_allowed, read_body, request_headers,
 };
 
 use super::Receiver;
@@ -27,9 +27,11 @@ impl Receiver {
     /// state older than [`max_age`](super::ReceiverBuilder::max_age) answers 200
     /// without running the handler.
     ///
-    /// Each POST runs in a task of its own (`tokio::spawn`, on the worker's runtime),
-    /// so the handler is not stopped halfway even when actix-web drops the request
-    /// (as it does when a graceful shutdown times out). If the handler panics, the answer is 500
+    /// Each POST runs in a task of its own (`tokio::spawn`, on the worker's runtime), so
+    /// the handler must be `Send` here too. A bank that hangs up does not stop it
+    /// (actix-web keeps such a request to the end anyway). A server that stops does: at
+    /// the shutdown timeout each worker's runtime is dropped with its tasks, and the claim
+    /// stays until its lease runs out. If the handler panics, the answer is 500
     /// and the state is released, so the redelivery runs it again.
     ///
     /// Every failure (a body over the limit and a panic outside the handler included)
@@ -101,5 +103,6 @@ impl Receiver {
             .route(web::get().to(async || accepted()))
             .route(web::head().to(async || accepted()))
             .route(web::post().to(post))
+            .default_service(not_allowed("GET,HEAD,POST"))
     }
 }

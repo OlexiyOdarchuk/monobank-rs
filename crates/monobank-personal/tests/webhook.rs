@@ -1525,6 +1525,95 @@ mod router {
         reqwest::Client::new()
     }
 
+    /// POSTs `body` with `Transfer-Encoding: chunked` and no `Content-Length`, and returns
+    /// the answer's status and body. One write, small enough for the socket buffers, so
+    /// the server has the whole request when it answers and never resets the connection
+    /// over bytes it did not read.
+    async fn post_chunked(url: &str, body: &[u8]) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (host, path) = url
+            .strip_prefix("http://")
+            .unwrap()
+            .split_once('/')
+            .unwrap();
+        let mut request = format!(
+            "POST /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+             Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes();
+        for chunk in body.chunks(1000) {
+            request.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+            request.extend_from_slice(chunk);
+            request.extend_from_slice(b"\r\n");
+        }
+        request.extend_from_slice(b"0\r\n\r\n");
+        let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
+        stream.write_all(&request).await.unwrap();
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).await.unwrap();
+        let answer = String::from_utf8(answer).unwrap();
+        let status = answer.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, answer)
+    }
+
+    /// A store that is down answers 503, which the bank retries, without the handler.
+    async fn a_deduper_that_fails_answers_503_and_is_reported(framework: Framework) {
+        let server = bank(&key_one(), ID_ONE).await;
+        let rejected = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hook = Arc::clone(&rejected);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let handler_runs = Arc::clone(&runs);
+        let router = Receiver::builder()
+            .key_client(key_client(&server))
+            .deduper(Down)
+            .on_rejected(move |error| {
+                hook.lock()
+                    .unwrap()
+                    .push((error.log_name(), error.status()));
+            })
+            .build()
+            .unwrap()
+            .ready(move |_: WebhookEvent| {
+                handler_runs.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, std::convert::Infallible>(()) }
+            });
+        let url = serve(framework, router).await;
+        let answer = http()
+            .post(&url)
+            .headers(signed(&key_one(), ID_ONE, BODY))
+            .body(BODY)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            *rejected.lock().unwrap(),
+            [("Deduper", StatusCode::SERVICE_UNAVAILABLE)]
+        );
+    }
+
+    /// A chunked body has no `Content-Length` to refuse it by: it is cut off while it is
+    /// read, with the same 413, text and report.
+    async fn a_chunked_body_over_the_limit_is_413_and_reported(framework: Framework) {
+        let server = bank(&key_one(), ID_ONE).await;
+        let rejected = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&rejected);
+        let router = Receiver::builder()
+            .key_client(key_client(&server))
+            .max_body_bytes(4096)
+            .on_rejected(move |error| seen.lock().unwrap().push(error.status()))
+            .build()
+            .unwrap()
+            .ready(|_: WebhookEvent| async { Ok::<_, std::convert::Infallible>(()) });
+        let url = serve(framework, router).await;
+        let (status, answer) = post_chunked(&url, &[b' '; 5000]).await;
+        assert_eq!(status, 413);
+        assert!(answer.contains("body too large"), "{answer}");
+        assert_eq!(*rejected.lock().unwrap(), [StatusCode::PAYLOAD_TOO_LARGE]);
+        assert_eq!(sync_calls(&server).await, 0);
+    }
+
     async fn the_router_answers_the_bank(framework: Framework) {
         let server = bank(&key_one(), ID_ONE).await;
         let amounts = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1590,6 +1679,7 @@ mod router {
 
         let put = client.put(&url).send().await.unwrap();
         assert_eq!(put.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(put.headers()["allow"], "GET,HEAD,POST");
 
         // Each POST answered with an error reached the hook once, the one axum refused
         // while reading too.
@@ -2096,6 +2186,8 @@ mod router {
         the_router_answers_200_to_another_account_without_the_handler,
         a_panicking_on_rejected_hook_runs_once_and_keeps_the_answer,
         a_panicking_hook_on_a_body_over_the_limit_keeps_the_413,
+        a_chunked_body_over_the_limit_is_413_and_reported,
+        a_deduper_that_fails_answers_503_and_is_reported,
         a_bank_that_hangs_up_does_not_lose_the_event,
         a_delivery_during_processing_is_503_and_the_next_one_a_duplicate,
         a_handler_that_panics_after_its_lease_does_not_free_the_next_claim,

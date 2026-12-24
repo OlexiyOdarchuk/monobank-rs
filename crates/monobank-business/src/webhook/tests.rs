@@ -1149,6 +1149,40 @@ mod router {
         )
     }
 
+    /// A signed delivery is 200 and reaches the handler once; a body signed with another
+    /// key is 401, reported, and does not.
+    #[tokio::test]
+    async fn the_router_runs_a_signed_delivery_and_refuses_a_forged_one() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let handler_runs = Arc::clone(&runs);
+        let app = reporting(&seen).build().unwrap().into_router(move |_| {
+            handler_runs.fetch_add(1, Ordering::SeqCst);
+            async { Ok::<_, String>(()) }
+        });
+        let now = Timestamp::now().as_second();
+        let forged = sign(
+            "another key",
+            BODY,
+            &now.to_string(),
+            EVENT,
+            ATTEMPT,
+            "payment.incoming",
+        );
+        let answer = app
+            .clone()
+            .oneshot(post(&forged, Body::from(BODY)))
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 401);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        let h = signed(BODY, now, EVENT, "payment.incoming");
+        let answer = app.oneshot(post(&h, Body::from(BODY))).await.unwrap();
+        assert_eq!(answer.status(), 200);
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert_eq!(*seen.lock().unwrap(), vec![("Signature", 401)]);
+    }
+
     // 4. A body that does not arrive whole is 408 (the bank retries it), not axum's 400;
     // 7. it and axum's own 413 go to the hook.
     #[tokio::test]
@@ -1314,6 +1348,39 @@ mod actix_resource {
     }
 
     #[tokio::test]
+    async fn the_resource_runs_a_signed_delivery_and_refuses_a_forged_one() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let resource = || {
+            let handler_runs = Arc::clone(&runs);
+            reporting(&seen)
+                .build()
+                .unwrap()
+                .into_actix_resource(PATH, move |_| {
+                    handler_runs.fetch_add(1, Ordering::SeqCst);
+                    async { Ok::<_, String>(()) }
+                })
+        };
+        let now = Timestamp::now().as_second();
+        let forged = sign(
+            "another key",
+            BODY,
+            &now.to_string(),
+            EVENT,
+            ATTEMPT,
+            "payment.incoming",
+        );
+        let request = post(&forged).set_payload(BODY);
+        assert_eq!(status(resource(), request, None).await, 401);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        let h = signed(BODY, now, EVENT, "payment.incoming");
+        let request = post(&h).set_payload(BODY);
+        assert_eq!(status(resource(), request, None).await, 200);
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert_eq!(*seen.lock().unwrap(), vec![("Signature", 401)]);
+    }
+
+    #[tokio::test]
     async fn the_resource_answers_408_and_413_and_reports_them() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let resource = || {
@@ -1353,6 +1420,7 @@ mod actix_resource {
         .await;
         let get = call_service(&app, TestRequest::get().uri(PATH).to_request()).await;
         assert_eq!(get.status().as_u16(), 405);
+        assert_eq!(get.headers()["allow"], "POST");
     }
 
     /// A deduper that panics when asked to claim: a panic in `handle` outside the
