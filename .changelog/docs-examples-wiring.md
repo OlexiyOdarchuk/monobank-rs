@@ -1,0 +1,1 @@
+- Docs: empty example programs, wired in `Cargo.toml`, for the pages of the documentation pass.
