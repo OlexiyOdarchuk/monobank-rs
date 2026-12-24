@@ -29,6 +29,7 @@
 //! | `acquiring` | `acquiring_routes` | `POST` `/webhooks/monobank/acquiring/<secret>` | `AcquiringWebhook` |
 //! | `installment` | `installment_routes` | `POST` [`INSTALLMENT_PATH`] | `InstallmentCallback` |
 //! | `business` | `business_routes` | `POST` `/webhooks/monobank/business` | `BusinessWebhook` |
+//! | `business` | `business_token_routes` | `POST` `/webhooks/monobank/business/token` | none: the token endpoint |
 //!
 //! [`routes`] (re-exported as `monobank_laravel::webhooks`) mounts the routes of every
 //! API feature that is on.
@@ -64,14 +65,52 @@
 //!
 //! corp-api signs each event with the webhook's `signingSecret`
 //! (`MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`) and sends the access token your own token
-//! endpoint issued, so the route needs both: the variable, and a `BusinessWebhookTokens`
-//! the app registers in `with_services`. [`webhooks`](crate::webhooks) turns the route on
-//! only when the app has them (see there), `business_routes` asks for them. The bank
+//! endpoint issued, so the route needs both: the variable, and the tokens, from the
+//! package's token endpoint (below) or a `BusinessWebhookTokens` the app registers in
+//! `with_services`. [`webhooks`](crate::webhooks) turns the route on only when the app
+//! has them (see there), `business_routes` asks for them. The bank
 //! does not repeat an event answered 400, 401 or 413, so the tokens have to be known
 //! here. No token at all (or a lookup of `BusinessWebhookTokens::try_new` that
 //! fails), a valid signature more than 300 s off the server's clock and a signature
 //! version the SDK does not know are answered 503, and the bank delivers the event
 //! again.
+//!
+//! # The token endpoint
+//!
+//! The bank gets a token from the address given as `token_url` while `save_webhook`
+//! runs, presenting the webhook's `login` and `token_secret`, and sends the token with
+//! every event. Set the same two in `MONOBANK_BUSINESS_WEBHOOK_LOGIN` and
+//! `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET` (at least 32 bytes, such as
+//! `openssl rand -base64 32`), mount `business_token_routes` (or
+//! [`webhooks`](crate::webhooks)), and the provider:
+//!
+//! - registers a `monobank::business::webhook::TokenEndpoint` with those credentials,
+//!   which serves `POST /webhooks/monobank/business/token`;
+//! - gives the business receiver the endpoint's `active_tokens()` as its
+//!   `BusinessWebhookTokens`.
+//!
+//! Tokens are computed from the credentials and the minute, not stored, so every
+//! instance with the same variables issues and accepts the same tokens, also across a
+//! restart. Serve both routes before calling `save_webhook`: the bank saves the settings
+//! only when it gets a token.
+//!
+//! To replace the secret, put the old pair into `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN`
+//! and `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`, the new one into the two
+//! variables above, call `save_webhook` with the new pair, and remove the old pair 12
+//! minutes later or more: until then tokens issued for it can still arrive.
+//!
+//! An app's own `TokenEndpoint` in `with_services` (an `on_rejected` hook, more pairs)
+//! replaces the provider's for the route and for the receiver's tokens. An app's own
+//! `BusinessWebhookTokens` replaces the tokens only: the receiver then refuses the
+//! package endpoint's tokens, so mount the token route only when the receiver uses them.
+//! The credentials are `Secret`s; no log line holds them or a token.
+//!
+//! The route answers as `TokenEndpoint::into_router` does: a refusal is the endpoint's
+//! status with `{"error":"…"}` (400, 401, 408, 413). Two come from Laravel before the
+//! endpoint sees the request, with Laravel's error page: 413 for a `Content-Length` over
+//! 64 KiB, and 405 with `Allow: POST` for another method; an `on_rejected` hook sees
+//! neither. Every other refusal reaches it, including a chunked body over the limit and
+//! a body that broke off or was too slow.
 //!
 //! # Where the address is recorded
 //!
@@ -128,6 +167,11 @@
 //! another server answered. The source goes to the receiver's `on_rejected` hook: set one
 //! on a receiver of your own to see it. A listener's error is your app's own and is
 //! reported with its text.
+//!
+//! A listener or a receiver (its deduper, say) that panics is reported as `a listener of
+//! the webhook event panicked` or `the webhook receiver panicked`, never with the panic's
+//! message: tokio keeps the message in the task's error, and it is the app's free text,
+//! which may hold request data (#253). Rust's panic hook still prints it to stderr.
 //!
 //! A failing cache store also gets a warning of its own from the deduper: the operation
 //! (`claim`, `confirm` or `release`), the store's name and the class of the error, such
@@ -301,7 +345,10 @@ pub const fn body_limit() -> LimitBody {
 /// and the app starts, with one `info` line in the log; with one of the two the app does
 /// not start. (`route:list` shows it either way: a route file cannot see the config.)
 /// An app's own `business::webhook::Receiver` turns it on too. `business_routes` asks
-/// for both.
+/// for both. The token route is on when the token endpoint has credentials
+/// (`MONOBANK_BUSINESS_WEBHOOK_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET`, or an
+/// app's own `TokenEndpoint`), and answers 404 with one `info` line otherwise;
+/// `business_token_routes` asks for them.
 ///
 /// Under `webhooks`, make the `hook_url` of the corp-api webhook from `BUSINESS_PATH`
 /// and your origin: `url::route(webhook::business, ())` does not resolve here.
@@ -310,6 +357,10 @@ pub fn routes(route: &mut Router) {
     route
         .post(BUSINESS_PATH, business_if_configured)
         .middleware(body_limit());
+    #[cfg(feature = "business")]
+    route
+        .post(BUSINESS_TOKEN_PATH, business_token_if_configured)
+        .middleware(token_body_limit());
     #[cfg(feature = "personal")]
     personal_routes(route);
     #[cfg(feature = "acquiring")]
@@ -563,7 +614,8 @@ pub async fn personal(
             })
             .await
     })
-    .await;
+    .await
+    .map_err(|error| TaskEnded::of(error.is_panic()));
     answer(outcome)
 }
 
@@ -590,7 +642,8 @@ pub async fn acquiring(
             })
             .await
     })
-    .await;
+    .await
+    .map_err(|error| TaskEnded::of(error.is_panic()));
     answer(outcome)
 }
 
@@ -616,7 +669,8 @@ pub async fn installment(
             })
             .await
     })
-    .await;
+    .await
+    .map_err(|error| TaskEnded::of(error.is_panic()));
     answer(outcome)
 }
 
@@ -690,8 +744,105 @@ pub async fn business(
             })
             .await
     })
-    .await;
+    .await
+    .map_err(|error| TaskEnded::of(error.is_panic()));
     answer(outcome)
+}
+
+/// Where [`business_token_routes`] mounts the token endpoint of the corp-api payment
+/// webhook (feature `business`).
+#[cfg(feature = "business")]
+pub const BUSINESS_TOKEN_PATH: &str = "/webhooks/monobank/business/token";
+
+/// The token endpoint's own limit: Laravel stops reading at 64 KiB and answers 413.
+#[cfg(feature = "business")]
+const fn token_body_limit() -> LimitBody {
+    LimitBody::bytes(monobank::business::webhook::MAX_TOKEN_REQUEST_BYTES)
+}
+
+/// Mounts `POST` [`BUSINESS_TOKEN_PATH`], the token endpoint of the corp-api payment
+/// webhook, served by the `monobank::business::webhook::TokenEndpoint` singleton. Give
+/// its URL as the `token_url` of `monobank::business::webhooks::WebhookSettings`, with
+/// the same `login` and `token_secret` as in `MONOBANK_BUSINESS_WEBHOOK_LOGIN` and
+/// `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET`. The provider builds the endpoint from
+/// those variables and gives its tokens to the business receiver, so an app needs no
+/// code of its own (see [the token endpoint](self#the-token-endpoint)). The app does not
+/// start when the route is mounted and the variables are not set.
+#[cfg(feature = "business")]
+pub fn business_token_routes(route: &mut Router) {
+    route
+        .post(BUSINESS_TOKEN_PATH, business_token)
+        .middleware(token_body_limit());
+}
+
+/// The token route as [`routes`] mounts it: 404 in an app without the token endpoint's
+/// credentials, as the provider decided at boot.
+#[cfg(feature = "business")]
+pub(crate) async fn business_token_if_configured(
+    delivery: RawDelivery,
+) -> laravel::Result<laravel::axum::response::Response> {
+    use laravel::axum::response::IntoResponse as _;
+
+    // Resolved here, not injected: with the route off there is no endpoint to inject.
+    if laravel::resolve::<crate::business::TokenEndpointUnset>()
+        .await?
+        .get()
+    {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    let endpoint = laravel::resolve::<monobank::business::webhook::TokenEndpoint>().await?;
+    business_token(endpoint, delivery).await
+}
+
+/// `POST` of the corp-api token endpoint: `TokenEndpoint::issue` with the request's
+/// headers and body, answered as `TokenEndpoint::into_router` answers. A token is 200
+/// with `Cache-Control: no-store`; a refusal has the endpoint's status and its fixed
+/// `{"error":"…"}`: 400 not a token request (a multipart form too), 401 unknown
+/// credentials, 408 a body that did not arrive whole or took longer than the `server`
+/// config's `body_timeout`, 413 a body over 64 KiB.
+///
+/// Laravel answers two requests before this handler sees them, with its own error
+/// page (JSON when the request asks for it): 413 for a body whose `Content-Length` is
+/// over the limit, and 405 with `Allow: POST` for another method. Every other refusal
+/// goes to the endpoint's `on_rejected` hook and its log line.
+///
+/// # Errors
+///
+/// None of its own: every refusal is an answer.
+#[cfg(feature = "business")]
+pub async fn business_token(
+    endpoint: laravel::container::Inject<monobank::business::webhook::TokenEndpoint>,
+    delivery: RawDelivery,
+) -> laravel::Result<laravel::axum::response::Response> {
+    use laravel::axum::response::IntoResponse as _;
+    use laravel::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+
+    let RawDelivery { headers, body } = delivery;
+    let body = match body {
+        Ok(body) => body,
+        // Not read, and no token request either: the endpoint refuses an empty body
+        // as malformed, as it would the form's bytes.
+        Err(Unread::Multipart) => Bytes::new(),
+        // A chunked body that went over the limit.
+        Err(Unread::Failed(error)) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return Ok(endpoint.refuse_too_large().into_response());
+        }
+        // Broke off (Laravel's 400) or too slow (its 408): `into_router` says 408 for
+        // both, and the bank asks again.
+        Err(Unread::Failed(_)) => return Ok(endpoint.refuse_incomplete_body().into_response()),
+    };
+    Ok(match endpoint.issue(&headers, &body) {
+        Ok(issued) => (
+            StatusCode::OK,
+            [
+                (CONTENT_TYPE, "application/json"),
+                (CACHE_CONTROL, "no-store"),
+            ],
+            issued.body(),
+        )
+            .into_response(),
+        Err(error) => error.into_response(),
+    })
 }
 
 /// Runs the listeners in a task of their own, so a panic in one comes back as an
@@ -710,7 +861,7 @@ async fn dispatch<E: Send + Sync + 'static>(event: E) -> Result<(), ListenerFail
     match laravel::task::spawn(laravel::event::dispatch(event)).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(error)) => Err(ListenerFailed::Error(error)),
-        Err(panic) => Err(ListenerFailed::Panic(Box::new(panic))),
+        Err(error) => Err(ListenerFailed::Ended(TaskEnded::of(error.is_panic()))),
     }
 }
 
@@ -724,8 +875,8 @@ async fn dispatch<E: Send + Sync + 'static>(event: E) -> Result<(), ListenerFail
     )),
     expect(dead_code, reason = "used only by the webhook handlers")
 )]
-fn answer<P: std::error::Error + Send + Sync + 'static>(
-    outcome: Result<Result<(), monobank::webhook::WebhookError>, P>,
+fn answer(
+    outcome: Result<Result<(), monobank::webhook::WebhookError>, TaskEnded>,
 ) -> laravel::Result<StatusCode> {
     match outcome {
         Ok(Ok(())) => Ok(StatusCode::OK),
@@ -737,9 +888,9 @@ fn answer<P: std::error::Error + Send + Sync + 'static>(
             Err(laravel::abort_with(error.status(), client_text(&error)))
         }
         Ok(Err(error)) => Err(laravel::Error::new(error.status(), without_source(error))),
-        Err(panic) => Err(laravel::Error::new(
+        Err(ended) => Err(laravel::Error::new(
             StatusCode::INTERNAL_SERVER_ERROR,
-            panic,
+            ReceiverFailed(ended),
         )),
     }
 }
@@ -799,26 +950,61 @@ fn client_text(error: &monobank::webhook::WebhookError) -> &'static str {
 #[derive(Debug)]
 enum ListenerFailed {
     Error(laravel::Error),
-    Panic(Box<dyn std::error::Error + Send + Sync>),
+    Ended(TaskEnded),
 }
 
 impl std::fmt::Display for ListenerFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Error(error) => write!(f, "a listener of the webhook event failed: {error}"),
-            Self::Panic(_) => f.write_str("a listener of the webhook event panicked"),
+            Self::Ended(ended) => write!(f, "a listener of the webhook event {ended}"),
         }
     }
 }
 
-impl std::error::Error for ListenerFailed {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Error(_) => None,
-            Self::Panic(panic) => Some(&**panic),
+impl std::error::Error for ListenerFailed {}
+
+/// How a task of listeners or of a receiver ended without finishing: the class only.
+/// tokio's `JoinError` of a panic carries the panic's message, free text from the app's
+/// code that may hold request data, and Laravel logs an error's whole cause chain, so
+/// the error is dropped here and only the class goes on (#253).
+#[derive(Debug, Clone, Copy)]
+enum TaskEnded {
+    Panicked,
+    Cancelled,
+}
+
+impl TaskEnded {
+    fn of(panicked: bool) -> Self {
+        if panicked {
+            Self::Panicked
+        } else {
+            Self::Cancelled
         }
     }
 }
+
+impl std::fmt::Display for TaskEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Panicked => "panicked",
+            Self::Cancelled => "was cancelled",
+        })
+    }
+}
+
+/// A receiver's task that panicked (in a deduper, say) or was cancelled, as Laravel
+/// reports it: a fixed text and no source.
+#[derive(Debug)]
+struct ReceiverFailed(TaskEnded);
+
+impl std::fmt::Display for ReceiverFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the webhook receiver {}", self.0)
+    }
+}
+
+impl std::error::Error for ReceiverFailed {}
 
 #[cfg(all(test, any(feature = "personal", feature = "acquiring")))]
 mod tests {

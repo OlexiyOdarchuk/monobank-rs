@@ -60,8 +60,9 @@ impl fmt::Debug for Answer<'_> {
     }
 }
 
-/// How a call reads an answer with an expected status.
-type Parse<T> = Box<dyn FnOnce(&Answer<'_>) -> Result<T> + Send + Sync>;
+/// How a call reads an answer with an expected status, given the time `finish` was
+/// given (for a `Retry-After` date in an error such an answer carries).
+type Parse<T> = Box<dyn FnOnce(&Answer<'_>, Option<jiff::Timestamp>) -> Result<T> + Send + Sync>;
 
 /// One call to an API without I/O: the [`ApiRequest`] to send and the step that reads
 /// the answer into a `T`.
@@ -119,6 +120,17 @@ impl<T> Call<T> {
         request: ApiRequest,
         parse: impl FnOnce(&Answer<'_>) -> Result<T> + Send + Sync + 'static,
     ) -> Self {
+        Self::new_at(request, move |answer: &Answer<'_>, _| parse(answer))
+    }
+
+    /// As [`new`](Self::new), with `parse` also given the time that
+    /// [`finish`](Self::finish) was given: for an API that answers some errors with an
+    /// expected status, so that [`ApiError::from_answer`](crate::ApiError::from_answer)
+    /// can read a `Retry-After` date in them. [`parse`](Self::parse) gives `None`.
+    pub fn new_at(
+        request: ApiRequest,
+        parse: impl FnOnce(&Answer<'_>, Option<jiff::Timestamp>) -> Result<T> + Send + Sync + 'static,
+    ) -> Self {
         Self {
             request,
             parse: Box::new(parse),
@@ -142,7 +154,7 @@ impl<T> Call<T> {
         let parse = self.parse;
         Call {
             request: self.request,
-            parse: Box::new(move |answer: &Answer<'_>| parse(answer).map(f)),
+            parse: Box::new(move |answer: &Answer<'_>, now| parse(answer, now).map(f)),
             #[cfg(feature = "tokio")]
             model: self.model,
         }
@@ -156,7 +168,7 @@ impl<T> Call<T> {
         let parse = self.parse;
         Call {
             request: self.request,
-            parse: Box::new(move |answer: &Answer<'_>| parse(answer).and_then(f)),
+            parse: Box::new(move |answer: &Answer<'_>, now| parse(answer, now).and_then(f)),
             #[cfg(feature = "tokio")]
             model: self.model,
         }
@@ -173,7 +185,7 @@ impl<T> Call<T> {
         if !self.request.expects(answer.status()) {
             return Err(Error::Api(self.request.error(answer, now)));
         }
-        (self.parse)(answer)
+        (self.parse)(answer, now)
     }
 
     /// Runs the parse step on `answer` without looking at its status: for a front-end
@@ -183,7 +195,14 @@ impl<T> Call<T> {
     ///
     /// [`Error::Decode`] for a body that is not the call's answer.
     pub fn parse(self, answer: &Answer<'_>) -> Result<T> {
-        (self.parse)(answer)
+        (self.parse)(answer, None)
+    }
+
+    /// As [`parse`](Self::parse), with the time a front-end read the answer at, for a
+    /// parse step of [`new_at`](Self::new_at).
+    #[cfg(feature = "blocking")]
+    pub(crate) fn parse_at(self, answer: &Answer<'_>, now: Option<jiff::Timestamp>) -> Result<T> {
+        (self.parse)(answer, now)
     }
 
     /// The request and the parse step apart, for a front-end that needs to keep the
@@ -344,8 +363,131 @@ impl<T: DeserializeOwned + 'static> From<ApiRequest> for Call<T> {
 /// docs, alias and attributes, so a search for the wire path finds both, also in a
 /// build without the async client; the pure form adds a "Sending" section that says it
 /// sends nothing.
+///
+/// A second `impl` line after the first names the blocking client and its runner
+/// (`impl blocking::Client via send;`: `fn send<T>(&self, call: Call<T>) -> Result<T>`,
+/// usually the blocking transport's `execute_call`).
+/// The macro then also writes `fn name(&self, args) -> Result<T>` on it, with the
+/// endpoint's docs, alias and attributes and a "Blocking" section, built only with the
+/// calling crate's `blocking` feature (`#[cfg(feature = "blocking")]` is the macro's;
+/// the line takes no attributes of its own, and one there does not compile).
+///
+/// ```compile_fail
+/// # use monobank_core::{ApiRequest, Call, Result, endpoints};
+/// # pub struct Client;
+/// # impl Client { async fn send<T>(&self, call: Call<T>) -> Result<T> { todo!() } }
+/// # pub struct Blocking;
+/// # impl Blocking { fn send<T>(&self, call: Call<T>) -> Result<T> { todo!() } }
+/// # fn main() {}
+/// endpoints! {
+///     pub mod calls;
+///     impl Client via send;
+///     #[cfg(feature = "blocking")]
+///     impl Blocking via send;
+///
+///     /// The rates.
+///     #[doc(alias = "/bank/currency")]
+///     pub fn rates(&self) -> Vec<u8> {
+///         ApiRequest::get("/bank/currency")
+///     }
+/// }
+/// ```
+///
+/// The same list without the attribute compiles:
+///
+/// ```
+/// # use monobank_core::{ApiRequest, Call, Result, endpoints};
+/// # pub struct Client;
+/// # impl Client { async fn send<T>(&self, call: Call<T>) -> Result<T> { todo!() } }
+/// # pub struct Blocking;
+/// # impl Blocking { fn send<T>(&self, call: Call<T>) -> Result<T> { todo!() } }
+/// # fn main() {}
+/// endpoints! {
+///     pub mod calls;
+///     impl Client via send;
+///     impl Blocking via send;
+///
+///     /// The rates.
+///     #[doc(alias = "/bank/currency")]
+///     pub fn rates(&self) -> Vec<u8> {
+///         ApiRequest::get("/bank/currency")
+///     }
+/// }
+/// ```
+///
+/// An endpoint's examples are copied into every form, so they must compile in each,
+/// and in each build: an example that awaits the async client shows on the blocking
+/// method too, where a build with `blocking` alone has no async client. Write them over
+/// the pure form (`calls::name(..)?` and what it sends), or put the lines that need a
+/// front-end behind hidden `# #[cfg(feature = "tokio")]` lines, which compile them to
+/// nothing without it.
 #[macro_export]
 macro_rules! endpoints {
+    // The blocking line with attributes: macro_rules could not tell them from the
+    // first endpoint's docs, so they are refused with a message, not a parse error.
+    (
+        $(#[$mod_meta:meta])*
+        $mod_vis:vis mod $calls:ident;
+        $(#[$impl_meta:meta])*
+        impl $client:ident via $exec:ident;
+        $(#[$blocking_meta:meta])+
+        impl $($rest:tt)*
+    ) => {
+        ::core::compile_error!(
+            "the blocking `impl` line of `endpoints!` takes no attributes: the macro adds \
+             `#[cfg(feature = \"blocking\")]` itself"
+        );
+    };
+    // With a blocking client: the forms above, then the blocking one.
+    (
+        $(#[$mod_meta:meta])*
+        $mod_vis:vis mod $calls:ident;
+        $(#[$impl_meta:meta])*
+        impl $client:ident via $exec:ident;
+        impl $($blocking:ident)::+ via $blocking_exec:ident;
+        $(
+            $(#[doc = $doc:literal])*
+            #[doc(alias = $alias:literal)]
+            $(#[$meta:meta])*
+            $vis:vis fn $name:ident(&self $(, $arg:ident : $ty:ty)* $(,)?) -> $ret:ty $body:block
+        )*
+    ) => {
+        $crate::endpoints! {
+            $(#[$mod_meta])*
+            $mod_vis mod $calls;
+            $(#[$impl_meta])*
+            impl $client via $exec;
+            $(
+                $(#[doc = $doc])*
+                #[doc(alias = $alias)]
+                $(#[$meta])*
+                $vis fn $name(&self $(, $arg: $ty)*) -> $ret $body
+            )*
+        }
+
+        // The calling crate's feature: every API crate has `blocking`.
+        #[cfg(feature = "blocking")]
+        impl $($blocking)::+ {
+            $(
+                $(#[doc = $doc])*
+                #[doc = ""]
+                #[doc = "# Blocking"]
+                #[doc = ""]
+                #[doc = concat!(
+                    "The blocking form of `", stringify!($client), "::", stringify!($name),
+                    "`: the same call, made on the calling thread, which waits for the ",
+                    "answer (and for the retries and the rate limiter). Do not call it from ",
+                    "an async task, where it would hold up the executor's thread: there, use ",
+                    "the async form, or run this one in `tokio::task::spawn_blocking`."
+                )]
+                #[doc(alias = $alias)]
+                $(#[$meta])*
+                $vis fn $name(&self $(, $arg: $ty)*) -> $crate::Result<$ret> {
+                    self.$blocking_exec($calls::$name($($arg),*)?)
+                }
+            )*
+        }
+    };
     (
         $(#[$mod_meta:meta])*
         $mod_vis:vis mod $calls:ident;
@@ -374,7 +516,8 @@ macro_rules! endpoints {
                     "and sends nothing; its errors are those found before sending (a ",
                     "refused argument). Run the [`Call`](", stringify!($crate), "::Call) ",
                     "with a front-end: `", stringify!($client), "::", stringify!($name),
-                    "` is the async one."
+                    "` is the async one, and a crate's blocking client, if it has one, ",
+                    "has a method of the same name."
                 )]
                 #[doc(alias = $alias)]
                 $(#[$meta])*
@@ -483,6 +626,25 @@ mod tests {
             call.parse(&answer(404, &h, br#"{"name":"B"}"#)).unwrap(),
             Info { name: "B".into() }
         );
+    }
+
+    #[test]
+    fn new_at_gives_the_step_the_time_of_finish() {
+        let h = Headers::new();
+        let at = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        let call = || Call::new_at(ApiRequest::get("/x"), |_: &Answer<'_>, now| Ok(now));
+        assert_eq!(
+            call().finish(&answer(200, &h, b""), Some(at)).unwrap(),
+            Some(at)
+        );
+        assert_eq!(call().finish(&answer(200, &h, b""), None).unwrap(), None);
+        // Through `map`, and without `finish`'s time.
+        let mapped = call().map(|now| now.map(jiff::Timestamp::as_second));
+        assert_eq!(
+            mapped.finish(&answer(200, &h, b""), Some(at)).unwrap(),
+            Some(1_800_000_000)
+        );
+        assert_eq!(call().parse(&answer(200, &h, b"")).unwrap(), None);
     }
 
     #[test]

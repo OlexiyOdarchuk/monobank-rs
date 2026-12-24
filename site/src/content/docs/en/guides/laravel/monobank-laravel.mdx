@@ -70,6 +70,7 @@ One variable per credential, only for the APIs you use:
 | corporate (providers) | `MONOBANK_CORPORATE_KEY_FILE` | `monobank::corporate::Client` |
 | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, optional `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
 | corp-api webhook | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` | the key of the events' signature, see [The corp-api webhook](#the-corp-api-webhook) |
+| corp-api token endpoint | `MONOBANK_BUSINESS_WEBHOOK_LOGIN`, `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET`, optional `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN`, `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET` | `monobank::business::webhook::TokenEndpoint`, see [The corp-api webhook](#the-corp-api-webhook) |
 | webhook addresses | `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`, `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET` | the secret last segment of the routes, see [Webhooks](#webhooks) |
 
 - No variable falls back to another. `MONOBANK_PERSONAL_TOKEN` is never used for acquiring.
@@ -137,9 +138,38 @@ size and repeats, and a new event goes to your listeners.
 ### The corp-api webhook
 
 The bank signs each event with the webhook's `signingSecret` and sends with it the
-`access_token` that your own token endpoint issued (`tokenUrl` of `save_webhook`). So the
-route needs two things: the `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` variable, and the
-list of valid tokens registered in `with_services`:
+`access_token` that the token endpoint issued (`tokenUrl` of `save_webhook`). The package
+serves that endpoint too, so the whole setup is variables and two routes:
+
+```sh
+MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET=...   # the webhook's signingSecret
+MONOBANK_BUSINESS_WEBHOOK_LOGIN=shop-webhooks  # its login
+MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET=...     # its token_secret, from `openssl rand -base64 32`
+```
+
+```rust
+routing.routes(monobank_laravel::webhook::business_routes);
+routing.routes(monobank_laravel::webhook::business_token_routes);
+```
+
+Then call `save_webhook` with `hook_url` `<origin>/webhooks/monobank/business`,
+`token_url` `<origin>/webhooks/monobank/business/token` and the same login and token
+secret. The bank gets a token from the token route while `save_webhook` runs and saves the
+settings only when it gets one, so serve both routes first. The token route's tokens are
+the ones the corp-api route accepts. They are computed from the credentials and the minute,
+so every instance with the same variables issues and accepts the same tokens, also after a
+restart.
+
+- **Replacing the secret:** put the old pair into `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN`
+  and `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`, the new one into the two above,
+  call `save_webhook` with the new pair, and remove the old one 12 minutes later or more.
+- A token secret shorter than 32 bytes, or a pair with one half missing, stops the start.
+- Your own `monobank::business::webhook::TokenEndpoint` in `with_services` (an
+  `on_rejected` hook, more pairs) replaces the package's for both routes. The hook sees
+  every refusal except two that Laravel answers first: a `Content-Length` over 64 KiB, and
+  another method than `POST`.
+
+With a token endpoint of your own, register the list of valid tokens instead:
 
 ```rust
 app.singleton(|_: Container| {
@@ -150,9 +180,11 @@ app.singleton(|_: Container| {
 });
 ```
 
-With neither the variable nor the token list, `monobank_laravel::webhooks` leaves this route
-off: it answers 404, and the log gets one `info` line. With only one of the two the app does not
-start, since the setup is half done. `webhook::business_routes` asks for both.
+With neither the signing secret nor tokens (from the token credentials or the list),
+`monobank_laravel::webhooks` leaves this route off: it answers 404, and the log gets one
+`info` line. With only one of the two the app does not start, since the setup is half done.
+`webhook::business_routes` asks for both. Under `webhooks` the token route is off the same
+way without the token credentials; `webhook::business_token_routes` asks for them.
 
 The app's own `monobank::business::webhook::Receiver` turns the route on too, so it needs a
 `BusinessWebhook` listener. Make the webhook's `hook_url` from your origin and
@@ -259,6 +291,11 @@ A 4xx answer has a fixed text, and nothing from the request goes back to the sen
 had succeeded, so make each listener safe to repeat. A queued listener counts as done once its
 job is on the queue: a failure later is handled by the queue's retries and `failed_jobs`, not
 by the bank.
+
+When a listener or the receiver (a deduper, say) panics, the Laravel log gets only that it
+panicked (`a listener of the webhook event panicked`, `the webhook receiver panicked`),
+never the panic's message: it is your code's free text and may hold data from the request.
+Rust's panic hook still prints the message to stderr, as for any panic.
 
 ### Repeats and the deduper
 

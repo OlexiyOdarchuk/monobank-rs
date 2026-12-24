@@ -21,6 +21,12 @@ type Source = Box<dyn core::error::Error + Send + Sync + 'static>;
 /// `Display` and `Debug` never show the URL or its query string: a URL can hold ids
 /// and filters, and the library's error has its URL removed before it is kept.
 ///
+/// What counts as connecting depends on the HTTP library: in the blocking client over
+/// rustls, a failed TLS handshake comes as an I/O error of the connection
+/// (`InvalidData`), which it cannot tell from a TLS error in the middle of an answer, so
+/// it is [`is_request`](Self::is_request), not [`is_connect`](Self::is_connect), and a
+/// request that is not safe to repeat is not repeated after it.
+///
 /// Whether the request reached the bank is not known: a payment that failed here may
 /// still have gone through, so check its status before sending it again. The SDK has
 /// already repeated the requests that are safe to repeat (see
@@ -56,6 +62,11 @@ impl TransportError {
 
     /// No connection was made: the name did not resolve, the host refused or did not
     /// answer, or the TLS handshake failed. The request was not sent.
+    ///
+    /// In the blocking client a refused connection or an unreachable host or network
+    /// is reported so only for a request that is safe to repeat: the HTTP library does
+    /// not say whether the request was already written when the error came, so for a
+    /// `POST` it is [`is_request`](Self::is_request) alone, and not repeated.
     #[must_use]
     pub fn is_connect(&self) -> bool {
         self.kind.connect
@@ -133,6 +144,137 @@ impl TransportError {
         }
     }
 
+    /// From ureq (the blocking front-end), for a failure before the answer's status
+    /// arrived; `replay_safe` is the request's
+    /// [`is_replay_safe`](crate::ApiRequest::is_replay_safe). ureq's errors that can
+    /// hold a URL (`BadUri`, `RequireHttpsOnly`) or a proxy's text are not kept as the
+    /// source.
+    #[cfg(feature = "blocking")]
+    pub(crate) fn from_ureq(error: ureq::Error, replay_safe: bool) -> Self {
+        use std::io::ErrorKind as Io;
+        use ureq::Error as E;
+        use ureq::Timeout as T;
+        // Refused, host or network unreachable: usually `connect()` failing, but they
+        // can also come after the request was written. Linux returns a soft ICMP error
+        // stored on the socket when the retransmission timer runs out, and with a
+        // lowered `tcp_retries2` that is within the timeout. ureq does not say which
+        // phase failed, so they count as connecting (repeated whatever the method) only
+        // for a request that is safe to repeat. For a POST that costs at most a retry
+        // it would have had; repeating it might pay twice. `AddrNotAvailable` comes only
+        // from `connect()`.
+        let connect_kind = |e: &std::io::Error| match e.kind() {
+            Io::AddrNotAvailable => true,
+            Io::ConnectionRefused | Io::HostUnreachable | Io::NetworkUnreachable => replay_safe,
+            _ => false,
+        };
+        // Retried (by the policy's rules): no answer arrived and a new attempt may get
+        // one. Not retried: what fails the same way again (a setting, a bad URL, a
+        // header the host refuses to read) and what the SDK turns off (redirects,
+        // statuses as errors).
+        let (kind, keep) = match &error {
+            E::Timeout(t) => (
+                Kind {
+                    timeout: true,
+                    connect: matches!(t, T::Resolve | T::Connect),
+                    request: true,
+                    retryable: true,
+                    ..Kind::default()
+                },
+                true,
+            ),
+            E::HostNotFound | E::ConnectionFailed => (
+                Kind {
+                    connect: true,
+                    request: true,
+                    retryable: true,
+                    ..Kind::default()
+                },
+                true,
+            ),
+            // The TLS handshake is part of connecting (see `is_connect`).
+            E::Tls(_) => (Self::connect_kind(), true),
+            #[cfg(feature = "rustls")]
+            E::Rustls(_) => (Self::connect_kind(), true),
+            #[cfg(feature = "native-tls")]
+            E::NativeTls(_) => (Self::connect_kind(), true),
+            E::ConnectProxyFailed(_) => (Self::connect_kind(), false),
+            // Not `InvalidData`: rustls reports a failed handshake so, but also a TLS
+            // error in the middle of an answer, after which a POST must not be repeated.
+            E::Io(e) if connect_kind(e) => (Self::connect_kind(), true),
+            E::Io(_) | E::Protocol(_) => (
+                Kind {
+                    request: true,
+                    retryable: true,
+                    ..Kind::default()
+                },
+                true,
+            ),
+            E::TooManyRedirects | E::RedirectFailed => (
+                Kind {
+                    redirected: true,
+                    ..Kind::default()
+                },
+                true,
+            ),
+            E::BadUri(_) | E::RequireHttpsOnly(_) => (
+                Kind {
+                    setup: true,
+                    ..Kind::default()
+                },
+                false,
+            ),
+            E::Http(_) | E::InvalidProxyUrl | E::TlsRequired => (
+                Kind {
+                    setup: true,
+                    ..Kind::default()
+                },
+                true,
+            ),
+            _ => (
+                Kind {
+                    request: true,
+                    ..Kind::default()
+                },
+                true,
+            ),
+        };
+        let source: Option<Source> = if keep { Some(Box::new(error)) } else { None };
+        Self { kind, source }
+    }
+
+    #[cfg(feature = "blocking")]
+    fn connect_kind() -> Kind {
+        Kind {
+            connect: true,
+            request: true,
+            retryable: true,
+            ..Kind::default()
+        }
+    }
+
+    /// From reading the answer's body in the blocking front-end. Never repeated: the
+    /// request reached the host.
+    #[cfg(feature = "blocking")]
+    pub(crate) fn from_ureq_body(error: std::io::Error) -> Self {
+        // ureq's body reader wraps its own errors: a timeout comes as
+        // `io::Error::other(ureq::Error::Timeout(..))`, whose kind is `Other`.
+        let timeout = error.kind() == std::io::ErrorKind::TimedOut
+            || matches!(
+                error
+                    .get_ref()
+                    .and_then(|inner| inner.downcast_ref::<ureq::Error>()),
+                Some(ureq::Error::Timeout(_))
+            );
+        Self {
+            kind: Kind {
+                timeout,
+                body: true,
+                ..Kind::default()
+            },
+            source: Some(Box::new(error)),
+        }
+    }
+
     /// The answer came from another URL than the request (the HTTP client followed a
     /// redirect). Not read and not repeated: the request reached a host.
     #[cfg(feature = "tokio")]
@@ -140,6 +282,20 @@ impl TransportError {
         Self {
             kind: Kind {
                 redirected: true,
+                ..Kind::default()
+            },
+            source: None,
+        }
+    }
+
+    /// A timeout after sending, as the front-ends' tests need one.
+    #[cfg(test)]
+    pub(crate) fn timeout_for_tests() -> Self {
+        Self {
+            kind: Kind {
+                timeout: true,
+                request: true,
+                retryable: true,
                 ..Kind::default()
             },
             source: None,
@@ -205,6 +361,35 @@ mod tests {
     use std::error::Error as _;
 
     use super::*;
+
+    // A refused or unreachable error may come after the request was written (a soft
+    // ICMP error when the retransmission timer runs out), and ureq does not say which.
+    #[cfg(feature = "blocking")]
+    #[test]
+    fn a_phase_blind_connect_error_is_connect_only_for_a_safe_request() {
+        use std::io::{Error as IoError, ErrorKind};
+        for kind in [
+            ErrorKind::ConnectionRefused,
+            ErrorKind::HostUnreachable,
+            ErrorKind::NetworkUnreachable,
+        ] {
+            let safe = TransportError::from_ureq(ureq::Error::Io(IoError::from(kind)), true);
+            assert!(safe.is_connect() && safe.is_request(), "{kind:?}");
+            assert!(safe.is_retryable(true), "{kind:?}");
+            let post = TransportError::from_ureq(ureq::Error::Io(IoError::from(kind)), false);
+            assert!(!post.is_connect() && post.is_request(), "{kind:?}");
+            assert!(!post.is_retryable(false), "{kind:?}");
+        }
+        // Only `connect()` returns this one: a connect error for any request.
+        let post = TransportError::from_ureq(
+            ureq::Error::Io(IoError::from(ErrorKind::AddrNotAvailable)),
+            false,
+        );
+        assert!(post.is_connect() && post.is_retryable(false));
+        // ureq's own connect failures name their phase.
+        let post = TransportError::from_ureq(ureq::Error::ConnectionFailed, false);
+        assert!(post.is_connect() && post.is_retryable(false));
+    }
 
     #[tokio::test]
     async fn a_refused_connection_is_connect_and_hides_the_url() {

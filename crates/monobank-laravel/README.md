@@ -125,14 +125,23 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
 | `acquiring` | `acquiring_routes` | `POST /webhooks/monobank/acquiring/<secret>` | `AcquiringWebhook` |
 | `installment` | `installment_routes` | `POST /webhooks/monobank/installment` | `InstallmentCallback` |
 | `business` | `business_routes` | `POST /webhooks/monobank/business` | `BusinessWebhook` |
+| `business` | `business_token_routes` | `POST /webhooks/monobank/business/token` | немає: token endpoint |
 
 `monobank_laravel::webhooks` додає маршрути всіх увімкнених API.
 
 Маршрут corp-api потребує змінної `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`
-(`signingSecret` вебхука) і зареєстрованого в `with_services` `BusinessWebhookTokens`:
-чинних `access_token`, які видав ваш token endpoint. Якщо немає ні змінної, ні списку,
-`monobank_laravel::webhooks` лишає цей маршрут вимкненим (404, один рядок `info` у лозі);
-якщо є лише щось одне, застосунок не стартує.
+(`signingSecret` вебхука) і чинних `access_token` token endpoint. Цей endpoint пакет
+обслуговує сам: запишіть `login` і `token_secret` вебхука в
+`MONOBANK_BUSINESS_WEBHOOK_LOGIN` і `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET` (щонайменше
+32 байти), додайте `business_token_routes` (або `webhooks`) і дайте банку
+`<домен>/webhooks/monobank/business/token` як `token_url`; токени цього маршруту приймає
+маршрут corp-api. Поки секрет замінюють, стара пара йде в
+`MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN` і `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`.
+Якщо token endpoint у вас свій, зареєструйте натомість `BusinessWebhookTokens` у
+`with_services`. Якщо немає ні секрету підпису, ні токенів, `monobank_laravel::webhooks`
+лишає цей маршрут вимкненим (404, один рядок `info` у лозі); якщо є лише щось одне,
+застосунок не стартує. Маршрут токенів під `webhooks` так само вимкнений без облікових
+даних token endpoint.
 
 Власний `monobank::business::webhook::Receiver` застосунку теж вмикає маршрут, тож потрібен
 слухач `BusinessWebhook`. `hook_url` вебхука складайте з вашого домену та

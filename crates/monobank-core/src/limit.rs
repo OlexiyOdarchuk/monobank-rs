@@ -8,12 +8,12 @@ use core::pin::Pin;
 use core::time::Duration;
 #[cfg(feature = "std")]
 use std::collections::HashMap;
-#[cfg(feature = "tokio")]
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 use std::sync::Arc;
 #[cfg(feature = "std")]
 use std::sync::{Mutex, PoisonError};
 
-#[cfg(feature = "tokio")]
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 use crate::error::Result;
 use crate::wire::Method;
 
@@ -26,7 +26,7 @@ type Instant = std::time::Instant;
 
 /// About 30 years: a slot that far away is "never" for a client.
 #[cfg(feature = "std")]
-#[cfg_attr(not(feature = "tokio"), allow(dead_code))] // the blocking front-end's, next
+#[cfg_attr(not(any(feature = "tokio", feature = "blocking")), allow(dead_code))]
 const FAR_FUTURE: Duration = Duration::from_secs(86_400 * 365 * 30);
 
 /// A boxed future that is `Send`, as the object-safe traits of the SDK return.
@@ -91,8 +91,60 @@ impl<T: RateLimiter + ?Sized> RateLimiter for Arc<T> {
     }
 }
 
+/// Decides when a request of a blocking client may go out: the blocking twin of
+/// [`RateLimiter`](crate::RateLimiter) (`blocking` feature).
+///
+/// A blocking client calls [`acquire_blocking`](Self::acquire_blocking) once per call
+/// (not per retry), on the calling thread, and sends the request when it returns `Ok`.
+/// [`IntervalLimiter`] implements both traits, so one limiter (in an `Arc`) can pace an
+/// async and a blocking client together. If the limiter cannot decide, return
+/// [`Error::RateLimiter`](crate::Error::RateLimiter): the call fails with it and
+/// nothing is sent.
+///
+/// `acquire_blocking` may sleep the calling thread. A blocking client is not for async
+/// tasks, where that would hold up the executor's thread: there, use the async client,
+/// or run the blocking call in `tokio::task::spawn_blocking`.
+///
+/// ```
+/// use monobank_core::{BlockingRateLimiter, RateLimitContext};
+///
+/// /// Lets every call through and counts them.
+/// #[derive(Default)]
+/// struct Counting(std::sync::atomic::AtomicUsize);
+///
+/// impl BlockingRateLimiter for Counting {
+///     fn acquire_blocking(&self, _call: RateLimitContext<'_>) -> monobank_core::Result<()> {
+///         // Relaxed: a plain counter, it publishes nothing.
+///         self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+///         Ok(())
+///     }
+/// }
+/// ```
+#[cfg(feature = "blocking")]
+pub trait BlockingRateLimiter: Send + Sync {
+    /// Blocks until the call described by `call` may be sent.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::RateLimiter`](crate::Error::RateLimiter) if the limiter cannot decide;
+    /// the call is then not sent.
+    fn acquire_blocking(&self, call: RateLimitContext<'_>) -> Result<()>;
+}
+
+#[cfg(feature = "blocking")]
+impl<T: BlockingRateLimiter + ?Sized> BlockingRateLimiter for Arc<T> {
+    fn acquire_blocking(&self, call: RateLimitContext<'_>) -> Result<()> {
+        (**self).acquire_blocking(call)
+    }
+}
+
 /// What a [`RateLimiter`] learns about a call. More may be added; read it through the
 /// methods.
+///
+#[cfg_attr(
+    not(feature = "tokio"),
+    doc = docs_rs_link!("`RateLimiter`", "trait.RateLimiter.html")
+)]
 #[non_exhaustive]
 #[derive(Clone, Copy)]
 pub struct RateLimitContext<'a> {
@@ -154,8 +206,11 @@ impl fmt::Debug for RateLimitContext<'_> {
 /// bounded without a background task. Cheap to share: clone a client, or wrap the
 /// limiter in an [`Arc`](std::sync::Arc) and give it to several clients so they share the limit.
 ///
-/// It waits through the async front-end, so it is of use with the `tokio` feature; with
-/// `std` alone it is built for the blocking front-end to come.
+/// It paces the async client as a [`RateLimiter`](crate::RateLimiter) (`tokio`
+/// feature) and the blocking one as a [`BlockingRateLimiter`](crate::BlockingRateLimiter)
+/// (`blocking` feature). Both take their slots from the same queue, so one limiter in an
+/// `Arc` paces an async and a blocking client together. With `std` alone nothing uses
+/// it.
 ///
 /// ```no_run
 /// use std::time::Duration;
@@ -224,14 +279,14 @@ impl IntervalLimiter {
     }
 
     /// Reserves the next free moment for `key` and returns it.
-    #[cfg(feature = "tokio")]
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
     fn reserve(&self, key: Option<&str>) -> Instant {
         self.reserve_at(key, Instant::now())
     }
 
     /// Reserves the next free moment for `key` at `now` and returns it: the decision,
     /// without the clock, the same for every front-end.
-    #[cfg_attr(not(feature = "tokio"), allow(dead_code))] // the blocking front-end's, next
+    #[cfg_attr(not(any(feature = "tokio", feature = "blocking")), allow(dead_code))]
     fn reserve_at(&self, key: Option<&str>, now: Instant) -> Instant {
         let key = if self.per_key {
             key.map(str::to_owned)
@@ -276,6 +331,21 @@ impl RateLimiter for IntervalLimiter {
             tokio::time::sleep_until(slot).await;
             Ok(())
         })
+    }
+}
+
+#[cfg(feature = "blocking")]
+impl BlockingRateLimiter for IntervalLimiter {
+    /// Never fails. The slot is the one [`RateLimiter::acquire`](crate::RateLimiter)
+    /// would give (the same reservation, the same clock), so an async and a blocking
+    /// client that share the limiter queue together.
+    fn acquire_blocking(&self, call: RateLimitContext<'_>) -> Result<()> {
+        let slot = self.reserve(call.key());
+        let wait = slot.saturating_duration_since(Instant::now());
+        if !wait.is_zero() {
+            std::thread::sleep(wait);
+        }
+        Ok(())
     }
 }
 

@@ -150,9 +150,9 @@ struct Pair {
 ///
 /// | Request | Answer |
 /// |---|---|
-/// | not `POST` ([`into_router`](Self::into_router) only) | 405, `Allow: POST` |
-/// | body over [`MAX_TOKEN_REQUEST_BYTES`] | 413 |
-/// | body that did not arrive whole ([`into_router`](Self::into_router) only) | 408 |
+/// | not `POST` ([`into_router`] only) | 405, `Allow: POST` |
+/// | body over [`MAX_TOKEN_REQUEST_BYTES`] ([`issue`](Self::issue), [`into_router`], or [`refuse_too_large`](Self::refuse_too_large) from your handler) | 413 |
+/// | body that did not arrive whole ([`into_router`], or [`refuse_incomplete_body`](Self::refuse_incomplete_body) from your handler) | 408 |
 /// | not a JSON object; `client_id` or `client_secret` missing, empty, repeated or not a string | 400 |
 /// | not one of the pairs (the answer does not tell which field is wrong) | 401 |
 /// | otherwise | 200 `{"access_token":"…","expires_in":600}`, `Cache-Control: no-store` |
@@ -170,6 +170,18 @@ struct Pair {
 ///
 /// Cheap to clone (an `Arc` inside). `Debug` shows how many pairs there are, not the
 /// pairs.
+///
+// Without `axum` the method is not in this build: the link goes to the docs built with
+// every feature, so the table reads the same.
+#[cfg_attr(feature = "axum", doc = "[`into_router`]: Self::into_router")]
+#[cfg_attr(
+    not(feature = "axum"),
+    doc = concat!(
+        "[`into_router`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/webhook/struct.TokenEndpoint.html#method.into_router"
+    )
+)]
 #[derive(Clone)]
 pub struct TokenEndpoint {
     inner: Arc<Inner>,
@@ -274,8 +286,11 @@ impl TokenEndpoint {
 
     /// Reads a token request and returns the token of the pair it presents: the
     /// framework-free core of the endpoint. `body` is the whole request body; limit
-    /// it to [`MAX_TOKEN_REQUEST_BYTES`] while you read it, and answer a body that did
-    /// not arrive whole with [`TokenError::IncompleteBody`].
+    /// it to [`MAX_TOKEN_REQUEST_BYTES`] while you read it (a longer `body` is refused
+    /// here too). If your server stops reading at the limit, report it with
+    /// [`refuse_too_large`](Self::refuse_too_large), and a body that did not arrive
+    /// whole with [`refuse_incomplete_body`](Self::refuse_incomplete_body); answer with
+    /// what they return.
     ///
     /// Answer `Ok` with 200, [`IssuedToken::body`], `Content-Type: application/json`
     /// and `Cache-Control: no-store`; answer `Err` with [`TokenError::status`] and
@@ -317,6 +332,82 @@ impl TokenEndpoint {
             expires_in: TOKEN_EXPIRES_IN,
         });
         issued.inspect_err(|error| self.rejected(error))
+    }
+
+    /// Reports a body over [`MAX_TOKEN_REQUEST_BYTES`] that your server refused while
+    /// it read it, before [`issue`](Self::issue) could see it, and returns the
+    /// [`TokenError::TooLarge`] to answer with. The refusal is logged and given to
+    /// [`on_rejected`](TokenEndpointBuilder::on_rejected) as `issue` does with its own,
+    /// so the hook sees every refusal whatever reads the body. A panic in the hook is
+    /// caught and logged, and the answer stays as it was.
+    ///
+    /// Answer with [`TokenError::status`] (413) and [`TokenError::body`], as
+    /// `application/json`. `into_router` (feature `axum`) calls this itself; call
+    /// it when your own handler reads the body.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use monobank_business::Secret;
+    /// use monobank_business::webhook::{MAX_TOKEN_REQUEST_BYTES, TokenCredentials, TokenEndpoint};
+    ///
+    /// # fn run() -> monobank_business::Result<()> {
+    /// let tokens = TokenEndpoint::new(TokenCredentials::new(
+    ///     "shop-webhooks",
+    ///     Secret::new("a-random-secret-of-32-bytes-or-more"),
+    /// ))?;
+    /// // Your server reads at most one byte over the limit, and this body has it.
+    /// let read = vec![b' '; MAX_TOKEN_REQUEST_BYTES + 1];
+    /// if read.len() > MAX_TOKEN_REQUEST_BYTES {
+    ///     let refusal = tokens.refuse_too_large();
+    ///     assert_eq!(refusal.status(), 413);
+    ///     // Answer with `refusal.status()` and `refusal.body()`, as application/json.
+    /// }
+    /// # Ok(())
+    /// # }
+    /// # run().unwrap();
+    /// ```
+    #[must_use = "the error is the answer to send"]
+    pub fn refuse_too_large(&self) -> TokenError {
+        let error = TokenError::TooLarge {
+            limit: MAX_TOKEN_REQUEST_BYTES,
+        };
+        self.rejected(&error);
+        error
+    }
+
+    /// Reports a body that did not arrive whole (the connection broke, or the server's
+    /// read timed out) before [`issue`](Self::issue) could see it, and returns the
+    /// [`TokenError::IncompleteBody`] to answer with: 408, which the bank retries. Logged
+    /// and given to [`on_rejected`](TokenEndpointBuilder::on_rejected) as
+    /// [`refuse_too_large`](Self::refuse_too_large) is.
+    ///
+    /// Answer with [`TokenError::status`] (408) and [`TokenError::body`], as
+    /// `application/json`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use monobank_business::Secret;
+    /// use monobank_business::webhook::{TokenCredentials, TokenEndpoint};
+    ///
+    /// # fn run() -> monobank_business::Result<()> {
+    /// let tokens = TokenEndpoint::new(TokenCredentials::new(
+    ///     "shop-webhooks",
+    ///     Secret::new("a-random-secret-of-32-bytes-or-more"),
+    /// ))?;
+    /// // Reading the body failed halfway.
+    /// let refusal = tokens.refuse_incomplete_body();
+    /// assert_eq!(refusal.status(), 408);
+    /// # Ok(())
+    /// # }
+    /// # run().unwrap();
+    /// ```
+    #[must_use = "the error is the answer to send"]
+    pub fn refuse_incomplete_body(&self) -> TokenError {
+        let error = TokenError::IncompleteBody;
+        self.rejected(&error);
+        error
     }
 
     /// The pair a request presents.
@@ -385,17 +476,10 @@ impl TokenEndpoint {
                 let issued = match body {
                     Ok(body) => tokens.issue(&headers, &body),
                     // Refused before `issue` sees it, so reported here.
-                    Err(rejection) => {
-                        let error = if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                            TokenError::TooLarge {
-                                limit: MAX_TOKEN_REQUEST_BYTES,
-                            }
-                        } else {
-                            TokenError::IncompleteBody
-                        };
-                        tokens.rejected(&error);
-                        Err(error)
+                    Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                        Err(tokens.refuse_too_large())
                     }
+                    Err(_) => Err(tokens.refuse_incomplete_body()),
                 };
                 match issued {
                     Ok(issued) => (

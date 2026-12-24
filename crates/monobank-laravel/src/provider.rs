@@ -58,7 +58,8 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// | `acquiring` | `monobank::acquiring::Client` | `MONOBANK_ACQUIRING_TOKEN` is set |
 /// | `acquiring` | `monobank::acquiring::Client` built with `Mode::Test` | `MONOBANK_ACQUIRING_TEST_TOKEN` is set |
 /// | `business` | `monobank::business::Client` | `MONOBANK_BUSINESS_TOKEN` is set |
-/// | `business` | `monobank::business::webhook::Receiver` | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` is set and the app registers `BusinessWebhookTokens` |
+/// | `business` | `monobank::business::webhook::TokenEndpoint` | `MONOBANK_BUSINESS_WEBHOOK_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET` are set (the `..._PREVIOUS_...` pair is optional) |
+/// | `business` | `monobank::business::webhook::Receiver` | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` is set, and the tokens come from that `TokenEndpoint` or from the app's `BusinessWebhookTokens` |
 /// | `installment` | `monobank::installment::Client` (production) | `MONOBANK_INSTALLMENT_STORE_ID` and `MONOBANK_INSTALLMENT_SECRET` are set |
 /// | `corporate` | `monobank::corporate::Client` | `MONOBANK_CORPORATE_KEY_FILE` is set |
 /// | `openbanking` | `monobank::openbanking::Client` | `MONOBANK_OPENBANKING_CERT_FILE` and `MONOBANK_OPENBANKING_KEY_FILE` are set (`MONOBANK_OPENBANKING_ENVIRONMENT`, `production` or `stage`, and `MONOBANK_OPENBANKING_ROOT_CERT_FILE` are optional) |
@@ -97,7 +98,9 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`, both
 /// `MONOBANK_ACQUIRING_TOKEN` and `MONOBANK_ACQUIRING_TEST_TOKEN` are set, the Open Banking
 /// certificate or its key is set without the other, `MONOBANK_OPENBANKING_ENVIRONMENT` is
-/// neither `production` nor `stage`, or a webhook path secret is set but not at least 32
+/// neither `production` nor `stage`, a pair of the business token endpoint's credentials
+/// is half set (or the previous pair is set without the current one), a token secret is
+/// shorter than 32 bytes, or a webhook path secret is set but not at least 32
 /// characters of `A-Z a-z 0-9 - _` (or is missing while its route is mounted; see
 /// [`webhook`](crate::webhook#the-path-secret)). The message names the variable and never
 /// its value. A variable set while its API's feature is off is not an error: the boot logs
@@ -129,6 +132,8 @@ impl ServiceProvider for MonobankServiceProvider {
         }
         #[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
         register_receivers(app);
+        #[cfg(feature = "business")]
+        register_business_token_endpoint(app);
         #[cfg(feature = "business")]
         register_business_receiver(app);
         #[cfg(any(feature = "personal", feature = "acquiring"))]
@@ -346,16 +351,73 @@ fn register_receivers(app: &mut Registrar) {
     });
 }
 
-/// The business webhook's receiver: the signing secret is a variable, and only the app
-/// knows the tokens its endpoint issued. A missing part fails when the receiver is first
-/// asked for, which the boot does when the route is mounted.
+/// The token endpoint of the business webhook, from the credentials in the config. An
+/// app's own `TokenEndpoint` (another hook, more pairs) replaces it and serves the token
+/// route and the receiver's tokens alike.
+#[cfg(feature = "business")]
+fn register_business_token_endpoint(app: &mut Registrar) {
+    use monobank::business::webhook::{TokenEndpoint, TokenEndpointBuilder};
+
+    let pairs = app
+        .config()
+        .get::<MonobankConfig>()
+        .map_or_else(Vec::new, MonobankConfig::token_pairs);
+    app.instance(crate::business::TokenEndpointUnset::default());
+    app.singleton(move |app: Container| {
+        let mut pairs = pairs.clone().into_iter();
+        async move {
+            let Some(current) = pairs.next() else {
+                app.resolve::<crate::business::TokenEndpointUnset>()
+                    .await?
+                    .set();
+                return Err(laravel::Error::msg(format!(
+                    "{} and {} are not set: set them to the `login` and `token_secret` of \
+                     the webhook",
+                    crate::config::BUSINESS_WEBHOOK_LOGIN,
+                    crate::config::BUSINESS_WEBHOOK_TOKEN_SECRET
+                )));
+            };
+            let builder = pairs.fold(
+                TokenEndpoint::builder(current),
+                TokenEndpointBuilder::add_credentials,
+            );
+            Ok(builder.build()?)
+        }
+    });
+}
+
+/// The business webhook's receiver: the signing secret is a variable, and the tokens come
+/// from the token endpoint above or from the app. A missing part fails when the receiver
+/// is first asked for, which the boot does when the route is mounted.
 #[cfg(feature = "business")]
 fn register_business_receiver(app: &mut Registrar) {
+    use monobank::business::webhook::TokenEndpoint;
+
     let secret = app
         .config()
         .get::<MonobankConfig>()
         .and_then(|config| usable_secret(config.business_webhook_signing_secret.as_ref()));
-    app.instance(crate::BusinessWebhookTokens::unset());
+    // The tokens of the package's token endpoint, or a placeholder when it has no
+    // credentials. The app's own `BusinessWebhookTokens` replaces either.
+    app.singleton(|app: Container| async move {
+        match app.resolve::<TokenEndpoint>().await {
+            Ok(endpoint) => {
+                let endpoint = TokenEndpoint::clone(&endpoint);
+                Ok(crate::BusinessWebhookTokens::new(move || {
+                    endpoint.active_tokens()
+                }))
+            }
+            Err(_)
+                if app
+                    .resolve::<crate::business::TokenEndpointUnset>()
+                    .await?
+                    .get() =>
+            {
+                Ok(crate::BusinessWebhookTokens::unset())
+            }
+            Err(error) => Err(error),
+        }
+    });
     app.instance(crate::business::BusinessRouteOff::default());
     app.singleton(move |app: Container| {
         let secret = secret.clone();
@@ -380,10 +442,12 @@ fn register_business_receiver(app: &mut Registrar) {
                 ))
             })?;
             if tokens.is_unset() {
-                return Err(laravel::Error::msg(
-                    "the app has to register BusinessWebhookTokens, the access tokens its \
-                     token endpoint issued",
-                ));
+                return Err(laravel::Error::msg(format!(
+                    "set {} and {} for the package's token endpoint, or register \
+                     BusinessWebhookTokens, the access tokens of the app's own",
+                    crate::config::BUSINESS_WEBHOOK_LOGIN,
+                    crate::config::BUSINESS_WEBHOOK_TOKEN_SECRET
+                )));
             }
             let mut receiver =
                 monobank::business::webhook::Receiver::builder(secret, move || tokens.active());
@@ -517,6 +581,12 @@ async fn check_webhooks(app: &Container) -> laravel::Result<()> {
     } else if mounted(crate::webhook::business_if_configured) && business_configured(app).await? {
         listener::<crate::BusinessWebhook>()?;
     }
+    #[cfg(feature = "business")]
+    if mounted(crate::webhook::business_token) {
+        token_endpoint(app, true).await?;
+    } else if mounted(crate::webhook::business_token_if_configured) {
+        token_endpoint(app, false).await?;
+    }
     let _ = app;
     Ok(())
 }
@@ -629,6 +699,43 @@ async fn business_configured(app: &Container) -> laravel::Result<bool> {
         return Ok(false);
     }
     Err(unbuildable("business", &error))
+}
+
+/// The token endpoint of a mounted token route. Without credentials, the route that
+/// [`crate::webhooks`] mounts is off (404) and `required` stops the start; an endpoint
+/// that fails to build stops it either way.
+#[cfg(feature = "business")]
+async fn token_endpoint(app: &Container, required: bool) -> laravel::Result<()> {
+    let Err(error) = app
+        .resolve::<monobank::business::webhook::TokenEndpoint>()
+        .await
+    else {
+        return Ok(());
+    };
+    let unset = app
+        .resolve::<crate::business::TokenEndpointUnset>()
+        .await?
+        .get();
+    let (login, secret) = (
+        crate::config::BUSINESS_WEBHOOK_LOGIN,
+        crate::config::BUSINESS_WEBHOOK_TOKEN_SECRET,
+    );
+    match (unset, required) {
+        (true, false) => {
+            tracing::info!(
+                "the business token route is off: to serve the corp-api token endpoint, set \
+                 {login} and {secret}"
+            );
+            Ok(())
+        }
+        (true, true) => Err(laravel::Error::msg(format!(
+            "{login} and {secret} are not set, which the mounted business token route needs"
+        ))),
+        (false, _) => Err(laravel::Error::msg(format!(
+            "the business token route is mounted, but its TokenEndpoint cannot be built: \
+             {error}"
+        ))),
+    }
 }
 
 /// Without a listener the deliveries would be answered 200 and recorded as done, and

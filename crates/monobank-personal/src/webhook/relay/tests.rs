@@ -1720,3 +1720,23 @@ proptest! {
         prop_assert_eq!(RawEvent::from_body(body.as_bytes()), RawEvent::from_event(&event));
     }
 }
+
+proptest! {
+    /// go-monobank-sdk's `FuzzQuoteName`: the quoted name reads back through a JSON
+    /// parser as its first 64 characters, and no control character, line separator or
+    /// paragraph separator is left raw in the text.
+    #[test]
+    fn an_unknown_field_name_reads_back_as_json(
+        name in prop_oneof![
+            any::<String>(),
+            "[\\x00-\\x1f\u{7f}\u{2028}\u{2029}\"\\\\<>&`a-zж🐞]{0,80}",
+        ],
+    ) {
+        let text = filter::unknown_field_text(&name);
+        let quoted = text.strip_prefix("unknown field ").unwrap();
+        let back: String = serde_json::from_str(quoted).unwrap();
+        prop_assert_eq!(back, name.chars().take(64).collect::<String>());
+        let raw = |c: char| c < ' ' || matches!(c, '\u{2028}' | '\u{2029}');
+        prop_assert!(!quoted.contains(raw), "a raw control character or separator");
+    }
+}

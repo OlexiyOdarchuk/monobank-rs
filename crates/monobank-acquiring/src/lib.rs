@@ -228,5 +228,8 @@ pub use monobank_core::{
 };
 pub use monobank_types::{Currency, Money};
 
+/// Times in the API: from `jiff`, re-exported so the version always matches.
+pub use jiff::Timestamp;
+
 #[cfg(test)]
 mod report_names_tests;

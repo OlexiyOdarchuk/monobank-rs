@@ -53,6 +53,10 @@ jobs:
       # on. The libraries alone, without dev-dependencies, are linted as users build them.
       - run: cargo clippy --workspace --lib --locked -- -D warnings
       - run: cargo clippy --workspace --lib --no-default-features --locked -- -D warnings
+      # The workspace runs compile core with tokio; these compile the blocking client without it.
+      - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking --locked -- -D warnings
+      - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking,rustls --locked -- -D warnings
+      - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking,native-tls --locked -- -D warnings
 
   test:
     # An HTTP SDK has little OS-specific code, but TLS backends and paths differ.
@@ -128,6 +132,21 @@ jobs:
         env:
           RUSTDOCFLAGS: "--cfg docsrs -D warnings"
           RUSTC_BOOTSTRAP: "1"
+
+      # The runs above have every feature on, so they never see a link to an item that
+      # exists only with a feature (#296). Each crate again with no features and with
+      # its defaults; the facade and monobank-laravel have their own jobs below, which
+      # build every feature set.
+      - name: cargo doc of each crate with no features and with the defaults
+        run: |
+          for dir in crates/*/; do
+            crate=$(basename "$dir")
+            case "$crate" in monobank | monobank-laravel) continue ;; esac
+            cargo doc -p "$crate" --no-default-features --no-deps --locked
+            cargo doc -p "$crate" --no-deps --locked
+          done
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   facade-features:
     # The facade's modules exist only with their features, so its doc tests and its docs
@@ -229,6 +248,18 @@ jobs:
       - name: Check the native TLS dependency tree without development dependencies
         run: |
           cargo tree -p monobank --no-default-features --features native-tls,personal,corporate,acquiring,installment,business,openbanking,axum --edges normal,build --locked --prefix none > tree.txt
+          if grep -E '^(rustls|aws-lc-sys) ' tree.txt; then
+            exit 1
+          fi
+      - name: Check that the blocking client pulls no tokio and no reqwest, and native-tls no rustls
+        run: |
+          for tls in rustls native-tls; do
+            cargo tree -p monobank-core --no-default-features --features "blocking,$tls" --edges normal,build --locked --prefix none > tree.txt
+            if grep -E '^(tokio|reqwest|hyper) ' tree.txt; then
+              exit 1
+            fi
+          done
+          cargo tree -p monobank-core --no-default-features --features blocking,native-tls --edges normal,build --locked --prefix none > tree.txt
           if grep -E '^(rustls|aws-lc-sys) ' tree.txt; then
             exit 1
           fi

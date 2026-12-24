@@ -6,6 +6,9 @@ fail unrelated pull requests here. The acquiring portal routes are read from the
 pinned page names and from the spec the portal ships in its JavaScript
 (acquiring-portal.json, the newer acquiring spec); the portal's monobank section
 (monobank-portal.json) is checked against personal.
+
+It also checks that every link to a page of the portal's acquiring and chast sections
+names a page pinned in specs/checksums.json, so a dead "Official docs" link fails here.
 """
 
 import hashlib
@@ -87,6 +90,53 @@ def portal_routes(pins):
     return routes
 
 
+# Sections of the docs portal that spec-drift.py pins page by page: "<section>": "<group>".
+PORTAL_SECTIONS = {"acquiring": "acquiring-portal", "chast": "chast-portal"}
+# The section is a whole path segment (`acquiring-old` is not `acquiring`), and the rest
+# runs to whitespace or a delimiter of Markdown or code, `%` escapes and non-ASCII
+# included, so a page with such a name is checked as written.
+PORTAL_LINK = re.compile(
+    r"https?://(?:www\.)?monobank\.ua/api-docs/(?P<section>[a-z0-9-]+)(?![a-z0-9-])"
+    r"(?P<path>[^\s()<>\[\]{}\"'`|,;]*)"
+)
+# Where the links to the official docs are: the crates (rustdoc, READMEs), the site, the
+# skill, the plans, and the top-level documents.
+DOC_DIRS = ("crates", "site/src/content", "skills", "plans")
+DOC_FILES = ("README.md", "README.en.md", "AGENTS.md", "ARCHITECTURE.md", "site/llms.config.mjs")
+DOC_SUFFIXES = {".rs", ".md", ".mdx"}
+
+
+def dead_doc_links(pins, texts):
+    """The links to a page of a pinned portal section that name no pinned page, as
+    "<file>: <url>". `texts` maps a file name to its text."""
+    pages = {section: {name.split("/", 1)[1] for name in pins if name.startswith(group + "/")}
+             for section, group in PORTAL_SECTIONS.items()}
+    dead = set()
+    for file, text in texts.items():
+        for link in PORTAL_LINK.finditer(text):
+            section = link["section"]
+            if section not in PORTAL_SECTIONS:
+                continue
+            if not pages[section]:
+                raise ValueError(f"no {PORTAL_SECTIONS[section]} pages in specs/checksums.json")
+            # A sentence may end right after a link.
+            url = link[0].rstrip(".")
+            path = link["path"].rstrip(".").split("#")[0].split("?")[0].strip("/")
+            # The root's pin is named `index`; `.../chast/index` is no page of the portal.
+            exists = "index" in pages[section] if not path else (
+                path != "index" and path in pages[section])
+            if not exists:
+                dead.add(f"{file}: {url}")
+    return sorted(dead)
+
+
+def doc_texts():
+    files = [f for folder in DOC_DIRS for f in sorted((ROOT / folder).rglob("*"))
+             if f.suffix in DOC_SUFFIXES and f.is_file()]
+    files += [ROOT / name for name in DOC_FILES if (ROOT / name).is_file()]
+    return {str(f.relative_to(ROOT)): f.read_text(encoding="utf-8") for f in files}
+
+
 def missing(expected, actual, excluded=EXCLUDED):
     gaps = []
     for api, required in expected.items():
@@ -123,7 +173,11 @@ def main():
     gaps = missing(expected, actual)
     for gap in gaps:
         print(f"No wire path alias for {gap}", file=sys.stderr)
-    return int(bool(gaps))
+    # Reads only the pinned page names in checksums.json, not the downloaded pages.
+    dead = dead_doc_links(pins, doc_texts())
+    for link in dead:
+        print(f"No such page of the docs portal (not in specs/checksums.json): {link}", file=sys.stderr)
+    return int(bool(gaps or dead))
 
 
 if __name__ == "__main__":

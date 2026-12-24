@@ -25,7 +25,8 @@ default = ["rustls"]
 personal = ["monobank/personal", "dep:url", "dep:sha2"]
 acquiring = ["monobank/acquiring", "dep:sha2"]
 installment = ["monobank/installment", "dep:sha2"]
-business = ["monobank/business", "dep:sha2"]
+# `monobank/axum` for `TokenError`'s answer: laravel-rust 0.5 is on the same axum 0.8.
+business = ["monobank/business", "monobank/axum", "dep:sha2"]
 corporate = ["monobank/corporate", "dep:zeroize"]
 openbanking = ["monobank/openbanking", "dep:zeroize"]
 # Sends reports of undocumented API behaviour (names and JSON types, no values) to the
