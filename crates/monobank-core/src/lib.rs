@@ -55,6 +55,10 @@
 //!   [`RateLimiter`] trait, [`webhook`] and [`report`]. With `std` and `tokio` off the
 //!   crate is `no_std` + `alloc`: errors, [`ApiRequest`], [`Call`], [`endpoints!`],
 //!   [`RetryPolicy::next_delay`], [`Secret`] and the serde helpers, for devices.
+//! - `blocking` (implies `std`): the blocking front-end on ureq 3, which runs calls on
+//!   the calling thread with the same rules (base URL, retries, limits, errors), and the
+//!   `BlockingRateLimiter` trait. No tokio and no reqwest. [`IntervalLimiter`] paces
+//!   async and blocking clients from one queue.
 //! - `rustls` (default): TLS through rustls with the system's certificate store.
 //! - `native-tls`: TLS through the platform's library (OpenSSL, Secure Transport,
 //!   `SChannel`). If both are on, this one is used, except by a client with a client

@@ -207,7 +207,7 @@ pub(crate) fn ureq_roots(pem: &[u8]) -> Result<Vec<core::convert::Infallible>> {
 #[cfg(all(feature = "blocking", any(feature = "rustls", feature = "native-tls")))]
 pub(crate) fn ureq_tls(
     config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
-    roots: Vec<ureq::tls::Certificate<'static>>,
+    roots: &[ureq::tls::Certificate<'static>],
 ) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     #[cfg(feature = "native-tls")]
@@ -219,7 +219,7 @@ pub(crate) fn ureq_tls(
         // roots it loads by default.
         RootCerts::PlatformVerifier
     } else {
-        RootCerts::new_with_certs(&roots)
+        RootCerts::new_with_certs(roots)
     };
     config.tls_config(
         TlsConfig::builder()
@@ -236,7 +236,7 @@ pub(crate) fn ureq_tls(
 ))]
 pub(crate) fn ureq_tls(
     config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
-    _roots: Vec<core::convert::Infallible>,
+    _roots: &[core::convert::Infallible],
 ) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     config
 }

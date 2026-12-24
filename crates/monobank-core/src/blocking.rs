@@ -374,7 +374,7 @@ impl TransportBuilder {
             .max_redirects(0)
             .timeout_connect(Some(self.connect_timeout.unwrap_or(CONNECT_TIMEOUT)))
             .timeout_global(Some(self.timeout.unwrap_or(REQUEST_TIMEOUT)));
-        config = crate::tls::ureq_tls(config, roots);
+        config = crate::tls::ureq_tls(config, &roots);
         // Without one, ureq reads the proxy of the environment (`ALL_PROXY`,
         // `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`), as the async client does.
         if let Some(proxy) = proxy {

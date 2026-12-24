@@ -125,7 +125,12 @@ pub(crate) enum Verdict {
     },
     /// The final answer with a status the request does not expect. `whole` is false for
     /// a body cut at the limit, which is not looked at (for a message or a report).
-    Failed { error: ApiError, whole: bool },
+    Failed {
+        error: ApiError,
+        // The async front-end's report reads it; the blocking one has no reports.
+        #[cfg_attr(not(feature = "tokio"), allow(dead_code))]
+        whole: bool,
+    },
 }
 
 /// Judges an answer with `status`, `headers` and `body` (at most the read limit;
