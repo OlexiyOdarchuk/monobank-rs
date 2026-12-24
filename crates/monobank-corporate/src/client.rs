@@ -636,14 +636,18 @@ impl Client {
     /// No rate limit is documented for this API, so the calls are not spaced unless the
     /// client was built with [`statement_pacing`](ClientBuilder::statement_pacing); the
     /// client's rate limiter applies. `to = None` means the moment the stream is first
-    /// polled. Nothing is fetched until it is polled, and dropping it stops it.
+    /// polled. A `to` more than an hour after that moment is cut to that hour: the walk
+    /// starts at `to`, and the bank refuses a window that starts in the future (400
+    /// `Value 'from' must be before current time`). If this machine's clock is behind
+    /// by more than the hour, newer rows are left out without an error. Nothing is
+    /// fetched until it is polled, and dropping it stops it.
     ///
     /// # Errors
     ///
     /// An error is the stream's last item; the rows before it are correct.
     ///
-    /// - [`Error::InvalidRequest`]: `to` is before `from`, or `to = None` and `from` is
-    ///   in the future.
+    /// - [`Error::InvalidRequest`]: `to` is before `from`, or `from` is after the end of
+    ///   the walk (`to`, now with `to = None`, at most an hour after now).
     /// - [`Error::PageOverflow`]: 500 or more rows share one second, so some rows of
     ///   that second may be missing.
     /// - The errors of [`statement`](Self::statement), from any of its calls.

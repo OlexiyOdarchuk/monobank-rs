@@ -48,6 +48,11 @@ pub fn check_window(from: i64, to: Option<i64>, now: i64) -> Result<()> {
 /// which nobody has confirmed the bank accepts.
 const WINDOW_SECONDS: i64 = 31 * 24 * 60 * 60;
 
+/// How far after "now" the walk may start. The walk starts at `to`, and the bank
+/// refuses a window that starts in the future (corporate spec, `from-in-future`), so a
+/// `to` further ahead is cut to this; the margin covers a client clock that is behind.
+const FUTURE_MARGIN_SECONDS: i64 = 60 * 60;
+
 /// The personal spec caps an answer at 500 rows. A full answer may have left older
 /// rows out. In practice the bank keeps the newest.
 pub(crate) const PAGE_ROWS: usize = 500;
@@ -70,10 +75,27 @@ where
     F: FnMut(i64, i64) -> Fut,
     Fut: Future<Output = Result<Vec<StatementItem>>>,
 {
+    statement_rows_with_clock(from, to, pacing, || Timestamp::now().as_second(), fetch)
+}
+
+/// [`statement_rows`] with the clock as an input, read once at the first poll.
+fn statement_rows_with_clock<F, Fut>(
+    from: i64,
+    to: Option<i64>,
+    pacing: Duration,
+    clock: fn() -> i64,
+    fetch: F,
+) -> impl Stream<Item = Result<StatementItem>>
+where
+    F: FnMut(i64, i64) -> Fut,
+    Fut: Future<Output = Result<Vec<StatementItem>>>,
+{
     let pager = Pager {
         fetch,
         from,
         to,
+        range_to: None,
+        clock,
         pacing,
         window: None,
         rows: Vec::new().into_iter(),
@@ -89,8 +111,11 @@ where
 struct Pager<F> {
     fetch: F,
     from: i64,
-    /// `None` until the first poll resolves "now".
+    /// The `to` asked for; `None` is "now".
     to: Option<i64>,
+    /// Where the walk starts, resolved at the first poll.
+    range_to: Option<i64>,
+    clock: fn() -> i64,
     pacing: Duration,
     window: Option<Window>,
     /// Rows of the last answer not yielded yet, newest first.
@@ -137,10 +162,18 @@ where
 
     /// Fetches the next answer into `rows`; `false` when the range is read.
     async fn read_more(&mut self) -> Result<bool> {
-        let range_to = *self.to.get_or_insert_with(|| Timestamp::now().as_second());
+        let range_to = match self.range_to {
+            Some(range_to) => range_to,
+            None => {
+                let now = (self.clock)();
+                let latest = now.saturating_add(FUTURE_MARGIN_SECONDS);
+                *self.range_to.insert(self.to.unwrap_or(now).min(latest))
+            }
+        };
         if self.window.is_none() && range_to < self.from {
             return Err(Error::InvalidRequest(InvalidRequest::new(
-                "the statement range ends before it starts (or starts in the future)",
+                "the statement range ends before it starts (or starts more than an hour \
+                 in the future)",
             )));
         }
         let Some((from, upto)) = self.next_bounds(range_to) else {
@@ -285,6 +318,8 @@ mod tests {
         rows: Arc<Vec<StatementItem>>,
         oldest_first: bool,
         calls: Arc<Mutex<Vec<(i64, i64)>>>,
+        /// The bank's "now": a `from` after it is answered 400, as the spec says.
+        now: Option<i64>,
     }
 
     impl Bank {
@@ -293,6 +328,15 @@ mod tests {
                 rows: Arc::new(rows),
                 oldest_first,
                 calls: Arc::default(),
+                now: None,
+            }
+        }
+
+        /// A bank whose clock reads `now`.
+        fn at(rows: Vec<StatementItem>, now: i64) -> Self {
+            Self {
+                now: Some(now),
+                ..Self::new(rows, false)
             }
         }
 
@@ -309,6 +353,9 @@ mod tests {
                 assert!(from < to, "the bank refuses from >= to: {from}..{to}");
                 assert!(to - from <= WINDOW_SECONDS, "window longer than 31 days");
                 bank.calls.lock().unwrap().push((from, to));
+                if bank.now.is_some_and(|now| from > now) {
+                    return std::future::ready(Err(from_in_the_future()));
+                }
                 let mut answer: Vec<StatementItem> = bank
                     .rows
                     .iter()
@@ -324,6 +371,29 @@ mod tests {
                 std::future::ready(Ok(answer))
             }
         }
+    }
+
+    /// The corporate spec's 400 for a `from` in the future (`from-in-future`).
+    fn from_in_the_future() -> Error {
+        monobank_core::ApiError::from_response(
+            monobank_core::Method::GET,
+            ROUTE,
+            "/personal/statement/0/1/2",
+            http::StatusCode::BAD_REQUEST,
+            &http::HeaderMap::new(),
+            br#"{"errorDescription":"Value 'from' must be before current time"}"#,
+        )
+        .into()
+    }
+
+    /// Fixed "now" of the clock-aware tests.
+    const NOW: i64 = 1_800_000_000;
+    const HOUR: i64 = 60 * 60;
+
+    async fn collect_at(bank: &Bank, from: i64, to: Option<i64>) -> Vec<Result<StatementItem>> {
+        statement_rows_with_clock(from, to, Duration::ZERO, || NOW, bank.fetch())
+            .collect()
+            .await
     }
 
     async fn collect(bank: &Bank, from: i64, to: i64) -> Vec<Result<StatementItem>> {
@@ -485,6 +555,56 @@ mod tests {
             .collect()
             .await;
         assert!(matches!(got.as_slice(), [Err(Error::InvalidRequest(_))]));
+        assert!(bank.calls().is_empty());
+    }
+
+    /// #233: the walk starts at `to`, and a window that starts in the future is
+    /// refused, so a `to` far ahead is cut to an hour after now.
+    #[tokio::test]
+    async fn a_to_far_in_the_future_reads_every_row_without_an_error() {
+        let rows = vec![
+            row("now", NOW),
+            row("hour-ago", NOW - HOUR),
+            row("month-ago", NOW - 35 * DAY),
+        ];
+        let bank = Bank::at(rows, NOW);
+        let got = collect_at(&bank, NOW - 60 * DAY, Some(NOW + 40 * DAY)).await;
+        assert!(got.iter().all(Result::is_ok), "{got:?}");
+        assert_eq!(ids(&got), ["now", "hour-ago", "month-ago"]);
+        let calls = bank.calls();
+        assert_eq!(calls[0].1, NOW + HOUR);
+        assert!(calls.iter().all(|&(from, _)| from <= NOW), "{calls:?}");
+    }
+
+    #[tokio::test]
+    async fn a_to_in_the_past_or_within_an_hour_is_kept() {
+        for (to, first_to) in [
+            (NOW - DAY, NOW - DAY),
+            (NOW, NOW),
+            (NOW + HOUR - 1, NOW + HOUR - 1),
+            (NOW + HOUR, NOW + HOUR),
+            (NOW + HOUR + 1, NOW + HOUR),
+        ] {
+            let bank = Bank::at(vec![row("x", NOW - 2 * DAY)], NOW);
+            let got = collect_at(&bank, NOW - 3 * DAY, Some(to)).await;
+            assert_eq!(ids(&got), ["x"], "to = now + {}", to - NOW);
+            assert_eq!(bank.calls()[0].1, first_to, "to = now + {}", to - NOW);
+        }
+        // No `to` is now, as before.
+        let bank = Bank::at(vec![row("x", NOW - 2 * DAY)], NOW);
+        let got = collect_at(&bank, NOW - 3 * DAY, None).await;
+        assert_eq!(ids(&got), ["x"]);
+        assert_eq!(bank.calls()[0].1, NOW);
+    }
+
+    #[tokio::test]
+    async fn a_from_after_the_cut_is_an_error_without_a_call() {
+        let bank = Bank::at(vec![row("x", NOW)], NOW);
+        let got = collect_at(&bank, NOW + HOUR + 1, Some(NOW + 40 * DAY)).await;
+        assert!(
+            matches!(got.as_slice(), [Err(Error::InvalidRequest(_))]),
+            "{got:?}"
+        );
         assert!(bank.calls().is_empty());
     }
 
