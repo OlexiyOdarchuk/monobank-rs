@@ -211,13 +211,14 @@ impl Relay {
     /// to it. As any target, it gets only the events of accounts the relay passes on.
     ///
     /// When the bank refuses the new webhook (a `4xx` but `408` and `429`), or the call
-    /// is not sent at all ([`AdoptError::NotSent`]), the target is removed again, or put back as it was if the relay had it, also when the
-    /// caller stops waiting. After any other failure, such as a timeout or a `5xx`, the
-    /// bank may have the new webhook already: the target stays, so the old URL is not
-    /// lost, and the error [`is_unknown`](AdoptError::is_unknown). Then, and when the
-    /// process stopped halfway, call it again: it finds out what the bank has, and does
-    /// what is left. To give the adoption up instead, delete the target whose owner is
-    /// `"adopted"` by its id.
+    /// is not sent at all ([`AdoptError::NotSent`]), the target is removed again, or put
+    /// back as it was if the relay had it, also when the caller stops waiting. After any
+    /// other failure, such as a timeout or a `5xx`, the bank may have the new webhook
+    /// already: the target stays, so the old URL is not lost, and the error
+    /// [`is_unknown`](AdoptError::is_unknown). Then, and when the process stopped
+    /// halfway, call it again: it finds out what the bank has, and does what is left. To
+    /// give the adoption up instead, delete the target whose owner is `"adopted"` by its
+    /// id.
     ///
     /// Set [`state_file`](super::RelayApi::state_file): without it a restart after the
     /// bank switched loses the old webhook's URL. Calls run one after another.
@@ -278,7 +279,11 @@ impl Relay {
         let Err(error) = client.set_webhook(&api.keys.rules.ingress).await else {
             return Ok(());
         };
-        // Nothing was sent: the bank has its old webhook for sure.
+        // Nothing was sent: the bank has its old webhook for sure. This holds because
+        // `authorize` runs on every attempt and a static `TokenAuth` fails on the first
+        // or never, the rate limiter is asked once before the first attempt, and
+        // `set_webhook` (a POST) is never retried after it was sent. A custom
+        // `Authorizer` that fails only on a retry would break it.
         if let Some(why) = not_sent(&error) {
             let undo = undo(api, added).await;
             return Err(AdoptError::NotSent { why, undo });
