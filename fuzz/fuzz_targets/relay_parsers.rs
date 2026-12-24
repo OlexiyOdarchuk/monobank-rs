@@ -3,8 +3,9 @@
 //! `GET /relay/v1/events/next` and its cursor.
 //!
 //! - No panic.
-//! - The text of a refusal holds no character below U+0020 and no U+2028 or U+2029, so a
-//!   field name from the request cannot break the line it is logged or shown on (#288).
+//! - The text of a refusal holds no control character (C0, DEL, C1) and no U+2028 or
+//!   U+2029, so a field name from the request cannot break or rewrite the line it is
+//!   logged or shown on (#288).
 //! - The pull query's errors come in a fixed order, whatever the order of the pairs: a
 //!   pair that cannot be decoded, then `after`, then `wait`.
 //! - A cursor writes back exactly the text it was read from.
@@ -19,7 +20,7 @@ fn plain(text: &str) {
     assert!(
         !text
             .chars()
-            .any(|c| c < ' ' || c == '\u{2028}' || c == '\u{2029}'),
+            .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}'),
         "a refusal breaks the line: {text:?}"
     );
 }

@@ -1,7 +1,7 @@
 //! An installment callback: `parse_callback` on any body does not panic, and
 //! `verify_callback` takes exactly the HMAC-SHA256 of the body under the store's secret
-//! (the target computes it itself), in any base64 spelling of those 32 bytes, and
-//! nothing else.
+//! (the target computes it itself), as standard padded base64, and nothing else: any
+//! signature that is taken decodes to those 32 bytes.
 
 #![no_main]
 

@@ -7,7 +7,7 @@ on:
     paths:
       - "crates/**"
       - "fuzz/**"
-      - "Cargo.lock"
+      - "Cargo.toml"
       - ".github/workflows/fuzz.yml"
   schedule:
     - cron: "17 3 * * 1"
@@ -53,7 +53,7 @@ jobs:
           for target in $(cargo +nightly-2026-10-31 fuzz list); do
             echo "::group::$target"
             if ! cargo +nightly-2026-10-31 fuzz run -O "$target" -- \
-                -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=2048; then
+                -max_total_time="$SECONDS_PER_TARGET" -timeout=10 -rss_limit_mb=2048; then
               failed+=("$target")
             fi
             echo "::endgroup::"

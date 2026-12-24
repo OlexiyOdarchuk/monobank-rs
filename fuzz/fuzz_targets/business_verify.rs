@@ -114,7 +114,7 @@ fuzz_target!(|input: Input<'_>| {
         assert_eq!(signature, right_signature, "a wrong signature was taken");
         let token = authorization
             .split_once(' ')
-            .map(|(_, t)| t.trim_matches(' '));
+            .map(|(_, t)| t.trim_start_matches(' '));
         assert_eq!(token, Some(TOKEN), "another token was taken");
     }
 });

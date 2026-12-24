@@ -4913,7 +4913,8 @@ async fn the_byte_cap_drops_the_oldest_and_the_gap_shows_it() {
 // go-monobank-sdk PR #421 (TestUnknownFieldNameIsQuotedAsJSON): the text quotes the name
 // as a JSON string (RFC 8259, section 7), cut to 64 characters before escaping, in body
 // errors and filter errors alike. U+2028 and U+2029 are escaped as Go's encoder does,
-// so a log viewer that takes them for line ends shows one line.
+// so a log viewer that takes them for line ends shows one line; DEL and the C1 controls
+// (U+0080 to U+009F) are escaped as well, where Go leaves them raw.
 
 #[tokio::test]
 async fn an_unknown_field_name_is_quoted_as_json_in_every_error() {
@@ -4944,10 +4945,13 @@ async fn an_unknown_field_name_is_quoted_as_json_in_every_error() {
             "<a>&'/".into(),
             r#""<a>&'/""#.into(),
         ),
+        // DEL and the C1 controls (U+0085 NEL among them) are escaped too, though
+        // serde_json and Go's encoder leave them raw: a terminal or log viewer may act
+        // on them (#340 review). A zero width space is not a control: it stays.
         (
-            "DEL and a zero width space",
-            "\u{7f}\u{200b}".into(),
-            "\"\u{7f}\u{200b}\"".into(),
+            "DEL, C1 controls and a zero width space",
+            "\u{7f}\u{80}\u{85}\u{9f}\u{200b}".into(),
+            "\"\\u007f\\u0080\\u0085\\u009f\u{200b}\"".into(),
         ),
         ("a backtick", "a`b".into(), "\"a`b\"".into()),
         (

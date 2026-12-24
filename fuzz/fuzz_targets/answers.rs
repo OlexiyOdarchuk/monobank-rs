@@ -1,7 +1,8 @@
 //! The bank's answers as the SDK reads them: `Call::finish` (the status check, then the
 //! error-body reader of monobank-core or the model's decoding) for the models of a few
 //! endpoints, on any status, headers and body. No panic; an error's `Display` does not
-//! panic and carries at most the 4 KiB of the body an `ApiError` keeps.
+//! panic, and an `ApiError` keeps at most 4 KiB of the body: cut at 4096 bytes, then
+//! read as UTF-8 with each bad byte as U+FFFD (3 bytes), so at most 3 × 4096 bytes.
 
 #![no_main]
 
@@ -33,7 +34,7 @@ fn check<T: serde::de::DeserializeOwned + std::fmt::Debug + 'static>(
             let _ = format!("{error:?}");
             if let Error::Api(api) = &error {
                 assert!(
-                    api.body().len() <= 4096 + 3,
+                    api.body().len() <= 3 * 4096,
                     "the body kept is {} bytes",
                     api.body().len()
                 );

@@ -186,7 +186,6 @@ pub use monobank_core::{
 };
 pub use monobank_types::{Category, Currency, Mcc, Money};
 
-/// What `monobank-corporate` shares with this crate; not part of the API.
 /// Hooks for the fuzz targets (`fuzz/`, plans/fuzz.md), in no build but cargo-fuzz's.
 #[cfg(fuzzing)]
 #[doc(hidden)]
@@ -214,6 +213,7 @@ pub mod __fuzz {
     }
 }
 
+/// What `monobank-corporate` shares with this crate; not part of the API.
 #[doc(hidden)]
 pub mod __private {
     pub use crate::pages::{check_window, statement_rows};

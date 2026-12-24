@@ -8,3 +8,6 @@
   `serde_json::Value` (a queue, a cache). Cargo turns the feature on for the whole
   build, so every crate that reads floats with `serde_json` gets the exact reading, at a
   small cost in float parsing speed. Found by the `personal_parse` fuzz target.
+- The relay's `unknown field "<name>"` text also escapes DEL and the C1 controls
+  (U+0080 to U+009F, NEL among them), so a terminal or log viewer cannot act on a name a
+  client sent. go-monobank-sdk leaves them raw: the texts differ only for such names.
