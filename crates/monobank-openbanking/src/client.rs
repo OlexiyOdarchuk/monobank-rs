@@ -119,6 +119,8 @@ impl Client {
     ///
     /// # fn run(cert_pem: String, key_pem: String) -> monobank_openbanking::Result<()> {
     /// let client = Client::builder(Environment::Production)
+    ///     // Your application, before `monobank-rs/<version>` in the User-Agent.
+    ///     .user_agent("myshop/2.1")
     ///     .identity(cert_pem, key_pem)
     ///     .build()?;
     /// # let _ = client;

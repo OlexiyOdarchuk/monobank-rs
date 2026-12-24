@@ -111,6 +111,8 @@ impl Client {
     ///
     /// # fn run() -> monobank_acquiring::Result<()> {
     /// let client = Client::builder("token")
+    ///     // Your application, before `monobank-rs/<version>` in the User-Agent.
+    ///     .user_agent("myshop/2.1")
     ///     .cms("WooCommerce", "8.9")
     ///     .build()?;
     /// # let _ = client;
