@@ -527,6 +527,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "std")]
     fn links_show_only_their_origin() {
         let created: SignatureCreated = serde_json::from_str(
             r#"{"deeplink":"https://mbnk.app/sign/sGtN4FnxYORZQU5Me1HbYhQ","requestId":"r"}"#,

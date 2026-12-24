@@ -94,6 +94,7 @@ mod tests {
     /// The same cases in every API crate: the origin of an http(s) URL, the scheme of
     /// an app URL with `//`, nothing of anything else.
     #[test]
+    #[cfg(feature = "std")]
     fn url_origin_cases() {
         for (url, shown) in [
             (
@@ -119,9 +120,15 @@ mod tests {
         assert_eq!(format!("{:?}", Initial("Шевченко Роман")), "Ш***");
         assert_eq!(format!("{:?}", Initial("")), "***");
         assert_eq!(format!("{:?}", Redacted), "***");
+        #[cfg(feature = "std")]
         assert_eq!(
             format!("{:?}", UrlOrigin("https://example.com/mono/s3cret?k=v")),
             "https://example.com/***"
+        );
+        #[cfg(not(feature = "std"))]
+        assert_eq!(
+            format!("{:?}", UrlOrigin("https://example.com/mono/s3cret?k=v")),
+            "***"
         );
         assert_eq!(format!("{:?}", UrlOrigin("not a url")), "***");
         assert_eq!(format!("{:?}", UrlOrigin("")), "\"\"");

@@ -329,7 +329,8 @@ pub use monobank_personal::{
 pub use monobank_personal::{PublicClient, PublicClientBuilder};
 pub use monobank_types::{Currency, Mcc, Money};
 
-#[cfg(test)]
+// Its expectations show URL origins, which need the parser of `std`.
+#[cfg(all(test, feature = "std"))]
 mod redact_tests;
 #[cfg(test)]
 #[cfg(feature = "tokio")]
