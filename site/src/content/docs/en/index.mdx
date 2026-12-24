@@ -5,10 +5,10 @@ template: splash
 hero:
   title: monobank-rs
   tagline: "An unofficial async Rust SDK for the monobank APIs: rates, accounts, statements, jars, webhooks and acquiring. Money as integers, the bank's limits handled, tokens kept out of logs."
+  # The animation of assets/animations (site/animations/build.mjs): it plays once, in 5 s,
+  # and does not move under prefers-reduced-motion.
   image:
-    light: ../../../assets/brand/rust-courier-bare-light.svg
-    dark: ../../../assets/brand/rust-courier-bare-dark.svg
-    alt: Ferris the crab carrying a payment card
+    html: '<img class="mono-light-only" src="/rust/animations/hero-light.svg" alt="Ferris the crab throws a payment card to the Go gopher, who catches it and throws it back" width="2050" height="900" loading="lazy"><img class="mono-dark-only" src="/rust/animations/hero-dark.svg" alt="Ferris the crab throws a payment card to the Go gopher, who catches it and throws it back" width="2050" height="900" loading="lazy">'
   actions:
     - text: First call in 5 minutes
       link: /rust/en/start/quick-start/
@@ -19,10 +19,7 @@ hero:
 ---
 
 import { CardGrid, Card, LinkCard } from '@astrojs/starlight/components';
-import Picture from '~/components/Picture.astro';
 import { here, there, sitePath } from '~theme/here.mjs';
-import passingLight from '~/assets/brand/passing-air-bare-light.svg';
-import passingDark from '~/assets/brand/passing-air-bare-dark.svg';
 
 ## Install
 
@@ -64,7 +61,6 @@ Exchange rates need no token, so your first call works right away. Then follow t
   <Card title={`${here.name} and ${there.name}`} icon="random">
     The same SDK exists for {there.name}: {there.title}, covering the same APIs.
     <a href={sitePath('rust-and-go', 'en')}>Which one to pick</a>.
-    <Picture class="pair-picture" light={passingLight} dark={passingDark} alt="Ferris the crab and the Go gopher passing a payment card to each other" width={220} />
   </Card>
 </CardGrid>
 
