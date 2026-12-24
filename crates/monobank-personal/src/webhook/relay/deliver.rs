@@ -399,7 +399,9 @@ fn finish(target: &Arc<Target>, registry: Option<&Registry>, mut job: Job, attem
             let mut state = target.lock();
             state.in_flight = state.in_flight.saturating_sub(1);
             if !state.removed && !state.paused {
-                target.push(&mut state, job);
+                // Back at the head: it keeps its place ahead of what came during the
+                // hold, and its slot was only borrowed, so it pushes nothing out.
+                state.waiting.push_front(job);
             } else {
                 state.dropped += 1;
             }
@@ -492,8 +494,14 @@ mod tests {
 
     use reqwest::dns::Resolve as _;
 
-    use super::super::TargetUrl;
-    use super::{CheckingResolver, ForbiddenAddress, GetFailure, Lookup, Sender, checked_addrs};
+    use http::HeaderValue;
+    use tokio::time::Instant;
+
+    use super::super::{Filter, Forward, Job, Rule, Stop, Target, TargetUrl};
+    use super::{
+        Attempted, CheckingResolver, ForbiddenAddress, GetFailure, Lookup, Outcome, Sender,
+        attempt, checked_addrs, finish, run,
+    };
     use monobank_core::__private::reqwest;
 
     /// A resolver that answers `answers` in turn, the last one from then on.
@@ -545,6 +553,75 @@ mod tests {
             calls.load(Ordering::SeqCst),
             2,
             "resolved again for each connection"
+        );
+    }
+
+    fn job(body: &[u8]) -> Job {
+        Job {
+            forward: Arc::new(Forward {
+                body: body.to_vec(),
+                x_sign: HeaderValue::from_static("s"),
+                x_key_id: None,
+                hops: 1,
+            }),
+            attempts: 0,
+            not_before: Instant::now(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_job_taken_just_before_a_hold_goes_back_to_the_head_and_is_sent_once_released() {
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&sent);
+        let sender = Sender::Fake(Arc::new(move |_: &TargetUrl, forward: &Forward| {
+            seen.lock().unwrap().push(forward.body.clone());
+            Box::pin(async { Outcome::Delivered })
+        }));
+        let url = TargetUrl::parse("https://hook.example/a", false).unwrap();
+        let target = Arc::new(Target::new(url, Rule::Filter(Filter::default())));
+        // The worker took "taken" and is about to send it; "later" came after.
+        {
+            let mut state = target.lock();
+            state.waiting.push_back(job(b"later"));
+            state.in_flight = 1;
+        }
+        target.hold();
+        let (taken, attempted) =
+            attempt(sender.clone(), Arc::clone(&target), None, job(b"taken")).await;
+        assert!(matches!(attempted, Attempted::Held));
+        assert_eq!(taken.attempts, 0, "no attempt counted");
+        finish(&target, None, taken, attempted);
+        {
+            let state = target.lock();
+            assert_eq!(state.in_flight, 0);
+            assert_eq!(state.dropped, 0);
+            let order: Vec<&[u8]> = state
+                .waiting
+                .iter()
+                .map(|job| job.forward.body.as_slice())
+                .collect();
+            assert_eq!(order, [&b"taken"[..], b"later"], "back at the head");
+        }
+        assert!(sent.lock().unwrap().is_empty(), "nothing sent while held");
+        target.release();
+        let worker = tokio::spawn(run(
+            Arc::clone(&target),
+            sender,
+            Arc::new(Stop::default()),
+            None,
+        ));
+        for _ in 0..200 {
+            if sent.lock().unwrap().len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        worker.abort();
+        assert_eq!(
+            *sent.lock().unwrap(),
+            vec![b"taken".to_vec(), b"later".to_vec()],
+            "each sent once, in order"
         );
     }
 

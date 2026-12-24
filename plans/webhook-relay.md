@@ -190,7 +190,7 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
   fails, the key or target is back and its queue is delivered as if nothing had
   happened, so a failed save loses no event and needs no gap. A hold starts nothing
   new: an attempt already sending when it begins is not stopped, and a job taken just
-  before it is queued again. A target the key adds while its revocation waits is held
+  before it goes back to the head of the queue, keeping its place. A target the key adds while its revocation waits is held
   too, and a hold is released on every way out of a save but a commit (a panic
   included). Where holding is impossible on some path, the fallback is a visible gap
   (the sequence advances for each skipped event). No path in the Rust relay needs it:
