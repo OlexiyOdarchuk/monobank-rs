@@ -38,7 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
     let price = Money::parse_major("2499.99", Currency::UAH)?;
     let today = jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
         .date();
     // Your own id of the order, unique per store.
     let store_order = StoreOrderId::new(format!("example-{}", jiff::Timestamp::now().as_second()));

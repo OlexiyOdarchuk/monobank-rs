@@ -17,9 +17,10 @@
 
 use jiff::ToSpan as _;
 use monobank::openbanking::consent::{
-    AccessRight, AccountAccess, AccountReference, AccountRights, CreateConsentRequest, Recurrence,
+    AccessRight, AccountAccess, AccountReference, AccountRights, ConsentStatus,
+    CreateConsentRequest, Recurrence,
 };
-use monobank::openbanking::{Client, ConsentId, ConsentStatus, Environment, Iban, Psu};
+use monobank::openbanking::{Client, ConsentId, Environment, Iban, Psu};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -42,7 +43,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // The customer's own IP address, as the spec requires for a request they started.
         let psu = Psu::new(std::env::var("MONO_OPENBANKING_PSU_IP")?.parse()?).person(iban.clone());
         let valid_until = jiff::Timestamp::now()
-            .to_zoned(jiff::tz::TimeZone::UTC)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
             .date()
             .checked_add(90.days())?;
         let consent = client
