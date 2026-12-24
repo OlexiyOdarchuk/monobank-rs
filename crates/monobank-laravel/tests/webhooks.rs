@@ -706,6 +706,50 @@ async fn an_acquiring_webhook_reaches_a_queued_listener() {
     assert_eq!(QUEUED_RUNS.load(Ordering::SeqCst), 1);
 }
 
+/// What the queued personal listener below received, in order (one test uses it).
+static QUEUED_PERSONAL: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// Queued: the personal event goes through the queue's serialization.
+#[laravel::event::listener(queued)]
+pub async fn queued_personal(event: Event<PersonalWebhook>) -> laravel::Result<()> {
+    use monobank::personal::webhook::WebhookEvent;
+    let got = match &event.event {
+        WebhookEvent::StatementItem(item) => {
+            assert_eq!(item.account.as_str(), "kKGVoZuHWzqVoZuH");
+            assert_eq!(item.statement_item.amount, -95_000);
+            assert_eq!(item.statement_item.comment.as_deref(), Some("За каву"));
+            "statement"
+        }
+        WebhookEvent::Unparsed(unparsed) => {
+            assert_eq!(unparsed.body(), NOT_JSON.as_bytes());
+            "unparsed"
+        }
+        other => panic!("{other:?}"),
+    };
+    QUEUED_PERSONAL.lock().unwrap().push(got);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_personal_webhook_reaches_a_queued_listener() {
+    let bank = bank().await;
+    let app = base(&bank)
+        .with_routing(|routing, _| {
+            routing.routes(monobank_laravel::webhook::personal_routes);
+        })
+        .with_events(|events, _| {
+            events.discover(env!("CARGO_CRATE_NAME"));
+        })
+        .create();
+
+    signed_personal(&app).await.assert_status(200);
+    let x_sign = personal_sign(&personal_key(), NOT_JSON);
+    post_personal(&app, Some(&x_sign), NOT_JSON)
+        .await
+        .assert_status(200);
+    assert_eq!(*QUEUED_PERSONAL.lock().unwrap(), ["statement", "unparsed"]);
+}
+
 /// Another last segment is an unknown path: 404 before the body is read, the signature
 /// checked or a listener run, whatever the method and body.
 #[laravel::test]

@@ -99,6 +99,20 @@ impl DedupKey for WebhookEvent {
     }
 }
 
+impl Serialize for WebhookEvent {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let _ = serializer;
+        Err(serde::ser::Error::custom("not yet"))
+    }
+}
+
+impl<'de> Deserialize<'de> for WebhookEvent {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let _ = deserializer;
+        Err(serde::de::Error::custom("not yet"))
+    }
+}
+
 /// A new transaction: the `data` of a `StatementItem` event.
 ///
 /// `statement_item` is the row as [`Client::statement`](crate::Client::statement)
@@ -234,6 +248,8 @@ pub(super) fn hex(bytes: &[u8]) -> String {
 mod tests {
     use monobank_types::Currency;
 
+    use crate::webhook::UnparsedEvent;
+
     use super::*;
 
     /// The spec's example of `StatementItem` in the envelope the spec describes.
@@ -324,6 +340,125 @@ mod tests {
         let event = parse(br#"{"type":"Statement\u0049tem","data":{"account":"a","statementItem":{"id":"i","time":1,"mcc":1,"originalMcc":1,"hold":false,"amount":1,"operationAmount":1,"currencyCode":980,"commissionRate":0,"cashbackAmount":0,"balance":1}}}"#).unwrap();
         assert!(event.as_statement_item().is_some());
         assert_eq!(event.dedup_key().as_deref(), Some("a|i"));
+    }
+
+    /// Every variant, as JSON text and through `serde_json::Value` (what Laravel's
+    /// queue does): the same value comes back. The expected forms are the bank's
+    /// envelope (the spec, `POST /personal/webhook`) and, for an unparsed body, the
+    /// SDK's own `{"unparsed": base64}` (maintainer, 2026-12-24).
+    fn every_variant() -> Vec<(&'static str, WebhookEvent)> {
+        vec![
+            ("spec example", parse(SPEC_EVENT.as_bytes()).unwrap()),
+            (
+                "unknown with data",
+                parse(br#"{"type":"CardBlocked","data":{"card":"x","n":[1,2.5,null]}}"#).unwrap(),
+            ),
+            (
+                "unknown with spaced data",
+                parse(br#"{"type":"CardBlocked","data":{"card": "x"}}"#).unwrap(),
+            ),
+            ("unknown without data", parse(br#"{"type":"Ping"}"#).unwrap()),
+            (
+                "unparsed JSON",
+                WebhookEvent::Unparsed(UnparsedEvent::from_body(
+                    br#"{"type":"StatementItem","data":{}}"#,
+                )),
+            ),
+            (
+                "unparsed, not JSON",
+                WebhookEvent::Unparsed(UnparsedEvent::from_body(b"{not json")),
+            ),
+            (
+                "unparsed, not UTF-8",
+                WebhookEvent::Unparsed(UnparsedEvent::from_body(&[0xff, 0x00, 0xfe, b'{'])),
+            ),
+            ("unparsed, empty", WebhookEvent::Unparsed(UnparsedEvent::from_body(b""))),
+        ]
+    }
+
+    #[test]
+    fn every_variant_round_trips_through_text_and_value() {
+        for (name, event) in every_variant() {
+            let text = serde_json::to_string(&event).unwrap();
+            let back: WebhookEvent = serde_json::from_str(&text).unwrap();
+            assert_eq!(back, event, "{name}: text");
+            // As text, even the dedup key comes back.
+            assert_eq!(back.dedup_key(), event.dedup_key(), "{name}: key");
+
+            let value = serde_json::to_value(&event).unwrap();
+            let back: WebhookEvent = serde_json::from_value(value).unwrap();
+            assert_eq!(back, event, "{name}: value");
+        }
+    }
+
+    #[test]
+    fn the_known_types_are_written_in_the_banks_form() {
+        let event = parse(SPEC_EVENT.as_bytes()).unwrap();
+        let written: serde_json::Value = serde_json::to_value(&event).unwrap();
+        let sent: serde_json::Value = serde_json::from_str(SPEC_EVENT).unwrap();
+        assert_eq!(written, sent);
+
+        // An unknown type keeps its data as sent, byte for byte.
+        let body = r#"{"type":"CardBlocked","data":{"card": "x"}}"#;
+        let event = parse(body.as_bytes()).unwrap();
+        assert_eq!(serde_json::to_string(&event).unwrap(), body);
+        let event = parse(br#"{"type":"Ping"}"#).unwrap();
+        assert_eq!(serde_json::to_string(&event).unwrap(), r#"{"type":"Ping"}"#);
+        // What the bank sends is read as `parse` reads it.
+        let read: WebhookEvent = serde_json::from_str(SPEC_EVENT).unwrap();
+        assert_eq!(read, parse(SPEC_EVENT.as_bytes()).unwrap());
+    }
+
+    #[test]
+    fn an_unparsed_body_is_written_as_base64() {
+        let event = WebhookEvent::Unparsed(UnparsedEvent::from_body(b"{not json"));
+        assert_eq!(
+            serde_json::to_string(&event).unwrap(),
+            r#"{"unparsed":"e25vdCBqc29u"}"#
+        );
+        let WebhookEvent::Unparsed(back) =
+            serde_json::from_str(r#"{"unparsed":"e25vdCBqc29u"}"#).unwrap()
+        else {
+            panic!("not unparsed");
+        };
+        assert_eq!(back.body(), b"{not json");
+        assert_eq!(
+            back.reason(),
+            UnparsedEvent::from_body(b"{not json").reason()
+        );
+    }
+
+    #[test]
+    fn unknown_events_are_equal_by_type_and_data_not_by_key() {
+        // The key is the delivery's: the same data written otherwise is another key,
+        // but the same event.
+        let compact = parse(br#"{"type":"CardBlocked","data":{"card":"x"}}"#).unwrap();
+        let spaced = parse(br#"{"type":"CardBlocked","data":{"card": "x"}}"#).unwrap();
+        assert_ne!(compact.dedup_key(), spaced.dedup_key());
+        assert_eq!(compact, spaced);
+        let other = parse(br#"{"type":"CardBlocked","data":{"card":"y"}}"#).unwrap();
+        assert_ne!(compact, other);
+        let renamed = parse(br#"{"type":"CardLost","data":{"card":"x"}}"#).unwrap();
+        assert_ne!(compact, renamed);
+    }
+
+    #[test]
+    fn what_is_neither_form_is_refused_without_its_content() {
+        for text in [
+            "{}",
+            "[]",
+            "\"Taras Shevchenko\"",
+            r#"{"data":{"name":"Taras Shevchenko"}}"#,
+            r#"{"type":"StatementItem"}"#,
+            r#"{"type":"StatementItem","data":{"account":"Taras Shevchenko"}}"#,
+            r#"{"unparsed":"Taras Shevchenko!"}"#,
+            r#"{"unparsed":7}"#,
+            r#"{"type":"Ping","unparsed":"e30="}"#,
+        ] {
+            let error = serde_json::from_str::<WebhookEvent>(text).unwrap_err();
+            let shown = format!("{error} {error:?}");
+            assert!(!shown.contains("Taras"), "{text}: {shown}");
+        }
     }
 
     #[test]
