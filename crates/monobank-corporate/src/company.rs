@@ -474,6 +474,19 @@ pub struct RenameRequest {
 /// # let _ = update;
 /// ```
 ///
+/// What is checked before sending, as [`Client::update`](crate::Client::update) does:
+///
+/// - the logo is a PNG or JPEG of at most [`MAX_UPDATE_LOGO_BYTES`] (the spec);
+/// - at least one field is set. This is the SDK's own decision: the spec makes every
+///   field optional and states no rule against `{}`;
+/// - a permission set that is given is not empty. This is the SDK's own guard: the
+///   spec takes the set as the whole wanted one, so an empty one would remove every
+///   right.
+///
+/// The phone and the e-mail are sent as given, an empty one included: the corporate
+/// spec `v261113` states a phone format for registration only, and none for the
+/// e-mail here, so the bank decides.
+///
 /// `Debug` hides the phone and the e-mail and shows the logo's size.
 #[derive(Clone, Default)]
 #[must_use]
@@ -510,7 +523,7 @@ impl CompanyUpdate {
         self
     }
 
-    /// A new contact phone (`phone`): 10 or 12 digits.
+    /// A new contact phone (`phone`), sent as given.
     pub fn phone(mut self, phone: impl Into<String>) -> Self {
         self.phone = Some(phone.into());
         self
@@ -546,12 +559,6 @@ impl CompanyUpdate {
             && self.permissions.is_none()
         {
             return Err(invalid("the company update changes nothing"));
-        }
-        if let Some(email) = &self.email {
-            check::email(email)?;
-        }
-        if let Some(phone) = &self.phone {
-            check::phone(phone)?;
         }
         if let Some(logo) = &self.logo {
             check::logo(logo, MAX_UPDATE_LOGO_BYTES)?;
@@ -677,6 +684,32 @@ mod tests {
                 .check()
                 .is_err()
         );
+    }
+
+    /// The spec `v261113` states a phone format for registration only, and none for the
+    /// e-mail of an update: the bank decides there.
+    #[test]
+    fn phone_and_email_formats_are_checked_at_registration_only() {
+        for phone in ["+38 (067) 123-45-67", "123", ""] {
+            let update = CompanyUpdate::new().phone(phone);
+            assert!(update.check().is_ok(), "{phone:?}");
+            assert_eq!(
+                serde_json::to_value(update.body()).unwrap(),
+                serde_json::json!({ "phone": phone })
+            );
+            let r = Registration::new("n", "d", "c", phone, "etc@example.com", PNG);
+            assert!(r.check().is_err(), "{phone:?}");
+        }
+        for email in ["not an address", ""] {
+            let update = CompanyUpdate::new().email(email);
+            assert!(update.check().is_ok(), "{email:?}");
+            assert_eq!(
+                serde_json::to_value(update.body()).unwrap(),
+                serde_json::json!({ "email": email })
+            );
+            let r = Registration::new("n", "d", "c", "380671234567", email, PNG);
+            assert!(r.check().is_err(), "{email:?}");
+        }
     }
 
     #[test]
