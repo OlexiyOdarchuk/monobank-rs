@@ -135,15 +135,17 @@ pub struct PosRefund {
 }
 
 impl PosRefund {
-    /// [`create_time`](Self::create_time) as an instant, if it is an RFC 3339
-    /// date-time with an offset; `None` for anything else (a plain date included).
+    /// [`create_time`](Self::create_time) as an instant, if it is a date-time with a UTC
+    /// offset (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as
+    /// `:59`); `None` for anything else (a plain date included).
     #[must_use]
     pub fn create_time_timestamp(&self) -> Option<Timestamp> {
         instant(self.create_time.as_deref())
     }
 
-    /// [`modify_time`](Self::modify_time) as an instant, if it is an RFC 3339
-    /// date-time with an offset; `None` for anything else (a plain date included).
+    /// [`modify_time`](Self::modify_time) as an instant, if it is a date-time with a UTC
+    /// offset (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as
+    /// `:59`); `None` for anything else (a plain date included).
     #[must_use]
     pub fn modify_time_timestamp(&self) -> Option<Timestamp> {
         instant(self.modify_time.as_deref())

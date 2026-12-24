@@ -265,8 +265,9 @@ pub struct SubscriptionWalletData {
 /// The dates stay text, as the bank sends them: the spec `v2412` calls them
 /// `date-time` with RFC 3339 examples (`2024-06-01T14:15:22Z`), go-monobank-sdk's
 /// samples have plain dates (`2026-01-01`), and nobody has seen the bank's real values.
-/// The `*_timestamp()` helpers ([`start_date_timestamp`](Self::start_date_timestamp)
-/// and the others) read RFC 3339 and give `None` for anything else. The bank gives no "paid until" date: read
+/// The `*_timestamp()` helpers ([`start_date_timestamp`](Self::start_date_timestamp) and
+/// the others) read a date-time with a UTC offset (RFC 3339, or the wider ISO 8601 forms
+/// jiff reads) and give `None` for anything else. The bank gives no "paid until" date: read
 /// [`next_charge_date`](Self::next_charge_date) right after a paid charge.
 ///
 /// `Debug` hides the card token; `Serialize` writes it in clear, on purpose, so you can
@@ -309,22 +310,25 @@ pub struct Subscription {
 }
 
 impl Subscription {
-    /// [`start_date`](Self::start_date) as an instant, if it is an RFC 3339 date-time with an
-    /// offset; `None` for anything else (a plain date included).
+    /// [`start_date`](Self::start_date) as an instant, if it is a date-time with a UTC
+    /// offset (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as
+    /// `:59`); `None` for anything else (a plain date included).
     #[must_use]
     pub fn start_date_timestamp(&self) -> Option<Timestamp> {
         instant(self.start_date.as_deref())
     }
 
-    /// [`end_date`](Self::end_date) as an instant, if it is an RFC 3339 date-time with an
-    /// offset; `None` for anything else (a plain date included).
+    /// [`end_date`](Self::end_date) as an instant, if it is a date-time with a UTC offset
+    /// (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as `:59`);
+    /// `None` for anything else (a plain date included).
     #[must_use]
     pub fn end_date_timestamp(&self) -> Option<Timestamp> {
         instant(self.end_date.as_deref())
     }
 
-    /// [`next_charge_date`](Self::next_charge_date) as an instant, if it is an RFC 3339 date-time with an
-    /// offset; `None` for anything else (a plain date included).
+    /// [`next_charge_date`](Self::next_charge_date) as an instant, if it is a date-time
+    /// with a UTC offset (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second
+    /// reads as `:59`); `None` for anything else (a plain date included).
     #[must_use]
     pub fn next_charge_date_timestamp(&self) -> Option<Timestamp> {
         instant(self.next_charge_date.as_deref())
@@ -462,9 +466,9 @@ pub struct SubscriptionPayment {
 }
 
 impl SubscriptionPayment {
-    /// [`charged_at`](Self::charged_at) as an instant, if it is an RFC 3339 date-time
-    /// with an offset; `None` for anything else (a plain date or an empty value
-    /// included).
+    /// [`charged_at`](Self::charged_at) as an instant, if it is a date-time with a UTC
+    /// offset (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as
+    /// `:59`); `None` for anything else (a plain date or an empty value included).
     #[must_use]
     pub fn charged_at_timestamp(&self) -> Option<Timestamp> {
         instant(Some(&self.charged_at))
@@ -565,29 +569,33 @@ pub struct SubscriptionListItem {
 }
 
 impl SubscriptionListItem {
-    /// [`start_date`](Self::start_date) as an instant, if it is an RFC 3339 date-time with an
-    /// offset; `None` for anything else (a plain date included).
+    /// [`start_date`](Self::start_date) as an instant, if it is a date-time with a UTC
+    /// offset (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as
+    /// `:59`); `None` for anything else (a plain date included).
     #[must_use]
     pub fn start_date_timestamp(&self) -> Option<Timestamp> {
         instant(self.start_date.as_deref())
     }
 
-    /// [`created`](Self::created) as an instant, if it is an RFC 3339 date-time with an
-    /// offset; `None` for anything else (a plain date included).
+    /// [`created`](Self::created) as an instant, if it is a date-time with a UTC offset
+    /// (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as `:59`);
+    /// `None` for anything else (a plain date included).
     #[must_use]
     pub fn created_timestamp(&self) -> Option<Timestamp> {
         instant(self.created.as_deref())
     }
 
-    /// [`next_charge_date`](Self::next_charge_date) as an instant, if it is an RFC 3339 date-time with an
-    /// offset; `None` for anything else (a plain date included).
+    /// [`next_charge_date`](Self::next_charge_date) as an instant, if it is a date-time
+    /// with a UTC offset (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second
+    /// reads as `:59`); `None` for anything else (a plain date included).
     #[must_use]
     pub fn next_charge_date_timestamp(&self) -> Option<Timestamp> {
         instant(self.next_charge_date.as_deref())
     }
 
-    /// [`end_date`](Self::end_date) as an instant, if it is an RFC 3339 date-time with an
-    /// offset; `None` for anything else (a plain date included).
+    /// [`end_date`](Self::end_date) as an instant, if it is a date-time with a UTC offset
+    /// (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as `:59`);
+    /// `None` for anything else (a plain date included).
     #[must_use]
     pub fn end_date_timestamp(&self) -> Option<Timestamp> {
         instant(self.end_date.as_deref())

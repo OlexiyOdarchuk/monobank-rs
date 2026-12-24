@@ -95,9 +95,10 @@ pub struct MonopayKey {
 }
 
 impl MonopayKey {
-    /// [`expires_at`](Self::expires_at) as an instant, if it is an RFC 3339 date-time
-    /// with an offset (the offset is applied: `15:04:05+03:00` is `12:04:05Z`); `None`
-    /// for anything else (a plain date included).
+    /// [`expires_at`](Self::expires_at) as an instant, if it is a date-time with a UTC
+    /// offset (RFC 3339, or the wider ISO 8601 forms jiff reads; a leap second reads as
+    /// `:59`); `None` for anything else (a plain date included). The offset is applied:
+    /// `15:04:05+03:00` is `12:04:05Z`.
     #[must_use]
     pub fn expires_at_timestamp(&self) -> Option<Timestamp> {
         instant(self.expires_at.as_deref())
