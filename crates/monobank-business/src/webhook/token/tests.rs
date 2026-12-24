@@ -347,8 +347,8 @@ fn refusals_have_a_fixed_answer_and_reach_the_hook() {
         let err = reporting(&seen).issue(&json_headers(), body).unwrap_err();
         (err, seen.lock().unwrap().clone())
     };
-    let doubled = [good.clone(), good.clone()].concat();
-    let renamed = String::from_utf8(good.clone())
+    let doubled = [good.as_slice(), good.as_slice()].concat();
+    let renamed = String::from_utf8(good)
         .unwrap()
         .replace("client_id", "clientId");
     for body in [&b""[..], b"{}", &doubled, renamed.as_bytes()] {
