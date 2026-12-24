@@ -2,7 +2,7 @@
 
 use core::time::Duration;
 
-#[cfg(feature = "tokio")]
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 use crate::error::{Error, Result};
 use crate::wire::{Headers, StatusCode};
 
@@ -190,7 +190,7 @@ impl RetryPolicy {
 }
 
 /// What one attempt came to.
-#[cfg(feature = "tokio")]
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 pub(crate) enum Attempt<T> {
     /// Final: success, or a failure that repeating would not fix.
     Done(Result<T>),
@@ -202,46 +202,131 @@ pub(crate) enum Attempt<T> {
     },
 }
 
-/// Runs `attempt` (numbered from 1) until it is done, the policy's attempts are used up, or
-/// the server asks for a longer wait than the policy allows; sleeps between attempts.
-/// The decisions are [`RetryPolicy::next_delay`]'s.
-#[cfg(feature = "tokio")]
-pub(crate) async fn run_with_retries<T, F, Fut>(policy: &RetryPolicy, mut attempt: F) -> Result<T>
-where
-    F: FnMut(u32) -> Fut,
-    Fut: Future<Output = Attempt<T>>,
-{
-    let mut number = 1;
-    loop {
-        let (error, status, hint) = match attempt(number).await {
-            Attempt::Done(result) => return result,
+/// The retry loop's decisions, without its clock: every front-end runs its attempts
+/// through one of these, so they repeat and wait alike. The decisions are
+/// [`RetryPolicy::next_delay`]'s.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+pub(crate) struct Retries<'a> {
+    policy: &'a RetryPolicy,
+    /// The number of the attempt being made, from 1.
+    number: u32,
+}
+
+/// What to do after an attempt.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+pub(crate) enum Next<T> {
+    /// Return this.
+    Done(Result<T>),
+    /// Wait this long, then make the next attempt.
+    Wait(Duration),
+}
+
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+impl<'a> Retries<'a> {
+    pub(crate) fn new(policy: &'a RetryPolicy) -> Self {
+        Self { policy, number: 1 }
+    }
+
+    /// The number of the next attempt, from 1.
+    pub(crate) fn number(&self) -> u32 {
+        self.number
+    }
+
+    /// The decision after the current attempt came to `attempt`; `random` is any
+    /// random number, for the jitter.
+    pub(crate) fn after<T>(&mut self, attempt: Attempt<T>, random: u64) -> Next<T> {
+        let (error, status, hint) = match attempt {
+            Attempt::Done(result) => return Next::Done(result),
             Attempt::Retry {
                 error,
                 status,
                 hint,
             } => (error, status, hint),
         };
-        let Some(wait) = policy.next_delay(number, hint, random_u64()) else {
-            return Err(error);
+        let Some(wait) = self.policy.next_delay(self.number, hint, random) else {
+            return Next::Done(Err(error));
         };
         let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
         match status {
             Some(status) => {
                 tracing::debug!(
-                    attempt = number,
+                    attempt = self.number,
                     status = status.as_u16(),
                     wait_ms,
                     "retrying"
                 );
             }
             None => tracing::debug!(
-                attempt = number,
+                attempt = self.number,
                 wait_ms,
                 "retrying after a transport error"
             ),
         }
-        tokio::time::sleep(wait).await;
-        number += 1;
+        self.number += 1;
+        Next::Wait(wait)
+    }
+}
+
+/// Runs `attempt` (numbered from 1) until it is done, the policy's attempts are used up, or
+/// the server asks for a longer wait than the policy allows; sleeps between attempts.
+#[cfg(feature = "tokio")]
+pub(crate) async fn run_with_retries<T, F, Fut>(policy: &RetryPolicy, attempt: F) -> Result<T>
+where
+    F: FnMut(u32) -> Fut,
+    Fut: Future<Output = Attempt<T>>,
+{
+    run_with_retries_using(policy, random_u64, tokio::time::sleep, attempt).await
+}
+
+/// [`run_with_retries`] with the random numbers from `random` and the waits done by
+/// `sleep`.
+#[cfg(feature = "tokio")]
+async fn run_with_retries_using<T, F, Fut, S, Slept>(
+    policy: &RetryPolicy,
+    mut random: impl FnMut() -> u64,
+    mut sleep: S,
+    mut attempt: F,
+) -> Result<T>
+where
+    F: FnMut(u32) -> Fut,
+    Fut: Future<Output = Attempt<T>>,
+    S: FnMut(Duration) -> Slept,
+    Slept: Future<Output = ()>,
+{
+    let mut retries = Retries::new(policy);
+    loop {
+        match retries.after(attempt(retries.number()).await, random()) {
+            Next::Done(result) => return result,
+            Next::Wait(wait) => sleep(wait).await,
+        }
+    }
+}
+
+/// The blocking twin of [`run_with_retries`]: the same decisions, the calling thread
+/// sleeps between attempts.
+#[cfg(feature = "blocking")]
+pub(crate) fn run_blocking<T>(
+    policy: &RetryPolicy,
+    attempt: impl FnMut(u32) -> Attempt<T>,
+) -> Result<T> {
+    run_blocking_using(policy, random_u64, std::thread::sleep, attempt)
+}
+
+/// [`run_blocking`] with the random numbers from `random` and the waits done by
+/// `sleep`.
+#[cfg(feature = "blocking")]
+fn run_blocking_using<T>(
+    policy: &RetryPolicy,
+    mut random: impl FnMut() -> u64,
+    mut sleep: impl FnMut(Duration),
+    mut attempt: impl FnMut(u32) -> Attempt<T>,
+) -> Result<T> {
+    let mut retries = Retries::new(policy);
+    loop {
+        match retries.after(attempt(retries.number()), random()) {
+            Next::Done(result) => return result,
+            Next::Wait(wait) => sleep(wait),
+        }
     }
 }
 
@@ -265,7 +350,7 @@ pub(crate) fn full_jitter(ceiling: Duration, random: u64) -> Duration {
 
 /// Randomness for jitter. If the system generator fails, the middle of the range is
 /// a fine wait: jitter only spreads clients out.
-#[cfg(feature = "tokio")]
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 fn random_u64() -> u64 {
     getrandom::u64().unwrap_or(u64::MAX / 2)
 }
@@ -521,6 +606,94 @@ mod tests {
             retry_after(&headers("retry-after", "18446744073709551615")),
             Some(Duration::from_secs(u64::MAX))
         );
+    }
+
+    /// A scenario for both loops: the attempts fail with these (status, hint) pairs,
+    /// in order, then succeed; `None` is a transport error.
+    #[cfg(all(feature = "tokio", feature = "blocking"))]
+    type Scenario = &'static [Option<(u16, Option<u64>)>];
+
+    #[cfg(all(feature = "tokio", feature = "blocking"))]
+    fn scripted(script: Scenario, number: u32) -> Attempt<u32> {
+        match script.get(number as usize - 1) {
+            None => Attempt::Done(Ok(number)),
+            // Numbered, so a loop that returns another attempt's error is caught.
+            Some(failure) => Attempt::Retry {
+                error: Error::invalid(alloc::format!("attempt {number}")),
+                status: failure.and_then(|(s, _)| StatusCode::from_u16(s).ok()),
+                hint: failure.and_then(|(_, h)| h).map(Duration::from_secs),
+            },
+        }
+    }
+
+    /// The same scenario through the async loop and the blocking loop, each with a
+    /// recorded sleep and the same random numbers: the same attempts, the same waits,
+    /// the same result. The front-ends cannot drift apart.
+    #[cfg(all(feature = "tokio", feature = "blocking"))]
+    #[tokio::test]
+    async fn the_async_and_the_blocking_loops_decide_alike() {
+        let scenarios: &[(RetryPolicy, Scenario)] = &[
+            (RetryPolicy::default(), &[]),
+            (RetryPolicy::default(), &[Some((503, None))]),
+            (RetryPolicy::default(), &[Some((503, None)), None]),
+            // Attempts used up: the third failure is returned.
+            (RetryPolicy::default(), &[None, None, None, None]),
+            // The bank's wait, within max_delay, then one past it.
+            (RetryPolicy::default(), &[Some((429, Some(2)))]),
+            (RetryPolicy::default(), &[Some((429, Some(31)))]),
+            (
+                RetryPolicy::default().max_attempts(5),
+                &[None, None, None, None],
+            ),
+            (RetryPolicy::none(), &[Some((500, None))]),
+        ];
+        for (policy, script) in scenarios {
+            let numbers = || {
+                let mut n = 0x9e37_79b9_7f4a_7c15_u64;
+                move || {
+                    n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    n
+                }
+            };
+
+            let async_slept = std::cell::Cell::new(Duration::ZERO);
+            let mut async_waits = Vec::new();
+            let async_result = run_with_retries_using(
+                policy,
+                numbers(),
+                |wait| {
+                    async_slept.set(async_slept.get() + wait);
+                    std::future::ready(())
+                },
+                |n| {
+                    async_waits.push(async_slept.get());
+                    std::future::ready(scripted(script, n))
+                },
+            )
+            .await;
+
+            let slept = std::cell::Cell::new(Duration::ZERO);
+            let mut blocking_waits = Vec::new();
+            let blocking_result = run_blocking_using(
+                policy,
+                numbers(),
+                |wait| slept.set(slept.get() + wait),
+                |n| {
+                    blocking_waits.push(slept.get());
+                    scripted(script, n)
+                },
+            );
+
+            assert_eq!(async_waits, blocking_waits, "{script:?}");
+            let async_result = async_result.map_err(|e| e.to_string());
+            let blocking_result = blocking_result.map_err(|e| e.to_string());
+            assert_eq!(async_result, blocking_result, "{script:?}");
+            // The last attempt's error, never an earlier one.
+            if let Err(e) = &blocking_result {
+                let last = blocking_waits.len();
+                assert!(e.ends_with(&format!("attempt {last}")), "{e} {script:?}");
+            }
+        }
     }
 
     /// Runs the retry loop over a fake attempt that fails `failures` times with

@@ -231,6 +231,40 @@ sync trait `BlockingRateLimiter`; `IntervalLimiter` implements both traits (its
 `reserve` is already sync), so one limiter can pace an async and a blocking client. With
 the `tokio` feature off, it uses `std::time::Instant`.
 
+Built in #163 (core). What the code showed:
+
+- Retries go through `RetryPolicy::next_delay` (the pure decision #162 made of `delay`),
+  inside one crate-private stepper shared with the async loop; what an answer means
+  (`front::judge`) is shared too. A test runs the same scenarios through both loops,
+  and another through both transports against one mock server.
+- `IntervalLimiter`'s blocking side is `BlockingRateLimiter::acquire_blocking`: the same
+  `reserve`, then `std::thread::sleep` until the slot, so a limiter in an `Arc` paces
+  both clients from one queue.
+- The `endpoints!` line is `impl blocking::Client via send;` after the async one. The
+  macro writes `#[cfg(feature = "blocking")]` itself: macro_rules cannot tell the
+  attributes of that line from an endpoint's docs. The blocking form gets the
+  endpoint's docs and alias (not only a "Blocking form of ..." line linking back): the
+  async method may not be built, as #221 decided for the pure form.
+- The environment's proxy is chosen by the SDK with exactly the rules of hyper-util
+  0.1.22's `Matcher`, which reqwest uses (a test compares the two): the variable by the
+  base URL's scheme, `ALL_PROXY` when that value is not a proxy, the first name set wins
+  even when empty, no proxy at all in a CGI script, `NO_PROXY` (`*` only for domain
+  names). Not ureq's `Proxy::try_from_env`, which takes the first of `ALL_PROXY`,
+  `HTTPS_PROXY`, `HTTP_PROXY` for any scheme. A SOCKS proxy in the environment means a
+  direct connection: ureq without its `socks-proxy` feature panics on every request
+  through one. Connect errors whose phase ureq does not tell (refused, host or network
+  unreachable) count as connect errors only for a request that is safe to resend. A body-less `POST`, `PUT` or
+  `PATCH` goes with `Content-Length: 0` (ureq alone sends an empty chunked body; the
+  async client, through hyper, sends no length).
+- ureq's TLS: core's `rustls` maps to ureq's `rustls` plus `platform-verifier` (the
+  system's roots, as reqwest's rustls backend), `native-tls` to
+  `native-tls-no-default`. A root certificate replaces the system's roots in the
+  blocking client (ureq has no way to add one to the platform verifier).
+- Left for later: a client certificate in the blocking client (ureq 3.6 panics in the
+  handshake on a key that does not match its certificate; Open Banking's blocking
+  client checks the pair first or waits), and reports of undocumented behaviour from
+  the blocking client (they need the async client).
+
 Scope in 1.0: every API call and the personal statement stream (as an `Iterator`).
 Blocking webhook receivers: 1.x; `verify` and `parse` are already public pure functions,
 and the guide shows them in a sync handler.
