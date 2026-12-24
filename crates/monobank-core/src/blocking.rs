@@ -395,7 +395,17 @@ impl TransportBuilder {
             let base = base_url.as_ref().ok()?;
             let is_cgi = std::env::var_os("REQUEST_METHOD").is_some();
             let url = crate::proxy_env::proxy_for(base, is_cgi, |name| std::env::var(name).ok())?;
-            ureq::Proxy::new(&url).ok()
+            // ureq refuses some URLs that hyper-util uses, such as a password that is
+            // not UTF-8 once decoded. Say so once, for this client, without the URL: it
+            // may hold the password.
+            ureq::Proxy::new(&url)
+                .inspect_err(|_| {
+                    tracing::warn!(
+                        "the proxy from the environment cannot be used by the blocking \
+                         client; it connects directly"
+                    );
+                })
+                .ok()
         });
         config = config.proxy(proxy);
         Transport {

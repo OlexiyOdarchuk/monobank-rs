@@ -889,27 +889,32 @@ async fn a_server_error_with_a_huge_body_keeps_the_status_only() {
     assert_eq!(outcomes[0], outcomes[1]);
 }
 
-/// Set in the environment of the child that [`a_socks_proxy_in_the_environment_is_not_used`]
-/// starts.
+/// Set in the environment of the children that `run_child_with_proxy` starts.
 const SOCKS_CHILD: &str = "MONOBANK_TEST_SOCKS_CHILD";
 
-// ureq takes a SOCKS proxy from the environment and, without its `socks-proxy` feature,
-// panics on every request through it. The variables belong to the process and setting
-// them needs `unsafe`, so the test runs `socks_proxy_child` in a child process of its
-// own with them set.
-#[test]
-fn a_socks_proxy_in_the_environment_is_not_used() {
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "socks_proxy_child", "--ignored", "--nocapture"])
-        .env(SOCKS_CHILD, "1")
-        .env("ALL_PROXY", "socks5://127.0.0.1:1080")
-        .env("HTTP_PROXY", "socks5h://127.0.0.1:1080")
-        .env_remove("http_proxy")
-        .env_remove("NO_PROXY")
-        .env_remove("no_proxy")
-        .env_remove("REQUEST_METHOD")
-        .output()
-        .unwrap();
+/// Runs the ignored test `child` of this binary in a process of its own, with the
+/// proxy variable `name` set to `value` and the others removed, and checks it passed.
+/// The variables belong to the process, and setting them in this one needs `unsafe`.
+#[allow(clippy::unwrap_used)] // a test helper, outside a `#[test]` fn
+fn run_child_with_proxy(child: &str, name: &str, value: &str) {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", child, "--ignored", "--nocapture"])
+        .env(SOCKS_CHILD, "1");
+    for unset in [
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "REQUEST_METHOD",
+    ] {
+        command.env_remove(unset);
+    }
+    let output = command.env(name, value).output().unwrap();
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
@@ -919,9 +924,26 @@ fn a_socks_proxy_in_the_environment_is_not_used() {
     assert!(text.contains("1 passed"), "{text}");
 }
 
+// ureq takes a SOCKS proxy from the environment and, without its `socks-proxy` feature,
+// panics on every request through it.
 #[test]
-#[ignore = "run by a_socks_proxy_in_the_environment_is_not_used"]
-fn socks_proxy_child() {
+fn a_socks_proxy_in_the_environment_is_not_used() {
+    run_child_with_proxy("direct_child", "ALL_PROXY", "socks5://127.0.0.1:1080");
+    run_child_with_proxy("direct_child", "HTTP_PROXY", "socks5h://127.0.0.1:1080");
+}
+
+// hyper-util takes this one (it decodes the password lossily); ureq refuses it, so the
+// blocking client connects directly instead of failing to build. Were the proxy used,
+// the request would go to port 9 and fail.
+#[test]
+fn a_proxy_url_ureq_refuses_is_not_used() {
+    run_child_with_proxy("direct_child", "HTTP_PROXY", "http://u:%FF@127.0.0.1:9");
+}
+
+/// A request to a local server, which must go there directly.
+#[test]
+#[ignore = "run by the tests that set proxy variables"]
+fn direct_child() {
     if std::env::var_os(SOCKS_CHILD).is_none() {
         return;
     }

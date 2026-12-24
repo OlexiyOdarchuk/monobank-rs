@@ -9,5 +9,6 @@
   The proxy of the environment follows the async client's rules exactly (hyper-util's:
   the variable by the base URL's scheme, `ALL_PROXY` when that value is not a proxy,
   none at all in a CGI script, `NO_PROXY`); a SOCKS proxy there means a direct
-  connection, as the blocking client cannot use one. Not meant for async tasks: there, use the async client or
+  connection, as the blocking client cannot use one, and so does a proxy URL ureq
+  refuses (a password that is not UTF-8 once decoded), with a warning in the log. Not meant for async tasks: there, use the async client or
   `spawn_blocking`.

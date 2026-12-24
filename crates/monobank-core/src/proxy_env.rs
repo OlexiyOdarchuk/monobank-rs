@@ -100,6 +100,12 @@ fn ip_entry(entry: &str) -> Option<(IpAddr, u8)> {
     match entry.split_once('/') {
         Some((net, bits)) => {
             let net = net.parse::<IpAddr>().ok()?;
+            // As ipnet reads a prefix: ASCII digits only (no sign), at most as many as
+            // the longest prefix has, so `+8` and `008` are not prefixes.
+            let digits = if net.is_ipv4() { 2 } else { 3 };
+            if bits.is_empty() || bits.len() > digits || !bits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
             let bits = bits.parse::<u8>().ok().filter(|bits| *bits <= full(&net))?;
             Some((net, bits))
         }
@@ -246,6 +252,13 @@ mod tests {
         assert_eq!(
             proxy("https://x.ua", &env).as_deref(),
             Some("http://proxy:3128")
+        );
+        // Kept as it is: ureq refuses this one (the password is not UTF-8 once
+        // decoded), and the client then connects directly, with a warning.
+        let env = [("HTTPS_PROXY", "http://u:%FF@proxy:3128")];
+        assert_eq!(
+            proxy("https://x.ua", &env).as_deref(),
+            Some("http://u:%FF@proxy:3128")
         );
         let env = [("ALL_PROXY", "Aladdin:opensesame@y.ep")];
         assert_eq!(
@@ -408,6 +421,12 @@ mod tests {
             "[::1]",
             "::1",
             "127.0.0.1, other",
+            "10.0.0.0/+8",
+            "10.0.0.0/008",
+            "::/0128",
+            "::/+0",
+            "0.0.0.0/08",
+            "::/00",
         ];
         let bases = [
             "https://api.monobank.ua",

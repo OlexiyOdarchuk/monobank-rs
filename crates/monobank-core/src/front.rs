@@ -421,7 +421,11 @@ macro_rules! __transport_builder_methods {
         /// name the upper case one is read first, and if it is set, even empty, the
         /// lower case one is not. In a CGI script (`REQUEST_METHOD` is set) none of them
         /// is read: a request header can set `HTTP_PROXY` there. The blocking client
-        /// cannot use a SOCKS proxy and connects directly instead. `build` checks the URL and
+        /// cannot use a SOCKS proxy and connects directly instead; the same for a proxy
+        /// URL its HTTP library refuses (a user name or password that is not UTF-8 once
+        /// decoded), with a warning in the log. An `@` in a user name or password must
+        /// be written `%40`: left as it is, the blocking client splits the URL at the
+        /// last `@` and the async one at the first. `build` checks the URL and
         /// refuses one that is not `http` or `https` with `Error::InvalidRequest`,
         /// without quoting it (it may hold a password); `Debug` of the builder does not
         /// show it either.
