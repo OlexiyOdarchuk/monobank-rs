@@ -828,9 +828,13 @@ receiver.relay().shutdown(Duration::from_secs(10)).await;
      min, with `503 BANK_UNAVAILABLE` and no bank call; only 401 and 403 refuse; the
      account's `clientId` is the owner's (read with the bank source, on a task of its
      own with a 5 s timeout, so a request that gives up does not cancel it) unless
-     `account_client_id` sets it; an error text names at most an unknown field (cut to
-     64 characters), and only to the account or admin, since the body is read after
-     the credential.
+     `account_client_id` sets it; an error text names at most an unknown field, and only
+     once the credential is accepted, since the body is read after it. The text is the
+     same in `BAD_REQUEST` and `BAD_FILTER`, and the part `unknown field "<name>"` is
+     go-monobank-sdk's (#421): the name cut to 64 characters, then escaped as a JSON
+     string, U+2028 and U+2029 included as Go's encoder does (so `{"a\"b\u0001":1}` gives
+     `unknown field "a\"b\u0001"`) (#288). Go's `errText` puts `relay: bad request body: `
+     or `relay: bad filter: ` before it and Rust's does not; clients go by `errCode`.
    - Done in #180: targets over `/relay/v1/targets` with the address rules, the
      bank-compatible endpoints, `adopt_existing`, with the wire of go-monobank-sdk
      #246. `RelayApi` options as in Go: `allow_private_targets` (the account and admin

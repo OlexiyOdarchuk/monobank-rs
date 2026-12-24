@@ -821,16 +821,32 @@ these lines are what an operator sees. Otherwise they keep their
 `MemoryDeduper`. A claim cut off by a deploy or a kill runs out with its lease.
 The corp-api route (#91), `business_routes`, is `POST /webhooks/monobank/business` with no
 secret segment (each event carries a Bearer token and an HMAC). Its receiver needs the
-`signingSecret`, `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`, and the tokens the app's own
-token endpoint issued, which only the app knows: it registers `BusinessWebhookTokens`, a
-synchronous lookup, and the provider builds the receiver (with `CacheDeduper` as the
-others) and dispatches `BusinessWebhook`. The package serves no token endpoint.
+`signingSecret`, `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`, and the tokens of the token
+endpoint. The package serves that endpoint too (#248): with
+`MONOBANK_BUSINESS_WEBHOOK_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET` (and an
+optional `..._PREVIOUS_LOGIN`/`..._PREVIOUS_TOKEN_SECRET` pair while the secret is
+replaced) the provider registers `monobank::business::webhook::TokenEndpoint`,
+`business_token_routes` serves it at `POST /webhooks/monobank/business/token` with a
+64 KiB `LimitBody`, and the provider's `BusinessWebhookTokens` is the endpoint's
+`active_tokens()` (the tokens are computed, so instances need no shared store). An app
+with a token endpoint of its own registers `BusinessWebhookTokens`, a synchronous lookup,
+which replaces the provider's; an app's own `TokenEndpoint` replaces the provider's for
+both. The default-then-replace of #186: the provider registers defaults, the app's later
+registration wins. One previous pair, not a list: two pairs cover a rotation, and an app
+that needs more registers its own endpoint (decided by recommendation while the owner was
+away, 2026-12-24). The provider builds the receiver (with `CacheDeduper` as the others)
+and dispatches `BusinessWebhook`.
 `webhooks` turns this route on only in an app that set it up (maintainer, 2026-12-23):
 with neither the secret nor the tokens it answers 404 and the provider logs one `info`
 line; with one of the two the start fails; an app's own receiver turns it on. A route file
 gets only the `Router` in laravel-rust 0.5, so the route is in the table either way, with
 its own handler, and the provider decides at boot. "No tokens" is the provider's placeholder
-`BusinessWebhookTokens` still being there: the app's registration comes later and replaces it. `business_routes` asks for both.
+`BusinessWebhookTokens` still being there (no token credentials either): the app's
+registration comes later and replaces it. `business_routes` asks for both. The token route
+follows the same rule under `webhooks`: off (404, one `info` line) when the provider's
+`TokenEndpoint` found no credentials, a failure otherwise; `business_token_routes` asks
+for them. A token secret shorter than 32 bytes or a half-set pair stops the start, as a
+malformed path secret does.
 `webhook::personal_routes`, `acquiring_routes` and `installment_routes` (or
 `monobank_laravel::webhooks`, every enabled API's) mount the webhook routes outside the
 `web` and `api` groups (`web`'s CSRF check would answer the bank 403), with a 1 MiB
@@ -1094,7 +1110,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   account, jar and send ids, IBANs (country + last 4), card masks (last 4), names
   (first letter), the webhook URL's path, the TIN, a statement row's description,
   comment, receipt number and counterparty, and a jar's title and description (#265;
-  corporate's `ClientInfo` reuses this `Jar` and hides `is_adult` too). `set_webhook` requires an `https` URL
+  corporate's `ClientInfo` reuses this `Jar` and hides `is_adult` too). The public
+  jar reads (`jar::Jar`, `JarPage`) hide the title, the description (only whether there
+  is one), the owner's name and the pictures (`ownerIcon`, `avatar`) (#323). `set_webhook` requires an `https` URL
   (the base-URL rule with a query allowed: absolute, a host, no user info or fragment,
   plain `http` only to loopback), because every transaction travels to it, so it
   refuses an empty URL; `delete_webhook` sends the empty `webHookUrl` the spec
@@ -1320,7 +1338,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   under `/96` refused). The owner's `clientId` is read on a spawned task holding the owner's lock,
   with a 5 s timeout, so a dropped request does not cancel it. The body is read after
   the credential and the right to manage keys: one JSON object, no repeated key, no
-  unknown field (named, cut to 64 characters and escaped), `scope` by the strict
+  unknown field (`unknown field "<name>"`, cut to 64 characters, then escaped as a JSON
+  string, as filter errors and go-monobank-sdk name it), `scope` by the strict
   `Filter` reader on its own bytes, `maxTargets` 1..=2^31−1 as digits, `expiresAt`
   digits up to 253402300799 or `null`, `name` up to 256 bytes. Keys (`keys.rs`): only
   their SHA-256 is kept, in memory or in the state file (`state_file(path)` as in Go, no
@@ -1700,8 +1719,13 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   Statement pages follow `_links.next` by its `pageId`, each page with its own
   `X-Request-ID`; a cursor seen before (the starting one included) ends the stream,
   after that page's rows, with `Error::Decode` (a bank-side fault). `PSU-IP-Address`
-  is IPv4 (`format: ipv4`; IPv4-mapped IPv6 is sent as IPv4, other IPv6 refused). The
-  test-certificate desk is its own client, `CertificateDesk`, on its own host and
+  is IPv4 (`format: ipv4`; IPv4-mapped IPv6 is sent as IPv4, other IPv6 refused; whether
+  the bank takes IPv6 is an open question to it). Request values are checked against the
+  spec before sending: IBANs fit its pattern as a whole, `rights` and `creditorIdType`
+  are closed enums (an `Unknown` is refused), and `TPP-Redirect-URI`, sent as given, is
+  checked as text, not as the WHATWG parser reads it (ASCII, none of the characters RFC
+  3986 forbids, whole `%` escapes; `http(s)` needs `//`, a host without `%` and one `@`
+  at most; other schemes, app redirects included, may have no host). The test-certificate desk is its own client, `CertificateDesk`, on its own host and
   without a certificate. The TLS backend of a client with a certificate: see "Clients".
 
 ## Failure behaviour
@@ -2059,7 +2083,13 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   The acquiring pages of the portal are pinned one by one as `acquiring-portal/<page>`:
   their text (not the markup around it) is saved in `specs/acquiring-portal/`, and a page
   that appears or disappears in the portal's navigation counts as a change. The pages for
-  AI tools (`dev/ai-tools`) are not API documentation and are left out. The page text
+  AI tools (`dev/ai-tools`) are not API documentation and are left out. The Покупка
+  частинами pages (monobank.ua/api-docs/chast) are pinned the same way, as
+  `chast-portal/<page>`, and saved in `specs/chast-portal/`. `scripts/endpoints.py`
+  (CI's endpoints job) checks that every link to a page of the acquiring or chast section
+  (in the crates, the site, the skill, the plans and the top-level documents) names a
+  page pinned in `specs/checksums.json`, so a dead "Official docs" link fails CI. The
+  check reads only the pins; the job downloads the specs for its other checks. The page text
   leaves out response schemas, samples and nested request objects, so the spec the pages
   are rendered from (`v2412`, which the portal ships inside its JavaScript as
   `openapi-data-*.js`, reached by following the imports from the page) is pinned too, as

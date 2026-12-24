@@ -71,7 +71,9 @@ async fn by_long_id_sends_get_and_decodes_the_answer() {
         !debug.contains("Тарас") && !debug.contains("ava-img"),
         "{debug}"
     );
-    assert!(debug.contains("Підтримка розробника"), "{debug}");
+    // Since #323 the title is hidden too: it is the owner's own text.
+    assert!(!debug.contains("Підтримка розробника"), "{debug}");
+    assert!(debug.contains("5BZHrPrJwr"), "{debug}");
 }
 
 #[tokio::test]
