@@ -1,0 +1,63 @@
+---
+title: "Власні клієнти monobank у Laravel for Rust"
+description: "Як замінити клієнти й приймачі, які реєструє monobank-laravel: проксі, обмежувач викликів, довша пам'ять оброблених вебхуків, зареєстровані у with_services."
+sidebar:
+  order: 7
+  label: "Власні клієнти"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** залишити маршрути, події й перевірки запуску пакета, але змінити те, як будується
+клієнт чи приймач: пустити виклики через проксі, обмежити їх або довше пам'ятати оброблені
+вебхуки. Пакет описано в [monobank у Laravel for Rust](/rust/guides/laravel/monobank-laravel/).
+
+## Як це працює
+
+Провайдер реєструє кожен клієнт і приймач як singleton. Реєстрація того самого типу у
+`with_services`, функції `#[singleton]` чи провайдері, доданому після `MonobankServiceProvider`,
+іде пізніше й перемагає. Маршрути й обробники просять контейнер за типом, тож отримують ваш.
+
+Що можна замінити:
+
+| Тип | Хто використовує |
+|---|---|
+| `monobank::personal::Client`, `monobank::acquiring::Client`, `monobank::business::Client`, `monobank::installment::Client`, `monobank::corporate::Client`, `monobank::openbanking::Client` | ваші обробники; приймачі еквайрингу й Покупки частинами |
+| `monobank::personal::PublicClient` | ваші обробники; маршрут особистого вебхука, для ключа банку |
+| `monobank::personal::webhook::Receiver`, `monobank::acquiring::webhook::Receiver`, `monobank_laravel::InstallmentReceiver`, `monobank::business::webhook::Receiver` | маршрути вебхуків |
+| `monobank_laravel::BusinessWebhookTokens` | маршрут вебхука corp-api |
+
+## Проксі
+
+Курси й ключ банку для маршруту особистого вебхука йдуть через `PublicClient`, тож маршрут теж
+користується вашим проксі:
+
+<Example example="monobank-laravel/own_services#public_client" />
+
+Спрямовуйте його лише на банк або на проксі, якому довіряєте: через нього приходить ключ, що
+перевіряє події.
+
+## Обмежувач викликів
+
+На деякі виклики банк відповідає раз на 60 с. Цей клієнт чекає своєї черги, а не отримує 429, і
+бере токен із тієї самої змінної, що й пакет:
+
+<Example example="monobank-laravel/own_services#client" />
+
+Які ліміти тримає банк і які обмежувачі є в SDK, описано в
+[Лімітах запитів](/rust/solutions/rate-limits/).
+
+## Довша пам'ять вебхуків
+
+Приймачі пакета пам'ятають оброблені події добу в типовому сховищі кешу, коли воно спільне. Цей
+приймач тримає їх у сховищі `redis` тиждень:
+
+<Example example="monobank-laravel/own_services#receiver" />
+
+`CacheDeduper::window` не приймає менше за 12 хвилин: за цей час особистий API надсилає подію
+повторно. Сховищу `redis` потрібна feature `redis` у `laravel-rust`.
+
+## Що лишається від пакета
+
+Маршрути та їхні перевірки запуску лишаються такими самими з вашим клієнтом чи приймачем:
+змонтований маршрут так само потребує секрету шляху й слухача своєї події.

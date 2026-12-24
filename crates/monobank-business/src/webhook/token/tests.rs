@@ -601,32 +601,150 @@ async fn the_receiver_takes_the_issued_tokens() {
     assert_eq!(deliver(only_new, fresh).await, 401);
 }
 
-#[cfg(feature = "axum")]
+/// The answers of the ready endpoints, the same on every framework: the tests run once
+/// with each framework that is on (the list at the end).
+#[cfg(any(feature = "axum", feature = "actix-web"))]
 mod router {
-    use axum::body::{Body, Bytes};
-    use http::Request;
-    use tower::ServiceExt as _;
-
     use super::*;
 
-    async fn send(app: axum::Router, request: Request<Body>) -> (u16, HeaderMap, Vec<u8>) {
-        let answer = app.oneshot(request).await.unwrap();
-        let (parts, body) = answer.into_parts();
-        let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-        (parts.status.as_u16(), parts.headers, body.to_vec())
+    #[derive(Clone, Copy, Debug)]
+    enum Framework {
+        #[cfg(feature = "axum")]
+        Axum,
+        #[cfg(feature = "actix-web")]
+        Actix,
     }
 
-    fn post(body: impl Into<Body>) -> Request<Body> {
-        Request::post("/")
-            .header("content-type", "application/json")
-            .body(body.into())
-            .unwrap()
+    /// A request body: whole, streamed with no `Content-Length` (in two chunks), or a
+    /// first chunk and then a broken connection.
+    enum Sent {
+        Whole(Vec<u8>),
+        Chunked(Vec<u8>),
+        BrokenAfter(&'static [u8]),
     }
 
-    #[tokio::test]
-    async fn issues_a_token() {
+    impl From<&str> for Sent {
+        fn from(body: &str) -> Self {
+            Self::Whole(body.as_bytes().to_vec())
+        }
+    }
+
+    impl From<Vec<u8>> for Sent {
+        fn from(body: Vec<u8>) -> Self {
+            Self::Whole(body)
+        }
+    }
+
+    /// Sends `method` with `body` and `Content-Type: application/json` to `endpoint`
+    /// served by `framework`, in process; returns the status, headers and body.
+    async fn send(
+        framework: Framework,
+        endpoint: TokenEndpoint,
+        method: &str,
+        body: Sent,
+    ) -> (u16, HeaderMap, Vec<u8>) {
+        send_as(framework, endpoint, method, Some("application/json"), body).await
+    }
+
+    /// As [`send`], with `content_type` (`None`: no such header).
+    async fn send_as(
+        framework: Framework,
+        endpoint: TokenEndpoint,
+        method: &str,
+        content_type: Option<&str>,
+        body: Sent,
+    ) -> (u16, HeaderMap, Vec<u8>) {
+        match framework {
+            #[cfg(feature = "axum")]
+            Framework::Axum => {
+                use axum::body::{Body, Bytes};
+                use tower::ServiceExt as _;
+
+                let body = match body {
+                    Sent::Whole(body) => Body::from(body),
+                    Sent::Chunked(mut body) => {
+                        let second = body.split_off(body.len() / 2);
+                        Body::from_stream(futures_util::stream::iter([
+                            Ok::<_, std::io::Error>(Bytes::from(body)),
+                            Ok(Bytes::from(second)),
+                        ]))
+                    }
+                    Sent::BrokenAfter(first) => Body::from_stream(futures_util::stream::iter([
+                        Ok(Bytes::from_static(first)),
+                        Err(std::io::Error::other("PRIVATE connection reset")),
+                    ])),
+                };
+                let mut request = http::Request::builder().method(method).uri("/");
+                if let Some(content_type) = content_type {
+                    request = request.header("content-type", content_type);
+                }
+                let request = request.body(body).unwrap();
+                let answer = endpoint.into_router().oneshot(request).await.unwrap();
+                let (parts, body) = answer.into_parts();
+                let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                (parts.status.as_u16(), parts.headers, body.to_vec())
+            }
+            #[cfg(feature = "actix-web")]
+            Framework::Actix => {
+                use actix_web::dev::Payload;
+                use actix_web::error::PayloadError;
+                use actix_web::test::{TestRequest, call_service, init_service, read_body};
+                use actix_web::web::Bytes;
+
+                let app =
+                    init_service(actix_web::App::new().service(endpoint.into_actix_resource("/")))
+                        .await;
+                type Stream = std::pin::Pin<
+                    Box<dyn futures_util::Stream<Item = Result<Bytes, PayloadError>>>,
+                >;
+                let streamed = |request: TestRequest, chunks: Vec<Result<Bytes, PayloadError>>| {
+                    let payload: Stream = Box::pin(futures_util::stream::iter(chunks));
+                    request
+                        .to_request()
+                        .replace_payload(Payload::Stream { payload })
+                        .0
+                };
+                let mut request = TestRequest::default()
+                    .method(actix_web::http::Method::from_bytes(method.as_bytes()).unwrap())
+                    .uri("/");
+                if let Some(content_type) = content_type {
+                    request = request.insert_header(("content-type", content_type));
+                }
+                let request = match body {
+                    // `set_payload` also sets `Content-Length`.
+                    Sent::Whole(body) => request.set_payload(body).to_request(),
+                    Sent::Chunked(mut body) => {
+                        let second = body.split_off(body.len() / 2);
+                        streamed(
+                            request,
+                            vec![Ok(Bytes::from(body)), Ok(Bytes::from(second))],
+                        )
+                    }
+                    Sent::BrokenAfter(first) => streamed(
+                        request,
+                        vec![
+                            Ok(Bytes::from_static(first)),
+                            Err(PayloadError::Incomplete(None)),
+                        ],
+                    ),
+                };
+                let answer = call_service(&app, request).await;
+                let status = answer.status().as_u16();
+                let mut headers = HeaderMap::new();
+                for (name, value) in answer.headers() {
+                    headers.append(
+                        http::HeaderName::from_bytes(name.as_str().as_bytes()).unwrap(),
+                        http::HeaderValue::from_bytes(value.as_bytes()).unwrap(),
+                    );
+                }
+                (status, headers, read_body(answer).await.to_vec())
+            }
+        }
+    }
+
+    async fn issues_a_token(framework: Framework) {
         let (status, headers, body) =
-            send(endpoint().into_router(), post(request(LOGIN, SECRET))).await;
+            send(framework, endpoint(), "POST", request(LOGIN, SECRET).into()).await;
         assert_eq!(status, 200);
         assert_eq!(headers["content-type"], "application/json");
         assert_eq!(headers["cache-control"], "no-store");
@@ -639,70 +757,106 @@ mod router {
         assert!(body.ends_with(b"}\n"));
     }
 
-    #[tokio::test]
-    async fn other_methods_get_405_and_are_not_reported() {
+    async fn other_methods_get_405_and_are_not_reported(framework: Framework) {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let app = reporting(&seen).into_router();
         for method in ["GET", "HEAD", "PUT", "OPTIONS"] {
-            let request = Request::builder()
-                .method(method)
-                .uri("/")
-                .body(Body::from(request(LOGIN, SECRET)))
-                .unwrap();
-            let (status, headers, body) = send(app.clone(), request).await;
+            let body = request(LOGIN, SECRET).into();
+            let (status, headers, body) = send(framework, reporting(&seen), method, body).await;
             assert_eq!(status, 405, "{method}");
             assert_eq!(headers["allow"], "POST", "{method}");
+            assert!(headers.get("cache-control").is_none(), "{method}");
             if method != "HEAD" {
+                assert_eq!(headers["content-type"], "application/json", "{method}");
                 assert_eq!(body, b"{\"error\":\"method not allowed\"}\n", "{method}");
             }
         }
         assert!(seen.lock().unwrap().is_empty());
     }
 
-    #[tokio::test]
-    async fn refusals_are_answered_and_reported() {
+    async fn refusals_are_answered_and_reported(framework: Framework) {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let app = reporting(&seen).into_router();
         let good = request(LOGIN, SECRET);
         let fits = [
             good.clone(),
             vec![b' '; MAX_TOKEN_REQUEST_BYTES - good.len()],
         ]
         .concat();
-        assert_eq!(send(app.clone(), post(fits.clone())).await.0, 200);
+        let sent = send(framework, reporting(&seen), "POST", fits.clone().into()).await;
+        assert_eq!(sent.0, 200);
 
-        let broken = futures_util::stream::iter([
-            Ok(Bytes::from_static(b"{\"client_id\":")),
-            Err(std::io::Error::other("PRIVATE connection reset")),
-        ]);
-        for (request, status, text) in [
+        let over = [fits, vec![b' ']].concat();
+        for (body, status, text) in [
+            (Sent::Whole(over.clone()), 413, "request body too large"),
+            // No `Content-Length` to refuse it by: cut off while it is read.
+            (Sent::Chunked(over), 413, "request body too large"),
             (
-                post([fits, vec![b' ']].concat()),
-                413,
-                "request body too large",
-            ),
-            (
-                post(Body::from_stream(broken)),
+                Sent::BrokenAfter(b"{\"client_id\":"),
                 408,
                 "request body did not arrive whole",
             ),
-            (post("{}"), 400, "malformed token request"),
+            ("{}".into(), 400, "malformed token request"),
             (
-                post(request(LOGIN, "wrong")),
+                request(LOGIN, "wrong").into(),
                 401,
                 "unknown client credentials",
             ),
         ] {
-            let (got, headers, body) = send(app.clone(), request).await;
+            let before = seen.lock().unwrap().len();
+            let (got, headers, body) = send(framework, reporting(&seen), "POST", body).await;
             assert_eq!(got, status, "{text}");
             assert_eq!(headers["content-type"], "application/json", "{text}");
+            assert!(headers.get("cache-control").is_none(), "{text}");
             assert_eq!(body, format!("{{\"error\":\"{text}\"}}\n").into_bytes());
+            assert_eq!(seen.lock().unwrap().len(), before + 1, "{text}: one report");
         }
         let seen = seen.lock().unwrap();
-        assert_eq!(seen.len(), 4);
+        assert_eq!(seen.len(), 5);
         assert!(
             seen.iter().all(|report| !report.contains("PRIVATE")),
             "{seen:?}"
         );
     }
+
+    /// The content type refuses nothing, as in `issue`: another one, or none, is
+    /// answered as `application/json` would be.
+    async fn any_content_type_is_taken(framework: Framework) {
+        for content_type in [Some("text/plain"), None] {
+            let body = request(LOGIN, SECRET).into();
+            let (status, headers, _) =
+                send_as(framework, endpoint(), "POST", content_type, body).await;
+            assert_eq!(status, 200, "{content_type:?}");
+            assert_eq!(headers["cache-control"], "no-store", "{content_type:?}");
+        }
+    }
+
+    /// Runs each test above once with every framework that is on.
+    macro_rules! on_each_framework {
+        ($($name:ident),* $(,)?) => {
+            #[cfg(feature = "axum")]
+            mod on_axum {
+                $(
+                    #[tokio::test]
+                    async fn $name() {
+                        super::$name(super::Framework::Axum).await;
+                    }
+                )*
+            }
+            #[cfg(feature = "actix-web")]
+            mod on_actix {
+                $(
+                    #[tokio::test]
+                    async fn $name() {
+                        super::$name(super::Framework::Actix).await;
+                    }
+                )*
+            }
+        };
+    }
+
+    on_each_framework!(
+        issues_a_token,
+        other_methods_get_405_and_are_not_reported,
+        refusals_are_answered_and_reported,
+        any_content_type_is_taken,
+    );
 }

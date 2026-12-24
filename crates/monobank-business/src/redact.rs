@@ -58,26 +58,25 @@ impl fmt::Debug for Ends<'_> {
     }
 }
 
-/// A card number for `Debug`: the first six and the last four digits, as on a receipt
-/// (PCI DSS allows no more), or `***` for a value too short to be a card number.
+/// A card number for `Debug`: its last four digits (`***1111`), as a card mask is
+/// shown elsewhere in the SDK, or `***` for a value too short to be a card number.
 pub(crate) struct PanMask<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for PanMask<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let pan = self.0;
-        let digits = pan.len();
-        // Fewer than 13 characters is no card number; showing 10 of them would show
-        // almost all of it.
-        match (pan.get(..6), pan.get(digits.saturating_sub(4)..)) {
-            (Some(head), Some(tail)) if digits >= 13 && pan.is_ascii() => {
-                write!(f, "\"{head}******{tail}\"")
-            }
+        // Fewer than 13 characters is no card number; its last four would be a third
+        // of it.
+        match pan.get(pan.len().saturating_sub(4)..) {
+            Some(tail) if pan.len() >= 13 && pan.is_ascii() => write!(f, "***{tail}"),
             _ => f.write_str("***"),
         }
     }
 }
 
-/// A URL as its origin and `/***`: the path of a webhook URL may hold a secret.
+/// A URL as its origin and `/***`: the path of a webhook URL may hold a secret. A
+/// scheme with no origin of its own (`myapp://`) shows only the scheme, as
+/// `myapp://***`.
 #[cfg(feature = "std")]
 pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 
@@ -85,17 +84,58 @@ pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match Url::parse(self.0) {
-            Ok(url) if url.has_host() => {
+            // http(s), ws(s) and ftp: scheme, host and port.
+            Ok(url) if url.origin().is_tuple() => {
                 write!(f, "{}/***", url.origin().ascii_serialization())
             }
+            // An app's own scheme (`myapp://`) has an opaque origin (`null`), and its
+            // "host" or path can carry anything: the scheme only. Without `//` after
+            // the colon the "scheme" may be a user name of a mistyped URL
+            // (`ivan:secret@host`), so nothing is shown.
+            Ok(url) if has_authority(self.0, url.scheme()) => {
+                write!(f, "{}://***", url.scheme())
+            }
+            _ if self.0.is_empty() => f.write_str("\"\""),
             _ => f.write_str("***"),
         }
     }
 }
 
+#[cfg(feature = "std")]
+/// Whether `text` is `scheme://...`: the parser lowercases the scheme, and ASCII case
+/// does not change its length.
+fn has_authority(text: &str, scheme: &str) -> bool {
+    text.get(scheme.len()..)
+        .is_some_and(|rest| rest.starts_with("://"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same cases in every API crate: the origin of an http(s) URL, the scheme of
+    /// an app URL with `//`, nothing of anything else.
+    #[test]
+    #[cfg(feature = "std")]
+    fn url_origin_cases() {
+        for (url, shown) in [
+            (
+                "https://e.example:8443/s3cret?order=1042#x",
+                "https://e.example:8443/***",
+            ),
+            ("http://ivan:secret@e.example/p", "http://e.example/***"),
+            ("", "\"\""),
+            ("not a url", "***"),
+            ("mailto:ivan@e.example", "***"),
+            ("myapp://x", "myapp://***"),
+            ("MyApp://pay/1042?code=77", "myapp://***"),
+            ("myapp:done", "***"),
+            // A mistyped URL: its "scheme" is a user name.
+            ("ivan:secret@host.example", "***"),
+        ] {
+            assert_eq!(format!("{:?}", UrlOrigin(url)), shown, "{url}");
+        }
+    }
 
     #[test]
     fn masks() {
@@ -111,10 +151,7 @@ mod tests {
             head: 2,
         };
         assert_eq!(format!("{short:?}"), "***");
-        assert_eq!(
-            format!("{:?}", PanMask("4149499324892051")),
-            "\"414949******2051\""
-        );
+        assert_eq!(format!("{:?}", PanMask("4149499324892051")), "***2051");
         assert_eq!(format!("{:?}", PanMask("4444****18")), "***");
         assert_eq!(format!("{:?}", redact_opt(Some(&1))), "Some(***)");
     }

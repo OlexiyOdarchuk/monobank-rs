@@ -56,8 +56,8 @@ MONO_OPENBANKING_CONSENT_ID=<id> ...ті самі змінні... \
   ще до надсилання (IPv4-mapped, як `::ffff:203.0.113.7`, надсилає як IPv4). Клієнт,
   якого видно лише через IPv6 (часто в мобільних мережах), не зможе створити згоду чи
   платіж, доки банк не відповість, чи приймає він IPv6.
-- Згода просить `Balances` одного рахунку, багаторазово, на 90 днів від сьогодні за
-  київським часом. Валюта рахунку береться з `MONO_OPENBANKING_CURRENCY` (`UAH`, якщо не
+- Згода просить `Balances` і `Transactions` одного рахунку, багаторазово, на 90 днів від
+  сьогодні за київським часом. Валюта рахунку береться з `MONO_OPENBANKING_CURRENCY` (`UAH`, якщо не
   задано): на іншу банк відповідає `CURRENCY_MISMATCH`.
 - Останній аргумент, `4`, — це `frequencyPerDay`: ваш бюджет викликів рахунку на день за
   цією згодою. Специфікація не каже, як банк його контролює. Виклики рахунку передають
@@ -78,7 +78,32 @@ MONO_OPENBANKING_CONSENT_ID=<id> ...ті самі змінні... \
 <Example example="monobank/openbanking_accounts#accounts" />
 
 Читайте лише тоді, коли `consent_status` дорівнює `Valid`. `accounts_with_balances`
-повертає кожен рахунок із залишками; `transactions_stream` читає виписку за період.
+повертає кожен рахунок із залишками; `balances` читає залишки одного рахунку.
+
+## Прочитайте операції
+
+<Example example="monobank/openbanking_accounts#transactions" />
+
+`Client::transactions` (`GET /v2/accounts/{accountId}/transactions`) повертає одну
+сторінку виписки рахунку: проведені рядки, очікувані чи обидва (`BookingStatus`), за
+типовий період банку або за дні `date_from` і `date_to`. Згода має давати `Transactions` на
+цей рахунок. `transactions_stream` іде сторінками (`TransactionsPage::next_page`) і
+завершується `Error::Decode` замість зациклення, якщо банк дає курсор, який уже давав.
+Кожна сторінка — ще один виклик рахунку; специфікація не каже, які виклики рахуються в
+`frequencyPerDay`. Приклад бере список рахунків, прочитаний разом із залишками. Інша
+сторона операції
+(`creditor`, `debtor`) і її призначення є персональними даними: приклад друкує лише суми.
+
+## Відкличте згоду
+
+<Example example="monobank/openbanking_accounts#revoke" />
+
+Викликайте `Client::revoke_consent` (`DELETE /v2/consents/account-access/{consentId}`),
+коли клієнт іде з вашого сервісу. Специфікація не називає стан, у якому лишається згода
+(імовірно `ConsentStatus::TerminatedByTpp`). Надсилається один раз: після помилки
+транспорту чи 5xx прочитайте `consent_status`. `Client::consent` читає всю згоду: її
+рахунки й права, `valid_to`, `frequency_per_day` і стан. Приклад відкликає згоду лише з
+`MONO_ALLOW_OPENBANKING_REVOKE=yes-revoke-the-consent`.
 
 ## Повтори й платежі
 
@@ -87,6 +112,7 @@ MONO_OPENBANKING_CONSENT_ID=<id> ...ті самі змінні... \
 другий. Після `Error::Transport` на такому виклику прочитайте статус, перш ніж надсилати
 знову.
 
-Платежі, які клієнт підтверджує в банку (`create_payment` та інші), відкликання згоди й
-повний перелік викликів є в [документації крейту](https://docs.rs/monobank-openbanking) та
-в [офіційній документації](https://ob.mono.bank/) банку.
+Платежі, які клієнт підтверджує в банку, описано на сторінці
+[Платіж](/rust/guides/openbanking/payment/). Повний перелік викликів є в
+[документації крейту](https://docs.rs/monobank-openbanking) та в
+[офіційній документації](https://ob.mono.bank/) банку.

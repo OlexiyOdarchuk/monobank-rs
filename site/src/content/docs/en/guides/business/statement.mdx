@@ -46,7 +46,7 @@ The bank writes a balance as a decimal number (`1234.56`). The SDK keeps its exa
 `statement_stream` asks the bank in pages of 500 operations and never skips one: after a
 full page it asks again from the second where the page was cut and drops the operations it
 already gave you. For one page with your own filters there is `Client::statement` with a
-`StatementQuery`.
+`StatementQuery`, `GET /ext/v1/statement/{account}/{from}/{to}`.
 
 - The rows keep the raw `amount` in minor units, and `amount()` gives `Money`. It is `None`
   when the row's currency code is missing or unreadable.
@@ -60,6 +60,22 @@ already gave you. For one page with your own filters there is `Client::statement
 - `Error::PageOverflow`: 500 or more operations in one second cannot be told apart by time.
   The stream reads the rest of the period, then ends with this error; `at` names the
   second.
+
+### One page
+
+<Example example="monobank/business_statement#page" />
+
+One call returns at most `limit` operations and does not say how many it left out. `to`
+must be at least one second after `from`.
+
+## One operation
+
+`Client::statement_payment`, `GET /ext/v1/statement?id=…` or
+`GET /ext/v1/statement?externalReference=…`, reads one statement row by the bank's id
+(`PaymentId`) or yours (`ExternalReference`): it shows how a prepared payment ended. 404
+means the operation is not in the statement yet. The
+[payments guide](/rust/en/guides/business/payments/#4-find-a-payment-by-your-own-id) has an
+example.
 
 ## Limits and repeats
 
@@ -75,7 +91,8 @@ with the same key.
 
 ## What else is here
 
-Payments, salary contacts and registries, payslips, and the
-[payment webhook](/rust/en/guides/business/webhook/). The full list is in the
+[Payments](/rust/en/guides/business/payments/), [salary contacts and
+registries](/rust/en/guides/business/salary/), [payslips](/rust/en/guides/business/payslips/)
+and the [payment webhook](/rust/en/guides/business/webhook/). The full list is in the
 [crate docs](https://docs.rs/monobank-business) and the bank's
 [official documentation](https://corp-api.monobank.ua/docs/).

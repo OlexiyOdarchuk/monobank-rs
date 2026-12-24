@@ -1,0 +1,98 @@
+---
+title: "Покупка частинами: скасування, повернення та колбек на Rust"
+description: "Що робити з замовленням Покупки частинами після створення на Rust: перевірка покупця, підтвердження, відмова, повернення, чи виплачено, колбек банку."
+sidebar:
+  order: 2
+  label: "Після створення"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** провести замовлення далі: перевірити покупця, підтвердити чи відмовити,
+повернути товар, дізнатися, чи все виплачено, і приймати колбек. Створення замовлення описано
+в [першому посібнику](/rust/guides/installment/order/). Потрібні ідентифікатор магазину й
+секрет від банку; пісочниці вистачає публічного тестового магазину.
+
+:::caution[Пісочниця зараз відхиляє створення]
+2026-12-24 пісочниця відповідала на `create_order` помилкою 400 «Не вказано обов'язковий
+параметр type», тож прохід пісочницею зупиняється на першому замовленні:
+[issue #341](https://github.com/OlexiyOdarchuk/monobank-rs/issues/341).
+:::
+
+Програма лежить у репозиторії як
+[`examples/installment_lifecycle.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/installment_lifecycle.rs):
+
+```sh
+cargo run -p monobank --features installment --example installment_lifecycle
+```
+
+З вашим магазином вона працює з одним замовленням. Те, що його змінює, може рухати справжні
+гроші, тому потребує згоди:
+
+```sh
+export MONO_INSTALLMENT_STORE_ID=... MONO_INSTALLMENT_SECRET=...
+cargo run -p monobank --features installment --example installment_lifecycle -- state <id>
+export MONO_ALLOW_INSTALLMENT=yes-change-real-orders
+cargo run -p monobank --features installment --example installment_lifecycle -- confirm <id>
+cargo run -p monobank --features installment --example installment_lifecycle -- reject <id>
+cargo run -p monobank --features installment --example installment_lifecycle -- return <id> 100.00 RET-1
+```
+
+<Example example="monobank/installment_lifecycle#consent" />
+
+## Перевірте покупця
+
+<Example example="monobank/installment_lifecycle#validate" />
+
+Відповідь лише «так» чи «ні»: чи є цей телефон клієнтом monobank. Ліміт покупця вона не показує.
+
+## Підтвердьте або відмовте
+
+<Example example="monobank/installment_lifecycle#confirm" />
+
+<Example example="monobank/installment_lifecycle#reject" />
+
+Обидва виклики надсилаються один раз. Після `Error::Transport` прочитайте `order_state`.
+Віддавайте товар лише на `SUCCESS`.
+
+## Чи все виплачено
+
+<Example example="monobank/installment_lifecycle#paid" />
+
+Працює лише для замовлень у стані `SUCCESS`.
+
+## Повернення
+
+<Example example="monobank/installment_lifecycle#return" />
+
+- Сума щонайменше 1 грн і не більша за залишок боргу; часткових повернень може бути кілька.
+- `RefundMethod::ToCard`: банк повертає на картку. `RefundMethod::Cash`: магазин віддає готівкою.
+- Виклик **не повторюється**: повтор міг би повернути гроші двічі. Після помилки без відповіді
+  спершу прочитайте `reverse_list` з `order_data`.
+
+<Example example="monobank/installment_lifecycle#data" />
+
+У пісочниці `check/paid` і `data` 2026-12-24 відповідали 400 на тестове замовлення.
+
+## Колбек
+
+Адресу задають у `result_callback` під час створення замовлення. Банк надсилає колбек, коли
+покупець прийняв пропозицію і коли замовлення не вдалося; решту станів видно лише опитуванням.
+
+<Example example="monobank/installment_lifecycle#callback" />
+
+Приймач перевіряє підпис `signature` і запускає обробник один раз на стан. Типово це пам'ять
+процесу на 10 000 станів: кільком екземплярам потрібне спільне сховище (`deduper`). Підпис
+охоплює лише тіло, тож колбек є приводом запитати `order_state`, а не доказом. Режим потребує фічі
+`axum`: `--features installment,axum`, аргумент `callback`, порт 8080.
+
+## Що може піти не так
+
+| Що видно | Причина |
+|---|---|
+| `Error::InvalidRequest` | Порожній ідентифікатор або сума менша за 1 грн; нічого не надіслано |
+| `Error::Api` 400 | Невірне поле чи сума повернення більша за борг; `check_paid` для замовлення не в стані `SUCCESS` |
+| `Error::Api` 401 | Невірний підпис або ідентифікатор магазину |
+| `Error::Api` 404 | Такого замовлення немає |
+
+Офіційні сторінки банку: [заявки на ПЧ](https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--return).

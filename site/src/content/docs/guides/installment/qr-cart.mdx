@@ -1,0 +1,84 @@
+---
+title: "Покупка частинами за QR-кодом на касі на Rust"
+description: "Як на Rust продати частинами на касі: кошик за QR-кодом monobank, очікування покупця, скасування, тестові коди на стейджі."
+sidebar:
+  order: 3
+  label: "QR на касі"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** на касі покупець сканує QR-код магазину в застосунку monobank і приймає
+розстрочку там. Телефон і кількість платежів не потрібні: їх обирає покупець.
+
+Програма лежить у репозиторії як
+[`examples/installment_qr_cart.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/installment_qr_cart.rs). Без змінних вона працює на
+**стейджі** банку (спільному для всіх партнерів) з публічним тестовим магазином:
+
+```sh
+cargo run -p monobank --features installment --example installment_qr_cart -- \
+    P42U3Z https://shop.example/installment/callback
+```
+
+Тестові коди: `P42U3Z`, `P4XN3F`, `P45P23`, `P4UR6Y`, `P4KTG9`, `P4GL9P`, `P46JZK`, `P453J4`,
+`P4EXEL`, `P4H8LJ`. На 409 візьміть інший. Скасовуйте лише свої кошики.
+
+З вашим магазином покупець, що сканує код, платить справжні гроші, тому потрібна згода:
+
+<Example example="monobank/installment_qr_cart#consent" />
+
+## 1. Клієнт
+
+<Example example="monobank/installment_qr_cart#client" />
+
+## 2. Покладіть кошик за кодом
+
+<Example example="monobank/installment_qr_cart#create" />
+
+- `store_order_id` має бути UUID, новий для кожного кошика, навіть після скасування (409).
+
+<Example example="monobank/installment_qr_cart#uuid" />
+
+- За одним кодом один кошик. Кошик живе 15 хвилин.
+- `id` кошика є `OrderId` замовлення. Виклик не повторюється: після `Error::Transport`
+  опитуйте стан або скасуйте кошик.
+
+## 3. Чекайте покупця
+
+<Example example="monobank/installment_qr_cart#wait" />
+
+<Example example="monobank/installment_qr_cart#poll" />
+
+`confirm_order` тут не потрібен: замовлення підтверджується саме. Віддавайте товар на
+`SUCCESS/ACTIVE`, один раз на кошик.
+
+<Example example="monobank/installment_qr_cart#next" />
+
+Поки код не відскановано, замовлення ще немає. За документацією `order_state` відповідає 404;
+на стейджі 2026-12-24 це було 400 «Order […] not found».
+
+<Example example="monobank/installment_qr_cart#not_scanned" />
+
+Колбек `FAIL/CONFIRM_TIME_EXPIRED` приходить, якщо код не відсканували вчасно. Якщо відсканували,
+але не прийняли, колбека немає зовсім, тож опитуйте `order_state` до фінального стану: після
+сканування покупець має 15 хвилин.
+
+<Example example="monobank/installment_qr_cart#keep_waiting" />
+
+## 4. Скасуйте
+
+<Example example="monobank/installment_qr_cart#cancel" />
+
+Якщо покупець уже відсканував код, покупка триває. Якщо потім прийде `SUCCESS/ACTIVE` за товар,
+якого ви не віддали, зробіть [повернення](/rust/guides/installment/lifecycle/).
+
+## Що може піти не так
+
+| Що видно | Причина |
+|---|---|
+| `Error::InvalidRequest` | Не UUID, порожня адреса callback чи кошик без товарів |
+| `Error::Api` 409 | За кодом уже є кошик або `store_order_id` вже був |
+| `Error::Api` 403 | Банк вимкнув магазин |
+| `Error::Api` 400 | Невірне поле або код не вашого магазину |
+
+Офіційні сторінки банку: [QR-кошик](https://monobank.ua/api-docs/chast/servisy/qr-koshyk/post--api--v1--qr--cart).

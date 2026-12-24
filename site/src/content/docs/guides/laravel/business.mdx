@@ -1,0 +1,69 @@
+---
+title: "Вебхуки corp-api у Laravel for Rust: token endpoint і платежі"
+description: "Як приймати платіжні вебхуки corp-api компанії в застосунку на Laravel for Rust: token endpoint пакета, збереження налаштувань вебхука й слухач, що зараховує вхідні платежі один раз."
+sidebar:
+  order: 5
+  label: "Вебхуки corp-api"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** застосунок на [Laravel for Rust](https://laravel.com/rust/docs) дізнається про кожен
+платіж на рахунки компанії в monobank і з них, щойно той стається, через платіжний вебхук
+corp-api. Пакет обслуговує обидві адреси, потрібні банку. Як працює вебхук без фреймворку,
+описано в [Платіжних вебхуках corp-api](/rust/guides/business/webhook/), пакет у
+[monobank у Laravel for Rust](/rust/guides/laravel/monobank-laravel/).
+
+## Що потрібно
+
+```toml
+[dependencies]
+monobank-laravel = { version = "0.5", features = ["business"] }
+```
+
+```sh
+# Токен corp-api компанії.
+MONOBANK_BUSINESS_TOKEN=...
+# Три секрети вебхука на ваш вибір; save_webhook передає їх банку.
+MONOBANK_BUSINESS_WEBHOOK_LOGIN=shop-webhooks
+# 32 байти або більше: openssl rand -base64 32
+MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET=...
+# Інший, не такий, як token secret: openssl rand -base64 32
+MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET=...
+# Банк звертається на це джерело, тож воно має бути https і досяжним.
+APP_URL=https://app.example
+```
+
+Token secret, коротший за 32 байти, чи login без свого секрету зупиняють запуск.
+
+## Застосунок
+
+Маршрут токена (`POST /webhooks/monobank/business/token`), маршрут подій
+(`POST /webhooks/monobank/business`) і дія адміністратора, що зберігає налаштування:
+
+<Example example="monobank-laravel/business_app#app" />
+
+## Збереження налаштувань
+
+`save_webhook` передає банку обидві адреси й секрети із секції конфігурації пакета. Під час цього
+виклику банк просить у маршруту токена токен з login і token secret і зберігає налаштування лише
+тоді, коли його отримав:
+
+<Example example="monobank-laravel/business_app#save" />
+
+Маршрут токена видає токени, обчислені з облікових даних і хвилини, а маршрут подій їх приймає,
+тож працює кожен екземпляр з тими самими змінними, також після перезапуску. Як замінити token
+secret, описано у [Вебхуку corp-api](/rust/guides/laravel/monobank-laravel/#вебхук-corp-api).
+
+## Зарахування платежів
+
+Кожна перевірена подія стає `BusinessWebhook`. Гроші надійшли, коли подія вхідна, виконана й не є
+сторнуванням:
+
+<Example example="monobank-laravel/business_app#listener" />
+
+- Той самий платіж може прийти ще раз: зараховуйте його один раз, за id.
+- `BusinessWebhook` не може йти в чергу: слухач із повільною роботою ставить у чергу власне
+  завдання й повертається.
+- Подія, яку SDK не зміг прочитати, приходить як `WebhookEvent::Unparsed`: збережіть її.
+- Банк надсилає подію ще раз після 408, 429 чи 5xx і ніколи після 400, 401 чи 413.

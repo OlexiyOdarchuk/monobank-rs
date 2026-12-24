@@ -1,0 +1,87 @@
+//! `Debug` of the types this audit changed: fake values in, none of them out.
+
+use core::fmt;
+
+use jiff::civil::date;
+use monobank_types::{Currency, Money};
+
+use crate::prelude::*;
+use crate::salary::{
+    NewSalaryContact, RegistryReference, RegistryTypeAlias, SalaryRecipient, SalaryRegistryBatch,
+    SalaryRegistryRequest,
+};
+use crate::{CardNumber, Iban, Inn};
+
+/// Fake personal data: a test card number, an IBAN, a name, a tax number.
+const CARD: &str = "4111111111111111";
+const BIN: &str = "411111";
+const IBAN: &str = "UA213223130000026007233566001";
+const NAME: &str = "Шевченко Тарас";
+const INN: &str = "3456789012";
+
+/// Checks that none of `hidden` is in `{:?}` or `{:#?}` of `value`, and all of `shown`
+/// are in `{:?}`.
+fn check<T: fmt::Debug>(value: &T, hidden: &[&str], shown: &[&str]) {
+    let debug = format!("{value:?}");
+    let pretty = format!("{value:#?}");
+    for text in hidden {
+        assert!(!debug.contains(text), "{text} in {debug}");
+        assert!(!pretty.contains(text), "{text} in {pretty}");
+    }
+    for text in shown {
+        assert!(debug.contains(text), "{text} not in {debug}");
+    }
+}
+
+fn recipient() -> SalaryRecipient {
+    SalaryRecipient::new(
+        Inn::new(INN).into(),
+        Iban::new(IBAN),
+        Money::new(3_000_000, Currency::UAH),
+    )
+    .full_name(NAME)
+}
+
+#[test]
+fn card_numbers_show_only_the_last_four() {
+    check(&CardNumber::new(CARD), &[CARD, BIN], &["***1111"]);
+    let contact = NewSalaryContact::new(NAME, "Тарас", Inn::new(INN).into())
+        .iban(Iban::new(IBAN))
+        .pan(CardNumber::new(CARD));
+    check(
+        &contact,
+        &[CARD, BIN, NAME, INN, IBAN],
+        &["***1111", "UA***6001"],
+    );
+}
+
+#[test]
+fn salary_registries_hide_their_names() {
+    let registry = SalaryRegistryRequest::new(
+        format!("Премія {NAME}"),
+        Iban::new(IBAN),
+        RegistryTypeAlias::new("salary"),
+        date(2026, 12, 1),
+        date(2026, 12, 31),
+        vec![recipient()],
+    );
+    check(
+        &registry,
+        &[NAME, "Тарас", "Премія", INN, IBAN, "3000000"],
+        &["registry_name: ***", "salary", "UA***6001", "2026-12-01"],
+    );
+    let batch = SalaryRegistryBatch::new(
+        RegistryReference::new("reg-ref-1"),
+        Iban::new(IBAN),
+        RegistryTypeAlias::new("salary"),
+        date(2026, 12, 1),
+        date(2026, 12, 31),
+        vec![recipient()],
+    )
+    .name(format!("Премія {NAME}"));
+    check(
+        &batch,
+        &[NAME, "Тарас", "Премія", INN, IBAN],
+        &["reg-ref-1", "registry_name: Some(***)"],
+    );
+}

@@ -1,0 +1,65 @@
+---
+title: "Your own monobank clients in Laravel for Rust"
+description: "Replace the clients and receivers that monobank-laravel registers: a proxy, a rate limiter, a longer memory of processed webhooks, registered in with_services."
+sidebar:
+  order: 7
+  label: "Your own clients"
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** keep the package's routes, events and startup checks, but change how a client or
+a receiver is built: send the calls through a proxy, limit them, or remember processed
+webhooks longer. The package is in
+[monobank in Laravel for Rust](/rust/en/guides/laravel/monobank-laravel/).
+
+## How it works
+
+The provider registers each client and receiver as a singleton. A registration of the same
+type in `with_services`, a `#[singleton]` function, or a provider added after
+`MonobankServiceProvider` comes later and wins. The routes and handlers ask the container by
+type, so they get yours.
+
+What you can replace:
+
+| Type | Used by |
+|---|---|
+| `monobank::personal::Client`, `monobank::acquiring::Client`, `monobank::business::Client`, `monobank::installment::Client`, `monobank::corporate::Client`, `monobank::openbanking::Client` | your handlers; the acquiring and installment receivers |
+| `monobank::personal::PublicClient` | your handlers; the personal webhook route, for the bank's key |
+| `monobank::personal::webhook::Receiver`, `monobank::acquiring::webhook::Receiver`, `monobank_laravel::InstallmentReceiver`, `monobank::business::webhook::Receiver` | the webhook routes |
+| `monobank_laravel::BusinessWebhookTokens` | the corp-api webhook route |
+
+## A proxy
+
+The rates and the bank's key for the personal webhook route come through `PublicClient`, so
+the route uses your proxy too:
+
+<Example example="monobank-laravel/own_services#public_client" />
+
+Point it only at the bank or a proxy you trust: the key that checks the events comes through
+it.
+
+## A rate limiter
+
+The bank answers some calls once per 60 s. This client waits for its turn instead of getting
+429, and reads the token from the same variable as the package:
+
+<Example example="monobank-laravel/own_services#client" />
+
+Which limits the bank keeps, and the limiters the SDK has, are in
+[Rate limits](/rust/en/solutions/rate-limits/).
+
+## A longer memory of webhooks
+
+The package's receivers remember processed events for a day in the default cache store, when
+that store is shared. This receiver keeps them in the `redis` store for a week:
+
+<Example example="monobank-laravel/own_services#receiver" />
+
+`CacheDeduper::window` refuses less than 12 minutes, the span in which the personal API
+delivers an event again. The `redis` store needs the `redis` feature of `laravel-rust`.
+
+## What stays the package's
+
+The routes and their startup checks stay as they are with your own client or receiver: a
+mounted route still needs its path secret and a listener for its event.

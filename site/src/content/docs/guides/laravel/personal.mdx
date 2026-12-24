@@ -1,0 +1,69 @@
+---
+title: "Особистий API monobank у Laravel for Rust: баланс і транзакції"
+description: "Як показати баланс monobank у застосунку на Laravel for Rust і зберігати кожну транзакцію з особистого вебхука один раз, з маршрутом пакета й командою monobank:webhook."
+sidebar:
+  order: 2
+  label: "Баланс і транзакції"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** застосунок на [Laravel for Rust](https://laravel.com/rust/docs) показує баланс
+рахунку monobank і зберігає кожну нову транзакцію, щойно банк її надсилає. Пакет описано в
+[monobank у Laravel for Rust](/rust/guides/laravel/monobank-laravel/).
+
+## Що потрібно
+
+```toml
+[dependencies]
+monobank-laravel = { version = "0.5", features = ["personal"] }
+```
+
+```sh
+# Особистий токен з https://api.monobank.ua/
+MONOBANK_PERSONAL_TOKEN=...
+# Секретний останній сегмент адреси вебхука: 32 або більше символів A-Z a-z 0-9 - _
+MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET=...
+# Банк надсилає вебхуки на це джерело, тож воно має бути https і досяжним.
+APP_URL=https://app.example
+```
+
+## Застосунок
+
+<Example example="monobank-laravel/personal_app#app" />
+
+## Баланс
+
+Обробник отримує клієнт за типом. `balance()` це `Money`, цілі мінімальні одиниці з валютою
+рахунку, тож баланс друкується без float:
+
+<Example example="monobank-laravel/personal_app#balance" />
+
+## Нові транзакції
+
+Коли застосунок працює на `APP_URL`, дайте банку адресу:
+
+```sh
+laravel monobank:webhook
+```
+
+Команда задає вебхук як `APP_URL` плюс шлях маршруту із секретом і друкує лише джерело. Специфікація
+описує `GET` на адресу, перш ніж банк її збереже; маршрут відповідає на нього 200.
+
+Кожна перевірена подія стає `PersonalWebhook`:
+
+<Example example="monobank-laravel/personal_app#listener" />
+
+- Зберігайте кожну транзакцію під її рахунком та id: банк надсилає подію ще раз, коли не отримав
+  відповіді за 5 с, і може надіслати її двічі.
+- Повільна робота (база даних на іншому хості, пошта) має йти в слухач у черзі; його показує
+  [основний посібник](/rust/guides/laravel/monobank-laravel/#слухачі).
+- Сума, опис і баланс транзакції є персональними даними: не пишіть їх у журнал.
+
+## Що далі
+
+- [Виписка за будь-який період](/rust/guides/personal/statements/) і
+  [Курси валют](/rust/guides/personal/rates/) використовують ті самі
+  `monobank::personal::Client` і `monobank::personal::PublicClient`, які реєструє пакет.
+- Щоб обмежити виклики чи пустити їх через проксі, зареєструйте власний клієнт:
+  [Власні клієнти](/rust/guides/laravel/own-services/).

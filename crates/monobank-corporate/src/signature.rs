@@ -39,12 +39,27 @@ use serde::{Deserialize, Serialize};
 
 use crate::access::lenient_time;
 use crate::check::{self, invalid};
-use crate::redact::{Initial, Redacted, UrlOrigin};
+use crate::redact::{Initial, Redacted, UrlOrigin, redact_opt};
 
 monobank_core::id_type! {
+    #[no_debug]
     /// The id of a signing request (`requestId`).
+    ///
+    /// It names one person's documents, so `Debug` shows only its last 4 characters,
+    /// as [`RequestId`](crate::RequestId) does.
     #[doc(alias = "requestId")]
     pub struct SignatureRequestId;
+}
+
+impl fmt::Debug for SignatureRequestId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.as_str().chars().count();
+        if count <= 8 {
+            return f.write_str("SignatureRequestId(***)");
+        }
+        let tail: String = self.as_str().chars().skip(count - 4).collect();
+        write!(f, "SignatureRequestId(***{tail})")
+    }
 }
 
 monobank_core::string_enum! {
@@ -122,7 +137,7 @@ pub struct Document {
 impl fmt::Debug for Document {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Document")
-            .field("name", &self.name)
+            .field("name", &Initial(&self.name))
             .field("hash", &self.hash)
             .field("doc_type", &self.doc_type)
             .field("hash_type", &self.hash_type)
@@ -341,7 +356,7 @@ pub struct SignedDocument {
 impl fmt::Debug for SignedDocument {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SignedDocument")
-            .field("name", &self.name)
+            .field("name", &Initial(&self.name))
             .field("hash", &self.hash)
             .field("hash_type", &self.hash_type)
             .field("doc_type", &self.doc_type)
@@ -394,9 +409,10 @@ impl fmt::Debug for Signer {
             .field("cert_serial", &Redacted)
             .field("signature", &Redacted)
             .field("date", &self.date)
-            .field("company", &self.company)
-            .field("edrpou", &self.edrpou)
-            .field("post", &self.post)
+            // A signer's company can be their own sole proprietorship.
+            .field("company", &self.company.as_deref().map(Initial))
+            .field("edrpou", &redact_opt(self.edrpou.as_ref()))
+            .field("post", &redact_opt(self.post.as_ref()))
             .finish()
     }
 }

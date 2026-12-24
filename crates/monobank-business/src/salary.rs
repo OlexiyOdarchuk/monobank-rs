@@ -386,7 +386,8 @@ impl Serialize for SalaryRecipient {
 }
 
 /// A salary registry to create in one call with [`Client::create_salary_registry`](crate::LinkClient::create_salary_registry)
-/// (`CreateSalaryRegistryRequest`).
+/// (`CreateSalaryRegistryRequest`). `Debug` hides the name and the recipients' personal
+/// data.
 ///
 /// ```
 /// use jiff::civil::date;
@@ -411,7 +412,7 @@ impl Serialize for SalaryRecipient {
 /// );
 /// # let _ = registry;
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[must_use]
 #[doc(alias = "CreateSalaryRegistryRequest")]
@@ -422,6 +423,20 @@ pub struct SalaryRegistryRequest {
     from: Date,
     to: Date,
     recipients: Vec<SalaryRecipient>,
+}
+
+impl fmt::Debug for SalaryRegistryRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // A registry's name is free text, often with the month and whose bonus it is.
+        f.debug_struct("SalaryRegistryRequest")
+            .field("registry_name", &Redacted)
+            .field("sender_iban", &self.sender_iban)
+            .field("salary_registry_type", &self.salary_registry_type)
+            .field("from", &self.from)
+            .field("to", &self.to)
+            .field("recipients", &self.recipients)
+            .finish()
+    }
 }
 
 impl SalaryRegistryRequest {
@@ -453,7 +468,8 @@ impl SalaryRegistryRequest {
 ///
 /// Every batch of one registry repeats its reference, name, sender's IBAN, type and
 /// period exactly; the bank refuses a batch that does not and keeps none of it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// `Debug` hides the name and the recipients' personal data.
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[must_use]
 #[doc(alias = "SubmitSalaryRegistryBatchRequest")]
@@ -466,6 +482,20 @@ pub struct SalaryRegistryBatch {
     from: Date,
     to: Date,
     recipients: Vec<SalaryRecipient>,
+}
+
+impl fmt::Debug for SalaryRegistryBatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SalaryRegistryBatch")
+            .field("registry_reference", &self.registry_reference)
+            .field("registry_name", &redact_opt(self.registry_name.as_ref()))
+            .field("sender_iban", &self.sender_iban)
+            .field("salary_registry_type", &self.salary_registry_type)
+            .field("from", &self.from)
+            .field("to", &self.to)
+            .field("recipients", &self.recipients)
+            .finish()
+    }
 }
 
 impl SalaryRegistryBatch {

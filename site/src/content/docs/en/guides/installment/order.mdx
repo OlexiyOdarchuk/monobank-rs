@@ -29,6 +29,12 @@ MONO_INSTALLMENT_STORE_ID=... MONO_INSTALLMENT_SECRET=... MONO_INSTALLMENT_ORDER
   cargo run -p monobank --example installment_order --features installment
 ```
 
+:::caution[The sandbox refuses creation now]
+On 2026-12-24 the sandbox answered `create_order` with a 400 saying that a required parameter
+`type` is missing, so the program stops when it creates the order:
+[issue #341](https://github.com/OlexiyOdarchuk/monobank-rs/issues/341).
+:::
+
 ## Three environments
 
 | `Environment` | What it is for |
