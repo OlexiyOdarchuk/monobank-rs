@@ -138,7 +138,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
 /// Writes the header and the rows of the `days` days before `now` to `out`; returns how
 /// many rows. The file is flushed also when the export fails, so what was read is kept.
-/// `now` is an argument so a test reads the clock once (#343).
+/// `now` is where the period ends: an argument, so the tests give a fixed time (#343).
 async fn export(
     client: &Client,
     wanted: Option<&str>,
@@ -176,7 +176,7 @@ async fn export(
     if !put(out, HEADER)? {
         return Ok(rows);
     }
-    let stream = client.statement_stream(&account.id, from, None);
+    let stream = client.statement_stream(&account.id, from, Some(now));
     let mut stream = std::pin::pin!(stream);
     let mut waited_since = Instant::now();
     loop {
@@ -328,9 +328,10 @@ mod tests {
         /// The three path segments of each statement request.
         pub(super) type Calls = Arc<Mutex<Vec<(String, String, String)>>>;
 
-        /// The bank's clock, read once per test: the export's "now" and, an hour before
-        /// it (inside any period asked for), the time of every row. Reading the clock
-        /// again for the expected output could land in the next second (#343).
+        /// The tests' time: they give it to the export, and the mock's rows are an hour
+        /// before it (inside any period asked for). No test reads the clock (#343).
+        pub(super) const NOW: &str = "2023-11-14T22:13:20Z";
+
         pub(super) struct Bank {
             pub(super) client: Client,
             pub(super) calls: Calls,
@@ -339,7 +340,7 @@ mod tests {
         }
 
         pub(super) async fn start() -> Bank {
-            let now = Timestamp::from_second(Timestamp::now().as_second()).unwrap();
+            let now: Timestamp = NOW.parse().unwrap();
             let when = now.checked_sub(Duration::from_secs(3600)).unwrap();
             let seconds = when.as_second();
             let calls = Calls::default();
@@ -460,5 +461,27 @@ mod tests {
         export(&client, None, 70, now, &mut out).await.unwrap();
         // 70 days are three windows (31, 31 and 8 days), newest first.
         assert_eq!(calls.lock().unwrap().len(), 3);
+    }
+
+    /// The period asked for ends at the "now" the export was given, also at the very
+    /// end of a second: a clock read on the way would be another one (#343).
+    #[tokio::test]
+    async fn the_period_ends_at_the_time_given_even_at_the_edge_of_a_second() {
+        let bank::Bank { client, calls, .. } = bank::start().await;
+        // 2023-11-14T22:13:20Z and the last nanosecond before the next second.
+        let now = Timestamp::new(1_700_000_000, 999_999_999).unwrap();
+        export(&client, None, 30, now, &mut Vec::new())
+            .await
+            .unwrap();
+        let calls = calls.lock().unwrap();
+        // 30 days are 2 592 000 s before it.
+        assert_eq!(
+            calls.as_slice(),
+            [(
+                "uah1".to_owned(),
+                "1697408000".to_owned(),
+                "1700000000".to_owned()
+            )]
+        );
     }
 }
