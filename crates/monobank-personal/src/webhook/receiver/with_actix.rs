@@ -16,7 +16,7 @@ impl Receiver {
     /// answers 200 (the bank's check of the URL), POST runs [`handle`](Self::handle)
     /// with `handler`, other methods get 405. A POST without a body (the bank's test of
     /// a corporate webhook's URL) is answered 200 without the handler. It answers as
-    /// [`into_router`](Self::into_router) (feature `axum`) does.
+    /// `into_router` (feature `axum`) does.
     ///
     /// Give `path` with a secret segment (see [the module docs](super::super#the-url)),
     /// such as `/webhooks/monobank/personal/<secret>`. It matches that path but not the
@@ -71,16 +71,41 @@ impl Receiver {
         Fut: Future<Output = Result<(), E>> + Send + 'static,
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
     {
-        // Red-run stub: no behaviour yet.
-        let _ = (self, handler);
+        let limit = self.inner.max_body;
+        let post = move |request: HttpRequest, payload: Payload| {
+            let receiver = self.clone();
+            let handler = handler.clone();
+            async move {
+                let Some(headers) = request_headers(&request) else {
+                    return malformed_headers();
+                };
+                let body = match read_body(&request, payload, limit).await {
+                    Ok(body) => body,
+                    // Refused before `handle` sees it, so reported here.
+                    Err(BodyError::TooLarge) => {
+                        let error = WebhookError::TooLarge { limit };
+                        rejected(&receiver, &error);
+                        return error.error_response();
+                    }
+                    Err(BodyError::Broken(error)) => return error.error_response(),
+                };
+                match deliver(receiver, headers, body, handler).await {
+                    Ok(()) => accepted(),
+                    Err(error) => error.error_response(),
+                }
+            }
+        };
         web::resource(path)
+            .route(web::get().to(async || accepted()))
+            .route(web::head().to(async || accepted()))
+            .route(web::post().to(post))
     }
 
     /// A ready [`actix_web::Route`] for the relay's HTTP API ([`RelayApi`]): every
     /// request goes to [`Relay::serve`](crate::webhook::relay::Relay::serve), with the
     /// client address of the connection ([`HttpRequest::peer_addr`]; see
     /// [`RelayApi::trusted_proxies`] behind a proxy). The twin of
-    /// [`relay_api_router`](Self::relay_api_router) (feature `axum`).
+    /// `relay_api_router` (feature `axum`).
     ///
     /// Give it to [`App::default_service`](actix_web::App::default_service), so it
     /// answers every path the app does not route elsewhere, and add the webhook's
@@ -118,8 +143,27 @@ impl Receiver {
     /// ```
     #[must_use]
     pub fn relay_api_actix_service(&self) -> actix_web::Route {
-        // Red-run stub: no behaviour yet.
-        web::to(async || actix_web::HttpResponse::NotFound().finish())
+        let receiver = self.clone();
+        web::to(move |request: HttpRequest, payload: Payload| {
+            let receiver = receiver.clone();
+            async move {
+                let (Some(method), Some(headers)) =
+                    (request_method(&request), request_headers(&request))
+                else {
+                    return malformed_headers();
+                };
+                let peer = request.peer_addr().map(|address| address.ip());
+                let target = request
+                    .uri()
+                    .path_and_query()
+                    .map_or_else(|| request.path().to_owned(), |pq| pq.as_str().to_owned());
+                let body = read_capped(payload, API_BODY_CAP).await;
+                let answer = receiver
+                    .relay()
+                    .serve(method, &target, &headers, &body, peer)
+                    .await;
+                response(answer)
+            }
+        })
     }
 }
-

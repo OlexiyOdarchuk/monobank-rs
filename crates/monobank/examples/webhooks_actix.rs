@@ -89,8 +89,16 @@ async fn serve() -> std::io::Result<()> {
     // actix-web builds the app once per worker thread: clone the receivers into it.
     HttpServer::new(move || {
         App::new()
-            .service(personal.clone().into_actix_resource(&personal_path, on_personal))
-            .service(acquiring.clone().into_actix_resource(&acquiring_path, on_invoice))
+            .service(
+                personal
+                    .clone()
+                    .into_actix_resource(&personal_path, on_personal),
+            )
+            .service(
+                acquiring
+                    .clone()
+                    .into_actix_resource(&acquiring_path, on_invoice),
+            )
             .service(
                 installment
                     .clone()

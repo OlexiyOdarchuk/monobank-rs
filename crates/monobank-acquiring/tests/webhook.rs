@@ -452,7 +452,9 @@ mod router {
         .expect("disconnect, confirmation and redelivery");
     }
 
-    async fn a_delivery_while_the_handler_runs_is_503_and_the_next_a_duplicate(framework: Framework) {
+    async fn a_delivery_while_the_handler_runs_is_503_and_the_next_a_duplicate(
+        framework: Framework,
+    ) {
         let gate = Arc::new(Gate::default());
         let (_server, router) = gated_router(&gate).await;
         let url = serve(framework, router).await;
@@ -483,7 +485,9 @@ mod router {
         .expect("concurrent delivery, completion and duplicate");
     }
 
-    async fn a_panicking_handler_answers_500_and_the_redelivery_runs_it_again(framework: Framework) {
+    async fn a_panicking_handler_answers_500_and_the_redelivery_runs_it_again(
+        framework: Framework,
+    ) {
         let gate = Arc::new(Gate::default());
         gate.resume.notify_one();
         let (_server, router) = gated_router(&gate).await;

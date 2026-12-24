@@ -162,7 +162,10 @@ mod tests {
             .insert_header(("x-key-id", value))
             .to_http_request();
         let headers = request_headers(&request).unwrap();
-        assert_eq!(headers.get("x-key-id").unwrap().as_bytes(), b"a\tb \xD0\x86 ");
+        assert_eq!(
+            headers.get("x-key-id").unwrap().as_bytes(),
+            b"a\tb \xD0\x86 "
+        );
     }
 
     #[test]

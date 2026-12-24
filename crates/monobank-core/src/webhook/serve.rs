@@ -96,7 +96,12 @@ mod tests {
     async fn a_panic_in_the_handler_is_a_handler_error_inside() {
         #[allow(clippy::panic, reason = "the panic is what this test is about")]
         let while_running = run_detached(
-            |_: u32| async { panic!("while it runs") },
+            |_: u32| async {
+                if true {
+                    panic!("while it runs");
+                }
+                Ok::<_, &'static str>(())
+            },
             |handler| async move {
                 let result: Result<(), BoxError> = handler(1).await;
                 // The receiver sees an error it can release the claim on.
@@ -115,7 +120,10 @@ mod tests {
             |handler| handle(handler, 1),
         )
         .await;
-        assert!(matches!(before_the_future, Ok(Err(WebhookError::Handler(_)))));
+        assert!(matches!(
+            before_the_future,
+            Ok(Err(WebhookError::Handler(_)))
+        ));
     }
 
     #[tokio::test]
@@ -123,7 +131,12 @@ mod tests {
         #[allow(clippy::panic, reason = "the panic is what this test is about")]
         let outside = run_detached(
             |_: u32| async { Ok::<_, std::convert::Infallible>(()) },
-            |_handler| async { panic!("in the deduper") },
+            |_handler| async {
+                if true {
+                    panic!("in the deduper");
+                }
+                Ok(())
+            },
         )
         .await;
         assert!(matches!(outside, Err(WebhookError::Handler(_))));

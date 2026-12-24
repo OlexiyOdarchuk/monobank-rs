@@ -1652,7 +1652,9 @@ mod router {
         );
     }
 
-    async fn the_router_answers_the_banks_empty_test_post_200_without_the_handler(framework: Framework) {
+    async fn the_router_answers_the_banks_empty_test_post_200_without_the_handler(
+        framework: Framework,
+    ) {
         let server = bank(&key_one(), ID_ONE).await;
         let handled = Arc::new(AtomicUsize::new(0));
         let runs = Arc::clone(&handled);
@@ -1740,6 +1742,37 @@ mod router {
         let unsigned = http().post(&url).body(BODY).send().await.unwrap();
         assert_eq!(unsigned.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// The 413 is reported in the request's own future, not in the spawned task: a
+    /// panicking hook there must not change the answer or drop the connection.
+    async fn a_panicking_hook_on_a_body_over_the_limit_keeps_the_413(framework: Framework) {
+        let server = bank(&key_one(), ID_ONE).await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let router = Receiver::builder()
+            .key_client(key_client(&server))
+            .max_body_bytes(4096)
+            .on_rejected(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                panic!("hook");
+            })
+            .build()
+            .unwrap()
+            .ready(|_: WebhookEvent| async { Ok::<_, std::convert::Infallible>(()) });
+        let url = serve(framework, router).await;
+        let huge = " ".repeat(5000);
+        let answer = http()
+            .post(&url)
+            .headers(signed(&key_one(), ID_ONE, &huge))
+            .body(huge)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(answer.text().await.unwrap(), "body too large");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(sync_calls(&server).await, 0);
     }
 
     // The handler returns before the receiver confirms its claim. Signal after
@@ -1860,7 +1893,9 @@ mod router {
         .expect("disconnect, confirmation and redelivery");
     }
 
-    async fn a_delivery_during_processing_is_503_and_the_next_one_a_duplicate(framework: Framework) {
+    async fn a_delivery_during_processing_is_503_and_the_next_one_a_duplicate(
+        framework: Framework,
+    ) {
         let server = bank(&key_one(), ID_ONE).await;
         let gate = Arc::new(Gate::default());
         let router = gated_router(&server, &gate);
@@ -1892,7 +1927,9 @@ mod router {
         .expect("concurrent delivery, completion and duplicate");
     }
 
-    async fn a_handler_that_panics_after_its_lease_does_not_free_the_next_claim(framework: Framework) {
+    async fn a_handler_that_panics_after_its_lease_does_not_free_the_next_claim(
+        framework: Framework,
+    ) {
         // Real time: bounded, so a regression fails instead of hanging.
         tokio::time::timeout(Duration::from_secs(20), async {
             // A's handler panics after its 1 s lease ran out; meanwhile B claimed the
@@ -1954,7 +1991,9 @@ mod router {
         .expect("finished in time");
     }
 
-    async fn a_panicking_handler_answers_500_and_the_redelivery_runs_it_again(framework: Framework) {
+    async fn a_panicking_handler_answers_500_and_the_redelivery_runs_it_again(
+        framework: Framework,
+    ) {
         let server = bank(&key_one(), ID_ONE).await;
         let gate = Arc::new(Gate::default());
         gate.resume.notify_one();
@@ -2037,6 +2076,7 @@ mod router {
         the_router_answers_the_banks_empty_test_post_200_without_the_handler,
         the_router_answers_200_to_another_account_without_the_handler,
         a_panicking_on_rejected_hook_runs_once_and_keeps_the_answer,
+        a_panicking_hook_on_a_body_over_the_limit_keeps_the_413,
         a_bank_that_hangs_up_does_not_lose_the_event,
         a_delivery_during_processing_is_503_and_the_next_one_a_duplicate,
         a_handler_that_panics_after_its_lease_does_not_free_the_next_claim,

@@ -1,14 +1,105 @@
-//! Red-run stub: the signature only, no behaviour.
+//! The ready actix-web resource (feature `actix-web`): the same answers, limits and
+//! reports as the axum router.
+
+use actix_web::web::{self, Payload};
+use actix_web::{HttpRequest, ResponseError as _};
+use monobank_core::webhook::__actix::{
+    BodyError, accepted, malformed_headers, read_body, request_headers,
+};
+
 use super::Receiver;
+use crate::invoice::Invoice;
+use crate::webhook::WebhookError;
+
 impl Receiver {
-    /// Stub.
+    /// A ready [`actix_web::Resource`] for the webhook URL at `path`: GET (and HEAD)
+    /// answers 200, POST runs [`handle`](Self::handle) with `handler`, other methods
+    /// get 405. It answers as `into_router` (feature `axum`) does.
+    ///
+    /// Give `path` with a secret segment (see the module docs), such as
+    /// `/webhooks/monobank/acquiring/<secret>`, and the same URL as `webHookUrl`. It
+    /// matches that path but not the path with a trailing slash. Bodies over
+    /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused with 413
+    /// while they are read (by their `Content-Length` before any of it), whatever the
+    /// app's `PayloadConfig`. A handler error answers 500 and the state is released, so
+    /// the bank delivers it again; other failures answer [`WebhookError::status`] with
+    /// a short fixed text (503 for a delivery of a state another one is processing). A
+    /// state older than [`max_age`](super::ReceiverBuilder::max_age) answers 200
+    /// without running the handler.
+    ///
+    /// Each POST runs in a task of its own (`tokio::spawn`, on the worker's runtime),
+    /// so the handler finishes even when the bank stops waiting and actix-web drops the
+    /// request, and is not stopped halfway. If the handler panics, the answer is 500
+    /// and the state is released, so the redelivery runs it again.
+    ///
+    /// Every failure (a body over the limit and a panic outside the handler included)
+    /// is logged with its variant and status, and given to
+    /// [`on_rejected`](super::ReceiverBuilder::on_rejected) if set. Other failures to
+    /// read the body, such as a client that disconnects halfway, are answered as
+    /// actix-web answers them and not reported.
+    ///
+    /// actix-web builds the app once per worker thread, so clone the receiver and the
+    /// handler into the factory. Needs the `actix-web` feature.
+    ///
+    /// ```no_run
+    /// use actix_web::{App, HttpServer};
+    /// use monobank_acquiring::Client;
+    /// use monobank_acquiring::invoice::Invoice;
+    /// use monobank_acquiring::webhook::Receiver;
+    ///
+    /// async fn on_invoice(invoice: Invoice) -> Result<(), std::convert::Infallible> {
+    ///     println!("{} is {}", invoice.invoice_id, invoice.status);
+    ///     Ok(())
+    /// }
+    ///
+    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    /// let client = Client::new(std::env::var("MONO_ACQUIRING_TOKEN")?);
+    /// let receiver = Receiver::new(client);
+    /// // A path with a secret segment (see the module docs).
+    /// let secret = std::env::var("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET")?;
+    /// let path = format!("/webhooks/monobank/acquiring/{secret}");
+    /// HttpServer::new(move || {
+    ///     App::new().service(receiver.clone().into_actix_resource(&path, on_invoice))
+    /// })
+    /// .bind(("0.0.0.0", 8080))?
+    /// .run()
+    /// .await?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn into_actix_resource<F, Fut, E>(self, path: &str, handler: F) -> actix_web::Resource
     where
-        F: Fn(crate::invoice::Invoice) -> Fut + Clone + Send + Sync + 'static,
+        F: Fn(Invoice) -> Fut + Clone + Send + Sync + 'static,
         Fut: Future<Output = Result<(), E>> + Send + 'static,
         E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
     {
-        let _ = (self, handler);
-        actix_web::web::resource(path)
+        let limit = self.inner.max_body;
+        let post = move |request: HttpRequest, payload: Payload| {
+            let receiver = self.clone();
+            let handler = handler.clone();
+            async move {
+                let Some(headers) = request_headers(&request) else {
+                    return malformed_headers();
+                };
+                let body = match read_body(&request, payload, limit).await {
+                    Ok(body) => body,
+                    // Refused before `handle` sees it, so reported here.
+                    Err(BodyError::TooLarge) => {
+                        let error = WebhookError::TooLarge { limit };
+                        receiver.rejected(&error);
+                        return error.error_response();
+                    }
+                    Err(BodyError::Broken(error)) => return error.error_response(),
+                };
+                match receiver.deliver(headers, body, handler).await {
+                    Ok(()) => accepted(),
+                    Err(error) => error.error_response(),
+                }
+            }
+        };
+        web::resource(path)
+            .route(web::get().to(async || accepted()))
+            .route(web::head().to(async || accepted()))
+            .route(web::post().to(post))
     }
 }

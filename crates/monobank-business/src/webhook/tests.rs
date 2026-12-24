@@ -1269,9 +1269,11 @@ mod actix_resource {
     }
 
     fn post(headers: &HeaderMap) -> TestRequest {
-        headers.iter().fold(TestRequest::post().uri(PATH), |request, (name, value)| {
-            request.append_header((name.as_str(), value.as_bytes()))
-        })
+        headers
+            .iter()
+            .fold(TestRequest::post().uri(PATH), |request, (name, value)| {
+                request.append_header((name.as_str(), value.as_bytes()))
+            })
     }
 
     /// Sends `request` to an app with `resource`, with `payload` as its body if given,
@@ -1345,9 +1347,8 @@ mod actix_resource {
     #[tokio::test]
     async fn only_post_is_answered() {
         let app = init_service(
-            App::new().service(
-                receiver().into_actix_resource(PATH, |_| async { Ok::<_, String>(()) }),
-            ),
+            App::new()
+                .service(receiver().into_actix_resource(PATH, |_| async { Ok::<_, String>(()) })),
         )
         .await;
         let get = call_service(&app, TestRequest::get().uri(PATH).to_request()).await;
