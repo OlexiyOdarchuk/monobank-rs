@@ -62,7 +62,7 @@ impl Transport {
     /// fails: a problem shows up on the first call.
     #[must_use]
     pub fn new(default_base_url: &'static str) -> Self {
-        TransportBuilder::new(default_base_url).into_transport(None, Vec::new())
+        TransportBuilder::new(default_base_url).into_transport(None, &[])
     }
 
     /// A builder whose base URL is `default_base_url` unless the user sets another.
@@ -353,14 +353,14 @@ impl TransportBuilder {
         for pem in std::mem::take(&mut self.roots) {
             roots.extend(crate::tls::ureq_roots(&pem)?);
         }
-        let transport = self.into_transport(proxy, roots);
+        let transport = self.into_transport(proxy, &roots);
         if let Err(deferred) = &transport.inner.base_url {
             return Err(deferred.to_error());
         }
         Ok(transport)
     }
 
-    fn into_transport(self, proxy: Option<ureq::Proxy>, roots: Roots) -> Transport {
+    fn into_transport(self, proxy: Option<ureq::Proxy>, roots: &[Root]) -> Transport {
         let base_url = checked_base_url(
             self.base_url.as_deref(),
             self.default_base_url,
@@ -374,7 +374,7 @@ impl TransportBuilder {
             .max_redirects(0)
             .timeout_connect(Some(self.connect_timeout.unwrap_or(CONNECT_TIMEOUT)))
             .timeout_global(Some(self.timeout.unwrap_or(REQUEST_TIMEOUT)));
-        config = crate::tls::ureq_tls(config, &roots);
+        config = crate::tls::ureq_tls(config, roots);
         // Without one, ureq reads the proxy of the environment (`ALL_PROXY`,
         // `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`), as the async client does.
         if let Some(proxy) = proxy {
@@ -393,9 +393,9 @@ impl TransportBuilder {
 
 /// The roots the user gave, as the TLS backend of this build takes them.
 #[cfg(any(feature = "rustls", feature = "native-tls"))]
-type Roots = Vec<ureq::tls::Certificate<'static>>;
+type Root = ureq::tls::Certificate<'static>;
 #[cfg(not(any(feature = "rustls", feature = "native-tls")))]
-type Roots = Vec<core::convert::Infallible>;
+type Root = core::convert::Infallible;
 
 /// A proxy for all requests: `http://` or `https://`, user name and password allowed.
 /// The messages never quote the URL, which may hold the password.
