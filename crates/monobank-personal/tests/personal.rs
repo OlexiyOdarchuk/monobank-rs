@@ -120,6 +120,9 @@ fn client_info_debug_masks_personal_data() {
         "Шевченко",
         "3MSaMMtczs",
         "uHWzqVoZuH",
+        // A jar's title and description are the owner's own text, like a statement
+        // row's description and comment.
+        "тепловізор",
     ] {
         assert!(!debug.contains(hidden), "{hidden} in {debug}");
     }
@@ -134,6 +137,8 @@ fn client_info_debug_masks_personal_data() {
         "name: Ш***",
         "ClientId(***)",
         "SendId(***)",
+        "title: ***",
+        "description: ***",
     ] {
         assert!(debug.contains(shown), "{shown} not in {debug}");
     }

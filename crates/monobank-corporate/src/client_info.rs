@@ -19,8 +19,8 @@ use crate::redact::Initial;
 /// permissions the client gave, so balances, the client's id and the adult flag are
 /// optional. The ids, the jars and the statement rows are `monobank-personal`'s.
 ///
-/// `Debug` shows the first letter of the name and masks ids, IBANs and card numbers.
-/// `Serialize` writes the SDK's JSON form (the bank's names).
+/// `Debug` shows the first letter of the name, masks ids, IBANs and card numbers, and
+/// hides [`is_adult`](Self::is_adult). `Serialize` writes the SDK's JSON form (the bank's names).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -69,7 +69,8 @@ impl fmt::Debug for ClientInfo {
             .field("client_id", &self.client_id)
             .field("name", &Initial(&self.name))
             .field("permissions", &self.permissions)
-            .field("is_adult", &self.is_adult)
+            // Hidden as the personal `ClientInfo` hides it.
+            .field("is_adult", &crate::redact::Redacted)
             .field("accounts", &self.accounts)
             .field("jars", &self.jars)
             .field("managed_clients", &self.managed_clients)
