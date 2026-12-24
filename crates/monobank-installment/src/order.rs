@@ -185,7 +185,8 @@ pub struct OrderInvoice {
 impl OrderInvoice {
     /// The invoice's or receipt's number (`number`), its date (`date`) and where the
     /// sale happens (`source`: [`SalesChannel::Internet`] or
-    /// [`SalesChannel::Store`]).
+    /// [`SalesChannel::Store`];
+    /// [`create_order`](Client::create_order) refuses other values).
     pub fn new(number: impl Into<String>, date: Date, source: SalesChannel) -> Self {
         Self {
             number: number.into(),
@@ -243,7 +244,7 @@ impl Product {
             return Err(InvalidRequest::new("a product count must be at least 1").into());
         }
         if i32::try_from(self.count).is_err() {
-            return Err(InvalidRequest::new("a product count must fit in int32").into());
+            return Err(InvalidRequest::new("a product count must be at most 2147483647").into());
         }
         check_hryvnias(self.sum, "a product price must be a positive amount in UAH")
     }

@@ -131,6 +131,23 @@ async fn create_qr_cart_errors() {
         Err(Error::InvalidRequest(_))
     ));
     assert!(nothing_sent(&server).await);
+
+    // `count` is int32 in a QR cart too.
+    let too_many = QrCartRequest::new(
+        QrId::new("qr-abc-123"),
+        StoreOrderId::new(ORDER),
+        [Product::new("a", 2_147_483_648, uah(100))],
+        "https://x",
+    );
+    let error = client.create_qr_cart(&too_many).await.unwrap_err();
+    assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+    assert!(
+        error
+            .to_string()
+            .contains("a product count must be at most 2147483647"),
+        "{error}"
+    );
+    assert!(nothing_sent(&server).await);
 }
 
 #[tokio::test]

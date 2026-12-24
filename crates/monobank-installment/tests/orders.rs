@@ -134,12 +134,54 @@ async fn create_order_refuses_bad_input_and_an_empty_answer() {
     ));
     assert!(nothing_sent(&server).await);
 
+    // The spec takes only `INTERNET` and `STORE` as `source`, and `count` is int32.
+    let order = |source, count| {
+        CreateOrderRequest::new(
+            StoreOrderId::new("o"),
+            Phone::new("+380501234567"),
+            uah(100),
+            OrderInvoice::new("INV", date(2024, 1, 1), source),
+            [3],
+            [Product::new("a", count, uah(100))],
+        )
+    };
+    let source = "the order source must be INTERNET or STORE";
+    let count = "a product count must be at most 2147483647";
+    for (request, reason) in [
+        (order(SalesChannel::Checkout, 1), source),
+        (order(SalesChannel::Marketplace, 1), source),
+        (order(SalesChannel::Unknown("KIOSK".into()), 1), source),
+        (order(SalesChannel::Store, 2_147_483_648), count),
+    ] {
+        let error = client.create_order(&request).await.unwrap_err();
+        assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+        assert!(error.to_string().contains(reason), "{error}");
+        assert!(nothing_sent(&server).await, "{reason}");
+    }
+
     // go-monobank-sdk took an empty 201 for an order with an empty id.
     mount(&server, "/api/order/create", 201, "").await;
     assert!(matches!(
         client.create_order(&create_request()).await,
         Err(Error::Decode(_))
     ));
+}
+
+#[tokio::test]
+async fn create_order_sends_the_largest_int32_count() {
+    let (server, client) = setup().await;
+    mount(&server, "/api/order/create", 201, r#"{"order_id":"o1"}"#).await;
+    let request = CreateOrderRequest::new(
+        StoreOrderId::new("o"),
+        Phone::new("+380501234567"),
+        uah(100),
+        OrderInvoice::new("INV", date(2024, 1, 1), SalesChannel::Store),
+        [3],
+        [Product::new("a", 2_147_483_647, uah(100))],
+    );
+    client.create_order(&request).await.unwrap();
+    let body = assert_call(&only_request(&server).await, "/api/order/create");
+    assert_eq!(body["products"][0]["count"], json!(2_147_483_647_u32));
 }
 
 #[tokio::test]
@@ -269,6 +311,16 @@ async fn return_order_sends_the_sum_as_hryvnias() {
         body,
         json!({"order_id": ORDER, "sum": 1.10, "store_return_id": "RET-2", "return_money_to_card": false})
     );
+}
+
+/// Refused in a new order, but the bank's answers have it.
+#[tokio::test]
+async fn an_answer_with_a_checkout_source_decodes() {
+    let (server, client) = setup().await;
+    let details = DETAILS.replace("\"INTERNET\"", "\"CHECKOUT\"");
+    mount(&server, "/api/order/data", 200, &details).await;
+    let details = client.order_data(&order_id()).await.unwrap();
+    assert_eq!(details.source, Some(SalesChannel::Checkout));
 }
 
 #[tokio::test]
