@@ -27,6 +27,7 @@ pub use monobank_core::Call;
 
 pub use crate::client::client_calls::*;
 pub use crate::jar::jar_calls::*;
+pub use crate::pages::StatementPager;
 pub use crate::public::public_calls::*;
 
 use jiff::Timestamp;

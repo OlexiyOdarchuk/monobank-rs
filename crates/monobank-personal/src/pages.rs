@@ -19,6 +19,7 @@ use jiff::Timestamp;
 use monobank_core::{Error, InvalidRequest, PageOverflow, Result};
 use tokio::time::Instant;
 
+use crate::client_info::AccountId;
 use crate::statement::{StatementItem, StatementItemId};
 
 /// The longest window one call may ask for: 31 days and 1 hour (the spec).
@@ -274,6 +275,58 @@ where
                 tokio::time::sleep(left).await;
             }
         }
+    }
+}
+
+/// A statement walk without I/O (stub for the red run).
+#[derive(Debug)]
+pub struct StatementPager {
+    _account: AccountId,
+}
+
+impl StatementPager {
+    /// Stub.
+    ///
+    /// # Errors
+    ///
+    /// Stub.
+    pub fn new(
+        account: &AccountId,
+        _from: Timestamp,
+        _to: Option<Timestamp>,
+        _now: Timestamp,
+    ) -> Result<Self> {
+        Ok(Self {
+            _account: account.clone(),
+        })
+    }
+
+    /// Stub.
+    pub fn next_call(&mut self) -> Option<monobank_core::Call<Vec<StatementItem>>> {
+        None
+    }
+
+    /// Stub.
+    pub fn row(&mut self, _row: &StatementItem) -> bool {
+        false
+    }
+
+    /// Stub.
+    ///
+    /// # Errors
+    ///
+    /// Stub.
+    pub fn end_answer(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Stub.
+    ///
+    /// # Errors
+    ///
+    /// Stub.
+    pub fn take(&mut self, _answer: Vec<StatementItem>) -> Result<Vec<StatementItem>> {
+        Ok(Vec::new())
     }
 }
 
@@ -686,6 +739,200 @@ mod tests {
     /// range ends and the window edges: every row comes once, newest first, or the
     /// stream ends with a `PageOverflow` at a second that really holds a page or more,
     /// after every newer row.
+    /// The pure machine, driven without a runtime.
+    mod machine {
+        use super::*;
+
+        fn account() -> AccountId {
+            AccountId::new("acc")
+        }
+
+        fn pager(from: i64, to: Option<i64>, now: i64) -> Result<StatementPager> {
+            StatementPager::new(
+                &account(),
+                Timestamp::from_second(from).unwrap(),
+                to.map(|to| Timestamp::from_second(to).unwrap()),
+                Timestamp::from_second(now).unwrap(),
+            )
+        }
+
+        /// The `{from}` and `{to}` of the next call, read from its path.
+        fn bounds(pager: &mut StatementPager) -> Option<(i64, i64)> {
+            let call = pager.next_call()?;
+            let path = call.request().path().unwrap();
+            let mut parts = path.rsplit('/');
+            let to = parts.next().unwrap().parse().unwrap();
+            let from = parts.next().unwrap().parse().unwrap();
+            assert_eq!(parts.next(), Some("acc"), "{path}");
+            assert_eq!(call.request().limiter_key_str(), Some("acc"));
+            Some((from, to))
+        }
+
+        /// Runs `pager` against `bank`, handing whole answers to `take`, or one row at a
+        /// time to `row` and then `end_answer`.
+        fn drive(
+            mut pager: StatementPager,
+            bank: &Bank,
+            one_by_one: bool,
+        ) -> (Vec<StatementItem>, Option<Error>) {
+            let mut fetch = bank.fetch();
+            let mut rows = Vec::new();
+            while let Some((from, to)) = bounds(&mut pager) {
+                let answer = match futures_util::FutureExt::now_or_never(fetch(from, to)) {
+                    Some(Ok(answer)) => answer,
+                    Some(Err(e)) => return (rows, Some(e)),
+                    None => unreachable!("the bank answers at once"),
+                };
+                let taken = if one_by_one {
+                    let mut kept = Vec::new();
+                    for row in answer {
+                        if pager.row(&row) {
+                            kept.push(row);
+                        }
+                    }
+                    pager.end_answer().map(|()| kept)
+                } else {
+                    pager.take(answer)
+                };
+                match taken {
+                    Ok(kept) => rows.extend(kept),
+                    Err(e) => return (rows, Some(e)),
+                }
+            }
+            (rows, None)
+        }
+
+        #[test]
+        fn a_range_that_ends_before_it_starts_is_refused() {
+            for (from, to) in [
+                (101, Some(100)),
+                // `to = None` is now.
+                (NOW + DAY, None),
+                // `to` is cut to an hour after now.
+                (NOW + HOUR + 1, Some(NOW + 40 * DAY)),
+            ] {
+                let refused = pager(from, to, NOW);
+                assert!(
+                    matches!(refused, Err(Error::InvalidRequest(_))),
+                    "{from} {to:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn the_walk_starts_at_to_cut_to_an_hour_after_now() {
+            let mut p = pager(NOW - 60 * DAY, Some(NOW + 40 * DAY), NOW).unwrap();
+            assert_eq!(
+                bounds(&mut p),
+                Some((NOW + HOUR - WINDOW_SECONDS, NOW + HOUR))
+            );
+            let mut p = pager(NOW - 60 * DAY, None, NOW).unwrap();
+            assert_eq!(bounds(&mut p), Some((NOW - WINDOW_SECONDS, NOW)));
+        }
+
+        #[test]
+        fn the_next_call_repeats_until_it_is_answered() {
+            let mut p = pager(0, Some(2 * WINDOW_SECONDS + 5), NOW).unwrap();
+            let first = bounds(&mut p);
+            assert_eq!(bounds(&mut p), first);
+            assert_eq!(p.take(Vec::new()).unwrap(), Vec::<StatementItem>::new());
+            assert_ne!(bounds(&mut p), first);
+        }
+
+        #[test]
+        fn windows_go_newest_first_to_the_start() {
+            let mut p = pager(0, Some(2 * WINDOW_SECONDS + 5), NOW).unwrap();
+            let mut calls = Vec::new();
+            while let Some(call) = bounds(&mut p) {
+                calls.push(call);
+                p.take(Vec::new()).unwrap();
+            }
+            assert_eq!(
+                calls,
+                [
+                    (WINDOW_SECONDS + 5, 2 * WINDOW_SECONDS + 5),
+                    (4, WINDOW_SECONDS + 4),
+                    (0, 3),
+                ]
+            );
+            assert!(p.next_call().is_none());
+        }
+
+        #[test]
+        fn a_lone_second_is_asked_with_the_second_before() {
+            let mut p = pager(100, Some(100), NOW).unwrap();
+            assert_eq!(bounds(&mut p), Some((99, 100)));
+        }
+
+        #[test]
+        fn the_machine_gives_the_rows_of_the_stream() {
+            for oldest_first in [false, true] {
+                let bank = Bank::new(many_rows(), oldest_first);
+                let (rows, error) = drive(
+                    pager(1_000_000, Some(1_000_399), NOW).unwrap(),
+                    &bank,
+                    false,
+                );
+                assert!(error.is_none(), "{error:?}");
+                let ids: Vec<String> = rows.iter().map(|r| r.id.to_string()).collect();
+                assert_eq!(ids, newest_first_ids(&many_rows()));
+            }
+        }
+
+        #[test]
+        fn rows_fed_one_at_a_time_come_in_the_answers_order() {
+            for oldest_first in [false, true] {
+                let bank = Bank::new(many_rows(), oldest_first);
+                let (rows, error) =
+                    drive(pager(1_000_000, Some(1_000_399), NOW).unwrap(), &bank, true);
+                assert!(error.is_none(), "{error:?}");
+                let mut ids: Vec<String> = rows.iter().map(|r| r.id.to_string()).collect();
+                let unique: HashSet<&String> = ids.iter().collect();
+                assert_eq!(unique.len(), ids.len(), "duplicates");
+                ids.sort();
+                let mut want = newest_first_ids(&many_rows());
+                want.sort();
+                assert_eq!(ids, want);
+            }
+        }
+
+        #[test]
+        fn a_crowded_second_ends_the_walk_with_page_overflow() {
+            let mut rows: Vec<_> = (0..600).map(|i| row(&format!("s{i}"), 500)).collect();
+            rows.push(row("newer", 501));
+            let bank = Bank::new(rows, false);
+            let mut p = pager(400, Some(600), NOW).unwrap();
+            let mut got = 0;
+            let error = loop {
+                let Some((from, to)) = bounds(&mut p) else {
+                    break None;
+                };
+                let answer = futures_util::FutureExt::now_or_never(bank.fetch()(from, to))
+                    .unwrap()
+                    .unwrap();
+                match p.take(answer) {
+                    Ok(rows) => got += rows.len(),
+                    Err(e) => break Some(e),
+                }
+            };
+            assert_eq!(got, 501);
+            assert!(matches!(error, Some(Error::PageOverflow(_))), "{error:?}");
+            assert!(
+                p.next_call().is_none(),
+                "the walk is over after the overflow"
+            );
+        }
+
+        #[test]
+        fn rows_without_a_call_are_ignored() {
+            let mut p = pager(100, Some(200), NOW).unwrap();
+            assert!(!p.row(&row("x", 150)));
+            assert!(p.end_answer().is_ok());
+            assert!(p.take(vec![row("x", 150)]).unwrap().is_empty());
+            assert_eq!(bounds(&mut p), Some((100, 200)));
+        }
+    }
+
     mod properties {
         use std::collections::BTreeMap;
 
@@ -711,28 +958,7 @@ mod tests {
                 calls.push((f, t));
                 assert!(calls.len() < 10_000, "runaway");
                 drop(calls);
-                let mut answer: Vec<StatementItem> = rows
-                    .iter()
-                    .filter(|r| (f..=t).contains(&r.time.as_second()))
-                    .cloned()
-                    .collect();
-                // Newest first, ties by id, cut to a page: the bank keeps the newest.
-                answer.sort_by(|a, b| (b.time, b.id.as_str()).cmp(&(a.time, a.id.as_str())));
-                answer.truncate(PAGE_ROWS);
-                if oldest_first {
-                    answer.reverse();
-                }
-                if let Some(mut seed) = shuffle_seed {
-                    // A fixed pseudo-random shuffle, so a failing case repeats.
-                    for i in (1..answer.len()).rev() {
-                        seed = seed
-                            .wrapping_mul(6_364_136_223_846_793_005)
-                            .wrapping_add(1_442_695_040_888_963_407);
-                        let j = usize::try_from(seed >> 33).unwrap() % (i + 1);
-                        answer.swap(i, j);
-                    }
-                }
-                std::future::ready(Ok(answer))
+                std::future::ready(Ok(answer(&rows, f, t, oldest_first, shuffle_seed)))
             };
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_time()
@@ -753,6 +979,85 @@ mod tests {
             (yielded, error, calls)
         }
 
+        /// The bank's answer to `f..=t`: newest first, ties by id, cut to a page (the bank
+        /// keeps the newest), then reversed or shuffled as the case says.
+        fn answer(
+            rows: &[StatementItem],
+            f: i64,
+            t: i64,
+            oldest_first: bool,
+            shuffle_seed: Option<u64>,
+        ) -> Vec<StatementItem> {
+            let mut answer: Vec<StatementItem> = rows
+                .iter()
+                .filter(|r| (f..=t).contains(&r.time.as_second()))
+                .cloned()
+                .collect();
+            // Newest first, ties by id, cut to a page: the bank keeps the newest.
+            answer.sort_by(|a, b| (b.time, b.id.as_str()).cmp(&(a.time, a.id.as_str())));
+            answer.truncate(PAGE_ROWS);
+            if oldest_first {
+                answer.reverse();
+            }
+            if let Some(mut seed) = shuffle_seed {
+                // A fixed pseudo-random shuffle, so a failing case repeats.
+                for i in (1..answer.len()).rev() {
+                    seed = seed
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    let j = usize::try_from(seed >> 33).unwrap() % (i + 1);
+                    answer.swap(i, j);
+                }
+            }
+            answer
+        }
+
+        /// [`run`] on the pure machine: whole answers through `take`, or rows one at a
+        /// time.
+        fn run_machine(
+            rows: &[StatementItem],
+            from: i64,
+            to: i64,
+            oldest_first: bool,
+            shuffle_seed: Option<u64>,
+            one_by_one: bool,
+        ) -> (Vec<StatementItem>, Option<Error>, Vec<(i64, i64)>) {
+            let mut pager = StatementPager::new(
+                &AccountId::new("acc"),
+                Timestamp::from_second(from).unwrap(),
+                Some(Timestamp::from_second(to).unwrap()),
+                // Far after the rows, so nothing is cut.
+                Timestamp::from_second(to + 10 * WINDOW_SECONDS).unwrap(),
+            )
+            .unwrap();
+            let (mut yielded, mut calls) = (Vec::new(), Vec::new());
+            while let Some(call) = pager.next_call() {
+                let path = call.request().path().unwrap();
+                let mut parts = path.rsplit('/');
+                let t: i64 = parts.next().unwrap().parse().unwrap();
+                let f: i64 = parts.next().unwrap().parse().unwrap();
+                calls.push((f, t));
+                assert!(calls.len() < 10_000, "runaway");
+                let answer = answer(rows, f, t, oldest_first, shuffle_seed);
+                let taken = if one_by_one {
+                    let mut kept = Vec::new();
+                    for row in answer {
+                        if pager.row(&row) {
+                            kept.push(row);
+                        }
+                    }
+                    pager.end_answer().map(|()| kept)
+                } else {
+                    pager.take(answer)
+                };
+                match taken {
+                    Ok(kept) => yielded.extend(kept),
+                    Err(e) => return (yielded, Some(e), calls),
+                }
+            }
+            (yielded, None, calls)
+        }
+
         fn check(
             rows: &[StatementItem],
             from: i64,
@@ -761,6 +1066,25 @@ mod tests {
             shuffle_seed: Option<u64>,
         ) -> std::result::Result<(), TestCaseError> {
             let (got, error, calls) = run(rows.to_vec(), from, to, oldest_first, shuffle_seed);
+            // The machine, which the stream runs, gives the same rows and calls; fed one row
+            // at a time, the same rows in the answers' order.
+            let ids_of = |rows: &[StatementItem]| -> Vec<String> {
+                rows.iter().map(|r| r.id.to_string()).collect()
+            };
+            let (whole, whole_error, whole_calls) =
+                run_machine(rows, from, to, oldest_first, shuffle_seed, false);
+            prop_assert_eq!(ids_of(&whole), ids_of(&got));
+            prop_assert_eq!(&whole_calls, &calls);
+            prop_assert_eq!(whole_error.is_some(), error.is_some());
+            let (single, single_error, single_calls) =
+                run_machine(rows, from, to, oldest_first, shuffle_seed, true);
+            let mut single_ids = ids_of(&single);
+            let mut got_ids = ids_of(&got);
+            single_ids.sort();
+            got_ids.sort();
+            prop_assert_eq!(single_ids, got_ids);
+            prop_assert_eq!(&single_calls, &calls);
+            prop_assert_eq!(single_error.is_some(), error.is_some());
             let in_range = |r: &&StatementItem| (from..=to).contains(&r.time.as_second());
             let mut per_second: BTreeMap<i64, usize> = BTreeMap::new();
             for r in rows.iter().filter(in_range) {
