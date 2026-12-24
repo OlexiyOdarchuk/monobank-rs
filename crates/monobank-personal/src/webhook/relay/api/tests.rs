@@ -4907,3 +4907,125 @@ async fn the_byte_cap_drops_the_oldest_and_the_gap_shows_it() {
     let done = pull(&relay, &key, &format!("after={epoch}.3")).await;
     assert_eq!((done.status, done.cursor()), (204, format!("{epoch}.3")));
 }
+
+// ---------------------------------------------------------------- unknown field names
+//
+// go-monobank-sdk PR #421 (TestUnknownFieldNameIsQuotedAsJSON): the text quotes the name
+// as a JSON string (RFC 8259, section 7), cut to 64 characters before escaping, in body
+// errors and filter errors alike. Go's U+2028/U+2029 escape is left out: serde_json
+// writes them raw, which is also valid JSON (#288).
+
+#[tokio::test]
+async fn an_unknown_field_name_is_quoted_as_json_in_every_error() {
+    let api = admin_api();
+    let issued = api.keys.issue(KeyRequest::new("bot").into()).await.unwrap();
+    let id = issued.info.id.as_str().to_owned();
+    let cases: Vec<(&str, String, String)> = vec![
+        ("plain", "Admin".into(), r#""Admin""#.into()),
+        ("empty", String::new(), r#""""#.into()),
+        (
+            "quote and control character",
+            r#"a\"b\u0001"#.into(),
+            r#""a\"b\u0001""#.into(),
+        ),
+        ("backslash", r"a\\b".into(), r#""a\\b""#.into()),
+        (
+            "short escapes",
+            r"\b\f\n\r\t".into(),
+            r#""\b\f\n\r\t""#.into(),
+        ),
+        (
+            "last control character",
+            r"\u001F".into(),
+            r#""\u001f""#.into(),
+        ),
+        (
+            "not escaped by HTML rules",
+            "<a>&'/".into(),
+            r#""<a>&'/""#.into(),
+        ),
+        (
+            "DEL and a zero width space",
+            "\u{7f}\u{200b}".into(),
+            "\"\u{7f}\u{200b}\"".into(),
+        ),
+        ("a backtick", "a`b".into(), "\"a`b\"".into()),
+        ("Cyrillic and emoji", "жук 🐞".into(), "\"жук 🐞\"".into()),
+        (
+            "64 letters",
+            "ж".repeat(64),
+            format!("\"{}\"", "ж".repeat(64)),
+        ),
+        (
+            "65 characters",
+            format!("{}x", "ж".repeat(64)),
+            format!("\"{}\"", "ж".repeat(64)),
+        ),
+        (
+            "cut before escaping",
+            r"\u0001".repeat(65),
+            format!("\"{}\"", r"\u0001".repeat(64)),
+        ),
+    ];
+    for (test, name, want) in cases {
+        let member = format!(r#"{{"{name}":1}}"#);
+        let key_path = format!("/relay/v1/keys/{id}");
+        let requests = [
+            (
+                Method::POST,
+                "/relay/v1/keys",
+                member.clone(),
+                "BAD_REQUEST",
+            ),
+            (
+                Method::PATCH,
+                key_path.as_str(),
+                member.clone(),
+                "BAD_REQUEST",
+            ),
+            (
+                Method::POST,
+                "/relay/v1/keys",
+                format!(r#"{{"scope":{member}}}"#),
+                "BAD_FILTER",
+            ),
+            (
+                Method::POST,
+                "/personal/webhook",
+                member.clone(),
+                "BAD_REQUEST",
+            ),
+            (
+                Method::POST,
+                "/relay/v1/targets",
+                member.clone(),
+                "BAD_REQUEST",
+            ),
+            (
+                Method::POST,
+                "/relay/v1/targets",
+                format!(r#"{{"filter":{member}}}"#),
+                "BAD_FILTER",
+            ),
+        ];
+        for (method, path, body, error_code) in requests {
+            let answer = call(&api, method.clone(), path, ADMIN, &body).await;
+            assert_eq!(
+                (answer.status, code(&answer)),
+                (400, error_code),
+                "{test}: {method} {path}"
+            );
+            assert_eq!(
+                answer.body["errText"],
+                format!("unknown field {want}"),
+                "{test}: {method} {path} {error_code}"
+            );
+        }
+        let filter = Filter::from_json(member.as_bytes()).unwrap_err();
+        assert_eq!(
+            filter.to_string(),
+            format!("unknown field {want}"),
+            "{test}: Filter::from_json"
+        );
+    }
+}

@@ -408,6 +408,8 @@ impl Filter {
     ///
     /// let unknown = Filter::from_json(br#"{"unknown_key": "credit"}"#).unwrap_err();
     /// assert_eq!(unknown.code(), "BAD_FILTER");
+    /// // The name cut to 64 characters, then escaped as a JSON string.
+    /// assert_eq!(unknown.to_string(), r#"unknown field "unknown_key""#);
     /// # Ok::<(), monobank_personal::webhook::relay::FilterError>(())
     /// ```
     ///
@@ -736,10 +738,8 @@ impl FilterError {
     }
 
     fn unknown(name: &str) -> Self {
-        // The name is the sender's own text: keep it short in the message.
-        let name: String = name.chars().take(64).collect();
         Self {
-            message: Cow::Owned(format!("the filter has an unknown field `{name}`")),
+            message: Cow::Owned(unknown_field_text(name)),
         }
     }
 
@@ -748,6 +748,17 @@ impl FilterError {
     pub fn code(&self) -> &'static str {
         Self::CODE
     }
+}
+
+/// The text of an unknown field, the same in filter and body errors and in
+/// go-monobank-sdk (#421): `unknown field "<name>"`, the name cut to 64 characters, then
+/// escaped as a JSON string, so a quote, a backtick or a control character cannot make
+/// the text ambiguous. The name is the sender's own text: kept short.
+pub(crate) fn unknown_field_text(name: &str) -> String {
+    let cut: String = name.chars().take(64).collect();
+    // A `String` always serializes; the fallback is never used.
+    let quoted = serde_json::to_string(&cut).unwrap_or_else(|_| "\"\"".to_owned());
+    format!("unknown field {quoted}")
 }
 
 impl fmt::Display for FilterError {
