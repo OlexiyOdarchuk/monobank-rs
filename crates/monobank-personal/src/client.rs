@@ -80,7 +80,12 @@ impl Client {
     /// # fn run() -> monobank_personal::Result<()> {
     /// let client = Client::builder("token")
     ///     // With `per_key`, one statement call per minute for each account; the
-    ///     // calls without a key (client info, webhook) share one more minute.
+    ///     // calls without a key (client info, webhook) share one more minute. Each
+    ///     // payment route (create, status, cancel) is a key too, so it also gets one
+    ///     // call a minute, although the spec states no rate for payments: to poll a
+    ///     // payment's status more often, poll from a client with a shorter interval
+    ///     // or no limiter, or use a `RateLimiter` of your own that spaces that route
+    ///     // less.
     ///     // `IntervalLimiter::new` keeps one minute for every call of the client.
     ///     .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
     ///     .build()?;
@@ -159,7 +164,7 @@ impl Client {
     ///
     /// Enable payments for the token at <https://api.monobank.ua/>. The bank chooses
     /// the source card. Confirmation expires after three minutes. The spec lists
-    /// HTTP 429 without a rate. No limiter key.
+    /// HTTP 429 without a rate.
     ///
     /// The call is never repeated automatically. After a timeout, a 5xx or an answer
     /// that cannot be decoded, the payment may exist. Repeating it with the same
@@ -172,6 +177,11 @@ impl Client {
     /// hands it over as [`WebhookEvent::Unparsed`](crate::webhook::WebhookEvent::Unparsed)
     /// (or answers 401 if it comes unsigned). How the bank signs these callbacks is
     /// unknown until a live check, so give a callback URL of its own.
+    ///
+    /// The limiter key is the route, `/personal/payment/create`: with
+    /// [`IntervalLimiter::per_key`](crate::IntervalLimiter::per_key) a payment never
+    /// waits behind [`client_info`](Self::client_info), the webhook or a statement. The
+    /// spec states no rate for the payment calls; the interval is the limiter's.
     ///
     /// # Errors
     ///
@@ -209,7 +219,9 @@ impl Client {
     /// ```
     #[doc(alias = "/personal/payment/create")]
     pub async fn create_payment(&self, payment: &PaymentRequest) -> Result<CreatedPayment> {
-        let request = create_payment_request(payment)?;
+        // Its own key, the route: account and jar ids (the statement keys) have no
+        // slash, so they never meet a route.
+        let request = create_payment_request(payment)?.limiter_key("/personal/payment/create");
         Ok(self.transport.execute(request, &self.auth).await?.body)
     }
 
@@ -217,8 +229,16 @@ impl Client {
     ///
     /// `POST /personal/payment/status`.
     /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Platezhi-kliyenta/paths/~1personal~1payment~1status/post).
-    /// Retried after a temporary failure: it only reads, although it is a `POST`. No
-    /// limiter key or documented rate.
+    /// Retried after a temporary failure: it only reads, although it is a `POST`. The
+    /// spec states no rate for the payment calls. The limiter key is the route,
+    /// `/personal/payment/status`, so with
+    /// [`IntervalLimiter::per_key`](crate::IntervalLimiter::per_key) polling a payment
+    /// waits neither behind [`client_info`](Self::client_info) nor behind the create.
+    /// It does wait behind the previous poll: `per_key(60 s)` spaces status polls a
+    /// minute apart, which is the limiter's choice, not the bank's. To poll more often
+    /// inside the 3-minute confirmation window, poll from a client with a shorter
+    /// interval or no limiter, or give it a [`RateLimiter`](crate::RateLimiter) of your
+    /// own that spaces this route less (its context has the route and the key).
     ///
     /// # Errors
     ///
@@ -248,7 +268,10 @@ impl Client {
     ///
     /// `POST /personal/payment/cancel`.
     /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Platezhi-kliyenta/paths/~1personal~1payment~1cancel/post).
-    /// No automatic replay once sent. No limiter key or documented rate.
+    /// No automatic replay once sent. The spec states no rate for the payment calls.
+    /// The limiter key is the route, `/personal/payment/cancel`, so with
+    /// [`IntervalLimiter::per_key`](crate::IntervalLimiter::per_key) a cancel waits
+    /// neither behind [`client_info`](Self::client_info) nor behind the create.
     ///
     /// # Errors
     ///
@@ -286,9 +309,11 @@ impl Client {
             payment_id: &'a PaymentId,
         }
 
+        // Its own key, the route (see `create_payment`).
         let request = ApiRequest::post(route)
             .json(&Body { payment_id: id })?
-            .retry(retry);
+            .retry(retry)
+            .limiter_key(route);
         Ok(self.transport.execute(request, &self.auth).await?.body)
     }
 

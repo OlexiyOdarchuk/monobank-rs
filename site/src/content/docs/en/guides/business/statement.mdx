@@ -49,6 +49,12 @@ already gave you. For one page with your own filters there is `Client::statement
 
 - The rows keep the raw `amount` in minor units, and `amount()` gives `Money`. It is `None`
   when the row's currency code is missing or unreadable.
+- Whole seconds, both ends included. `to = None` means the moment the stream is first
+  polled. A `to` more than an hour after that moment is cut to that hour: no operation can
+  be later, and the stream, which reads 31 days per call from the oldest, would otherwise
+  spend calls on empty months. If the computer's clock is behind by more than an hour,
+  newer operations are left out without an error. A `from` more than an hour in the future
+  is `Error::InvalidRequest`, and nothing is sent.
 - An error is the stream's last item; the rows before it are correct.
 - `Error::PageOverflow`: 500 or more operations in one second cannot be told apart by time.
   The stream reads the rest of the period, then ends with this error; `at` names the

@@ -252,9 +252,11 @@ impl Client {
     /// without `/{to}` when the query has no end (the bank then reads up to now).
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/statement-operations/operation/get-statement).
     ///
-    /// A `from` equal to `to` is sent as is; go-monobank-sdk saw the bank refuse it
-    /// with 400 (not confirmed here). [`statement_stream`](Self::statement_stream)
-    /// never sends it.
+    /// `to` must be at least one second after `from` once both are cut to whole
+    /// seconds, as they go on the wire. go-monobank-sdk saw the bank
+    /// refuse `from == to` with 400 (not confirmed here), so the SDK refuses it before
+    /// sending, as go-monobank-sdk does. [`statement_stream`](Self::statement_stream)
+    /// never sends it either.
     ///
     /// One call returns at most `limit` operations (the bank's default is 10, the
     /// maximum 500) and says nothing of the ones it left out. For a whole period use
@@ -264,8 +266,8 @@ impl Client {
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `account` is empty,
-    ///   `from` is before 1970, `to` is before `from`, or `limit` is not 1 to 500;
-    ///   nothing was sent.
+    ///   `from` is before 1970, `to` is not after `from` in whole seconds (`to ==
+    ///   from` included), or `limit` is not 1 to 500; nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 for a period or account the bank
     ///   refuses; 403 for a wrong token; 404 for an account that is not the
     ///   company's; 429 when the company's limit is spent.
@@ -303,8 +305,11 @@ impl Client {
             return Err(invalid("the statement must not start before 1970"));
         }
         let to = query.to.map(Timestamp::as_second);
-        if to.is_some_and(|to| to < from) {
-            return Err(invalid("the statement ends before it starts"));
+        // Whole seconds, as on the wire: the bank refuses `from == to` (Go's B8).
+        if to.is_some_and(|to| to <= from) {
+            return Err(invalid(
+                "the statement must end at least a second after it starts",
+            ));
         }
         if query
             .limit
@@ -357,7 +362,11 @@ impl Client {
     ///
     /// `from` and `to` are included, in whole seconds (a fraction is dropped).
     /// `to = None` means the moment the stream is first polled; the call then asks up
-    /// to one second past it, a second in the future. Nothing is fetched until the
+    /// to one second past it, a second in the future. A `to` more than an hour after
+    /// that moment is cut to that hour: no operation can be later, and the walk, oldest
+    /// first, would otherwise spend a call on every 31 days up to it (a `to` ten years
+    /// ahead: about 118 empty calls). If the computer's clock is behind by more than an
+    /// hour, newer operations are left out without an error. Nothing is fetched until the
     /// stream is polled, at most one answer is held, and dropping the stream stops it.
     /// There is no pacing of its own: the calls go through the client's rate limiter.
     ///
@@ -370,9 +379,9 @@ impl Client {
     /// An error is the stream's last item; the operations before it are correct.
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `to` is before
-    ///   `from`, or `to = None` and `from` is in the future, or `from` is before 1970,
-    ///   or `to` is the last second a [`Timestamp`] holds, or `account` is empty;
-    ///   nothing was sent.
+    ///   `from`, or `from` is more than an hour in the future (in the future with
+    ///   `to = None`), or `from` is before 1970, or `account` is empty; nothing was
+    ///   sent.
     /// - [`Error::PageOverflow`](crate::Error::PageOverflow): 500 or more operations
     ///   share one second, so some of them may be missing.
     ///   [`at`](crate::PageOverflow::at) is the first such second the stream met; a

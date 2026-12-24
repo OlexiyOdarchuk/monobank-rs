@@ -53,11 +53,25 @@ async fn live_statement_and_its_bounds() {
     let Some(row) = rows.first() else {
         return;
     };
-    let one_second = StatementQuery::since(row.time).to(row.time).limit(500);
-    let same_second = client.statement(iban, &one_second).await.unwrap();
+    // `from == to` is refused before sending (the bank answers 400, go-monobank-sdk's
+    // B8), so each bound is asked with a second next to it: the row at `{from}`, then
+    // the row at `{to}`, tells whether the bank includes that bound.
+    let second = SignedDuration::from_secs(1);
+    let at_from = StatementQuery::since(row.time)
+        .to(row.time + second)
+        .limit(500);
+    let rows_from = client.statement(iban, &at_from).await.unwrap();
     assert!(
-        same_second.iter().any(|r| r.id == row.id),
-        "a period of one second does not include its own operation"
+        rows_from.iter().any(|r| r.id == row.id),
+        "the bank leaves out an operation at {{from}}"
+    );
+    let at_to = StatementQuery::since(row.time - second)
+        .to(row.time)
+        .limit(500);
+    let rows_to = client.statement(iban, &at_to).await.unwrap();
+    assert!(
+        rows_to.iter().any(|r| r.id == row.id),
+        "the bank leaves out an operation at {{to}}"
     );
     let found = client
         .statement_payment(&row.id.clone().into())

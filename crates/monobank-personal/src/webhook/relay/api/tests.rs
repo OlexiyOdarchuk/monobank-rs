@@ -849,7 +849,10 @@ async fn info_needs_no_credential() {
     let api = admin_api();
     let answer = call(&api, Method::GET, "/relay/v1/info", "", "").await;
     assert_eq!(answer.status, 200);
-    assert_eq!(answer.body, json!({"protocol": "relay/1"}));
+    assert_eq!(
+        answer.body,
+        json!({"protocol": "relay/1", "features": ["pull"]})
+    );
     assert_eq!(answer.headers["content-type"], "application/json");
 }
 
@@ -1410,6 +1413,10 @@ fn build_refuses_bad_options() {
         "behind a proxy"
     );
     assert!(build(RelayApi::new(INGRESS).max_keys(0)).is_err());
+    assert!(build(RelayApi::new(INGRESS).max_targets(0)).is_err());
+    assert!(build(RelayApi::new(INGRESS).failure_ttl(Duration::ZERO)).is_err());
+    assert!(build(RelayApi::new(INGRESS).max_pull_bytes(0)).is_err());
+    assert!(build(RelayApi::new(INGRESS).max_pull_bytes(1)).is_ok());
     assert!(build(RelayApi::new(INGRESS).trusted_proxies(["proxy"])).is_err());
     assert!(build(RelayApi::new(INGRESS).trusted_proxies(["::ffff:10.0.0.0/104"])).is_ok());
     let mapped = RelayApi::new(INGRESS)
@@ -4557,4 +4564,346 @@ async fn a_host_the_client_cannot_use_fails_the_check() {
     let answer = call(&api, Method::POST, "/relay/v1/targets", ADMIN, body).await;
     assert_eq!((answer.status, code(&answer)), (422, "TARGET_CHECK_FAILED"));
     assert_eq!(gets.load(Ordering::SeqCst), 0);
+}
+
+// ---------------------------------------------------------------- pulling events
+//
+// The wire of plans/webhook-relay.md ("Pulling events"), agreed with go-monobank-sdk on
+// 2026-12-24.
+
+const NEXT: &str = "/relay/v1/events/next";
+
+struct Pulled {
+    status: u16,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Pulled {
+    fn cursor(&self) -> String {
+        self.headers["x-mono-relay-cursor"]
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn code(&self) -> String {
+        serde_json::from_slice::<Value>(&self.body).unwrap()["errCode"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+}
+
+async fn pull(relay: &Relay, credential: &str, query: &str) -> Pulled {
+    let path = if query.is_empty() {
+        NEXT.to_owned()
+    } else {
+        format!("{NEXT}?{query}")
+    };
+    let response = relay
+        .serve(Method::GET, &path, &token(credential), b"", None)
+        .await;
+    assert_eq!(response.headers()["x-mono-relay"], "1");
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    Pulled {
+        status: response.status().as_u16(),
+        headers: response.headers().clone(),
+        body: response.body().to_vec(),
+    }
+}
+
+async fn bank_sends(relay: &Relay, account: &str, id: &str) -> String {
+    let body = statement(account, id, 100);
+    let mut headers = signed();
+    headers.insert("x-key-id", HeaderValue::from_static("bank-key-id"));
+    relay
+        .relay(
+            &headers,
+            body.as_bytes(),
+            None,
+            Duration::from_secs(30),
+            Instant::now(),
+        )
+        .await
+        .unwrap();
+    body
+}
+
+#[tokio::test]
+async fn info_names_the_pull_feature() {
+    let api = admin_api();
+    let answer = call(&api, Method::GET, "/relay/v1/info", "", "").await;
+    assert_eq!(
+        answer.body,
+        json!({"protocol": "relay/1", "features": ["pull"]})
+    );
+}
+
+#[tokio::test]
+async fn only_a_relay_key_pulls_with_a_valid_query() {
+    let api = admin_api();
+    let key = issue_for_target(&api, 1).await;
+    let relay = relay_with(api);
+    let answer = pull(&relay, ADMIN, "").await;
+    assert_eq!((answer.status, answer.code()), (403, "FORBIDDEN".into()));
+    assert_eq!(pull(&relay, "", "").await.status, 401);
+    let post = relay
+        .serve(Method::POST, NEXT, &token(&key), b"", None)
+        .await;
+    assert_eq!(post.status(), 405);
+    assert_eq!(post.headers()["allow"], "GET");
+    for query in [
+        "after=x",
+        "after=aaaaaaaaaaaaaaaa.01",
+        "after=aaaaaaaaaaaaaaaa.1&after=aaaaaaaaaaaaaaaa.1",
+        "wait=26",
+        "wait=-1",
+        "wait=+1",
+        "wait=1.5",
+        "wait=",
+        "wait=0&wait=0",
+        "after=aaaaaaaaaaaaaaaa.%",
+    ] {
+        let answer = pull(&relay, &key, query).await;
+        assert_eq!(
+            (answer.status, answer.code()),
+            (400, "BAD_REQUEST".into()),
+            "{query}"
+        );
+    }
+    let answer = pull(&relay, &key, "other=1&wait=0").await;
+    assert_eq!(answer.status, 204, "other parameters are ignored");
+}
+
+#[tokio::test]
+async fn events_come_one_at_a_time_byte_exact_until_the_cursor_moves_on() {
+    let api = admin_api();
+    let key = issue_for_target(&api, 1).await;
+    let relay = relay_with(api);
+    let first = pull(&relay, &key, "").await;
+    assert_eq!(first.status, 204);
+    assert!(first.body.is_empty());
+    let start = first.cursor();
+    let (epoch, seq) = start.split_once('.').unwrap();
+    assert_eq!((epoch.len(), seq), (16, "0"));
+    let one = bank_sends(&relay, "jar", "1").await;
+    bank_sends(&relay, "other", "out-of-scope").await;
+    let two = bank_sends(&relay, "jar", "2").await;
+    let answer = pull(&relay, &key, &format!("after={start}")).await;
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.body, one.as_bytes(), "the bank's bytes");
+    assert_eq!(answer.headers["x-sign"], "c2lnbg==");
+    assert_eq!(answer.headers["x-key-id"], "bank-key-id");
+    assert_eq!(answer.headers["content-type"], "application/json");
+    assert!(answer.headers.get("x-mono-relay-hops").is_none());
+    assert_eq!(answer.cursor(), format!("{epoch}.1"));
+    // At least once: not acknowledged yet.
+    assert_eq!(
+        pull(&relay, &key, &format!("after={start}")).await.body,
+        one.as_bytes()
+    );
+    let answer = pull(&relay, &key, &format!("after={epoch}.1")).await;
+    assert_eq!(
+        (answer.body.as_slice(), answer.cursor()),
+        (two.as_bytes(), format!("{epoch}.2"))
+    );
+    let done = pull(&relay, &key, &format!("after={epoch}.2")).await;
+    assert_eq!((done.status, done.cursor()), (204, format!("{epoch}.2")));
+    let ahead = pull(&relay, &key, &format!("after={epoch}.3")).await;
+    assert_eq!((ahead.status, ahead.code()), (400, "BAD_REQUEST".into()));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&ahead.body).unwrap()["errText"],
+        "the cursor is ahead of the relay"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_poll_answers_the_next_event_or_204_when_the_wait_ends() {
+    let api = admin_api();
+    let key = issue_for_target(&api, 1).await;
+    let relay = Arc::new(relay_with(api));
+    let start = pull(&relay, &key, "").await.cursor();
+    let waiting = {
+        let (relay, key, start) = (Arc::clone(&relay), key.clone(), start.clone());
+        tokio::spawn(async move { pull(&relay, &key, &format!("after={start}&wait=25")).await })
+    };
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let busy = pull(&relay, &key, "").await;
+    assert_eq!((busy.status, busy.code()), (409, "PULL_IN_PROGRESS".into()));
+    assert_eq!(busy.headers["retry-after"], "1");
+    let one = bank_sends(&relay, "jar", "1").await;
+    let answer = waiting.await.unwrap();
+    assert_eq!(
+        (answer.status, answer.body.as_slice()),
+        (200, one.as_bytes())
+    );
+
+    let cursor = answer.cursor();
+    let started = Instant::now();
+    let answer = pull(&relay, &key, &format!("after={cursor}&wait=25")).await;
+    assert_eq!(answer.status, 204);
+    assert_eq!(answer.cursor(), cursor);
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_secs(25),
+        "exactly the wait"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_pull_ends_with_403_on_revocation_and_503_on_shutdown() {
+    let api = admin_api();
+    let key = issue_for_target(&api, 1).await;
+    let id = KeyId::parse(&key[4..14]).unwrap();
+    let keys = Arc::clone(&api.keys);
+    let relay = Arc::new(relay_with(api));
+    // Each pull is timed in its own task. On the paused clock a pull that missed its
+    // wake-up would still end, at 25 s, so each must end at 1 s.
+    let spawn_pull = |key: &str| {
+        let (relay, key) = (Arc::clone(&relay), key.to_owned());
+        tokio::spawn(async move {
+            let started = Instant::now();
+            let answer = pull(&relay, &key, "wait=25").await;
+            (answer, started.elapsed())
+        })
+    };
+    let waiting = spawn_pull(&key);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    keys.revoke(id).await.unwrap();
+    let (answer, waited) = waiting.await.unwrap();
+    assert_eq!((answer.status, answer.code()), (403, "FORBIDDEN".into()));
+    assert_eq!(waited, Duration::from_secs(1), "woken by the revocation");
+
+    let other = relay
+        .issue_key(KeyRequest::new("device"))
+        .await
+        .unwrap()
+        .key
+        .expose_secret()
+        .to_owned();
+    let waiting = spawn_pull(&other);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    relay.shutdown(Duration::from_secs(1)).await;
+    let (answer, waited) = waiting.await.unwrap();
+    assert_eq!(
+        (answer.status, answer.code()),
+        (503, "SHUTTING_DOWN".into())
+    );
+    assert_eq!(waited, Duration::from_secs(1), "woken by the shutdown");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pull_whose_client_goes_away_frees_the_keys_place() {
+    let api = admin_api();
+    let key = issue_for_target(&api, 1).await;
+    let relay = relay_with(api);
+    let mut first = Box::pin(pull(&relay, &key, "wait=25"));
+    let waiting =
+        std::future::poll_fn(|cx| std::task::Poll::Ready(first.as_mut().poll(cx).is_pending()))
+            .await;
+    assert!(waiting);
+    assert_eq!(pull(&relay, &key, "").await.status, 409);
+    drop(first);
+    assert_eq!(pull(&relay, &key, "").await.status, 204);
+}
+
+fn err_text(pulled: &Pulled) -> String {
+    serde_json::from_slice::<Value>(&pulled.body).unwrap()["errText"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_that_expires_during_a_wait_gets_403_when_the_wait_ends() {
+    let clock = TestClock::new();
+    let api = api_with(
+        RelayApi::new(INGRESS).admin_secret(ADMIN.into()),
+        None,
+        &clock,
+    );
+    let request = KeyRequest::new("device")
+        .scope(Filter::default().accounts(["jar"]))
+        .expires_at(jiff::Timestamp::from_second(clock.get() + 10).unwrap());
+    let key = api.keys.issue(request.into()).await.unwrap();
+    let key = key.key.expose_secret().to_owned();
+    let relay = Arc::new(relay_with(api));
+    let started = Instant::now();
+    let waiting = {
+        let (relay, key) = (Arc::clone(&relay), key.clone());
+        tokio::spawn(async move { pull(&relay, &key, "wait=20").await })
+    };
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    clock.advance(60);
+    let answer = waiting.await.unwrap();
+    assert_eq!((answer.status, answer.code()), (403, "FORBIDDEN".into()));
+    assert_eq!(err_text(&answer), "the credential is not accepted");
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_secs(20),
+        "noticed at the wait's end"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_explicit_wait_of_0_answers_at_once() {
+    let api = admin_api();
+    let key = issue_for_target(&api, 1).await;
+    let relay = relay_with(api);
+    let started = Instant::now();
+    let answer = pull(&relay, &key, "wait=0").await;
+    assert_eq!(answer.status, 204);
+    assert_eq!(started.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test]
+async fn the_query_errors_over_the_api_have_one_order_and_their_texts() {
+    let api = admin_api();
+    let key = issue_for_target(&api, 1).await;
+    let relay = relay_with(api);
+    for (query, want) in [
+        ("x=%ff", "the query has a malformed escape"),
+        ("wait=99&after=x&y=%zz", "the query has a malformed escape"),
+        ("y=%zz&after=x&wait=99", "the query has a malformed escape"),
+        ("wait=99&after=x", "the parameter \"after\" is not a cursor"),
+        ("after=x&wait=99", "the parameter \"after\" is not a cursor"),
+        (
+            "after=aaaaaaaaaaaaaaaa.%2B1",
+            "the parameter \"after\" is not a cursor",
+        ),
+        ("wait=99", "the parameter \"wait\" must be 0 to 25"),
+    ] {
+        let answer = pull(&relay, &key, query).await;
+        assert_eq!(
+            (answer.status, answer.code()),
+            (400, "BAD_REQUEST".into()),
+            "{query}"
+        );
+        assert_eq!(err_text(&answer), want, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn the_byte_cap_drops_the_oldest_and_the_gap_shows_it() {
+    let one_body = statement("jar", "1", 100).len();
+    // Room for one body and a half: each new event pushes the one before out.
+    let api = api(RelayApi::new(INGRESS)
+        .admin_secret(ADMIN.into())
+        .max_pull_bytes(one_body * 3 / 2));
+    let key = issue_for_target(&api, 1).await;
+    let relay = relay_with(api);
+    let start = pull(&relay, &key, "").await.cursor();
+    let (epoch, _) = start.split_once('.').unwrap();
+    bank_sends(&relay, "jar", "1").await;
+    bank_sends(&relay, "jar", "2").await;
+    let three = bank_sends(&relay, "jar", "3").await;
+    let answer = pull(&relay, &key, &format!("after={start}")).await;
+    assert_eq!(
+        (answer.status, answer.body.as_slice(), answer.cursor()),
+        (200, three.as_bytes(), format!("{epoch}.3")),
+        "1 and 2 were dropped: the device sees 3 after 0"
+    );
+    let done = pull(&relay, &key, &format!("after={epoch}.3")).await;
+    assert_eq!((done.status, done.cursor()), (204, format!("{epoch}.3")));
 }
