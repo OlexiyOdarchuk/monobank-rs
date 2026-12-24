@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use url::Url;
+use url::{Origin, Url};
 
 /// Stands in for a value with personal data (a name, a tax number) in `Debug`, so
 /// `tracing::debug!(?row)` does not write it to a log.
@@ -14,23 +14,39 @@ impl fmt::Debug for Redacted {
     }
 }
 
+/// A name as its first letter and `***`: enough to tell two apart in a log.
+pub(crate) struct Initial<'a>(pub(crate) &'a str);
+
+impl fmt::Debug for Initial<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(first) = self.0.chars().next() {
+            write!(f, "{first}")?;
+        }
+        f.write_str("***")
+    }
+}
+
 /// `Some(***)` or `None`: shows whether an optional value is there, not what it is.
 pub(crate) fn redact_opt<T>(value: Option<&T>) -> Option<Redacted> {
     value.map(|_| Redacted)
 }
 
 /// A URL as its origin and `/***`: the path or query of a webhook or redirect URL is
-/// often its only secret, and may carry an order number.
+/// often its only secret, and may carry an order number or a phone. A scheme with no
+/// origin of its own (`myshop://`, `mailto:`) shows only the scheme, as `myshop://***`.
 pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match Url::parse(self.0) {
-            Ok(url) if url.has_host() => {
-                write!(f, "{}/***", url.origin().ascii_serialization())
-            }
-            _ if self.0.is_empty() => f.write_str("\"\""),
-            _ => f.write_str("***"),
+            // Only http(s), ws(s) and ftp have a host:port origin; for any other scheme
+            // `origin()` is opaque and would print as `null`.
+            Ok(url) => match url.origin() {
+                origin @ Origin::Tuple(..) => write!(f, "{}/***", origin.ascii_serialization()),
+                Origin::Opaque(_) => write!(f, "{}://***", url.scheme()),
+            },
+            Err(_) if self.0.is_empty() => f.write_str("\"\""),
+            Err(_) => f.write_str("***"),
         }
     }
 }
@@ -61,20 +77,17 @@ impl fmt::Debug for Len {
     }
 }
 
-/// A card number for `Debug`: the first six and the last four digits, as on a receipt
-/// (PCI DSS allows no more), or `***` for a value too short to be a card number.
+/// A card number for `Debug`: its last four digits (`***1111`), as a card mask is
+/// shown elsewhere in the SDK, or `***` for a value too short to be a card number.
 pub(crate) struct PanMask<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for PanMask<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let pan = self.0;
-        let digits = pan.len();
-        // Fewer than 13 characters is no card number; showing 10 of them would show
-        // almost all of it.
-        match (pan.get(..6), pan.get(digits.saturating_sub(4)..)) {
-            (Some(head), Some(tail)) if digits >= 13 && pan.is_ascii() => {
-                write!(f, "\"{head}******{tail}\"")
-            }
+        // Fewer than 13 characters is no card number; its last four would be a third
+        // of it.
+        match pan.get(pan.len().saturating_sub(4)..) {
+            Some(tail) if pan.len() >= 13 && pan.is_ascii() => write!(f, "***{tail}"),
             _ => f.write_str("***"),
         }
     }
@@ -86,10 +99,7 @@ mod tests {
 
     #[test]
     fn pan_mask_keeps_six_and_four() {
-        assert_eq!(
-            format!("{:?}", PanMask("4242424242424242")),
-            "\"424242******4242\""
-        );
+        assert_eq!(format!("{:?}", PanMask("4242424242424242")), "***4242");
         assert_eq!(format!("{:?}", PanMask("123456789012")), "***");
         assert_eq!(format!("{:?}", PanMask("")), "***");
         assert_eq!(format!("{:?}", PanMask("4242424242424€42")), "***");
@@ -106,7 +116,14 @@ mod tests {
             "https://shop.example:8443/***"
         );
         assert_eq!(format!("{:?}", UrlOrigin("not a url")), "***");
-        assert_eq!(format!("{:?}", UrlOrigin("mailto:a@b.example")), "***");
+        assert_eq!(
+            format!("{:?}", UrlOrigin("mailto:a@b.example")),
+            "mailto://***"
+        );
+        assert_eq!(
+            format!("{:?}", UrlOrigin("myshop://pay/order/1042?code=77")),
+            "myshop://***"
+        );
         assert_eq!(format!("{:?}", UrlOrigin("")), "\"\"");
         assert_eq!(format!("{:?}", origin_opt(None)), "None");
         assert_eq!(format!("{:?}", KeysOnly(vec!["phone"])), "{\"phone\": ***}");
@@ -291,5 +308,166 @@ mod tests {
                 assert!(!debug.contains(text), "{text} in {debug}");
             }
         }
+    }
+
+    /// Checks that none of `hidden` is in `{:?}` or `{:#?}` of `value`, and all of
+    /// `shown` are in `{:?}`.
+    fn check<T: fmt::Debug>(value: &T, hidden: &[&str], shown: &[&str]) {
+        let debug = format!("{value:?}");
+        for text in hidden {
+            assert!(!debug.contains(text), "{text} in {debug}");
+            let pretty = format!("{value:#?}");
+            assert!(!pretty.contains(text), "{text} in {pretty}");
+        }
+        for text in shown {
+            assert!(debug.contains(text), "{text} not in {debug}");
+        }
+    }
+
+    /// Fake personal data: a test card number, an IBAN, a phone, a name, an e-mail, a
+    /// tax number.
+    const CARD: &str = "4111111111111111";
+    const BIN: &str = "411111";
+    const IBAN: &str = "UA213223130000026007233566001";
+    const PHONE: &str = "+380671234567";
+    const NAME: &str = "Шевченко Тарас";
+    const EMAIL: &str = "taras@example.com";
+    const EDRPOU: &str = "3456789012";
+
+    #[test]
+    fn card_numbers_show_only_the_last_four() {
+        let card = crate::invoice::CardData::new(CARD, "1230", "123");
+        check(&card, &[CARD, BIN, "1230"], &["***1111"]);
+    }
+
+    #[test]
+    fn goods_names_and_icons_are_hidden() {
+        use crate::common::Decimal;
+        use crate::order::{BasketItem, FiscalItem, MerchantPaymInfo};
+
+        let basket = BasketItem::new(NAME, Decimal::from(1), 4200, "sku-1")
+            .icon("https://cdn.shop.example/u/taras.png");
+        check(
+            &basket,
+            &[NAME, "taras.png"],
+            &["sku-1", "4200", "icon: Some(***)"],
+        );
+        let fiscal = FiscalItem::new(NAME, Decimal::from(1), 4200, "sku-1");
+        check(&fiscal, &[NAME], &["sku-1", "4200"]);
+        let info = MerchantPaymInfo::new()
+            .customer_email(EMAIL)
+            .basket_item(basket);
+        check(&info, &[NAME, EMAIL, PHONE], &["sku-1"]);
+    }
+
+    #[test]
+    fn merchant_name_and_code_are_hidden() {
+        use crate::merchant::MerchantDetails;
+
+        let merchant: MerchantDetails = serde_json::from_str(&format!(
+            r#"{{"merchantId":"m-12","merchantName":"{NAME}","edrpou":"{EDRPOU}"}}"#
+        ))
+        .unwrap();
+        check(&merchant, &[NAME, EDRPOU, "Тарас"], &["m-12", "Ш***"]);
+    }
+
+    #[test]
+    fn tap_to_phone_masked_pan_is_hidden() {
+        use crate::t2p::T2pPayment;
+
+        // `cardMask` is the card's brand, despite its name (see `T2pPayment`).
+        let payment: T2pPayment = serde_json::from_str(
+            r#"{"amount":4200,"ccy":"980","maskedPan":"411111******1111",
+            "cardMask":"Visa","transactionId":"tr-77","rrn":"r-88"}"#,
+        )
+        .unwrap();
+        check(
+            &payment,
+            &[BIN, "******1111"],
+            &["4200", "tr-77", "r-88", "Visa"],
+        );
+    }
+
+    #[test]
+    fn monopay_key_names_are_hidden() {
+        use crate::monopay::{MonopayKey, MonopayKeyImport};
+
+        let import = MonopayKeyImport::new("BASE64KEY").name(NAME);
+        check(&import, &[NAME], &["BASE64KEY", "key_name: Some(***)"]);
+        let key: MonopayKey = serde_json::from_str(&format!(
+            r#"{{"keyId":"k-5","keyValue":"BASE64KEY","keyName":"{NAME}"}}"#
+        ))
+        .unwrap();
+        check(&key, &[NAME], &["k-5", "key_name: Some(***)"]);
+    }
+
+    #[test]
+    fn bank_links_show_only_their_origin() {
+        use crate::invoice::CreatedInvoice;
+        use crate::qr::QrCashDesk;
+        use crate::subscription::CreatedSubscription;
+
+        let invoice: CreatedInvoice = serde_json::from_str(
+            r#"{"invoiceId":"p2_x","pageUrl":"https://pay.mbnk.biz/p2_x?phone=380671234567",
+            "appUrl":"monobank://pay/p2_x?phone=380671234567"}"#,
+        )
+        .unwrap();
+        check(
+            &invoice,
+            &["380671234567", "/pay/"],
+            &["p2_x", "https://pay.mbnk.biz/***", "monobank://***"],
+        );
+        let desk: QrCashDesk = serde_json::from_str(
+            r#"{"qrId":"q-1","shortQrId":"s-1","amountType":"merchant",
+            "pageUrl":"https://pay.mbnk.biz/q-1?n=380671234567"}"#,
+        )
+        .unwrap();
+        check(
+            &desk,
+            &["380671234567"],
+            &["q-1", "https://pay.mbnk.biz/***"],
+        );
+        let subscription: CreatedSubscription = serde_json::from_str(
+            r#"{"subscriptionId":"sub-1","pageUrl":"https://pay.mbnk.biz/sub-1?n=380671234567"}"#,
+        )
+        .unwrap();
+        check(
+            &subscription,
+            &["380671234567"],
+            &["sub-1", "https://pay.mbnk.biz/***"],
+        );
+    }
+
+    #[test]
+    fn redirect_links_of_any_scheme_show_only_the_scheme_or_origin() {
+        use monobank_types::{Currency, Money};
+
+        use crate::invoice::InvoiceRequest;
+
+        let invoice = InvoiceRequest::new(Money::new(42_00, Currency::UAH))
+            .redirect_url("myshop://paid/1042?phone=380671234567")
+            .webhook_url("https://user:pw@shop.example:8443/hook/s3cret?iban=UA21");
+        check(
+            &invoice,
+            &["380671234567", "s3cret", "user:pw", "UA21", "/paid"],
+            &["myshop://***", "https://shop.example:8443/***", "4200"],
+        );
+    }
+
+    #[test]
+    fn receivers_and_submerchants_hide_codes_names_and_ibans() {
+        use crate::merchant::Submerchant;
+        use crate::split::SplitReceiverDetails;
+
+        let receiver: SplitReceiverDetails = serde_json::from_str(&format!(
+            r#"{{"id":"sr-1","edrpou":"{EDRPOU}","name":"{NAME}","status":"active","iban":"{IBAN}"}}"#
+        ))
+        .unwrap();
+        check(&receiver, &[EDRPOU, NAME, IBAN], &["sr-1", "Active"]);
+        let submerchant: Submerchant = serde_json::from_str(&format!(
+            r#"{{"code":"sub-9","edrpou":"{EDRPOU}","iban":"{IBAN}","owner":"{NAME}"}}"#
+        ))
+        .unwrap();
+        check(&submerchant, &[EDRPOU, NAME, IBAN], &["sub-9"]);
     }
 }

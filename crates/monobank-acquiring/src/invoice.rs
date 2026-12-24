@@ -24,7 +24,7 @@ use crate::common::{
 use crate::common::EmployeeId;
 use crate::order::{FiscalItem, MerchantPaymInfo};
 use crate::qr::QrId;
-use crate::redact::{Len, PanMask, Redacted, origin_opt, redact_opt};
+use crate::redact::{Len, PanMask, Redacted, UrlOrigin, origin_opt, redact_opt};
 use crate::webhook::BodyDigest;
 
 const CREATE: &str = "/api/merchant/invoice/create";
@@ -314,8 +314,9 @@ impl InvoiceRequest {
     }
 }
 
-/// A new invoice, as [`Client::create_invoice`] returns it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A new invoice, as [`Client::create_invoice`] returns it. `Debug` shows the links as
+/// their origin.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "InvoiceCreateResponse")]
@@ -329,6 +330,16 @@ pub struct CreatedInvoice {
     /// go-monobank-sdk saw `https://mbnk.app/...` links.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_url: Option<String>,
+}
+
+impl std::fmt::Debug for CreatedInvoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreatedInvoice")
+            .field("invoice_id", &self.invoice_id)
+            .field("page_url", &UrlOrigin(&self.page_url))
+            .field("app_url", &origin_opt(self.app_url.as_ref()))
+            .finish()
+    }
 }
 
 monobank_core::string_enum! {
@@ -800,9 +811,9 @@ struct InvoiceIdBody<'a> {
 /// Card data typed in by the buyer, for [`Client::payment_direct`]: number, expiry
 /// (`MMYY`) and CVV.
 ///
-/// Only a merchant with a PCI DSS certificate may handle it. `Debug` shows the first six
-/// and the last four digits of the number and nothing else; there is no `Serialize`: the
-/// data goes only into the request body.
+/// Only a merchant with a PCI DSS certificate may handle it. `Debug` shows the last four
+/// digits of the number and nothing else; there is no `Serialize`: the data goes only
+/// into the request body.
 #[derive(Clone)]
 #[doc(alias = "cardData")]
 pub struct CardData {
@@ -1030,8 +1041,8 @@ monobank_core::string_enum! {
 /// Card data with the results of its authentication, for [`Client::sync_payment`].
 ///
 /// The secret fields (number, expiry, CVV, CAVV, TAVV) are set by [`new`](Self::new)
-/// and the setters below and never shown by `Debug`, which prints only the first six
-/// and last four digits of the number.
+/// and the setters below and never shown by `Debug`, which prints only the last four
+/// digits of the number.
 #[derive(Clone)]
 #[must_use]
 pub struct SyncCardData {
@@ -1959,7 +1970,10 @@ mod tests {
     fn card_data_debug_shows_only_the_mask() {
         let card = CardData::new("4242424242424242", "0642", "123");
         let debug = format!("{card:?}");
-        assert!(debug.contains("424242******4242"), "{debug}");
+        assert!(
+            debug.contains("***4242") && !debug.contains("424242"),
+            "{debug}"
+        );
         assert!(!debug.contains("0642") && !debug.contains("123"), "{debug}");
         let sync = SyncCardData::new("4242424242424242", CardNumberType::Fpan, "0642", "05")
             .cvv("123")
