@@ -10,15 +10,16 @@
 //! Everything else (the order of rows inside an answer) is not relied on. If the bank
 //! ever cut the newest rows instead, rows would be missed without an error.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::Duration;
 
 use futures_util::Stream;
 use jiff::Timestamp;
-use monobank_core::{Error, InvalidRequest, PageOverflow, Result};
+use monobank_core::{Call, Error, InvalidRequest, PageOverflow, Result};
 use tokio::time::Instant;
 
+use crate::calls;
 use crate::client_info::AccountId;
 use crate::statement::{StatementItem, StatementItemId};
 
@@ -95,10 +96,9 @@ where
         fetch,
         from,
         to,
-        range_to: None,
         clock,
+        walk: None,
         pacing,
-        window: None,
         rows: Vec::new().into_iter(),
         last_call: None,
         done: false,
@@ -109,32 +109,21 @@ where
     })
 }
 
+/// The async loop around a [`Walk`]: fetches, paces, yields.
 struct Pager<F> {
     fetch: F,
     from: i64,
     /// The `to` asked for; `None` is "now".
     to: Option<i64>,
-    /// Where the walk starts, resolved at the first poll.
-    range_to: Option<i64>,
     clock: fn() -> i64,
+    /// `None` until the first poll reads the clock.
+    walk: Option<Walk>,
     pacing: Duration,
-    window: Option<Window>,
     /// Rows of the last answer not yielded yet, newest first.
     rows: std::vec::IntoIter<StatementItem>,
     /// When the last call ended, for pacing.
     last_call: Option<Instant>,
     done: bool,
-}
-
-/// One window `[from, to]` and how far down it has been read.
-struct Window {
-    from: i64,
-    /// Rows newer than this are yielded already; `None` once the window is read.
-    upto: Option<i64>,
-    /// Ids yielded at second `boundary`: a full answer is asked again up to and
-    /// including that second, so they come again.
-    boundary: i64,
-    seen: HashSet<StatementItemId>,
 }
 
 impl<F, Fut> Pager<F>
@@ -163,24 +152,206 @@ where
 
     /// Fetches the next answer into `rows`; `false` when the range is read.
     async fn read_more(&mut self) -> Result<bool> {
-        let range_to = match self.range_to {
-            Some(range_to) => range_to,
-            None => {
-                let now = (self.clock)();
-                let latest = now.saturating_add(FUTURE_MARGIN_SECONDS);
-                *self.range_to.insert(self.to.unwrap_or(now).min(latest))
-            }
+        let walk = match &mut self.walk {
+            Some(walk) => walk,
+            None => self
+                .walk
+                .insert(Walk::new(self.from, self.to, (self.clock)())?),
         };
-        if self.window.is_none() && range_to < self.from {
+        let Some((from, to)) = walk.next_call() else {
+            return Ok(false);
+        };
+        if let Some(last) = self.last_call {
+            let left = self.pacing.saturating_sub(last.elapsed());
+            if !left.is_zero() {
+                tokio::time::sleep(left).await;
+            }
+        }
+        let answer = (self.fetch)(from, to).await;
+        self.last_call = Some(Instant::now());
+        let rows = walk.take(answer?)?;
+        self.rows = rows.into_iter();
+        Ok(true)
+    }
+}
+
+/// A statement walk without I/O: which call comes next, and which rows of its answer are
+/// new. Both ends of the range are included, in whole seconds; windows of at most 31
+/// days go from `to` back to `from`, and a full answer (500 rows) is asked again up to
+/// its oldest second, its rows already given dropped by id.
+///
+/// The async [`Client::statement_stream`](crate::Client::statement_stream) runs this
+/// machine; a front-end of your own (a blocking client, a device) runs it the same way:
+///
+/// 1. [`next_call`](Self::next_call) gives the [`Call`] to send, or `None` at the end of
+///    the range.
+/// 2. Its answer goes to [`take`](Self::take), which returns the new rows, newest first;
+///    or, to hold one row at a time, each row of the answer goes to
+///    [`row`](Self::row) (`true`: a new row, in the answer's order) and then
+///    [`end_answer`](Self::end_answer).
+/// 3. Wait 60 s (the bank's limit) and go back to 1.
+///
+/// An error from the bank ends the walk; the rows given before it are correct, so a new
+/// walk can go on from the time of the last row. `next_call` gives the same call until
+/// its answer is taken.
+///
+/// ```
+/// use monobank_personal::{AccountId, Timestamp, calls::StatementPager};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let now = Timestamp::from_second(1_767_225_600)?;
+/// let from = Timestamp::from_second(1_764_633_600)?;
+/// let mut pager = StatementPager::new(&AccountId::default_account(), from, None, now)?;
+/// while let Some(call) = pager.next_call() {
+///     // Send `call.request()` with the token, read the answer with `call.finish(..)`.
+///     # let _ = call;
+///     let answer = Vec::new();
+///     for row in pager.take(answer)? {
+///         println!("{} {}", row.time, row.operation_amount());
+///     }
+/// }
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug)]
+pub struct StatementPager {
+    account: AccountId,
+    walk: Walk,
+}
+
+impl StatementPager {
+    /// A walk over the statement of `account` from `from` to `to`; `to = None` is `now`,
+    /// and a `to` more than an hour after `now` is cut to that hour (the bank refuses a
+    /// window that starts in the future). `now` is the caller's clock.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`] when the range ends before it starts.
+    pub fn new(
+        account: &AccountId,
+        from: Timestamp,
+        to: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Result<Self> {
+        Ok(Self {
+            account: account.clone(),
+            walk: Walk::new(
+                from.as_second(),
+                to.map(Timestamp::as_second),
+                now.as_second(),
+            )?,
+        })
+    }
+
+    /// The next call to send, or `None` when the range is read (or the walk ended with
+    /// an error). The same call until its answer is taken.
+    pub fn next_call(&mut self) -> Option<Call<Vec<StatementItem>>> {
+        let (from, to) = self.walk.next_call()?;
+        Some(calls::statement_window(&self.account, from, to))
+    }
+
+    /// One row of the answer to the last call: `true` if it is new, so give it out.
+    /// Ignored (`false`) when no call is waiting for its answer.
+    pub fn row(&mut self, row: &StatementItem) -> bool {
+        self.walk.row(row)
+    }
+
+    /// The end of the answer whose rows went to [`row`](Self::row).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PageOverflow`]: 500 rows or more share one second, so some rows of it
+    /// may be missing; the walk is over. Rows older than that second can be read by a
+    /// new walk that ends a second before [`at`](crate::PageOverflow::at).
+    pub fn end_answer(&mut self) -> Result<()> {
+        self.walk.end_answer()
+    }
+
+    /// The answer to the last call, whole: its new rows, newest first.
+    ///
+    /// # Errors
+    ///
+    /// As [`end_answer`](Self::end_answer).
+    pub fn take(&mut self, answer: Vec<StatementItem>) -> Result<Vec<StatementItem>> {
+        self.walk.take(answer)
+    }
+}
+
+/// The walk in Unix seconds, without the account: the personal and corporate streams
+/// share it.
+#[derive(Debug)]
+struct Walk {
+    from: i64,
+    /// Where the walk starts: `to`, or now, at most an hour after now.
+    range_to: i64,
+    window: Option<Window>,
+    /// The window's `from` and `upto` of the call asked for and not answered yet.
+    pending: Option<(i64, i64)>,
+    tally: Tally,
+    done: bool,
+}
+
+/// One window `[from, to]` and how far down it has been read.
+#[derive(Debug)]
+struct Window {
+    from: i64,
+    /// Rows newer than this are given out already; `None` once the window is read.
+    upto: Option<i64>,
+    /// Ids given out at second `boundary`: a full answer is asked again up to and
+    /// including that second, so they come again.
+    boundary: i64,
+    seen: BTreeSet<StatementItemId>,
+}
+
+/// What the rows of the current answer showed so far.
+#[derive(Debug, Default)]
+struct Tally {
+    rows: usize,
+    /// The oldest second of any row, and the ids at it: by time, not by position, as the
+    /// order of an answer is not documented.
+    oldest: Option<i64>,
+    at_oldest: Vec<StatementItemId>,
+    /// Rows given out.
+    new: usize,
+}
+
+impl Walk {
+    fn new(from: i64, to: Option<i64>, now: i64) -> Result<Self> {
+        let latest = now.saturating_add(FUTURE_MARGIN_SECONDS);
+        let range_to = to.unwrap_or(now).min(latest);
+        if range_to < from {
             return Err(Error::InvalidRequest(InvalidRequest::new(
                 "the statement range ends before it starts (or starts more than an hour \
                  in the future)",
             )));
         }
-        let Some((from, upto)) = self.next_bounds(range_to) else {
-            return Ok(false);
+        Ok(Self {
+            from,
+            range_to,
+            window: None,
+            pending: None,
+            tally: Tally::default(),
+            done: false,
+        })
+    }
+
+    /// The `{from}` and `{to}` of the next call.
+    fn next_call(&mut self) -> Option<(i64, i64)> {
+        if self.done {
+            return None;
+        }
+        let (from, upto) = match self.pending {
+            Some(pending) => pending,
+            None => {
+                let Some(bounds) = self.next_bounds() else {
+                    self.done = true;
+                    return None;
+                };
+                self.pending = Some(bounds);
+                self.tally = Tally::default();
+                bounds
+            }
         };
-        self.wait_for_pacing().await;
         // The bank refuses `to == from`, so a lone second is asked together with the
         // second before it, not after: the bank cuts the older rows of a full answer,
         // so the extra second is the one that gets cut, never the one asked for.
@@ -189,71 +360,84 @@ where
         } else {
             from
         };
-        let answer = (self.fetch)(ask_from, upto).await;
-        self.last_call = Some(Instant::now());
-        let answer = answer?;
-
-        let Some(window) = self.window.as_mut() else {
-            return Ok(false);
-        };
-        // The oldest row by time, not by position: the order of an answer is not
-        // documented.
-        let oldest = answer
-            .iter()
-            .map(|row| row.time.as_second())
-            .min()
-            .unwrap_or(from);
-        // An answer that reaches below `from` (into the extra second) holds all of
-        // `from..=upto`, however long it is.
-        let full = answer.len() >= PAGE_ROWS && oldest >= from;
-        let at_oldest: Vec<StatementItemId> = if full {
-            answer
-                .iter()
-                .filter(|row| row.time.as_second() == oldest)
-                .map(|row| row.id.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let mut rows: Vec<StatementItem> = answer
-            .into_iter()
-            .filter(|row| {
-                let second = row.time.as_second();
-                (from..=upto).contains(&second) && !window.seen.contains(&row.id)
-            })
-            .collect();
-        rows.sort_by_key(|row| std::cmp::Reverse(row.time));
-
-        if full {
-            if rows.is_empty() {
-                // A full answer with nothing new: all of it is ids seen at the
-                // boundary second, so that second holds a page of rows or more, and no
-                // `to` can split it.
-                let at = Timestamp::from_second(oldest).unwrap_or(Timestamp::UNIX_EPOCH);
-                return Err(Error::from(PageOverflow::new(ROUTE, at, PAGE_ROWS)));
-            }
-            if oldest != window.boundary {
-                window.seen.clear();
-                window.boundary = oldest;
-            }
-            window.seen.extend(at_oldest);
-            window.upto = Some(oldest);
-        } else {
-            window.upto = None;
-        }
-        self.rows = rows.into_iter();
-        Ok(true)
+        Some((ask_from, upto))
     }
 
-    /// The `from` and the inclusive `to` of the next call, moving to the next window
-    /// when the current one is read; `None` at the end of the range.
-    fn next_bounds(&mut self, range_to: i64) -> Option<(i64, i64)> {
+    fn row(&mut self, row: &StatementItem) -> bool {
+        let (Some((from, upto)), Some(window)) = (self.pending, self.window.as_ref()) else {
+            return false;
+        };
+        let second = row.time.as_second();
+        let tally = &mut self.tally;
+        tally.rows += 1;
+        match tally.oldest {
+            Some(oldest) if second > oldest => {}
+            Some(oldest) if second == oldest => tally.at_oldest.push(row.id.clone()),
+            _ => {
+                tally.oldest = Some(second);
+                tally.at_oldest.clear();
+                tally.at_oldest.push(row.id.clone());
+            }
+        }
+        let new = (from..=upto).contains(&second) && !window.seen.contains(&row.id);
+        if new {
+            tally.new += 1;
+        }
+        new
+    }
+
+    fn end_answer(&mut self) -> Result<()> {
+        let (Some((from, _)), Some(window)) = (self.pending, self.window.as_mut()) else {
+            return Ok(());
+        };
+        self.pending = None;
+        let tally = core::mem::take(&mut self.tally);
+        let oldest = tally.oldest.unwrap_or(from);
+        // An answer that reaches below `from` (into the extra second) holds all of
+        // `from..=upto`, however long it is.
+        let full = tally.rows >= PAGE_ROWS && oldest >= from;
+        if !full {
+            window.upto = None;
+            return Ok(());
+        }
+        if tally.new == 0 {
+            // A full answer with nothing new: all of it is ids seen at the boundary
+            // second, so that second holds a page of rows or more, and no `to` can
+            // split it.
+            self.done = true;
+            let at = Timestamp::from_second(oldest).unwrap_or(Timestamp::UNIX_EPOCH);
+            return Err(Error::from(PageOverflow::new(ROUTE, at, PAGE_ROWS)));
+        }
+        if oldest != window.boundary {
+            window.seen.clear();
+            window.boundary = oldest;
+        }
+        window.seen.extend(tally.at_oldest);
+        window.upto = Some(oldest);
+        Ok(())
+    }
+
+    fn take(&mut self, answer: Vec<StatementItem>) -> Result<Vec<StatementItem>> {
+        let mut rows = Vec::new();
+        for row in answer {
+            if self.row(&row) {
+                rows.push(row);
+            }
+        }
+        self.end_answer()?;
+        rows.sort_by_key(|row| core::cmp::Reverse(row.time));
+        Ok(rows)
+    }
+
+    /// The window's `from` and the inclusive `to` of the next call, moving to the next
+    /// window when the current one is read; `None` at the end of the range.
+    fn next_bounds(&mut self) -> Option<(i64, i64)> {
         let next_to = match &self.window {
             Some(window) => match window.upto {
                 Some(upto) => return Some((window.from, upto)),
                 None => window.from.checked_sub(1)?,
             },
-            None => range_to,
+            None => self.range_to,
         };
         if next_to < self.from {
             return None;
@@ -263,75 +447,15 @@ where
             from,
             upto: Some(next_to),
             boundary: next_to,
-            seen: HashSet::new(),
+            seen: BTreeSet::new(),
         });
         Some((from, next_to))
-    }
-
-    async fn wait_for_pacing(&self) {
-        if let Some(last) = self.last_call {
-            let left = self.pacing.saturating_sub(last.elapsed());
-            if !left.is_zero() {
-                tokio::time::sleep(left).await;
-            }
-        }
-    }
-}
-
-/// A statement walk without I/O (stub for the red run).
-#[derive(Debug)]
-pub struct StatementPager {
-    _account: AccountId,
-}
-
-impl StatementPager {
-    /// Stub.
-    ///
-    /// # Errors
-    ///
-    /// Stub.
-    pub fn new(
-        account: &AccountId,
-        _from: Timestamp,
-        _to: Option<Timestamp>,
-        _now: Timestamp,
-    ) -> Result<Self> {
-        Ok(Self {
-            _account: account.clone(),
-        })
-    }
-
-    /// Stub.
-    pub fn next_call(&mut self) -> Option<monobank_core::Call<Vec<StatementItem>>> {
-        None
-    }
-
-    /// Stub.
-    pub fn row(&mut self, _row: &StatementItem) -> bool {
-        false
-    }
-
-    /// Stub.
-    ///
-    /// # Errors
-    ///
-    /// Stub.
-    pub fn end_answer(&mut self) -> Result<()> {
-        Ok(())
-    }
-
-    /// Stub.
-    ///
-    /// # Errors
-    ///
-    /// Stub.
-    pub fn take(&mut self, _answer: Vec<StatementItem>) -> Result<Vec<StatementItem>> {
-        Ok(Vec::new())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::sync::{Arc, Mutex};
 
     use futures_util::StreamExt;
@@ -874,8 +998,18 @@ mod tests {
                     false,
                 );
                 assert!(error.is_none(), "{error:?}");
-                let ids: Vec<String> = rows.iter().map(|r| r.id.to_string()).collect();
-                assert_eq!(ids, newest_first_ids(&many_rows()));
+                // Newest first by time, ties in any order, every row once; the calls
+                // the stream makes (`full_answers_are_re_anchored_...`).
+                assert!(rows.windows(2).all(|w| w[0].time >= w[1].time));
+                let mut ids: Vec<String> = rows.iter().map(|r| r.id.to_string()).collect();
+                ids.sort();
+                let mut want = newest_first_ids(&many_rows());
+                want.sort();
+                assert_eq!(ids, want);
+                let calls = bank.calls();
+                assert_eq!(calls.len(), 3, "{calls:?}");
+                assert_eq!(calls[0], (1_000_000, 1_000_399));
+                assert_eq!(calls[1], (1_000_000, 1_000_000 + (1200 - 500) / 3));
             }
         }
 
