@@ -897,7 +897,7 @@ endpoints! {
     #[doc(alias = "get-salary-contacts")]
     pub fn salary_contacts(&self, page: Page) -> SalaryContactPage {
         page.check()?;
-            ApiRequest::get(CONTACTS)
+        ApiRequest::get(CONTACTS)
             .query("limit", page.limit.to_string())
             .query("offset", page.offset.to_string())
     }
@@ -932,7 +932,7 @@ endpoints! {
             ));
         }
         page.check()?;
-            ApiRequest::get(CONTACTS_SEARCH)
+        ApiRequest::get(CONTACTS_SEARCH)
             .query_opt("query", (!query.is_empty()).then_some(query))
             .query("limit", page.limit.to_string())
             .query("offset", page.offset.to_string())
@@ -1138,7 +1138,7 @@ endpoints! {
                 ));
             }
         }
-            ApiRequest::post(REGISTRIES)
+        ApiRequest::post(REGISTRIES)
             .json(registry)?
             .idempotency_key(key.clone())
     }
@@ -1252,7 +1252,7 @@ endpoints! {
         for recipient in &batch.recipients {
             recipient.check()?;
         }
-            ApiRequest::post(BATCH)
+        ApiRequest::post(BATCH)
             .json(batch)?
             .idempotency_key(key.clone())
     }
@@ -1357,7 +1357,7 @@ endpoints! {
         }
         search.person.check()?;
         // It only reads: a repeat finds the same rows.
-            ApiRequest::post(RECIPIENTS_SEARCH)
+        ApiRequest::post(RECIPIENTS_SEARCH)
             .json(search)?
             .retry(RetryClass::Safe)
     }

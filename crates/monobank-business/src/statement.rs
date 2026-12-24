@@ -4,6 +4,8 @@ use core::fmt;
 
 #[cfg(feature = "tokio")]
 use futures_util::Stream;
+#[cfg(feature = "tokio")]
+use futures_util::future::Either;
 use jiff::Timestamp;
 use monobank_core::serde_helpers::{unix_seconds, unix_seconds_option};
 use monobank_core::{ApiRequest, endpoints};
@@ -346,13 +348,13 @@ endpoints! {
             None => ApiRequest::get(STATEMENT_FROM),
         };
         request
-        .param("account", account.as_str())
-        .param("from", from.to_string())
-        .query_opt(
-            "direction",
-            query.direction.as_ref().map(StatementDirection::as_str),
-        )
-        .query_opt("limit", query.limit.map(|limit| limit.to_string()))
+            .param("account", account.as_str())
+            .param("from", from.to_string())
+            .query_opt(
+                "direction",
+                query.direction.as_ref().map(StatementDirection::as_str),
+            )
+            .query_opt("limit", query.limit.map(|limit| limit.to_string()))
     }
 
     /// One operation of the statement, by the bank's id or by yours: to check that a
@@ -498,9 +500,15 @@ impl Client {
         from: Timestamp,
         to: Option<Timestamp>,
     ) -> impl Stream<Item = monobank_core::Result<StatementItem>> + Send + 'static {
+        // Before the period, as `calls::StatementPager::new` and the blocking client do.
+        if let Err(refused) = require_text(account.as_str(), "the account's IBAN is empty") {
+            return Either::Left(futures_util::stream::once(core::future::ready(Err(
+                refused,
+            ))));
+        }
         let client = self.clone();
         let account = account.clone();
-        pages::statement_rows(
+        Either::Right(pages::statement_rows(
             from.as_second(),
             to.map(Timestamp::as_second),
             usize::from(STATEMENT_PAGE_ROWS),
@@ -508,12 +516,11 @@ impl Client {
                 let client = client.clone();
                 let account = account.clone();
                 async move {
-                    require_text(account.as_str(), "the account's IBAN is empty")?;
                     client
                         .send(crate::calls::statement_window(&account, from, to))
                         .await
                 }
             },
-        )
+        ))
     }
 }

@@ -178,6 +178,9 @@ impl Client {
     /// rows the spec allows per page (500) as the iterator is advanced, while the bank
     /// says there are more; a contact that comes twice is given once.
     ///
+    /// `GET /ext/v1/salary-contacts?limit=500&offset=..`, as often as needed.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/get-salary-contacts).
+    ///
     /// # Errors
     ///
     /// The errors of [`salary_contacts`](Self::salary_contacts), as the last item.
@@ -193,6 +196,10 @@ impl Client {
     /// async client's `search_salary_contacts_stream`. Calls
     /// `GET /ext/v1/salary-contacts/search` page by page, as
     /// [`salary_contacts_stream`](Self::salary_contacts_stream) does.
+    ///
+    /// `GET /ext/v1/salary-contacts/search?query=..&limit=500&offset=..`, as often as
+    /// needed.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/search-salary-contacts).
     ///
     /// # Errors
     ///

@@ -189,7 +189,7 @@ endpoints! {
         if to < from {
             return Err(invalid("the balance period ends before it starts"));
         }
-            ApiRequest::get(BALANCES)
+        ApiRequest::get(BALANCES)
             .param("iban", iban.as_str())
             .query("dateFrom", from.to_string())
             .query("dateTo", to.to_string())

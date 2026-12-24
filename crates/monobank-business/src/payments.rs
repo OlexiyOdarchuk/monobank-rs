@@ -433,7 +433,7 @@ endpoints! {
             )?;
         }
         payment.check_texts()?;
-            ApiRequest::post(PREPARE)
+        ApiRequest::post(PREPARE)
             .json(payment)?
             .idempotency_key(key.clone())
     }

@@ -355,3 +355,248 @@ async fn contact_streams() {
         assert_eq!(sent(&requests[0]), sent(&requests[1]));
     }
 }
+
+/// An error status: the same `Error::Api` from both clients, with the bank's code and
+/// description.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_status_is_the_same_error() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "GET",
+        "/ext/v1/accounts",
+        403,
+        r#"{"errorCode": "FORBIDDEN", "errorDescription": "no access"}"#,
+    )
+    .await;
+    let asynchronous = client.accounts().await;
+    let blocking_client = blocking_on(&server);
+    let blocking = tokio::task::spawn_blocking(move || blocking_client.accounts())
+        .await
+        .unwrap();
+    let Err(monobank_business::Error::Api(api)) = &asynchronous else {
+        panic!("{asynchronous:?}");
+    };
+    assert_eq!(api.status(), 403);
+    assert_eq!(format!("{asynchronous:?}"), format!("{blocking:?}"));
+    let requests = server.received_requests().await.unwrap();
+    let [first, second] = requests.as_slice() else {
+        panic!("requests: {}", requests.len());
+    };
+    assert_eq!(sent(first), sent(second));
+}
+
+/// A fake bank for the statement walk: `rows` seconds after `START`, newest first,
+/// answering what lies in `[from, to]` up to the page of 500; `fail_after` calls, it
+/// answers 500.
+struct StatementBank {
+    rows: Vec<i64>,
+    calls: std::sync::atomic::AtomicUsize,
+    fail_after: Option<usize>,
+}
+
+const START: i64 = 1_719_000_000;
+
+impl wiremock::Respond for StatementBank {
+    fn respond(&self, request: &Request) -> wiremock::ResponseTemplate {
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.fail_after.is_some_and(|n| call >= n) {
+            return wiremock::ResponseTemplate::new(500).set_body_string(
+                r#"{"errorCode": "INTERNAL_ERROR", "errorDescription": "try later"}"#,
+            );
+        }
+        let segments: Vec<&str> = request.url.path().split('/').collect();
+        let from: i64 = segments.get(5).unwrap().parse().unwrap();
+        let to: i64 = segments.get(6).unwrap().parse().unwrap();
+        let rows: Vec<String> = self
+            .rows
+            .iter()
+            .rev()
+            .filter(|&&time| from <= time && time <= to)
+            .take(500)
+            .map(|time| {
+                format!(
+                    r#"{{"id": "row-{time}", "time": {time}, "amount": -100, "currencyCode": "980", "status": "DONE"}}"#
+                )
+            })
+            .collect();
+        wiremock::ResponseTemplate::new(200)
+            .set_body_raw(format!("[{}]", rows.join(",")), "application/json")
+    }
+}
+
+/// Every item of a walk, the error included, from the async stream; and whether it
+/// ended (`None`) right after an error.
+async fn stream_items<T: std::fmt::Debug>(
+    stream: impl futures_util::Stream<Item = monobank_business::Result<T>>,
+) -> Vec<String> {
+    use futures_util::StreamExt;
+    let mut stream = std::pin::pin!(stream);
+    let mut items = Vec::new();
+    while let Some(item) = stream.next().await {
+        let failed = item.is_err();
+        items.push(format!("{item:?}"));
+        if failed {
+            assert!(stream.next().await.is_none(), "an item after the error");
+            break;
+        }
+    }
+    items
+}
+
+/// The same from a blocking iterator.
+fn iterator_items<T: std::fmt::Debug>(
+    mut rows: impl Iterator<Item = monobank_business::Result<T>>,
+) -> Vec<String> {
+    let mut items = Vec::new();
+    while let Some(item) = rows.next() {
+        let failed = item.is_err();
+        items.push(format!("{item:?}"));
+        if failed {
+            assert!(rows.next().is_none(), "an item after the error");
+            break;
+        }
+    }
+    items
+}
+
+/// Serves a [`StatementBank`] of 600 rows for every statement call, while the guard
+/// lives.
+async fn mount_bank(server: &MockServer, fail_after: Option<usize>) -> wiremock::MockGuard {
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path_regex(r"^/ext/v1/statement/"))
+        .respond_with(StatementBank {
+            rows: (1..=600).map(|i| START + i).collect(),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            fail_after,
+        })
+        .mount_as_scoped(server)
+        .await
+}
+
+/// A statement of 600 operations: a full answer of 500, then a second call for the
+/// rest; and the same walk with the second call failing, where the error is the last
+/// item. Both clients give the same items and send the same calls.
+#[tokio::test(flavor = "multi_thread")]
+async fn statement_walk_over_two_calls_and_an_error_mid_walk() {
+    for fail_after in [None, Some(1)] {
+        let from = Timestamp::from_second(START).unwrap();
+        let to = Timestamp::from_second(START + 1000).unwrap();
+        let (server, client) = setup().await;
+        let guard = mount_bank(&server, fail_after).await;
+        let asynchronous =
+            stream_items(client.statement_stream(&Iban::new(IBAN), from, Some(to))).await;
+        let async_requests: Vec<_> = server.received_requests().await.unwrap();
+        drop(guard);
+        server.reset().await;
+
+        let _guard = mount_bank(&server, fail_after).await;
+        let blocking_client = blocking_on(&server);
+        let blocking = tokio::task::spawn_blocking(move || {
+            iterator_items(blocking_client.statement_stream(&Iban::new(IBAN), from, Some(to)))
+        })
+        .await
+        .unwrap();
+        let blocking_requests = server.received_requests().await.unwrap();
+
+        assert!(async_requests.len() >= 2, "{} calls", async_requests.len());
+        match fail_after {
+            None => {
+                assert_eq!(asynchronous.len(), 600);
+                assert!(asynchronous.iter().all(|item| item.starts_with("Ok(")));
+            }
+            Some(_) => assert!(asynchronous.last().unwrap().starts_with("Err(Api(")),
+        }
+        assert_eq!(asynchronous, blocking);
+        assert_eq!(
+            async_requests.iter().map(sent).collect::<Vec<_>>(),
+            blocking_requests.iter().map(sent).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// Two pages of salary contacts: `hasMore: true` with one contact at offset 0, then
+/// `second` at offset 1, or a 500 there when `fail`.
+async fn mount_pages(server: &MockServer, fail: bool, second: &str) {
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/ext/v1/salary-contacts"))
+        .and(wiremock::matchers::query_param("offset", "0"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_raw(
+            format!(r#"{{"hasMore": true, "contacts": [{CONTACT}]}}"#),
+            "application/json",
+        ))
+        .mount(server)
+        .await;
+    let rest = if fail {
+        wiremock::ResponseTemplate::new(500)
+            .set_body_string(r#"{"errorCode": "INTERNAL_ERROR", "errorDescription": "try later"}"#)
+    } else {
+        wiremock::ResponseTemplate::new(200).set_body_raw(
+            format!(r#"{{"hasMore": false, "contacts": [{second}]}}"#),
+            "application/json",
+        )
+    };
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/ext/v1/salary-contacts"))
+        .and(wiremock::matchers::query_param("offset", "1"))
+        .respond_with(rest)
+        .mount(server)
+        .await;
+}
+
+/// Salary contacts over two pages (`hasMore: true`, then the rest), and the same with
+/// the second page failing: the same items and calls from both clients.
+#[tokio::test(flavor = "multi_thread")]
+async fn contact_walk_over_two_pages_and_an_error_mid_walk() {
+    let second_contact = CONTACT.replace(
+        "123e4567-e89b-12d3-a456-426614174000",
+        "223e4567-e89b-12d3-a456-426614174001",
+    );
+    for fail in [false, true] {
+        let (server, client) = setup().await;
+        mount_pages(&server, fail, &second_contact).await;
+        let asynchronous = stream_items(client.salary_contacts_stream()).await;
+        let async_requests = server.received_requests().await.unwrap();
+        server.reset().await;
+
+        mount_pages(&server, fail, &second_contact).await;
+        let blocking_client = blocking_on(&server);
+        let blocking = tokio::task::spawn_blocking(move || {
+            iterator_items(blocking_client.salary_contacts_stream())
+        })
+        .await
+        .unwrap();
+        let blocking_requests = server.received_requests().await.unwrap();
+
+        assert_eq!(async_requests.len(), 2);
+        assert_eq!(asynchronous.len(), 2);
+        assert!(asynchronous[0].starts_with("Ok("));
+        assert_eq!(asynchronous[1].starts_with("Err(Api("), fail);
+        assert_eq!(asynchronous, blocking);
+        assert_eq!(
+            async_requests.iter().map(sent).collect::<Vec<_>>(),
+            blocking_requests.iter().map(sent).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// An empty account is refused first, before the period is looked at, by both
+/// clients, with nothing sent; the walk then ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_account_is_refused_first() {
+    let (server, client) = setup().await;
+    let from = Timestamp::from_second(START).unwrap();
+    // `to` before `from` would be refused too: the account comes first.
+    let to = Timestamp::from_second(START - 10).unwrap();
+    let asynchronous = stream_items(client.statement_stream(&Iban::new(""), from, Some(to))).await;
+    let blocking_client = blocking_on(&server);
+    let blocking = tokio::task::spawn_blocking(move || {
+        iterator_items(blocking_client.statement_stream(&Iban::new(""), from, Some(to)))
+    })
+    .await
+    .unwrap();
+    assert_eq!(asynchronous.len(), 1);
+    assert!(asynchronous[0].contains("IBAN"), "{}", asynchronous[0]);
+    assert_eq!(asynchronous, blocking);
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
