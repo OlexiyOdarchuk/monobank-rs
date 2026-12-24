@@ -1132,7 +1132,7 @@ mod tests {
             RefundMethod::Cash,
         );
         assert!(ok.check().is_ok());
-        assert!(ok.clone().vat(uah(-1)).check().is_err());
+        assert!(ok.vat(uah(-1)).check().is_err());
         for bad in [
             ReturnRequest::new(
                 OrderId::new(""),
