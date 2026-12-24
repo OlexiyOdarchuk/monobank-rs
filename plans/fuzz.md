@@ -1,0 +1,59 @@
+# Fuzzing the parsers (#19)
+
+Agreed with the maintainer on 2026-12-24 (decided by recommendation while the owner was
+away; two additions from the review of this note: the relay parsers, and the pure part of
+the corp-api receiver).
+
+## What and why
+
+Webhook and callback bodies, the relay's request bodies and the bank's answers come from
+outside. Fuzzing the code that reads them finds panics and pathological inputs that unit
+tests miss. Each target checks a property, not only that nothing panics.
+
+## Layout
+
+- `fuzz/`: the package `monobank-fuzz`, `publish = false`, with an empty `[workspace]`
+  table so it stays out of the workspace, and its own committed `Cargo.lock` (CI builds
+  it with `--locked`). Dependencies: `libfuzzer-sys` 0.4 and `arbitrary` (derive); our
+  crates by path, without default features. Signing inside a target uses `hmac`, `sha2`,
+  `k256` and `p256`, already in the tree. The published crates get no new dependency.
+- Internals a target needs (the relay's body readers, the corp-api receiver's check) are
+  reachable only under `cfg(fuzzing)`, which cargo-fuzz sets: a `#[doc(hidden)]`
+  `__fuzz` module in the crate, absent from every normal build. `fuzzing` is declared in
+  the workspace's `check-cfg`.
+- Seeds: `fuzz/corpus/<target>/`, the spec examples the tests already use, plus a few
+  edge cases (empty, not JSON, not UTF-8). `_typos.toml` excludes `fuzz/corpus`.
+
+## Targets
+
+| Target | Input | Property |
+|---|---|---|
+| `personal_parse` | body | no panic; an `Ok` event round-trips through its serde form (#102); `dedup_key` and `Debug` do not panic |
+| `personal_unparsed` | body | `UnparsedEvent::from_body(..).report()` does not panic; the issue link is at most 6144 bytes |
+| `personal_verify` | `X-Sign`, body | with a fixed key: never `Ok` (a signature cannot be forged), no panic |
+| `acquiring_parse`, `acquiring_verify` | body; `X-Sign`, body | as for personal, with a p256 key |
+| `installment_callback` | body, signature | `parse_callback` does not panic; `verify_callback` is `Ok` exactly for the HMAC the target computes itself |
+| `corporate_signature_callback` | body | `parse_callback` does not panic |
+| `business_token_request` | headers, body | `TokenEndpoint::issue` does not panic; it issues a token only for the right pair |
+| `business_verify` | headers, body | the corp-api receiver's check without I/O (`verify(headers, body, now)`), the body signed by the target with a known secret so the parse behind the MAC is reached; no panic; an unsigned or wrongly signed delivery is refused |
+| `relay_parsers` | text | `Filter::from_json`, the bodies of `POST`/`PATCH /relay/v1/keys`, and (once #315 is merged) the pull query and its cursor: no panic; an error that names a field from the input has it escaped (#288) |
+| `answers` | status, headers, body | `Call::parse(&Answer)` of a set of endpoints (personal client info, statement, rates; acquiring invoice status; installment order state; corp-api accounts): no panic; this covers monobank-core's error-body reader and the models' decoding |
+
+## CI
+
+`.github/workflows/fuzz.yml`: on pull requests that touch the parsers or `fuzz/` (a
+`paths` filter), and weekly. Nightly pinned as in the `public-deps` job; cargo-fuzz
+installed by a pinned action. On a pull request each target runs 30 s; on the weekly
+run 5 min each. A crash uploads its input as an artifact (pinned `upload-artifact`).
+`persist-credentials: false`; audited with zizmor. The job also runs
+`cargo fmt --manifest-path fuzz/Cargo.toml --check`.
+
+## A crash
+
+Fixed in the crate with a regression unit test on that input; the input goes to the
+target's corpus.
+
+## Later
+
+The relay's HTTP layer, Open Banking, monobank-laravel, and structure-aware JSON
+mutators: their own issues when wanted.
