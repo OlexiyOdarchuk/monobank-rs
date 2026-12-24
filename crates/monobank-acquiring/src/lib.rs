@@ -188,6 +188,9 @@
 //!   reqwest 0.13 client the SDK builds. Without it no reqwest type is part of this
 //!   crate's API.
 
+// docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 pub mod basket;
 mod client;
 mod common;

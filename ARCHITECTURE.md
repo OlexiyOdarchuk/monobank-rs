@@ -130,7 +130,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. Only `monobank-core` depends on it (the personal webhook relay reaches it through core's hidden path), and no reqwest type is public unless the user turns on `reqwest-0_13` (see "Public dependencies"). The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler on the build machine (CMake only for special builds such as FIPS). |
 | `tokio` (`time`, `sync`) | (core: with its `tokio` feature, as are `reqwest`, `bytes`, `url`, `tracing`, `h2` and `sha2`) Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"), and, with the relay's HTTP API, the tasks that finish a key change or the owner's client-info read when the request that started it is dropped. `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key). |
 | `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. The workspace entry of `serde` has no default features, so that `monobank-types` builds `no_std` + `alloc`; the other crates turn on `std`. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). `monobank-business` turns it on too: corp-api sends balances as decimal JSON numbers, and reading their text keeps every digit, where `f64` would not. |
-| `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. |
+| `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. Also a dev-dependency of the facade: today's date in Kyiv in the business, installment and Open Banking examples, with the time-zone database features (`tzdb-zoneinfo`, `tzdb-bundle-platform`, whose crates are already in the tree). |
 | `thiserror` 2 | Error enums. The workspace entry has no default features (so `monobank-core` builds `no_std`); the crates that need `std` turn it on. |
 | `http` 1 | `HeaderMap` and `StatusCode` in the framework-agnostic webhook APIs, and the types reqwest speaks. Not in core's pure layer (`http` 1.6 does not build `no_std`): errors, `ApiRequest` and `Call` use core's own `Method`, `StatusCode` and `Headers`, which convert to and from `http`'s with the `std` feature (#162). |
 | `futures-util` | `Stream` for paginators. |
@@ -140,7 +140,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `p256` | P-256: acquiring webhook verification, and signing the orders of the monopay button (`MonopaySigningKey`; no p256 type is public). |
 | `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate, and the digests the personal relay keeps of its keys, its admin secret and the account tokens it checked; in monobank-core, the signature of a report of undocumented behaviour), installment and business HMAC with constant-time compare, and the dedup key of business webhook bodies the SDK cannot read. In `monobank-laravel`, SHA-256 names the cache entries of `CacheDeduper`, so ids in a webhook's key do not reach the cache or its logs. |
 | `subtle`, `uuid` | Constant-time comparison of Bearer token bytes, and parsing the signed UUID headers on business webhooks. `subtle` also compares the personal relay's key and admin-secret digests and the account's `clientId`: a hand-written loop can be turned back into an early exit by the optimizer. |
-| `tower` (dev) | Exercise the business webhook router with in-process HTTP requests; in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
+| `tower` (dev) | Exercise the business webhook router with in-process HTTP requests, and the personal one where a test runs on tokio's paused clock (real sockets would let that clock jump); in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM; the business token endpoint writes its tokens in base64url. |
 | `url` | (core: with `tokio`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
@@ -1046,10 +1046,12 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (first letter), the webhook URL's path, the TIN, and a statement row's description,
   comment, receipt number and counterparty. `set_webhook` requires an `https` URL
   (the base-URL rule with a query allowed: absolute, a host, no user info or fragment,
-  plain `http` only to loopback), because every transaction travels to it; removing
-  the webhook with an empty string is documented by the bank but the setter
-  still rejects empty URLs. `ClientInfo::is_adult` is present with grant `A` and
-  redacted in `Debug`.
+  plain `http` only to loopback), because every transaction travels to it, so it
+  refuses an empty URL; `delete_webhook` sends the empty `webHookUrl` the spec
+  documents for turning the webhook off (#158; the same name as corporate's). A
+  token has one webhook, so that turns delivery off for every program on the token,
+  a relay included. `ClientInfo::is_adult` is present with grant `A` and redacted in
+  `Debug`.
   Client payments require separate activation for the token. Creation, status
   and cancellation are POSTs with no automatic replay once sent. The callback
   URL follows webhook URL rules. Its payload is a payment status, distinct from
@@ -1080,7 +1082,18 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `data.account` the relay's reader reads and that is not in the list is
   `OtherAccount`; one whose account cannot be read reaches the handler (maintainer,
   2026-12-18, as in go-monobank-sdk: nothing tells whose it is, and leaving it out
-  would lose it). `UnparsedEvent::from_body` builds one for an app's tests. The
+  would lose it). `UnparsedEvent::from_body` builds one for an app's tests.
+  `WebhookEvent` has `Serialize`/`Deserialize` (#102, maintainer 2026-12-24), so an
+  event can go through a queue (monobank-laravel's `PersonalWebhook` is `Queueable`):
+  the bank's envelope for `StatementItem` and an unknown type (its `data` written as
+  sent, kept as raw JSON next to the parsed value), read back as `parse` reads it; an
+  unparsed event as the SDK's own `{"unparsed": "<base64 of the body>"}`, rebuilt by
+  `from_body` (the body may not be JSON at all); serializing it marks it as seen, as
+  `body()` does, since the body goes to whoever stores the form (decided while the
+  maintainer was away, 2026-12-24). The form is JSON, for `serde_json`.
+  `UnknownEvent` compares type and data, not its dedup key: the key is the
+  delivery's, made before the event is handed on, and a trip through
+  `serde_json::Value` loses the spacing of `data` it is the hash of. The
   reason and `UnparsedEvent::report()` (a message and a link to the issue form
   `.github/ISSUE_TEMPLATE/undocumented.yml`, "Undocumented API behaviour", built by
   `monobank_core::report` for every kind of undocumented behaviour (#127), with the

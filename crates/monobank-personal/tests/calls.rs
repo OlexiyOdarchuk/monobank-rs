@@ -146,6 +146,20 @@ fn set_webhook_posts_the_url_and_reads_any_answer() {
 }
 
 #[test]
+fn delete_webhook_posts_an_empty_url() {
+    // The spec (`SetWebHook`): "порожній рядок вимикає вебхук".
+    let call = calls::delete_webhook().unwrap();
+    let request = call.request();
+    assert_eq!(*request.method(), Method::POST);
+    assert_eq!(request.path_and_query().unwrap(), "/personal/webhook");
+    assert_eq!(body_json(&call), json!({"webHookUrl": ""}));
+    assert_eq!(content_type(&call).as_deref(), Some("application/json"));
+    assert!(matches!(call.request().retry_class(), RetryClass::Never));
+    assert!(finish(calls::delete_webhook().unwrap(), "").is_ok());
+    assert!(finish(call, r#"{"status":"ok"}"#).is_ok());
+}
+
+#[test]
 fn create_payment_posts_the_order_and_is_not_retried() {
     let order = PaymentRequest::new(
         ExternalId::new("order-1"),

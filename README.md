@@ -17,7 +17,7 @@
 Для асинхронних викликів потрібен Tokio. Щоб зібрати SDK із типовим TLS-бекендом
 `rustls`, потрібен компілятор C для `aws-lc-sys`.
 
-## Що покриває (план на 0.1.0)
+## Що покриває
 
 | API | Крейт | Feature крейту `monobank` |
 |---|---|---|
@@ -38,6 +38,127 @@
 [`monobank-laravel`](crates/monobank-laravel): один сервіс-провайдер дає клієнти з `.env`,
 вебхуки банку як події й перевірки під час запуску. Читайте
 [посібник](https://monobank.ishawyha.dev/rust/guides/laravel/monobank-laravel/).
+
+## Швидкий старт
+
+```toml
+[dependencies]
+monobank = "1"   # personal; інші API: features = ["acquiring"] тощо
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+Кожен API нижче вмикається feature крейту `monobank` (таблиця вище). Фрагменти коду
+розраховані на `async fn`, що повертає `Result<(), Box<dyn std::error::Error>>`, як у першому
+прикладі. Повні програми лежать у [`crates/monobank/examples`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples): облікові дані беруться зі
+змінних середовища, і програми нічого не змінюють, якщо у файлі не сказано інше.
+
+### Курси валют без токена (`personal`)
+
+```rust
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let rates = monobank::personal::PublicClient::new().rates().await?;
+    println!("{} currency pairs", rates.len());
+    Ok(())
+}
+```
+
+### Ваші рахунки (`personal`)
+
+З особистим токеном з <https://api.monobank.ua>. Банк дозволяє один виклик `client_info` на
+хвилину.
+
+```rust
+let client = monobank::personal::Client::new(std::env::var("MONO_TOKEN")?);
+let info = client.client_info().await?;
+println!("{} accounts", info.accounts.len());
+```
+
+### Оплата карткою (`acquiring`)
+
+З токеном мерчанта. Тестовий токен не бере справжніх грошей: див.
+[тестування еквайрингу](https://monobank.ishawyha.dev/rust/guides/acquiring/testing/).
+
+```rust
+use monobank::acquiring::invoice::InvoiceRequest;
+use monobank::{Currency, Money};
+
+let client = monobank::acquiring::Client::new(std::env::var("MONO_ACQUIRING_TOKEN")?);
+let invoice = client
+    .create_invoice(&InvoiceRequest::new(Money::new(42_00, Currency::UAH)))
+    .await?;
+println!("pay at {}", invoice.page_url);
+```
+
+### Дані клієнта з його згоди (`corporate`)
+
+З ключем компанії, зареєстрованим у monobank. Повна програма:
+[`corporate_access`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/corporate_access.rs).
+
+```rust
+use monobank::corporate::{AccessRequest, Client, CorporateKey, Permission};
+
+let client = Client::new(CorporateKey::from_pem_file("private.pem")?);
+let access = client
+    .request_access(&AccessRequest::new().permissions([Permission::PersonalAccounts]))
+    .await?;
+println!("ask the client to open {}", access.accept_url);
+```
+
+### Рахунки компанії (`business`)
+
+З токеном corp-api. Повна програма: [`business_statement`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/business_statement.rs).
+
+```rust
+let client = monobank::business::Client::new(std::env::var("MONO_BUSINESS_TOKEN")?);
+for account in client.accounts().await? {
+    println!("{} {}", account.balance, account.currency);
+}
+```
+
+### Покупка частинами (`installment`)
+
+Замовлення в пісочниці банку, якій облікові дані не потрібні; дату дає крейт `jiff`
+(`cargo add jiff`). Повна програма:
+[`installment_order`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/installment_order.rs).
+
+```rust
+use jiff::civil::date;
+use monobank::installment::order::{CreateOrderRequest, OrderInvoice, Product, SalesChannel};
+use monobank::installment::{Client, Currency, Environment, Money, Phone, StoreOrderId};
+
+// The sandbox's public test store; a phone ending in 4 waits for the store to confirm.
+let client = Client::builder("test_store_with_confirm", "secret_98765432--123-123")
+    .environment(Environment::Sandbox)
+    .build()?;
+let price = Money::parse_major("2499.99", Currency::UAH)?;
+let order = CreateOrderRequest::new(
+    StoreOrderId::new("ORD-1042"),
+    Phone::new("+380501234564"),
+    price,
+    OrderInvoice::new("INV-1042", date(2024, 1, 15), SalesChannel::Internet),
+    [3, 6, 10],
+    [Product::new("Телевізор", 1, price)],
+);
+let created = client.create_order(&order).await?;
+let state = client.order_state(&created.order_id).await?;
+println!("{}", state.state);
+```
+
+### Open Banking (`openbanking`)
+
+З кваліфікованим сертифікатом (QWAC); для stage є служба, що видає тестові. Повна програма:
+[`openbanking_accounts`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/openbanking_accounts.rs).
+
+```rust
+use monobank::openbanking::{Client, ConsentId, Environment};
+
+let client = Client::builder(Environment::Stage)
+    .identity(std::fs::read_to_string("qwac.pem")?, std::fs::read_to_string("qwac.key")?)
+    .build()?;
+let status = client.consent_status(&ConsentId::new("consent id")).await?;
+println!("{status}");
+```
 
 ## Навіщо ще один SDK
 

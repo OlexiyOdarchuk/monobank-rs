@@ -468,8 +468,8 @@ endpoints! {
     /// allowed. The SDK sends it as you wrote it. Serve the webhook at a path with a
     /// secret segment, such as `/webhooks/monobank/personal/<secret>` (see
     /// [`webhook`](crate::webhook#the-url)); to change the secret, call this again with
-    /// the new URL. The bank documents an empty `webHookUrl` for removal. This
-    /// method only sets URLs and rejects an empty string.
+    /// the new URL. To turn the webhook off, use [`delete_webhook`](Self::delete_webhook):
+    /// an empty `url` is refused here.
     ///
     /// # Errors
     ///
@@ -502,6 +502,50 @@ endpoints! {
     pub fn set_webhook(&self, url: &str) -> () {
         webhook_call(url, None)?
     }
+
+    /// Turns the webhook off: the bank stops sending events.
+    ///
+    /// `POST /personal/webhook` with `{"webHookUrl":""}`.
+    /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Kliyentski-personalni-dani/paths/~1personal~1webhook/post)
+    /// (`SetWebHook`: "порожній рядок вимикає вебхук").
+    ///
+    /// A token has one webhook, so this turns delivery off for every program that uses
+    /// the token, including a relay registered with the bank, whose targets (set up
+    /// with [`webhook::Receiver::register`](crate::webhook::Receiver::register)) then
+    /// get nothing either.
+    ///
+    /// The spec says an empty `webHookUrl` turns the webhook off; what
+    /// [`ClientInfo::web_hook_url`] shows afterwards has not been checked against the
+    /// bank (see the caveat on [`set_webhook`](Self::set_webhook) about a 200 that saved
+    /// nothing).
+    ///
+    /// [`set_webhook`](Self::set_webhook) refuses an empty URL, because it checks that
+    /// the URL is `https`; this call sends the empty one on purpose and checks nothing,
+    /// as there is no URL. The spec describes the bank's `GET` check only for setting a
+    /// URL. Not retried. The same call as `monobank-corporate`'s `delete_webhook`.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`]: 401 or 403 for denied access, 429 when called too often.
+    /// - [`Error::InvalidRequest`]: the token is empty or not a valid header (nothing
+    ///   is sent).
+    /// - [`Error::Transport`], [`Error::ResponseTooLarge`]: the webhook may or may not
+    ///   be off: read [`ClientInfo::web_hook_url`] to check.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn run(client: monobank_personal::Client) -> monobank_personal::Result<()> {
+    /// client.delete_webhook().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/personal/webhook")]
+    #[doc(alias = "webHookUrl")]
+    #[doc(alias = "remove_webhook")]
+    pub fn delete_webhook(&self) -> () {
+        post_webhook_call("", None)?
+    }
 }
 
 /// The request of `payment/status` and `payment/cancel`: the same body on two routes.
@@ -518,6 +562,13 @@ fn payment_by_id(route: &'static str, id: &PaymentId) -> Result<ApiRequest> {
 /// `POST /personal/webhook`, with the relay protocol's optional `filter`. The answer's
 /// body is not read: the bank sends `{"status":"ok"}` or nothing.
 fn webhook_call(url: &str, filter: Option<&Filter>) -> Result<Call<()>> {
+    check_webhook_url(url)?;
+    post_webhook_call(url, filter)
+}
+
+/// `POST /personal/webhook` with `url` as it is: checked by the caller (empty for
+/// [`calls::delete_webhook`](crate::calls::delete_webhook)).
+fn post_webhook_call(url: &str, filter: Option<&Filter>) -> Result<Call<()>> {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Body<'a> {
@@ -526,7 +577,6 @@ fn webhook_call(url: &str, filter: Option<&Filter>) -> Result<Call<()>> {
         filter: Option<&'a Filter>,
     }
 
-    check_webhook_url(url)?;
     let request = ApiRequest::post("/personal/webhook").json(&Body {
         web_hook_url: url,
         filter,
