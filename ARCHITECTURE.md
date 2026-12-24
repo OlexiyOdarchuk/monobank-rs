@@ -1601,6 +1601,13 @@ feature alone, with the defaults plus each feature, and with all features (the o
 compiles the examples needing two optional features, such as `acquiring` and `axum`); it
 reads the features from the manifest, so a new one is covered.
 
+`monobank-laravel` has the same rule (#191): its events, routes, receivers and
+`CacheDeduper` exist only with their API's feature, so the crate docs, the `webhook`
+module docs and the docs of items every build has (the config fields, the path
+constants) name them in code font; an item behind a feature links freely to items of the
+same feature. The `laravel-features` CI job runs the same script on it
+(`facade-features.py monobank-laravel`).
+
 ### Languages
 
 The bank is Ukrainian, so the project's front doors are Ukrainian by default, with English

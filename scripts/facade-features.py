@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Check the doc tests and the docs of the `monobank` facade under each feature set.
+"""Check the doc tests and the docs of a crate under each of its feature sets.
 
-The facade is the one crate whose modules come and go with its features, so a doc test or
-an intra-doc link that names `monobank::personal` breaks the build of everyone who turns
-`personal` off, and the workspace-wide `--all-features` runs never see it. For each of
-these feature sets it runs `cargo test --doc` and `cargo doc --no-deps`:
+Two crates have items that exist only with their features. In the facade, `monobank`, a
+doc test or an intra-doc link that names `monobank::personal` breaks the build of everyone
+who turns `personal` off; in `monobank-laravel`, the events, routes and receivers of an API
+exist only with its feature. The workspace-wide `--all-features` runs never see such a
+break. For each of these feature sets the script runs `cargo test --doc` and
+`cargo doc --no-deps` on the crate:
 
-  - the default features (what `cargo add monobank` gives);
+  - the default features (what `cargo add <crate>` gives);
   - no features at all (`--no-default-features`);
-  - each feature of the facade on its own, with the defaults off;
-  - the defaults plus each other feature (`cargo add monobank --features X`);
+  - each feature of the crate on its own, with the defaults off;
+  - the defaults plus each other feature (`cargo add <crate> --features X`);
   - every feature (`--all-features`), the only set in which an example that needs two
     optional features at once, such as the acquiring webhook (`acquiring` and `axum`),
     is compiled rather than left out.
@@ -17,8 +19,8 @@ these feature sets it runs `cargo test --doc` and `cargo doc --no-deps`:
 The features are read from the manifest (`cargo metadata`), so a new one is covered
 without touching this file. Warnings are errors: `-D warnings` is added to RUSTDOCFLAGS.
 
-Usage:  facade-features.py
-Needs:  cargo. Every feature set builds the facade (and so the API crates it turns on)
+Usage:  facade-features.py [monobank | monobank-laravel]     (default: monobank)
+Needs:  cargo. Every feature set builds the crate (and so the API crates it turns on)
         again, so a run takes a few minutes the first time; the target directory is the
         one cargo uses (CARGO_TARGET_DIR, `.cargo/config.toml`).
 """
@@ -30,8 +32,11 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def facade_features():
-    """The facade's default features and its other features, from the manifest."""
+CRATES = ("monobank", "monobank-laravel")
+
+
+def crate_features(crate):
+    """The crate's default features and its other features, from the manifest."""
     metadata = subprocess.run(
         ["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"],
         cwd=ROOT,
@@ -41,15 +46,18 @@ def facade_features():
     if metadata.returncode != 0:
         sys.exit(f"cargo metadata failed:\n{metadata.stderr}")
     package = next(
-        p for p in json.loads(metadata.stdout)["packages"] if p["name"] == "monobank"
+        p for p in json.loads(metadata.stdout)["packages"] if p["name"] == crate
     )
     features = package["features"]
     defaults = sorted(features["default"])
     return defaults, sorted(f for f in features if f != "default")
 
 
-def main():
-    defaults, features = facade_features()
+def main(argv):
+    if len(argv) > 1 or (argv and argv[0] not in CRATES):
+        sys.exit(f"usage: facade-features.py [{' | '.join(CRATES)}]")
+    crate = argv[0] if argv else "monobank"
+    defaults, features = crate_features(crate)
     # (label, cargo flags)
     sets = [
         ("default features", []),
@@ -69,7 +77,7 @@ def main():
     failed = []
     for label, flags in sets:
         for step in (["test", "--doc"], ["doc", "--no-deps"]):
-            cmd = ["cargo", *step, "-p", "monobank", "--locked", *flags]
+            cmd = ["cargo", *step, "-p", crate, "--locked", *flags]
             print(f"\n== {label}: {' '.join(cmd)}", flush=True)
             if subprocess.run(cmd, cwd=ROOT, env=env).returncode != 0:
                 failed.append(f"{label}: cargo {' '.join(step)}")
@@ -77,9 +85,9 @@ def main():
     if failed:
         print("\nFailed:", *failed, sep="\n  ", file=sys.stderr)
         return 1
-    print(f"\nAll {len(sets)} feature sets pass.")
+    print(f"\nAll {len(sets)} feature sets of {crate} pass.")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

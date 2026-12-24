@@ -58,7 +58,7 @@
 //! No variable falls back to another. The acquiring test token from
 //! <https://api.monobank.ua/> is your personal token, and it has its own variable,
 //! `MONOBANK_ACQUIRING_TEST_TOKEN`: the acquiring client it gives is built with
-//! [`Mode::Test`](monobank::acquiring::Mode::Test), so it refuses, before sending, the
+//! `monobank::acquiring::Mode::Test`, so it refuses, before sending, the
 //! calls that go wrong on a test token. The mode travels with the credential, so there
 //! is no flag to leave on in production. The app does not start when both
 //! `MONOBANK_ACQUIRING_TOKEN` and `MONOBANK_ACQUIRING_TEST_TOKEN` are set, nor when
@@ -96,8 +96,8 @@
 //! and the access tokens of the app's own token endpoint, registered as
 //! `BusinessWebhookTokens`; without either, [`webhooks`] leaves that route off.
 //!
-//! Each new, signed delivery becomes an event: [`PersonalWebhook`], [`AcquiringWebhook`],
-//! [`InstallmentCallback`] or `BusinessWebhook`. The app handles them in a
+//! Each new, signed delivery becomes an event: `PersonalWebhook`, `AcquiringWebhook`,
+//! `InstallmentCallback` or `BusinessWebhook`. The app handles them in a
 //! `#[listener]`; see [`webhook`] for the routes, the path secret, the answers and the
 //! startup checks.
 //!
