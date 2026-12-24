@@ -48,6 +48,11 @@ pub fn check_window(from: i64, to: Option<i64>, now: i64) -> Result<()> {
 /// which nobody has confirmed the bank accepts.
 const WINDOW_SECONDS: i64 = 31 * 24 * 60 * 60;
 
+/// How far after "now" the walk may start. The walk starts at `to`, and the bank
+/// refuses a window that starts in the future (corporate spec, `from-in-future`), so a
+/// `to` further ahead is cut to this; the margin covers a client clock that is behind.
+const FUTURE_MARGIN_SECONDS: i64 = 60 * 60;
+
 /// The personal spec caps an answer at 500 rows. A full answer may have left older
 /// rows out. In practice the bank keeps the newest.
 pub(crate) const PAGE_ROWS: usize = 500;
@@ -161,12 +166,14 @@ where
             Some(range_to) => range_to,
             None => {
                 let now = (self.clock)();
-                *self.range_to.insert(self.to.unwrap_or(now))
+                let latest = now.saturating_add(FUTURE_MARGIN_SECONDS);
+                *self.range_to.insert(self.to.unwrap_or(now).min(latest))
             }
         };
         if self.window.is_none() && range_to < self.from {
             return Err(Error::InvalidRequest(InvalidRequest::new(
-                "the statement range ends before it starts (or starts in the future)",
+                "the statement range ends before it starts (or starts more than an hour \
+                 in the future)",
             )));
         }
         let Some((from, upto)) = self.next_bounds(range_to) else {
