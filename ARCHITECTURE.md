@@ -48,7 +48,8 @@ Spec drift found on 2026-12-16 against the Go SDK's last check (2026-11-16):
 Planned for 1.0.0 (maintainer, 2026-12-17): a blocking client (ureq 3, feature
 `blocking`) and a device front-end for ESP32 with embassy (`monobank-embassy`), both on
 a public layer of calls that build requests and parse answers without I/O. Built so far:
-the calls layer (#162) and core's blocking transport (#163); the API crates' blocking
+the calls layer (#162), core's blocking transport (#163), personal's calls (part of
+#164) and acquiring's calls and blocking client (#165); the other API crates' blocking
 clients and the device front-end are not built yet. Design:
 `plans/embedded-and-blocking.md`.
 
@@ -1730,6 +1731,25 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   refused before sending. `GET invoice/receipt` with `email` is never resent (each
   request mails the buyer); the other GETs are `Safe`, every POST `Never`. Basket
   quantities and percents are `Decimal` (thousandths, sent as a JSON number), not `f64`.
+  The `calls` layer and the blocking client (#165, step 3 of
+  `plans/embedded-and-blocking.md`): every endpoint is written once in an `endpoints!`
+  list next to its models, which makes the async method, the blocking one
+  (`blocking::Client`, `blocking` feature) and a pure `calls::x`; the lists are gathered
+  into one public `calls` module. Features: `std` (default), `tokio` (default: the async
+  `Client` and the webhook receiver), `blocking`. Without `std` the crate builds
+  `no_std` + `alloc` (checked on `riscv32imc-unknown-none-elf`): the models, the calls,
+  `webhook::verify` and `WebhookEvent::parse`, `MonopaySigningKey` (not
+  `from_pem_file`), `InvoicePoll`; `reconcile` needs `std` (its `HashMap`). What a
+  client adds from its settings (`settings.rs`, shared by both clients) is applied in its
+  `send`: the test-mode refusals and the `X-Cms` headers, recognised by method and route
+  (the split guard also by a `splitReceiverId` in the body's basket). The pure calls have
+  neither, and a refused call's arguments are checked first, so a blank id is refused
+  for being blank. The invoice poll is a pure machine, `poll::InvoicePoll` (`time_left`,
+  `take`, `timed_out`, time passed in as the time since the start); the async
+  `poll_invoice` runs it on tokio's clock and drops a read at the deadline, the blocking
+  one sleeps the thread and lets a read that started before the deadline finish (the
+  client's timeout bounds it). `tests/blocking.rs` runs every endpoint through both
+  clients against one mock and compares the requests and the results.
 - **installment**: `store-id` + HMAC-SHA256 `signature` header over the exact body bytes
   (computed in the `Authorizer`, so a repeat carries the same bytes and signature); an
   empty secret is refused, before sending and when verifying. An order's `total_sum` and

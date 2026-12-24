@@ -196,6 +196,10 @@
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
 //!   drop rustls.
 //! - `axum`: `webhook::Receiver::into_router`, and `WebhookError` as an axum response.
+//! - `actix-web`: `webhook::Receiver::into_actix_resource`, and `WebhookError` as an
+//!   actix-web response.
+//! - `autoreport`: sends reports of undocumented API behaviour to the SDK's report
+//!   server (see the README). Off by default: turning it on is the consent.
 //! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the
 //!   reqwest 0.13 client the SDK builds. Without it no reqwest type is part of this
 //!   crate's API.
