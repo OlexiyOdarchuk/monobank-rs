@@ -135,6 +135,9 @@
 //!
 //! A client certificate needs one of them: without, [`ClientBuilder::build`] says so.
 
+// docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 mod client;
 mod common;
 mod identity;

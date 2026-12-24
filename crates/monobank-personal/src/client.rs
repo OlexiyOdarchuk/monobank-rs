@@ -296,8 +296,8 @@ impl Client {
     /// allowed. The SDK sends it as you wrote it. Serve the webhook at a path with a
     /// secret segment, such as `/webhooks/monobank/personal/<secret>` (see
     /// [`webhook`](crate::webhook#the-url)); to change the secret, call this again with
-    /// the new URL. The bank documents an empty `webHookUrl` for removal. This
-    /// method only sets URLs and rejects an empty string.
+    /// the new URL. To turn the webhook off, use [`delete_webhook`](Self::delete_webhook):
+    /// an empty `url` is refused here.
     ///
     /// # Errors
     ///
@@ -331,6 +331,50 @@ impl Client {
         self.set_webhook_filtered(url, None).await
     }
 
+    /// Turns the webhook off: the bank stops sending events.
+    ///
+    /// `POST /personal/webhook` with `{"webHookUrl":""}`.
+    /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Kliyentski-personalni-dani/paths/~1personal~1webhook/post)
+    /// (`SetWebHook`: "порожній рядок вимикає вебхук").
+    ///
+    /// A token has one webhook, so this turns delivery off for every program that uses
+    /// the token, including a relay registered with the bank, whose targets (set up
+    /// with [`webhook::Receiver::register`](crate::webhook::Receiver::register)) then
+    /// get nothing either.
+    ///
+    /// The spec says an empty `webHookUrl` turns the webhook off; what
+    /// [`ClientInfo::web_hook_url`] shows afterwards has not been checked against the
+    /// bank (see the caveat on [`set_webhook`](Self::set_webhook) about a 200 that saved
+    /// nothing).
+    ///
+    /// [`set_webhook`](Self::set_webhook) refuses an empty URL, because it checks that
+    /// the URL is `https`; this call sends the empty one on purpose and checks nothing,
+    /// as there is no URL. The spec describes the bank's `GET` check only for setting a
+    /// URL. Not retried. The same call as `monobank-corporate`'s `delete_webhook`.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`]: 401 or 403 for denied access, 429 when called too often.
+    /// - [`Error::InvalidRequest`]: the token is empty or not a valid header (nothing
+    ///   is sent).
+    /// - [`Error::Transport`], [`Error::ResponseTooLarge`]: the webhook may or may not
+    ///   be off: read [`ClientInfo::web_hook_url`] to check.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn run(client: monobank_personal::Client) -> monobank_personal::Result<()> {
+    /// client.delete_webhook().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/personal/webhook")]
+    #[doc(alias = "webHookUrl")]
+    #[doc(alias = "remove_webhook")]
+    pub async fn delete_webhook(&self) -> Result<()> {
+        self.post_webhook("", None).await
+    }
+
     /// `set_webhook` with the relay protocol's optional `filter` field, for registering
     /// with a relay (`webhook::Receiver::register_filtered`).
     pub(crate) async fn set_webhook_filtered(
@@ -339,6 +383,11 @@ impl Client {
         filter: Option<&Filter>,
     ) -> Result<()> {
         check_webhook_url(url)?;
+        self.post_webhook(url, filter).await
+    }
+
+    /// `POST /personal/webhook` with `url` as it is: checked by the caller.
+    async fn post_webhook(&self, url: &str, filter: Option<&Filter>) -> Result<()> {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Body<'a> {
@@ -470,17 +519,22 @@ impl Client {
     ///   The calls also go through the client's rate limiter.
     ///
     /// `from` and `to` are included, in whole seconds. `to = None` means the moment the
-    /// stream is first polled. Nothing is fetched until the stream is polled, at most
-    /// one answer (500 rows) is held in memory, and dropping the stream stops it: no
-    /// task keeps running.
+    /// stream is first polled. A `to` more than an hour after that moment is cut to
+    /// that hour: the walk starts at `to`, and the bank refuses a window that starts
+    /// in the future (400 `Value 'from' must be before current time`). The hour leaves
+    /// room for a clock that is behind; if this machine's clock is behind by more,
+    /// newer rows are left out without an error. Nothing is fetched until the stream
+    /// is polled, at most one answer (500 rows) is held in memory, and dropping the
+    /// stream stops it: no task keeps running.
     ///
     /// # Errors
     ///
     /// An error is the stream's last item; the rows before it are correct, so a new
     /// stream can go on from the time of the last row.
     ///
-    /// - [`Error::InvalidRequest`]: `to` is before `from`, or `to = None` and `from`
-    ///   is in the future (nothing is sent); or the token is not valid.
+    /// - [`Error::InvalidRequest`]: `to` is before `from`, or `from` is after the end
+    ///   of the walk (`to`, now with `to = None`, at most an hour after now); nothing
+    ///   is sent. Or the token is not valid.
     /// - [`Error::PageOverflow`]: 500 or more rows share one second, so some rows of
     ///   that second may be missing. Older rows can be fetched with a stream that ends
     ///   a second before [`at`](crate::PageOverflow::at).

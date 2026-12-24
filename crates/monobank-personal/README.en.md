@@ -50,7 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | A statement, up to 31 days (token) | `Client` | `statement()` |
 | A statement over any period (token) | `Client` | `statement_stream()` |
 | Client payments (token) | `Client` | `create_payment()`, `payment_status()`, `cancel_payment()` |
-| Where the bank sends events (token) | `Client` | `set_webhook()` |
+| Where the bank sends events (token) | `Client` | `set_webhook()`, `delete_webhook()` |
 | Pass the events on to other programs, each with its own filter | `webhook::Receiver` | `relay_to()` (module `webhook::relay`) |
 | Handle only the events of your own accounts or jars | `webhook::Receiver` | `accounts()` |
 

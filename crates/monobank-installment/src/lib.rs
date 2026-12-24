@@ -131,6 +131,9 @@
 //! - `axum`: `Receiver::into_router`, a ready axum router for the callback URL, and
 //!   `IntoResponse` for [`WebhookError`].
 
+// docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 mod callback;
 mod client;
 mod common;
