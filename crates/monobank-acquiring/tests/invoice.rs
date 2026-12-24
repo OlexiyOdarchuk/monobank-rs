@@ -1025,6 +1025,61 @@ async fn payment_direct_refuses_the_request_rules_of_the_spec() {
     }
 }
 
+/// wallet payment: the order data has the same rules as an invoice's. `redirectUrl` is
+/// not required with `initiationKind=client` here: the spec says so of payment-direct
+/// only.
+#[tokio::test]
+async fn wallet_payment_refuses_the_order_rules_of_the_spec() {
+    let (server, client) = setup().await;
+    let wallet = |kind| {
+        WalletPaymentRequest::new(
+            WalletPaymentSource::Card(CardToken::new("67XZtXdR4NpKU3")),
+            uah(4200),
+            kind,
+        )
+    };
+    let cases = [
+        (
+            "comment of 281 characters",
+            wallet(InitiationKind::Merchant)
+                .merchant_paym_info(MerchantPaymInfo::new().comment("я".repeat(281))),
+        ),
+        (
+            "metadata of 11 entries",
+            wallet(InitiationKind::Merchant).merchant_paym_info(metadata_of(11)),
+        ),
+        (
+            "a VALUE discount of 300.5",
+            wallet(InitiationKind::Merchant).merchant_paym_info(
+                MerchantPaymInfo::new().discount(discount(DiscountMode::Value, "300.5")),
+            ),
+        ),
+    ];
+    for (what, request) in cases {
+        let err = client.wallet_payment(&request).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidRequest(_)), "{what}: {err:?}");
+    }
+    assert!(nothing_sent(&server).await);
+
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "POST",
+        "/api/merchant/wallet/payment",
+        200,
+        PAYMENT,
+    )
+    .await;
+    client
+        .wallet_payment(
+            &wallet(InitiationKind::Client)
+                .merchant_paym_info(metadata_of(10).destination("я".repeat(280))),
+        )
+        .await
+        .unwrap();
+    only_request(&server).await;
+}
+
 #[tokio::test]
 async fn a_verification_invoice_of_zero_is_sent() {
     let (server, client) = setup().await;
