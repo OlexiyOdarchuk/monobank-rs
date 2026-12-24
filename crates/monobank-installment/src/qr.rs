@@ -82,12 +82,28 @@ impl QrCartRequest {
     fn check(&self) -> Result<()> {
         require_id(self.qr_id.as_str(), "the QR id is empty")?;
         require_id(self.store_order_id.as_str(), "the store order id is empty")?;
+        if !is_uuid(self.store_order_id.as_str()) {
+            return Err(InvalidRequest::new(
+                "the store order id of a QR cart is not a UUID (8-4-4-4-12 hexadecimal digits)",
+            )
+            .into());
+        }
         require_id(&self.result_callback, "the result callback URL is empty")?;
         if self.products.is_empty() {
             return Err(InvalidRequest::new("a QR cart needs at least one product").into());
         }
         self.products.iter().try_for_each(Product::check)
     }
+}
+
+/// The textual form of a UUID, as the spec's `format: uuid` means it: 8-4-4-4-12
+/// hexadecimal digits, in either case.
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
 }
 
 /// A new QR cart, as [`Client::create_qr_cart`] returns it.
@@ -125,7 +141,8 @@ impl Client {
     ///   off); 409 (the code already has a cart, or the `store_order_id` was used
     ///   before); 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: a blank
-    ///   QR id, store order id or callback URL, no products, or a product with an empty
+    ///   QR id, store order id or callback URL, a store order id that is not a UUID
+    ///   (`format: uuid`: 8-4-4-4-12 hexadecimal digits), no products, or a product with an empty
     ///   name, count 0 or a price that is not a positive number of hryvnias.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the cart may exist.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -212,6 +229,12 @@ mod tests {
     #[test]
     fn cart_checks() {
         assert!(cart().check().is_ok());
+        // Hexadecimal digits in either case.
+        let upper = QrCartRequest {
+            store_order_id: StoreOrderId::new("FA4A8249-336E-4E6D-9B85-79BC8BE62377"),
+            ..cart()
+        };
+        assert!(upper.check().is_ok());
         for bad in [
             QrCartRequest {
                 qr_id: QrId::new(""),
@@ -219,6 +242,31 @@ mod tests {
             },
             QrCartRequest {
                 store_order_id: StoreOrderId::new(""),
+                ..cart()
+            },
+            // `store_order_id` is `format: uuid`: 8-4-4-4-12 hexadecimal digits.
+            QrCartRequest {
+                store_order_id: StoreOrderId::new("ORD-2024-001234"),
+                ..cart()
+            },
+            QrCartRequest {
+                store_order_id: StoreOrderId::new("fa4a8249336e4e6d9b8579bc8be62377"),
+                ..cart()
+            },
+            QrCartRequest {
+                store_order_id: StoreOrderId::new("{fa4a8249-336e-4e6d-9b85-79bc8be62377}"),
+                ..cart()
+            },
+            QrCartRequest {
+                store_order_id: StoreOrderId::new("fa4a8249-336e-4e6d-9b85-79bc8be6237g"),
+                ..cart()
+            },
+            QrCartRequest {
+                store_order_id: StoreOrderId::new("fa4a8249-336e-4e6d-9b85-79bc8be62377 "),
+                ..cart()
+            },
+            QrCartRequest {
+                store_order_id: StoreOrderId::new("fa4a8249-336e-4e6d9b85-79bc8be623771"),
                 ..cart()
             },
             QrCartRequest {
