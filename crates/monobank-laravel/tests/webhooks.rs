@@ -724,7 +724,8 @@ pub async fn queued_personal(event: Event<PersonalWebhook>) -> laravel::Result<(
             assert_eq!(unparsed.body(), NOT_JSON.as_bytes());
             "unparsed"
         }
-        other => panic!("{other:?}"),
+        // The test compares the list, so another kind fails it there.
+        _ => "other",
     };
     QUEUED_PERSONAL.lock().unwrap().push(got);
     Ok(())
