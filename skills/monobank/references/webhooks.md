@@ -65,7 +65,8 @@ Rules, whichever framework you use:
   `state_file`, `trusted_proxies`), then `Relay::issue_key` with a `KeyRequest` (scope,
   `max_targets`, `expires_at`) and serve `/relay/v1` with `Relay::serve` or, with the `axum`
   feature, `Receiver::relay_api_router`. The relay does not take targets over HTTP yet. With the `axum` feature, `ReceiverBuilder::on_rejected` sees every error
-  `into_router` answers.
+  `into_router` answers, the 413 for a body over the limit and a panic outside the handler
+  included.
 - Only some accounts in the handler (personal and corporate receivers):
   `ReceiverBuilder::accounts` with the ids of the accounts and jars from client-info
   (`AccountId::from(jar_id)` for a jar). An event of any other account is answered 200, never

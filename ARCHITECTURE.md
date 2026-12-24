@@ -188,7 +188,7 @@ its breaking release would be ours too. So the public API names only crates that
 | `jiff` 1 | `Timestamp`, `civil::Date` | 1.x; time in the API. |
 | `futures-core` 0.3 | `Stream` of the paginators | 0.x, but the ecosystem's stream trait, unchanged since 2019; there is no 1.x to use instead. |
 | `axum` 0.8 | `Router`, `IntoResponse`, only with the `axum` feature | Opt-in; the feature is what the user asks for. |
-| `k256` 0.14 | `PublicKey` of the personal webhook key and the corporate signing key | 0.x and public today; whether to hide it before 1.0 is open. |
+| `k256` 0.14 (`k256-0_14`) | `From` both ways between `PublicKey` and `k256::PublicKey`, only with the `k256-0_14` feature | Opt-in, versioned like `reqwest-0_13` (below). |
 | `laravel-rust` 0.5 (`laravel`) | `monobank-laravel` only: `ServiceProvider`, `Inject`, `Router`, `Config` | It is a package for laravel-rust, and its own version line follows laravel-rust's minor, so a laravel-rust break is a new minor of `monobank-laravel`, not of the SDK. It names no reqwest type. |
 
 reqwest is 0.x, so it is not public: `Error::Transport` holds `TransportError` (opaque,
@@ -200,10 +200,24 @@ feature of its own (`reqwest-0_14`), so upgrading reqwest is not a breaking chan
 the SDK. The same shape fits the blocking (ureq) and device transports of
 `plans/embedded-and-blocking.md`: their failures become a `TransportError` too.
 
+k256 is 0.x too (maintainer, 2026-12-23, #100): the secp256k1 keys of the API (the
+bank's webhook key, `ServerKey::public_key`, and the company's, `CorporateKey::public_key`)
+are one opaque `monobank_personal::PublicKey`, re-exported by `monobank-corporate`, with
+SEC1 bytes in (`from_sec1_bytes`: uncompressed or compressed, checked to lie on the
+curve, not the identity) and out (`to_sec1_bytes`: the 65-byte uncompressed point the
+bank sends); `Debug` shows no bytes, and the error is the opaque `InvalidPublicKey`. The
+feature `k256-0_14` of personal, corporate and the facade adds `From` both ways with
+`k256::PublicKey`. The feature is named after the k256 in the tree, 0.14 (maintainer,
+2026-12-24; the first note said `k256-0_13`), and a later k256 gets a feature of its own.
+Corporate builds its key's `PublicKey` once, through `from_sec1_bytes`, and keeps it
+(decided by recommendation while the owner was away, 2026-12-24: no hidden function that
+names a k256 type).
+
 `scripts/public-deps.py` checks it: it builds rustdoc's JSON of every crate with all
-features but the `reqwest-*` ones (nightly), reads every path the public items name,
-and fails on a crate outside its list; the `public-deps` CI job runs it. Hidden items
-(`#[doc(hidden)]`, the glue between our crates) are not public API and are not read:
+features but the versioned `reqwest-*` and `k256-*` ones (nightly), reads every path
+the public items name, and fails on a crate outside its list; the `public-deps` CI job
+runs it. Hidden items (`#[doc(hidden)]`, the glue between our crates) are not public API
+and are not read:
 an API crate that sends requests of its own (the personal webhook relay) reaches reqwest
 through core's hidden `__private::reqwest` and wraps its errors with the hidden
 `TransportError::from_reqwest`, so the URL is removed the same way.
@@ -487,14 +501,16 @@ refreshes, and webhook handlers serving requests in parallel.
 Paginators return `impl Stream<Item = Result<T, Error>>` (lazy, stop on drop, no
 background task). Personal and corporate statements: 31-day windows, at most 500 rows per
 answer, newest first, no cursor; the stream re-anchors `to` at the oldest row and drops
-duplicates by id (observed by the Go SDK and now in the personal spec). corp-api statements
+duplicates by id (observed by the Go SDK and now in the personal spec; transaction ids are
+unique, also across a client's accounts, monobank's support said on 2026-12-23). corp-api statements
 have no cursor either: the stream narrows the period past each full answer (see
 `monobank-business` below). Salary contacts follow offsets and `hasMore`;
 subscriptions have their own cursors.
 
 The personal statement stream (`monobank-personal`, `pages.rs`) works in whole Unix
 seconds, both ends included, and walks windows of at most 31 days (an hour under the
-spec's maximum, which nobody has confirmed the bank accepts) from the newest to the
+spec's maximum of 31 days and 1 hour, which monobank's support said on 2026-12-23 is
+exact, whatever daylight saving time does) from the newest to the
 oldest, so it yields newest first throughout (each answer is sorted by time). It
 relies on one observed behaviour: an answer with more matches than it holds keeps the
 **newest** 500 rows. A lone second `s` (the bank refuses `to == from`) is asked as
@@ -640,7 +656,8 @@ monoКЕП callbacks (corporate) come through `parse_callback`, carry no account
 filtered.
 
 A POST with an empty body is the bank's test of a new corporate webhook URL (spec
-`v261113`; the personal webhook is tested with a GET), unsigned, with 5 s. The receiver
+`v261113`; the personal spec describes a GET check, which monobank's support said on
+2026-12-23 the bank does not send), unsigned, with 5 s. The receiver
 answers it 200 before the signature, the key fetch, the deduper, the relay and the
 handler (after the shutdown check, so a receiver shutting down still answers 503): `handle`
 returns `Ok`, and `receive` returns `Delivery::Duplicate`, no new variant (maintainer,
@@ -737,7 +754,13 @@ The provider's webhook receivers take `CacheDeduper`, a `Deduper` on Laravel's c
 that store: the failover repository keeps locks there but lets values fall over to the next
 one, so done keys would not be where the claim is. The claim is
 a cache lock for the lease whose owner is the token, the done key is read under it and
-kept 24 h, key names are SHA-256 hashes, a store failure is 503. Otherwise they keep their
+kept 24 h, key names are SHA-256 hashes, a store failure is 503. A failure also logs a
+`warn` of the deduper's (#228): the operation (`claim`, `confirm`, `release`), the store's
+name and the error's class (its Rust type and, when an I/O error is anywhere in the chain,
+its kind), never its text. For confirm and release it sits beside core's own `warn`, which
+says what happens to a redelivery but not which store failed or why. The routes keep the
+source out of the Laravel log (#226) and the provider's receivers have no `on_rejected`, so
+these lines are what an operator sees. Otherwise they keep their
 `MemoryDeduper`. A claim cut off by a deploy or a kill runs out with its lease.
 The corp-api route (#91), `business_routes`, is `POST /webhooks/monobank/business` with no
 secret segment (each event carries a Bearer token and an HMAC). Its receiver needs the
@@ -767,10 +790,17 @@ access line and the OTel span; boot fails, naming the variable, when it is missi
 of that form. A handler the app mounts at its own path has the address the app chose.
 Installment's route has no secret segment (the store's secret signs the callback). The
 receivers are singletons whenever their feature is on, built from the client in the
-container, so an app's own client serves the routes too (installment's is
+container, so an app's own client serves the routes too; the personal receiver's is the
+key client, `monobank::personal::PublicClient`, which the provider registers with the
+`personal` feature (no token needed). Installment's is
 `monobank::installment::webhook::Receiver`, exported by the package as
 `InstallmentReceiver`; to share a deduper, register one built with
-`Receiver::builder(client).deduper(..)` in `with_services`). Each handler gives the raw body to the API's receiver and, for a new
+`Receiver::builder(client).deduper(..)` in `with_services`. An app replaces the
+personal key client with its own `PublicClient` in `with_services` or in a provider added
+after this one (#186; maintainer, 2026-12-24: a container service rather than a provider
+option or a newtype). Handlers can inject it for exchange rates; it shares its rate limiter
+and retries with the key fetch, so rates that need a limiter get a client of their own.
+Each handler gives the raw body to the API's receiver and, for a new
 delivery, dispatches `PersonalWebhook`, `AcquiringWebhook` or `InstallmentCallback`
 inside `laravel::task::spawn`, so a bank that hangs up does not cut the listeners off. A
 listener's error or panic answers 500 and releases the delivery for the redelivery. Boot
@@ -899,7 +929,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   tokens. Services should use the providers API with consent.
 - Personal webhook registration (2026-08-01 and 2026-09-29/30): developers saw
   HTTP 200 without the documented validation GET or a saved URL. Check
-  `client_info().web_hook_url` afterwards.
+  `client_info().web_hook_url` afterwards. monobank's support said on 2026-12-23 that a
+  200 means the address is accepted and saved, and that the bank sends no validation
+  GET; the docs give both, and keep the advice to check.
 - Personal `client_info` (2026-10-22 to 2026-10-26): staff acknowledged a bank bug
   affecting one client (`ibus.DealsDepo 500`).
 - Shared cards (2026-11-11 to 2026-12-16): staff confirmed events for accounts
@@ -966,11 +998,15 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   store, deduplicated by `statementItem.id`. Jars are for fundraising: goods and
   services go through acquiring.
   Personal API (`Client`, X-Token): the statement call's limiter key is the account
-  id. The spec does not say whether its 1-per-60-s limit counts per account or per
-  token; on 2026-12-16 four statement calls for four accounts, right after
-  `client-info`, all succeeded within 0.6 s with no 429, so it counts per account (one
-  observation, not a guarantee), and the docs recommend `IntervalLimiter::per_key` of
-  60 s. `client-info` has no key. `statement_stream` paces its own calls
+  id. The spec allows one statement call per 60 s; monobank's support said on
+  2026-12-23 that it counts per token. A live check on 2026-12-24 (a token with 4
+  accounts: three accounts 5 s apart, the same account again after 20 s, eight
+  31-day calls for one account within 1.1 s, then the other accounts) got 200 every
+  time, no 429 and no rate-limit or `Retry-After` header: the limit was not enforced
+  then, neither per token nor per account. The code stays keyed by account (maintainer, 2026-12-24): the
+  docs suggest `IntervalLimiter::per_key` of 60 s, and `IntervalLimiter::new` of 60 s
+  (which also paces `client-info`) for staying within a per-token limit.
+  `client-info` has no key. `statement_stream` paces its own calls
   (`statement_pacing`, measured from the end of the previous call) and also goes
   through the limiter. Statement money: `currencyCode` is the operation's currency
   (checked live 2026-12-16; the spec says account currency): on the one row of 82
@@ -994,13 +1030,16 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   Webhook signatures: the personal spec (`v250818`) documents no signature on webhook
   events, but a live check (2026-12-16, issue #7) showed every event signed: `X-Key-Id`
   equals `/bank/sync`'s `serverKeyId`, and `X-Sign` is base64 of a raw 64-byte `r||s`
-  ECDSA signature (secp256k1, SHA-256 of the exact body). The validation GET is unsigned.
+  ECDSA signature (secp256k1, SHA-256 of the exact body). The receiver does not check a
+  GET (the spec's validation GET, which monobank's support said on 2026-12-23 is not sent).
   So the receiver requires the signature; its docs say this comes from observation.
   Receiver (`monobank_personal::webhook`): `verify` takes raw `r||s` and DER and either
   `s` (k256 alone accepts only the low one, a generic signer gives the high one half the
   time); `parse` keeps an unknown `type` as `WebhookEvent::Unknown`; the dedup key is
-  `account|id` (one transfer between own accounts gives two events, and nothing says
-  their ids differ), and for an unknown type `unknown|<type>|<hex SHA-256 of the raw
+  `account|id` (one transfer between own accounts gives two events, and nothing then
+  said their ids differ; monobank's support said on 2026-12-23 that transaction ids are
+  unique, also across a client's accounts, and the account stays in the key so that the
+  keys a persistent deduper recorded still match), and for an unknown type `unknown|<type>|<hex SHA-256 of the raw
   data>`, so replays of future types are not processed again (none without data or
   with an empty part). Order: body limit (413), `X-Sign` present and well-formed
   (401, before any key fetch), the key named by `X-Key-Id` through `KeyCache` (waited
@@ -1040,16 +1079,19 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   delivery arrived (each key is stamped with its fetch's start, as in acquiring), and
   503 otherwise (throttled, failed, timed out, or a fetch that started before the
   delivery arrived, which may predate a change of key), so the bank's redelivery a minute later is
-  verified with the new key (go-monobank-sdk answers 401 in both cases). The key
+  verified with the new key (go-monobank-sdk answers 401 in both cases). monobank's
+  support said on 2026-12-23 that the key has changed once so far, recently, and
+  advised planning for it (the answer did not name the API), which the fetch again is for. The key
   client is the receiver's own `PublicClient` (default `https://api.monobank.ua`,
   replaceable only explicitly with `key_client`), never derived from the client the
   webhook is set with, so a relay (plans/webhook-relay.md) cannot supply the key. The
   receiver only borrows the headers and body, so after verification they are still the
   bank's exact bytes, `X-Sign` and `X-Key-Id`, for a relay to forward. The
   `axum` feature adds `into_router(handler)`: GET 200, POST `handle`, body limit set on
-  the router. Every POST it answers with an error is logged with its kind only (`debug`
-  for signature, body, in progress and shutting down; `warn` for key, deduper and
-  handler) and passed once to the optional `ReceiverBuilder::on_rejected` hook (a panic in
+  the router. Every POST it answers with an error (axum's 413 for a body over the limit
+  and a panic outside the handler included, as in acquiring; #156) is logged with its
+  kind only (`debug` for signature, body, in progress and shutting down; `warn` for key,
+  deduper and handler) and passed once to the optional `ReceiverBuilder::on_rejected` hook (a panic in
   it is caught with `catch_unwind` and logged; the answer stays as it was). Each POST runs `handle` in `tokio::spawn`: when the bank hangs up after
   5 s, axum drops the request future, and a handler dropped after the claim would
   leave its claim until the lease runs out. A panicking handler answers 500 and the
@@ -1149,7 +1191,12 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   most 10,000 addresses (the oldest last failure forgotten, scanning at most 16), IPv6
   by /64, `X-Forwarded-For` only from a trusted peer and then its right-most untrusted
   hop (one it cannot read counts as `unknown@<proxy>`); an attempt is a guard that
-  counts as not failed when dropped, so a cancelled request holds no place. The account
+  counts as not failed when dropped, so a request cancelled before the bank is asked
+  holds no place. The account check's bank call runs on a spawned task that holds the
+  token's turn and the attempt: a server drops the request's future when its client
+  goes away, and the answer (kept, the token's wait, the pause, a refusal counted as a
+  failed credential) must count as if the client had stayed (#223, as go-monobank-sdk
+  #365); a request gone before the call starts none and takes no turn. The account
   check calls `GET /personal/client-info` through the check client's transport without
   its rate limiter (core's `Transport::without_rate_limiter`: the relay's own limit is
   enough, and the app's budget and queue are not touched; maintainer, 2026-12-23) with
@@ -1415,7 +1462,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   it takes for proxies or VPS, so there the receiver's key fetch fails and webhooks
   get 503; no webhook for `expired` (the `invoice/create` portal page now names two
   cases that send one), and after the 2026-11-25 key change the bank's
-  repeated deliveries were signed with the new key.
+  repeated deliveries were signed with the new key. monobank's support said on
+  2026-12-23 that the key has changed once so far, recently, and advised planning for
+  it (the answer did not name the API; so `refresh_after_failure` stays).
   Test mode (`plans/acquiring-test-mode.md`, #105): `Client::builder(token).mode(Mode::Test)`
   declares that the token is a test token (from api.monobank.ua); `client.mode()` reads it
   back, `Mode::Production` is the default. The SDK cannot see the difference (nothing in
@@ -1613,6 +1662,13 @@ runs `cargo test --doc` and `cargo doc` with the defaults, with no features, wit
 feature alone, with the defaults plus each feature, and with all features (the one set that
 compiles the examples needing two optional features, such as `acquiring` and `axum`); it
 reads the features from the manifest, so a new one is covered.
+
+`monobank-laravel` has the same rule (#191): its events, routes, receivers and
+`CacheDeduper` exist only with their API's feature, so the crate docs, the `webhook`
+module docs and the docs of items every build has (the config fields, the path
+constants) name them in code font; an item behind a feature links freely to items of the
+same feature. The `laravel-features` CI job runs the same script on it
+(`facade-features.py monobank-laravel`).
 
 ### Languages
 

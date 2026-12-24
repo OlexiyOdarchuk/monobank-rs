@@ -51,12 +51,15 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   `monobank-core` (`Section` parses through `FromStr`).
 - **Clients** as `app.singleton`s, each only when all its variables are set.
   **Receivers** whenever their feature is on, built from the client in the container
-  (review of #97), so an app's own client serves the routes. The app can replace any of
+  (review of #97), so an app's own client serves the routes. The personal receiver's
+  client is `monobank::personal::PublicClient`, registered with the `personal` feature
+  (no token) and fetching the bank's key (#186). The app can replace any of
   them in `with_services` (tests do, see 4).
 - **Webhook routes**, one line in `app.rs`: a function per API (`acquiring_routes`
   and the rest; `webhooks` mounts every enabled API's), each route with a 1 MiB
   `LimitBody`: `POST /webhooks/monobank/personal/<secret>`
-  (plus `GET`, which the bank calls before it accepts the URL),
+  (plus `GET`, which the spec says the bank calls before it accepts the URL; monobank's
+  support said on 2026-12-23 that it sends none),
   `/acquiring/<secret>`, `/installment`. They go in `routing.routes(..)`, the group-less route file, not in
   `api`: no session, no CSRF, and none of the app's own `api` middleware (Laravel's
   middleware guide adds a bearer-token check to `api` as its example, which would

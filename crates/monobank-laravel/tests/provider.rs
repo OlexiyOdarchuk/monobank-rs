@@ -44,6 +44,15 @@ async fn the_personal_token_gives_the_personal_client() {
     assert!(!format!("{:?}", *client).contains("personal-token"));
 }
 
+/// The public endpoints and the personal webhook's key need no token, so the client is
+/// there with no variable set (#186).
+#[cfg(feature = "personal")]
+#[laravel::test]
+async fn the_public_client_needs_no_variable() {
+    let app = configure().create();
+    app.resolve::<monobank::personal::PublicClient>().await;
+}
+
 #[cfg(all(feature = "personal", feature = "acquiring"))]
 #[laravel::test]
 async fn the_personal_token_never_makes_an_acquiring_client() {

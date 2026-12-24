@@ -163,10 +163,12 @@ async fn contacts_search_sends_the_query_but_errors_hide_it() {
     }
 }
 
+/// The spec: `query` is optional, with `minLength: 3`. JSON Schema counts characters
+/// as they are, spaces included, so only a query of 1 or 2 characters is refused.
 #[tokio::test]
-async fn contacts_search_refuses_short_queries() {
+async fn contacts_search_refuses_queries_of_one_or_two_characters() {
     let (server, client) = setup().await;
-    for short in ["", "ab", "  ab  "] {
+    for short in ["a", "ab", "аб", " a"] {
         let refused = client.search_salary_contacts(short, Page::default()).await;
         assert!(
             matches!(refused, Err(Error::InvalidRequest(_))),
@@ -176,6 +178,57 @@ async fn contacts_search_refuses_short_queries() {
     let refused = client.salary_contacts(Page::new(501, 0)).await;
     assert!(matches!(refused, Err(Error::InvalidRequest(_))));
     assert!(nothing_sent(&server).await);
+}
+
+#[tokio::test]
+async fn contacts_search_counts_characters_as_they_are() {
+    for sent in ["abc", "або", "  ab  ", "   "] {
+        let (server, client) = setup().await;
+        mount(
+            &server,
+            "GET",
+            "/ext/v1/salary-contacts/search",
+            200,
+            &contact_page(false, 0),
+        )
+        .await;
+        client
+            .search_salary_contacts(sent, Page::default())
+            .await
+            .unwrap_or_else(|e| panic!("{sent:?}: {e:?}"));
+        let request = only_request(&server).await;
+        assert_eq!(
+            query(&request),
+            pairs(&[("query", sent), ("limit", "100"), ("offset", "0")]),
+            "{sent:?}"
+        );
+    }
+}
+
+/// The spec makes `query` optional: an empty one is left out of the URL.
+#[tokio::test]
+async fn contacts_search_without_a_query_leaves_it_out() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "GET",
+        "/ext/v1/salary-contacts/search",
+        200,
+        &contact_page(false, 1),
+    )
+    .await;
+
+    let page = client
+        .search_salary_contacts("", Page::new(50, 100))
+        .await
+        .unwrap();
+    assert_eq!(page.contacts.len(), 1);
+    let request = only_request(&server).await;
+    assert_call(&request, "GET", "/ext/v1/salary-contacts/search");
+    assert_eq!(
+        query(&request),
+        pairs(&[("limit", "50"), ("offset", "100")])
+    );
 }
 
 #[tokio::test]
@@ -487,25 +540,72 @@ async fn create_registry_checks_before_sending() {
     assert!(nothing_sent(&server).await);
 }
 
+/// An answer without the registry's `id` is not a registry: an error, never an
+/// empty id.
 #[tokio::test]
 async fn an_empty_answer_to_a_registry_is_not_a_success() {
-    let (server, client) = setup().await;
-    mount(
-        &server,
-        "POST",
-        "/ext/v1/payments/salary/registries",
-        200,
-        "",
-    )
-    .await;
-    let error = client
-        .create_salary_registry(
-            &registry(vec![recipient().full_name("Петренко Петро")]),
-            &IdempotencyKey::new().unwrap(),
+    for answer in ["", "{}", "null", r#"{"state": "SAVED"}"#] {
+        let (server, client) = setup().await;
+        mount(
+            &server,
+            "POST",
+            "/ext/v1/payments/salary/registries",
+            200,
+            answer,
         )
-        .await
-        .unwrap_err();
-    assert!(matches!(error, Error::Decode(_)), "{error:?}");
+        .await;
+        let error = client
+            .create_salary_registry(
+                &registry(vec![recipient().full_name("Петренко Петро")]),
+                &IdempotencyKey::new().unwrap(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Decode(_)), "{answer:?}: {error:?}");
+
+        let (server, client) = setup().await;
+        mount(
+            &server,
+            "POST",
+            "/ext/v2/payments/salary/registries",
+            200,
+            answer,
+        )
+        .await;
+        let error = client
+            .submit_salary_registry_batch(
+                &batch(vec![recipient()]),
+                &IdempotencyKey::new().unwrap(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Decode(_)), "{answer:?}: {error:?}");
+    }
+}
+
+/// The spec types the batch upload's `idempotency-key` and the search's `registryId`
+/// as `format: uuid`.
+#[tokio::test]
+async fn batch_keys_and_searched_registry_ids_are_uuids() {
+    let (server, client) = setup().await;
+    let refused = client
+        .submit_salary_registry_batch(&batch(vec![recipient()]), &"key-1".parse().unwrap())
+        .await;
+    assert!(matches!(refused, Err(Error::InvalidRequest(_))));
+    for id in [
+        "",
+        "types",
+        "123e4567-e89b-12d3-a456-42661417400",
+        "../finalize",
+    ] {
+        let search = RecipientSearch::new(
+            SalaryRegistryId::new(id).into(),
+            Inn::new("3096889974").into(),
+        );
+        let refused = client.search_salary_registry_recipients(&search).await;
+        assert!(matches!(refused, Err(Error::InvalidRequest(_))), "{id:?}");
+    }
+    assert!(nothing_sent(&server).await);
 }
 
 #[tokio::test]

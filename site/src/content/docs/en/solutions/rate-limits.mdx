@@ -21,7 +21,7 @@ about its limit. This is a client for statements in which each account has its o
 |---|---|---|
 | Rates (`GET /bank/currency`) | The bank updates the table at most once in 5 minutes; frequent calls get 429 | spec |
 | Accounts (`GET /personal/client-info`) | One call per 60 s | spec |
-| Statement (`GET /personal/statement/...`) | One call per 60 s; **per account**: on 2026-12-16 four calls for four accounts within 0.6 s all succeeded | spec; the per-account part is one observation, not a guarantee |
+| Statement (`GET /personal/statement/...`) | One call per 60 s, **per token**. On 2026-12-24 it was not enforced, neither per token nor per account: no call of a token with 4 accounts got 429, eight on one account within 1.1 s included ([details](/rust/en/guides/personal/statements/#statement-limits-31-days-500-rows-60-seconds)) | spec; per token: monobank's support (2026-12-23); not enforced: one live check, not a guarantee |
 | Jar by long id (`GET /bank/jar/{id}`) | Not published. It answered 429 `TMR` once on 2026-12-16, after two other jar calls about 12 minutes earlier | observed, not measured |
 | Jar by short id (`send.monobank.ua`) | Not published; tighter than the other host | go-monobank-sdk |
 | Too many calls from one address | The bank's edge (AWS) blocks the address for about a day with an HTML 403 | observed |
@@ -46,7 +46,7 @@ What the key is depends on the call, and each call documents it:
 
 | Call | Key |
 |---|---|
-| Statement | The account id, so each account has its own minute |
+| Statement | The account id, so each account has its own minute. To keep one statement call a minute per token, use `IntervalLimiter::new` |
 | Jar calls | The jar's id |
 | Accounts, setting the webhook, rates | None: the calls of the same client share one interval |
 

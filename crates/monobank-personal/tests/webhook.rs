@@ -1465,19 +1465,84 @@ mod router {
             .await
             .unwrap();
         assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
-        // Refused by the router's limit while reading, not by the receiver after it
-        // (whose answer is "body too large").
-        let text = too_large.text().await.unwrap();
-        assert!(text.contains("length limit"), "{text}");
+        assert_eq!(too_large.text().await.unwrap(), "body too large");
 
         let put = client.put(&url).send().await.unwrap();
         assert_eq!(put.status(), StatusCode::METHOD_NOT_ALLOWED);
 
-        // Each POST answered with an error went through `on_rejected` (413 is axum's,
-        // before the receiver).
+        // Each POST answered with an error reached the hook once, the one axum refused
+        // while reading too.
         assert_eq!(
             *rejected.lock().unwrap(),
-            vec![StatusCode::UNAUTHORIZED, StatusCode::INTERNAL_SERVER_ERROR]
+            vec![
+                StatusCode::UNAUTHORIZED,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                StatusCode::PAYLOAD_TOO_LARGE
+            ]
+        );
+    }
+
+    /// A deduper that panics when it is asked to claim: a panic in `handle` outside
+    /// the handler's own task.
+    struct PanickingDeduper;
+
+    impl Deduper for PanickingDeduper {
+        #[allow(clippy::panic, reason = "the panic is what this test deduper is for")]
+        fn claim<'a>(
+            &'a self,
+            _: &'a str,
+            _: Duration,
+        ) -> BoxFuture<'a, monobank_personal::Result<Claim>> {
+            panic!("the store is broken")
+        }
+
+        fn confirm<'a>(&'a self, _: &'a str) -> BoxFuture<'a, monobank_personal::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn release<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a ClaimToken,
+        ) -> BoxFuture<'a, monobank_personal::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panic_outside_the_handler_answers_500_and_is_reported_once() {
+        let server = bank(&key_one(), ID_ONE).await;
+        let rejected = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hook = Arc::clone(&rejected);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let handler_runs = Arc::clone(&runs);
+        let router = Receiver::builder()
+            .key_client(key_client(&server))
+            .deduper(PanickingDeduper)
+            .on_rejected(move |error| {
+                hook.lock()
+                    .unwrap()
+                    .push((error.log_name(), error.status()));
+            })
+            .build()
+            .unwrap()
+            .into_router(move |_: WebhookEvent| {
+                handler_runs.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, std::convert::Infallible>(()) }
+            });
+        let url = serve(router).await;
+        let answer = http()
+            .post(&url)
+            .headers(signed(&key_one(), ID_ONE, BODY))
+            .body(BODY)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            *rejected.lock().unwrap(),
+            vec![("Handler", StatusCode::INTERNAL_SERVER_ERROR)]
         );
     }
 
