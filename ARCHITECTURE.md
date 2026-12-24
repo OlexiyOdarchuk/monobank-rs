@@ -188,7 +188,7 @@ its breaking release would be ours too. So the public API names only crates that
 | `jiff` 1 | `Timestamp`, `civil::Date` | 1.x; time in the API. |
 | `futures-core` 0.3 | `Stream` of the paginators | 0.x, but the ecosystem's stream trait, unchanged since 2019; there is no 1.x to use instead. |
 | `axum` 0.8 | `Router`, `IntoResponse`, only with the `axum` feature | Opt-in; the feature is what the user asks for. |
-| `k256` 0.14 | `PublicKey` of the personal webhook key and the corporate signing key | 0.x and public today; whether to hide it before 1.0 is open. |
+| `k256` 0.14 (`k256-0_14`) | `From` both ways between `PublicKey` and `k256::PublicKey`, only with the `k256-0_14` feature | Opt-in, versioned like `reqwest-0_13` (below). |
 | `laravel-rust` 0.5 (`laravel`) | `monobank-laravel` only: `ServiceProvider`, `Inject`, `Router`, `Config` | It is a package for laravel-rust, and its own version line follows laravel-rust's minor, so a laravel-rust break is a new minor of `monobank-laravel`, not of the SDK. It names no reqwest type. |
 
 reqwest is 0.x, so it is not public: `Error::Transport` holds `TransportError` (opaque,
@@ -200,10 +200,24 @@ feature of its own (`reqwest-0_14`), so upgrading reqwest is not a breaking chan
 the SDK. The same shape fits the blocking (ureq) and device transports of
 `plans/embedded-and-blocking.md`: their failures become a `TransportError` too.
 
+k256 is 0.x too (maintainer, 2026-12-23, #100): the secp256k1 keys of the API (the
+bank's webhook key, `ServerKey::public_key`, and the company's, `CorporateKey::public_key`)
+are one opaque `monobank_personal::PublicKey`, re-exported by `monobank-corporate`, with
+SEC1 bytes in (`from_sec1_bytes`: uncompressed or compressed, checked to lie on the
+curve, not the identity) and out (`to_sec1_bytes`: the 65-byte uncompressed point the
+bank sends); `Debug` shows no bytes, and the error is the opaque `InvalidPublicKey`. The
+feature `k256-0_14` of personal, corporate and the facade adds `From` both ways with
+`k256::PublicKey`. The feature is named after the k256 in the tree, 0.14 (maintainer,
+2026-12-24; the first note said `k256-0_13`), and a later k256 gets a feature of its own.
+Corporate builds its key's `PublicKey` once, through `from_sec1_bytes`, and keeps it
+(decided by recommendation while the owner was away, 2026-12-24: no hidden function that
+names a k256 type).
+
 `scripts/public-deps.py` checks it: it builds rustdoc's JSON of every crate with all
-features but the `reqwest-*` ones (nightly), reads every path the public items name,
-and fails on a crate outside its list; the `public-deps` CI job runs it. Hidden items
-(`#[doc(hidden)]`, the glue between our crates) are not public API and are not read:
+features but the versioned `reqwest-*` and `k256-*` ones (nightly), reads every path
+the public items name, and fails on a crate outside its list; the `public-deps` CI job
+runs it. Hidden items (`#[doc(hidden)]`, the glue between our crates) are not public API
+and are not read:
 an API crate that sends requests of its own (the personal webhook relay) reaches reqwest
 through core's hidden `__private::reqwest` and wraps its errors with the hidden
 `TransportError::from_reqwest`, so the URL is removed the same way.

@@ -167,7 +167,8 @@ pub(crate) fn at(second: i64) -> jiff::Timestamp {
 pub(crate) fn verifies(message: &str, sign: &str) -> bool {
     let der = STANDARD.decode(sign).unwrap();
     let signature = Signature::from_der(&der).unwrap();
-    VerifyingKey::from(&key().public_key())
+    VerifyingKey::from_sec1_bytes(&key().public_key().to_sec1_bytes())
+        .unwrap()
         .verify(message.as_bytes(), &signature)
         .is_ok()
 }

@@ -127,7 +127,8 @@ mod tests {
         let signature = Signature::from_der(&der).unwrap();
         // go-monobank-sdk's signer gives the high `s` half the time, which k256 alone
         // refuses (BIP 62); both are valid ECDSA.
-        VerifyingKey::from(&key().public_key())
+        VerifyingKey::from_sec1_bytes(&key().public_key().to_sec1_bytes())
+            .unwrap()
             .verify(message.as_bytes(), &signature.normalize_s())
             .is_ok()
     }
