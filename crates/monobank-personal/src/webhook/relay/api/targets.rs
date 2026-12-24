@@ -353,17 +353,12 @@ impl KeyStore {
                 })
                 .map(|before| Arc::clone(&before.target))
                 .collect();
-            for target in &removed {
-                target.hold();
-            }
-            (next, done, removed)
+            (next, done, Held::new(removed))
         };
-        if let Err(error) = self.save(None, Some(&next), warnings) {
-            for target in &removed {
-                target.release();
-            }
-            return Err(error.into());
-        }
+        // `removed` releases them on every way out but a commit, a panic in the save
+        // included.
+        self.save(None, Some(&next), warnings)?;
+        removed.keep();
         Self::publish(&mut self.write(), next);
         Ok(done)
     }
@@ -382,6 +377,21 @@ impl KeyStore {
                 .any(|kept| Arc::ptr_eq(&kept.target, &before.target))
             {
                 before.target.close(true);
+            }
+        }
+        for registration in &next {
+            // A target its key added while the key's revocation waits to be saved: held
+            // like the key's others, which the revocation held when it began, so it
+            // sends nothing meanwhile and a failed save releases it with them.
+            let new = !map
+                .targets
+                .iter()
+                .any(|before| Arc::ptr_eq(&before.target, &registration.target));
+            if new
+                && let TargetOwner::Key(id) = &registration.owner
+                && map.revoked.contains_key(id)
+            {
+                registration.target.hold();
             }
         }
         for registration in &mut next {
@@ -590,6 +600,32 @@ impl KeyStore {
 }
 
 /// Logs a change of the relay's own that could not be saved.
+/// Targets held while the change that removes them is saved: released when dropped,
+/// unless [`keep`](Self::keep) says the change committed (they are closed then).
+struct Held(Vec<Arc<Target>>);
+
+impl Held {
+    fn new(targets: Vec<Arc<Target>>) -> Self {
+        for target in &targets {
+            target.hold();
+        }
+        Self(targets)
+    }
+
+    /// The change committed: the targets stay held until they are closed.
+    fn keep(mut self) {
+        self.0.clear();
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        for target in &self.0 {
+            target.release();
+        }
+    }
+}
+
 fn warn_unsaved(error: &TargetError) {
     let cause = match error {
         TargetError::Key(error) => std::error::Error::source(error).map(ToString::to_string),

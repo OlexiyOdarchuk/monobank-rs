@@ -294,22 +294,36 @@ async fn post(client: &reqwest::Client, url: &TargetUrl, forward: &Forward) -> O
     outcome
 }
 
-/// Makes one attempt of `job`, unless the target no longer gets its event: a retry
-/// may be due after the key was revoked or the target changed. `None`: none was made.
+/// What [`attempt`] did.
+#[derive(Clone, Copy)]
+enum Attempted {
+    Made(Outcome),
+    /// The target no longer gets the event: dropped.
+    Skipped,
+    /// The target was held after the job was taken: queued again, not sent.
+    Held,
+}
+
+/// Makes one attempt of `job`, unless the target no longer gets its event (a retry may
+/// be due after the key was revoked or the target changed) or it was held since the job
+/// was taken. A hold starts nothing new; an attempt already sending is not stopped.
 async fn attempt(
     sender: Sender,
     target: Arc<Target>,
     registry: Option<Registry>,
     mut job: Job,
-) -> (Job, Option<Outcome>) {
+) -> (Job, Attempted) {
+    if target.lock().held > 0 {
+        return (job, Attempted::Held);
+    }
     if let Some(registry) = &registry
         && !registry.still_gets(&target, &job.forward.body)
     {
-        return (job, None);
+        return (job, Attempted::Skipped);
     }
     job.attempts = job.attempts.saturating_add(1);
     let outcome = sender.send(&target.url, &job.forward).await;
-    (job, Some(outcome))
+    (job, Attempted::Made(outcome))
 }
 
 /// The task of one target: starts due jobs, at most [`MAX_IN_FLIGHT`] at a time, and
@@ -372,17 +386,25 @@ pub(crate) async fn run(
 /// Records what came of an attempt: done, queued again for later, or dropped. For a
 /// target registered over HTTP or adopted, also its health: it is removed once every
 /// delivery failed for longer than the failure TTL.
-fn finish(
-    target: &Arc<Target>,
-    registry: Option<&Registry>,
-    mut job: Job,
-    outcome: Option<Outcome>,
-) {
-    let Some(outcome) = outcome else {
-        let mut state = target.lock();
-        state.in_flight = state.in_flight.saturating_sub(1);
-        state.dropped += 1;
-        return;
+fn finish(target: &Arc<Target>, registry: Option<&Registry>, mut job: Job, attempted: Attempted) {
+    let outcome = match attempted {
+        Attempted::Made(outcome) => outcome,
+        Attempted::Skipped => {
+            let mut state = target.lock();
+            state.in_flight = state.in_flight.saturating_sub(1);
+            state.dropped += 1;
+            return;
+        }
+        Attempted::Held => {
+            let mut state = target.lock();
+            state.in_flight = state.in_flight.saturating_sub(1);
+            if !state.removed && !state.paused {
+                target.push(&mut state, job);
+            } else {
+                state.dropped += 1;
+            }
+            return;
+        }
     };
     let registered = registry.filter(|_| target.is_registered());
     let (health_changed, remove) = match registered {
