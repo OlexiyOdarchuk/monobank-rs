@@ -73,7 +73,7 @@ async fn letter(client: &Client, order: OrderId) -> Result<(), Box<dyn std::erro
     // region: data
     // The same letter as data, to make your own document, with the bank's signature.
     let letter = client.guarantee_letter(&request).await?;
-    // What the signature covers. Checking it needs a ДСТУ 4145 library, which this SDK
+    // What the signature covers. Checking it needs a DSTU 4145 library, which this SDK
     // does not have. The string holds personal data: never log it.
     let signed = letter.signed_string();
     println!(

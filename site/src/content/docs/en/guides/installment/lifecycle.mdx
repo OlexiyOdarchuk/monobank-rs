@@ -14,9 +14,8 @@ whether everything is paid and receive the callback. Creating an order is in the
 bank; for the sandbox the public test store is enough.
 
 :::caution[The sandbox refuses creation now]
-On 2026-12-24 the sandbox answered `create_order` with a 400, "Не вказано обов'язковий
-параметр type" (a required parameter `type` is missing), so the sandbox walk-through stops at
-its first order: [issue #341](https://github.com/OlexiyOdarchuk/monobank-rs/issues/341).
+On 2026-12-24 the sandbox answered `create_order` with a 400 saying that a required parameter
+`type` is missing, so the sandbox walk-through stops at its first order: [issue #341](https://github.com/OlexiyOdarchuk/monobank-rs/issues/341).
 :::
 
 The program is in the repository as

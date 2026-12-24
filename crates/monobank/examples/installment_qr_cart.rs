@@ -110,7 +110,7 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         .create_qr_cart(&QrCartRequest::new(
             qr.clone(),
             StoreOrderId::new(uuid_v4(bytes)),
-            [Product::new("Телевізор", 1, price)],
+            [Product::new("TV", 1, price)],
             callback.as_str(),
         ))
         .await?;
