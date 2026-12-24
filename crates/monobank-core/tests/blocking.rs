@@ -1064,6 +1064,10 @@ async fn an_application_names_itself_in_the_user_agent() {
         "  ",
         "shop\r\nx-leak: secret-value",
         "shop\u{7f}secret-value",
+        "shop\u{85}secret-value",
+        "shop\u{2028}secret-value",
+        "магазин secret-value",
+        "shop\tsecret-value",
     ] {
         let raw = raw_server("http", vec![ok_answer()]);
         let errors = [
@@ -1089,5 +1093,36 @@ async fn an_application_names_itself_in_the_user_agent() {
             );
         }
         assert_eq!(raw.connections(), 0, "{app:?}: something was sent");
+    }
+
+    // A `User-Agent` a single request sets wins over the builder's.
+    for front in ["async", "blocking"] {
+        let raw = raw_server("http", vec![ok_answer()]);
+        let call = || {
+            Call::<serde_json::Value>::json(
+                ApiRequest::get("/bank/currency").header("user-agent", "own-agent/1"),
+            )
+        };
+        if front == "async" {
+            Transport::builder("https://api.monobank.ua")
+                .base_url(&raw.url)
+                .user_agent("myshop/2.1")
+                .build()
+                .unwrap()
+                .execute_call(call(), &NoAuth)
+                .await
+                .unwrap();
+        } else {
+            let client = blocking::Transport::builder("https://api.monobank.ua")
+                .base_url(&raw.url)
+                .user_agent("myshop/2.1")
+                .build()
+                .unwrap();
+            off_runtime(move || client.execute_call(call(), &NoAuth))
+                .await
+                .unwrap();
+        }
+        let head = raw.heads.lock().unwrap()[0].clone();
+        assert_eq!(sent_by(&head), ["user-agent: own-agent/1"], "{front}");
     }
 }
