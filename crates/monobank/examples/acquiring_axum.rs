@@ -232,6 +232,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         }
     };
 
+    // region: status
     // The webhook is what to act on, and asking is the check. An invoice like this one (no
     // hold, no `saveCardData`) gets no `expired` webhook: only asking shows it.
     let invoice = client.invoice_status(&created.invoice_id).await?;
@@ -240,6 +241,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         client.remove_invoice(&created.invoice_id).await?;
         println!("invoice removed");
     }
+    // endregion
     server.abort();
     if server_stopped {
         return Err("the webhook server stopped before the invoice had a final status".into());
