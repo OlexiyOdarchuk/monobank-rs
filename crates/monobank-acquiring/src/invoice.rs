@@ -1607,6 +1607,7 @@ monobank_core::endpoints! {
     /// # Ok(())
     /// # }
     /// ```
+    #[guard(guard_split_lines("create_invoice", request.merchant_paym_info.as_ref()))]
     #[doc(alias = "/api/merchant/invoice/create")]
     #[doc(alias = "create")]
     pub fn create_invoice(&self, request: &InvoiceRequest) -> CreatedInvoice {
@@ -1773,6 +1774,7 @@ monobank_core::endpoints! {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
     ///   with a success status, so it accepted the request and the money may have
     ///   moved; do not repeat, read the status.
+    #[guard(guard_split_lines("payment_direct", request.merchant_paym_info.as_ref()))]
     #[doc(alias = "/api/merchant/invoice/payment-direct")]
     pub fn payment_direct(&self, request: &DirectPaymentRequest) -> PaymentResult {
         // Before the amount: a verification has none, and the type is what is wrong.
@@ -1865,6 +1867,7 @@ monobank_core::endpoints! {
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[guard(guard_receipt("receipt"))]
     #[doc(alias = "/api/merchant/invoice/receipt")]
     pub fn receipt(&self, invoice: &InvoiceId) -> Receipt {
         require_id(invoice.as_str(), "the invoice id is empty")?;
@@ -1885,6 +1888,7 @@ monobank_core::endpoints! {
     ///
     /// As [`receipt`](Client::receipt); also [`Error::InvalidRequest`](crate::Error::InvalidRequest)
     /// for a blank `email`.
+    #[guard(guard_receipt("send_receipt"))]
     #[doc(alias = "/api/merchant/invoice/receipt")]
     pub fn send_receipt(&self, invoice: &InvoiceId, email: &Email) -> Receipt {
         require_id(invoice.as_str(), "the invoice id is empty")?;

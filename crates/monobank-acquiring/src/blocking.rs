@@ -114,14 +114,33 @@ impl Client {
         self.inner.settings.mode()
     }
 
-    /// Runs a call of [`calls`](crate::calls): the client's settings first (the
-    /// test-mode refusals, the CMS headers), then the transport.
+    /// Runs a call of [`calls`](crate::calls): the client's CMS headers first, then the
+    /// transport. The test-mode refusals come before, in the guards below.
     pub(crate) fn send<T>(&self, call: Call<T>) -> Result<T> {
         let inner = &*self.inner;
         let call = inner.settings.prepare(call)?;
         let _span =
             tracing::info_span!("monobank.acquiring", mode = %inner.settings.mode()).entered();
         inner.transport.execute_call(call, &inner.auth)
+    }
+
+    /// The test-mode refusals, named by the guarded endpoints' `#[guard(..)]`: run
+    /// before the call is built, so a refused call says so even when an argument of it
+    /// is wrong too.
+    pub(crate) fn guard_split(&self, method: &'static str) -> Result<()> {
+        self.inner.settings.guard_split(method)
+    }
+
+    pub(crate) fn guard_split_lines(
+        &self,
+        method: &'static str,
+        info: Option<&crate::order::MerchantPaymInfo>,
+    ) -> Result<()> {
+        self.inner.settings.guard_split_lines(method, info)
+    }
+
+    pub(crate) fn guard_receipt(&self, method: &'static str) -> Result<()> {
+        self.inner.settings.guard_receipt(method)
     }
 }
 

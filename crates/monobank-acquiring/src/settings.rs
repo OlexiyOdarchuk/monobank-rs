@@ -1,18 +1,17 @@
-//! What a client adds to the pure calls from its own settings: the CMS headers and the
-//! test-mode refusals. The async and the blocking client both send every call through
-//! [`Settings::prepare`], so they refuse the same calls and send the same headers.
+//! What a client adds to the pure calls from its own settings: the test-mode refusals
+//! and the CMS headers. Both clients refuse through the same checks (each guarded
+//! endpoint names one with `#[guard(..)]`, run before the endpoint's own argument
+//! checks) and send every call through [`Settings::prepare`], so they refuse the same
+//! calls and send the same headers.
 //!
-//! A pure call ([`crate::calls`]) has no client, so it knows neither: the settings
-//! recognise the calls they act on by method and route (and, for the split refusal of a
-//! payment, by the basket in its body).
+//! A pure call ([`crate::calls`]) has no client, so it has neither.
 
 use core::fmt;
 
 use monobank_core::{ApiRequest, Call, Error, InvalidRequest, Method, Result};
-use serde::Deserialize;
-use serde::de::IgnoredAny;
 
 use crate::mode::{Mode, RECEIPT, SPLIT, refuse};
+use crate::order::MerchantPaymInfo;
 use crate::prelude::*;
 
 /// The CMS headers, the mode and the split opt-out of one client.
@@ -34,16 +33,6 @@ impl fmt::Debug for Settings {
             .field("split_on_test_token", &self.split_on_test_token)
             .finish()
     }
-}
-
-/// What a guarded call needs before it is sent.
-enum Guard {
-    /// A split call: refused on a test client without the opt-out.
-    Split,
-    /// A payment that is a split call when a line of its basket names a receiver.
-    SplitLines,
-    /// A receipt call: refused on a test client, with no opt-out.
-    Receipt,
 }
 
 impl Settings {
@@ -82,32 +71,53 @@ impl Settings {
         self.mode
     }
 
-    /// Refuses a call this client must not send, or adds the CMS headers to one whose
-    /// spec lists them (the calls that create a payment).
+    /// Refuses `method`, a call that uses split payments, on a client that is not
+    /// production (so a mode added later is guarded until it says otherwise) and did not
+    /// opt out with `allow_split_on_test_token`.
+    pub(crate) fn guard_split(&self, method: &'static str) -> Result<()> {
+        if !matches!(self.mode, Mode::Production) && !self.split_on_test_token {
+            Err(refuse(method, &SPLIT))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// As [`guard_split`](Self::guard_split), for a call that uses split payments only
+    /// when a line of the basket names a receiver. A blank id counts: it is sent.
+    pub(crate) fn guard_split_lines(
+        &self,
+        method: &'static str,
+        info: Option<&MerchantPaymInfo>,
+    ) -> Result<()> {
+        let splits = info.is_some_and(|info| {
+            info.basket_order
+                .iter()
+                .any(|line| line.split_receiver_id.is_some())
+        });
+        if splits {
+            self.guard_split(method)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Refuses `method`, a receipt call, on a client that is not production. No opt-out.
+    pub(crate) fn guard_receipt(&self, method: &'static str) -> Result<()> {
+        if matches!(self.mode, Mode::Production) {
+            Ok(())
+        } else {
+            Err(refuse(method, &RECEIPT))
+        }
+    }
+
+    /// Adds the CMS headers to a call whose spec lists them (the calls that create a
+    /// payment).
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`] for a call refused in test mode (see [`Mode`]).
+    /// None yet; a `Result` so a later setting can refuse a call here.
     pub(crate) fn prepare<T>(&self, call: Call<T>) -> Result<Call<T>> {
         let request = call.request();
-        // A mode added later is guarded until it says otherwise.
-        if !matches!(self.mode, Mode::Production) {
-            if let Some((method, guard)) = guarded(request) {
-                let refused = match guard {
-                    Guard::Split => !self.split_on_test_token,
-                    Guard::SplitLines => !self.split_on_test_token && names_a_receiver(request),
-                    Guard::Receipt => true,
-                };
-                if refused {
-                    let why = if matches!(guard, Guard::Receipt) {
-                        &RECEIPT
-                    } else {
-                        &SPLIT
-                    };
-                    return Err(refuse(method, why));
-                }
-            }
-        }
         match &self.cms {
             Some((name, version)) if takes_cms(request) => Ok(call.map_request(|request| {
                 let request = request.header("x-cms", name.clone());
@@ -121,30 +131,6 @@ impl Settings {
     }
 }
 
-/// The SDK's name of a guarded call, for the refusal, and what guards it.
-fn guarded(request: &ApiRequest) -> Option<(&'static str, Guard)> {
-    let route = request.route();
-    match *request.method() {
-        Method::GET if route == crate::split::LIST => Some(("split_receivers", Guard::Split)),
-        Method::GET if route == crate::split::BY_ID => Some(("split_receiver", Guard::Split)),
-        Method::GET if route == crate::invoice::RECEIPT => {
-            let mails = request.query_pairs().any(|(name, _)| name == "email");
-            let method = if mails { "send_receipt" } else { "receipt" };
-            Some((method, Guard::Receipt))
-        }
-        Method::POST if route == crate::invoice::CREATE => {
-            Some(("create_invoice", Guard::SplitLines))
-        }
-        Method::POST if route == crate::invoice::PAYMENT_DIRECT => {
-            Some(("payment_direct", Guard::SplitLines))
-        }
-        Method::POST if route == crate::wallet::PAYMENT => {
-            Some(("wallet_payment", Guard::SplitLines))
-        }
-        _ => None,
-    }
-}
-
 /// The calls whose spec lists `X-Cms` and `X-Cms-Version`.
 fn takes_cms(request: &ApiRequest) -> bool {
     *request.method() == Method::POST
@@ -155,36 +141,6 @@ fn takes_cms(request: &ApiRequest) -> bool {
             crate::wallet::PAYMENT,
         ]
         .contains(&request.route())
-}
-
-/// Whether a line of the basket in the body names a split receiver. A blank id counts:
-/// it is sent. A body that does not read as expected counts too, so the refusal holds.
-fn names_a_receiver(request: &ApiRequest) -> bool {
-    #[derive(Deserialize)]
-    struct Body {
-        #[serde(rename = "merchantPaymInfo")]
-        info: Option<Info>,
-    }
-    #[derive(Deserialize)]
-    struct Info {
-        #[serde(rename = "basketOrder", default)]
-        basket: Option<Vec<Line>>,
-    }
-    #[derive(Deserialize)]
-    struct Line {
-        #[serde(rename = "splitReceiverId")]
-        receiver: Option<IgnoredAny>,
-    }
-    let Some(body) = request.body_bytes() else {
-        return false;
-    };
-    match serde_json::from_slice::<Body>(body) {
-        Ok(body) => body
-            .info
-            .and_then(|info| info.basket)
-            .is_some_and(|basket| basket.iter().any(|line| line.receiver.is_some())),
-        Err(_) => true,
-    }
 }
 
 fn cms_headers(name: String, version: String) -> Result<(String, Option<String>)> {
@@ -316,59 +272,45 @@ mod tests {
         assert_eq!(call.request().headers().get_str("x-cms-version"), None);
     }
 
-    #[test]
-    fn the_basket_decides_whether_a_payment_splits() {
-        let test = Settings::new(None, Mode::Test, false).unwrap();
-        let split = serde_json::json!({"merchantPaymInfo": {"basketOrder": [
-            {"name": "a"}, {"name": "b", "splitReceiverId": ""}
-        ]}});
-        let plain = serde_json::json!({"merchantPaymInfo": {"basketOrder": [{"name": "a"}]}});
-        let none = serde_json::json!({"amount": 1});
-        for route in [
-            crate::invoice::CREATE,
-            crate::invoice::PAYMENT_DIRECT,
-            crate::wallet::PAYMENT,
-        ] {
-            assert!(test.prepare(post(route, &split)).is_err(), "{route}");
-            assert!(test.prepare(post(route, &plain)).is_ok(), "{route}");
-            assert!(test.prepare(post(route, &none)).is_ok(), "{route}");
-        }
-        let allowed = Settings::new(None, Mode::Test, true).unwrap();
-        assert!(
-            allowed
-                .prepare(post(crate::invoice::CREATE, &split))
-                .is_ok()
-        );
-        assert!(
-            Settings::production()
-                .prepare(post(crate::invoice::CREATE, &split))
-                .is_ok()
-        );
+    fn info(receiver: Option<&str>) -> MerchantPaymInfo {
+        let line = crate::order::BasketItem::new("a", crate::common::Decimal::from(1), 100, "a-1");
+        let line = match receiver {
+            Some(id) => line.split_receiver(crate::common::SplitReceiverId::new(id)),
+            None => line,
+        };
+        MerchantPaymInfo::new().basket_item(line)
     }
 
     #[test]
-    fn a_refusal_names_the_method() {
-        let test = Settings::new(None, Mode::Test, true).unwrap();
-        let receipt: Call<serde_json::Value> = ApiRequest::get(crate::invoice::RECEIPT)
-            .query("invoiceId", "p")
-            .into();
-        let err = test.prepare(receipt).unwrap_err().to_string();
-        assert!(
-            err.contains("receipt refused") && !err.contains("send_receipt"),
-            "{err}"
-        );
-        let mail: Call<serde_json::Value> = ApiRequest::get(crate::invoice::RECEIPT)
-            .query("invoiceId", "p")
-            .query("email", "a@b.ua")
-            .into();
-        let err = test.prepare(mail).unwrap_err().to_string();
-        assert!(
-            err.contains("send_receipt refused") && !err.contains("a@b.ua"),
-            "{err}"
-        );
+    fn the_basket_decides_whether_a_payment_splits() {
+        let test = Settings::new(None, Mode::Test, false).unwrap();
+        let split = info(Some("r"));
+        // A blank id is sent, so it splits.
+        let blank = info(Some(""));
+        let plain = info(None);
+        assert!(test.guard_split_lines("m", Some(&split)).is_err());
+        assert!(test.guard_split_lines("m", Some(&blank)).is_err());
+        assert!(test.guard_split_lines("m", Some(&plain)).is_ok());
+        assert!(test.guard_split_lines("m", None).is_ok());
+        let allowed = Settings::new(None, Mode::Test, true).unwrap();
+        assert!(allowed.guard_split_lines("m", Some(&split)).is_ok());
+        assert!(allowed.guard_split("m").is_ok());
+        let production = Settings::production();
+        assert!(production.guard_split_lines("m", Some(&split)).is_ok());
+        assert!(production.guard_receipt("m").is_ok());
+    }
+
+    #[test]
+    fn a_refusal_names_the_method_and_receipts_have_no_opt_out() {
+        let allowed = Settings::new(None, Mode::Test, true).unwrap();
+        let err = allowed.guard_receipt("send_receipt").unwrap_err();
+        assert!(matches!(err, Error::InvalidRequest(_)));
+        assert!(err.to_string().contains("send_receipt refused"), "{err}");
         let strict = Settings::new(None, Mode::Test, false).unwrap();
-        let list: Call<serde_json::Value> = ApiRequest::get(crate::split::LIST).into();
-        let err = strict.prepare(list).unwrap_err().to_string();
+        let err = strict
+            .guard_split("split_receivers")
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("split_receivers refused"), "{err}");
     }
 }

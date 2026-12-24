@@ -287,8 +287,27 @@ async fn a_test_mode_client_refuses_what_the_async_one_refuses() {
                 .split_receiver(SplitReceiverId::new("sr_1")),
         ),
     );
+    // A call wrong in two ways: the refusal comes before the amount or the id.
+    let zero = InvoiceRequest::new(uah(0)).merchant_paym_info(
+        MerchantPaymInfo::new().basket_item(
+            BasketItem::new("Табуретка", Decimal::from(1), 0, "stool")
+                .split_receiver(SplitReceiverId::new("sr_1")),
+        ),
+    );
+    let blank = InvoiceId::new(" ");
     let async_errors = [
         async_client.split_receivers().await.map(drop).unwrap_err(),
+        async_client
+            .create_invoice(&zero)
+            .await
+            .map(drop)
+            .unwrap_err(),
+        async_client.receipt(&blank).await.map(drop).unwrap_err(),
+        async_client
+            .split_receiver(&SplitReceiverId::new(" "))
+            .await
+            .map(drop)
+            .unwrap_err(),
         async_client
             .receipt(&InvoiceId::new("i"))
             .await
@@ -303,6 +322,12 @@ async fn a_test_mode_client_refuses_what_the_async_one_refuses() {
     let blocking_errors = off_runtime(move || {
         [
             client.split_receivers().map(drop).unwrap_err(),
+            client.create_invoice(&zero).map(drop).unwrap_err(),
+            client.receipt(&blank).map(drop).unwrap_err(),
+            client
+                .split_receiver(&SplitReceiverId::new(" "))
+                .map(drop)
+                .unwrap_err(),
             client.receipt(&InvoiceId::new("i")).map(drop).unwrap_err(),
             client.create_invoice(&split).map(drop).unwrap_err(),
         ]
@@ -310,6 +335,7 @@ async fn a_test_mode_client_refuses_what_the_async_one_refuses() {
     .await;
     for (a, b) in async_errors.iter().zip(&blocking_errors) {
         assert!(matches!(b, Error::InvalidRequest(_)), "{b}");
+        assert!(b.to_string().contains("refused on a test token"), "{b}");
         assert_eq!(a.to_string(), b.to_string());
     }
     assert!(server.received_requests().await.unwrap().is_empty());

@@ -120,6 +120,7 @@ monobank_core::endpoints! {
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[guard(guard_split("split_receivers"))]
     #[doc(alias = "/api/merchant/split-receiver/list")]
     pub fn split_receivers(&self) -> Vec<SplitReceiver> {
         Call::json(ApiRequest::get(LIST)).map(|body: ListBody<SplitReceiver>| body.list)
@@ -147,6 +148,7 @@ monobank_core::endpoints! {
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[guard(guard_split("split_receiver"))]
     #[doc(alias = "/api/merchant/split-receiver/get-by-id")]
     pub fn split_receiver(&self, receiver: &SplitReceiverId) -> SplitReceiverDetails {
         require_id(receiver.as_str(), "the split receiver id is empty")?;

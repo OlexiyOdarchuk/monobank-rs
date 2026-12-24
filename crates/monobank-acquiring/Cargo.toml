@@ -65,6 +65,9 @@ axum = { workspace = true, optional = true }
 actix-web = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The tests run both clients whatever features are chosen, so the checks with
+# `--no-default-features` still build them (as monobank-core does).
+monobank-acquiring = { path = ".", default-features = false, features = ["tokio", "blocking"] }
 # The report vocabulary check of the models (`src/report_names_tests.rs`).
 monobank-core = { workspace = true, features = ["__report-names"] }
 monobank-testkit.workspace = true

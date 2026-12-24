@@ -1740,11 +1740,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `no_std` + `alloc` (checked on `riscv32imc-unknown-none-elf`): the models, the calls,
   `webhook::verify` and `WebhookEvent::parse`, `MonopaySigningKey` (not
   `from_pem_file`), `InvoicePoll`; `reconcile` needs `std` (its `HashMap`). What a
-  client adds from its settings (`settings.rs`, shared by both clients) is applied in its
-  `send`: the test-mode refusals and the `X-Cms` headers, recognised by method and route
-  (the split guard also by a `splitReceiverId` in the body's basket). The pure calls have
-  neither, and a refused call's arguments are checked first, so a blank id is refused
-  for being blank. The invoice poll is a pure machine, `poll::InvoicePoll` (`time_left`,
+  client adds from its settings (`settings.rs`, shared by both clients): the test-mode
+  refusals, as guards that each guarded endpoint names with `#[guard(..)]` (core's
+  `endpoints!` runs them in both client forms before the endpoint's body, so a refused
+  call says it is refused, not that its amount or id is wrong), and the `X-Cms` headers,
+  added in `send` by method and route. The pure calls have neither. The invoice poll is a pure machine, `poll::InvoicePoll` (`time_left`,
   `take`, `timed_out`, time passed in as the time since the start); the async
   `poll_invoice` runs it on tokio's clock and drops a read at the deadline, the blocking
   one sleeps the thread and lets a read that started before the deadline finish (the

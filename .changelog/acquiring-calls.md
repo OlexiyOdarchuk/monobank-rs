@@ -6,4 +6,5 @@
   features `std` and `tokio` (both default); without `std` the crate builds `no_std` +
   `alloc` (models, calls, webhook verification and parsing, monopay order signing).
 - `monobank-core`: `webhook::InvalidBody` and `DedupKey` without the `tokio` feature;
-  `Call::map_request`.
+  `Call::map_request`; `endpoints!` takes `#[guard(method(args))]`, a client check run
+  before the endpoint's body in each client form.

@@ -280,6 +280,7 @@ monobank_core::endpoints! {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
     ///   with a success status, so it accepted the request and the money may have
     ///   moved; do not repeat, read the status.
+    #[guard(guard_split_lines("wallet_payment", request.merchant_paym_info.as_ref()))]
     #[doc(alias = "/api/merchant/wallet/payment")]
     pub fn wallet_payment(&self, request: &WalletPaymentRequest) -> PaymentResult {
         // Before the amount: a verification has none, and the type is what is wrong.

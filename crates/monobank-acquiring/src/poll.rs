@@ -143,6 +143,10 @@ pub struct InvoicePoll {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 #[must_use]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one step per read, matched and moved out at once; a box would only clutter the API"
+)]
 pub enum PollStep {
     /// Wait this long, then read again; the next read starts before the deadline.
     Wait(Duration),
@@ -191,7 +195,7 @@ impl InvoicePoll {
             // not say how long.
             Err(Error::Api(e)) if e.is_rate_limited() => e
                 .retry_after()
-                .unwrap_or(interval.saturating_mul(2))
+                .unwrap_or_else(|| interval.saturating_mul(2))
                 .max(interval),
             Err(Error::Api(e)) if e.status().is_server_error() => interval,
             Err(Error::Transport(_)) => interval,

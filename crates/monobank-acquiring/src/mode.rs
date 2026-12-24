@@ -45,8 +45,8 @@ use core::fmt;
 /// The blocking client (`blocking::Client`, `blocking` feature) refuses the same calls.
 /// The pure calls ([`calls`](crate::calls)) have no client and so no mode: they refuse
 /// nothing, and a front-end of your own that sends them on a test token has to keep
-/// these rules itself. A refused call's arguments are checked first: a blank id is
-/// refused for being blank.
+/// these rules itself. A client refuses before it checks the call's arguments: a refused
+/// call with a blank id says it is refused, since fixing the id would only lead there.
 ///
 /// The error says what was refused and why, how to test it anyway, and links the
 /// matching section of the testing guide. Its text is not part of the API: match on the
