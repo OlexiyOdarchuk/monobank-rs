@@ -26,5 +26,9 @@ serde = { workspace = true, features = ["alloc"], optional = true }
 proptest = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [lints]
 workspace = true

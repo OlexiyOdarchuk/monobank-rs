@@ -50,5 +50,9 @@ proptest = { workspace = true }
 reqwest = { workspace = true }
 axum = { workspace = true, features = ["tokio", "http1"] }
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [lints]
 workspace = true

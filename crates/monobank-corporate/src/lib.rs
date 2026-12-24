@@ -150,6 +150,9 @@
 //! - `k256-0_14`: [`PublicKey`] (of [`CorporateKey::public_key`]) converts to and from
 //!   `k256::PublicKey` (k256 0.14). Without it no k256 type is part of this crate's API.
 
+// docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 mod access;
 mod auth;
 mod check;
