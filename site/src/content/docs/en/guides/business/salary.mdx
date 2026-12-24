@@ -109,7 +109,11 @@ program reads the list from a file, one person per line:
 The key must be a UUID (`IdempotencyKey::new()`), one per batch. A repeat of a batch with
 the same key does not add it twice, so the SDK repeats the call itself after a network
 error or a 5xx. If the error stays, send **the same batch with the same key**: a new key
-may add the batch twice.
+may add the batch twice. So the example prints the registry's reference and each batch's key
+before sending. After a failure, `registry <file> <type> <YYYY-MM> <reference> <batch> <key>`
+continues the same registry: it skips the batches before `<batch>`, sends that one with
+its printed key, and the rest with new keys. Without the reference a re-run would start a
+second registry.
 
 ## A registry in one call
 

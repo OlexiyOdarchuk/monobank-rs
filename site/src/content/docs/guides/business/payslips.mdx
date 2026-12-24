@@ -15,7 +15,9 @@ import Example from '~/components/Example.astro';
 Програма цього посібника лежить у репозиторії як
 [`examples/business_payslips.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/business_payslips.rs).
 Команди `status` і `pdf` лише читають. `upload`, `send`, `delete` і `delete-month`
-змінюють справжні листи або показують їх людям, тож без згоди не запускаються:
+змінюють справжні листи або показують їх людям, тож без згоди не запускаються.
+`delete-month` видаляє весь місяць назавжди, тому має окреме значення:
+`MONO_ALLOW_PAYSLIPS=yes-delete-a-whole-month-for-good`.
 
 ```sh
 MONO_BUSINESS_TOKEN=... cargo run -p monobank --example business_payslips --features business -- status 2026-01

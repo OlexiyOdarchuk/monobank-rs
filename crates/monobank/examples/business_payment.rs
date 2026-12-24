@@ -7,6 +7,9 @@
 //! `MONO_RECEIVER_EDRPOU` and `MONO_RECEIVER_NAME`. The bank keeps it as a draft until
 //! someone with the right signs it in the business cabinet or the app; only then does
 //! money move. It runs only with `MONO_ALLOW_PAYMENT=yes-prepare-a-real-payment`.
+//! It prints the reference and the idempotency key before it sends; if the call fails,
+//! `prepare <reference> <key>` sends the same payment again with them, so the bank
+//! makes no second draft.
 //!
 //! `find <reference>` reads the state of a payment by your own reference, and its row
 //! in the statement once it is there: what to do when the answer to `prepare` was lost.
@@ -16,6 +19,9 @@
 //! MONO_BUSINESS_TOKEN=... MONO_ALLOW_PAYMENT=yes-prepare-a-real-payment \
 //!     MONO_RECEIVER_IBAN=UA... MONO_RECEIVER_EDRPOU=... MONO_RECEIVER_NAME="..." \
 //!     cargo run -p monobank --example business_payment --features business -- prepare
+//! # the same payment again, after a failed call: the printed reference and key
+//!     cargo run -p monobank --example business_payment --features business -- \
+//!     prepare <reference> <key>
 //! MONO_BUSINESS_TOKEN=... \
 //!     cargo run -p monobank --example business_payment --features business -- find <reference>
 //! ```
@@ -46,12 +52,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         None => balances(&client).await,
-        Some("prepare") => prepare(&client).await,
+        Some("prepare") => {
+            // Both or neither: a repeat needs the reference and the key of the first try.
+            let again = match (args.next(), args.next()) {
+                (Some(reference), Some(key)) => {
+                    Some((ExternalReference::new(reference), key.parse()?))
+                }
+                (None, None) => None,
+                _ => return Err("prepare takes no arguments, or `<reference> <key>`".into()),
+            };
+            prepare(&client, again).await
+        }
         Some("find") => {
             let reference = args.next().ok_or("find needs the payment's reference")?;
             find(&client, &ExternalReference::new(reference)).await
         }
-        Some(_) => Err("arguments: none, `prepare`, or `find <reference>`".into()),
+        Some(_) => {
+            Err("arguments: none, `prepare [<reference> <key>]`, or `find <reference>`".into())
+        }
     }
 }
 
@@ -95,7 +113,10 @@ async fn balances(client: &Client) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-async fn prepare(client: &Client) -> Result<(), Box<dyn Error>> {
+async fn prepare(
+    client: &Client,
+    again: Option<(ExternalReference, IdempotencyKey)>,
+) -> Result<(), Box<dyn Error>> {
     if std::env::var("MONO_ALLOW_PAYMENT").as_deref() != Ok(ALLOW) {
         return Err(format!(
             "`prepare` makes a real payment draft: set MONO_ALLOW_PAYMENT={ALLOW}"
@@ -111,15 +132,22 @@ async fn prepare(client: &Client) -> Result<(), Box<dyn Error>> {
         std::env::var("MONO_RECEIVER_EDRPOU")?,
         std::env::var("MONO_RECEIVER_NAME")?,
     );
-    // Your own id of the payment: it finds the payment again if the answer is lost.
-    let reference = ExternalReference::new(format!("example-{}", Timestamp::now().as_second()));
+    // Your own id of the payment, which finds it again if the answer is lost, and one
+    // key per payment: a new key would be a second payment. A repeat brings both back.
+    let (reference, key) = match again {
+        Some(pair) => pair,
+        None => (
+            ExternalReference::new(format!("example-{}", Timestamp::now().as_second())),
+            IdempotencyKey::new()?,
+        ),
+    };
+    // Keep both before sending (a program stores them with its order): after an
+    // error, send again with the same key, or `find` the payment by its reference.
+    println!("reference {reference}, idempotency key {key}");
     let payment = PaymentRequest::new(sender.iban.clone(), receiver, PURPOSE, amount)
         .external_reference(reference.clone());
-    // One key per payment, stored with the reference before sending. After an error,
-    // call again with the same key: a new key would be a second payment.
-    let key = IdempotencyKey::new()?;
     let prepared = client.prepare_payment(&payment, &key).await?;
-    println!("prepared {}, reference {reference}", prepared.id);
+    println!("prepared {}", prepared.id);
     // endregion
 
     // region: state

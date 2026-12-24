@@ -6,14 +6,15 @@
 //! - `status <YYYY-MM>`: where the month's payslips are, with counts.
 //! - `send <YYYY-MM>`: show the month's payslips to the employees in the app.
 //! - `pdf <YYYY-MM> <tax or passport number>`: one employee's payslip, written to
-//!   `payslip-<YYYY-MM>.pdf`.
+//!   `payslip-<YYYY-MM>-<number>.pdf`.
 //! - `delete <YYYY-MM> <tax or passport number>...`: delete some employees' payslips.
-//! - `delete-month <YYYY-MM>`: delete the month's payslips. It cannot be undone.
+//! - `delete-month <YYYY-MM>`: delete the month's payslips. It cannot be undone, so it
+//!   needs its own opt-in, `MONO_ALLOW_PAYSLIPS=yes-delete-a-whole-month-for-good`.
 //!
 //! The file has one payslip line per line, `tax or passport number;line;value;unit`
 //! (`3096889974;Базова зарплата;50000;грн`); the unit may be left out. Lines of one
 //! employee are shown in the order of the file. Blank lines and lines that start with
-//! `#` are skipped. `upload`, `send` and the deletes run only with
+//! `#` are skipped. `upload`, `send` and `delete` run only with
 //! `MONO_ALLOW_PAYSLIPS=yes-change-real-payslips`.
 //!
 //! ```sh
@@ -40,15 +41,24 @@ use monobank::business::payslips::{
 /// The opt-in for the commands that change the payslips or show them to people.
 const ALLOW: &str = "yes-change-real-payslips";
 
+/// The opt-in for `delete-month`, which deletes a whole month for good.
+const ALLOW_DELETE_MONTH: &str = "yes-delete-a-whole-month-for-good";
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let client = Client::new(std::env::var("MONO_BUSINESS_TOKEN")?);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let writes = !matches!(args.as_slice(), [] | ["status" | "pdf", ..]);
-    if writes && std::env::var("MONO_ALLOW_PAYSLIPS").as_deref() != Ok(ALLOW) {
+    let needed = match args.as_slice() {
+        [] | ["status" | "pdf", ..] => None,
+        ["delete-month", ..] => Some(ALLOW_DELETE_MONTH),
+        _ => Some(ALLOW),
+    };
+    if let Some(value) = needed
+        && std::env::var("MONO_ALLOW_PAYSLIPS").as_deref() != Ok(value)
+    {
         return Err(
-            format!("this command changes real payslips: set MONO_ALLOW_PAYSLIPS={ALLOW}").into(),
+            format!("this command changes real payslips: set MONO_ALLOW_PAYSLIPS={value}").into(),
         );
     }
     match args.as_slice() {
@@ -60,11 +70,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let who: Vec<Identification> = who.iter().map(|id| Identification::new(*id)).collect();
             // Employees that are not in the month's payslips are ignored.
             client.delete_payslips(month.parse()?, &who).await?;
+            println!(
+                "deleted the payslips of {} employees, if they were there",
+                who.len()
+            );
             Ok(())
         }
         ["delete-month", month] => {
             // Every payslip of the month, for good.
             client.delete_payslip_import(month.parse()?).await?;
+            println!("deleted every payslip of {month}");
             Ok(())
         }
         _ => Err("unknown command: see the comment at the top of the example".into()),
@@ -141,9 +156,11 @@ async fn upload(client: &Client, period: Period, file: &str) -> Result<(), Box<d
             stats.success_in_batch, stats.failed_in_batch
         );
         for failed in &upload.failed_employees {
-            if failed.reason == FailureReason::ContactNotFound {
+            let who = failed.identification.as_str();
+            match &failed.reason {
                 // The bank finds an employee through a salary contact: add one first.
-                println!("no salary contact: {}", failed.identification.as_str());
+                FailureReason::ContactNotFound => println!("no salary contact: {who}"),
+                other => println!("not taken ({other}): {who}"),
             }
         }
     }
@@ -180,7 +197,10 @@ async fn pdf(client: &Client, period: Period, who: &str) -> Result<(), Box<dyn E
     let document = client
         .payslip_pdf(&Identification::new(who), period)
         .await?;
-    let file = format!("payslip-{period}.pdf");
+    // One file per person, so one payslip does not overwrite another; only letters and
+    // digits of the number go into the name.
+    let name: String = who.chars().filter(char::is_ascii_alphanumeric).collect();
+    let file = format!("payslip-{period}-{name}.pdf");
     std::fs::write(&file, document)?;
     println!("written to {file}");
     Ok(())

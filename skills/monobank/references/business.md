@@ -68,15 +68,22 @@ let receiver = PaymentReceiver::new(
     std::env::var("MONO_RECEIVER_EDRPOU")?,
     std::env::var("MONO_RECEIVER_NAME")?,
 );
-// Your own id of the payment: it finds the payment again if the answer is lost.
-let reference = ExternalReference::new(format!("example-{}", Timestamp::now().as_second()));
+// Your own id of the payment, which finds it again if the answer is lost, and one
+// key per payment: a new key would be a second payment. A repeat brings both back.
+let (reference, key) = match again {
+    Some(pair) => pair,
+    None => (
+        ExternalReference::new(format!("example-{}", Timestamp::now().as_second())),
+        IdempotencyKey::new()?,
+    ),
+};
+// Keep both before sending (a program stores them with its order): after an
+// error, send again with the same key, or `find` the payment by its reference.
+println!("reference {reference}, idempotency key {key}");
 let payment = PaymentRequest::new(sender.iban.clone(), receiver, PURPOSE, amount)
     .external_reference(reference.clone());
-// One key per payment, stored with the reference before sending. After an error,
-// call again with the same key: a new key would be a second payment.
-let key = IdempotencyKey::new()?;
 let prepared = client.prepare_payment(&payment, &key).await?;
-println!("prepared {}, reference {reference}", prepared.id);
+println!("prepared {}", prepared.id);
 ```
 
 `PaymentState` is `Draft` (waits for a signature), `Declined` (will not be carried out) or
@@ -112,15 +119,27 @@ async fn registry(
     file: &str,
     kind: &str,
     period: &str,
+    resume: Option<Resume>,
 ) -> Result<(), Box<dyn Error>> {
     let rows = recipients(&std::fs::read_to_string(file)?)?;
     let (from, to) = month(period)?;
     let sender = Iban::new(std::env::var("MONO_SENDER_IBAN")?);
     let kind = RegistryTypeAlias::new(kind);
-    // Yours, unique in the company, the same in every batch of this registry.
-    let reference =
-        RegistryReference::new(format!("salary-{period}-{}", Timestamp::now().as_second()));
-    for (number, part) in rows.chunks(MAX_BATCH_RECIPIENTS).enumerate() {
+    // Yours, unique in the company, the same in every batch of this registry. A new
+    // reference would start a second registry, so a run that continues brings it back.
+    let (reference, first, mut retry_key) = match resume {
+        Some(r) => (r.reference, r.batch, Some(r.key)),
+        None => {
+            let new_reference = format!("salary-{period}-{}", Timestamp::now().as_second());
+            (RegistryReference::new(new_reference), 1, None)
+        }
+    };
+    println!("registry reference {reference}");
+    for (index, part) in rows.chunks(MAX_BATCH_RECIPIENTS).enumerate() {
+        let number = index + 1;
+        if number < first {
+            continue; // already with the bank
+        }
         // Every batch repeats the name, the sender, the type and the period exactly.
         let batch = SalaryRegistryBatch::new(
             reference.clone(),
@@ -131,11 +150,15 @@ async fn registry(
             part.to_vec(),
         )
         .name(registry_name(period));
-        // One key per batch. After an error, send this batch again with this key: a new
-        // key may add it twice.
-        let key = IdempotencyKey::new()?;
+        // One key per batch, printed before sending. After an error, send this batch
+        // again with this key (the arguments above): a new key may add it twice.
+        let key = match retry_key.take() {
+            Some(key) => key,
+            None => IdempotencyKey::new()?,
+        };
+        println!("batch {number}, key {key}");
         let accepted = client.submit_salary_registry_batch(&batch, &key).await?;
-        println!("batch {} in: registry {}", number + 1, accepted.id);
+        println!("batch {number} in: registry {}", accepted.id);
     }
     // Every batch is sent: the registry becomes ADDED once they are all processed.
     client.finalize_salary_registry(&reference).await?;
@@ -203,9 +226,11 @@ async fn upload(client: &Client, period: Period, file: &str) -> Result<(), Box<d
             stats.success_in_batch, stats.failed_in_batch
         );
         for failed in &upload.failed_employees {
-            if failed.reason == FailureReason::ContactNotFound {
+            let who = failed.identification.as_str();
+            match &failed.reason {
                 // The bank finds an employee through a salary contact: add one first.
-                println!("no salary contact: {}", failed.identification.as_str());
+                FailureReason::ContactNotFound => println!("no salary contact: {who}"),
+                other => println!("not taken ({other}): {who}"),
             }
         }
     }

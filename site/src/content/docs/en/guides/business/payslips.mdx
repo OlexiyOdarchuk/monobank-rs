@@ -15,7 +15,9 @@ corp-api (feature `business`).
 The program of this guide is in the repository as
 [`examples/business_payslips.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/business_payslips.rs).
 The `status` and `pdf` commands only read. `upload`, `send`, `delete` and `delete-month`
-change real payslips or show them to people, so they do not run without consent:
+change real payslips or show them to people, so they do not run without consent.
+`delete-month` deletes a whole month for good, so it has a value of its own:
+`MONO_ALLOW_PAYSLIPS=yes-delete-a-whole-month-for-good`.
 
 ```sh
 MONO_BUSINESS_TOKEN=... cargo run -p monobank --example business_payslips --features business -- status 2026-01

@@ -7,7 +7,10 @@
 //! - `add <last name> <first name> <tax number> <IBAN>`: a new salary contact.
 //! - `delete <contact id>...`: delete contacts.
 //! - `registry <file> <type> <YYYY-MM>`: a registry for that month from a file, sent in
-//!   batches of up to 1000 people.
+//!   batches of up to 1000 people. It prints the registry's reference and each batch's
+//!   key before sending. If a batch fails, `registry <file> <type> <YYYY-MM> <reference>
+//!   <batch> <key>` continues the same registry: it skips the batches before `<batch>`,
+//!   sends that one again with its printed key, and the rest with new keys.
 //! - `registry-one <file> <type> <YYYY-MM>`: the same in one call, then its status.
 //! - `recipient <registry reference> <tax number>`: one person's payment in a registry.
 //!
@@ -66,7 +69,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
         ["search", text] => search(&client, text).await,
         ["add", last, first, inn, iban] => add(&client, last, first, inn, iban).await,
         ["delete", ids @ ..] if !ids.is_empty() => delete(&client, ids).await,
-        ["registry", file, kind, month] => registry(&client, file, kind, month).await,
+        ["registry", file, kind, month] => registry(&client, file, kind, month, None).await,
+        ["registry", file, kind, month, reference, batch, key] => {
+            let resume = Resume {
+                reference: RegistryReference::new(*reference),
+                batch: batch
+                    .parse()
+                    .ok()
+                    .filter(|n| *n >= 1)
+                    .ok_or("<batch> counts from 1")?,
+                key: key.parse()?,
+            };
+            registry(&client, file, kind, month, Some(resume)).await
+        }
         ["registry-one", file, kind, month] => registry_one(&client, file, kind, month).await,
         ["recipient", reference, inn] => recipient(&client, reference, inn).await,
         _ => Err("unknown command: see the comment at the top of the example".into()),
@@ -126,9 +141,10 @@ async fn add(
         .search_salary_contacts_stream(inn)
         .try_collect()
         .await?;
+    // The search also matches cards and IBANs, so a hit is not always the new contact.
     for contact in found {
         let again = client.salary_contact(&contact.id).await?;
-        println!("added {}: {again:?}", again.id);
+        println!("matches {inn}: {} {again:?}", again.id);
     }
     Ok(())
 }
@@ -191,21 +207,41 @@ fn month(text: &str) -> Result<(Date, Date), Box<dyn Error>> {
     Ok((first, first.last_of_month()))
 }
 
+/// Where a run that failed halfway stopped: the registry, the batch that failed
+/// (counted from 1) and the key it was sent with.
+struct Resume {
+    reference: RegistryReference,
+    batch: usize,
+    key: IdempotencyKey,
+}
+
 // region: batches
 async fn registry(
     client: &Client,
     file: &str,
     kind: &str,
     period: &str,
+    resume: Option<Resume>,
 ) -> Result<(), Box<dyn Error>> {
     let rows = recipients(&std::fs::read_to_string(file)?)?;
     let (from, to) = month(period)?;
     let sender = Iban::new(std::env::var("MONO_SENDER_IBAN")?);
     let kind = RegistryTypeAlias::new(kind);
-    // Yours, unique in the company, the same in every batch of this registry.
-    let reference =
-        RegistryReference::new(format!("salary-{period}-{}", Timestamp::now().as_second()));
-    for (number, part) in rows.chunks(MAX_BATCH_RECIPIENTS).enumerate() {
+    // Yours, unique in the company, the same in every batch of this registry. A new
+    // reference would start a second registry, so a run that continues brings it back.
+    let (reference, first, mut retry_key) = match resume {
+        Some(r) => (r.reference, r.batch, Some(r.key)),
+        None => {
+            let new_reference = format!("salary-{period}-{}", Timestamp::now().as_second());
+            (RegistryReference::new(new_reference), 1, None)
+        }
+    };
+    println!("registry reference {reference}");
+    for (index, part) in rows.chunks(MAX_BATCH_RECIPIENTS).enumerate() {
+        let number = index + 1;
+        if number < first {
+            continue; // already with the bank
+        }
         // Every batch repeats the name, the sender, the type and the period exactly.
         let batch = SalaryRegistryBatch::new(
             reference.clone(),
@@ -216,11 +252,15 @@ async fn registry(
             part.to_vec(),
         )
         .name(registry_name(period));
-        // One key per batch. After an error, send this batch again with this key: a new
-        // key may add it twice.
-        let key = IdempotencyKey::new()?;
+        // One key per batch, printed before sending. After an error, send this batch
+        // again with this key (the arguments above): a new key may add it twice.
+        let key = match retry_key.take() {
+            Some(key) => key,
+            None => IdempotencyKey::new()?,
+        };
+        println!("batch {number}, key {key}");
         let accepted = client.submit_salary_registry_batch(&batch, &key).await?;
-        println!("batch {} in: registry {}", number + 1, accepted.id);
+        println!("batch {number} in: registry {}", accepted.id);
     }
     // Every batch is sent: the registry becomes ADDED once they are all processed.
     client.finalize_salary_registry(&reference).await?;
@@ -247,6 +287,7 @@ async fn registry_one(
     );
     // A UUID, kept until you know the outcome: after an error, call again with it.
     let key = IdempotencyKey::new()?;
+    println!("idempotency key {key}");
     let created = client.create_salary_registry(&registry, &key).await?;
     println!("registry {}", created.id);
     for _ in 0..10 {
