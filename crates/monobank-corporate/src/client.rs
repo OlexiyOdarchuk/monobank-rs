@@ -362,8 +362,9 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`]: nothing to change, or a field breaks the spec's
-    ///   limits (see [`CompanyUpdate`]); nothing is sent.
+    /// - [`Error::InvalidRequest`]: nothing to change, an empty permission set, or a
+    ///   logo that breaks the spec's limits; nothing is sent. [`CompanyUpdate`] says
+    ///   what is checked and why.
     /// - [`Error::Api`]: 400 for an invalid field, an e-mail another application uses,
     ///   or a company not `Approved` or with its key switched off; 403
     ///   ([`KeyRefused`](crate::KeyRefused)); 429.
