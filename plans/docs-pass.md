@@ -85,7 +85,10 @@ Acquiring has one guide (`guides/acquiring/testing`) and the axum example. Missi
   `monobank-types`. The money page has a `category` region; no page puts the two
   together.
 - Payments from the token owner's card: `create_payment`, `payment_status`,
-  `cancel_payment`. No page or example.
+  `cancel_payment`. No page or example. The personal spec documents these calls, but
+  that the bank serves them has not been confirmed live. The page states what the spec
+  says and that it is unconfirmed; its example runs only with an opt-in variable set to
+  an exact value, never by default.
 - The relay with HTTP-managed targets and pull: the relay page shows the static setup;
   pull waits for #315.
 
