@@ -132,12 +132,17 @@ fn set_webhook_posts_the_url_and_reads_any_answer() {
     // The bank answers `{"status":"ok"}`, or nothing.
     assert!(finish(calls::set_webhook("https://example.com/hook").unwrap(), "").is_ok());
     assert!(finish(call, r#"{"status":"ok"}"#).is_ok());
-    for url in ["http://example.com/hook", "not a url", ""] {
+    for url in ["not a url", "", "https://example.com/hook#part"] {
         assert!(
             matches!(calls::set_webhook(url), Err(Error::InvalidRequest(_))),
             "{url}"
         );
     }
+    // Plain http to another machine is refused as it is for base URLs.
+    assert!(matches!(
+        calls::set_webhook("http://example.com/hook"),
+        Err(Error::InsecureUrl(_))
+    ));
 }
 
 #[test]
