@@ -1,0 +1,132 @@
+---
+title: "corp-api monobank: платежі з рахунку компанії на Rust"
+description: "Як на Rust підготувати платіж з рахунку компанії в monobank через corp-api, дочекатися підпису, знайти платіж після втраченої відповіді й побачити його у виписці."
+sidebar:
+  order: 2
+  label: "Платежі"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** заплатити постачальнику чи податки з рахунку компанії або ФОП зі свого
+бекофісу. Це corp-api (feature `business`). Сам платіж він не проводить: він готує
+чернетку, і гроші рухаються лише тоді, коли хтось із правом підпису підпише її в
+бізнес-кабінеті або в застосунку.
+
+Програма цього посібника лежить у репозиторії як
+[`examples/business_payment.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/business_payment.rs).
+Без аргументів вона лише читає: рахунки компанії й залишки за тиждень. Команда `prepare`
+готує **справжню** чернетку на 1 грн, тож без згоди вона не запускається. Команда
+`find` шукає платіж за вашим ідентифікатором.
+
+```sh
+MONO_BUSINESS_TOKEN=... cargo run -p monobank --example business_payment --features business
+MONO_BUSINESS_TOKEN=... MONO_ALLOW_PAYMENT=yes-prepare-a-real-payment \
+    MONO_RECEIVER_IBAN=UA... MONO_RECEIVER_EDRPOU=... MONO_RECEIVER_NAME="..." \
+    cargo run -p monobank --example business_payment --features business -- prepare
+MONO_BUSINESS_TOKEN=... \
+    cargo run -p monobank --example business_payment --features business -- find <reference>
+```
+
+Токен компанії видає бізнес-кабінет, [https://web.monobank.ua/?modal=tokens](https://web.monobank.ua/?modal=tokens).
+Час і дати API беруться з крейту [`jiff`](https://docs.rs/jiff), і SDK їх перевикористовує
+(`monobank::business::Timestamp`, `Date`). Для проміжків на кшталт `6.days()` додайте сам
+`jiff`: `cargo add jiff`.
+
+## 1. Вибрати рахунок
+
+<Example example="monobank/business_payment#sender" />
+
+<Example example="monobank/business_payment#balances" />
+
+- `Client::accounts`, `GET /ext/v1/accounts`: усі рахунки компанії.
+- `Client::account`, `GET /ext/v1/accounts/{IBAN}`: один рахунок за IBAN. Чужий IBAN
+  дає `Error::Api` 404.
+- `Client::account_balances`, `GET /ext/v1/accounts/{iban}/balances?dateFrom=…&dateTo=…`:
+  залишок на кінець кожного дня, обидві дати включно. `is_final` означає, що всі операції
+  дня проведено і залишок уже не зміниться. Найдовшого періоду специфікація не називає;
+  `to`, раніший за `from`, SDK відхиляє до відправлення.
+
+Банк пише залишки десятковими числами. SDK зберігає їх точним текстом як
+`DecimalAmount`, а `balance_money()` і `balance_in(currency)` дають `Money` або
+`AmountError`, якщо число не вміщається у валюту. IBAN у шляху не потрапляє ні в
+помилки, ні в журнали: вони несуть лише шаблон шляху.
+
+## 2. Підготувати платіж
+
+<Example example="monobank/business_payment#prepare" />
+
+`Client::prepare_payment`, `POST /ext/v1/payment/prepare` із заголовком `Idempotency-Key`.
+
+- Лише гривня, від 0.01 до 100 000 000.00 грн. Інша валюта чи сума поза цими межами дає
+  `Error::InvalidRequest`, і нічого не надсилається.
+- `PaymentReceiver` бере IBAN отримувача, ЄДРПОУ чи ІПН (`edrpou`) і назву (`name`; для
+  рахунку людини це повне ім'я).
+- Довжини, які SDK перевіряє до відправлення: призначення (`destination`) 6–420 символів,
+  `externalReference` 3–256, `payCode` рівно 3, `additionalInfo` 6–130 і без розриву
+  рядка, ім'я платника в `ultimateDebit` 3–240.
+- Бюджетний платіж: `pay_code`, `additional_info` і, якщо платить інша особа,
+  `ultimate_debit`. Призначення тоді має виглядати як
+  `{payCode} {additionalInfo} ЄДРПОУ {ЄДРПОУ вашої компанії}`.
+
+### Ключ і повтор
+
+Створюйте один `IdempotencyKey` на платіж і зберігайте його разом з `externalReference`
+ще до відправлення. Повтор із тим самим ключем банк вважає тим самим платежем, тому SDK
+сам повторює виклик після мережевої помилки чи 5xx. Якщо виклик усе одно повернув
+`Error::Transport`, 5xx, `Error::Decode` або `Error::ResponseTooLarge`, банк міг отримати
+платіж. Тоді або викличте знову **з тим самим ключем**, або знайдіть платіж за
+`externalReference` (крок 4). Новий ключ створить другий платіж.
+
+## 3. Дочекатися підпису
+
+<Example example="monobank/business_payment#state" />
+
+`Client::payment_state`, `GET /ext/v1/payment/{id}/state`.
+
+| `PaymentState` | Що це означає |
+|---|---|
+| `Draft` (`DRAFT`) | Чернетка чекає підпису |
+| `Declined` (`DECLINED`) | Відхилено до проведення (скасовано до підпису чи з іншої причини); проведено не буде |
+| `InStatement` (`IN_STATEMENT`) | Проводиться; чим закінчилося, видно у виписці |
+| `Unknown(..)` | Значення, якого SDK ще не знає |
+
+Читання повторюються після тимчасового збою. Замість опитування можна чекати на подію
+[вебхука платежів](/rust/guides/business/webhook/).
+
+## 4. Знайти платіж за своїм ідентифікатором
+
+<Example example="monobank/business_payment#find" />
+
+- `Client::payment_state_by_reference`, `GET /ext/v1/payment/state?externalReference=…`:
+  стан платежу за вашим `externalReference`, коли відповідь на `prepare_payment`
+  загубилася.
+- `Client::statement_payment`, `GET /ext/v1/statement?externalReference=…` або
+  `?id=…`: рядок виписки платежу. `PaymentLookup` будується з `ExternalReference` або з
+  `PaymentId` (`.into()`), і SDK надсилає один із двох параметрів. 404 означає, що
+  операції у виписці ще немає.
+
+`status` рядка має тип `OperationStatus`: `Done`, `Pending` або `Declined`; `None`, якщо
+банк його не надіслав. `amount()` дає `Money`, коли валюта рядка відома.
+
+## Помилки
+
+| Що видно | Причина |
+|---|---|
+| `Error::InvalidRequest` | Сума, валюта, довжина тексту чи порожній IBAN або ідентифікатор; нічого не надіслано |
+| `Error::Api` 400 | Банк не прийняв платіж; `ApiError::description` каже чому |
+| `Error::Api` 403 | Хибний токен або токен без права платити |
+| `Error::Api` 404 | Чужий рахунок; для `statement_payment` операції у виписці ще немає |
+| `Error::Api` 429 | Вичерпано ліміт запитів компанії; повтори клієнта чекають `X-Rate-Limit-Retry-After-Seconds` |
+| 5xx, `Error::Transport`, `Error::Decode` після `prepare_payment` | Банк міг отримати платіж: той самий ключ або пошук за `externalReference` |
+
+`Debug` платежу ховає призначення й код отримувача, з імені показує першу літеру, а з
+IBAN лише країну й останні 4 символи. Тож запис `{:?}` у журнал безпечний.
+
+Офіційні сторінки банку:
+[підготовка платежу](https://corp-api.monobank.ua/docs/#tag/payment-operations/operation/prepare-payment),
+[стан за id](https://corp-api.monobank.ua/docs/#tag/payment-operations/operation/get-payment-state),
+[стан за externalReference](https://corp-api.monobank.ua/docs/#tag/payment-operations/operation/get-payment-state-by-external-reference),
+[платіж у виписці](https://corp-api.monobank.ua/docs/#tag/statement-operations/operation/get-payment-from-statement),
+[залишки за період](https://corp-api.monobank.ua/docs/#tag/account-details/operation/get-account-balances).
+Типи лежать у модулі `monobank::business::payments`; усі поля описано в [документації крейту](https://docs.rs/monobank/latest/monobank/business/payments/).

@@ -1,0 +1,175 @@
+---
+title: "monobank corp-api: salary contacts and registries in Rust"
+description: "Keep a company's monobank salary contacts and create salary registries with corp-api in Rust: in one call or in batches of up to 1000 people, statuses and a recipient search."
+sidebar:
+  order: 3
+  label: "Salary"
+---
+
+import Example from '~/components/Example.astro';
+
+**Task:** pay salaries from the company's account from a list in your accounting system:
+add the people as salary contacts, create a registry and learn who got the money. This is
+corp-api (feature `business`). As with a payment, the bank carries out a registry only
+after it is signed in the business cabinet or the app.
+
+The program of this guide is in the repository as
+[`examples/business_salary.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/business_salary.rs).
+Without arguments it only reads the registry types and counts the contacts. The commands
+that change the company's data do not run without consent:
+
+```sh
+MONO_BUSINESS_TOKEN=... cargo run -p monobank --example business_salary --features business
+MONO_BUSINESS_TOKEN=... cargo run -p monobank --example business_salary --features business -- search 3096889974
+MONO_BUSINESS_TOKEN=... MONO_SENDER_IBAN=UA... MONO_ALLOW_SALARY=yes-change-real-salary-data \
+    cargo run -p monobank --example business_salary --features business -- \
+    registry salary.csv <type> 2026-09
+```
+
+The other commands (`add`, `delete`, `registry-one`, `recipient`) are described at the
+top of the file.
+
+## A person: tax number or document
+
+The bank knows a person by tax number (`inn`) or by a document, never both. `PersonId`
+says exactly that: `Inn::new("…").into()` or `Document::new(DocumentType::…, "number")`.
+For `OldPassport` and `ForeignPassport` add `.series(..)`: without the series a number
+may not be unique. The bank ignores the series of an `IdCard`. The SDK refuses an empty
+tax number or document number before sending.
+
+## Registry types
+
+<Example example="monobank/business_salary#types" />
+
+`Client::salary_registry_types`, `GET /ext/v1/payments/salary/registries/types`. `alias`
+goes into a registry as its type (`salaryRegistryType`). When
+`additional_purpose_allowed` is `false`, recipients of that type may not have an
+`additional_purpose`; otherwise the bank refuses the whole registry with the code
+`SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED`.
+
+## Salary contacts
+
+<Example example="monobank/business_salary#contacts" />
+
+<Example example="monobank/business_salary#search" />
+
+- `Client::salary_contacts`, `GET /ext/v1/salary-contacts?limit=…&offset=…`: one page.
+  `Page::new(limit, offset)`, a limit of 1 to 500; `Page::default()` is the bank's
+  default, 100 rows from the start.
+- `Client::salary_contacts_stream`: every contact, 500 per call. The list is read by
+  offset, so a contact added or deleted while it runs can shift the rest.
+- `Client::search_salary_contacts` and `Client::search_salary_contacts_stream`,
+  `GET /ext/v1/salary-contacts/search?query=…&limit=…&offset=…`: search by tax number, a
+  document's series and number, full name, a full or partial card number, or IBAN. A query
+  has at least 3 characters; an empty one is left out of the URL.
+- `Client::salary_contact`, `GET /ext/v1/salary-contacts/{id}`: one contact. The id must
+  be a UUID; otherwise the SDK refuses it before sending.
+
+`Debug` of a contact shows only its id and the first letter of the name.
+
+### Add and delete
+
+<Example example="monobank/business_salary#add" />
+
+<Example example="monobank/business_salary#delete" />
+
+- `Client::create_salary_contact`, `POST /ext/v1/salary-contacts`. The bank answers
+  `{}`, not the new contact, so find its id with a search. The call is sent once and
+  never repeated: there is no idempotency key here, and a repeat could add the person
+  twice. After a network error, search first, then add again.
+- `Client::delete_salary_contact`, `DELETE /ext/v1/salary-contacts/{id}`, and
+  `Client::delete_salary_contacts`, `DELETE /ext/v1/salary-contacts/batch` with
+  `{"ids": [...]}`. Also sent once: after an error, read the contact to see whether it
+  is gone.
+
+## A registry in batches
+
+Send a large list in parts: up to 1000 people per batch and 100 000 in the registry. The
+program reads the list from a file, one person per line:
+
+```text
+# tax number;full name;IBAN;amount in hryvnias
+3096889974;Petrenko Petro Petrovych;UA213223130000026007233566001;25000.00
+```
+
+<Example example="monobank/business_salary#recipients" />
+
+<Example example="monobank/business_salary#batches" />
+
+- `Client::submit_salary_registry_batch`, `POST /ext/v2/payments/salary/registries` with
+  an `Idempotency-Key` header. The first batch with a new `RegistryReference` creates the
+  registry in the state `API_LOADING`. Later batches add to it and must repeat its name,
+  the sender's IBAN, the type and the period; otherwise the bank refuses the batch and
+  keeps none of it.
+- `Client::finalize_salary_registry`, `POST /ext/v2/payments/salary/registries/finalize`
+  with `{"registryReference": ...}`: every batch is sent. The registry becomes `ADDED`
+  once the bank has processed every batch. Sent once: the spec does not say what a repeat
+  does.
+
+The key must be a UUID (`IdempotencyKey::new()`), one per batch. A repeat of a batch with
+the same key does not add it twice, so the SDK repeats the call itself after a network
+error or a 5xx. If the error stays, send **the same batch with the same key**: a new key
+may add the batch twice.
+
+## A registry in one call
+
+<Example example="monobank/business_salary#one_call" />
+
+- `Client::create_salary_registry`, `POST /ext/v1/payments/salary/registries` with an
+  `Idempotency-Key` header (a UUID). Every recipient here needs a `full_name`. The spec
+  states no limit on the number of recipients. The key works as for a batch.
+- `Client::salary_registry_status`, `GET /ext/v1/payments/salary/registries/{id}/status`.
+  Poll until `RegistryStatus::is_final()`.
+
+| `RegistryStatus` | What it means |
+|---|---|
+| `Saved` (`SAVED`) | Saved |
+| `InProgress` (`IN_PROGRESS`) | Being processed |
+| `Prepared` (`PREPARED`) | Prepared |
+| `ChangeRequired` (`CHANGE_REQUIRED`) | The bank asks for a change |
+| `Failed` (`FAILED`) | Declined; the reason is in `decline_reason` |
+| `Succeeded` (`SUCCEEDED`) | Paid |
+
+`Debug` of the status hides `decline_reason`: it is the bank's free text and may name a
+person.
+
+## Did the money reach a person
+
+<Example example="monobank/business_salary#recipient" />
+
+`Client::search_salary_registry_recipients`,
+`POST /ext/v2/payments/salary/registries/recipients/search`. A `POST` that only reads, so
+it is repeated after a temporary failure. A `RegistryLookup` names the registry: the id
+from a batch's answer, or your `RegistryReference`. A `PersonId` names the person. The
+answer is a list, because one person may be in a registry more than once, say with two
+accounts.
+
+The search works only for registries the bank has taken for processing:
+`registry_state` is `IN_PROGRESS`, `DONE` or `REJECTED`. `REJECTED` means the bank did
+not move the registry's money to the transit account and nothing was paid. A row's
+`status` is `IN_PROGRESS`, `DONE`, `REVERSED` (the recipient's bank returned the money)
+or `FAILED` (then `errors` says what is wrong with the row). `receipt_id`, the receipt
+number for check.gov.ua, comes only with `DONE` and `REVERSED`, and not at once.
+
+| Code (`ApiError::code`) | What it means |
+|---|---|
+| `error_code::REGISTRY_NOT_PROCESSED` (409) | The registry is not with the bank yet: loading, being edited, waiting for a signature |
+| `error_code::REGISTRY_NOT_FOUND` (404) | No such registry, another company's, or deleted |
+| `error_code::RECIPIENT_NOT_FOUND` (404) | Nobody with this tax number or document in the registry |
+| `error_code::VALIDATION_ERROR` (400) | The id is not a UUID, the tax number is not 10 digits, or the document type is unknown |
+
+## Amounts and errors
+
+Registry amounts are in hryvnias only, 0.01 to 100 000 000.00 UAH per person; the bank
+gets them in kopiyky. Another currency, an empty IBAN or registry type, an empty name or
+recipient's full name in a registry made in one call, a `to` before `from`, or a key that
+is not a UUID give `Error::InvalidRequest`, and nothing is sent. 429 means the company's
+request limit is spent.
+
+The bank's official pages:
+[salary contacts](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/get-salary-contacts),
+[batch upload](https://corp-api.monobank.ua/docs/#tag/salary-registry/operation/submit-salary-registry-batch),
+[a registry in one call](https://corp-api.monobank.ua/docs/#tag/salary-registry/operation/create-salary-registries),
+[recipient search](https://corp-api.monobank.ua/docs/#tag/salary-registry/operation/search-salary-registry-recipients).
+The types are in the module `monobank::business::salary`; every field is in the [crate docs](https://docs.rs/monobank/latest/monobank/business/salary/).
+To show people their payslips, go on to the [next guide](/rust/en/guides/business/payslips/).
