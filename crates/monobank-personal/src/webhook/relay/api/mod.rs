@@ -145,6 +145,10 @@ impl RelayApi {
     /// The operator's credential: everything over `/relay/v1` without the bank token.
     /// At least 32 characters and not in the form of a relay key; the relay keeps only
     /// its SHA-256. An empty secret is no secret.
+    ///
+    /// The admin's targets in the state file belong to the admin, not to one value of
+    /// the secret: a new value keeps them working, while options without the secret
+    /// load them paused (held back) until it is set again.
     #[must_use]
     pub fn admin_secret(mut self, secret: Secret) -> Self {
         self.admin_secret = Some(secret);

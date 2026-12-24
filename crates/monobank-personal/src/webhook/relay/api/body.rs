@@ -180,12 +180,22 @@ fn unsigned(text: &str) -> Option<u64> {
 }
 
 /// The members of a request about a target. `None`: not sent.
-#[derive(Default, Debug)]
+#[derive(Default)]
 pub(super) struct TargetFields {
     /// `webHookUrl` or `url`.
     pub(super) url: Option<String>,
     pub(super) filter: Option<Filter>,
     pub(super) paused: Option<bool>,
+}
+
+impl fmt::Debug for TargetFields {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TargetFields")
+            .field("url", &self.url.as_deref().map(super::super::masked_url))
+            .field("filter", &self.filter)
+            .field("paused", &self.paused)
+            .finish()
+    }
 }
 
 /// Reads the body of a request about a target, which may have the members in `allowed`:

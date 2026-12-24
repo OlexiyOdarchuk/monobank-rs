@@ -8,7 +8,9 @@
   state file the targets are kept across restarts.
 - `Relay::adopt_existing` puts the relay in front of the account's current webhook, and
   `Relay::bank_webhook_points_here` checks it is still there; errors are `AdoptError`
-  (`is_unknown()` when the bank may have switched: call again).
+  (`is_unknown()` when the bank may have switched: call again; `NotSent` when the call
+  was not sent at all, for example to a plain `http` ingress, and the target is removed
+  again).
 - Behaviour change: `relay_api` needs a rule of whose events targets get (a
   `Source::Bank`, `relay_accounts` or `relay_any_account`), or `build()` fails. After
   `Relay::shutdown`, key changes in code return `KeyError::ShuttingDown`.

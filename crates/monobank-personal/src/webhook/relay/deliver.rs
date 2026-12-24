@@ -65,6 +65,20 @@ pub(crate) enum GetFailure {
 /// still uses the host name.
 struct CheckingResolver {
     allow_private: bool,
+    lookup: Lookup,
+}
+
+/// Finds the addresses of a host name: the system's resolver, or a stub in tests.
+type Lookup = Arc<
+    dyn Fn(String) -> monobank_core::BoxFuture<'static, std::io::Result<Vec<std::net::SocketAddr>>>
+        + Send
+        + Sync,
+>;
+
+fn system_lookup() -> Lookup {
+    Arc::new(|host: String| {
+        Box::pin(async move { Ok(tokio::net::lookup_host((host.as_str(), 0)).await?.collect()) })
+    })
 }
 
 /// The error of [`CheckingResolver`] for a forbidden address.
@@ -82,9 +96,9 @@ impl std::error::Error for ForbiddenAddress {}
 impl reqwest::dns::Resolve for CheckingResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let allow_private = self.allow_private;
+        let lookup = (self.lookup)(name.as_str().to_owned());
         Box::pin(async move {
-            let found: Vec<std::net::SocketAddr> =
-                tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+            let found = lookup.await?;
             let addrs = checked_addrs(found, allow_private)?;
             let addrs: reqwest::dns::Addrs = Box::new(addrs.into_iter());
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(addrs)
@@ -130,10 +144,17 @@ impl Sender {
     /// [`http`](Self::http), and it resolves every host itself, refusing one with an
     /// address that is not globally reachable unless `allow_private`.
     pub(crate) fn checked(allow_private: bool) -> monobank_core::Result<Self> {
+        Self::checked_with(allow_private, system_lookup())
+    }
+
+    fn checked_with(allow_private: bool, lookup: Lookup) -> monobank_core::Result<Self> {
         let builder = reqwest::Client::builder()
             .connect_timeout(DELIVERY_TIMEOUT)
             .no_proxy()
-            .dns_resolver(Arc::new(CheckingResolver { allow_private }))
+            .dns_resolver(Arc::new(CheckingResolver {
+                allow_private,
+                lookup,
+            }))
             .http2_max_header_list_size(u32::try_from(MAX_ANSWER_HEADERS).unwrap_or(u32::MAX));
         #[cfg(feature = "native-tls")]
         let builder = builder.tls_backend_native();
@@ -442,8 +463,67 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use std::net::SocketAddr;
+    use std::str::FromStr as _;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::{ForbiddenAddress, checked_addrs};
+    use reqwest::dns::Resolve as _;
+
+    use super::super::TargetUrl;
+    use super::{CheckingResolver, ForbiddenAddress, GetFailure, Lookup, Sender, checked_addrs};
+    use monobank_core::__private::reqwest;
+
+    /// A resolver that answers `answers` in turn, the last one from then on.
+    fn stub(answers: Vec<Vec<&'static str>>) -> (Lookup, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let lookup: Lookup = Arc::new(move |_host: String| {
+            let n = seen.fetch_add(1, Ordering::SeqCst);
+            let answer = answers
+                .get(n)
+                .or_else(|| answers.last())
+                .cloned()
+                .unwrap_or_default();
+            Box::pin(async move { Ok(addrs(&answer)) })
+        });
+        (lookup, calls)
+    }
+
+    #[tokio::test]
+    async fn every_resolution_is_checked_so_a_name_that_rebinds_is_refused() {
+        let (lookup, calls) = stub(vec![vec!["93.184.215.14:0"], vec!["127.0.0.1:0"]]);
+        let resolver = CheckingResolver {
+            allow_private: false,
+            lookup,
+        };
+        let name = || reqwest::dns::Name::from_str("rebind.example").unwrap();
+        let first: Vec<SocketAddr> = resolver.resolve(name()).await.unwrap().collect();
+        assert_eq!(first, addrs(&["93.184.215.14:0"]));
+        let second = resolver.resolve(name()).await.err().unwrap();
+        assert!(
+            second.downcast_ref::<ForbiddenAddress>().is_some(),
+            "{second}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "nothing is cached");
+    }
+
+    #[tokio::test]
+    async fn a_get_to_a_name_with_a_private_address_is_refused_before_it_connects() {
+        let (lookup, calls) = stub(vec![vec!["10.0.0.1:0", "93.184.215.14:0"]]);
+        let sender = Sender::checked_with(false, lookup).unwrap();
+        let url = TargetUrl::parse("https://rebind.example:8443/hook", false).unwrap();
+        for _ in 0..2 {
+            assert!(matches!(
+                sender.validate(&url).await,
+                Err(GetFailure::Forbidden)
+            ));
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "resolved again for each connection"
+        );
+    }
 
     fn addrs(list: &[&str]) -> Vec<SocketAddr> {
         list.iter().map(|addr| addr.parse().unwrap()).collect()

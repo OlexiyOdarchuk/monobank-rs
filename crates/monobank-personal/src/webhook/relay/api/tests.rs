@@ -4118,3 +4118,443 @@ async fn adopt_existing_is_refused_without_the_api_and_after_shutdown() {
     let error = relay.issue_key(KeyRequest::new("late")).await.unwrap_err();
     assert!(matches!(error, KeyError::ShuttingDown));
 }
+
+// ---------------------------------------------------------------- held-back targets
+//
+// As go-monobank-sdk's TestStoredTargetTheOptionsForbidIsHeldBack and the tests after
+// it: a stored target the options no longer allow loads paused and stays in the file.
+
+fn edit_state(path: &Path, edit: impl FnOnce(&mut Value)) {
+    let mut state: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    edit(&mut state);
+    std::fs::write(path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+}
+
+/// The URLs of the targets that get events, in order.
+fn live_urls(api: &Api) -> Vec<String> {
+    api.registrations(true)
+        .iter()
+        .filter(|registration| !registration.off())
+        .map(|registration| registration.target.url().raw().to_owned())
+        .collect()
+}
+
+fn stored_targets(path: &Path) -> Vec<Value> {
+    let state: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    state["targets"].as_array().cloned().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_stored_target_each_option_forbids_is_held_back_and_kept() {
+    let base = |path: &Path| {
+        RelayApi::new(INGRESS)
+            .admin_secret(ADMIN.into())
+            .allow_private_targets(true)
+            .state_file(path)
+    };
+    let first = temp_file("held-back-rules");
+    let clock = TestClock::new();
+    let mut api = api_with(base(&first), None, &clock);
+    fake_targets(&mut api, Sent::Delivered);
+    let key = issue_for_target(&api, 2).await;
+    for url in ["https://one.example/s3cret", "https://two.example/s3cret"] {
+        let body = format!(r#"{{"webHookUrl":"{url}"}}"#);
+        assert_eq!(
+            call(&api, Method::POST, "/personal/webhook", &key, &body)
+                .await
+                .status,
+            200
+        );
+    }
+    let body = r#"{"webHookUrl":"https://10.0.0.1/s3cret"}"#;
+    assert_eq!(
+        call(&api, Method::POST, "/personal/webhook", ADMIN, body)
+            .await
+            .status,
+        200
+    );
+    let all: Vec<String> = live_urls(&api);
+    let file = std::fs::read(&first).unwrap();
+    drop(api);
+
+    type Change = fn(RelayApi, &mut Value) -> RelayApi;
+    let cases: [(&str, Change, usize, u16, &str); 5] = [
+        (
+            "address rules",
+            |c, _| c.allow_private_targets(false),
+            2,
+            422,
+            "TARGET_ADDRESS_FORBIDDEN",
+        ),
+        (
+            "ingress",
+            |_, _| {
+                RelayApi::new("https://two.example/s3cret")
+                    .admin_secret(ADMIN.into())
+                    .allow_private_targets(true)
+            },
+            1,
+            422,
+            "TARGET_ADDRESS_FORBIDDEN",
+        ),
+        (
+            "max_targets",
+            |c, _| c.max_targets(2),
+            2,
+            409,
+            "TOO_MANY_TARGETS",
+        ),
+        (
+            "the key's slots",
+            |c, state| {
+                state["keys"][0]["maxTargets"] = json!(1);
+                c
+            },
+            1,
+            409,
+            "KEY_FULL",
+        ),
+        (
+            "plain http",
+            |c, state| {
+                state["targets"][1]["url"] = json!("http://two.example/s3cret");
+                c
+            },
+            1,
+            422,
+            "TARGET_ADDRESS_FORBIDDEN",
+        ),
+    ];
+    for (name, change, held, status, want) in cases {
+        let path = temp_file(&format!(
+            "held-back-{}",
+            name.replace(' ', "-").replace('\'', "")
+        ));
+        std::fs::write(&path, &file).unwrap();
+        let mut config = base(&path);
+        edit_state(&path, |state| config = change(base(&path), state));
+        let config = if name == "ingress" {
+            config.state_file(&path)
+        } else {
+            config
+        };
+        let before = std::fs::read(&path).unwrap();
+        let mut api = api_with(config, None, &clock);
+        let gets = fake_targets(&mut api, Sent::Delivered);
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before,
+            "{name}: the load writes nothing"
+        );
+
+        let list = call(&api, Method::GET, "/relay/v1/targets", ADMIN, "").await;
+        let list = targets_of(&list);
+        assert_eq!(list.len(), 3, "{name}");
+        for (i, target) in list.iter().enumerate() {
+            assert_eq!(target["paused"], i == held, "{name}: {}", all[i]);
+        }
+        assert_eq!(live_urls(&api).len(), 2, "{name}");
+        assert!(!live_urls(&api).contains(&all[held]), "{name}");
+
+        let id = list[held]["id"].as_str().unwrap().to_owned();
+        let credential = if held == 2 {
+            ADMIN.to_owned()
+        } else {
+            key.clone()
+        };
+        let target = format!("/relay/v1/targets/{id}");
+        let answer = call(
+            &api,
+            Method::PATCH,
+            &target,
+            &credential,
+            r#"{"paused":false}"#,
+        )
+        .await;
+        assert_eq!((answer.status, code(&answer)), (status, want), "{name}");
+        let answer = call(
+            &api,
+            Method::PATCH,
+            &target,
+            &credential,
+            r#"{"filter":{"direction":"credit"}}"#,
+        )
+        .await;
+        assert_eq!(answer.status, 200, "{name}");
+        assert_eq!(
+            live_urls(&api).len(),
+            2,
+            "{name}: another change does not resume it"
+        );
+        let saved = stored_targets(&path);
+        assert_eq!(saved.len(), 3, "{name}");
+        assert!(
+            saved
+                .iter()
+                .all(|t| t.get("paused").is_none_or(|p| p == false)),
+            "{name}: the file keeps what the owner set"
+        );
+        assert_eq!(gets.load(Ordering::SeqCst), 0, "{name}");
+        assert_eq!(
+            call(&api, Method::DELETE, &target, &credential, "")
+                .await
+                .status,
+            204
+        );
+        assert_eq!(api.registrations(true).len(), 2, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_held_back_target_registered_again_is_refused_until_allowed() {
+    for slots in [1, 2] {
+        for paused in [false, true] {
+            let name = format!("slots {slots}, paused {paused}");
+            let path = temp_file(&format!("again-{slots}-{paused}"));
+            let clock = TestClock::new();
+            let config = |max: usize| {
+                RelayApi::new(INGRESS)
+                    .admin_secret(ADMIN.into())
+                    .state_file(&path)
+                    .max_targets(max)
+            };
+            let mut api = api_with(config(256), None, &clock);
+            fake_targets(&mut api, Sent::Delivered);
+            let body = r#"{"url":"https://one.example/"}"#;
+            assert_eq!(
+                call(&api, Method::POST, "/relay/v1/targets", ADMIN, body)
+                    .await
+                    .status,
+                200
+            );
+            let key = issue_for_target(&api, slots).await;
+            assert_eq!(
+                call(&api, Method::POST, "/personal/webhook", &key, HOOK_BODY)
+                    .await
+                    .status,
+                200
+            );
+            if paused {
+                let id = api.registrations(true)[1].target.id().clone();
+                let path = format!("/relay/v1/targets/{id}");
+                assert_eq!(
+                    call(&api, Method::PATCH, &path, &key, r#"{"paused":true}"#)
+                        .await
+                        .status,
+                    200
+                );
+            }
+            drop(api);
+            let mut api = api_with(config(1), None, &clock);
+            fake_targets(&mut api, Sent::Delivered);
+            let answer = call(&api, Method::POST, "/personal/webhook", &key, HOOK_BODY).await;
+            assert_eq!(
+                (answer.status, code(&answer)),
+                (409, "TOO_MANY_TARGETS"),
+                "{name}"
+            );
+            let new_url = r#"{"webHookUrl":"https://new.example/"}"#;
+            let answer = call(&api, Method::POST, "/personal/webhook", &key, new_url).await;
+            assert_eq!(
+                (answer.status, code(&answer)),
+                (409, "TOO_MANY_TARGETS"),
+                "{name}: another URL in a held-back slot is under the same limit"
+            );
+            assert_eq!(live_urls(&api), ["https://one.example/"], "{name}");
+
+            let first = api.registrations(true)[0].target.id().clone();
+            let first = format!("/relay/v1/targets/{first}");
+            assert_eq!(
+                call(&api, Method::DELETE, &first, ADMIN, "").await.status,
+                204
+            );
+            assert_eq!(
+                call(&api, Method::POST, "/personal/webhook", &key, HOOK_BODY)
+                    .await
+                    .status,
+                200,
+                "{name}"
+            );
+            let want: &[&str] = if paused {
+                &[]
+            } else {
+                &["https://tickets.example/hook"]
+            };
+            assert_eq!(
+                live_urls(&api),
+                want,
+                "{name}: what its owner paused stays paused"
+            );
+            assert_eq!(stored_targets(&path).len(), 1, "{name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_one_slot_key_with_more_targets_in_the_file_replaces_its_live_one_and_never_doubles() {
+    let path = temp_file("file-holds-more");
+    let clock = TestClock::new();
+    let config = || {
+        RelayApi::new(INGRESS)
+            .admin_secret(ADMIN.into())
+            .state_file(&path)
+    };
+    let mut api = api_with(config(), None, &clock);
+    fake_targets(&mut api, Sent::Delivered);
+    let key = issue_for_target(&api, 2).await;
+    for url in ["https://one.example/", "https://two.example/"] {
+        let body = format!(r#"{{"webHookUrl":"{url}"}}"#);
+        assert_eq!(
+            call(&api, Method::POST, "/personal/webhook", &key, &body)
+                .await
+                .status,
+            200
+        );
+    }
+    drop(api);
+    edit_state(&path, |state| state["keys"][0]["maxTargets"] = json!(1));
+    let file = std::fs::read(&path).unwrap();
+
+    // Go #272: the held-back target sent again is KEY_FULL, not stored twice.
+    let mut api = api_with(config(), None, &clock);
+    fake_targets(&mut api, Sent::Delivered);
+    assert_eq!(
+        live_urls(&api),
+        ["https://one.example/"],
+        "the second is held back"
+    );
+    let two = r#"{"webHookUrl":"https://two.example/"}"#;
+    let answer = call(&api, Method::POST, "/personal/webhook", &key, two).await;
+    assert_eq!((answer.status, code(&answer)), (409, "KEY_FULL"));
+    let urls: Vec<Value> = stored_targets(&path)
+        .iter()
+        .map(|t| t["url"].clone())
+        .collect();
+    assert_eq!(
+        urls,
+        [json!("https://one.example/"), json!("https://two.example/")]
+    );
+    drop(api);
+    assert_eq!(
+        api_with(config(), None, &clock).registrations(true).len(),
+        2,
+        "the file loads again"
+    );
+
+    // A new URL takes the place of the live target.
+    std::fs::write(&path, &file).unwrap();
+    let mut api = api_with(config(), None, &clock);
+    fake_targets(&mut api, Sent::Delivered);
+    let new = r#"{"webHookUrl":"https://new.example/"}"#;
+    assert_eq!(
+        call(&api, Method::POST, "/personal/webhook", &key, new)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(live_urls(&api), ["https://new.example/"]);
+    let urls: Vec<Value> = stored_targets(&path)
+        .iter()
+        .map(|t| t["url"].clone())
+        .collect();
+    assert_eq!(
+        urls,
+        [json!("https://new.example/"), json!("https://two.example/")]
+    );
+}
+
+#[tokio::test]
+async fn targets_of_a_credential_the_options_dropped_are_held_back_and_a_new_secret_value_is_not_that()
+ {
+    let path = temp_file("missing-credential");
+    let clock = TestClock::new();
+    let mut api = api_with(
+        RelayApi::new(INGRESS)
+            .admin_secret(ADMIN.into())
+            .state_file(&path),
+        None,
+        &clock,
+    );
+    fake_targets(&mut api, Sent::Delivered);
+    assert_eq!(
+        call(&api, Method::POST, "/personal/webhook", ADMIN, HOOK_BODY)
+            .await
+            .status,
+        200
+    );
+    drop(api);
+    let other_secret = "another-admin-secret-of-32-characters-at-least";
+    let api = api_with(
+        RelayApi::new(INGRESS)
+            .admin_secret(other_secret.into())
+            .state_file(&path),
+        None,
+        &clock,
+    );
+    assert_eq!(
+        live_urls(&api),
+        ["https://tickets.example/hook"],
+        "a new value of the secret pauses nothing"
+    );
+    drop(api);
+    let api = api_with(RelayApi::new(INGRESS).state_file(&path), None, &clock);
+    assert!(live_urls(&api).is_empty(), "no admin secret: held back");
+    drop(api);
+    edit_state(&path, |state| {
+        state["targets"][0]["owner"] = json!("account");
+    });
+    let api = api_with(RelayApi::new(INGRESS).state_file(&path), None, &clock);
+    assert_eq!(api.registrations(true).len(), 1);
+    assert!(live_urls(&api).is_empty(), "no account check: held back");
+}
+
+#[tokio::test]
+async fn adopting_with_an_ingress_the_client_does_not_send_to_undoes_the_target() {
+    let mut api = api(RelayApi::new("http://relay.example/hook").admin_secret(ADMIN.into()));
+    fake_targets(&mut api, Sent::Delivered);
+    let relay = relay_with(api);
+    let bank = adoption_bank("https://tickets.example/hook", 200).await;
+    let error = relay
+        .adopt_existing(&bank_client(&bank, OWNER_TOKEN))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, super::AdoptError::NotSent { undo: None, .. }),
+        "{error:?}"
+    );
+    assert!(
+        !error.is_unknown(),
+        "nothing was sent: no reason to call again"
+    );
+    assert!(relay.targets().is_empty());
+}
+
+#[test]
+fn target_types_show_no_path_in_debug() {
+    let api = api(RelayApi::new("https://relay.example/s3cret-ingress").admin_secret(ADMIN.into()));
+    let rules = format!("{:?}", api.keys.rules);
+    assert!(rules.contains("https://relay.example/***"), "{rules}");
+    assert!(!rules.contains("s3cret"), "{rules}");
+    let fields = super::body::read_target_fields(
+        br#"{"url":"https://t.example/s3cret?q=1"}"#,
+        &["url", "filter", "paused"],
+    )
+    .unwrap();
+    let fields = format!("{fields:?}");
+    assert!(fields.contains("https://t.example/***"), "{fields}");
+    assert!(!fields.contains("s3cret"), "{fields}");
+}
+
+#[tokio::test]
+async fn a_host_the_client_cannot_use_fails_the_check() {
+    assert!(
+        Url::parse("https://xn--a.example/hook", false).is_err(),
+        "the url crate refuses it"
+    );
+    let mut api = admin_api();
+    let gets = fake_targets(&mut api, Sent::Delivered);
+    let body = r#"{"url":"https://xn--a.example/hook"}"#;
+    let answer = call(&api, Method::POST, "/relay/v1/targets", ADMIN, body).await;
+    assert_eq!((answer.status, code(&answer)), (422, "TARGET_CHECK_FAILED"));
+    assert_eq!(gets.load(Ordering::SeqCst), 0);
+}

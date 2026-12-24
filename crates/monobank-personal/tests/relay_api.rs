@@ -309,3 +309,103 @@ async fn a_space_around_the_token_over_http_1_and_http_2() {
     }
     assert_eq!(sent_to_bank().await, ["t1"]);
 }
+
+/// Targets from code are listed over HTTP with owner `"static"`, and the account and
+/// the admin may pause, filter and delete them until the next start; a key sees and
+/// changes none (owner's decision, 2026-12-24; go-monobank-sdk `TestStaticTargetsOverHTTP`).
+#[tokio::test]
+async fn static_targets_over_http() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let bank = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/personal/client-info"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"clientId":"c1","name":"N"}"#))
+        .mount(&bank)
+        .await;
+    let check = monobank_personal::Client::builder("check-client-token")
+        .base_url(bank.uri())
+        .retry(monobank_personal::RetryPolicy::none())
+        .build()
+        .unwrap();
+    let build_it = || {
+        Receiver::builder()
+            .relay_any_account()
+            .relay_to("http://localhost/a", Filter::default())
+            .relay_to("http://localhost/a", Filter::default())
+            .relay_api(
+                RelayApi::new(INGRESS)
+                    .admin_secret(Secret::new(ADMIN))
+                    .account_token_check(check.clone())
+                    .account_client_id(monobank_personal::ClientId::from("c1")),
+            )
+            .build()
+            .unwrap()
+    };
+    let r = build_it();
+    let (status, list) = call(&r, Method::GET, "/relay/v1/targets", ADMIN, "").await;
+    assert_eq!(status, 200);
+    let targets = list["targets"].as_array().unwrap().clone();
+    assert_eq!(targets.len(), 2);
+    assert_ne!(targets[0]["id"], targets[1]["id"]);
+    assert!(targets.iter().all(|t| t["owner"] == "static"));
+    let (status, as_account) =
+        call(&r, Method::GET, "/relay/v1/targets", "account-token", "").await;
+    assert_eq!(
+        (status, &as_account),
+        (200, &list),
+        "the account sees them too"
+    );
+
+    let key = r
+        .relay()
+        .issue_key(KeyRequest::new("bot").max_targets(1))
+        .await
+        .unwrap();
+    let key = key.key.expose_secret().to_owned();
+    let (status, mine) = call(&r, Method::GET, "/relay/v1/targets", &key, "").await;
+    assert_eq!((status, mine), (200, json!({"targets": []})));
+    let first = format!("/relay/v1/targets/{}", targets[0]["id"].as_str().unwrap());
+    let second = format!("/relay/v1/targets/{}", targets[1]["id"].as_str().unwrap());
+    for (method, body) in [(Method::PATCH, r#"{"paused":true}"#), (Method::DELETE, "")] {
+        let (status, _) = call(&r, method.clone(), &first, &key, body).await;
+        assert_eq!(status, 404, "{method}: not a target of the key");
+    }
+
+    let (status, paused) = call(
+        &r,
+        Method::PATCH,
+        &first,
+        "account-token",
+        r#"{"paused":true}"#,
+    )
+    .await;
+    assert_eq!((status, &paused["paused"]), (200, &json!(true)));
+    let filter = r#"{"filter":{"direction":"credit"}}"#;
+    let (status, _) = call(&r, Method::PATCH, &second, ADMIN, filter).await;
+    assert_eq!(status, 200);
+    assert_eq!(call(&r, Method::DELETE, &second, ADMIN, "").await.0, 204);
+    let (_, list) = call(&r, Method::GET, "/relay/v1/targets", ADMIN, "").await;
+    assert_eq!(list["targets"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        call(&r, Method::DELETE, &first, "account-token", "")
+            .await
+            .0,
+        204
+    );
+    assert!(r.relay().targets().is_empty());
+
+    let again = build_it();
+    let ids: Vec<Value> = again
+        .relay()
+        .targets()
+        .iter()
+        .map(|t| json!(t.id.as_str()))
+        .collect();
+    assert_eq!(
+        ids,
+        [targets[0]["id"].clone(), targets[1]["id"].clone()],
+        "back after a restart, with their ids"
+    );
+}

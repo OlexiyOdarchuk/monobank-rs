@@ -249,8 +249,8 @@
 //! Only a refused credential counts toward the limit, so a valid key still works from
 //! an address that is limited. Behind a reverse proxy, give its address to
 //! [`trusted_proxies`](RelayApi::trusted_proxies): `X-Forwarded-For` is read only from
-//! those. An error text names nothing of the request but an unknown field, and that
-//! only to the account or the admin: the body is read after the credential.
+//! those. An error text names nothing of the request but an unknown field of its body,
+//! and that only once the credential is accepted: the body is read after it.
 //!
 //! The once-per-5-s bank check is the relay's whole budget for new account tokens: a
 //! few addresses that each stay under the limit of failed credentials can keep using
@@ -474,6 +474,15 @@ impl TargetUrl {
 impl fmt::Debug for TargetUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}/***", self.url.origin().ascii_serialization())
+    }
+}
+
+/// A URL for `Debug`: its origin, without the path and query that hold its secret, or
+/// `***` when it cannot be read.
+pub(crate) fn masked_url(raw: &str) -> String {
+    match Url::parse(raw) {
+        Ok(url) if url.has_host() => format!("{}/***", url.origin().ascii_serialization()),
+        _ => "***".to_owned(),
     }
 }
 

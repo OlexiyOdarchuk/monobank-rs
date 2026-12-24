@@ -8,7 +8,7 @@ use std::sync::Arc;
 use monobank_core::{Error, StatusCode};
 
 use super::super::address::same_url;
-use super::super::{Relay, TargetOwner};
+use super::super::{Registration, Relay, TargetOwner};
 use super::Api;
 use super::keys::KeyError;
 use super::targets::TargetError;
@@ -121,6 +121,18 @@ pub enum AdoptError {
         #[source]
         undo: Option<KeyError>,
     },
+    /// The call to set the bank's webhook was not sent (an `http` ingress the client does
+    /// not send to, for example), so the bank has its old webhook: the target added for
+    /// it was removed again, or put back as it was; `undo` is set when that could not be
+    /// saved.
+    #[error("the bank's webhook was not set: {why}")]
+    NotSent {
+        /// What stopped the call, never the URL.
+        why: &'static str,
+        /// Why the target could not be removed again, if it could not.
+        #[source]
+        undo: Option<KeyError>,
+    },
     /// Setting the bank's webhook failed in a way that leaves it unknown whether the
     /// bank has the new one: a timeout, `408`, `429`, a `5xx`. The target stays, so the
     /// old URL is not lost: call [`Relay::adopt_existing`] again.
@@ -198,8 +210,8 @@ impl Relay {
     /// [`allow_private_targets`](super::RelayApi::allow_private_targets) does not apply
     /// to it. As any target, it gets only the events of accounts the relay passes on.
     ///
-    /// When the bank refuses the new webhook (a `4xx` but `408` and `429`), the target
-    /// is removed again, or put back as it was if the relay had it, also when the
+    /// When the bank refuses the new webhook (a `4xx` but `408` and `429`), or the call
+    /// is not sent at all ([`AdoptError::NotSent`]), the target is removed again, or put back as it was if the relay had it, also when the
     /// caller stops waiting. After any other failure, such as a timeout or a `5xx`, the
     /// bank may have the new webhook already: the target stays, so the old URL is not
     /// lost, and the error [`is_unknown`](AdoptError::is_unknown). Then, and when the
@@ -240,7 +252,8 @@ impl Relay {
     /// [`AdoptError::NoApi`] without `relay_api`; [`AdoptError::ShuttingDown`] after
     /// [`shutdown`](Self::shutdown); [`AdoptError::Read`] when the bank's webhook could
     /// not be read; [`AdoptError::Target`] when it could not be added as a target;
-    /// [`AdoptError::Refused`] and [`AdoptError::Unknown`] as above.
+    /// [`AdoptError::Refused`], [`AdoptError::NotSent`] and [`AdoptError::Unknown`] as
+    /// above.
     pub async fn adopt_existing(&self, client: &Client) -> Result<(), AdoptError> {
         let api = self.api.as_ref().ok_or(AdoptError::NoApi)?;
         if self.is_shutting_down() {
@@ -265,45 +278,104 @@ impl Relay {
         let Err(error) = client.set_webhook(&api.keys.rules.ingress).await else {
             return Ok(());
         };
+        // Nothing was sent: the bank has its old webhook for sure.
+        if let Some(why) = not_sent(&error) {
+            let undo = undo(api, added).await;
+            return Err(AdoptError::NotSent { why, undo });
+        }
         let answer = BankAnswer::of(&error);
         if !answer.refused() {
             return Err(AdoptError::Unknown(answer));
         }
-        let Some((added, before)) = added else {
-            return Err(AdoptError::Refused { answer, undo: None });
-        };
-        // On a task of its own (`change_targets`), so a caller that stops waiting does
-        // not stop it.
-        let undo = api
-            .keys
-            .change_targets(move |_, _, mut targets| {
-                // Not one that somebody has changed since.
-                if let Some(i) = targets.iter().position(|registration| {
-                    Arc::ptr_eq(&registration.target, &added.target)
-                        && registration.revision == added.revision
-                }) {
-                    match before {
-                        Some(before) => {
-                            if let Some(slot) = targets.get_mut(i) {
-                                *slot = before;
-                            }
-                        }
-                        None => {
-                            targets.remove(i);
+        let undo = undo(api, added).await;
+        Err(AdoptError::Refused { answer, undo })
+    }
+}
+
+/// Why a call was not sent at all, for the errors that say so.
+fn not_sent(error: &Error) -> Option<&'static str> {
+    match error {
+        Error::InvalidRequest(_) => Some("the request was refused before it was sent"),
+        Error::InsecureUrl(_) => {
+            Some("the ingress URL is plain http, which the bank does not take")
+        }
+        Error::RateLimiter(_) => Some("the client's rate limiter failed"),
+        _ => None,
+    }
+}
+
+/// Removes the target `adopt_existing` added, or puts the one adopted before back as it
+/// was, unless somebody changed it since. On a task of its own (`change_targets`), so a
+/// caller that stops waiting does not stop it.
+async fn undo(api: &Api, added: Option<(Registration, Option<Registration>)>) -> Option<KeyError> {
+    let (added, before) = added?;
+    api.keys
+        .change_targets(move |_, _, mut targets| {
+            if let Some(i) = targets.iter().position(|registration| {
+                Arc::ptr_eq(&registration.target, &added.target)
+                    && registration.revision == added.revision
+            }) {
+                match before {
+                    Some(before) => {
+                        if let Some(slot) = targets.get_mut(i) {
+                            *slot = before;
                         }
                     }
+                    None => {
+                        targets.remove(i);
+                    }
                 }
-                Ok((targets, ()))
-            })
-            .await
-            .err()
-            .map(|error| match error {
-                TargetError::Key(error) => error,
-                // The edit above refuses nothing.
-                TargetError::Refused(_) | TargetError::ValidateFirst => {
-                    KeyError::State(std::io::Error::other("the target could not be removed"))
-                }
-            });
-        Err(AdoptError::Refused { answer, undo })
+            }
+            Ok((targets, ()))
+        })
+        .await
+        .err()
+        .map(|error| match error {
+            TargetError::Key(error) => error,
+            // The edit above refuses nothing.
+            TargetError::Refused(_) | TargetError::ValidateFirst => {
+                KeyError::State(std::io::Error::other("the target could not be removed"))
+            }
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(status: Option<u16>) -> BankAnswer {
+        BankAnswer {
+            status: status.map(|code| StatusCode::from_u16(code).unwrap_or(StatusCode::OK)),
+            code: None,
+            timed_out: false,
+        }
+    }
+
+    #[test]
+    fn only_a_4xx_but_408_and_429_says_the_bank_kept_its_webhook() {
+        for status in [400, 401, 403, 404, 409, 422, 499] {
+            assert!(answer(Some(status)).refused(), "{status}");
+        }
+        for status in [
+            Some(408),
+            Some(429),
+            Some(500),
+            Some(502),
+            Some(503),
+            Some(302),
+            None,
+        ] {
+            assert!(!answer(status).refused(), "{status:?}");
+        }
+    }
+
+    #[test]
+    fn errors_of_calls_never_sent_are_named() {
+        assert!(not_sent(&Error::InsecureUrl("http://relay.example".into())).is_some());
+        assert!(
+            not_sent(&Error::InsecureUrl("http://secret.example".into()))
+                .is_some_and(|why| !why.contains("secret")),
+            "no URL in the text"
+        );
     }
 }

@@ -20,8 +20,7 @@ pub(crate) enum UrlRefusal {
 
 /// Whether a target may not be at `addr`. IPv4: the special-purpose ranges `relay/1`
 /// lists. IPv6: only global unicast (`2000::/3`, less a few ranges) and NAT64, whose
-/// embedded IPv4 address is checked, as is 6to4's; a range assigned later stays
-/// forbidden until the protocol names it.
+/// embedded IPv4 address is checked, as is 6to4's: the rule Go uses (an allow-list).
 pub(crate) fn forbidden_addr(addr: IpAddr) -> bool {
     match addr {
         IpAddr::V4(v4) => forbidden_v4(v4),

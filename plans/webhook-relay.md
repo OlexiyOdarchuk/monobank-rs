@@ -414,7 +414,11 @@ counts as failed when the answer's headers pass 64 KiB.
 At load, a stored target the relay's options no longer allow (its owner's credential is
 gone, or its URL no longer passes the address rules) is held back: listed as paused,
 reported once with its id and owner (never the URL), kept in the file as it was, and
-working again once the options allow it.
+working again once the options allow it. "Gone" means the options have no admin secret
+(or no account check) at all: a new value of the secret keeps the admin's targets working.
+Registering a held-back URL again, or another URL in its slot, gets the error that keeps
+it held back (`409 TOO_MANY_TARGETS` or `KEY_FULL`, `422 TARGET_ADDRESS_FORBIDDEN`), and
+never stores the URL twice.
 
 ### Delivery to a target
 

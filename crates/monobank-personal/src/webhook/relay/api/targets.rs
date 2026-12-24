@@ -39,7 +39,7 @@ pub const DEFAULT_FAILURE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const PROFILE_RETRY: Duration = Duration::from_secs(5);
 
 /// What the options say about targets.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct TargetRules {
     /// The ingress URL as given: refused as a target.
     pub(super) ingress: String,
@@ -50,6 +50,19 @@ pub(crate) struct TargetRules {
     /// the targets of the admin, or of the account, are held back.
     pub(super) has_admin: bool,
     pub(super) has_check: bool,
+}
+
+impl std::fmt::Debug for TargetRules {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TargetRules")
+            .field("ingress", &super::super::masked_url(&self.ingress))
+            .field("allow_private", &self.allow_private)
+            .field("max_targets", &self.max_targets)
+            .field("failure_ttl", &self.failure_ttl)
+            .field("has_admin", &self.has_admin)
+            .field("has_check", &self.has_check)
+            .finish()
+    }
 }
 
 impl TargetRules {
@@ -151,8 +164,11 @@ pub(super) fn address_forbidden(why: &'static str) -> Refusal {
     )
 }
 
+/// A URL the address rules take and the HTTP client cannot (a host name it refuses, such
+/// as broken punycode): no `GET` could reach it, as in go-monobank-sdk, where the dial
+/// fails.
 fn unusable_url() -> Refusal {
-    Refusal::bad_request("the target's URL cannot be used")
+    check_failed()
 }
 
 impl Credential {
