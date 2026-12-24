@@ -56,7 +56,7 @@ impl std::error::Error for WebhookFailed {}
 
 /// Laravel shows a client error's message to the sender, so a 4xx gets a fixed text, as
 /// the package's routes do; a 5xx is reported, without its source.
-fn refusal(error: WebhookError) -> laravel::Error {
+fn refusal(error: &WebhookError) -> laravel::Error {
     if error.status().is_client_error() {
         laravel::abort_with(error.status(), "invalid request")
     } else {
@@ -83,7 +83,7 @@ async fn personal(
     })
     .await
     .map_err(WebhookError::handler)?
-    .map_err(refusal)?;
+    .map_err(|error| refusal(&error))?;
     Ok(StatusCode::OK)
 }
 
@@ -102,7 +102,7 @@ async fn acquiring(
     })
     .await
     .map_err(WebhookError::handler)?
-    .map_err(refusal)?;
+    .map_err(|error| refusal(&error))?;
     Ok(StatusCode::OK)
 }
 
@@ -124,7 +124,7 @@ async fn installment(
     })
     .await
     .map_err(WebhookError::handler)?
-    .map_err(refusal)?;
+    .map_err(|error| refusal(&error))?;
     Ok(StatusCode::OK)
 }
 
