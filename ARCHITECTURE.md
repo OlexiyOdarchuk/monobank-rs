@@ -319,7 +319,9 @@ Decided (maintainer, 2026-12-17; `plans/embedded-and-blocking.md`, section 2), b
   status: `Call::json` (an empty body is `null`), `Call::bytes`, `Call::new` for anything
   else, `map`/`and_then`. `call.finish(&Answer, now)` turns an unexpected status into
   `Error::Api` and runs the step; `now` reads a `Retry-After` given as a date (`None` on
-  a device without a clock: only seconds count).
+  a device without a clock: only seconds count). `Call::new_at` gives the step that
+  `now` too, for an API that answers some errors with an expected status
+  (send.monobank.ua's 200 with `errCode`).
 - `endpoints!` writes each endpoint once: `calls::x(args) -> Result<Call<T>>` and
   `Client::x(&self, args) -> Result<T>` (async), which runs the call through the
   client's own method (`impl Client via send;`). Each endpoint starts with its docs and a
@@ -1027,6 +1029,21 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   changed-price payments go to a person; the confirmation is one atomic step of the
   store, deduplicated by `statementItem.id`. Jars are for fundraising: goods and
   services go through acquiring.
+  The `calls` layer (#164, step 3 of `plans/embedded-and-blocking.md`): every endpoint
+  of `Client`, `PublicClient` and `JarClient` is written once in an `endpoints!` list
+  next to its client, which makes the async method and a pure `calls::x` returning a
+  `Call`; the three lists are gathered into one public `calls` module. Each client runs
+  calls through its own `send` (`JarClient` picks the host by the call's route).
+  `calls::statement` is written by hand, since it takes the clock as `now` (the async
+  method passes `Timestamp::now()`). `by_short_id` reads its answer with its own step,
+  as send.monobank.ua answers some errors with 200. The statement walk is a pure
+  machine, `calls::StatementPager` (`next_call`, then `take` for a whole answer or
+  `row` and `end_answer` for one row at a time, so a device never holds an answer);
+  `statement_stream` and corporate's are a small async loop around it that paces and
+  fetches, and the property test checks that the machine, fed either way, gives the
+  stream's rows and calls. Its seen ids are a `BTreeSet`. Not done yet (later pull
+  requests of #164): the `std`/`tokio`/`blocking` features and the `no_std` build, and
+  the blocking forms after #163.
   Personal API (`Client`, X-Token): the statement call's limiter key is the account
   id. The spec allows one statement call per 60 s; monobank's support said on
   2026-12-23 that it counts per token. A live check on 2026-12-24 (a token with 4

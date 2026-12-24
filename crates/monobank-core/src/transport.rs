@@ -202,7 +202,7 @@ impl Transport {
             &request,
             &response,
             attempt,
-            |answer: &Answer<'_>| decode_json::<T>(method, route, answer),
+            |answer: &Answer<'_>, _| decode_json::<T>(method, route, answer),
             Some(report::ModelCheck::of::<T>()),
         )?;
         Ok(ApiResponse {
@@ -237,13 +237,13 @@ impl Transport {
         request: &ApiRequest,
         response: &ApiResponse<Bytes>,
         attempt: u32,
-        parse: impl FnOnce(&Answer<'_>) -> Result<T>,
+        parse: impl FnOnce(&Answer<'_>, Option<jiff::Timestamp>) -> Result<T>,
         model: Option<report::ModelCheck>,
     ) -> Result<T> {
         let headers = Headers::from(&response.headers);
         let answer = Answer::new(StatusCode::from(response.status), &headers, &response.body);
         let watch = report::DecodeWatch::start();
-        let decoded = parse(&answer);
+        let decoded = parse(&answer, Some(jiff::Timestamp::now()));
         let unknown = watch.saw_unknown();
         drop(watch);
         if let Some(model) = model {

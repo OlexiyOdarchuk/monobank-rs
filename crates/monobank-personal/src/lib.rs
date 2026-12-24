@@ -20,6 +20,7 @@
 //! | Where the bank sends events | [`Client`] | [`set_webhook`](Client::set_webhook) |
 //! | Receiving the events (a POST per transaction) | [`webhook::Receiver`] | [`handle`](webhook::Receiver::handle), `into_router` (feature `axum`), `into_actix_resource` (feature `actix-web`) |
 //! | Passing the events on to other programs, each with a filter | [`webhook::Receiver`] | [`relay_to`](webhook::ReceiverBuilder::relay_to), [`webhook::relay`] |
+//! | Any of the calls above without I/O, for a front-end of your own | [`calls`] | [`calls::client_info`], [`calls::StatementPager`], ... |
 //!
 //! [`PublicClient`] and [`jar::JarClient`] need no token or account at monobank.
 //! Use a personal token from <https://api.monobank.ua/> only for your own accounts.
@@ -151,6 +152,7 @@
 // docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+pub mod calls;
 mod client;
 mod client_info;
 pub mod jar;
