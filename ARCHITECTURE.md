@@ -254,9 +254,11 @@ let client = monobank::personal::Client::builder(token)
 
 Every request carries `User-Agent: monobank-rs/<version>`, so the bank can tell calls
 from this SDK. `user_agent(app)` (async and blocking builders, #361) puts the
-application's part before it, as go-monobank-sdk's `WithUserAgent` does; `build`
-refuses an empty part or one a header cannot carry with `Error::InvalidRequest`, without
-quoting it, and it is never logged. A `User-Agent` a single request sets still wins.
+application's part before it. go-monobank-sdk's `WithUserAgent(ua)` replaces the whole
+header (the caller adds `monobank.UserAgent()` by hand, and an empty value keeps the
+default); here the SDK's part always stays, so the bank sees which version sent a call,
+and `build` refuses an empty part or one a header cannot carry with
+`Error::InvalidRequest`, without quoting it, and it is never logged. A `User-Agent` a single request sets still wins.
 There is no OS or compiler part (`(<os>; rustc ...)`): the bank needs the SDK's name and
 version, and the compiler's would need a build script (decided by recommendation,
 2026-12-24; go-monobank-sdk keeps its `(<os>; <go version>)`). Reports of undocumented
