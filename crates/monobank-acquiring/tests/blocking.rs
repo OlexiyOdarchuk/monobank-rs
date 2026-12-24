@@ -266,6 +266,39 @@ async fn off_runtime<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_error_status_is_the_same_api_error_on_both() {
+    let (server, client) = setup().await;
+    let body = r#"{"errCode":"BAD_REQUEST","errText":"invalid invoiceId"}"#;
+    mount(&server, "GET", "/api/merchant/invoice/status", 400, body).await;
+    mount(&server, "POST", "/api/merchant/invoice/remove", 403, "").await;
+    let id = InvoiceId::new("p2_9ZgpZVsl3");
+    let asynchronous = [
+        client.invoice_status(&id).await.map(drop).unwrap_err(),
+        client.remove_invoice(&id).await.map(drop).unwrap_err(),
+    ];
+    let blocking_client = blocking_on(&server);
+    let blocking = off_runtime(move || {
+        [
+            blocking_client.invoice_status(&id).map(drop).unwrap_err(),
+            blocking_client.remove_invoice(&id).map(drop).unwrap_err(),
+        ]
+    })
+    .await;
+    let Error::Api(first) = &blocking[0] else {
+        panic!("{:?}", blocking[0]);
+    };
+    assert_eq!(first.status(), 400);
+    assert_eq!(first.code(), Some("BAD_REQUEST"));
+    assert!(matches!(&blocking[1], Error::Api(e) if e.status() == 403));
+    for (a, b) in asynchronous.iter().zip(&blocking) {
+        assert_eq!(format!("{a:?}"), format!("{b:?}"));
+        assert_eq!(a.to_string(), b.to_string());
+    }
+    // A final error is not repeated by either client: one request each.
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bad_argument_is_refused_before_anything_is_sent() {
     let (server, _) = setup().await;
     let client = blocking_on(&server);

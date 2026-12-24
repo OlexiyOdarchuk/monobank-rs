@@ -57,6 +57,12 @@ jobs:
       - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking --locked -- -D warnings
       - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking,rustls --locked -- -D warnings
       - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking,native-tls --locked -- -D warnings
+      # The workspace runs build monobank-acquiring with tokio (the facade turns it on);
+      # these build it without: no features, `std` alone, the blocking client alone.
+      # `--lib`: the dev-dependencies (core's `__report-names`) would turn tokio back on.
+      - run: cargo clippy -p monobank-acquiring --lib --no-default-features --locked -- -D warnings
+      - run: cargo clippy -p monobank-acquiring --lib --no-default-features --features std --locked -- -D warnings
+      - run: cargo clippy -p monobank-acquiring --lib --no-default-features --features blocking,rustls --locked -- -D warnings
 
   test:
     # An HTTP SDK has little OS-specific code, but TLS backends and paths differ.
@@ -135,15 +141,21 @@ jobs:
 
       # The runs above have every feature on, so they never see a link to an item that
       # exists only with a feature (#296). Each crate again with no features and with
-      # its defaults; the facade and monobank-laravel have their own jobs below, which
-      # build every feature set.
-      - name: cargo doc of each crate with no features and with the defaults
+      # its defaults, and with `std` alone and `blocking` alone where it has them; the
+      # facade and monobank-laravel have their own jobs below, which build every
+      # feature set.
+      - name: cargo doc of each crate with no features, the defaults, std or blocking alone
         run: |
           for dir in crates/*/; do
             crate=$(basename "$dir")
             case "$crate" in monobank | monobank-laravel) continue ;; esac
             cargo doc -p "$crate" --no-default-features --no-deps --locked
             cargo doc -p "$crate" --no-deps --locked
+            for feature in std blocking; do
+              if grep -q "^$feature = " "$dir/Cargo.toml"; then
+                cargo doc -p "$crate" --no-default-features --features "$feature" --no-deps --locked
+              fi
+            done
           done
         env:
           RUSTDOCFLAGS: -D warnings
@@ -217,8 +229,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
+          targets: riscv32imc-unknown-none-elf
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check --workspace --exclude monobank-laravel --all-features --locked
+      # Devices: the crates that build `no_std` + `alloc`, on a target with no standard
+      # library and no atomic read-modify-write (core and types come along as their
+      # dependencies). A crate joins by its name in the list.
+      - name: no_std build on riscv32imc
+        run: |
+          for crate in monobank-acquiring; do
+            cargo build -p "$crate" --no-default-features --target riscv32imc-unknown-none-elf --locked
+          done
+        env:
+          RUSTFLAGS: "-D warnings --cfg portable_atomic_unsafe_assume_single_core"
 
   package:
     # Every crate must still package and build for crates.io as it will be published. This
