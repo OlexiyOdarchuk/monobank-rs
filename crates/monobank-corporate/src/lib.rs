@@ -147,6 +147,8 @@
 //! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the
 //!   reqwest 0.13 client the SDK builds. Without it no reqwest type is part of this
 //!   crate's API.
+//! - `k256-0_14`: [`PublicKey`] (of [`CorporateKey::public_key`]) converts to and from
+//!   `k256::PublicKey` (k256 0.14). Without it no k256 type is part of this crate's API.
 
 mod access;
 mod auth;
@@ -181,9 +183,9 @@ pub use monobank_core::{
     RateLimitContext, RateLimiter, ResponseTooLarge, Result, RetryPolicy, TransportError,
 };
 pub use monobank_personal::{
-    AccountId, AccountType, CashbackType, ClientId, Iban, Jar, JarId, MaskedPan, PublicClient,
-    PublicClientBuilder, Rate, Rates, SendId, ServerKey, ServerKeyId, StatementItem,
-    StatementItemId, Tin,
+    AccountId, AccountType, CashbackType, ClientId, Iban, InvalidPublicKey, Jar, JarId, MaskedPan,
+    PublicClient, PublicClientBuilder, PublicKey, Rate, Rates, SendId, ServerKey, ServerKeyId,
+    StatementItem, StatementItemId, Tin,
 };
 pub use monobank_types::{Currency, Mcc, Money};
 

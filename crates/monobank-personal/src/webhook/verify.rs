@@ -49,7 +49,7 @@ use crate::server_key::ServerKey;
 /// - [`SignatureError::Mismatch`] if it is not a signature of `body` with `key`.
 #[doc(alias = "X-Sign")]
 pub fn verify(key: &ServerKey, body: &[u8], x_sign: &str) -> Result<(), SignatureError> {
-    XSign::parse(x_sign)?.verify(&VerifyingKey::from(&key.public_key), body)
+    XSign::parse(x_sign)?.verify(&VerifyingKey::from(key.public_key.as_k256()), body)
 }
 
 /// A decoded `X-Sign`, before the key is known: decoding first lets a receiver refuse
@@ -159,7 +159,7 @@ mod tests {
         let raw = STANDARD.decode(GO_RAW_HIGH_S).unwrap();
         let signature = Signature::from_slice(&raw).unwrap();
         assert_ne!(signature.normalize_s(), signature);
-        let vk = VerifyingKey::from(&key.public_key);
+        let vk = VerifyingKey::from(key.public_key.as_k256());
         assert!(vk.verify(GO_BODY.as_bytes(), &signature).is_err());
     }
 
