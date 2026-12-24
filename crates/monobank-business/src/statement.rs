@@ -1,17 +1,24 @@
 //! The statement of an account: operations over a period, and one operation by id.
 
-use std::fmt;
+use core::fmt;
 
+#[cfg(feature = "tokio")]
 use futures_util::Stream;
 use jiff::Timestamp;
 use monobank_core::serde_helpers::{unix_seconds, unix_seconds_option};
-use monobank_core::{ApiRequest, Result, endpoints};
+use monobank_core::{ApiRequest, endpoints};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::common::{ExternalReference, Iban, PaymentId, invalid, require_text, text_or_number};
-use crate::pages::{self, STATEMENT_PAGE_ROWS, STATEMENT_ROUTE};
+#[cfg(feature = "tokio")]
+use crate::pages;
+use crate::pages::{STATEMENT_PAGE_ROWS, STATEMENT_ROUTE};
+use crate::prelude::*;
 use crate::redact::{Initial, Redacted, initial_opt, redact_opt};
 
 const STATEMENT_FROM: &str = "/ext/v1/statement/{account}/{from}";
@@ -30,7 +37,7 @@ monobank_core::string_enum! {
 }
 
 monobank_core::string_enum! {
-    /// The order of [`Client::statement`]'s answer (`direction`).
+    /// The order of [`Client::statement`](crate::LinkClient::statement)'s answer (`direction`).
     ///
     /// The spec (`1.0.2`) marks the parameter deprecated, defaults it to `DOWN`, and
     /// says "UP - Спочатку повертати нові операції, DOWN - спочатку повертати старі
@@ -70,7 +77,7 @@ impl fmt::Debug for StatementUltimateDebit {
 /// A currency as the statement writes it, or `None` for anything else.
 fn lenient_currency<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<Currency>, D::Error> {
+) -> Result<Option<Currency>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(Currency::deserialize(value).ok())
 }
@@ -171,7 +178,7 @@ impl fmt::Debug for StatementItem {
     }
 }
 
-/// Which operations [`Client::statement`] reads: from a time, to a time or now, at most
+/// Which operations [`Client::statement`](crate::LinkClient::statement) reads: from a time, to a time or now, at most
 /// `limit` of them.
 ///
 /// ```
@@ -224,7 +231,7 @@ impl StatementQuery {
     }
 }
 
-/// Which operation [`Client::statement_payment`] reads: by the bank's id or by yours.
+/// Which operation [`Client::statement_payment`](crate::LinkClient::statement_payment) reads: by the bank's id or by yours.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaymentLookup {
     /// By the bank's id (`id`).
@@ -248,7 +255,9 @@ impl From<ExternalReference> for PaymentLookup {
 endpoints! {
     /// The pure forms of the statement endpoints, gathered in [`calls`](crate::calls).
     pub(crate) mod statement_calls;
+    #[cfg(feature = "tokio")]
     impl Client via send;
+    impl blocking::Client via send;
 
     /// The operations of an account in a period, as one call returns them.
     ///
@@ -259,12 +268,12 @@ endpoints! {
     /// `to` must be at least one second after `from` once both are cut to whole
     /// seconds, as they go on the wire. go-monobank-sdk saw the bank
     /// refuse `from == to` with 400 (not confirmed here), so the SDK refuses it before
-    /// sending, as go-monobank-sdk does. [`statement_stream`](crate::Client::statement_stream)
+    /// sending, as go-monobank-sdk does. [`statement_stream`](crate::LinkClient::statement_stream)
     /// never sends it either.
     ///
     /// One call returns at most `limit` operations (the bank's default is 10, the
     /// maximum 500) and says nothing of the ones it left out. For a whole period use
-    /// [`statement_stream`](crate::Client::statement_stream). The spec states no longest
+    /// [`statement_stream`](crate::LinkClient::statement_stream). The spec states no longest
     /// period. Retried after a temporary failure (it only reads).
     ///
     /// # Errors
@@ -384,6 +393,7 @@ endpoints! {
     }
 }
 
+#[cfg(feature = "tokio")]
 impl Client {
     /// Every operation of an account from `from` to `to`, one at a time.
     ///
@@ -474,7 +484,7 @@ impl Client {
         account: &Iban,
         from: Timestamp,
         to: Option<Timestamp>,
-    ) -> impl Stream<Item = Result<StatementItem>> + Send + 'static {
+    ) -> impl Stream<Item = monobank_core::Result<StatementItem>> + Send + 'static {
         let client = self.clone();
         let account = account.clone();
         pages::statement_rows(

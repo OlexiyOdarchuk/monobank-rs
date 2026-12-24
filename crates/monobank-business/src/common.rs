@@ -1,15 +1,16 @@
 //! Types more than one part of corp-api uses: ids, people's identifiers, pages,
 //! decimal amounts.
 
-use std::fmt;
+use core::fmt;
 
 use jiff::Timestamp;
-use monobank_core::{Error, InvalidRequest, Result, id_type};
+use monobank_core::{ApiRequest, Call, Error, IdempotencyKey, InvalidRequest, Result, id_type};
 use monobank_types::{Currency, Money, ParseMoneyError};
 use serde::de::{self, Deserialize, Deserializer};
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::value::RawValue;
 
+use crate::prelude::*;
 use crate::redact::{Ends, PanMask, Redacted, redact_opt};
 
 id_type! {
@@ -223,7 +224,7 @@ impl From<Document> for PersonId {
 /// Written as the fields of the object around it (`#[serde(flatten)]`): `inn`, or
 /// `documentType`, `documentNumber` and, if given and not empty, `documentSeries`.
 impl Serialize for PersonId {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> core::result::Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
         match self {
             Self::Inn(inn) => map.serialize_entry("inn", inn)?,
@@ -325,7 +326,7 @@ impl DecimalAmount {
     /// let balance: DecimalAmount = serde_json::from_str("42.50").unwrap();
     /// assert_eq!(balance.to_money(Currency::UAH).unwrap(), Money::new(4250, Currency::UAH));
     /// ```
-    pub fn to_money(&self, currency: Currency) -> std::result::Result<Money, AmountError> {
+    pub fn to_money(&self, currency: Currency) -> core::result::Result<Money, AmountError> {
         if currency.alpha3().is_none() {
             return Err(AmountError::UnknownCurrency(currency));
         }
@@ -420,7 +421,7 @@ impl fmt::Debug for DecimalAmount {
 }
 
 impl<'de> Deserialize<'de> for DecimalAmount {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> core::result::Result<Self, D::Error> {
         let raw = <Box<RawValue>>::deserialize(deserializer)?;
         Self::from_json(raw.get())
             .ok_or_else(|| de::Error::custom("expected a decimal number of currency units"))
@@ -428,7 +429,7 @@ impl<'de> Deserialize<'de> for DecimalAmount {
 }
 
 impl Serialize for DecimalAmount {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> core::result::Result<S::Ok, S::Error> {
         let raw = RawValue::from_string(self.0.to_string()).map_err(serde::ser::Error::custom)?;
         raw.serialize(serializer)
     }
@@ -457,8 +458,8 @@ impl fmt::Display for AmountError {
     }
 }
 
-impl std::error::Error for AmountError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl core::error::Error for AmountError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Parse(e) => Some(e),
             Self::UnknownCurrency(_) => None,
@@ -470,6 +471,7 @@ impl std::error::Error for AmountError {
 /// in another form. These times are not worth failing an answer for: the answer to a
 /// salary registry upload carries its id, which matters more.
 pub(crate) mod lenient_time {
+    use crate::prelude::*;
     use jiff::Timestamp;
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -496,7 +498,7 @@ pub(crate) mod lenient_time {
 /// (`counterEdrpou: 21133352`): either is read as text.
 pub(crate) fn text_or_number<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<String>, D::Error> {
+) -> core::result::Result<Option<String>, D::Error> {
     match Option::<serde_json::Value>::deserialize(deserializer)? {
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(serde_json::Value::String(s)) => Ok(Some(s)),
@@ -529,6 +531,25 @@ pub(crate) fn require_text(value: &str, what: &'static str) -> Result<()> {
     }
 }
 
+/// A call whose success has no body to read: the calls whose answer the spec documents
+/// as empty or as `{}`.
+pub(crate) fn empty(request: ApiRequest) -> Call<()> {
+    Call::bytes(request).map(|_| ())
+}
+
+/// Refuses an idempotency key that is not a UUID, for the endpoints whose spec types
+/// `idempotency-key` as `format: uuid` (the salary registries).
+pub(crate) fn require_uuid_key(key: &IdempotencyKey) -> Result<()> {
+    if is_uuid(key.as_str()) {
+        Ok(())
+    } else {
+        Err(invalid(
+            "the salary registry endpoints take a UUID as the idempotency key: \
+             use IdempotencyKey::new()",
+        ))
+    }
+}
+
 /// A timestamp of whole Unix seconds; a second that is not a time is refused.
 pub(crate) fn second(at: i64) -> Result<Timestamp> {
     Timestamp::from_second(at).map_err(|_| invalid("a statement bound is not a time"))
@@ -537,6 +558,13 @@ pub(crate) fn second(at: i64) -> Result<Timestamp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_keys_must_be_uuids() {
+        let key: IdempotencyKey = "123e4567-e89b-12d3-a456-426614174000".parse().unwrap();
+        assert!(require_uuid_key(&key).is_ok());
+        assert!(require_uuid_key(&"order-1042".parse().unwrap()).is_err());
+    }
 
     fn decimal(json: &str) -> Option<String> {
         serde_json::from_str::<DecimalAmount>(json)

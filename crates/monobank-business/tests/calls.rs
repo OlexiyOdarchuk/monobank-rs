@@ -18,9 +18,10 @@ use monobank_business::salary::{
     SalaryRecipient, SalaryRegistryBatch, SalaryRegistryId, SalaryRegistryRequest,
 };
 use monobank_business::statement::{PaymentLookup, StatementDirection, StatementQuery};
+#[cfg(feature = "std")]
 use monobank_business::webhooks::WebhookSettings;
 use monobank_business::{
-    Currency, Error, ExternalReference, Iban, IdempotencyKey, Inn, Money, Page, PaymentId, Secret,
+    Currency, Error, ExternalReference, Iban, IdempotencyKey, Inn, Money, Page, PaymentId,
     Timestamp, calls,
 };
 use monobank_core::{Answer, Call, Headers, Method, StatusCode};
@@ -476,11 +477,12 @@ fn payslip_calls() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn save_webhook_call() {
     let settings = WebhookSettings::new(
         "client-id",
-        Secret::new("token-secret"),
-        Secret::new("signing-secret"),
+        monobank_business::Secret::new("token-secret"),
+        monobank_business::Secret::new("signing-secret"),
         "https://api.company.example/webhooks/token",
         "https://api.company.example/webhooks/payments",
     );

@@ -1,15 +1,19 @@
 //! Payments from the company's account: prepare one, then follow its state.
 
-use std::fmt;
-use std::ops::RangeInclusive;
+use core::fmt;
+use core::ops::RangeInclusive;
 
 use monobank_core::{ApiRequest, IdempotencyKey, Result, endpoints};
 use monobank_types::{Currency, Money};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize, Serializer};
 
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::common::{ExternalReference, Iban, PaymentId, invalid, require_text};
+use crate::prelude::*;
 use crate::redact::{Initial, Redacted};
 
 const PREPARE: &str = "/ext/v1/payment/prepare";
@@ -107,7 +111,7 @@ impl fmt::Debug for UltimateDebit {
     }
 }
 
-/// A payment to prepare with [`Client::prepare_payment`] (`CreatePaymentRequest`).
+/// A payment to prepare with [`Client::prepare_payment`](crate::LinkClient::prepare_payment) (`CreatePaymentRequest`).
 ///
 /// ```
 /// use monobank_business::payments::{PaymentReceiver, PaymentRequest};
@@ -183,8 +187,8 @@ impl PaymentRequest {
     }
 
     /// Your id of the payment (`externalReference`, 3 to 256 characters), to find it
-    /// with [`Client::payment_state_by_reference`] and
-    /// [`Client::statement_payment`].
+    /// with [`Client::payment_state_by_reference`](crate::LinkClient::payment_state_by_reference) and
+    /// [`Client::statement_payment`](crate::LinkClient::statement_payment).
     pub fn external_reference(mut self, reference: ExternalReference) -> Self {
         self.external_reference = Some(reference);
         self
@@ -257,7 +261,7 @@ impl fmt::Debug for PaymentRequest {
 }
 
 impl Serialize for PaymentRequest {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> core::result::Result<S::Ok, S::Error> {
         let mut s = serializer.serialize_struct("CreatePaymentRequest", 9)?;
         s.serialize_field("senderIban", &self.sender_iban)?;
         s.serialize_field("receiver", &self.receiver)?;
@@ -283,12 +287,12 @@ impl Serialize for PaymentRequest {
     }
 }
 
-/// The answer to [`Client::prepare_payment`] (`CreatePaymentResponse`).
+/// The answer to [`Client::prepare_payment`](crate::LinkClient::prepare_payment) (`CreatePaymentResponse`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "CreatePaymentResponse")]
 pub struct PreparedPayment {
-    /// The payment's id (`id`), for [`Client::payment_state`].
+    /// The payment's id (`id`), for [`Client::payment_state`](crate::LinkClient::payment_state).
     pub id: PaymentId,
 }
 
@@ -301,13 +305,13 @@ monobank_core::string_enum! {
         /// another reason); it will not be carried out.
         Declined = "DECLINED",
         /// Being carried out: read its outcome with
-        /// [`Client::statement_payment`].
+        /// [`Client::statement_payment`](crate::LinkClient::statement_payment).
         InStatement = "IN_STATEMENT",
     }
 }
 
 /// The state of a prepared payment (`GetPaymentStateResponse`), from
-/// [`Client::payment_state`] and [`Client::payment_state_by_reference`].
+/// [`Client::payment_state`](crate::LinkClient::payment_state) and [`Client::payment_state_by_reference`](crate::LinkClient::payment_state_by_reference).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "GetPaymentStateResponse")]
@@ -322,7 +326,9 @@ pub struct PaymentStatus {
 endpoints! {
     /// The pure forms of the payments endpoints, gathered in [`calls`](crate::calls).
     pub(crate) mod payments_calls;
+    #[cfg(feature = "tokio")]
     impl Client via send;
+    impl blocking::Client via send;
 
     /// Prepares a payment from the company's account. The bank keeps it as a draft
     /// until someone with the right signs it in the business cabinet or the app; only
@@ -342,7 +348,7 @@ endpoints! {
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge)), the bank may have
     /// the payment: call again **with the same key**, or look it up with
-    /// [`payment_state_by_reference`](crate::Client::payment_state_by_reference). Never retry
+    /// [`payment_state_by_reference`](crate::LinkClient::payment_state_by_reference). Never retry
     /// with a new key: that is a second payment.
     ///
     /// # Errors
@@ -455,7 +461,7 @@ endpoints! {
     }
 
     /// The state of a prepared payment, by your id: when the answer to
-    /// [`prepare_payment`](crate::Client::prepare_payment) was lost, this finds the payment
+    /// [`prepare_payment`](crate::LinkClient::prepare_payment) was lost, this finds the payment
     /// by the [`external_reference`](PaymentRequest::external_reference) you gave it.
     ///
     /// `GET /ext/v1/payment/state?externalReference=...`.
@@ -465,7 +471,7 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// As [`payment_state`](crate::Client::payment_state).
+    /// As [`payment_state`](crate::LinkClient::payment_state).
     #[doc(alias = "/ext/v1/payment/state")]
     #[doc(alias = "get-payment-state-by-external-reference")]
     pub fn payment_state_by_reference(

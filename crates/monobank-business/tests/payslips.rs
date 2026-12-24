@@ -1,6 +1,7 @@
 //! Payslips and the webhook settings against a mock server. The answers are built
 //! from the examples of corp-api's spec (1.0.2) unless a test says otherwise.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"

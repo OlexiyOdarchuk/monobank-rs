@@ -1,7 +1,7 @@
 //! Every endpoint of this crate as a [`Call`]: the request to send and the step that
 //! reads its answer, without I/O.
 //!
-//! [`Client`](crate::Client) runs these same calls; a front-end of your own (a blocking
+//! [`Client`](crate::LinkClient) runs these same calls; a front-end of your own (a blocking
 //! HTTP client, a device) can run them too. It sends [`Call::request`] to
 //! `https://corp-api.monobank.ua` with the company's token as `X-Token`, repeats it as
 //! [`RetryPolicy`](crate::RetryPolicy) decides, and hands the last answer to
@@ -18,7 +18,7 @@
 //! ```
 //!
 //! The statement walk is [`StatementPager`]: it gives the calls of a period one by one
-//! and reads their answers, as [`Client::statement_stream`](crate::Client::statement_stream)
+//! and reads their answers, as [`Client::statement_stream`](crate::LinkClient::statement_stream)
 //! does.
 
 pub use monobank_core::Call;
@@ -29,12 +29,14 @@ pub use crate::payments::payments_calls::*;
 pub use crate::payslips::payslips_calls::*;
 pub use crate::salary::salary_calls::*;
 pub use crate::statement::statement_calls::*;
+#[cfg(feature = "std")]
 pub use crate::webhooks::webhooks_calls::*;
 
 use monobank_core::ApiRequest;
 
 use crate::common::Iban;
 use crate::pages::{STATEMENT_PAGE_ROWS, STATEMENT_ROUTE};
+use crate::prelude::*;
 use crate::statement::StatementItem;
 
 /// One call of the statement walk: `[from, to]` in Unix seconds, `from < to`, a page

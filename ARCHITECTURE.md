@@ -139,7 +139,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. Also a dev-dependency of the facade: today's date in Kyiv in the business, installment and Open Banking examples, with the time-zone database features (`tzdb-zoneinfo`, `tzdb-bundle-platform`, whose crates are already in the tree). |
 | `thiserror` 2 | Error enums. The workspace entry has no default features (so `monobank-core` builds `no_std`); the crates that need `std` turn it on. |
 | `http` 1 | `HeaderMap` and `StatusCode` in the framework-agnostic webhook APIs, and the types reqwest speaks. Not in core's pure layer (`http` 1.6 does not build `no_std`): errors, `ApiRequest` and `Call` use core's own `Method`, `StatusCode` and `Headers`, which convert to and from `http`'s with the `std` feature (#162). |
-| `futures-util` | `Stream` for paginators. |
+| `futures-util` | `Stream` for paginators (business: with `tokio`). |
 | `h2` 0.4 (core) | Only to recognise the HTTP/2 refusals (`REFUSED_STREAM`, graceful `GOAWAY`) in reqwest's error chain, for the retry rule forced after `configure_reqwest_0_13`. Already in the tree through reqwest's `http2`. Not public. |
 | `tracing` | One span per request; no tokens or bodies at any level. The webhook receivers log a rejected delivery by its variant and status only. |
 | `k256` | secp256k1: corporate request signing, personal webhook verification. |
@@ -149,7 +149,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests, and the personal one where a test runs on tokio's paused clock (real sockets would let that clock jump); in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM; the business token endpoint writes its tokens in base64url. |
-| `url` | (core: with `tokio` or `blocking`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
+| `url` | (core: with `tokio` or `blocking`; business: with `std`, for `WebhookSettings`' URL check and `Debug`, as url does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` 0.5 (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
@@ -1491,9 +1491,20 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   async loop around it, and the property test checks that the machine fed directly
   gives the stream's rows, calls and error. Unlike personal's, its `next_call` gives
   `Some(Err(PageOverflow))` once after the last call, since the overflow is reported
-  after every other row. Seen ids are a `BTreeSet`, in the contact streams too. Not
-  done yet (later pull requests of #168): the `std`/`tokio`/`blocking` features and the
-  `no_std` build, and the blocking forms after #163.
+  after every other row. Seen ids are a `BTreeSet`, in the contact streams too, whose
+  offsets are a pure machine as well (`ContactWalk`). Features: `std`, `tokio` (both
+  default) and `blocking`. Without `std` the crate is `no_std` + `alloc` (checked with
+  `cargo +1.89 build -p monobank-business --no-default-features --target
+  riscv32imc-unknown-none-elf` and core's single-core `portable_atomic` cfg): the
+  models, the calls and the pager. `save_webhook` and `webhooks` need `std`: url does
+  not build on riscv32imc, and setting webhook URLs is a server's job. The webhook
+  receiver and the token endpoint need `tokio`, as core's webhook building blocks do.
+  `blocking::Client` runs the same calls on ureq; its `statement_stream` and the two
+  contact streams are iterators over the same machines. `tests/blocking.rs` runs every
+  endpoint and stream through both clients against one mock and compares the requests
+  and results. Docs shared by every build link the client's methods through a private
+  `LinkClient` alias (the async client, else the blocking one, else `calls`), so no
+  link breaks with a feature off.
   Contact streams follow `hasMore`, or without it go on while pages are full, and
   yield each contact id once.
   `Debug` masks IBANs (country + last 4), tax numbers, documents, names (first

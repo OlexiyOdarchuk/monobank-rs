@@ -8,19 +8,19 @@
 //!
 //! # What is here
 //!
-//! Outgoing requests go through one [`Client`] with the company's token (from the business
+//! Outgoing requests go through one [`Client`](crate::LinkClient) with the company's token (from the business
 //! cabinet, <https://web.monobank.ua/?modal=tokens>).
 //!
 //! | Task | Calls |
 //! |---|---|
-//! | Accounts and balances | [`accounts`](Client::accounts), [`account`](Client::account), [`account_balances`](Client::account_balances) |
-//! | Statement | [`statement`](Client::statement), [`statement_stream`](Client::statement_stream), [`statement_payment`](Client::statement_payment) |
-//! | Payments | [`prepare_payment`](Client::prepare_payment), [`payment_state`](Client::payment_state), [`payment_state_by_reference`](Client::payment_state_by_reference) |
-//! | Salary contacts | [`salary_contacts`](Client::salary_contacts), [`salary_contacts_stream`](Client::salary_contacts_stream), [`search_salary_contacts`](Client::search_salary_contacts), [`search_salary_contacts_stream`](Client::search_salary_contacts_stream), [`salary_contact`](Client::salary_contact), [`create_salary_contact`](Client::create_salary_contact), [`delete_salary_contact`](Client::delete_salary_contact), [`delete_salary_contacts`](Client::delete_salary_contacts) |
-//! | Salary registry in one call | [`salary_registry_types`](Client::salary_registry_types), [`create_salary_registry`](Client::create_salary_registry), [`salary_registry_status`](Client::salary_registry_status) |
-//! | Salary registry in batches | [`submit_salary_registry_batch`](Client::submit_salary_registry_batch), [`finalize_salary_registry`](Client::finalize_salary_registry), [`search_salary_registry_recipients`](Client::search_salary_registry_recipients) |
-//! | Payslips | [`upload_payslips`](Client::upload_payslips), [`delete_payslips`](Client::delete_payslips), [`payslip_import_status`](Client::payslip_import_status), [`delete_payslip_import`](Client::delete_payslip_import), [`send_payslips`](Client::send_payslips), [`payslip_pdf`](Client::payslip_pdf) |
-//! | Payment webhook | [`save_webhook`](Client::save_webhook) |
+//! | Accounts and balances | [`accounts`](crate::LinkClient::accounts), [`account`](crate::LinkClient::account), [`account_balances`](crate::LinkClient::account_balances) |
+//! | Statement | [`statement`](crate::LinkClient::statement), [`statement_stream`](crate::LinkClient::statement_stream), [`statement_payment`](crate::LinkClient::statement_payment) |
+//! | Payments | [`prepare_payment`](crate::LinkClient::prepare_payment), [`payment_state`](crate::LinkClient::payment_state), [`payment_state_by_reference`](crate::LinkClient::payment_state_by_reference) |
+//! | Salary contacts | [`salary_contacts`](crate::LinkClient::salary_contacts), [`salary_contacts_stream`](crate::LinkClient::salary_contacts_stream), [`search_salary_contacts`](crate::LinkClient::search_salary_contacts), [`search_salary_contacts_stream`](crate::LinkClient::search_salary_contacts_stream), [`salary_contact`](crate::LinkClient::salary_contact), [`create_salary_contact`](crate::LinkClient::create_salary_contact), [`delete_salary_contact`](crate::LinkClient::delete_salary_contact), [`delete_salary_contacts`](crate::LinkClient::delete_salary_contacts) |
+//! | Salary registry in one call | [`salary_registry_types`](crate::LinkClient::salary_registry_types), [`create_salary_registry`](crate::LinkClient::create_salary_registry), [`salary_registry_status`](crate::LinkClient::salary_registry_status) |
+//! | Salary registry in batches | [`submit_salary_registry_batch`](crate::LinkClient::submit_salary_registry_batch), [`finalize_salary_registry`](crate::LinkClient::finalize_salary_registry), [`search_salary_registry_recipients`](crate::LinkClient::search_salary_registry_recipients) |
+//! | Payslips | [`upload_payslips`](crate::LinkClient::upload_payslips), [`delete_payslips`](crate::LinkClient::delete_payslips), [`payslip_import_status`](crate::LinkClient::payslip_import_status), [`delete_payslip_import`](crate::LinkClient::delete_payslip_import), [`send_payslips`](crate::LinkClient::send_payslips), [`payslip_pdf`](crate::LinkClient::payslip_pdf) |
+//! | Payment webhook | [`save_webhook`](crate::LinkClient::save_webhook) |
 //! | Any of the calls above without I/O, for a front-end of your own | [`calls`]: [`calls::accounts`], [`calls::StatementPager`], ... |
 //!
 //! [`webhook::Receiver`] verifies payment events using the published protocol.
@@ -61,9 +61,9 @@
 //!
 //! Reading calls are repeated after a temporary failure, per the client's
 //! [`RetryPolicy`]; so is the recipient search, a `POST` that only reads.
-//! [`prepare_payment`](Client::prepare_payment),
-//! [`create_salary_registry`](Client::create_salary_registry) and
-//! [`submit_salary_registry_batch`](Client::submit_salary_registry_batch), the three
+//! [`prepare_payment`](crate::LinkClient::prepare_payment),
+//! [`create_salary_registry`](crate::LinkClient::create_salary_registry) and
+//! [`submit_salary_registry_batch`](crate::LinkClient::submit_salary_registry_batch), the three
 //! calls whose spec has `idempotency-key`, require an [`IdempotencyKey`]: with it they
 //! are repeated too, and after an error you call again with the same key. Every other
 //! call that changes something has no key and is sent once, never repeated, even
@@ -88,6 +88,15 @@
 //!
 //! # Features
 //!
+//! - `std` (default): the standard library. Without it the crate is `no_std` + `alloc`:
+//!   the models, the pure calls ([`calls`]) and the statement walk
+//!   ([`calls::StatementPager`]), for a device with a front-end of its own. A corp-api
+//!   token on a device can pay from the company's accounts: it carries the same risk as
+//!   a personal token, or worse, so keep it out of firmware that others can read.
+//! - `tokio` (default): the async client on tokio and reqwest, its streams, and the
+//!   payment webhook (`webhook`).
+//! - `blocking`: the blocking client on ureq, `blocking::Client`, with no tokio and no
+//!   reqwest.
 //! - `axum`: mount a payment webhook with `webhook::Receiver::into_router`.
 //! - `rustls` (default): TLS through rustls.
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
@@ -98,9 +107,28 @@
 
 // docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(not(feature = "std"), no_std)]
+
+extern crate alloc;
+
+/// What the modules of this crate take from `alloc`, the same with and without `std`.
+/// With `std` the standard prelude has some of these already, so a module may not use
+/// every name.
+#[allow(unused_imports)]
+mod prelude {
+    pub(crate) use alloc::borrow::ToOwned;
+    pub(crate) use alloc::boxed::Box;
+    pub(crate) use alloc::format;
+    pub(crate) use alloc::string::{String, ToString};
+    pub(crate) use alloc::vec;
+    pub(crate) use alloc::vec::Vec;
+}
 
 mod accounts;
+#[cfg(feature = "blocking")]
+pub mod blocking;
 pub mod calls;
+#[cfg(feature = "tokio")]
 mod client;
 mod common;
 pub mod error_code;
@@ -110,20 +138,41 @@ pub mod payslips;
 mod redact;
 pub mod salary;
 pub mod statement;
+#[cfg(feature = "tokio")]
 pub mod webhook;
+#[cfg(feature = "std")]
 pub mod webhooks;
 
+// Where the docs shared by every build link a client method: the async client when it
+// is built, else the blocking one, else the pure call of the same name, so that no link
+// breaks with a feature off.
+#[cfg(all(not(feature = "tokio"), feature = "blocking"))]
+#[allow(unused_imports, reason = "only doc links use it")]
+use blocking::Client as LinkClient;
+#[cfg(not(any(feature = "tokio", feature = "blocking")))]
+#[allow(unused_imports, reason = "only doc links use it")]
+use calls as LinkClient;
+#[cfg(feature = "tokio")]
+#[allow(unused_imports, reason = "only doc links use it")]
+use client::Client as LinkClient;
+
 pub use accounts::{Account, DailyBalance};
+#[cfg(feature = "tokio")]
 pub use client::{Client, ClientBuilder};
 pub use common::{
     AmountError, CardNumber, DecimalAmount, Document, DocumentType, ExternalReference, Iban, Inn,
     MaskedPan, Page, PaymentId, PersonId,
 };
 
+#[cfg(feature = "blocking")]
+pub use monobank_core::BlockingRateLimiter;
+#[cfg(feature = "std")]
+pub use monobank_core::IntervalLimiter;
+#[cfg(feature = "tokio")]
+pub use monobank_core::RateLimiter;
 pub use monobank_core::{
-    ApiError, BoxFuture, DecodeError, Error, IdempotencyKey, IntervalLimiter, InvalidRequest,
-    PageOverflow, RateLimitContext, RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret,
-    TransportError,
+    ApiError, BoxFuture, DecodeError, Error, IdempotencyKey, InvalidRequest, PageOverflow,
+    RateLimitContext, ResponseTooLarge, Result, RetryPolicy, Secret, TransportError,
 };
 pub use monobank_types::{Currency, Money};
 
@@ -132,4 +181,5 @@ pub use jiff::Timestamp;
 pub use jiff::civil::Date;
 
 #[cfg(test)]
+#[cfg(feature = "tokio")]
 mod report_names_tests;

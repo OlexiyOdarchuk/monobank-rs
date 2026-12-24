@@ -1,7 +1,9 @@
 //! `Debug` output without personal data, card numbers or secrets.
 
-use std::fmt;
+use core::fmt;
 
+use crate::prelude::*;
+#[cfg(feature = "std")]
 use url::Url;
 
 /// Stands in for a value with personal data (a tax number, a payment purpose, a
@@ -76,8 +78,10 @@ impl fmt::Debug for PanMask<'_> {
 }
 
 /// A URL as its origin and `/***`: the path of a webhook URL may hold a secret.
+#[cfg(feature = "std")]
 pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 
+#[cfg(feature = "std")]
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match Url::parse(self.0) {
@@ -112,6 +116,12 @@ mod tests {
             "\"414949******2051\""
         );
         assert_eq!(format!("{:?}", PanMask("4444****18")), "***");
+        assert_eq!(format!("{:?}", redact_opt(Some(&1))), "Some(***)");
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn url_origin_hides_the_path() {
         assert_eq!(
             format!(
                 "{:?}",
@@ -120,6 +130,5 @@ mod tests {
             "https://api.company.example/***"
         );
         assert_eq!(format!("{:?}", UrlOrigin("not a url")), "***");
-        assert_eq!(format!("{:?}", redact_opt(Some(&1))), "Some(***)");
     }
 }

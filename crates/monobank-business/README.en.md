@@ -7,6 +7,9 @@ statements (with a stream over long periods), payments, salary contacts, salary
 registries (in one call or in batches of up to 1000 people), payslips, and payment
 webhooks. `webhook::Receiver` checks the signature, token and timestamp and
 distinguishes statuses of the same payment. Enable `axum` for `into_router`, `actix-web` for `into_actix_resource`.
+With `blocking` there is a blocking client, `blocking::Client` (ureq, no tokio and no
+reqwest); without the default features (`std`, `tokio`) the crate is `no_std` +
+`alloc`: the models, the pure `calls` and `calls::StatementPager`, for a device.
 Checked against spec 1.0.2, pending a live check with the bank.
 
 ```rust

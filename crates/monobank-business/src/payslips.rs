@@ -1,18 +1,21 @@
 //! Payslips: upload the month's payslips, send them to the employees' app, and read
 //! them back as PDF.
 
-use std::fmt;
-use std::str::FromStr;
+use core::fmt;
+use core::str::FromStr;
 
-use http::StatusCode;
-use http::header::{ACCEPT, HeaderValue};
 use jiff::Timestamp;
 use jiff::civil::Date;
-use monobank_core::{ApiRequest, Call, Error, Result, endpoints, id_type};
+use monobank_core::{ApiRequest, Call, Error, Result, StatusCode, endpoints, id_type};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::client::{Client, empty};
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+use crate::common::empty;
 use crate::common::{invalid, lenient_time, require_text};
+use crate::prelude::*;
 use crate::redact::Redacted;
 
 const BATCH: &str = "/ext/v1/payslips/batch";
@@ -120,13 +123,13 @@ impl FromStr for Period {
 }
 
 impl Serialize for Period {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> core::result::Result<S::Ok, S::Error> {
         serializer.collect_str(self)
     }
 }
 
 impl<'de> Deserialize<'de> for Period {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> core::result::Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
         text.parse()
             .map_err(|_| serde::de::Error::custom("expected a period YYYY-MM"))
@@ -207,7 +210,7 @@ pub struct PayslipEmployee {
 impl PayslipEmployee {
     /// The payslip of the employee `identification` (tax number or passport number,
     /// 1 to 50 characters), with at least one line. Checked by
-    /// [`Client::upload_payslips`].
+    /// [`Client::upload_payslips`](crate::LinkClient::upload_payslips).
     pub fn new(identification: Identification, attributes: Vec<PayslipAttribute>) -> Self {
         Self {
             identification,
@@ -216,7 +219,7 @@ impl PayslipEmployee {
     }
 }
 
-/// Payslips of one month to upload with [`Client::upload_payslips`]
+/// Payslips of one month to upload with [`Client::upload_payslips`](crate::LinkClient::upload_payslips)
 /// (`BatchPayslipRequest`).
 ///
 /// ```
@@ -300,7 +303,7 @@ monobank_core::string_enum! {
     /// Why an employee's payslip was not taken (`reason`).
     pub enum FailureReason {
         /// No salary contact with this identification: add one first
-        /// ([`Client::create_salary_contact`]).
+        /// ([`Client::create_salary_contact`](crate::LinkClient::create_salary_contact)).
         ContactNotFound = "CONTACT_NOT_FOUND",
     }
 }
@@ -341,7 +344,7 @@ pub struct OverallStats {
     pub total_failed_employees: u32,
 }
 
-/// The answer to [`Client::upload_payslips`] (`BatchPayslipResponse`).
+/// The answer to [`Client::upload_payslips`](crate::LinkClient::upload_payslips) (`BatchPayslipResponse`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -375,7 +378,7 @@ pub struct PayslipUpload {
 }
 
 /// The payslips of a month (`ImportStatusResponse`), from
-/// [`Client::payslip_import_status`].
+/// [`Client::payslip_import_status`](crate::LinkClient::payslip_import_status).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -410,7 +413,7 @@ pub struct PayslipImport {
     pub updated_at: Option<Timestamp>,
 }
 
-/// The answer to [`Client::send_payslips`].
+/// The answer to [`Client::send_payslips`](crate::LinkClient::send_payslips).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -433,7 +436,9 @@ pub(crate) struct Wrapped<T> {
 endpoints! {
     /// The pure forms of the payslips endpoints, gathered in [`calls`](crate::calls).
     pub(crate) mod payslips_calls;
+    #[cfg(feature = "tokio")]
     impl Client via send;
+    impl blocking::Client via send;
 
     /// Uploads a month's payslips, all at once or in parts of up to 1000 employees.
     ///
@@ -448,7 +453,7 @@ endpoints! {
     /// Sent once, never repeated by the SDK: it changes data and the spec gives it no
     /// idempotency key. A repeat would update the same employees with the same data,
     /// so after [`Error::Transport`] or a 5xx you may send the same upload again, or
-    /// read [`payslip_import_status`](crate::Client::payslip_import_status) first.
+    /// read [`payslip_import_status`](crate::LinkClient::payslip_import_status) first.
     ///
     /// The spec lists no `X-Token` for the payslip endpoints; the SDK sends it as for
     /// every corp-api call (so does go-monobank-sdk).
@@ -505,7 +510,7 @@ endpoints! {
     /// idempotency key. The spec says employees that are not in the import are
     /// ignored, but not whether an import left empty still exists; a repeat after a
     /// delete that worked might answer 404 (not checked). After [`Error::Transport`]
-    /// or a 5xx, read [`payslip_import_status`](crate::Client::payslip_import_status).
+    /// or a 5xx, read [`payslip_import_status`](crate::LinkClient::payslip_import_status).
     ///
     /// # Errors
     ///
@@ -568,7 +573,7 @@ endpoints! {
     ///
     /// Sent once: had the bank deleted it and a proxy answered 502, a repeat would get
     /// 404 for a delete that worked. After [`Error::Transport`] or a 5xx, read
-    /// [`payslip_import_status`](crate::Client::payslip_import_status).
+    /// [`payslip_import_status`](crate::LinkClient::payslip_import_status).
     ///
     /// # Errors
     ///
@@ -592,7 +597,7 @@ endpoints! {
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/payslips/operation/sendToMobile).
     ///
     /// Sent once: the spec does not say what a repeat does. After
-    /// [`Error::Transport`], read [`payslip_import_status`](crate::Client::payslip_import_status).
+    /// [`Error::Transport`], read [`payslip_import_status`](crate::LinkClient::payslip_import_status).
     ///
     /// # Errors
     ///
@@ -652,7 +657,7 @@ endpoints! {
         let request = ApiRequest::get(PDF)
             .query("identification", identification.as_str())
             .query("period", period.to_string())
-            .header(ACCEPT, HeaderValue::from_static("application/pdf"));
+            .header("accept", "application/pdf");
         Call::bytes(request)
     }
 }

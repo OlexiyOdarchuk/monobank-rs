@@ -3,11 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use monobank_core::{
-    ApiRequest, Call, IdempotencyKey, Result, Secret, TokenAuth, Transport, TransportBuilder,
-};
-
-use crate::common::{invalid, is_uuid};
+use monobank_core::{Call, Result, Secret, TokenAuth, Transport, TransportBuilder};
 
 /// Where corp-api lives (`servers` of the spec).
 pub(crate) const API_BASE_URL: &str = "https://corp-api.monobank.ua";
@@ -104,25 +100,6 @@ impl Client {
     }
 }
 
-/// A call whose success has no body to read: the calls whose answer the spec documents
-/// as empty or as `{}`.
-pub(crate) fn empty(request: ApiRequest) -> Call<()> {
-    Call::bytes(request).map(|_| ())
-}
-
-/// Refuses an idempotency key that is not a UUID, for the endpoints whose spec types
-/// `idempotency-key` as `format: uuid` (the salary registries).
-pub(crate) fn require_uuid_key(key: &IdempotencyKey) -> Result<()> {
-    if is_uuid(key.as_str()) {
-        Ok(())
-    } else {
-        Err(invalid(
-            "the salary registry endpoints take a UUID as the idempotency key: \
-             use IdempotencyKey::new()",
-        ))
-    }
-}
-
 /// Changes the defaults of a [`Client`]; made by [`Client::builder`].
 ///
 /// Only [`build`](Self::build) can fail, for a base URL that is invalid or plain `http`
@@ -171,11 +148,5 @@ mod tests {
         assert!(!format!("{builder:?}").contains("SECRET-TOKEN-123"));
         let built = builder.build().unwrap();
         assert!(!format!("{built:#?}").contains("SECRET-TOKEN-123"));
-    }
-
-    #[test]
-    fn registry_keys_must_be_uuids() {
-        assert!(require_uuid_key(&IdempotencyKey::new().unwrap()).is_ok());
-        assert!(require_uuid_key(&"order-1042".parse().unwrap()).is_err());
     }
 }

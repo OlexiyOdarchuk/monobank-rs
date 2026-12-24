@@ -3,20 +3,25 @@
 //!
 //! For incoming events see [`crate::webhook::Receiver`].
 
-use std::fmt;
+use core::fmt;
 
 use monobank_core::{ApiRequest, Error, Result, Secret, endpoints};
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 use url::Url;
 
-use crate::client::{Client, empty};
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+use crate::common::empty;
 use crate::common::{invalid, require_text};
+use crate::prelude::*;
 use crate::redact::UrlOrigin;
 
 const WEBHOOKS: &str = "/ext/v1/webhooks";
 
-/// The company's webhook settings for [`Client::save_webhook`] (`WebhookRequest`).
+/// The company's webhook settings for [`Client::save_webhook`](crate::LinkClient::save_webhook) (`WebhookRequest`).
 ///
 /// Before it saves them the bank calls `token_url` with `login` and `token_secret`
 /// as `client_id` and `client_secret`, and wants a non-empty `access_token` back; it
@@ -120,7 +125,7 @@ impl fmt::Debug for WebhookSettings {
 }
 
 impl Serialize for WebhookSettings {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> core::result::Result<S::Ok, S::Error> {
         // `Secret` has no `Serialize` on purpose; this is the one place the secrets
         // leave the process, in the body to the bank.
         let mut s = serializer.serialize_struct("WebhookRequest", 5)?;
@@ -136,7 +141,9 @@ impl Serialize for WebhookSettings {
 endpoints! {
     /// The pure forms of the webhooks endpoints, gathered in [`calls`](crate::calls).
     pub(crate) mod webhooks_calls;
+    #[cfg(feature = "tokio")]
     impl Client via send;
+    impl blocking::Client via send;
 
     /// Creates or replaces the company's payment webhook.
     ///

@@ -24,16 +24,22 @@
 //! read on both sides and the stream ends with [`PageOverflow`] for the first such
 //! second.
 
-use std::collections::BTreeSet;
-use std::future::Future;
+use alloc::collections::BTreeSet;
+#[cfg(feature = "tokio")]
+use core::future::Future;
 
+#[cfg(feature = "tokio")]
 use futures_util::Stream;
 use jiff::Timestamp;
 use monobank_core::{DecodeError, Error, PageOverflow, Result, statement_walk_end};
 use monobank_core::{Method, StatusCode};
 
 use crate::calls::{self, Call};
-use crate::common::{Iban, Page, PaymentId, invalid, require_text, second};
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+use crate::common::Page;
+use crate::common::{Iban, PaymentId, invalid, require_text, second};
+use crate::prelude::*;
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 use crate::salary::{SalaryContact, SalaryContactId, SalaryContactPage};
 use crate::statement::StatementItem;
 
@@ -49,6 +55,7 @@ pub(crate) const MAX_CALL_SECONDS: i64 = 31 * 24 * 60 * 60;
 /// The rows of `[from, to]` (Unix seconds, inclusive; `to = None` is the time of the
 /// first poll), fetched with `fetch(wire_from, wire_to)`, which asks for `page_rows`
 /// rows. The wire bounds always differ and are at most [`MAX_CALL_SECONDS`] apart.
+#[cfg(feature = "tokio")]
 pub(crate) fn statement_rows<F, Fut>(
     from: i64,
     to: Option<i64>,
@@ -64,6 +71,7 @@ where
 
 /// [`statement_rows`] with calls at most `max_call` seconds apart (2 or more), so
 /// tests can use short parts.
+#[cfg(feature = "tokio")]
 fn statement_rows_in_parts<F, Fut>(
     from: i64,
     to: Option<i64>,
@@ -81,6 +89,7 @@ where
 
 /// [`statement_rows_in_parts`] with the clock (Unix seconds) as an input, read once at
 /// the first poll, so tests can fix "now".
+#[cfg(feature = "tokio")]
 fn statement_rows_with_clock<F, Fut>(
     from: i64,
     to: Option<i64>,
@@ -112,6 +121,7 @@ where
 
 /// The stream's loop around a [`Walk`]: it fetches the walk's calls and hands out
 /// their rows one at a time.
+#[cfg(feature = "tokio")]
 struct StatementStream<F> {
     fetch: F,
     /// "Now" in Unix seconds, read once at the first poll.
@@ -123,9 +133,10 @@ struct StatementStream<F> {
     started: bool,
     /// `None` before the first poll and after an error.
     walk: Option<Walk>,
-    rows: std::vec::IntoIter<StatementItem>,
+    rows: vec::IntoIter<StatementItem>,
 }
 
+#[cfg(feature = "tokio")]
 impl<F, Fut> StatementStream<F>
 where
     F: FnMut(i64, i64) -> Fut,
@@ -167,7 +178,7 @@ where
 /// answer are new. Both ends of the period are included, in whole seconds; the walk
 /// ends at `to`, or `now` for `to = None`, but at most an hour after `now`.
 ///
-/// [`Client::statement_stream`](crate::Client::statement_stream) runs this machine and
+/// [`Client::statement_stream`](crate::LinkClient::statement_stream) runs this machine and
 /// documents the walk (parts of 31 days, the bank's order read from its answers, a full
 /// answer of 500 asked again from the second where it was cut). A front-end of your
 /// own (a blocking client, a device) runs it the same way:
@@ -684,9 +695,9 @@ fn unexpected(message: &'static str) -> Error {
     ))
 }
 
-/// Every contact, `limit` per call, fetched with `fetch(page)` until the bank says
-/// there are no more (or, without `hasMore`, sends a page that is not full). A contact
-/// that comes twice (the list moved under the offsets) is yielded once.
+/// Every contact, `limit` per call, fetched with `fetch(page)` until [`ContactWalk`]
+/// is over. An error ends the stream.
+#[cfg(feature = "tokio")]
 pub(crate) fn contact_rows<F, Fut>(
     limit: u16,
     fetch: F,
@@ -695,50 +706,81 @@ where
     F: FnMut(Page) -> Fut,
     Fut: Future<Output = Result<SalaryContactPage>>,
 {
-    let pager = ContactPager {
-        fetch,
-        limit,
-        offset: Some(0),
-        rows: Vec::new().into_iter(),
-        yielded: BTreeSet::new(),
-    };
-    futures_util::stream::unfold(pager, |mut pager| async move {
+    let state = (ContactWalk::new(limit), fetch, Vec::new().into_iter());
+    futures_util::stream::unfold(state, |(mut walk, mut fetch, mut rows)| async move {
         loop {
-            if let Some(row) = pager.rows.next() {
-                if pager.yielded.insert(row.id.clone()) {
-                    return Some((Ok(row), pager));
-                }
-                continue;
+            if let Some(row) = rows.next() {
+                return Some((Ok(row), (walk, fetch, rows)));
             }
-            let offset = pager.offset.take()?;
-            match (pager.fetch)(Page::new(pager.limit, offset)).await {
-                Ok(page) => {
-                    let count = u32::try_from(page.contacts.len()).unwrap_or(u32::MAX);
-                    let more = page
-                        .has_more
-                        .unwrap_or_else(|| count >= u32::from(pager.limit));
-                    // An empty page that claims more would loop for ever.
-                    if more && count > 0 {
-                        pager.offset = offset.checked_add(count);
-                    }
-                    pager.rows = page.contacts.into_iter();
+            let page = walk.next_page()?;
+            match fetch(page).await {
+                Ok(answer) => rows = walk.take(answer).into_iter(),
+                Err(e) => {
+                    walk.stop();
+                    return Some((Err(e), (walk, fetch, rows)));
                 }
-                Err(e) => return Some((Err(e), pager)),
             }
         }
     })
 }
 
-struct ContactPager<F> {
-    fetch: F,
+/// The salary contact list without I/O: the page to ask for next, and the contacts of
+/// its answer not given before. It goes on while the bank says there are more (or,
+/// without `hasMore`, while pages are full). A contact that comes twice (the list moved
+/// under the offsets) is given once.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+#[derive(Debug)]
+pub(crate) struct ContactWalk {
     limit: u16,
-    /// The offset of the next call; `None` once the list is read or failed.
+    /// The offset of the next call; `None` once the list is read or stopped.
     offset: Option<u32>,
-    rows: std::vec::IntoIter<SalaryContact>,
-    yielded: BTreeSet<SalaryContactId>,
+    given: BTreeSet<SalaryContactId>,
+}
+
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+impl ContactWalk {
+    pub(crate) fn new(limit: u16) -> Self {
+        Self {
+            limit,
+            offset: Some(0),
+            given: BTreeSet::new(),
+        }
+    }
+
+    /// The page to ask for, the same until its answer is taken; `None` at the end.
+    pub(crate) fn next_page(&self) -> Option<Page> {
+        self.offset.map(|offset| Page::new(self.limit, offset))
+    }
+
+    /// The answer to [`next_page`](Self::next_page): its contacts not given before.
+    /// Ignored when no page is waiting for it.
+    pub(crate) fn take(&mut self, answer: SalaryContactPage) -> Vec<SalaryContact> {
+        let Some(offset) = self.offset.take() else {
+            return Vec::new();
+        };
+        let count = u32::try_from(answer.contacts.len()).unwrap_or(u32::MAX);
+        let more = answer
+            .has_more
+            .unwrap_or_else(|| count >= u32::from(self.limit));
+        // An empty page that claims more would loop for ever.
+        if more && count > 0 {
+            self.offset = offset.checked_add(count);
+        }
+        answer
+            .contacts
+            .into_iter()
+            .filter(|contact| self.given.insert(contact.id.clone()))
+            .collect()
+    }
+
+    /// Ends the walk (the caller met an error).
+    pub(crate) fn stop(&mut self) {
+        self.offset = None;
+    }
 }
 
 #[cfg(test)]
+#[cfg(feature = "tokio")]
 mod tests {
     use std::sync::{Arc, Mutex};
 
@@ -808,7 +850,7 @@ mod tests {
             }
             if !self.oldest_first {
                 // Newest first by time; a second's rows keep their (shuffled) order.
-                rows.sort_by_key(|r| std::cmp::Reverse(r.0));
+                rows.sort_by_key(|r| core::cmp::Reverse(r.0));
             }
             rows.into_iter()
                 .take(self.limit)
@@ -1390,7 +1432,7 @@ mod tests {
         let answer = vec![row(1, from), row(2, 150), row(3, 120), row(4, to)];
         let answer: Vec<StatementItem> = {
             let mut a = answer;
-            a.sort_by_key(|r| std::cmp::Reverse(r.time));
+            a.sort_by_key(|r| core::cmp::Reverse(r.time));
             a
         };
         let got = w.take(answer).unwrap();
@@ -1483,7 +1525,7 @@ mod tests {
             // A page of rows at a part's first or last second.
             for (part, last) in bursts {
                 let at = from + part * part_len + if last { part_len - 1 } else { 0 };
-                times.extend(std::iter::repeat_n(at, limit));
+                times.extend(core::iter::repeat_n(at, limit));
             }
             let rows: Vec<(i64, usize)> = times.iter().copied().zip(0..).collect();
             let mut b = bank(rows.clone(), oldest_first, limit);
@@ -1558,6 +1600,68 @@ mod tests {
             let bound = 4 * rows.len() + 4 * parts + 8;
             prop_assert!(calls(&b).len() <= bound, "{} calls", calls(&b).len());
         }
+    }
+
+    fn contact_page(json: &str) -> SalaryContactPage {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn contact_ids(rows: &[SalaryContact]) -> Vec<String> {
+        rows.iter().map(|c| c.id.to_string()).collect()
+    }
+
+    #[test]
+    fn the_contact_walk_follows_has_more() {
+        let mut walk = ContactWalk::new(2);
+        assert_eq!(walk.next_page(), Some(Page::new(2, 0)));
+        // The same page until its answer is taken.
+        assert_eq!(walk.next_page(), Some(Page::new(2, 0)));
+        let rows = walk.take(contact_page(
+            r#"{"hasMore":true,"contacts":[{"id":"a"},{"id":"b"}]}"#,
+        ));
+        assert_eq!(contact_ids(&rows), ["a", "b"]);
+        assert_eq!(walk.next_page(), Some(Page::new(2, 2)));
+        // `hasMore` wins over a page that is not full.
+        let rows = walk.take(contact_page(r#"{"hasMore":true,"contacts":[{"id":"c"}]}"#));
+        assert_eq!(contact_ids(&rows), ["c"]);
+        assert_eq!(walk.next_page(), Some(Page::new(2, 3)));
+        assert!(
+            walk.take(contact_page(r#"{"hasMore":false,"contacts":[]}"#))
+                .is_empty()
+        );
+        assert_eq!(walk.next_page(), None);
+        // An answer with no page waiting for it is ignored.
+        assert!(
+            walk.take(contact_page(r#"{"contacts":[{"id":"z"}]}"#))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn without_has_more_the_contact_walk_goes_on_while_pages_are_full() {
+        let mut walk = ContactWalk::new(2);
+        walk.take(contact_page(r#"{"contacts":[{"id":"a"},{"id":"b"}]}"#));
+        assert_eq!(walk.next_page(), Some(Page::new(2, 2)));
+        // "b" again: the list moved under the offsets.
+        let rows = walk.take(contact_page(r#"{"contacts":[{"id":"b"},{"id":"c"}]}"#));
+        assert_eq!(contact_ids(&rows), ["c"]);
+        assert_eq!(walk.next_page(), Some(Page::new(2, 4)));
+        let rows = walk.take(contact_page(r#"{"contacts":[{"id":"d"}]}"#));
+        assert_eq!(contact_ids(&rows), ["d"]);
+        assert_eq!(walk.next_page(), None);
+    }
+
+    #[test]
+    fn the_contact_walk_ends_on_an_empty_page_that_claims_more_or_when_stopped() {
+        let mut walk = ContactWalk::new(2);
+        assert!(
+            walk.take(contact_page(r#"{"hasMore":true,"contacts":[]}"#))
+                .is_empty()
+        );
+        assert_eq!(walk.next_page(), None);
+        let mut walk = ContactWalk::new(2);
+        walk.stop();
+        assert_eq!(walk.next_page(), None);
     }
 
     #[tokio::test]

@@ -7,7 +7,10 @@ corp-api monobank для юридичних осіб і ФОП: рахунки �
 пакетами до 1000 людей), розрахункові листки та вебхук платежів.
 `webhook::Receiver` перевіряє підпис, токен і час події та розрізняє статуси
 одного платежу. З feature `axum` доступний `into_router`, з feature `actix-web`
-`into_actix_resource`. Поведінку перевірено
+`into_actix_resource`. З feature `blocking` є блокувальний клієнт
+`blocking::Client` (ureq, без tokio і reqwest), а без типових features (`std`, `tokio`)
+крейт стає `no_std` + `alloc`: моделі, чисті виклики `calls` і `calls::StatementPager`
+для пристрою. Поведінку перевірено
 за специфікацією 1.0.2, перевірка з банком ще попереду.
 
 ```rust

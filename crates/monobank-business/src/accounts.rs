@@ -5,15 +5,19 @@ use monobank_core::{ApiRequest, endpoints};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::common::{AmountError, DecimalAmount, Iban, invalid, require_text};
+use crate::prelude::*;
 
 const ACCOUNTS: &str = "/ext/v1/accounts";
 const ACCOUNT: &str = "/ext/v1/accounts/{IBAN}";
 const BALANCES: &str = "/ext/v1/accounts/{iban}/balances";
 
-/// One of the company's accounts (`Account`), from [`Client::accounts`] and
-/// [`Client::account`].
+/// One of the company's accounts (`Account`), from [`Client::accounts`](crate::LinkClient::accounts) and
+/// [`Client::account`](crate::LinkClient::account).
 ///
 /// `Debug` shows the IBAN as its country and last 4 characters.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,7 +47,7 @@ impl Account {
 }
 
 /// The balance of an account at the end of one day (`BalancesResponse`), from
-/// [`Client::account_balances`].
+/// [`Client::account_balances`](crate::LinkClient::account_balances).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -76,7 +80,9 @@ impl DailyBalance {
 endpoints! {
     /// The pure forms of the accounts endpoints, gathered in [`calls`](crate::calls).
     pub(crate) mod accounts_calls;
+    #[cfg(feature = "tokio")]
     impl Client via send;
+    impl blocking::Client via send;
 
     /// Every account of the company, one row per account (a company may hold several in
     /// one currency).
@@ -127,10 +133,10 @@ endpoints! {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 404 for an IBAN that is not the company's;
-    ///   otherwise as [`accounts`](crate::Client::accounts).
+    ///   otherwise as [`accounts`](crate::LinkClient::accounts).
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `iban` is empty;
     ///   nothing was sent.
-    /// - As [`accounts`](crate::Client::accounts).
+    /// - As [`accounts`](crate::LinkClient::accounts).
     #[doc(alias = "/ext/v1/accounts/{IBAN}")]
     #[doc(alias = "get-account")]
     pub fn account(&self, iban: &Iban) -> Account {
@@ -151,7 +157,7 @@ endpoints! {
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `iban` is empty or
     ///   `to` is before `from`; nothing was sent.
-    /// - As [`account`](crate::Client::account).
+    /// - As [`account`](crate::LinkClient::account).
     ///
     /// # Examples
     ///
