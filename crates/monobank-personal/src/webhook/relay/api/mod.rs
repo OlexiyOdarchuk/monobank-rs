@@ -561,6 +561,17 @@ impl Refusal {
 /// each reader (`POST`/`PATCH /relay/v1/keys`, then the target bodies of
 /// `POST /personal/webhook`, `POST /relay/v1/targets` and `PATCH /relay/v1/targets/<id>`),
 /// the text a refusal of `body` would carry, or `None` if the body is taken.
+/// `GET /relay/v1/events/next`'s query for the fuzz targets: the cursor (as it writes
+/// back) and the wait, or the text of the refusal.
+#[cfg(fuzzing)]
+pub(crate) fn fuzz_read_pull_query(
+    query: Option<&str>,
+) -> std::result::Result<(Option<String>, u64), String> {
+    pull::read_pull_query(query)
+        .map(|query| (query.after.map(|cursor| cursor.to_string()), query.wait))
+        .map_err(|refusal| refusal.text.into_owned())
+}
+
 #[cfg(fuzzing)]
 pub(crate) fn fuzz_read_bodies(body: &[u8]) -> [Option<String>; 4] {
     fn text(error: BodyError) -> String {

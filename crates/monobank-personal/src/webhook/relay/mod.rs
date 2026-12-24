@@ -318,7 +318,13 @@ mod accounts;
 mod address;
 mod api;
 #[cfg(fuzzing)]
-pub(crate) use api::fuzz_read_bodies;
+pub(crate) use api::{fuzz_read_bodies, fuzz_read_pull_query};
+
+/// A pull cursor read and written back, for the fuzz targets.
+#[cfg(fuzzing)]
+pub(crate) fn fuzz_cursor(text: &str) -> Option<String> {
+    mailbox::Cursor::parse(text).map(|cursor| cursor.to_string())
+}
 mod deliver;
 mod filter;
 mod mailbox;

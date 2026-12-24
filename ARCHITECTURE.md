@@ -1839,16 +1839,18 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   statement page, one row and a webhook event (`crates/monobank-personal/benches/decode.rs`).
   Run by hand, on a quiet machine, before and after a change to a model; never in CI, whose
   shared runners make the numbers meaningless. CI only compiles them (`clippy --all-targets`).
-- Fuzz targets (`fuzz/`, cargo-fuzz, nightly; plan in `plans/fuzz.md`): webhook and callback
-  parsing and verification of every API, the corp-api token endpoint and receiver check, the
-  relay's filter and request bodies, and the bank's answers as `Call::finish` reads them. Each
-  target checks a property, not only "no panic" (a serde round trip, a report's size bound, no
-  forged signature taken, a signed delivery always taken, no line break in a refusal). The
-  internals a target needs are reached through hidden hooks that only `cfg(fuzzing)` builds
-  (`monobank_personal::__fuzz`, `Receiver::__fuzz_verify` of business). `.github/workflows/fuzz.yml`
-  runs each target 30 s on pull requests that touch `crates/` or `fuzz/`, and 5 min weekly; a
-  crash uploads its input. A crash is fixed in the crate with a regression unit test on that
-  input, and the input joins `fuzz/corpus/<target>/`.
+- Fuzz targets (`fuzz/`, cargo-fuzz, nightly; plan in `plans/fuzz.md`): webhook and
+  callback parsing and verification of every API, the corp-api token endpoint and receiver
+  check, the relay's filter, request bodies and pull query, and the bank's answers as
+  `Call::finish` reads them. Each target checks a property, not only "no panic" (a serde
+  round trip, a report's size bound, no forged signature taken, a signed delivery always
+  taken, no line break in a refusal, the pull query's fixed error order, a cursor round
+  trip). The internals a target needs are reached through hidden hooks that only
+  `cfg(fuzzing)` builds (`monobank_personal::__fuzz`, `Receiver::__fuzz_verify` of
+  business). `.github/workflows/fuzz.yml` runs each target 30 s on pull requests that touch
+  `crates/` or `fuzz/`, and 5 min weekly; a crash uploads its input. A crash is fixed in the
+  crate with a regression unit test on that input, and the input joins
+  `fuzz/corpus/<target>/`.
 
 ## Documentation
 

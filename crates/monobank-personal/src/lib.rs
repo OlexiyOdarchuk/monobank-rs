@@ -196,6 +196,22 @@ pub mod __fuzz {
     pub fn relay_bodies(body: &[u8]) -> [Option<String>; 4] {
         crate::webhook::relay::fuzz_read_bodies(body)
     }
+
+    /// The query of `GET /relay/v1/events/next`: the cursor written back and the wait,
+    /// or the refusal's text.
+    ///
+    /// # Errors
+    ///
+    /// The refusal's text.
+    pub fn relay_pull_query(query: Option<&str>) -> Result<(Option<String>, u64), String> {
+        crate::webhook::relay::fuzz_read_pull_query(query)
+    }
+
+    /// A pull cursor read and written back, or `None` if it is not one.
+    #[must_use]
+    pub fn relay_cursor(text: &str) -> Option<String> {
+        crate::webhook::relay::fuzz_cursor(text)
+    }
 }
 
 #[doc(hidden)]
