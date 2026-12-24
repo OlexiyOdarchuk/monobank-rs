@@ -54,7 +54,8 @@ Rules, whichever framework you use:
   factory). The acquiring, installment and business receivers have both too; the
   business `TokenEndpoint` has only `into_router` so far, so on actix-web read the body
   up to `MAX_TOKEN_REQUEST_BYTES`, call `TokenEndpoint::issue` and answer
-  `IssuedToken::body` or `TokenError::status` with `TokenError::body`
+  `IssuedToken::response()` (200, JSON, `Cache-Control: no-store`) or `TokenError::status`
+  with `TokenError::body`
   (`TokenEndpoint::refuse_too_large` and `refuse_incomplete_body` for a body not read
   whole). A whole app on either framework (a client in the state, the
   receiver, the relay's API, the relay stopped before the server on Ctrl+C):

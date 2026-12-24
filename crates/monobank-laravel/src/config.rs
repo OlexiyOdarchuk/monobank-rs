@@ -667,8 +667,32 @@ impl MonobankConfig {
 /// error of another kind.
 #[cfg(feature = "business")]
 fn token_endpoint_refusal(error: &monobank::Error) -> String {
-    let _ = error;
-    String::new()
+    use monobank::business::webhook::{CredentialsProblem, TokenCredentialsRefused};
+
+    let names = |pair: usize| match pair {
+        0 => Some((BUSINESS_WEBHOOK_LOGIN, BUSINESS_WEBHOOK_TOKEN_SECRET)),
+        1 => Some((
+            BUSINESS_WEBHOOK_PREVIOUS_LOGIN,
+            BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET,
+        )),
+        _ => None,
+    };
+    let refused = TokenCredentialsRefused::of(error);
+    match refused.and_then(|refused| Some((names(refused.pair())?, refused))) {
+        Some(((login, _), refused)) if refused.problem() == CredentialsProblem::EmptyLogin => {
+            format!("{login} is refused by the token endpoint: {refused}")
+        }
+        Some(((_, secret), refused)) => format!(
+            "{secret} is refused by the token endpoint: {refused}. The tokens are computed \
+             with it; make one with `openssl rand -base64 32`"
+        ),
+        // Another error, or a pair the package does not set: the endpoint's own words,
+        // which name no value.
+        None => format!(
+            "{BUSINESS_WEBHOOK_LOGIN} and the other token endpoint variables are refused: \
+             {error}"
+        ),
+    }
 }
 
 #[cfg(test)]

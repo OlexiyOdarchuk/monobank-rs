@@ -871,7 +871,6 @@ pub async fn business_token(
     delivery: RawDelivery,
 ) -> laravel::Result<laravel::axum::response::Response> {
     use laravel::axum::response::IntoResponse as _;
-    use laravel::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 
     let RawDelivery { headers, body } = delivery;
     let body = match body {
@@ -888,14 +887,10 @@ pub async fn business_token(
         Err(Unread::Failed(_)) => return Ok(endpoint.refuse_incomplete_body().into_response()),
     };
     Ok(match endpoint.issue(&headers, &body) {
-        Ok(issued) => (
-            StatusCode::OK,
-            [
-                (CONTENT_TYPE, "application/json"),
-                (CACHE_CONTROL, "no-store"),
-            ],
-            issued.body(),
-        )
+        // The answer the ready endpoints send, so the two cannot drift.
+        Ok(issued) => issued
+            .response()
+            .map(laravel::axum::body::Body::from)
             .into_response(),
         Err(error) => error.into_response(),
     })

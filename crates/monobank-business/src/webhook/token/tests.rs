@@ -367,7 +367,7 @@ fn the_answer_with_a_token_is_200_json_and_not_cached() {
         .issue_at(&json_headers(), &request(LOGIN, SECRET), at(AT))
         .unwrap();
     let answer = issued.response();
-    assert_eq!(answer.status(), http::StatusCode::OK);
+    assert_eq!(answer.status(), StatusCode::OK);
     assert_eq!(answer.headers()["content-type"], "application/json");
     assert_eq!(answer.headers()["cache-control"], "no-store");
     assert_eq!(answer.headers().len(), 2);
@@ -376,7 +376,7 @@ fn the_answer_with_a_token_is_200_json_and_not_cached() {
 
 #[test]
 fn another_error_has_no_refused_credentials() {
-    let other = crate::Error::InvalidRequest(monobank_core::InvalidRequest::new(
+    let other = crate::Error::InvalidRequest(InvalidRequest::new(
         "token endpoint credentials 0: the login is empty",
     ));
     assert_eq!(
