@@ -274,11 +274,11 @@ async fn a_full_queue_drops_its_oldest_delivery() {
     // Four go in flight first, then the queue fills up and five more push out the
     // oldest five.
     for _ in 0..4 {
-        relay.enqueue(&relay.targets[0], &forward, &runtime);
+        relay.enqueue(&relay.statics[0].target, &forward, &runtime);
     }
     settle(Duration::from_secs(1)).await;
     for _ in 0..MAX_QUEUED + 5 {
-        relay.enqueue(&relay.targets[0], &forward, &runtime);
+        relay.enqueue(&relay.statics[0].target, &forward, &runtime);
     }
     let status = &relay.targets()[0];
     assert_eq!(
@@ -1551,9 +1551,9 @@ async fn deliveries_racing_shutdown_on_many_threads_are_sent_or_refused() {
         let delivered: Vec<u64> = relay.targets().iter().map(|t| t.delivered).collect();
         let attempts = script.attempts();
         let tasks_left = relay
-            .targets
+            .statics
             .iter()
-            .filter(|target| target.lock().worker.is_some())
+            .filter(|registration| registration.target.lock().worker.is_some())
             .count();
         let mut sent = 0u64;
         for call in calls {

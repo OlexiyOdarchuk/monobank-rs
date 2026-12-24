@@ -15,7 +15,8 @@ use monobank_openbanking::{
     AccountId, ConsentId, Currency, Error, Iban, Mcc, Money, PageId, RequestId, RetryPolicy,
 };
 use support::{
-    assert_call, header, mount, nothing_sent, only_request, requests, setup, setup_with,
+    assert_call, assert_only_headers, header, mount, nothing_sent, only_request, requests, setup,
+    setup_with,
 };
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, ResponseTemplate};
@@ -60,7 +61,7 @@ async fn accounts_send_the_consent() {
     let sent = only_request(&server).await;
     assert_call(&sent, "GET", "/v2/accounts", None);
     assert_eq!(header(&sent, "consent-id"), Some(CONSENT));
-    assert_eq!(header(&sent, "psu-ip-address"), None);
+    assert_only_headers(&sent, &["consent-id"]);
 }
 
 #[tokio::test]
@@ -90,6 +91,7 @@ async fn accounts_with_balances_and_the_customer_present() {
     let sent = only_request(&server).await;
     assert_call(&sent, "GET", "/v2/accounts", Some("withBalance=true"));
     assert_eq!(header(&sent, "psu-ip-address"), Some("8.8.8.8"));
+    assert_only_headers(&sent, &["psu-ip-address", "consent-id"]);
 }
 
 #[tokio::test]
@@ -113,6 +115,7 @@ async fn balances_of_one_account() {
     let sent = only_request(&server).await;
     assert_call(&sent, "GET", &route, None);
     assert_eq!(header(&sent, "consent-id"), Some(CONSENT));
+    assert_only_headers(&sent, &["consent-id"]);
 
     let (server, client) = setup().await;
     assert!(matches!(
@@ -214,6 +217,7 @@ async fn transactions_send_the_query_and_read_a_page() {
         Some("bookingStatus=booked&dateFrom=2024-01-01&dateTo=2024-01-31&pageId=a+b%26c"),
     );
     assert_eq!(header(&sent, "consent-id"), Some(CONSENT));
+    assert_only_headers(&sent, &["consent-id"]);
 }
 
 #[tokio::test]

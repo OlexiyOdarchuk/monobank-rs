@@ -18,10 +18,10 @@ counterpart: start/choosing-an-api
 | Читати свої рахунки, баланс і виписки | `personal`: `Client` у `monobank::personal` | Персональний токен з <https://api.monobank.ua/> |
 | Отримувати свої нові операції на власний сервер | `personal`: `Client::set_webhook` | Той самий токен і адреса `https`, доступна з інтернету |
 | Приймати оплату карткою в магазині чи на сайті: рахунки, повернення, холди, квитанції | `acquiring`: `monobank::acquiring` | Договір еквайрингу й токен мерчанта (тестовий токен це персональний токен з <https://api.monobank.ua/>, див. [Тестування еквайрингу](/rust/guides/acquiring/testing/)) |
-| Сервіс, що працює з рахунками багатьох клієнтів monobank з їхньої згоди | `corporate`: `monobank::corporate` | Реєстрація в банку й власний ключ підпису |
-| Бізнес-рахунок юрособи: платежі, виписки, зарплатні проєкти | `business`: `monobank::business` | Токен corp-api |
-| Розстрочка «Покупка частинами» | `installment`: `monobank::installment` | Ідентифікатор магазину і його секрет |
-| PSD2-сервіс ліцензованої третьої сторони | `openbanking` (заплановано): `monobank::openbanking` | Кваліфікований сертифікат (QWAC) і mTLS |
+| Сервіс, що працює з рахунками багатьох клієнтів monobank з їхньої згоди ([посібник](/rust/guides/corporate/client-access/)) | `corporate`: `monobank::corporate` | Реєстрація в банку й власний ключ підпису |
+| Бізнес-рахунок юрособи: платежі, виписки, зарплатні проєкти ([посібник](/rust/guides/business/statement/)) | `business`: `monobank::business` | Токен corp-api |
+| Розстрочка «Покупка частинами» ([посібник](/rust/guides/installment/order/)) | `installment`: `monobank::installment` | Ідентифікатор магазину і його секрет |
+| PSD2-сервіс ліцензованої третьої сторони ([посібник](/rust/guides/openbanking/accounts/)) | `openbanking`: `monobank::openbanking` | Кваліфікований сертифікат (QWAC) і mTLS |
 
 Фічу вмикає `cargo add monobank --features <назва>`; `personal` увімкнена типово.
 
