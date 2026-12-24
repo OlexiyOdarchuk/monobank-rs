@@ -19,7 +19,7 @@
 //!   cargo run -p monobank --example corporate_access --features corporate
 //! ```
 //!
-//! With `MONO_CORPORATE_REVOKE=yes-revoke-the-access` it then revokes the access: the
+//! With `MONO_ALLOW_CORPORATE_REVOKE=yes-revoke-the-access` it then revokes the access: the
 //! client has to give it again.
 
 use std::time::Duration;
@@ -108,7 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // region: revoke
     // The company ends the access itself: calls with the id stop working, and so do
     // the client's webhook events.
-    if std::env::var("MONO_CORPORATE_REVOKE").as_deref() == Ok("yes-revoke-the-access") {
+    if std::env::var("MONO_ALLOW_CORPORATE_REVOKE").as_deref() == Ok("yes-revoke-the-access") {
         let revoked = client.revoke_grant(&request_id).await?;
         println!("Revoked; it ends at {:?}", revoked.expires_at);
     }

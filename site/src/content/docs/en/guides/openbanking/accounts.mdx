@@ -57,8 +57,8 @@ the call fails with `Error::Transport`, not with an HTTP status.
   before sending (an IPv4-mapped one, such as `::ffff:203.0.113.7`, is sent as IPv4).
   A customer seen only over IPv6 (common on mobile networks) cannot create a consent or
   a payment until the bank answers whether it takes IPv6.
-- The consent asks for `Balances` and `Transactions` of one account, recurring, for 90 days counted from
-  today in Kyiv. The account's currency comes from `MONO_OPENBANKING_CURRENCY` (`UAH` when
+- The consent asks for `Balances` and `Transactions` of one account, recurring, for 90
+  days counted from today in Kyiv. The account's currency comes from `MONO_OPENBANKING_CURRENCY` (`UAH` when
   unset): the bank answers `CURRENCY_MISMATCH` to another.
 - The last argument, `4`, is `frequencyPerDay`: your budget of account calls a day under
   this consent. The spec does not say how the bank enforces it. The account calls pass the
@@ -90,7 +90,9 @@ an account's statement: booked rows, pending ones or both (`BookingStatus`), for
 bank's default period or the days of `date_from` and `date_to`. The consent must grant
 `Transactions` on the account. `transactions_stream` follows the pages
 (`TransactionsPage::next_page`) and ends with `Error::Decode` instead of looping if the
-bank gives a cursor it already gave. Each page is one account call of the day's budget.
+bank gives a cursor it already gave. Each page is one more account call; the spec does
+not say which calls count against `frequencyPerDay`. The example reuses the list of
+accounts it read with the balances.
 A row's other party (`creditor`, `debtor`) and its purpose are personal data: the example
 prints only amounts.
 
@@ -99,10 +101,10 @@ prints only amounts.
 <Example example="monobank/openbanking_accounts#revoke" />
 
 Call `Client::revoke_consent` (`DELETE /v2/consents/account-access/{consentId}`) when
-the customer leaves your service. The spec does not name the state it leaves (`ConsentStatus::TerminatedByTpp` is the likely one). It is
-sent once: after a transport error or a 5xx, read `consent_status`. `Client::consent`
+the customer leaves your service. The spec does not name the state it leaves
+(`ConsentStatus::TerminatedByTpp` is the likely one). It is sent once: after a transport error or a 5xx, read `consent_status`. `Client::consent`
 reads the whole consent: its accounts and rights, `valid_to`, `frequency_per_day` and its
-state. The example revokes only with `MONO_OPENBANKING_REVOKE=yes-revoke-the-consent`.
+state. The example revokes only with `MONO_ALLOW_OPENBANKING_REVOKE=yes-revoke-the-consent`.
 
 ## Repeats and payments
 
@@ -110,6 +112,7 @@ Reads (`GET`) are repeated after a temporary failure. Nothing that creates or de
 the API has no idempotency key, so repeating a payment after a lost answer could make a
 second one. After `Error::Transport` on such a call, read the status before sending again.
 
-Payments the customer confirms in the bank are on [A payment](/rust/en/guides/openbanking/payment/).
+Payments the customer confirms in the bank are on
+[A payment](/rust/en/guides/openbanking/payment/).
 The full list of calls is in the [crate docs](https://docs.rs/monobank-openbanking) and
 the bank's [official documentation](https://ob.mono.bank/).

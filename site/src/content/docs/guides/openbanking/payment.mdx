@@ -23,9 +23,9 @@ cargo run -p monobank --example openbanking_payment --features openbanking -- cr
 cargo run -p monobank --example openbanking_payment --features openbanking -- wait <payment id>
 ```
 
-Він платить 1 грн на stage з тестового рахунку stage. Клієнт, його сертифікат і
-IP-адреса клієнта такі самі, як для [згоди](/rust/guides/openbanking/accounts/). Клієнт
-підтверджує кожен платіж у банку. **У продакшні підтверджений платіж рухає справжні
+Він платить 1 грн на stage з тестового рахунку stage. `Client` SDK, його сертифікат і
+IP-адреса користувача банку такі самі, як для [згоди](/rust/guides/openbanking/accounts/).
+Користувач підтверджує кожен платіж у банку. **У продакшні підтверджений платіж рухає справжні
 гроші**, тож там команда `create` прикладу ще й вимагає
 `MONO_ALLOW_PAYMENT=yes-send-real-money`.
 

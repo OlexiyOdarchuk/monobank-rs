@@ -183,8 +183,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         && let Some(error) = error.downcast_ref::<monobank::corporate::Error>()
     {
         match KeyRefused::of(error) {
-            Some(KeyRefused::AgreementNotSigned | KeyRefused::UnknownKey) => {
+            Some(KeyRefused::AgreementNotSigned) => {
                 eprintln!("Sign the agreement in the cabinet at https://api.monobank.ua/");
+            }
+            Some(KeyRefused::UnknownKey) => {
+                eprintln!(
+                    "The key is not approved yet (run `status`), or the agreement is not \
+                     signed (the cabinet at https://api.monobank.ua/)."
+                );
             }
             Some(KeyRefused::InvalidSignature) => {
                 eprintln!("The key is not the one registered under its id.");
@@ -204,7 +210,7 @@ mod tests {
     fn each_state_says_what_to_do() {
         // The texts follow the docs of `RegistrationStatus`.
         let cases = [
-            (RegistrationStatus::Draft, "cabinet"),
+            (RegistrationStatus::Draft, "finish it in the cabinet"),
             (
                 RegistrationStatus::WaitSigner,
                 "sole proprietor or a director",

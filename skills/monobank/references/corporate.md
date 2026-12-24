@@ -38,7 +38,7 @@ Rules that are easy to get wrong:
 - A statement row's `amount` is in the account's currency and its `currency_code` is the
   operation's: use `row.amount_in(account.currency_code)` or `row.operation_amount()`, never
   `amount` with `currency_code`.
-- The bank signs a document's hash, not the file: 64 hex digits of ДСТУ 7564:2014 Купина-256 by
+- The bank signs a document's hash, not the file: 64 hex digits of DSTU 7564:2014 Kupyna-256 by
   default (`HashType::Dstu256`); the SDK does not compute it. A request holds 1 to 10 documents
   and lives 3 days. Do not ask for a document again while a request for it is open.
 - The monoКЕП callback is not authenticated: take only its `request_id()` and ask

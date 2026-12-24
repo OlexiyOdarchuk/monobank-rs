@@ -80,12 +80,17 @@ async fn create(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
 // endregion
 
 // region: wait
-/// Asks until the payment's state is final.
+/// Asks until the payment's state is final, for 30 minutes at most: then `wait` can be
+/// run again.
 async fn wait(client: &Client, payment: &PaymentId) -> Result<(), Box<dyn std::error::Error>> {
+    let give_up = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
     let status = loop {
         let status = client.payment_status(PRODUCT, payment).await?;
         if status.is_final() {
             break status;
+        }
+        if tokio::time::Instant::now() >= give_up {
+            return Err(format!("the payment is still {status} after 30 minutes").into());
         }
         tokio::time::sleep(Duration::from_secs(10)).await;
     };

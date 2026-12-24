@@ -41,10 +41,16 @@ async fn sign(
 // endregion
 
 // region: wait
-/// Asks until no document waits any more: signed, cancelled or expired.
+/// Asks until no document waits any more (signed, cancelled or expired), for an hour at
+/// most: then `wait` can be run again.
 async fn wait(client: &Client, id: &SignatureRequestId) -> Result<(), Box<dyn std::error::Error>> {
+    let give_up = tokio::time::Instant::now() + Duration::from_secs(60 * 60);
     loop {
         let status = client.signature_status(id).await?;
+        // A request holds 1 to 10 documents; with none listed nothing would ever finish.
+        if status.documents.is_empty() {
+            return Err("the bank listed no documents for this request".into());
+        }
         if status.is_finished() {
             for document in &status.documents {
                 // Each signer's `signature` is base64: keep it with the document. It can
@@ -65,6 +71,9 @@ async fn wait(client: &Client, id: &SignatureRequestId) -> Result<(), Box<dyn st
                 }
             );
             return Ok(());
+        }
+        if tokio::time::Instant::now() >= give_up {
+            return Err("still waiting for a signature after an hour; run `wait` later".into());
         }
         tokio::time::sleep(Duration::from_secs(30)).await;
     }

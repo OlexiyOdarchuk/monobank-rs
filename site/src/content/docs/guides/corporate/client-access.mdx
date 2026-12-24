@@ -109,7 +109,7 @@ openssl ecparam -name secp256k1 -genkey -noout -out private.pem
 події його вебхука припиняються. `expires_at` відповіді такий, як його надсилає банк
 (специфікація не задає формату). Надсилається один раз: повтор після втраченої відповіді
 отримає `grant is not active`, якщо перший спрацював. Перелік доступів компанії є лише в
-кабінеті. Приклад відкликає доступ лише з `MONO_CORPORATE_REVOKE=yes-revoke-the-access`.
+кабінеті. Приклад відкликає доступ лише з `MONO_ALLOW_CORPORATE_REVOKE=yes-revoke-the-access`.
 
 ## Перед продакшном
 
