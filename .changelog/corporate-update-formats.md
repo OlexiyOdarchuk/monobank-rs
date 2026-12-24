@@ -1,0 +1,1 @@
+- Corporate: `Client::update` no longer checks the format of the phone and the e-mail; the spec states none for the update, so the bank decides. Registration still checks both.

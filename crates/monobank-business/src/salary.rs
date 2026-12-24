@@ -879,8 +879,11 @@ impl Client {
 
     /// Every salary contact, 500 per call, one at a time.
     ///
-    /// Calls [`salary_contacts`](Self::salary_contacts) with growing offsets until the
-    /// bank says there are no more (`hasMore: false`; without `hasMore`, a page that is
+    /// Calls `GET /ext/v1/salary-contacts?limit=500&offset=..` (see
+    /// [`salary_contacts`](Self::salary_contacts)).
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/get-salary-contacts).
+    ///
+    /// The offset grows until the bank says there are no more (`hasMore: false`; without `hasMore`, a page that is
     /// not full) or sends an empty page. The list is read by offset: a contact added or
     /// deleted while the stream runs can shift the rest, so one may be skipped; one
     /// that comes twice is yielded once. Nothing is fetched until the stream is polled;
@@ -888,7 +891,8 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// An error of any call is the stream's last item.
+    /// An error of any call is the stream's last item; the errors are those of
+    /// [`salary_contacts`](Self::salary_contacts).
     ///
     /// # Examples
     ///
@@ -950,13 +954,17 @@ impl Client {
         self.send(request).await
     }
 
-    /// Every salary contact that matches `query`, 500 per call, one at a time; see
-    /// [`search_salary_contacts`](Self::search_salary_contacts) and
-    /// [`salary_contacts_stream`](Self::salary_contacts_stream).
+    /// Every salary contact that matches `query`, 500 per call, one at a time.
+    ///
+    /// Calls `GET /ext/v1/salary-contacts/search?query=..&limit=500&offset=..` (see
+    /// [`search_salary_contacts`](Self::search_salary_contacts)), paging as
+    /// [`salary_contacts_stream`](Self::salary_contacts_stream) does.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/search-salary-contacts).
     ///
     /// # Errors
     ///
-    /// An error of any call is the stream's last item.
+    /// An error of any call is the stream's last item; the errors are those of
+    /// [`search_salary_contacts`](Self::search_salary_contacts).
     #[doc(alias = "/ext/v1/salary-contacts/search")]
     pub fn search_salary_contacts_stream(
         &self,
@@ -1088,8 +1096,10 @@ impl Client {
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge) the bank may have the
     /// registry: call again **with the same key**. A new key makes a second registry.
     ///
-    /// For more than a thousand people use
-    /// [`submit_salary_registry_batch`](Self::submit_salary_registry_batch).
+    /// The spec states no limit on the recipients of this call. A large registry can
+    /// be uploaded in parts with
+    /// [`submit_salary_registry_batch`](Self::submit_salary_registry_batch) (`v2`):
+    /// at most 1000 recipients per batch, 100 000 in the registry.
     ///
     /// # Errors
     ///
