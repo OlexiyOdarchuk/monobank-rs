@@ -688,7 +688,8 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// As [`subscription_status`](Self::subscription_status).
+    /// As [`subscription_status`](Self::subscription_status); also 400 `1001` (the
+    /// request is wrong).
     #[doc(alias = "/api/merchant/subscription/remove")]
     pub async fn remove_subscription(&self, subscription: &SubscriptionId) -> Result<()> {
         require_id(subscription.as_str(), "the subscription id is empty")?;

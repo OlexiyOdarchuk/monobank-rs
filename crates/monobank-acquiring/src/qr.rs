@@ -146,7 +146,8 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// As [`qr_details`](Self::qr_details).
+    /// As [`qr_details`](Self::qr_details); also 400 `ORDER_IN_PROGRESS`: the amount
+    /// on the cash desk is already being paid.
     #[doc(alias = "/api/merchant/qr/reset-amount")]
     pub async fn qr_reset_amount(&self, qr: &QrId) -> Result<()> {
         require_id(qr.as_str(), "the QR cash desk id is empty")?;
