@@ -196,7 +196,7 @@ println!("{} jars", info.jars.len());
 
 ## Statements
 
-Limits: one call per 60 s, per token (monobank's support, December 2026; not enforced in a live
+Limits: one call per 60 s, per token (monobank's support, 2026-12-23; not enforced in a live
 check on 2026-12-24, neither per token nor per account); at most 31 days and 1 hour
 per call; at most 500 rows per answer, newest first, older rows dropped without a word.
 `statement_stream(&account.id, from, to)` handles windows, full answers, duplicates and pacing

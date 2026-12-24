@@ -29,7 +29,7 @@ MONO_TOKEN=... cargo run -p monobank --example statements
 | Period of one call | at most 31 days and 1 hour (2 682 000 s) | spec |
 | Calls | one per 60 seconds | spec |
 | Rows in one answer | at most 500, **newest first**, no cursor; older rows are left out without a word | the spec gives the limit and pagination by oldest time with deduplication by id. The Go SDK observed the ordering |
-| What the 60 s counts | **per token** | monobank's support (December 2026) |
+| What the 60 s counts | **per token** | monobank's support (2026-12-23) |
 | Whether it is enforced | on 2026-12-24 the bank refused no call of a token with 4 accounts: three accounts 5 s apart, the same account again after 20 s, eight 31-day calls for one account within 1.1 s and then the other accounts; no 429 and no rate-limit or `Retry-After` header. At that time the limit was not enforced, neither per token nor per account | one live check, not a guarantee: the bank can start enforcing it at any time |
 
 So a year of an account with thousands of transactions is many calls, one a minute. Doing

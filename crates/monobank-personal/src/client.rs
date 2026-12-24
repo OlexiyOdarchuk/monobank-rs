@@ -79,9 +79,9 @@ impl Client {
     ///
     /// # fn run() -> monobank_personal::Result<()> {
     /// let client = Client::builder("token")
-    ///     // One statement call per minute per account; the calls without a key
-    ///     // (client info, webhook) share one more minute. `IntervalLimiter::new`
-    ///     // keeps one minute for every call of the client.
+    ///     // With `per_key`, one statement call per minute for each account; the
+    ///     // calls without a key (client info, webhook) share one more minute.
+    ///     // `IntervalLimiter::new` keeps one minute for every call of the client.
     ///     .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
     ///     .build()?;
     /// # let _ = client;
@@ -369,16 +369,16 @@ impl Client {
     ///
     /// The spec limits an answer to 500 rows. In practice the bank returns the
     /// newest first and leaves older ones out. The spec allows one call per 60 s, and
-    /// monobank's support said in December 2026 that the limit counts per token. A live
+    /// monobank's support said on 2026-12-23 that the limit counts per token. A live
     /// check on 2026-12-24 found it not enforced, neither per token nor per account: a
     /// token with 4 accounts made eight calls for one account within 1.1 s, and calls
     /// for the others, with no 429 and no rate-limit header (one observation, not a
     /// guarantee). The account id is the limiter key, so
     /// [`IntervalLimiter::per_key`](crate::IntervalLimiter::per_key) of 60 s gives each
     /// account its own interval; [`IntervalLimiter::new`](crate::IntervalLimiter::new)
-    /// of 60 s keeps to one call per token, shared with
-    /// [`client_info`](Self::client_info). Retried after a temporary failure (it only
-    /// reads).
+    /// of 60 s keeps to one call per token (with one client or one shared limiter per
+    /// token), shared with [`client_info`](Self::client_info). Retried after a
+    /// temporary failure (it only reads).
     ///
     /// # Errors
     ///
