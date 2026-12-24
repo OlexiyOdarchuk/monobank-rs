@@ -136,7 +136,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `ureq` 3 (no default features) | (core: with its `blocking` feature) The blocking client: HTTP/1.1, pooling, TLS, proxies. The environment's proxy is picked by the SDK (`proxy_env`, a port of hyper-util 0.1.22's `Matcher`, which reqwest uses, checked against it in a test: the variable by the base URL's scheme, `ALL_PROXY` when that value is not a proxy, the first name set wins even when empty, nothing at all in a CGI script, `NO_PROXY`; a SOCKS proxy means a direct connection), not by ureq's `Proxy::try_from_env`, which takes the first of `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY` for every scheme and panics on every request with a SOCKS one (no `socks-proxy` feature). Chosen over reqwest's blocking client, which runs a tokio runtime on a thread (a crate on ureq with rustls is 21 crates, reqwest's blocking 90). Core's `rustls` turns on ureq's `rustls` (aws-lc-rs, as reqwest's) and `platform-verifier` (the system's roots, as reqwest's rustls backend), `native-tls` its `native-tls-no-default` (the system's roots, no bundled ones). Redirects off, statuses not errors, no gzip. Not public: `blocking::Transport` is hidden and names no ureq type. |
 | `tokio` (`time`, `sync`) | (core: with its `tokio` feature, as are `reqwest`, `bytes`, `url`, `tracing`, `h2` and `sha2`; `url` and `tracing` also with `blocking`) Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"), and, with the relay's HTTP API, the tasks that finish a key change or the owner's client-info read when the request that started it is dropped. It also takes `net`: the relay resolves a registered target's host itself (`tokio::net::lookup_host`), so that every address is checked before reqwest connects to it. `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` or `actix-web` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key); so does `monobank-core` with either feature, for the hidden `run_detached` both routers run a delivery with. Under actix-web the task runs on the worker thread's tokio runtime. The facade's dev-dependency also takes `signal`: the `web_axum` example stops on Ctrl+C (signal-hook-registry is already in the tree through actix-web). |
 | `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. The workspace entry of `serde` has no default features, so that `monobank-types` builds `no_std` + `alloc`; the other crates turn on `std`. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). `monobank-business` turns it on too: corp-api sends balances as decimal JSON numbers, and reading their text keeps every digit, where `f64` would not. |
-| `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. Also a dev-dependency of the facade: today's date in Kyiv in the business, installment and Open Banking examples, with the time-zone database features (`tzdb-zoneinfo`, `tzdb-bundle-platform`, whose crates are already in the tree). |
+| `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. Also a dev-dependency of the facade: today's date in Kyiv in the business, installment and Open Banking examples, with the time-zone database features (`tzdb-zoneinfo`, `tzdb-bundle-platform`, whose crates are already in the tree). The same for `monobank-laravel`, as a dev-dependency of its examples: the installment one dates the order in Kyiv, which needs the time-zone database. |
 | `thiserror` 2 | Error enums. The workspace entry has no default features (so `monobank-core` builds `no_std`); the crates that need `std` turn it on. |
 | `http` 1 | `HeaderMap` and `StatusCode` in the framework-agnostic webhook APIs, and the types reqwest speaks. Not in core's pure layer (`http` 1.6 does not build `no_std`): errors, `ApiRequest` and `Call` use core's own `Method`, `StatusCode` and `Headers`, which convert to and from `http`'s with the `std` feature (#162). |
 | `futures-util` | `Stream` for paginators. |
@@ -149,7 +149,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests, and the personal one where a test runs on tokio's paused clock (real sockets would let that clock jump); in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. The installment signature (with `alloc` only in the `no_std` build). Open Banking's test-certificate desk takes the CSR as base64 of its PEM; the business token endpoint writes its tokens in base64url. |
-| `url` | (core: with `tokio` or `blocking`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
+| `url` | (core: with `tokio` or `blocking`; business and installment: with `std`, as url does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` 0.5 (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
@@ -408,8 +408,32 @@ Banking's `X-Request-ID`, which go-monobank-sdk keeps per call) goes into the re
 own headers, not into the authorizer.
 
 Secrets live in `Secret` (`Debug` prints `***`, no `Display`). Types with personal data
-(client name, IBAN, card masks, INN) have a hand-written `Debug` that masks them, so
-`tracing::debug!(?info)` does not leak them.
+have a hand-written `Debug` that masks it, so `tracing::debug!(?info)` does not write it
+to a log; request types count too, since callers log what they send. One rule for every
+API crate (#339; the stricter of this SDK and go-monobank-sdk, decided by recommendation
+while the owner was away, 2026-12-24):
+
+- Hidden as `***` (`Some(***)` for an optional value): free text a person wrote
+  (comments, destinations, descriptions, purposes, titles and names of goods, key and
+  registry names), e-mails, phones, tax numbers, ЄДРПОУ codes, document numbers,
+  addresses, signatures. Images, logos and seals show only whether they are set (or
+  their size).
+- Masked: a person's or a company's name as its first letter (`Ш***`); an IBAN as its
+  country and last four (`UA***6001`); a card number or card mask as its last four
+  (`***1111`; some crates hide a bank's mask entirely).
+- A URL as its origin, `https://host:port/***`; an app scheme with no origin and `//`
+  after it (`myshop://`) as `scheme://***`; an empty one as `""`; anything else
+  (unparsable, `mailto:`, `myapp:done`, a mistyped `ivan:secret@host` whose "scheme" is
+  a user name) as `***`. The bank's own links (payment pages, deeplinks) too: the id
+  they carry is shown on its own.
+- Visible: ids the bank or the SDK makes (invoice, order, payment ids, references),
+  amounts, currencies, statuses, timestamps, booleans, kinds, counts, the bank's own
+  texts (failure reasons, operator comments). A few ids that name one person's grant
+  (corporate's `RequestId` and `SignatureRequestId`) show only their last four.
+
+Each crate's `redact_tests` (in acquiring, `redact.rs`) formats every such type with
+`{:?}` and `{:#?}` over fake values and checks that none of them comes out. An id
+type's `Display` and `as_str` give the value: that is how a caller reads it.
 
 ### Errors
 
@@ -1483,10 +1507,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   Contact streams follow `hasMore`, or without it go on while pages are full, and
   yield each contact id once.
   `Debug` masks IBANs (country + last 4), tax numbers, documents, names (first
-  letter), card numbers, salary amounts, payment purposes, decline reasons and the
-  webhook URLs' paths and secrets. Payslip calls send `X-Token` though the spec lists
-  none for them. Webhook URLs must be `https` (the bank calls them; no loopback
-  exception). The separate `webhook::Receiver` checks the Bearer token against
+  letter), card numbers (last 4), salary amounts, payment purposes, registry names,
+  decline reasons and the webhook URLs' paths and secrets. Payslip calls send
+  `X-Token` though the spec lists none for them. Webhook URLs must be `https` (the
+  bank calls them; no loopback exception). The separate `webhook::Receiver` checks the Bearer token against
   the unexpired access tokens supplied by the company's token endpoint, the
   HMAC-SHA256 over the four headers and raw body, then the signed timestamp
   (±5 min), before parsing JSON. corp-api retries only timeouts and connection
@@ -1620,9 +1644,12 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   handler; then it goes to the optional `on_rejected(|&WebhookError| ..)` hook of the
   builder, for metrics and alerts. A panic in the hook is caught and logged (no
   payload), so the answer stays and the hook runs once per failure.
-  `Debug` of requests and responses shows a URL as its origin (`UrlOrigin`), hides
-  `reference`, `destination`, `comment`, `extRef`, the goods' `header` and `footer` and
-  the values of `metadata`, and shows a receipt's PDF as its size.
+  `Debug` of requests and responses shows a URL as its origin (`UrlOrigin`; the
+  payment page and app links too), hides `reference`, `destination`, `comment`,
+  `extRef`, the goods' `name`, `header` and `footer` (an icon as set or not), the
+  values of `metadata`, a MonoPay key's name and the merchant's code (its name as the
+  first letter: a merchant can be a sole trader), shows a card number as its last four
+  and a receipt's PDF as its size.
   `poll_invoice(id, PollOptions)`: a deadline from the call (at most 30 days), reads
   through the client (limiter and retries count against it), a read still running at
   the deadline is dropped and the result is `PollOutcome::TimedOut(last)`, never an
@@ -1672,7 +1699,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   The facade's `acquiring_split_live` example switches split mode on for a test token for
   good, and runs only with `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good`. The
   `personal_payment` example asks the token's owner to pay 1 UAH to `MONO_PAYEE_IBAN`, and
-  runs only with `MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-money`.
+  runs only with `MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-money`. Changing a real order
+  (`installment_lifecycle`) or putting a cart at a real store's QR code
+  (`installment_qr_cart`) needs `MONO_ALLOW_INSTALLMENT=yes-change-real-orders`.
   An amount never means "all" by being 0: a full refund is `CancelRequest::full`, and a
   partial refund, a hold capture, a POS refund or a subscription refund of 0 or less is
   refused before sending. `GET invoice/receipt` with `email` is never resent (each
@@ -1794,7 +1823,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   also needs the opt-in `MONO_ALLOW_REFUND=yes-refund-real-money` because it takes a real
   payment and refunds it, and the `acquiring_split_live` example needs
   `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good`, the `personal_payment` example
-  `MONO_PAYEE_IBAN` and `MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-money`; Open Banking: `MONO_OB_CERT`, `MONO_OB_KEY`, `MONO_OB_PSU_IP`),
+  `MONO_PAYEE_IBAN` and `MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-money`, the installment examples
+  `MONO_ALLOW_INSTALLMENT=yes-change-real-orders`; Open Banking: `MONO_OB_CERT`, `MONO_OB_KEY`, `MONO_OB_PSU_IP`),
   run by hand; never in CI, never committed. The `acquiring_axum` example is run by hand too: it
   needs `MONOBANK_ACQUIRING_TEST_TOKEN` (it reads no other token), the address of a tunnel in
   `MONOBANK_PUBLIC_URL` and `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`.

@@ -57,6 +57,11 @@ jobs:
       - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking --locked -- -D warnings
       - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking,rustls --locked -- -D warnings
       - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking,native-tls --locked -- -D warnings
+      # The workspace runs build monobank-installment with tokio (the facade turns it on);
+      # these build its library without tokio: with no features, and with the blocking
+      # client alone. `--lib`: the dev-dependencies would turn tokio and std back on.
+      - run: cargo clippy -p monobank-installment --lib --no-default-features --locked -- -D warnings
+      - run: cargo clippy -p monobank-installment --lib --no-default-features --features blocking,rustls --locked -- -D warnings
 
   test:
     # An HTTP SDK has little OS-specific code, but TLS backends and paths differ.
@@ -145,6 +150,12 @@ jobs:
             cargo doc -p "$crate" --no-default-features --no-deps --locked
             cargo doc -p "$crate" --no-deps --locked
           done
+          # Crates whose doc links resolve differently with the blocking client alone
+          # or with std alone (`LinkClient`).
+          for crate in monobank-installment; do
+            cargo doc -p "$crate" --no-default-features --features blocking --no-deps --locked
+            cargo doc -p "$crate" --no-default-features --features std --no-deps --locked
+          done
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -217,8 +228,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
+          targets: riscv32imc-unknown-none-elf
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check --workspace --exclude monobank-laravel --all-features --locked
+      # The `no_std` + `alloc` builds, on a chip without atomic read-modify-write (core's
+      # single-core `portable_atomic` cfg). One line per crate that has one.
+      - name: no_std builds for riscv32imc
+        env:
+          RUSTFLAGS: --cfg portable_atomic_unsafe_assume_single_core
+        run: |
+          cargo build -p monobank-installment --no-default-features --target riscv32imc-unknown-none-elf --locked
 
   package:
     # Every crate must still package and build for crates.io as it will be published. This

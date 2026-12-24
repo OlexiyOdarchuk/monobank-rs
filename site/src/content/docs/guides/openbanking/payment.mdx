@@ -1,0 +1,91 @@
+---
+title: "Open Banking monobank: платіж, який підтверджує клієнт"
+description: "Ініціюйте кредитовий переказ із рахунку клієнта monobank через Open Banking (PSD2, взаємний TLS) на Rust: створіть його, надішліть клієнта підтвердити, стежте за станом, скасуйте."
+sidebar:
+  order: 2
+  label: "Платіж"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** ліцензований сервіс ініціювання платежів (PISP) за PSD2, що переказує гроші з
+рахунку клієнта отримувачеві, коли клієнт підтвердить це в банку. Це ініціювання платежів
+Open Banking (фіча `openbanking`). Програма —
+[`examples/openbanking_payment.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/openbanking_payment.rs):
+
+```sh
+export MONO_OPENBANKING_CERT_FILE=qwac.pem MONO_OPENBANKING_KEY_FILE=qwac.key
+export MONO_OPENBANKING_PSU_IP=203.0.113.7
+export MONO_OPENBANKING_IBAN=UA973220010000026204373247216
+export MONO_OPENBANKING_CREDITOR_IBAN=UA... MONO_OPENBANKING_CREDITOR_NAME=...
+export MONO_OPENBANKING_CREDITOR_EDRPOU=...
+cargo run -p monobank --example openbanking_payment --features openbanking -- create
+cargo run -p monobank --example openbanking_payment --features openbanking -- wait <payment id>
+```
+
+Він платить 1 грн на stage з тестового рахунку stage. `Client` SDK, його сертифікат і
+IP-адреса користувача банку такі самі, як для [згоди](/rust/guides/openbanking/accounts/).
+Користувач підтверджує кожен платіж у банку. **У продакшні підтверджений платіж рухає справжні
+гроші**, тож там команда `create` прикладу ще й вимагає
+`MONO_ALLOW_PAYMENT=yes-send-real-money`.
+
+## Створіть платіж
+
+<Example example="monobank/openbanking_payment#create" />
+
+- `Client::create_payment` (`POST /v2/payments/{paymentProduct}`) реєструє платіж як
+  `TransactionStatus::Received` (`RCVD`); гроші ще не рухаються. Продукт —
+  `PaymentProduct::CreditTransfers` або `InstantCreditTransfers`.
+- `CreatePaymentRequest::new` бере клієнта (`Psu`), рахунки платника й отримувача,
+  отримувача (`Creditor`: назва й ідентифікатор) і суму. SDK звіряє запит зі специфікацією
+  до надсилання: сума понад нуль у валюті з кодом alpha-3, IBAN за шаблоном специфікації,
+  назва отримувача щонайбільше 140 символів, ідентифікатор у формі, якої вимагає його
+  тип, призначення щонайбільше 420 символів, адреса повернення — абсолютний URI.
+- `CreditorIdType` каже, що за ідентифікатор отримувача: `Usrc` — ЄДРПОУ компанії (8
+  цифр), `Rnrct` — РНОКПП людини (10 цифр), `Pspt` і `Ot` — паспорти, а також `Unkn`,
+  `Tran`, `Na`.
+- На валюту, відмінну від валюти рахунків, банк відповідає `CURRENCY_MISMATCH`.
+- **Надсилається один раз.** В API немає ключа ідемпотентності, тож повтор зареєстрував би
+  другий платіж. Після `Error::Transport` платіж може вже існувати: не надсилайте його
+  знову, не з'ясувавши.
+
+## Дайте клієнту підтвердити
+
+<Example example="monobank/openbanking_payment#confirm" />
+
+`Client::start_payment_authorisation` починає підтвердження клієнтом (SCA). Люди й ФОП
+підтверджують через перенаправлення: надішліть їх на `links.sca_redirect`, і банк поверне
+їх на `redirect_uri` платежу. Юридичні особи підтверджують у власному застосунку
+(`ScaApproach::Decoupled`), і посилання немає. Третій аргумент — лише побажання; банк
+вирішує за видом клієнта. `Client::payment_authorisation_status` дає власний стан
+підтвердження (`ScaStatus::is_final`), а `Client::payment_authorisations` перелічує
+ідентифікатори, коли відповідь загубилася.
+
+## Стежте за платежем
+
+<Example example="monobank/openbanking_payment#wait" />
+
+`Client::payment_status` читає лише стан: цей виклик і повторюють, поки клієнт
+підтверджує. `TransactionStatus::is_final` каже, коли зупинитися:
+
+| Стан | Що означає |
+|---|---|
+| `AcceptedSettlementCompleted` (`ACSC`) | Списано з платника; для отримувача в іншому банку це, можливо, останній стан, про який повідомлять |
+| `AcceptedCreditSettlementCompleted` (`ACCC`) | Зараховано отримувачеві |
+| `Rejected` (`RJCT`) | Відхилено |
+| `Cancelled` (`CANC`) | Скасовано |
+
+`is_debited` істинне для перших двох. `Client::payment` читає весь платіж: стан, суму й
+обидві сторони.
+
+## Скасуйте
+
+<Example example="monobank/openbanking_payment#cancel" />
+
+`Client::cancel_payment` (`DELETE /v2/payments/{paymentProduct}/{paymentId}`) скасовує
+платіж, поки банк ще може; специфікація не називає умов, а коли вже пізно, банк відповідає
+400. Надсилається один раз: після помилки транспорту чи 5xx прочитайте стан.
+
+Повний перелік викликів і типів є в
+[документації `openbanking::payment`](https://docs.rs/monobank-openbanking/latest/monobank_openbanking/payment/)
+та в [офіційній документації](https://ob.mono.bank/) банку.

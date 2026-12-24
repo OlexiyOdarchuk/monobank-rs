@@ -1,0 +1,82 @@
+---
+title: "monoКЕП: попросіть клієнта підписати документ у застосунку monobank"
+description: "Попросіть клієнта monobank підписати документи кваліфікованим електронним підписом (monoКЕП) через API для провайдерів на Rust: запит, його стан, скасування й колбек."
+sidebar:
+  order: 3
+  label: "Підписання документів (monoКЕП)"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** договір, акт чи заява, які клієнт підписує своїм кваліфікованим електронним
+підписом, без токена й файлу ключа на своєму боці: він підтверджує в застосунку monobank.
+Це monoКЕП в API для провайдерів (фіча `corporate`), відкритий для кожної зареєстрованої
+компанії без додаткових дозволів. Програма —
+[`examples/corporate_signature.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/corporate_signature.rs):
+
+```sh
+export MONO_CORPORATE_KEY_FILE=private.pem
+cargo run -p monobank --example corporate_signature --features corporate -- \
+    sign "Договір поставки" <hash> https://example.com/agreement.pdf
+cargo run -p monobank --example corporate_signature --features corporate -- wait <request id>
+```
+
+Клієнт — компанії, створений з її ключа, як на [сторінці
+доступу](/rust/guides/corporate/client-access/#ключ-компанії). Гроші тут не рухаються.
+
+## Геш документа
+
+Банк підписує геш, а не файл. Типово `Document` надсилає `hashType` `Dstu256`: ДСТУ
+7564:2014 Купина-256 від байтів документа, 64 шістнадцяткові цифри. SDK його не обчислює;
+скористайтеся бібліотекою чи інструментом, що реалізує Купину-256. `HashType::Gost` (ГОСТ
+34.311-95) банк визнав застарілим, але досі бере його, коли `hashType` немає; SDK
+надсилає його лише тоді, коли ви його оберете.
+
+## Попросіть підпис
+
+<Example example="monobank/corporate_signature#create" />
+
+- `SignatureRequest` містить від 1 до 10 документів. Кожен має назву, геш, вид
+  (`DocumentType::Pdf`, `Docx`, `Json`, `Xml` та інші) і, за бажанням, `link`, де клієнт
+  може його прочитати.
+- `Client::create_signature` (`POST /personal/signature/create`) повертає `deeplink`:
+  покажіть його QR-кодом або відкрийте на телефоні клієнта. Клієнт підписує власноруч;
+  без нього підписати не можна. Запит живе 3 дні.
+- `redirect_url` — куди застосунок поверне клієнта після підпису; `callback_url` — куди
+  банк надішле стан (нижче).
+- Не просіть той самий документ знову, поки запит на нього ще відкритий: банк каже, що
+  через це підпис у застосунку може не вдатися.
+
+## Дочекайтеся підпису
+
+<Example example="monobank/corporate_signature#wait" />
+
+`Client::signature_status` (`GET /personal/signature/status`) дає стан кожного
+документа: `pending`, `signed`, `canceled` чи `expired`. `SignatureStatus::is_finished`
+стає істинним, коли жоден документ уже не чекає, а `is_signed` — коли підписано всі.
+Підписаний документ перелічує підписантів: ім'я, податковий номер, серійний номер
+сертифіката, дату й сам підпис у base64, який можна перевірити на
+[https://czo.gov.ua/verify](https://czo.gov.ua/verify). Імена й податкові номери є
+персональними даними: `Debug` їх маскує, а приклад друкує лише кількість.
+
+## Скасуйте
+
+<Example example="monobank/corporate_signature#cancel" />
+
+`Client::cancel_signature` (`DELETE /personal/signature/cancel`) робить документи
+`canceled`, а deeplink перестає працювати. Надсилається один раз: після збою прочитайте
+стан.
+
+## Колбек
+
+Якщо задати `SignatureRequest::callback_url`, банк надсилає туди POST із тілом виклику
+стану, коли той змінюється. **Колбек не автентифікований:** специфікація не описує для
+нього підпису, і будь-хто, хто дізнався адресу, може надіслати вигаданий стан.
+`parse_callback` читає його в `SignatureCallback`, який дає лише ідентифікатор запиту; те,
+що каже тіло, сховано за `unverified_status`. Перш ніж діяти, спитайте банк:
+
+<Example example="monobank/corporate_signature#callback" />
+
+Повний перелік типів є в
+[документації `corporate::signature`](https://docs.rs/monobank-corporate/latest/monobank_corporate/signature/)
+та в [офіційній документації](https://api.monobank.ua/docs/corporate.html) банку.

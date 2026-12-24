@@ -1,0 +1,129 @@
+---
+title: "monobank corp-api: payslips in Rust"
+description: "Upload employees' payslips to monobank with corp-api in Rust, show them in the app, check their status and get a payslip as PDF."
+sidebar:
+  order: 4
+  label: "Payslips"
+---
+
+import Example from '~/components/Example.astro';
+
+**Task:** every month, show employees their payslips in the monobank app: upload them from
+your accounting system, check whom the bank did not take, and send them. This is
+corp-api (feature `business`).
+
+The program of this guide is in the repository as
+[`examples/business_payslips.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/business_payslips.rs).
+The `status` and `pdf` commands only read. `upload`, `send`, `delete` and `delete-month`
+change real payslips or show them to people, so they do not run without consent.
+`delete-month` deletes a whole month for good, so it has a value of its own:
+`MONO_ALLOW_PAYSLIPS=yes-delete-a-whole-month-for-good`.
+
+```sh
+MONO_BUSINESS_TOKEN=... cargo run -p monobank --example business_payslips --features business -- status 2026-01
+MONO_BUSINESS_TOKEN=... MONO_ALLOW_PAYSLIPS=yes-change-real-payslips \
+    cargo run -p monobank --example business_payslips --features business -- upload 2026-01 payslips.csv
+MONO_BUSINESS_TOKEN=... MONO_ALLOW_PAYSLIPS=yes-change-real-payslips \
+    cargo run -p monobank --example business_payslips --features business -- send 2026-01
+```
+
+A month is a `Period`: `"2026-01".parse()`, `Period::new(2026, 1)`, or `Period::from(date)`
+from a `jiff` date. On the wire it is `YYYY-MM`.
+
+## 1. Upload
+
+A payslip is made of lines: a name, a value and an optional unit. The program reads them
+from a file, one payslip line per line of the file:
+
+```text
+# tax or passport number;line;value;unit
+3262002039;Base salary;50000;UAH
+3262002039;Days worked;21;days
+```
+
+<Example example="monobank/business_payslips#employees" />
+
+<Example example="monobank/business_payslips#upload" />
+
+`Client::upload_payslips`, `POST /ext/v1/payslips/batch`.
+
+- The bank finds an employee by `Identification`: the tax number or the passport number,
+  1 to 50 characters. Without a salary contact with that identification the payslip is
+  not taken (`FailureReason::ContactNotFound`), so add the contact first, as the
+  [salary guide](/rust/en/guides/business/salary/) shows.
+- One upload has up to 1000 employees, each with at least one line, and every line has a
+  name. Otherwise `Error::InvalidRequest`, and nothing is sent.
+- Lines are shown in the order of `sortOrder`, lower first; a value is always text.
+- Every upload of one month goes into one set: an employee already there is updated, a
+  new one is added. When an employee comes twice in one upload, the last one wins.
+- The answer comes when the upload is processed: `batch_stats` counts this upload,
+  `overall_stats` the whole month, and `failed_employees` says who was not taken and why.
+
+The SDK does not repeat the call itself: there is no idempotency key here. A repeat of
+the same upload updates the same employees with the same data, so after
+`Error::Transport` or a 5xx you may send it again, or check the status first.
+
+## 2. Check the status
+
+<Example example="monobank/business_payslips#status" />
+
+`Client::payslip_import_status`, `GET /ext/v1/payslip-imports/status?period=YYYY-MM`: the
+month's state and counts, without the payslips. `failed_employees` lists who was not
+taken.
+
+| `ImportStatus` | What it means |
+|---|---|
+| `Loading` (`LOADING`) | Being loaded |
+| `Loaded` (`LOADED`) | Loaded |
+| `Failed` (`FAILED`) | Failed |
+| `Sent` (`SENT`) | Sent to the employees' app |
+| `Deleted` (`DELETED`) | Deleted |
+
+## 3. Send them to the employees
+
+<Example example="monobank/business_payslips#send" />
+
+`Client::send_payslips`, `POST /ext/v1/payslip-imports/send?period=YYYY-MM`: the month's
+payslips become visible to the employees in the app, and the month becomes `SENT`.
+`employees_sent` says to how many employees they were sent; the spec does not say they
+were delivered or read. Sent once: what a repeat does is not known. After
+`Error::Transport`, check the status.
+
+## 4. A payslip as PDF
+
+<Example example="monobank/business_payslips#pdf" />
+
+`Client::payslip_pdf`, `GET /ext/v1/payslips/pdf?identification=…&period=YYYY-MM` with an
+`Accept: application/pdf` header. It returns the document's bytes. A document past
+8 MiB gives `Error::ResponseTooLarge`. The identification travels in the URL but never
+reaches errors or logs.
+
+## Delete
+
+- `Client::delete_payslips(period, &identifications)`, `DELETE /ext/v1/payslips/batch`
+  with `{"period": "YYYY-MM", "identifications": [...]}`: some employees' payslips.
+  Employees not in the month are ignored.
+- `Client::delete_payslip_import(period)`, `DELETE /ext/v1/payslip-imports?period=YYYY-MM`:
+  the whole month with every payslip. It cannot be undone.
+
+Both are sent once: had the bank deleted and a proxy answered 502, a repeat would get 404
+for a delete that worked. After an error, check the status.
+
+## Errors
+
+| What you see | Why |
+|---|---|
+| `Error::InvalidRequest` | An empty or too long identification, a payslip without lines, a line without a name, more than 1000 employees; nothing was sent |
+| `Error::Api` 400 | The bank refused the data |
+| `Error::Api` 401 | A wrong token (the spec says 401 here, not 403) |
+| `Error::Api` 404 | Nothing uploaded for that month, or no such payslip |
+
+The spec lists no `X-Token` for these endpoints. The SDK sends it, as for the rest of
+corp-api.
+
+The bank's official pages:
+[upload](https://corp-api.monobank.ua/docs/#tag/payslips/operation/batchUploadPayslips),
+[status](https://corp-api.monobank.ua/docs/#tag/payslips/operation/getImportStatus),
+[send](https://corp-api.monobank.ua/docs/#tag/payslips/operation/sendToMobile),
+[PDF](https://corp-api.monobank.ua/docs/#tag/payslips/operation/generatePayslipPdfByIdentification).
+The types are in the module `monobank::business::payslips`; every field is in the [crate docs](https://docs.rs/monobank/latest/monobank/business/payslips/).

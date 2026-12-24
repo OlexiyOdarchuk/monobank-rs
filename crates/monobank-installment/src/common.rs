@@ -4,6 +4,8 @@ use core::fmt;
 
 use monobank_core::{InvalidRequest, Result, id_type};
 use serde::{Deserialize, Deserializer};
+#[cfg(feature = "std")]
+use url::Url;
 
 use crate::prelude::*;
 
@@ -42,8 +44,8 @@ id_type! {
     /// A phone number in international form (`client_phone`, `phone`,
     /// `seller_phone`): `+380501234567`.
     ///
-    /// Personal data: `Debug` shows only the last two digits (`Phone(***67)`);
-    /// `Display` and [`as_str`](Self::as_str) give the number. The calls that send it
+    /// Personal data: `Debug` prints `Phone(***)`; `Display` and
+    /// [`as_str`](Self::as_str) give the number. The calls that send it
     /// check its form first: `+` and then digits only, at most 15 (E.164).
     #[doc(alias = "client_phone")]
     #[doc(alias = "phone")]
@@ -52,15 +54,7 @@ id_type! {
 
 impl fmt::Debug for Phone {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let tail: String = {
-            let count = self.0.chars().count();
-            if count > 6 {
-                self.0.chars().skip(count - 2).collect()
-            } else {
-                String::new()
-            }
-        };
-        write!(f, "Phone(***{tail})")
+        f.write_str("Phone(***)")
     }
 }
 
@@ -144,6 +138,53 @@ impl fmt::Debug for Initial<'_> {
 /// An optional name as [`Initial`].
 pub(crate) fn initial_opt(value: Option<&String>) -> Option<Initial<'_>> {
     value.map(|v| Initial(v))
+}
+
+/// A URL as its origin and `/***`: the path or query of a callback URL may carry an
+/// order number or a secret. A scheme with no origin of its own (`myshop://`) shows
+/// only the scheme, as `myshop://***`.
+pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
+
+#[cfg(feature = "std")]
+impl fmt::Debug for UrlOrigin<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match Url::parse(self.0) {
+            // http(s), ws(s) and ftp: scheme, host and port.
+            Ok(url) if url.origin().is_tuple() => {
+                write!(f, "{}/***", url.origin().ascii_serialization())
+            }
+            // An app's own scheme (`myapp://`) has an opaque origin (`null`), and its
+            // "host" or path can carry anything: the scheme only. Without `//` after
+            // the colon the "scheme" may be a user name of a mistyped URL
+            // (`ivan:secret@host`), so nothing is shown.
+            Ok(url) if has_authority(self.0, url.scheme()) => {
+                write!(f, "{}://***", url.scheme())
+            }
+            _ if self.0.is_empty() => f.write_str("\"\""),
+            _ => f.write_str("***"),
+        }
+    }
+}
+
+/// Without `std` there is no URL parser (url does not build for every chip), so
+/// nothing of the URL is shown.
+#[cfg(not(feature = "std"))]
+impl fmt::Debug for UrlOrigin<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            f.write_str("\"\"")
+        } else {
+            f.write_str("***")
+        }
+    }
+}
+
+/// Whether `text` is `scheme://...`: the parser lowercases the scheme, and ASCII case
+/// does not change its length.
+#[cfg(feature = "std")]
+fn has_authority(text: &str, scheme: &str) -> bool {
+    text.get(scheme.len()..)
+        .is_some_and(|rest| rest.starts_with("://"))
 }
 
 /// The first `head` and the last four characters, `***` between; `***` for a value too
@@ -312,7 +353,7 @@ mod tests {
 
     #[test]
     fn debug_masks_personal_data() {
-        assert_eq!(format!("{:?}", Phone::new("+380501234567")), "Phone(***67)");
+        assert_eq!(format!("{:?}", Phone::new("+380501234567")), "Phone(***)");
         assert_eq!(format!("{:?}", Phone::new("+38050")), "Phone(***)");
         assert_eq!(
             format!("{:?}", Iban::new("UA213223130000026007233566001")),

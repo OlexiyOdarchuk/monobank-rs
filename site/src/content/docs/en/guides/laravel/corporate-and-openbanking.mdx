@@ -1,0 +1,84 @@
+---
+title: "monobank's providers API and Open Banking in Laravel for Rust"
+description: "Use the monobank providers API and Open Banking from a Laravel for Rust app: clients from key and certificate files, a client's consent with the bank's callback, and account balances."
+sidebar:
+  order: 6
+  label: "Providers and Open Banking"
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** an app on [Laravel for Rust](https://laravel.com/rust/docs) reads other people's
+monobank accounts with their consent: as a provider of the corporate API, or as a licensed
+third party over Open Banking. Both clients are built from files at the start. How the APIs
+work is in [Read a client's accounts](/rust/en/guides/corporate/client-access/) and
+[Open Banking accounts](/rust/en/guides/openbanking/accounts/); the package is in
+[monobank in Laravel for Rust](/rust/en/guides/laravel/monobank-laravel/).
+
+## What you need
+
+```toml
+[dependencies]
+monobank-laravel = { version = "0.5", features = ["corporate", "openbanking"] }
+```
+
+```sh
+# The company's private key as PEM, not encrypted: a path, absolute or relative to the
+# app's base path. The key id is computed from the key.
+MONOBANK_CORPORATE_KEY_FILE=storage/keys/monobank-corporate.pem
+# The QWAC chain as PEM (leaf first) and the leaf's key, not encrypted: both or neither.
+MONOBANK_OPENBANKING_CERT_FILE=storage/keys/qwac.pem
+MONOBANK_OPENBANKING_KEY_FILE=storage/keys/qwac-key.pem
+# Optional: production (when unset) or stage.
+MONOBANK_OPENBANKING_ENVIRONMENT=stage
+# The last segment of the callback's path, the app's own variable (below): at least 32
+# characters of A-Z a-z 0-9 - _, for example from `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`.
+ACCESS_CALLBACK_SECRET=...
+```
+
+- The app reads the files when it starts. A missing or unreadable file, or one that is not a
+  usable key or certificate, stops the start with a message that names the variable and the
+  path, never the content.
+- `chmod 600` the key files, keep them outside `public/`, and never commit them. On Unix a key
+  file the group or others can read logs a warning at startup.
+
+## The app
+
+Nothing signs the bank's callback, so only an address nobody can guess keeps strangers out:
+the path ends in a secret from the app's own config section. The package has no such
+variable, so the app declares the section:
+
+<Example example="monobank-laravel/providers_app#config" />
+
+With no usable secret the callback route is left out, and asking for access answers 500:
+
+<Example example="monobank-laravel/providers_app#app" />
+
+## Ask a client for access
+
+The provider asks for the permissions monobank gave the company and sends the client to the
+bank's page. The callback address is where the bank calls once the client agrees:
+
+<Example example="monobank-laravel/providers_app#connect" />
+
+## The bank's callback
+
+The bank calls the callback with a `GET` that carries `X-Request-Id`. Nothing signs that call,
+so anyone who learns the address can make it: take it as a hint. The handler answers 404 to an
+id the app did not ask for (`is_ours` is yours to write: look the id up where `connect` kept it
+with the client's record), asks the bank before reading anything, and answers the bank with a
+bare 200 that holds no client data:
+
+<Example example="monobank-laravel/providers_app#callback" />
+
+The bank sends no notice when the client declines: a request that stays pending is how you
+learn it.
+
+## Open Banking balances
+
+With a consent the customer agreed to, a handler reads the accounts and their balances:
+
+<Example example="monobank-laravel/providers_app#openbanking" />
+
+How to get the consent, and the certificate desk, are in
+[Open Banking accounts](/rust/en/guides/openbanking/accounts/).

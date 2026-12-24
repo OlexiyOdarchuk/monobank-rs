@@ -34,6 +34,8 @@
     )
 )]
 
+use core::fmt;
+
 use jiff::civil::{Date, DateTime};
 use monobank_core::{ApiRequest, InvalidRequest, Result, RetryClass, StatusCode};
 use monobank_types::{Currency, Money};
@@ -49,8 +51,8 @@ use crate::client::Client;
 #[allow(unused_imports, reason = "only doc links use it")]
 use crate::LinkClient as Client;
 use crate::common::{
-    Iban, MaskedCard, OrderId, Phone, StoreOrderId, StoreReturnId, lenient_civil_time,
-    lenient_date, null_as_default, require_id,
+    Iban, MaskedCard, OrderId, Phone, Redacted, StoreOrderId, StoreReturnId, UrlOrigin,
+    initial_opt, lenient_civil_time, lenient_date, null_as_default, redact_opt, require_id,
 };
 use crate::money::{uah, uah_option};
 use crate::prelude::*;
@@ -221,14 +223,25 @@ impl OrderInvoice {
     }
 }
 
-/// One line of goods (`products[]`), in an order or a QR cart.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// One line of goods (`products[]`), in an order or a QR cart. `Debug` hides the name:
+/// a name of goods can be a buyer's (an engraving, a ticket).
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[must_use]
 pub struct Product {
     name: String,
     count: u32,
     #[serde(with = "uah")]
     sum: Money,
+}
+
+impl fmt::Debug for Product {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Product")
+            .field("name", &Redacted)
+            .field("count", &self.count)
+            .field("sum", &self.sum)
+            .finish()
+    }
 }
 
 impl Product {
@@ -308,7 +321,7 @@ impl CreateAdditionalParams {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize)]
 struct FinancialCompanyMerchantInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     store_name: Option<String>,
@@ -316,6 +329,17 @@ struct FinancialCompanyMerchantInfo {
     edrpou_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     iban_account: Option<Iban>,
+}
+
+impl fmt::Debug for FinancialCompanyMerchantInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The seller can be a sole trader: the name and code are then a person's.
+        f.debug_struct("FinancialCompanyMerchantInfo")
+            .field("store_name", &initial_opt(self.store_name.as_ref()))
+            .field("edrpou_code", &redact_opt(self.edrpou_code.as_ref()))
+            .field("iban_account", &self.iban_account)
+            .finish()
+    }
 }
 
 impl FinancialCompanyMerchantInfo {
@@ -327,7 +351,8 @@ impl FinancialCompanyMerchantInfo {
 /// A new order: what [`Client::create_order`] sends.
 ///
 /// The constructor takes what the bank requires; the setters add the rest. `Debug`
-/// masks the phones.
+/// masks the phones, the names of the goods, the seller's name, code and IBAN, and
+/// shows the callback URL as its origin.
 ///
 /// ```
 /// use jiff::civil::date;
@@ -349,7 +374,7 @@ impl FinancialCompanyMerchantInfo {
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[must_use]
 pub struct CreateOrderRequest {
     store_order_id: StoreOrderId,
@@ -365,6 +390,28 @@ pub struct CreateOrderRequest {
     additional_params: CreateAdditionalParams,
     #[serde(skip_serializing_if = "FinancialCompanyMerchantInfo::is_empty")]
     financial_company_merchant_info: FinancialCompanyMerchantInfo,
+}
+
+impl fmt::Debug for CreateOrderRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreateOrderRequest")
+            .field("store_order_id", &self.store_order_id)
+            .field("client_phone", &self.client_phone)
+            .field("total_sum", &self.total_sum)
+            .field("invoice", &self.invoice)
+            .field("available_programs", &self.available_programs)
+            .field("products", &self.products)
+            .field(
+                "result_callback",
+                &self.result_callback.as_deref().map(UrlOrigin),
+            )
+            .field("additional_params", &self.additional_params)
+            .field(
+                "financial_company_merchant_info",
+                &self.financial_company_merchant_info,
+            )
+            .finish()
+    }
 }
 
 impl CreateOrderRequest {

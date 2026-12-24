@@ -8,7 +8,7 @@
 (з роутером axum за feature `axum` і ресурсом actix-web за feature `actix-web`). Запити підписуються HMAC-SHA256 над точними
 надісланими байтами; суми точні в копійках, ніколи не числа з плаваючою комою. З feature
 `blocking` є блокувальний клієнт `blocking::Client` (ureq, без tokio і reqwest), а без
-типових features (`std`, `tokio`) крейт стає `no_std` + `alloc`: моделі, чисті виклики
+типових features (`std`, `tokio`, `rustls`) крейт стає `no_std` + `alloc`: моделі, чисті виклики
 `calls` і підпис запитів `StoreAuth` для пристрою.
 
 ```rust

@@ -115,8 +115,10 @@
 //! # Private data
 //!
 //! The store secret is a [`Secret`]: `Debug` prints `***`. Phones, the buyer's names,
-//! tax number, passport, card and IBAN are personal data: `Debug` hides them. Errors
-//! never carry a body or the signature.
+//! tax number, passport, card and IBAN are personal data: `Debug` hides them, and so
+//! the names of goods, the seller's and the payee's names, codes and accounts, and the
+//! paths of callback URLs (a URL shows as its origin). Errors never carry a body or the
+//! signature.
 //!
 //! # Errors
 //!
@@ -264,6 +266,9 @@ pub use monobank_types::{Currency, Money};
 /// version always matches.
 pub use jiff::civil::{Date, DateTime};
 
+#[cfg(test)]
+#[cfg(feature = "std")]
+mod redact_tests;
 #[cfg(test)]
 #[cfg(feature = "tokio")]
 mod report_names_tests;

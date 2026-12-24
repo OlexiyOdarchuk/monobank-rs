@@ -15,6 +15,21 @@ start when the setup is wrong. The `monobank-laravel` package does all three wit
 provider. It is unofficial and part of monobank-rs. The facts below were checked with
 `laravel-rust` 0.5.0 (Rust 1.99).
 
+This page covers the package as a whole. Working code for each API is on its own page:
+
+- [Balance and transactions](/rust/en/guides/laravel/personal/): the personal API and its
+  webhook.
+- [Card payments](/rust/en/guides/laravel/acquiring/): an invoice, the payment page, the
+  webhook.
+- [Installments](/rust/en/guides/laravel/installment/): an order, the callback, the
+  confirmation.
+- [corp-api webhooks](/rust/en/guides/laravel/business/): the token endpoint, saving the
+  settings, crediting payments.
+- [Providers and Open Banking](/rust/en/guides/laravel/corporate-and-openbanking/): clients
+  from key and certificate files.
+- [Your own clients](/rust/en/guides/laravel/own-services/): a proxy, a rate limiter, a longer
+  memory of webhooks.
+
 ## Install
 
 ```toml

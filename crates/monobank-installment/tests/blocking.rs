@@ -116,9 +116,8 @@ fn sent(request: &Request) -> (String, String, Vec<(String, String)>, Vec<u8>) {
 /// `route`.
 async fn same_requests(server: &MockServer, route: &str) {
     let requests = server.received_requests().await.unwrap();
-    let [first, second] = requests.as_slice() else {
-        panic!("requests: {}", requests.len());
-    };
+    assert_eq!(requests.len(), 2);
+    let (first, second) = (requests.first().unwrap(), requests.last().unwrap());
     assert_call(first, route);
     assert_eq!(sent(first), sent(second));
 }
@@ -213,4 +212,32 @@ async fn refusals_are_the_same() {
     assert!(asynchronous.is_err());
     assert_eq!(format!("{asynchronous:?}"), format!("{blocking:?}"));
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+/// An error status: the same `Error::Api` from both clients, with the bank's message
+/// and `Trace-Id`.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_status_is_the_same_error() {
+    let (server, client) = setup().await;
+    Mock::given(method("POST"))
+        .and(path("/api/order/state"))
+        .respond_with(
+            ResponseTemplate::new(404)
+                .insert_header("Trace-Id", "trace-42")
+                .set_body_raw(r#"{"message":"order not found"}"#, "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let asynchronous = client.order_state(&order_id()).await;
+    let blocking_client = blocking_on(&server);
+    let blocking = tokio::task::spawn_blocking(move || blocking_client.order_state(&order_id()))
+        .await
+        .unwrap();
+    let Err(monobank_installment::Error::Api(api)) = &asynchronous else {
+        panic!("{asynchronous:?}");
+    };
+    assert_eq!(api.status(), 404);
+    assert_eq!(api.trace_id(), Some("trace-42"));
+    assert_eq!(format!("{asynchronous:?}"), format!("{blocking:?}"));
+    same_requests(&server, "/api/order/state").await;
 }

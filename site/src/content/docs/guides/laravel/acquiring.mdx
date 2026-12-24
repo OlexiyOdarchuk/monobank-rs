@@ -1,0 +1,89 @@
+---
+title: "Оплата карткою в Laravel for Rust через еквайринг monobank"
+description: "Як прийняти оплату карткою в застосунку на Laravel for Rust: рахунок з обробника оформлення замовлення, сторінка оплати банку й слухач у черзі, що звіряє кожен вебхук із замовленням."
+sidebar:
+  order: 3
+  label: "Оплата карткою"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** магазин на [Laravel for Rust](https://laravel.com/rust/docs) відправляє покупця на
+сторінку оплати monobank і позначає замовлення оплаченим, коли про це каже вебхук банку. Сторінка
+спирається на [monobank у Laravel for Rust](/rust/guides/laravel/monobank-laravel/): там про
+встановлення пакета й про те, що спільне для всіх маршрутів.
+
+## Що потрібно
+
+```toml
+[dependencies]
+monobank-laravel = { version = "0.5", features = ["acquiring"] }
+```
+
+```sh
+# Токен мерчанта з бізнес-кабінету; для тестів тестовий токен іде натомість у
+# MONOBANK_ACQUIRING_TEST_TOKEN (задайте один із двох).
+MONOBANK_ACQUIRING_TOKEN=...
+# Секретний останній сегмент адреси вебхука: 32 або більше символів A-Z a-z 0-9 - _
+MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET=...
+# Банк надсилає вебхуки на це джерело, тож воно має бути https і досяжним.
+APP_URL=https://shop.example
+```
+
+З тестовим токеном клієнт працює в тестовому режимі, і рахунки не списують грошей (див.
+[Тестовий токен еквайрингу](/rust/guides/laravel/monobank-laravel/#тестовий-токен-еквайрингу)).
+
+## Застосунок
+
+Провайдер, маршрут вебхука поза групою `web` і маршрут оформлення замовлення:
+
+<Example example="monobank-laravel/acquiring_app#app" />
+
+## Рахунок
+
+Рахунок несе суму замовлення, id замовлення як `reference` і повну адресу маршруту вебхука:
+
+<Example example="monobank-laravel/acquiring_app#invoice" />
+
+Обробник бере секрет шляху з секції конфігурації пакета й ставить `APP_URL` перед шляхом через
+`laravel::url::to`. `acquiring_path` повертає `Secret`, тож шлях не видно в `Debug`; відкривайте
+його лише щоб скласти URL.
+
+<Example example="monobank-laravel/acquiring_app#checkout" />
+
+Збережіть id рахунку із замовленням до переадресації: вебхук називає рахунок саме ним, а покупець
+може заплатити за кілька секунд.
+
+## Позначити оплату
+
+Кожен перевірений вебхук стає подією `AcquiringWebhook` із рахунком у його поточному стані. Підпис
+доводить, що вебхук надіслав банк, але не те, про яке він замовлення, тож звірте рахунок зі
+збереженим замовленням:
+
+<Example example="monobank-laravel/acquiring_app#matches" />
+
+Слухач працює в черзі, тож банк отримує відповідь, щойно завдання стало в чергу:
+
+<Example example="monobank-laravel/acquiring_app#listener" />
+
+- Той самий вебхук може прийти ще раз: позначайте замовлення оплаченим лише раз.
+- Стани одного рахунку можуть приходити не по черзі: залишайте той, у якого пізніший
+  `modified_date`.
+- Завдання в черзі зберігає рахунок у сховищі черги й у `failed_jobs`: захищайте їх так само, як
+  базу даних.
+
+Тести прикладу перевіряють JSON рахунку й звіряння:
+
+```sh
+cargo test -p monobank-laravel --example acquiring_app --features acquiring
+```
+
+## Що далі
+
+- Повернення, холди й збережені картки є викликами того самого `monobank::acquiring::Client`;
+  обробник отримує його через `Inject<monobank::acquiring::Client>`, як вище.
+- У [Тестуванні еквайрингу](/rust/guides/acquiring/testing/) є тестові картки й те, чого тестовий
+  токен не вміє.
+- [Відповіді банку](/rust/guides/laravel/monobank-laravel/#що-відповідає-банку) і
+  [повтори](/rust/guides/laravel/monobank-laravel/#повтори-й-дедуплікація) однакові для всіх
+  маршрутів.

@@ -1,0 +1,92 @@
+---
+title: "monobank Open Banking: a payment the customer confirms"
+description: "Initiate a credit transfer from a customer's monobank account over Open Banking (PSD2, mutual TLS) in Rust: create it, send the customer to confirm, follow its state, cancel it."
+sidebar:
+  order: 2
+  label: "A payment"
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** a licensed payment initiation service (PISP) under PSD2 that moves money from
+a customer's account to a payee, once the customer confirms it in the bank. This is
+Open Banking's payment initiation (feature `openbanking`). The program is
+[`examples/openbanking_payment.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/openbanking_payment.rs):
+
+```sh
+export MONO_OPENBANKING_CERT_FILE=qwac.pem MONO_OPENBANKING_KEY_FILE=qwac.key
+export MONO_OPENBANKING_PSU_IP=203.0.113.7
+export MONO_OPENBANKING_IBAN=UA973220010000026204373247216
+export MONO_OPENBANKING_CREDITOR_IBAN=UA... MONO_OPENBANKING_CREDITOR_NAME=...
+export MONO_OPENBANKING_CREDITOR_EDRPOU=...
+cargo run -p monobank --example openbanking_payment --features openbanking -- create
+cargo run -p monobank --example openbanking_payment --features openbanking -- wait <payment id>
+```
+
+It pays 1 UAH on the stage, with the stage's test account. The client, its certificate and
+the customer's IP address are the same as for [a consent](/rust/en/guides/openbanking/accounts/).
+The customer confirms each payment in the bank. **In
+production a confirmed payment moves real money**, so the example's `create` also wants
+`MONO_ALLOW_PAYMENT=yes-send-real-money` there.
+
+## Create the payment
+
+<Example example="monobank/openbanking_payment#create" />
+
+- `Client::create_payment` (`POST /v2/payments/{paymentProduct}`) registers the payment
+  as `TransactionStatus::Received` (`RCVD`); no money moves yet. The product is
+  `PaymentProduct::CreditTransfers`, or `InstantCreditTransfers`.
+- `CreatePaymentRequest::new` takes the customer (`Psu`), the payer's and the payee's
+  accounts, the payee (`Creditor`: name and identifier) and the amount. The SDK checks
+  the request against the spec before sending: an amount above zero in a currency with an
+  alpha-3 code, IBANs of the spec's pattern, a payee name of at most 140 characters, an
+  identifier of the form its type needs, a purpose of at most 420 characters, a redirect
+  URI that is an absolute URI.
+- `CreditorIdType` says what the payee's identifier is: `Usrc` for a company's EDRPOU code (8
+  digits), `Rnrct` for a person's RNOKPP tax number (10 digits), `Pspt` and `Ot` for passports, and
+  `Unkn`, `Tran`, `Na`.
+- A currency other than the accounts' gets `CURRENCY_MISMATCH` from the bank.
+- **Sent once.** The API has no idempotency key, so a repeat would register a second
+  payment. After `Error::Transport` the payment may exist: do not send it again without
+  finding out.
+
+## Let the customer confirm
+
+<Example example="monobank/openbanking_payment#confirm" />
+
+`Client::start_payment_authorisation` starts the customer's confirmation (SCA). People
+and sole proprietors confirm by redirect: send them to `links.sca_redirect`, and the bank
+brings them back to the payment's `redirect_uri`. Legal entities confirm in their own app
+(`ScaApproach::Decoupled`) and there is no link. The third argument is only a preference;
+the bank decides by the kind of customer. `Client::payment_authorisation_status` gives
+the confirmation's own state (`ScaStatus::is_final`), and
+`Client::payment_authorisations` lists the ids when an answer was lost.
+
+## Follow the payment
+
+<Example example="monobank/openbanking_payment#wait" />
+
+`Client::payment_status` reads only the state, the call to repeat while the customer
+confirms. `TransactionStatus::is_final` says when to stop:
+
+| State | Meaning |
+|---|---|
+| `AcceptedSettlementCompleted` (`ACSC`) | Debited from the payer; for a payee at another bank possibly the last state reported |
+| `AcceptedCreditSettlementCompleted` (`ACCC`) | Credited to the payee |
+| `Rejected` (`RJCT`) | Refused |
+| `Cancelled` (`CANC`) | Cancelled |
+
+`is_debited` holds for the first two. `Client::payment` reads the whole payment: its
+state, the amount and both sides.
+
+## Cancel
+
+<Example example="monobank/openbanking_payment#cancel" />
+
+`Client::cancel_payment` (`DELETE /v2/payments/{paymentProduct}/{paymentId}`) cancels a
+payment while the bank still can; the spec states no condition, and the bank answers 400
+when it is too late. Sent once: after a transport error or a 5xx, read the state.
+
+The full list of calls and types is in the
+[`openbanking::payment` docs](https://docs.rs/monobank-openbanking/latest/monobank_openbanking/payment/)
+and the bank's [official documentation](https://ob.mono.bank/).

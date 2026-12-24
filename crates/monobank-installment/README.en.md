@@ -8,7 +8,7 @@ daily report, and signed callbacks: the `webhook::Receiver` checks the signature
 filters redeliveries (with an axum router behind the `axum` feature and an actix-web resource behind `actix-web`). Requests are
 signed with HMAC-SHA256 over the exact bytes sent; amounts are exact kopecks, never
 floats. With `blocking` there is a blocking client, `blocking::Client` (ureq, no tokio
-and no reqwest); without the default features (`std`, `tokio`) the crate is `no_std` +
+and no reqwest); without the default features (`std`, `tokio`, `rustls`) the crate is `no_std` +
 `alloc`: the models, the pure `calls` and the request signing `StoreAuth`, for a device.
 
 ```rust
