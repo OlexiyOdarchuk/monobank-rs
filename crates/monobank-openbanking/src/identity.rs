@@ -1,6 +1,6 @@
 //! The client certificate (QWAC) and its key, as the builder holds them until `build`.
 
-use std::fmt;
+use core::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;

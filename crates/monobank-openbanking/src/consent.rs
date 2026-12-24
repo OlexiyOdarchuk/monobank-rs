@@ -17,20 +17,22 @@
 //! it: pace yourself (the account calls give the consent id to the client's rate
 //! limiter as its key).
 
-use std::fmt;
+use core::fmt;
 
-use http::StatusCode;
 use jiff::civil::Date;
-use monobank_core::{ApiRequest, InvalidRequest, Result};
+use monobank_core::{Answer, ApiRequest, Call, InvalidRequest, Result, StatusCode};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
-use crate::Client;
-use crate::client::header_text;
+#[allow(unused_imports, reason = "doc links, and the async impl when it is built")]
+use crate::LinkClient as Client;
+#[cfg(feature = "blocking")]
+use crate::blocking;
 use crate::common::{
     AuthorisationId, ConsentId, CurrencyCode, Href, Iban, Psu, ScaApproach, ScaStatus, UrlOrigin,
-    require,
+    header_text, require,
 };
+use crate::prelude::*;
 
 pub(crate) const CONSENTS: &str = "/v2/consents/account-access";
 const CONSENT: &str = "/v2/consents/account-access/{consentId}";
@@ -127,13 +129,13 @@ pub enum Recurrence {
 }
 
 impl Serialize for Recurrence {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> core::result::Result<S::Ok, S::Error> {
         s.serialize_bool(matches!(self, Self::Recurring))
     }
 }
 
 impl<'de> Deserialize<'de> for Recurrence {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> core::result::Result<Self, D::Error> {
         Ok(if bool::deserialize(d)? {
             Self::Recurring
         } else {
@@ -430,7 +432,7 @@ pub(crate) fn with_redirect(request: ApiRequest, uri: Option<&str>) -> Result<Ap
     match uri {
         Some(uri) => {
             require(uri, "the redirect URI is empty")?;
-            if let Some(problem) = redirect_uri_problem(uri) {
+            if let Some(problem) = redirect_uri_problem(uri, absolute_uri) {
                 return Err(InvalidRequest::new(problem).into());
             }
             request.try_header(TPP_REDIRECT_URI, uri)
@@ -450,7 +452,7 @@ pub(crate) fn with_redirect(request: ApiRequest, uri: Option<&str>) -> Result<Ap
 /// is refused a byte past ASCII, a character RFC 3986 does not allow (`"` `<` `>` `\`
 /// `^` `` ` `` `{` `|` `}`, and `[` `]` outside an IP literal host), and a `%` that
 /// does not start an escape of two hex digits.
-fn redirect_uri_problem(uri: &str) -> Option<&'static str> {
+fn redirect_uri_problem(uri: &str, absolute: fn(&str) -> bool) -> Option<&'static str> {
     if !uri.is_ascii() {
         return Some(
             "the redirect URI has a character past ASCII: percent-encode the path and use punycode for the host",
@@ -497,9 +499,14 @@ fn redirect_uri_problem(uri: &str) -> Option<&'static str> {
     if uri.contains('\\') {
         return Some("the redirect URI has a backslash");
     }
-    let Ok(url) = url::Url::parse(uri) else {
+    if !absolute(uri) {
         return Some("the redirect URI is not an absolute URI");
-    };
+    }
+    // The scheme as the parser has it: what precedes the first `:`, which `absolute`
+    // checked, in lowercase.
+    let scheme = uri
+        .split_once(':')
+        .map_or(String::new(), |(scheme, _)| scheme.to_ascii_lowercase());
     let bytes = uri.as_bytes();
     let whole_escapes = bytes
         .iter()
@@ -516,7 +523,7 @@ fn redirect_uri_problem(uri: &str) -> Option<&'static str> {
     // Only `http` and `https` get the authority rules. Other schemes, `ws`, `wss` and
     // `ftp` included, are left as they are: harmless as a redirect, and an app's own
     // scheme (RFC 8252) has no authority at all.
-    if matches!(url.scheme(), "http" | "https") {
+    if matches!(scheme.as_str(), "http" | "https") {
         // A userinfo cannot hold a raw `@`; with two, the parser and the bank may
         // disagree on where the host starts.
         if authority.is_some_and(|authority| authority.matches('@').count() > 1) {
@@ -538,6 +545,135 @@ fn redirect_uri_problem(uri: &str) -> Option<&'static str> {
         }
     }
     None
+}
+
+/// Whether the URL parser reads `uri` as an absolute URL (the parser of the URL
+/// standard, as browsers and the bank's stack read it).
+#[cfg(feature = "std")]
+fn absolute_uri(uri: &str) -> bool {
+    url::Url::parse(uri).is_ok()
+}
+
+/// Without `std` there is no URL parser here (`url` does not build for every chip):
+/// [`absolute_uri_text`].
+#[cfg(not(feature = "std"))]
+fn absolute_uri(uri: &str) -> bool {
+    absolute_uri_text(uri)
+}
+
+/// [`absolute_uri`] on the text, after the checks of [`redirect_uri_problem`]: never
+/// looser than the parser, stricter where checking would need it (a host is ASCII
+/// letters, digits and `-` in labels, four decimal numbers of 255 or less, or an IP
+/// literal; punycode, which cannot be checked here, is refused).
+#[cfg(any(not(feature = "std"), test))]
+fn absolute_uri_text(uri: &str) -> bool {
+    let Some((scheme, rest)) = uri.split_once(':') else {
+        return false;
+    };
+    let mut scheme_chars = scheme.chars();
+    if !scheme_chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        || !scheme_chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        return false;
+    }
+    let scheme = scheme.to_ascii_lowercase();
+    let special = matches!(scheme.as_str(), "http" | "https" | "ws" | "wss" | "ftp");
+    let Some(after_slashes) = rest.strip_prefix("//") else {
+        // Without an authority: a path the parser always takes, but the special
+        // schemes, which it reads with a host anyway (`wss:example.com`), need `//`.
+        return !special && scheme != "file";
+    };
+    let authority = after_slashes
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let (userinfo, host_port) = match authority.rsplit_once('@') {
+        Some((userinfo, host_port)) => (Some(userinfo), host_port),
+        None => (None, authority),
+    };
+    let (host, port) = split_port(host_port);
+    if scheme == "file" {
+        // A file URL has no user, password or port; its host may be empty.
+        return userinfo.is_none() && port.is_none() && (host.is_empty() || special_host(host));
+    }
+    if port.is_some_and(|port| !port.is_empty() && !valid_port(port)) {
+        return false;
+    }
+    if host.is_empty() {
+        // Only a non-special URL may have an empty host, and then nothing around it.
+        return !special && userinfo.is_none() && port.is_none();
+    }
+    if special {
+        special_host(host)
+    } else {
+        opaque_host(host)
+    }
+}
+
+/// The host and the port (`None` without a `:`) of `host[:port]`.
+#[cfg(any(not(feature = "std"), test))]
+fn split_port(host_port: &str) -> (&str, Option<&str>) {
+    let host_end = if host_port.starts_with('[') {
+        host_port.find(']').map_or(host_port.len(), |end| end + 1)
+    } else {
+        host_port.find(':').unwrap_or(host_port.len())
+    };
+    let (host, port) = host_port.split_at(host_end);
+    (host, port.strip_prefix(':').or((!port.is_empty()).then_some(port)))
+}
+
+/// Decimal digits, at most 65535.
+#[cfg(any(not(feature = "std"), test))]
+fn valid_port(port: &str) -> bool {
+    port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
+}
+
+/// A host of a special scheme the parser takes as written: an IP literal, four
+/// decimal numbers, or ASCII labels. Stricter than the parser, which also maps
+/// Unicode, reads hex and octal numbers, and allows `_` and other symbols.
+#[cfg(any(not(feature = "std"), test))]
+fn special_host(host: &str) -> bool {
+    if let Some(literal) = host.strip_prefix('[') {
+        return ip6_literal(literal);
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    let last = labels.last().copied().unwrap_or_default();
+    // The parser reads a host whose last label is a number as an IPv4 address.
+    if (!last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()))
+        || last.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("0x"))
+    {
+        return host.parse::<core::net::Ipv4Addr>().is_ok();
+    }
+    labels.iter().all(|label| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            // Punycode the parser would check, and could refuse.
+            && !label.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("xn--"))
+    })
+}
+
+/// A host of another scheme: an IP literal, or the characters of RFC 3986's
+/// `reg-name` (the parser refuses only a few others).
+#[cfg(any(not(feature = "std"), test))]
+fn opaque_host(host: &str) -> bool {
+    if let Some(literal) = host.strip_prefix('[') {
+        return ip6_literal(literal);
+    }
+    host.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=%".contains(&b)
+    })
+}
+
+/// `addr]`, the rest of an IPv6 literal after `[`.
+#[cfg(any(not(feature = "std"), test))]
+fn ip6_literal(literal: &str) -> bool {
+    literal
+        .strip_suffix(']')
+        .is_some_and(|addr| addr.parse::<core::net::Ipv6Addr>().is_ok())
 }
 
 /// The links of a new consent (`_links`).
@@ -650,7 +786,13 @@ pub(crate) struct StatusBody {
 /// The `ASPSP-SCA-Approach` header.
 pub(crate) const ASPSP_SCA_APPROACH: &str = "ASPSP-SCA-Approach";
 
-impl Client {
+monobank_core::endpoints! {
+    /// The pure forms of the consent calls, gathered in [`calls`](crate::calls).
+    pub(crate) mod consent_calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
+
     /// Creates a consent to read the customer's accounts.
     ///
     /// `POST /v2/consents/account-access`, answered `201 Created`.
@@ -718,15 +860,15 @@ impl Client {
     /// ```
     #[doc(alias = "/v2/consents/account-access")]
     #[doc(alias = "createConsent")]
-    pub async fn create_consent(&self, request: &CreateConsentRequest) -> Result<CreatedConsent> {
+    pub fn create_consent(&self, request: &CreateConsentRequest) -> CreatedConsent {
         request.check()?;
         let call = ApiRequest::post(CONSENTS).json(request)?.expect(CREATED);
         let call = request.psu.apply(call)?;
         let call = with_redirect(call, request.redirect_uri.as_deref())?;
-        let response = self.send::<CreatedConsent>(call).await?;
-        let mut created = response.body;
-        created.location = header_text(&response.headers, "location").map(|href| Href { href });
-        Ok(created)
+        Call::json_with(call, |mut created: CreatedConsent, answer: &Answer<'_>| {
+            created.location = header_text(answer.headers(), "location").map(|href| Href { href });
+            Ok(created)
+        })
     }
 
     /// Starts the customer's confirmation (SCA) of a consent.
@@ -750,11 +892,11 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/v2/consents/account-access/{consentId}/authorisations")]
     #[doc(alias = "startConsentAuthorisation")]
-    pub async fn start_consent_authorisation(&self, consent: &ConsentId) -> Result<Authorisation> {
+    pub fn start_consent_authorisation(&self, consent: &ConsentId) -> Authorisation {
         let call = ApiRequest::post(CONSENT_AUTHORISATIONS)
             .param("consentId", consent.as_str())
             .expect(CREATED);
-        authorisation(self.send(call).await?)
+        authorisation(call)
     }
 
     /// Reads a consent: its accounts and rights, validity and state.
@@ -774,9 +916,8 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/v2/consents/account-access/{consentId}")]
     #[doc(alias = "getConsent")]
-    pub async fn consent(&self, consent: &ConsentId) -> Result<Consent> {
-        let call = ApiRequest::get(CONSENT).param("consentId", consent.as_str());
-        Ok(self.send(call).await?.body)
+    pub fn consent(&self, consent: &ConsentId) -> Consent {
+        ApiRequest::get(CONSENT).param("consentId", consent.as_str())
     }
 
     /// Reads only the state of a consent: what to poll while the customer confirms.
@@ -797,9 +938,9 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/v2/consents/account-access/{consentId}/status")]
     #[doc(alias = "getConsentStatus")]
-    pub async fn consent_status(&self, consent: &ConsentId) -> Result<ConsentStatus> {
+    pub fn consent_status(&self, consent: &ConsentId) -> ConsentStatus {
         let call = ApiRequest::get(CONSENT_STATUS).param("consentId", consent.as_str());
-        Ok(self.send::<StatusBody>(call).await?.body.consent_status)
+        Call::<StatusBody>::json(call).map(|body| body.consent_status)
     }
 
     /// Revokes a consent: call it when the customer leaves your service.
@@ -821,29 +962,31 @@ impl Client {
     /// - [`Error::Transport`](crate::Error::Transport): no answer; it may be revoked.
     #[doc(alias = "/v2/consents/account-access/{consentId}")]
     #[doc(alias = "deleteConsent")]
-    pub async fn revoke_consent(&self, consent: &ConsentId) -> Result<()> {
+    pub fn revoke_consent(&self, consent: &ConsentId) -> () {
         let call = ApiRequest::delete(CONSENT)
             .param("consentId", consent.as_str())
             .expect(NO_CONTENT);
-        self.send::<IgnoredAny>(call).await?;
-        Ok(())
+        Call::<IgnoredAny>::json(call).map(drop)
     }
 }
 
-/// An authorisation with the data of its headers.
-pub(crate) fn authorisation(
-    response: monobank_core::ApiResponse<Authorisation>,
-) -> Result<Authorisation> {
-    let mut started = response.body;
-    started.sca_approach =
-        header_text(&response.headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
-    started.location = header_text(&response.headers, "location").map(|href| Href { href });
-    Ok(started)
+/// The call of a new authorisation: its body, and the data of its headers.
+pub(crate) fn authorisation(request: ApiRequest) -> Call<Authorisation> {
+    Call::json_with(request, |mut started: Authorisation, answer: &Answer<'_>| {
+        let headers = answer.headers();
+        started.sca_approach = header_text(headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
+        started.location = header_text(headers, "location").map(|href| Href { href });
+        Ok(started)
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::redirect_uri_problem;
+    use super::{absolute_uri, absolute_uri_text, redirect_uri_problem};
+
+    /// Both checks of an absolute URI: the parser's (with `std`) and the text's.
+    const CHECKS: [(&str, fn(&str) -> bool); 2] =
+        [("parser", absolute_uri), ("text", absolute_uri_text)];
 
     #[test]
     fn redirect_uris_are_checked_as_sent() {
@@ -869,7 +1012,9 @@ mod tests {
             "wss://example.com/socket",
             "ftp://example.com/done",
         ] {
-            assert_eq!(redirect_uri_problem(good), None, "{good}");
+            for (name, check) in CHECKS {
+                assert_eq!(redirect_uri_problem(good, check), None, "{name}: {good}");
+            }
         }
         for bad in [
             "not a uri",
@@ -910,7 +1055,9 @@ mod tests {
             "https://a@b@c/",
             "http://a@b@example.com/done",
         ] {
-            assert!(redirect_uri_problem(bad).is_some(), "{bad}");
+            for (name, check) in CHECKS {
+                assert!(redirect_uri_problem(bad, check).is_some(), "{name}: {bad}");
+            }
         }
         // Bytes past ASCII are refused before the header builder, with a hint.
         for bad in [
@@ -918,11 +1065,82 @@ mod tests {
             "https://bücher.example/done",
             "myapp:готово",
         ] {
-            let problem = redirect_uri_problem(bad).unwrap_or_default();
+            let problem = redirect_uri_problem(bad, absolute_uri).unwrap_or_default();
             assert!(
                 problem.contains("percent-encode the path and use punycode for the host"),
                 "{bad}: {problem}"
             );
         }
+    }
+
+    /// Hosts, ports and the rest that URIs of the agreement test below are made of: ones
+    /// the parser takes and ones it refuses.
+    const SCHEMES: [&str; 8] = [
+        "https://", "http://", "wss://", "ftp://", "file://", "myapp://", "HTTPS://", "a+b.c-d://",
+    ];
+    const HOSTS: [&str; 30] = [
+        "example.com",
+        "EXAMPLE.com",
+        "a-b.example",
+        "",
+        "[::1]",
+        "[2001:db8::1]",
+        "[::ffff:1.2.3.4]",
+        "[1:2:3]",
+        "[zz]",
+        "user@example.com",
+        "user:pw@example.com",
+        "@example.com",
+        "xn--",
+        "xn--bcher-kva.example",
+        "ex!ample.com",
+        "ex_ample.com",
+        "ex%41mple.com",
+        "ex~ample.com",
+        "255.255.255.255",
+        "255.255.255.256",
+        "1.2.3.4",
+        "01.2.3.4",
+        "0x7f.1",
+        "123",
+        "a.123",
+        "a..b",
+        "a.",
+        "-a.com",
+        "ex*ample.com",
+        "ex$ample.com",
+    ];
+    const PORTS: [&str; 6] = ["", ":", ":443", ":65535", ":65536", ":8a"];
+    const TAILS: [&str; 4] = ["", "/done", "/done?x=1#top", "?x"];
+
+    /// Never looser: what the text check takes, the parser takes too. The corpus must
+    /// hold URIs the parser refuses for the test to mean anything.
+    #[cfg(feature = "std")]
+    #[test]
+    fn the_text_check_accepts_nothing_the_parser_refuses() {
+        let (mut text_ok, mut parser_refused) = (0, 0);
+        for scheme in SCHEMES {
+            for host in HOSTS {
+                for port in PORTS {
+                    for tail in TAILS {
+                        let uri = format!("{scheme}{host}{port}{tail}");
+                        let parser = redirect_uri_problem(&uri, absolute_uri);
+                        if redirect_uri_problem(&uri, absolute_uri_text).is_none() {
+                            text_ok += 1;
+                            assert_eq!(parser, None, "{uri}");
+                        }
+                        if parser.is_some() {
+                            parser_refused += 1;
+                        }
+                    }
+                }
+            }
+        }
+        for uri in ["myapp:done", "mailto:a@b.example", "javascript:alert(1)", "a:", "1a:x", "a b:x"] {
+            if redirect_uri_problem(uri, absolute_uri_text).is_none() {
+                assert_eq!(redirect_uri_problem(uri, absolute_uri), None, "{uri}");
+            }
+        }
+        assert!(text_ok > 500 && parser_refused > 500, "{text_ok} {parser_refused}");
     }
 }

@@ -2,7 +2,7 @@
 //!
 //! The desk is the one part of the API without a client certificate (it is how you
 //! get one) and it lives on its own host, `https://ob-ext.mono.st4g3.com/ext`, so it
-//! has its own client, [`CertificateDesk`]. From the spec: an operator checks each
+//! has its own client, [`CertificateDesk`](LinkDesk). From the spec: an operator checks each
 //! application by hand; the certificate has the PSD2 roles `PSP_AI` and `PSP_PI`, is
 //! valid for two years and works on [`Environment::Stage`](crate::Environment::Stage),
 //! whose test account is `UA973220010000026204373247216` (UAH).
@@ -10,18 +10,23 @@
 //! 1. Make an ECDSA key and a CSR (the spec requires ECDSA), for example
 //!    `openssl ecparam -name prime256v1 -genkey -noout -out qwac.key` and
 //!    `openssl req -new -key qwac.key -out qwac.csr -subj "/CN=…"`.
-//! 2. [`CertificateDesk::request_certificate`] with your organisation's details.
-//! 3. Poll [`CertificateDesk::certificate_status`] with the same CSR until it is
+//! 2. [`CertificateDesk::request_certificate`](LinkDesk::request_certificate) with your organisation's details.
+//! 3. Poll [`CertificateDesk::certificate_status`](LinkDesk::certificate_status) with the same CSR until it is
 //!    approved; [`CertificateStatus::certificate_pem`] is the certificate for
 //!    [`ClientBuilder::identity`](crate::ClientBuilder::identity).
 
-use std::fmt;
+use core::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use http::StatusCode;
-use monobank_core::{ApiRequest, NoAuth, Result, RetryClass, Transport, TransportBuilder};
+use monobank_core::{ApiRequest, Call, Result, RetryClass, StatusCode};
+#[cfg(feature = "tokio")]
+use monobank_core::{Transport, TransportBuilder};
 use serde::{Deserialize, Serialize};
+
+#[cfg(feature = "blocking")]
+use crate::blocking;
+use crate::prelude::*;
 
 use crate::common::{Initial, Redacted, max_chars, redact_opt, require};
 
@@ -67,7 +72,7 @@ impl Csr {
 }
 
 /// An application for a test certificate: what
-/// [`CertificateDesk::request_certificate`] sends.
+/// [`CertificateDesk::request_certificate`](LinkDesk::request_certificate) sends.
 ///
 /// A person reads it. `Debug` masks the contact person, phone and e-mail.
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -189,7 +194,7 @@ pub(crate) struct CreatedBody {
     status: Option<ApplicationStatus>,
 }
 
-/// An application as the desk has it: what [`CertificateDesk::certificate_status`]
+/// An application as the desk has it: what [`CertificateDesk::certificate_status`](LinkDesk::certificate_status)
 /// returns.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -269,17 +274,20 @@ impl CertificateStatus {
 /// # Ok(())
 /// # }
 /// ```
+#[cfg(feature = "tokio")]
 #[derive(Debug, Clone)]
 pub struct CertificateDesk {
     transport: Transport,
 }
 
+#[cfg(feature = "tokio")]
 impl Default for CertificateDesk {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(feature = "tokio")]
 impl CertificateDesk {
     /// A client of the desk with the defaults. Never fails and does no I/O.
     #[must_use]
@@ -295,6 +303,34 @@ impl CertificateDesk {
             transport: Transport::builder(CERTIFICATE_DESK_URL),
         }
     }
+
+    /// Runs a call of [`calls`](crate::calls) through the transport. The desk takes no
+    /// credentials and no `X-Request-ID`.
+    pub(crate) async fn send<T>(&self, call: Call<T>) -> Result<T> {
+        self.transport
+            .execute_call(call, &monobank_core::NoAuth)
+            .await
+    }
+}
+
+// Where the docs link a desk method: the async desk when it is built, else the
+// blocking one, else the pure call.
+#[cfg(all(not(feature = "tokio"), feature = "blocking"))]
+#[allow(unused_imports, reason = "only doc links use it")]
+use blocking::CertificateDesk as LinkDesk;
+#[cfg(not(any(feature = "tokio", feature = "blocking")))]
+#[allow(unused_imports, reason = "only doc links use it")]
+use crate::calls as LinkDesk;
+#[cfg(feature = "tokio")]
+#[allow(unused_imports, reason = "only doc links use it")]
+use CertificateDesk as LinkDesk;
+
+monobank_core::endpoints! {
+    /// The pure forms of the desk's calls, gathered in [`calls`](crate::calls).
+    pub(crate) mod desk_calls;
+    #[cfg(feature = "tokio")]
+    impl CertificateDesk via send;
+    impl blocking::CertificateDesk via send;
 
     /// Applies for a test certificate.
     ///
@@ -312,24 +348,16 @@ impl CertificateDesk {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: an
     ///   empty field, or one longer than the spec allows.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; check with
-    ///   [`certificate_status`](Self::certificate_status) before applying again.
+    ///   [`certificate_status`](LinkDesk::certificate_status) before applying again.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/test-integration/cert-request")]
-    pub async fn request_certificate(
-        &self,
-        request: &CertificateRequest,
-    ) -> Result<Option<ApplicationStatus>> {
+    pub fn request_certificate(&self, request: &CertificateRequest) -> Option<ApplicationStatus> {
         request.check()?;
         let call = ApiRequest::post(CERT_REQUEST)
             .json(request)?
             .expect(&[StatusCode::CREATED]);
-        let body = self
-            .transport
-            .execute::<Option<CreatedBody>>(call, &NoAuth)
-            .await?
-            .body;
-        Ok(body.and_then(|b| b.status))
+        Call::<Option<CreatedBody>>::json(call).map(|body| body.and_then(|b| b.status))
     }
 
     /// The state of an application, with the certificate once it is approved.
@@ -349,27 +377,28 @@ impl CertificateDesk {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/test-integration/cert-request/status")]
-    pub async fn certificate_status(&self, csr: &Csr) -> Result<CertificateStatus> {
+    pub fn certificate_status(&self, csr: &Csr) -> CertificateStatus {
         #[derive(Serialize)]
         struct Body<'a> {
             #[serde(rename = "csrPem")]
             csr: &'a str,
         }
         require(csr.as_str(), "the CSR is empty")?;
-        let call = ApiRequest::post(CERT_REQUEST_STATUS)
+        ApiRequest::post(CERT_REQUEST_STATUS)
             .json(&Body { csr: csr.as_str() })?
-            .retry(RetryClass::Safe);
-        Ok(self.transport.execute(call, &NoAuth).await?.body)
+            .retry(RetryClass::Safe)
     }
 }
 
 /// Changes the defaults of a [`CertificateDesk`]; made by [`CertificateDesk::builder`].
+#[cfg(feature = "tokio")]
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct CertificateDeskBuilder {
     transport: TransportBuilder,
 }
 
+#[cfg(feature = "tokio")]
 impl CertificateDeskBuilder {
     monobank_core::transport_builder_methods!(transport);
 

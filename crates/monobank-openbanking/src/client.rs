@@ -1,51 +1,18 @@
-//! The Open Banking client, its environments, and how its calls are sent.
+//! The async Open Banking client and how its calls are sent.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use http::header::HeaderMap;
-use monobank_core::{
-    ApiRequest, ApiResponse, InvalidRequest, NoAuth, Result, Secret, Transport, TransportBuilder,
-};
-use serde::de::DeserializeOwned;
+use futures_util::Stream;
+use monobank_core::{Call, InvalidRequest, Result, Secret, Transport, TransportBuilder};
 
-use crate::common::RequestId;
+use crate::account::{AccountDetails, Balances, Transaction, TransactionsPage, TransactionsQuery};
+use crate::calls::{self, TransactionsPager};
+use crate::common::{AccountId, ConsentId, Environment, RequestId};
+use crate::front::RequestIdHeader;
 use crate::identity::{Fingerprint, PemIdentity, fingerprint};
-
-/// Where the Open Banking API runs. Each needs its own certificate: a production QWAC
-/// from a qualified trust service provider, or a test one for the stage.
-///
-/// | Environment | Base URL | What it is for |
-/// |---|---|---|
-/// | [`Production`](Self::Production) | `https://openbanking.mono.bank/ext` | Real customers, with your QWAC. |
-/// | [`Stage`](Self::Stage) | `https://openbanking-ext.mono.st4g3.com/ext` | Tests, with a test QWAC from the [`CertificateDesk`](crate::CertificateDesk). Test account `UA973220010000026204373247216` (UAH). |
-///
-/// The URLs are the spec's servers (`2026.11.10`), `/ext` included; every path of the
-/// spec follows it. The third server of the spec, `https://ob-ext.mono.st4g3.com/ext`,
-/// is only for test certificates: [`CertificateDesk`](crate::CertificateDesk) talks to
-/// it. (One example of the spec, a `Location` of a consent, points at that host; its
-/// text says the stage.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-pub enum Environment {
-    /// Real customers: `https://openbanking.mono.bank/ext`.
-    #[default]
-    Production,
-    /// Tests with a test QWAC: `https://openbanking-ext.mono.st4g3.com/ext`.
-    Stage,
-}
-
-impl Environment {
-    /// The base URL of the environment, `/ext` included.
-    #[must_use]
-    pub fn base_url(self) -> &'static str {
-        match self {
-            Self::Production => "https://openbanking.mono.bank/ext",
-            Self::Stage => "https://openbanking-ext.mono.st4g3.com/ext",
-        }
-    }
-}
 
 /// A client for monobank's Open Banking API: account-access consents, account
 /// information and payment initiation, for a licensed third party (TPP).
@@ -192,35 +159,12 @@ impl Client {
         self.call.psu_ip_address
     }
 
-    /// Sends `request` with its `X-Request-ID` and decodes the answer.
-    pub(crate) async fn send<T: DeserializeOwned>(
-        &self,
-        request: ApiRequest,
-    ) -> Result<ApiResponse<T>> {
-        let id = match &self.call.request_id {
-            Some(id) if id.is_uuid() => id.clone(),
-            Some(_) => {
-                return Err(InvalidRequest::new("the X-Request-ID must be a UUID").into());
-            }
-            None => RequestId::random()?,
-        };
-        // In the request's own headers, not in an authorizer: a repeat of the call
-        // carries the same id.
-        let request = request.try_header(REQUEST_ID, id.as_str())?;
-        self.inner.transport.execute(request, &NoAuth).await
+    /// Runs a call of [`calls`] with its `X-Request-ID`: the pinned one, or a new one,
+    /// the same for the repeats of the call.
+    pub(crate) async fn send<T>(&self, call: Call<T>) -> Result<T> {
+        let header = RequestIdHeader::for_call(self.call.request_id.as_ref())?;
+        self.inner.transport.execute_call(call, &header).await
     }
-}
-
-/// The request id header.
-const REQUEST_ID: &str = "X-Request-ID";
-
-/// A response header as text, if it is there and is text.
-pub(crate) fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty())
-        .map(str::to_owned)
 }
 
 /// Changes the defaults of a [`Client`]; made by [`Client::builder`].
@@ -338,6 +282,197 @@ impl ClientBuilder {
                 fingerprint,
             }),
             call: CallHeaders::default(),
+        })
+    }
+}
+
+impl Client {
+    /// The accounts `consent` covers.
+    ///
+    /// `GET /v2/accounts`, with `Consent-ID`.
+    /// [Official docs](https://ob.mono.bank/#tag/Informaciya-pro-rahunki/paths/~1v2~1accounts/get).
+    ///
+    /// [`AccountDetails::resource_id`] is what [`balances`](Self::balances) and
+    /// [`transactions`](Self::transactions) take. Repeated after a temporary failure.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400, 401 (the certificate, or a consent
+    ///   that is not valid), 500.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is empty;
+    ///   nothing sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank_openbanking::account::{BookingStatus, TransactionsQuery};
+    /// use monobank_openbanking::{Client, ConsentId};
+    ///
+    /// # async fn run(client: Client) -> monobank_openbanking::Result<()> {
+    /// let consent = ConsentId::new("2409105jHHToBoHe3Lqw");
+    /// for account in client.accounts(&consent).await? {
+    ///     let balances = client.balances(&consent, &account.resource_id).await?;
+    ///     let page = client
+    ///         .transactions(&consent, &account.resource_id, &TransactionsQuery::new(BookingStatus::Booked))
+    ///         .await?;
+    ///     println!("{} balances, {} rows", balances.balances.len(), page.rows().count());
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/v2/accounts")]
+    #[doc(alias = "getAccountList")]
+    pub async fn accounts(&self, consent: &ConsentId) -> Result<Vec<AccountDetails>> {
+        self.send(calls::accounts(consent, self.psu_ip_address())?)
+            .await
+    }
+
+    /// The accounts `consent` covers, each with its balances (`withBalance=true`): one
+    /// call instead of one more per account.
+    ///
+    /// `GET /v2/accounts?withBalance=true`, with `Consent-ID`.
+    /// [Official docs](https://ob.mono.bank/#tag/Informaciya-pro-rahunki/paths/~1v2~1accounts/get).
+    ///
+    /// The spec does not say how this goes with the consent's rights: an account may
+    /// come without balances. Repeated after a temporary failure.
+    ///
+    /// # Errors
+    ///
+    /// As [`accounts`](Self::accounts).
+    #[doc(alias = "/v2/accounts")]
+    #[doc(alias = "withBalance")]
+    pub async fn accounts_with_balances(&self, consent: &ConsentId) -> Result<Vec<AccountDetails>> {
+        self.send(calls::accounts_with_balances(consent, self.psu_ip_address())?)
+            .await
+    }
+
+    /// The balances of one account.
+    ///
+    /// `GET /v2/accounts/{accountId}/balances`, with `Consent-ID`.
+    /// [Official docs](https://ob.mono.bank/#tag/Informaciya-pro-rahunki/paths/~1v2~1accounts~1{accountId}~1balances/get).
+    ///
+    /// The consent must grant [`AccessRight::Balances`](crate::consent::AccessRight)
+    /// on the account. Repeated after a temporary failure.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` or
+    ///   `account` is empty; nothing sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/v2/accounts/{accountId}/balances")]
+    #[doc(alias = "getBalances")]
+    pub async fn balances(&self, consent: &ConsentId, account: &AccountId) -> Result<Balances> {
+        self.send(calls::balances(consent, account, self.psu_ip_address())?)
+            .await
+    }
+
+    /// One page of an account's statement.
+    ///
+    /// `GET /v2/accounts/{accountId}/transactions`, with `Consent-ID`, `bookingStatus`
+    /// and optionally `dateFrom`, `dateTo`, `pageId`.
+    /// [Official docs](https://ob.mono.bank/#tag/Informaciya-pro-rahunki/paths/~1v2~1accounts~1{accountId}~1transactions/get).
+    ///
+    /// The consent must grant [`AccessRight::Transactions`](crate::consent::AccessRight)
+    /// on the account. For the next page, ask again with
+    /// [`TransactionsQuery::page`] and [`TransactionsPage::next_page`], or let
+    /// [`transactions_stream`](Self::transactions_stream) do it. Repeated after a
+    /// temporary failure.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`](crate::Error::Api): the spec lists no error answers for this
+    ///   call; expect those of the others (400, 401, 500).
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` or
+    ///   `account` is empty; nothing sent.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[doc(alias = "/v2/accounts/{accountId}/transactions")]
+    #[doc(alias = "getTransactionList")]
+    pub async fn transactions(
+        &self,
+        consent: &ConsentId,
+        account: &AccountId,
+        query: &TransactionsQuery,
+    ) -> Result<TransactionsPage> {
+        self.send(calls::transactions(consent, account, query, self.psu_ip_address())?)
+            .await
+    }
+
+    /// Every row of an account's statement, page after page from `query`'s page (or
+    /// the first), as a stream: booked rows, then pending ones, of each page.
+    ///
+    /// Calls `GET /v2/accounts/{accountId}/transactions`, with `Consent-ID`.
+    /// [Official docs](https://ob.mono.bank/#tag/Informaciya-pro-rahunki/paths/~1v2~1accounts~1{accountId}~1transactions/get).
+    ///
+    /// Each page is one [`transactions`](Self::transactions) call, made when the
+    /// stream needs it; dropping the stream stops. An error ends the stream after the
+    /// rows before it. A page whose next cursor was already read (the bank looping)
+    /// ends it, after that page's rows, with [`Error::Decode`](crate::Error::Decode)
+    /// instead of looping. Each page gets its own `X-Request-ID`: one pinned with
+    /// [`with_request_id`](Self::with_request_id) is not used here, as it would name
+    /// several requests.
+    ///
+    /// # Errors
+    ///
+    /// An error is the stream's last item; the rows before it are correct.
+    ///
+    /// - [`Error::Decode`](crate::Error::Decode): the bank gave a next-page cursor that
+    ///   was already followed.
+    /// - The errors of [`transactions`](Self::transactions), from any of its calls.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use futures_util::TryStreamExt;
+    /// use monobank_openbanking::account::{BookingStatus, TransactionsQuery};
+    /// use monobank_openbanking::{AccountId, Client, ConsentId};
+    ///
+    /// # async fn run(client: Client) -> monobank_openbanking::Result<()> {
+    /// let rows: Vec<_> = client
+    ///     .transactions_stream(
+    ///         ConsentId::new("2409105jHHToBoHe3Lqw"),
+    ///         AccountId::new("hH1eKFyoPmfLkhAuMB0ynA"),
+    ///         TransactionsQuery::new(BookingStatus::Booked),
+    ///     )
+    ///     .try_collect()
+    ///     .await?;
+    /// println!("{} rows", rows.len());
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/v2/accounts/{accountId}/transactions")]
+    pub fn transactions_stream(
+        &self,
+        consent: ConsentId,
+        account: AccountId,
+        query: TransactionsQuery,
+    ) -> impl Stream<Item = Result<Transaction>> + Send + 'static {
+        // Each page gets its own `X-Request-ID`: a pinned one would name several requests.
+        let client = self.without_request_id();
+        let pager = TransactionsPager::new(consent, account, query, self.psu_ip_address());
+        let state = (client, pager, VecDeque::<Transaction>::new());
+        futures_util::stream::unfold(state, |(client, mut pager, mut rows)| async move {
+            loop {
+                if let Some(row) = rows.pop_front() {
+                    return Some((Ok(row), (client, pager, rows)));
+                }
+                let call = match pager.next_call()? {
+                    Ok(call) => call,
+                    Err(e) => return Some((Err(e), (client, pager, rows))),
+                };
+                match client.send(call).await {
+                    Ok(page) => rows.extend(pager.take(page)),
+                    // The pager has nothing left to ask once a call failed.
+                    Err(e) => return Some((Err(e), (client, pager, rows))),
+                }
+            }
         })
     }
 }

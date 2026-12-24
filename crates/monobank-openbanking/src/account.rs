@@ -7,21 +7,25 @@
 //! `IntervalLimiter::per_key(..)` paces each consent's `frequencyPerDay` on its own.
 //!
 //! When the customer is in front of your app, say so with
-//! [`Client::with_psu_ip_address`]; for a refresh in the background, do not.
+//! [`Client::with_psu_ip_address`]; for a refresh in the background, do not. The pure
+//! forms ([`calls::accounts`](crate::calls::accounts) and the others) take the
+//! customer's address as an argument instead, and [`calls::TransactionsPager`] walks a
+//! statement page by page without I/O.
 
-use std::collections::{HashSet, VecDeque};
-use std::fmt;
+use alloc::collections::BTreeSet;
+use core::fmt;
+use core::net::IpAddr;
 
-use futures_util::Stream;
 use jiff::Timestamp;
 use jiff::civil::Date;
-use monobank_core::{ApiRequest, DecodeError, Error, Result};
+use monobank_core::{ApiRequest, Call, DecodeError, Error, Result};
 use monobank_core::{Method, StatusCode};
 use monobank_types::Mcc;
 use serde::{Deserialize, Serialize};
-use url::Url;
 
-use crate::Client;
+#[allow(unused_imports, reason = "only doc links use it")]
+use crate::LinkClient as Client;
+use crate::prelude::*;
 use crate::common::{
     AccountId, Amount, ConsentId, CurrencyCode, Href, Iban, Initial, PSU_IP_ADDRESS, PageId,
     Redacted, lenient_date, lenient_timestamp, psu_ip_header, redact_opt, require,
@@ -392,20 +396,12 @@ pub struct TransactionsPage {
 
 impl TransactionsPage {
     /// The cursor of the next page: the `pageId` of `_links.next`, or `None` on the
-    /// last page (also when the link cannot be read: that means stop, not retry).
+    /// last page. The link may be absolute or relative to the API's host; only its
+    /// query is read, as a form (`+` is a space, `%XX` a byte).
     #[must_use]
     pub fn next_page(&self) -> Option<PageId> {
         let next = self.transactions.as_ref()?.links.next.as_ref()?;
-        // The link may be relative to the API's host.
-        let url = Url::parse(&next.href)
-            .or_else(|_| {
-                Url::parse("https://openbanking.invalid/").and_then(|b| b.join(&next.href))
-            })
-            .ok()?;
-        let page = url
-            .query_pairs()
-            .find(|(name, _)| name == "pageId")
-            .map(|(_, value)| value.into_owned())?;
+        let page = query_value(&next.href, "pageId")?;
         (!page.is_empty()).then(|| PageId::new(page))
     }
 
@@ -428,260 +424,297 @@ pub(crate) struct AccountsBody {
     accounts: Vec<AccountDetails>,
 }
 
-impl Client {
+/// The value of the first `name` in the query of `href` (after `?`, before `#`), read
+/// as `application/x-www-form-urlencoded`: names and values decoded, `+` as a space,
+/// `%XX` as a byte, a `%` without two hex digits kept, bytes that are not UTF-8 as
+/// U+FFFD. Without a URL parser, so that it builds for every chip.
+pub(crate) fn query_value(href: &str, name: &str) -> Option<String> {
+    // As the URL standard reads a URL: spaces and controls cut at both ends, tabs and
+    // newlines dropped anywhere.
+    let href: String = href
+        .trim_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let before_fragment = href.split('#').next().unwrap_or_default();
+    let (_, query) = before_fragment.split_once('?')?;
+    query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| pair.split_once('=').unwrap_or((pair, "")))
+        .find(|(key, _)| form_decode(key) == name)
+        .map(|(_, value)| form_decode(value))
+}
+
+/// One name or value of a form: `+` is a space, `%XX` a byte (a `%` without two hex
+/// digits stays), then UTF-8 with U+FFFD for bytes that are not.
+fn form_decode(text: &str) -> String {
+    fn hex(byte: u8) -> Option<u8> {
+        char::from(byte).to_digit(16).and_then(|d| u8::try_from(d).ok())
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&byte) = bytes.get(i) {
+        let escaped = (byte == b'%')
+            .then(|| Some((hex(*bytes.get(i + 1)?)? << 4) | hex(*bytes.get(i + 2)?)?))
+            .flatten();
+        match (byte, escaped) {
+            (_, Some(decoded)) => {
+                out.push(decoded);
+                i += 3;
+            }
+            (b'+', None) => {
+                out.push(b' ');
+                i += 1;
+            }
+            (other, None) => {
+                out.push(other);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The pure forms of the account calls, gathered in [`calls`](crate::calls). Written by
+/// hand: they take the customer's address, which the clients pin on a view
+/// ([`Client::with_psu_ip_address`]).
+pub(crate) mod account_calls {
+    use super::*;
+
     /// The accounts `consent` covers.
     ///
-    /// `GET /v2/accounts`, with `Consent-ID`.
+    /// `GET /v2/accounts`, with `Consent-ID`, and `PSU-IP-Address` when
+    /// `psu_ip_address` is given (the customer is in front of your app).
     /// [Official docs](https://ob.mono.bank/#tag/Informaciya-pro-rahunki/paths/~1v2~1accounts/get).
     ///
-    /// [`AccountDetails::resource_id`] is what [`balances`](Self::balances) and
-    /// [`transactions`](Self::transactions) take. Repeated after a temporary failure.
+    /// The pure form of [`Client::accounts`]: it builds the request and the step that
+    /// reads its answer and sends nothing. Repeat it after a temporary failure (it
+    /// only reads).
     ///
     /// # Errors
     ///
-    /// - [`Error::Api`](crate::Error::Api): 400, 401 (the certificate, or a consent
-    ///   that is not valid), 500.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is empty;
-    ///   nothing sent.
-    /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
-    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use monobank_openbanking::account::{BookingStatus, TransactionsQuery};
-    /// use monobank_openbanking::{Client, ConsentId};
-    ///
-    /// # async fn run(client: Client) -> monobank_openbanking::Result<()> {
-    /// let consent = ConsentId::new("2409105jHHToBoHe3Lqw");
-    /// for account in client.accounts(&consent).await? {
-    ///     let balances = client.balances(&consent, &account.resource_id).await?;
-    ///     let page = client
-    ///         .transactions(&consent, &account.resource_id, &TransactionsQuery::new(BookingStatus::Booked))
-    ///         .await?;
-    ///     println!("{} balances, {} rows", balances.balances.len(), page.rows().count());
-    /// }
-    /// # Ok(())
-    /// # }
-    /// ```
+    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` is empty, or
+    /// `psu_ip_address` is IPv6; the errors of the answer come from
+    /// [`Call::finish`](monobank_core::Call::finish).
     #[doc(alias = "/v2/accounts")]
     #[doc(alias = "getAccountList")]
-    pub async fn accounts(&self, consent: &ConsentId) -> Result<Vec<AccountDetails>> {
-        self.account_list(consent, false).await
+    pub fn accounts(
+        consent: &ConsentId,
+        psu_ip_address: Option<IpAddr>,
+    ) -> Result<Call<Vec<AccountDetails>>> {
+        account_list(consent, false, psu_ip_address)
     }
 
-    /// The accounts `consent` covers, each with its balances (`withBalance=true`): one
-    /// call instead of one more per account.
+    /// The accounts `consent` covers, each with its balances (`withBalance=true`).
     ///
-    /// `GET /v2/accounts?withBalance=true`, with `Consent-ID`.
+    /// `GET /v2/accounts?withBalance=true`, with `Consent-ID` (and `PSU-IP-Address`
+    /// when given).
     /// [Official docs](https://ob.mono.bank/#tag/Informaciya-pro-rahunki/paths/~1v2~1accounts/get).
     ///
-    /// The spec does not say how this goes with the consent's rights: an account may
-    /// come without balances. Repeated after a temporary failure.
+    /// The pure form of [`Client::accounts_with_balances`].
     ///
     /// # Errors
     ///
-    /// As [`accounts`](Self::accounts).
+    /// As [`accounts`].
     #[doc(alias = "/v2/accounts")]
     #[doc(alias = "withBalance")]
-    pub async fn accounts_with_balances(&self, consent: &ConsentId) -> Result<Vec<AccountDetails>> {
-        self.account_list(consent, true).await
-    }
-
-    async fn account_list(
-        &self,
+    pub fn accounts_with_balances(
         consent: &ConsentId,
-        with_balance: bool,
-    ) -> Result<Vec<AccountDetails>> {
-        let call =
-            ApiRequest::get(ACCOUNTS).query_opt("withBalance", with_balance.then_some("true"));
-        let call = self.account_call(call, consent)?;
-        Ok(self.send::<AccountsBody>(call).await?.body.accounts)
+        psu_ip_address: Option<IpAddr>,
+    ) -> Result<Call<Vec<AccountDetails>>> {
+        account_list(consent, true, psu_ip_address)
     }
 
     /// The balances of one account.
     ///
-    /// `GET /v2/accounts/{accountId}/balances`, with `Consent-ID`.
+    /// `GET /v2/accounts/{accountId}/balances`, with `Consent-ID` (and
+    /// `PSU-IP-Address` when given).
     /// [Official docs](https://ob.mono.bank/#tag/Informaciya-pro-rahunki/paths/~1v2~1accounts~1{accountId}~1balances/get).
     ///
-    /// The consent must grant [`AccessRight::Balances`](crate::consent::AccessRight)
-    /// on the account. Repeated after a temporary failure.
+    /// The pure form of [`Client::balances`].
     ///
     /// # Errors
     ///
-    /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` or
-    ///   `account` is empty; nothing sent.
-    /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
-    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    /// [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` or
+    /// `account` is empty, or `psu_ip_address` is IPv6.
     #[doc(alias = "/v2/accounts/{accountId}/balances")]
     #[doc(alias = "getBalances")]
-    pub async fn balances(&self, consent: &ConsentId, account: &AccountId) -> Result<Balances> {
-        let call = ApiRequest::get(BALANCES).param("accountId", account.as_str());
-        let call = self.account_call(call, consent)?;
-        Ok(self.send(call).await?.body)
+    pub fn balances(
+        consent: &ConsentId,
+        account: &AccountId,
+        psu_ip_address: Option<IpAddr>,
+    ) -> Result<Call<Balances>> {
+        let request = ApiRequest::get(BALANCES).param("accountId", account.as_str());
+        Ok(Call::json(account_request(request, consent, psu_ip_address)?))
     }
 
     /// One page of an account's statement.
     ///
-    /// `GET /v2/accounts/{accountId}/transactions`, with `Consent-ID`, `bookingStatus`
-    /// and optionally `dateFrom`, `dateTo`, `pageId`.
+    /// `GET /v2/accounts/{accountId}/transactions`, with `Consent-ID`,
+    /// `bookingStatus` and optionally `dateFrom`, `dateTo`, `pageId` (and
+    /// `PSU-IP-Address` when given).
     /// [Official docs](https://ob.mono.bank/#tag/Informaciya-pro-rahunki/paths/~1v2~1accounts~1{accountId}~1transactions/get).
     ///
-    /// The consent must grant [`AccessRight::Transactions`](crate::consent::AccessRight)
-    /// on the account. For the next page, ask again with
-    /// [`TransactionsQuery::page`] and [`TransactionsPage::next_page`], or let
-    /// [`transactions_stream`](Self::transactions_stream) do it. Repeated after a
-    /// temporary failure.
+    /// The pure form of [`Client::transactions`]; [`TransactionsPager`] walks the
+    /// pages.
     ///
     /// # Errors
     ///
-    /// - [`Error::Api`](crate::Error::Api): the spec lists no error answers for this
-    ///   call; expect those of the others (400, 401, 500).
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `consent` or
-    ///   `account` is empty; nothing sent.
-    /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
-    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    /// As [`balances`].
     #[doc(alias = "/v2/accounts/{accountId}/transactions")]
     #[doc(alias = "getTransactionList")]
-    pub async fn transactions(
-        &self,
+    pub fn transactions(
         consent: &ConsentId,
         account: &AccountId,
         query: &TransactionsQuery,
-    ) -> Result<TransactionsPage> {
-        let call = query.apply(ApiRequest::get(TRANSACTIONS).param("accountId", account.as_str()));
-        let call = self.account_call(call, consent)?;
-        Ok(self.send(call).await?.body)
+        psu_ip_address: Option<IpAddr>,
+    ) -> Result<Call<TransactionsPage>> {
+        let request = query.apply(ApiRequest::get(TRANSACTIONS).param("accountId", account.as_str()));
+        Ok(Call::json(account_request(request, consent, psu_ip_address)?))
     }
 
-    /// Every row of an account's statement, page after page from `query`'s page (or
-    /// the first), as a stream: booked rows, then pending ones, of each page.
-    ///
-    /// Calls `GET /v2/accounts/{accountId}/transactions`, with `Consent-ID`.
-    /// [Official docs](https://ob.mono.bank/#tag/Informaciya-pro-rahunki/paths/~1v2~1accounts~1{accountId}~1transactions/get).
-    ///
-    /// Each page is one [`transactions`](Self::transactions) call, made when the
-    /// stream needs it; dropping the stream stops. An error ends the stream after the
-    /// rows before it. A page whose next cursor was already read (the bank looping)
-    /// ends it, after that page's rows, with [`Error::Decode`](crate::Error::Decode)
-    /// instead of looping. Each page gets its own `X-Request-ID`: one pinned with
-    /// [`with_request_id`](Self::with_request_id) is not used here, as it would name
-    /// several requests.
-    ///
-    /// # Errors
-    ///
-    /// An error is the stream's last item; the rows before it are correct.
-    ///
-    /// - [`Error::Decode`](crate::Error::Decode): the bank gave a next-page cursor that
-    ///   was already followed.
-    /// - The errors of [`transactions`](Self::transactions), from any of its calls.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use futures_util::TryStreamExt;
-    /// use monobank_openbanking::account::{BookingStatus, TransactionsQuery};
-    /// use monobank_openbanking::{AccountId, Client, ConsentId};
-    ///
-    /// # async fn run(client: Client) -> monobank_openbanking::Result<()> {
-    /// let rows: Vec<_> = client
-    ///     .transactions_stream(
-    ///         ConsentId::new("2409105jHHToBoHe3Lqw"),
-    ///         AccountId::new("hH1eKFyoPmfLkhAuMB0ynA"),
-    ///         TransactionsQuery::new(BookingStatus::Booked),
-    ///     )
-    ///     .try_collect()
-    ///     .await?;
-    /// println!("{} rows", rows.len());
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[doc(alias = "/v2/accounts/{accountId}/transactions")]
-    pub fn transactions_stream(
-        &self,
-        consent: ConsentId,
-        account: AccountId,
-        query: TransactionsQuery,
-    ) -> impl Stream<Item = Result<Transaction>> + Send + 'static {
-        let seen = query.page.iter().cloned().collect();
-        let pager = Pager {
-            client: self.without_request_id(),
-            consent,
-            account,
-            query: Some(query),
-            rows: VecDeque::new(),
-            seen,
-            looped: false,
-        };
-        futures_util::stream::unfold(pager, |mut pager| async move {
-            loop {
-                if let Some(row) = pager.rows.pop_front() {
-                    return Some((Ok(row), pager));
-                }
-                if pager.looped {
-                    pager.looped = false;
-                    return Some((Err(looped()), pager));
-                }
-                let query = pager.query.take()?;
-                if let Err(e) = pager.fetch(&query).await {
-                    return Some((Err(e), pager));
-                }
-            }
-        })
+    fn account_list(
+        consent: &ConsentId,
+        with_balance: bool,
+        psu_ip_address: Option<IpAddr>,
+    ) -> Result<Call<Vec<AccountDetails>>> {
+        let request =
+            ApiRequest::get(ACCOUNTS).query_opt("withBalance", with_balance.then_some("true"));
+        let request = account_request(request, consent, psu_ip_address)?;
+        Ok(Call::<AccountsBody>::json(request).map(|body| body.accounts))
     }
 
-    /// Adds `Consent-ID`, the customer's address if pinned, and the limiter key.
-    fn account_call(&self, call: ApiRequest, consent: &ConsentId) -> Result<ApiRequest> {
+    /// Adds `Consent-ID`, the customer's address if given, and the limiter key.
+    fn account_request(
+        request: ApiRequest,
+        consent: &ConsentId,
+        psu_ip_address: Option<IpAddr>,
+    ) -> Result<ApiRequest> {
         require(consent.as_str(), "the consent id is empty")?;
-        let call = call
+        let request = request
             .try_header(CONSENT_ID, consent.as_str())?
             .limiter_key(consent.as_str());
-        match self.psu_ip_address() {
-            Some(ip) => call.try_header(PSU_IP_ADDRESS, &psu_ip_header(ip)?),
-            None => Ok(call),
+        match psu_ip_address {
+            Some(ip) => request.try_header(PSU_IP_ADDRESS, &psu_ip_header(ip)?),
+            None => Ok(request),
         }
     }
 }
 
-/// The state of [`Client::transactions_stream`].
-struct Pager {
-    client: Client,
+/// An account's statement walked page by page, without I/O: the state of
+/// `transactions_stream` of the clients, for a front-end of your own (a device).
+///
+/// Ask [`next_call`](Self::next_call) for the next page's call, run it, and hand its
+/// answer to [`take`](Self::take), which gives the page's rows, booked then pending,
+/// and remembers the next cursor. The walk ends when `next_call` gives `None`. A next
+/// cursor that was already followed (the bank looping) ends it with one
+/// [`Error::Decode`] from `next_call`, after that page's rows. If a call fails, stop:
+/// the pager has nothing to repeat.
+///
+/// ```
+/// use monobank_openbanking::account::{BookingStatus, TransactionsQuery};
+/// use monobank_openbanking::calls::TransactionsPager;
+/// use monobank_openbanking::{AccountId, ConsentId};
+///
+/// # fn run() -> monobank_openbanking::Result<()> {
+/// let mut pager = TransactionsPager::new(
+///     ConsentId::new("2409105jHHToBoHe3Lqw"),
+///     AccountId::new("hH1eKFyoPmfLkhAuMB0ynA"),
+///     TransactionsQuery::new(BookingStatus::Booked),
+///     None,
+/// );
+/// while let Some(call) = pager.next_call() {
+///     let call = call?;
+///     // Send `call.request()` (with an `X-Request-ID`), then:
+///     # let page = serde_json::from_str(r#"{"account":{}}"#).unwrap();
+///     for row in pager.take(page) {
+///         println!("{:?}", row.transaction_amount);
+///     }
+/// }
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug)]
+pub struct TransactionsPager {
     consent: ConsentId,
     account: AccountId,
-    /// The next page to fetch; `None` when there is none (or after an error).
+    psu_ip_address: Option<IpAddr>,
+    /// The next page to ask for; `None` when there is none.
     query: Option<TransactionsQuery>,
-    rows: VecDeque<Transaction>,
-    /// The cursors already followed (the starting one too): a bank that sends one again
-    /// would loop forever.
-    seen: HashSet<PageId>,
-    /// The last page's next cursor was already followed: once its rows are out, the
-    /// stream ends with [`looped`].
+    /// The query of the call `next_call` gave last, until its page is taken.
+    pending: Option<TransactionsQuery>,
+    /// The cursors already followed (the starting one too).
+    seen: BTreeSet<PageId>,
+    /// The last page's next cursor was already followed.
     looped: bool,
 }
 
-impl Pager {
-    async fn fetch(&mut self, query: &TransactionsQuery) -> Result<()> {
-        let page = self
-            .client
-            .transactions(&self.consent, &self.account, query)
-            .await?;
-        if let Some(next) = page.next_page() {
+impl TransactionsPager {
+    /// A walk of `account`'s statement under `consent`, from `query`'s page (or the
+    /// first); `psu_ip_address` as for [`calls::transactions`](crate::calls::transactions).
+    #[must_use]
+    pub fn new(
+        consent: ConsentId,
+        account: AccountId,
+        query: TransactionsQuery,
+        psu_ip_address: Option<IpAddr>,
+    ) -> Self {
+        let seen = query.page.iter().cloned().collect();
+        Self {
+            consent,
+            account,
+            psu_ip_address,
+            query: Some(query),
+            pending: None,
+            seen,
+            looped: false,
+        }
+    }
+
+    /// The call of the next page, `None` when the walk is over.
+    ///
+    /// # Errors
+    ///
+    /// Once, then `None`: [`Error::InvalidRequest`] if the call cannot be made (an
+    /// empty consent or account id, an IPv6 address); [`Error::Decode`] if the last
+    /// page's next cursor was already followed.
+    pub fn next_call(&mut self) -> Option<Result<Call<TransactionsPage>>> {
+        if self.looped {
+            self.looped = false;
+            return Some(Err(looped()));
+        }
+        let query = self.query.take()?;
+        let call = account_calls::transactions(
+            &self.consent,
+            &self.account,
+            &query,
+            self.psu_ip_address,
+        );
+        if call.is_ok() {
+            self.pending = Some(query);
+        }
+        Some(call)
+    }
+
+    /// The rows of `page`, the answer to the last call, booked then pending; its next
+    /// cursor is the next call's.
+    pub fn take(&mut self, page: TransactionsPage) -> Vec<Transaction> {
+        if let Some(query) = self.pending.take()
+            && let Some(next) = page.next_page()
+        {
             if self.seen.insert(next.clone()) {
-                self.query = Some(query.clone().page(next));
+                self.query = Some(query.page(next));
             } else {
                 self.looped = true;
             }
         }
-        self.rows.extend(page.into_rows());
-        Ok(())
+        page.into_rows().collect()
     }
 }
 
-/// The bank sent a next-page cursor that was already followed: an answer the stream
+/// The bank sent a next-page cursor that was already followed: an answer the walk
 /// cannot use, so a decode error (no body is kept: it holds personal data).
 fn looped() -> Error {
     use serde::de::Error as _;
@@ -722,6 +755,193 @@ mod tests {
             r#"{"account":{},"transactions":{"_links":{"next":{"href":"/x"}}}}"#,
         ] {
             assert_eq!(page(last).next_page(), None, "{last}");
+        }
+    }
+
+    /// A page with one booked row (`row` as its `transactionId`) and the next cursor.
+    fn page_with(row: &str, next: Option<&str>) -> TransactionsPage {
+        let links = next.map_or(String::new(), |next| {
+            format!(r#","_links":{{"next":{{"href":"/v2/accounts/a/transactions?pageId={next}"}}}}"#)
+        });
+        page(&format!(
+            r#"{{"account":{{}},"transactions":{{"booked":[{{"transactionId":"{row}","transactionAmount":{{"amount":"1.00","currency":"UAH"}}}}]{links}}}}}"#
+        ))
+    }
+
+    fn pager(start: Option<&str>) -> TransactionsPager {
+        let mut query = TransactionsQuery::new(BookingStatus::Booked);
+        if let Some(start) = start {
+            query = query.page(PageId::new(start));
+        }
+        TransactionsPager::new(ConsentId::new("c1"), AccountId::new("a"), query, None)
+    }
+
+    /// The path and query of the pager's next call, `None` at the end.
+    fn next_path(pager: &mut TransactionsPager) -> Option<String> {
+        let call = pager.next_call()?.unwrap();
+        Some(call.request().path_and_query().unwrap())
+    }
+
+    fn row_ids(rows: &[Transaction]) -> Vec<String> {
+        rows.iter()
+            .map(|row| row.transaction_id.as_ref().unwrap().as_str().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_pager_follows_the_cursors_to_the_last_page() {
+        let mut pager = pager(None);
+        assert_eq!(
+            next_path(&mut pager).as_deref(),
+            Some("/v2/accounts/a/transactions?bookingStatus=booked")
+        );
+        // Nothing more to ask until the page is in.
+        assert!(pager.next_call().is_none());
+        assert_eq!(row_ids(&pager.take(page_with("r1", Some("p2")))), ["r1"]);
+        assert_eq!(
+            next_path(&mut pager).as_deref(),
+            Some("/v2/accounts/a/transactions?bookingStatus=booked&pageId=p2")
+        );
+        assert_eq!(row_ids(&pager.take(page_with("r2", None))), ["r2"]);
+        assert!(pager.next_call().is_none());
+        assert!(pager.next_call().is_none());
+    }
+
+    #[test]
+    fn the_pager_calls_carry_the_consent_and_the_customer() {
+        let ip = IpAddr::from([203, 0, 113, 7]);
+        let query = TransactionsQuery::new(BookingStatus::Booked);
+        let mut pager = TransactionsPager::new(ConsentId::new("c1"), AccountId::new("a"), query, Some(ip));
+        let call = pager.next_call().unwrap().unwrap();
+        let headers = call.request().headers();
+        assert_eq!(headers.get_str("consent-id"), Some("c1"));
+        assert_eq!(headers.get_str("psu-ip-address"), Some("203.0.113.7"));
+    }
+
+    #[test]
+    fn a_cursor_already_followed_ends_the_walk_after_its_rows() {
+        let mut pager = pager(None);
+        next_path(&mut pager);
+        assert_eq!(row_ids(&pager.take(page_with("r1", Some("p2")))), ["r1"]);
+        next_path(&mut pager);
+        // The bank sends p2 again: the rows come, then one error, then the end.
+        assert_eq!(row_ids(&pager.take(page_with("r2", Some("p2")))), ["r2"]);
+        let error = pager.next_call().unwrap().unwrap_err();
+        assert!(matches!(error, Error::Decode(_)), "{error:?}");
+        assert!(pager.next_call().is_none());
+    }
+
+    #[test]
+    fn the_starting_cursor_counts_as_followed() {
+        let mut pager = pager(Some("p1"));
+        assert_eq!(
+            next_path(&mut pager).as_deref(),
+            Some("/v2/accounts/a/transactions?bookingStatus=booked&pageId=p1")
+        );
+        assert_eq!(row_ids(&pager.take(page_with("r1", Some("p1")))), ["r1"]);
+        assert!(matches!(pager.next_call(), Some(Err(Error::Decode(_)))));
+        assert!(pager.next_call().is_none());
+    }
+
+    #[test]
+    fn a_call_that_cannot_be_made_is_the_one_error() {
+        let query = TransactionsQuery::new(BookingStatus::Booked);
+        let mut pager = TransactionsPager::new(ConsentId::new(""), AccountId::new("a"), query, None);
+        assert!(matches!(pager.next_call(), Some(Err(Error::InvalidRequest(_)))));
+        assert!(pager.next_call().is_none());
+        let ipv6 = TransactionsQuery::new(BookingStatus::Booked);
+        let mut pager = TransactionsPager::new(
+            ConsentId::new("c1"),
+            AccountId::new("a"),
+            ipv6,
+            Some(IpAddr::from([0u16, 0, 0, 0, 0, 0, 0, 1])),
+        );
+        assert!(matches!(pager.next_call(), Some(Err(Error::InvalidRequest(_)))));
+        assert!(pager.next_call().is_none());
+    }
+
+    #[test]
+    fn a_page_taken_without_a_call_moves_nothing() {
+        let mut pager = pager(None);
+        // Rows of a page nobody asked for are given back, its cursor is not followed.
+        assert_eq!(row_ids(&pager.take(page_with("r0", Some("p9")))), ["r0"]);
+        assert_eq!(
+            next_path(&mut pager).as_deref(),
+            Some("/v2/accounts/a/transactions?bookingStatus=booked")
+        );
+    }
+
+    /// The query is read as a form, by the rules of the URL standard's
+    /// `application/x-www-form-urlencoded` parser.
+    #[test]
+    fn query_value_reads_the_query_as_a_form() {
+        for (href, want) in [
+            ("https://ob.example/x?pageId=abc", Some("abc")),
+            ("/x?a=1&pageId=Fo-TMxv%2B1&b=2", Some("Fo-TMxv+1")),
+            ("/x?pageId=a+b", Some("a b")),
+            ("/x?pageId=%zz", Some("%zz")),
+            ("/x?pageId=%4", Some("%4")),
+            ("/x?pageId=100%", Some("100%")),
+            ("/x?pageId=%D0%B0", Some("а")),
+            ("/x?pageId=%FF", Some("\u{FFFD}")),
+            ("/x?pageId=a=b", Some("a=b")),
+            ("/x?pageId", Some("")),
+            ("/x?pageId=", Some("")),
+            ("/x?pageId=a#pageId=b", Some("a")),
+            ("/x#?pageId=a", None),
+            ("/x?pageId=first&pageId=second", Some("first")),
+            ("/x?page%49d=encoded-name", Some("encoded-name")),
+            ("/x?page+Id=no", None),
+            ("/x?&&pageId=after-empty", Some("after-empty")),
+            ("/x?pageid=case", None),
+            ("/x", None),
+            ("", None),
+            ("?pageId=bare", Some("bare")),
+            // The URL standard drops tabs and newlines anywhere, and spaces and controls
+            // at both ends, before it reads a URL.
+            ("/x?pageId=a\tb\nc\r", Some("abc")),
+            ("/x?pageId=ab  ", Some("ab")),
+            ("  /x?pageId=ab", Some("ab")),
+            ("/x?pageId=a b", Some("a b")),
+        ] {
+            assert_eq!(query_value(href, "pageId").as_deref(), want, "{href}");
+        }
+    }
+
+    /// The same values as the `url` crate's `query_pairs` on links the bank could
+    /// send: an independent reader of the same standard.
+    #[cfg(feature = "std")]
+    #[test]
+    fn query_value_agrees_with_the_url_parser() {
+        let base = url::Url::parse("https://openbanking.invalid/").unwrap();
+        for query in [
+            "pageId=abc",
+            "bookingStatus=booked&pageId=Fo-TMxv%2B1",
+            "pageId=a+b%20c",
+            "pageId=%zz%4%",
+            "pageId=%D0%B0%D0%B1",
+            "pageId=%FF%FE",
+            "x=1&&pageId=2&pageId=3",
+            "page%49d=4",
+            "pageId",
+            "pageId=",
+            "pageId=a=b=c",
+            "pageId=a;b",
+            "pageId=%2B%26%3D",
+            "pageId=a\tb\n",
+            "pageId=a b",
+            "pageId=\u{0456}%D1%97",
+            "pageId=%EF%BB%BFx",
+        ] {
+            for prefix in ["https://ob.example/ext/v2/accounts/a/transactions?", "/ext/x?", "x?"] {
+                let href = format!("{prefix}{query}#frag");
+                let parsed = url::Url::parse(&href).or_else(|_| base.join(&href)).unwrap();
+                let want = parsed
+                    .query_pairs()
+                    .find(|(name, _)| name == "pageId")
+                    .map(|(_, value)| value.into_owned());
+                assert_eq!(query_value(&href, "pageId"), want, "{href}");
+            }
         }
     }
 

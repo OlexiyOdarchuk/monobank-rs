@@ -374,6 +374,14 @@ impl fmt::Debug for Psu {
     }
 }
 
+/// A header of an answer as text, if it is there, is text and is not empty.
+pub(crate) fn header_text(headers: &monobank_core::Headers, name: &str) -> Option<String> {
+    headers
+        .get_str(name)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
 /// `PSU-IP-Address` as the spec types it (`format: ipv4`).
 pub(crate) fn psu_ip_header(ip_address: IpAddr) -> Result<String> {
     match ip_address {
