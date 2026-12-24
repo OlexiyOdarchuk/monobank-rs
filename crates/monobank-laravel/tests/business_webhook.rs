@@ -222,6 +222,57 @@ async fn a_body_that_breaks_off_is_408() {
     assert_eq!(runs.seen(), ["payment"]);
 }
 
+/// `builder` with a receiver of the app's own that reports to `seen`.
+fn with_reporting_receiver(
+    builder: ApplicationBuilder,
+    seen: &Arc<Mutex<Vec<(&'static str, u16)>>>,
+) -> ApplicationBuilder {
+    let seen = Arc::clone(seen);
+    builder.with_services(move |app| {
+        let seen = Arc::clone(&seen);
+        app.singleton(move |_: Container| {
+            let seen = Arc::clone(&seen);
+            let receiver =
+                Receiver::builder(Secret::from(SIGNING_SECRET), || Some(Secret::from(TOKEN)))
+                    .on_rejected(move |error| {
+                        seen.lock()
+                            .unwrap()
+                            .push((error.log_name(), error.status().as_u16()));
+                    })
+                    .build();
+            ready(receiver.map_err(laravel::Error::from))
+        });
+    })
+}
+
+/// What the route refuses while it reads the body goes through the receiver: a body
+/// that breaks off (408) and one that goes over the limit with no `Content-Length` to
+/// refuse it by (413) reach its `on_rejected` hook (#334).
+#[laravel::test]
+async fn refusals_while_the_body_is_read_reach_the_hook() {
+    let runs = Runs::new(0);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+
+    let app = with_reporting_receiver(configured(&runs), &seen).create();
+    app.boot().await.unwrap();
+    let broken = vec![
+        Ok(&BODY[..20]),
+        Err(std::io::Error::other("connection reset")),
+    ];
+    assert_eq!(stream(app, broken).await, 408);
+
+    let app = with_reporting_receiver(configured(&runs), &seen).create();
+    app.boot().await.unwrap();
+    let half: &'static str = Box::leak("x".repeat(600 * 1024).into_boxed_str());
+    assert_eq!(stream(app, vec![Ok(half), Ok(half)]).await, 413);
+
+    assert!(runs.seen().is_empty());
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [("IncompleteBody", 408), ("TooLarge", 413)]
+    );
+}
+
 #[laravel::test]
 async fn a_forged_or_unsigned_delivery_is_401() {
     let runs = Runs::new(0);

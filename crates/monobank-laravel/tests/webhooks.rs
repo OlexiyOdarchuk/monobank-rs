@@ -1217,34 +1217,114 @@ async fn an_installment_body_that_is_not_json_reaches_the_receiver() {
     assert_eq!(runs.count(), 0);
 }
 
-/// The other routes answer a body that breaks off 400, as their receivers' axum routers
-/// do: only corp-api's retries depend on the status.
+/// What the receivers' `on_rejected` hooks saw: the API, the variant and the status.
+type Seen = Arc<std::sync::Mutex<Vec<(&'static str, &'static str, u16)>>>;
+
+/// `builder` with receivers of the app's own, each reporting to `seen`: their keys come
+/// from `bank`.
+fn with_reporting_receivers(
+    builder: ApplicationBuilder,
+    bank: &MockServer,
+    seen: &Seen,
+) -> ApplicationBuilder {
+    use monobank::webhook::WebhookError;
+
+    fn hook(seen: &Seen, api: &'static str) -> impl Fn(&WebhookError) + Send + Sync + 'static {
+        let seen = Arc::clone(seen);
+        move |error: &WebhookError| {
+            seen.lock()
+                .unwrap()
+                .push((api, error.log_name(), error.status().as_u16()));
+        }
+    }
+
+    let uri = bank.uri();
+    let seen = Arc::clone(seen);
+    builder.with_services(move |app| {
+        let (personal, on_personal) = (uri.clone(), Arc::clone(&seen));
+        app.singleton(move |_: Container| {
+            let receiver = monobank::personal::PublicClient::builder()
+                .base_url(personal.clone())
+                .retry(RetryPolicy::none())
+                .build()
+                .and_then(|client| {
+                    monobank::personal::webhook::Receiver::builder()
+                        .key_client(client)
+                        .on_rejected(hook(&on_personal, "personal"))
+                        .build()
+                });
+            ready(receiver.map_err(laravel::Error::from))
+        });
+        let (acquiring, on_acquiring) = (uri.clone(), Arc::clone(&seen));
+        app.singleton(move |_: Container| {
+            let receiver = monobank::acquiring::Client::builder("acquiring-token")
+                .base_url(acquiring.clone())
+                .retry(RetryPolicy::none())
+                .build()
+                .and_then(|client| {
+                    monobank::acquiring::webhook::Receiver::builder(client)
+                        .on_rejected(hook(&on_acquiring, "acquiring"))
+                        .build()
+                });
+            ready(receiver.map_err(laravel::Error::from))
+        });
+        let on_installment = Arc::clone(&seen);
+        app.singleton(move |_: Container| {
+            let client = monobank::installment::Client::new(STORE_ID, STORE_SECRET);
+            let receiver = monobank::installment::webhook::Receiver::builder(client)
+                .on_rejected(hook(&on_installment, "installment"))
+                .build();
+            ready(receiver.map_err(laravel::Error::from))
+        });
+    })
+}
+
+/// A body that breaks off, or that goes over the limit while it is read (with no
+/// `Content-Length` to refuse it by), is refused through the route's receiver: 408 and
+/// 413, as its `into_router` answers, and its `on_rejected` hook sees both (#334).
+/// Laravel's own answer to the first would be 400.
 #[laravel::test]
-async fn a_body_that_breaks_off_on_the_other_routes_is_400() {
+async fn refusals_while_the_body_is_read_reach_the_receivers_hooks() {
     use laravel::axum::body::Body;
     use laravel::axum::http::Request;
     use tower::ServiceExt as _;
 
     let bank = bank().await;
+    let seen = Seen::default();
+    let half: &'static str = Box::leak("x".repeat(600 * 1024).into_boxed_str());
     for path in [
         personal_path(),
         acquiring_path(),
         INSTALLMENT_PATH.to_owned(),
     ] {
-        let runs = Runs::failing_first(0);
-        let app = app(&bank, &runs);
-        app.boot().await.unwrap();
-        let broken =
-            futures_util::stream::iter([Ok("{"), Err(std::io::Error::other("connection reset"))]);
-        let request = Request::post(path)
-            .header("sec-fetch-site", "cross-site")
-            .header("content-type", "application/json")
-            .body(Body::from_stream(broken))
-            .unwrap();
-        let response = app.into_router().oneshot(request).await.unwrap();
-        assert_eq!(response.status().as_u16(), 400);
-        assert_eq!(runs.count(), 0);
+        let broken = vec![Ok("{"), Err(std::io::Error::other("connection reset"))];
+        for (chunks, status) in [(broken, 408), (vec![Ok(half), Ok(half)], 413)] {
+            let app = with_reporting_receivers(base(&bank), &bank, &seen)
+                .with_routing(|routing, _| {
+                    routing.routes(monobank_laravel::webhooks);
+                })
+                .create();
+            app.boot().await.unwrap();
+            let request = Request::post(&path)
+                .header("sec-fetch-site", "cross-site")
+                .header("content-type", "application/json")
+                .body(Body::from_stream(futures_util::stream::iter(chunks)))
+                .unwrap();
+            let response = app.into_router().oneshot(request).await.unwrap();
+            assert_eq!(response.status().as_u16(), status, "{status} at {path}");
+        }
     }
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            ("personal", "IncompleteBody", 408),
+            ("personal", "TooLarge", 413),
+            ("acquiring", "IncompleteBody", 408),
+            ("acquiring", "TooLarge", 413),
+            ("installment", "IncompleteBody", 408),
+            ("installment", "TooLarge", 413),
+        ]
+    );
 }
 
 /// No bank sends a form with files; such a body stays 400.

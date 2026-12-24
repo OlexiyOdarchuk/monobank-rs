@@ -7,7 +7,7 @@ use monobank_core::webhook::__actix::{
     BodyError, accepted, malformed_headers, not_allowed, read_body, request_headers,
 };
 
-use super::{BoxError, Receiver, WebhookError, WebhookEvent};
+use super::{BoxError, Receiver, WebhookEvent};
 
 impl Receiver {
     /// A ready [`actix_web::Resource`] for the registered hook URL at `path`: POST runs
@@ -79,13 +79,11 @@ impl Receiver {
                 let body = match read_body(&request, payload, limit).await {
                     Ok(body) => body,
                     // Refused before `handle` sees it, so reported here.
-                    Err(error) => {
-                        let error = match error {
-                            BodyError::TooLarge => WebhookError::TooLarge { limit },
-                            BodyError::Broken(_) => WebhookError::IncompleteBody,
-                        };
-                        receiver.rejected(&error);
-                        return error.error_response();
+                    Err(BodyError::TooLarge) => {
+                        return receiver.refuse_too_large().error_response();
+                    }
+                    Err(BodyError::Broken(_)) => {
+                        return receiver.refuse_incomplete_body().error_response();
                     }
                 };
                 match receiver.deliver(headers, body, handler).await {

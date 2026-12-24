@@ -578,7 +578,7 @@ async fn confirm_or_warn<D: Deduper + ?Sized>(dedup: &D, key: &str) {
 /// | [`TokensUnavailable`](Self::TokensUnavailable) | 503 | No access token to check the request with (business). |
 /// | [`OutsideWindow`](Self::OutsideWindow) | 503 | Signed, but its time is too far from this server's clock (business). |
 /// | [`UnsupportedVersion`](Self::UnsupportedVersion) | 503 | A signature version this SDK does not know (business). |
-/// | [`IncompleteBody`](Self::IncompleteBody) | 408 | The body did not arrive whole (business, ready routers). |
+/// | [`IncompleteBody`](Self::IncompleteBody) | 408 | The body did not arrive whole (the ready routers and resources, `refuse_incomplete_body`). |
 /// | [`Handler`](Self::Handler) | 500 | Your handler failed. |
 ///
 /// Every answer other than 200 makes the bank deliver the webhook again later (the
@@ -659,7 +659,8 @@ pub enum WebhookError {
     UnsupportedVersion,
 
     /// The body did not arrive whole (the connection broke or stalled while it was
-    /// read). Answered 408, which the bank retries. (The business receiver's router.)
+    /// read). Answered 408, which the bank retries. (Every receiver's ready router and
+    /// resource, and its `refuse_incomplete_body` for a host that reads the body itself.)
     #[error("the webhook body did not arrive whole")]
     IncompleteBody,
 

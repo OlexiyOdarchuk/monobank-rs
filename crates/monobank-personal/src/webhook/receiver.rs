@@ -100,6 +100,7 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 ///
 /// | Step | Fails with | Status |
 /// |---|---|---|
+/// | (`into_router`, `into_actix_resource` or [`Receiver::refuse_incomplete_body`], while the body is read) The body arrived whole | [`WebhookError::IncompleteBody`] | 408 |
 /// | The receiver is not shut down ([`Relay::shutdown`]) | [`WebhookError::ShuttingDown`] | 503 |
 /// | The body is not empty; an empty one is the bank's test POST and ends here, answered 200 without the steps below | none | 200 |
 /// | The body is at most [`max_body_bytes`](ReceiverBuilder::max_body_bytes) | [`WebhookError::TooLarge`] | 413 |
@@ -207,7 +208,6 @@ struct Inner {
     /// The accounts whose events reach the handler; `None`: every account.
     accounts: Option<HashSet<AccountId>>,
     on_other_account: Option<OtherAccountHook>,
-    #[cfg(any(feature = "axum", feature = "actix-web"))]
     on_rejected: Option<RejectedHook>,
 }
 
@@ -215,7 +215,6 @@ struct Inner {
 type OtherAccountHook = Arc<dyn Fn(&WebhookEvent) + Send + Sync>;
 
 /// What [`ReceiverBuilder::on_rejected`] keeps.
-#[cfg(any(feature = "axum", feature = "actix-web"))]
 type RejectedHook = Arc<dyn Fn(&WebhookError) + Send + Sync>;
 
 impl Default for Receiver {
@@ -288,7 +287,6 @@ impl Receiver {
             relay_api: None,
             accounts: None,
             on_other_account: None,
-            #[cfg(any(feature = "axum", feature = "actix-web"))]
             on_rejected: None,
         }
     }
@@ -330,7 +328,6 @@ impl Receiver {
                 source,
                 accounts: builder.accounts.map(|ids| ids.into_iter().collect()),
                 on_other_account: builder.on_other_account,
-                #[cfg(any(feature = "axum", feature = "actix-web"))]
                 on_rejected: builder.on_rejected,
             }),
         }
@@ -920,7 +917,6 @@ pub struct ReceiverBuilder {
     /// `None`: every account; `Some`, even empty: the ones listed (checked by `build`).
     accounts: Option<Vec<AccountId>>,
     on_other_account: Option<OtherAccountHook>,
-    #[cfg(any(feature = "axum", feature = "actix-web"))]
     on_rejected: Option<RejectedHook>,
 }
 
@@ -1107,15 +1103,15 @@ impl ReceiverBuilder {
     /// cause, `warn` otherwise), naming the kind only, never the body, URL or ids. The
     /// error's `Display` carries none of them either.
     ///
-    /// Called once per rejected request, also for a body over
-    /// [`max_body_bytes`](Self::max_body_bytes) refused while it is read
-    /// ([`WebhookError::TooLarge`], 413) and for a panic outside your handler, in a
-    /// deduper for one ([`WebhookError::Handler`], 500). Other failures to read the
-    /// body, such as a client that disconnects halfway, are answered as the framework
-    /// answers them and not reported. The hook runs in the request's task: keep it
-    /// quick. A panic in it is caught and logged, and the answer stays as it was (401
-    /// stays 401, not 500).
-    #[cfg(any(feature = "axum", feature = "actix-web"))]
+    /// Called once per rejected request, also for a body refused while it is read:
+    /// over [`max_body_bytes`](Self::max_body_bytes) ([`WebhookError::TooLarge`], 413)
+    /// or not arriving whole ([`WebhookError::IncompleteBody`], 408); and for a panic
+    /// outside your handler, in a deduper for one ([`WebhookError::Handler`], 500). A
+    /// host that reads the body itself reports those two refusals with
+    /// [`Receiver::refuse_too_large`] and [`Receiver::refuse_incomplete_body`];
+    /// `handle` and `receive` do not call the hook. The hook runs in the request's
+    /// task: keep it quick. A panic in it is caught and logged, and the answer stays as
+    /// it was (401 stays 401, not 500).
     pub fn on_rejected<F>(mut self, hook: F) -> Self
     where
         F: Fn(&WebhookError) + Send + Sync + 'static,
@@ -1408,6 +1404,82 @@ pub(crate) struct Delivered {
     data: StatementEvent,
 }
 
+/// Refusals made before `handle`, for a host that reads the body itself.
+impl Receiver {
+    /// Reports a body over [`max_body_bytes`](ReceiverBuilder::max_body_bytes) that your
+    /// server refused while reading it, before `handle` or `receive` could see it, and
+    /// returns what to answer with: [`WebhookError::TooLarge`] with this receiver's
+    /// limit, 413.
+    ///
+    /// For a host that reads the body itself (the Laravel routes, a framework of your
+    /// own): the refusal is logged and goes to
+    /// [`on_rejected`](ReceiverBuilder::on_rejected), as the failures of `handle` do (a
+    /// panicking hook changes nothing). Call it only when your server stopped reading at
+    /// the limit: `handle` refuses a longer body itself. `into_router` (feature `axum`)
+    /// and `into_actix_resource` (feature `actix-web`) call this themselves.
+    ///
+    /// ```
+    /// use monobank_personal::webhook::Receiver;
+    ///
+    /// let receiver = Receiver::new();
+    /// // Your server stopped reading the body at the receiver's limit:
+    /// let refusal = receiver.refuse_too_large();
+    /// assert_eq!(refusal.status(), 413);
+    /// # Ok::<_, monobank_personal::Error>(())
+    /// ```
+    #[must_use = "the error is the answer to send"]
+    pub fn refuse_too_large(&self) -> WebhookError {
+        let error = WebhookError::TooLarge {
+            limit: self.inner.max_body,
+        };
+        self.rejected(&error);
+        error
+    }
+
+    /// Reports a body that did not arrive whole (the connection broke or stalled while
+    /// your server read it) and returns what to answer with:
+    /// [`WebhookError::IncompleteBody`], 408. Not 200, so the bank delivers the event again (the spec: after 60 and 600 s).
+    ///
+    /// For a host that reads the body itself, as
+    /// [`refuse_too_large`](Self::refuse_too_large): logged and given to
+    /// [`on_rejected`](ReceiverBuilder::on_rejected). `into_router` (feature `axum`) and
+    /// `into_actix_resource` (feature `actix-web`) call this themselves.
+    ///
+    /// ```
+    /// use monobank_personal::webhook::Receiver;
+    ///
+    /// let receiver = Receiver::new();
+    /// // The connection broke while your server read the body:
+    /// let refusal = receiver.refuse_incomplete_body();
+    /// assert_eq!(refusal.status(), 408);
+    /// # Ok::<_, monobank_personal::Error>(())
+    /// ```
+    #[must_use = "the error is the answer to send"]
+    pub fn refuse_incomplete_body(&self) -> WebhookError {
+        let error = WebhookError::IncompleteBody;
+        self.rejected(&error);
+        error
+    }
+
+    /// Logs a POST answered with an error (the variant and status only, never the body,
+    /// URL or ids) and gives it to the `on_rejected` hook.
+    fn rejected(&self, error: &WebhookError) {
+        let (variant, status) = (error.log_name(), error.status().as_u16());
+        if error.log_level() == tracing::Level::WARN {
+            tracing::warn!(variant, status, "monobank webhook rejected");
+        } else {
+            tracing::debug!(variant, status, "monobank webhook rejected");
+        }
+        if !error.notify(self.inner.on_rejected.as_deref()) {
+            tracing::warn!(
+                variant,
+                status,
+                "monobank webhook: the on_rejected hook panicked; the answer is unchanged"
+            );
+        }
+    }
+}
+
 #[cfg(any(feature = "axum", feature = "actix-web"))]
 mod serving;
 #[cfg(feature = "actix-web")]
@@ -1424,8 +1496,8 @@ mod with_axum {
     use http::{HeaderMap, StatusCode};
 
     use super::Receiver;
-    use super::serving::{API_BODY_CAP, deliver, read_capped, rejected};
-    use crate::webhook::{WebhookError, WebhookEvent};
+    use super::serving::{API_BODY_CAP, deliver, read_capped};
+    use crate::webhook::WebhookEvent;
 
     impl Receiver {
         /// A ready [`axum::Router`] for the webhook URL: GET answers 200 (the bank's
@@ -1490,11 +1562,10 @@ mod with_axum {
                         // `DefaultBodyLimit` refuses it before `handle` sees it; it is
                         // reported here, so the hook sees every failure.
                         Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-                            let error = WebhookError::TooLarge { limit };
-                            rejected(&receiver, &error);
-                            return error.into_response();
+                            return receiver.refuse_too_large().into_response();
                         }
-                        Err(rejection) => return rejection.into_response(),
+                        // axum's own answer would be 400.
+                        Err(_) => return receiver.refuse_incomplete_body().into_response(),
                     };
                     match deliver(receiver, headers, body, handler).await {
                         Ok(()) => StatusCode::OK.into_response(),

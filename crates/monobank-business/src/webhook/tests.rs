@@ -1121,6 +1121,49 @@ fn encode(text: &str) -> String {
     out
 }
 
+/// A host that reads the body itself (the Laravel routes, a framework of your own)
+/// reports what it refused before `handle` through the receiver: logged, given to
+/// `on_rejected` and answered with the receiver's statuses (#334).
+#[tokio::test]
+async fn refusals_made_before_handle_reach_the_hook() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hook = Arc::clone(&seen);
+    let receiver = Receiver::builder(Secret::new(KEY), || Some(Secret::new(TOKEN)))
+        .max_body_bytes(4096)
+        .on_rejected(move |error: &WebhookError| {
+            hook.lock()
+                .unwrap()
+                .push((error.log_name(), error.status().as_u16()));
+        })
+        .build()
+        .unwrap();
+    let too_large = receiver.refuse_too_large();
+    assert!(
+        matches!(too_large, WebhookError::TooLarge { limit: 4096 }),
+        "{too_large:?}"
+    );
+    let incomplete = receiver.refuse_incomplete_body();
+    assert!(
+        matches!(incomplete, WebhookError::IncompleteBody),
+        "{incomplete:?}"
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [("TooLarge", 413), ("IncompleteBody", 408)]
+    );
+}
+
+/// A panicking hook changes no refusal made before `handle`.
+#[tokio::test]
+async fn a_panicking_hook_changes_no_refusal_made_before_handle() {
+    let receiver = Receiver::builder(Secret::new(KEY), || Some(Secret::new(TOKEN)))
+        .on_rejected(|_: &WebhookError| panic!("the hook fails"))
+        .build()
+        .unwrap();
+    assert_eq!(receiver.refuse_too_large().status().as_u16(), 413);
+    assert_eq!(receiver.refuse_incomplete_body().status().as_u16(), 408);
+}
+
 #[cfg(feature = "axum")]
 mod router {
     use std::sync::atomic::{AtomicUsize, Ordering};

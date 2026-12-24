@@ -147,17 +147,23 @@
 //! |---|---|
 //! | 200 | a new event the listeners handled, a repeat of one already handled, or (personal route) a POST with no body, the corporate bank's test of a new URL: the listeners do not run |
 //! | 200 | (personal and business routes) a signed body the SDK cannot parse, or (business) an event type it does not know: the listeners get it as `WebhookEvent::Unparsed` |
-//! | 400 | (acquiring, installment) a signed body that is not the API's event; (any route) a multipart body; (any route but business) a body that did not arrive whole |
+//! | 400 | (acquiring, installment) a signed body that is not the API's event; (any route) a multipart body |
 //! | 401 | no signature, or not the bank's; (business) a token that is not among the app's |
 //! | 404 | (business route under [`webhooks`](crate::webhooks)) the app set up neither the signing secret nor the tokens: the route is off |
 //! | 405 | a method the route does not take, such as `GET` on the business route, off or on |
-//! | 408 | (business route) a body that did not arrive whole; (any route) a body that took longer than the `server` config's `body_timeout` |
+//! | 408 | a body that did not arrive whole, or took longer than the `server` config's `body_timeout` |
 //! | 413 | the body is over 1 MiB |
+//!
+//! The 413 and 408 the route makes while it reads the body go through the receiver's
+//! `refuse_too_large` and `refuse_incomplete_body`: logged, and seen by the `on_rejected`
+//! hook of a receiver the app registers. A `Content-Length` over the limit Laravel
+//! refuses before the handler runs, so that 413 is not reported.
 //! | 503 | the bank's key could not be fetched, the cache store could not be reached, or another delivery of the event is being handled; (business) no token, a token lookup that failed, a signature more than 300 s off the server's clock, or a signature version the SDK does not know |
 //! | 500 | a listener failed or panicked: the event is released, the bank's redelivery runs the listeners again |
 //!
 //! A 4xx answer has a fixed text (`invalid signature`, `invalid body`, `body too
-//! large`): nothing from the request goes back to the sender.
+//! large`, `body did not arrive whole`): nothing from the request goes back to the
+//! sender.
 //!
 //! # What reaches the Laravel log
 //!
@@ -512,20 +518,77 @@ enum Unread {
     feature = "business"
 ))]
 impl RawDelivery {
-    /// The body's stream failed before its end. Read without a `Content-Type`, Laravel
-    /// answers 400 for that and for nothing else.
-    #[cfg(feature = "business")]
-    fn broke_off(&self) -> bool {
-        matches!(&self.body, Err(Unread::Failed(error)) if error.status() == StatusCode::BAD_REQUEST)
-    }
-
-    fn read(self) -> laravel::Result<(HeaderMap, Bytes)> {
+    /// The headers and the body; a body Laravel stopped reading is refused through
+    /// `receiver`, so its log line and `on_rejected` hook see it (#334).
+    fn read(self, receiver: &impl Refuses) -> laravel::Result<(HeaderMap, Bytes)> {
         match self.body {
             Ok(body) => Ok((self.headers, body)),
             Err(Unread::Multipart) => Err(laravel::abort(400)),
+            // Over the route's limit with no `Content-Length` to refuse it by (Laravel
+            // refuses a declared one before the handler runs).
+            Err(Unread::Failed(error)) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                Err(refusal(&receiver.refuse_too_large()))
+            }
+            // Read without a `Content-Type`, Laravel answers 400 only for a stream that
+            // failed before its end, and 408 for one slower than `body_timeout`. The
+            // banks deliver again after a 408; corp-api never after a 400.
+            Err(Unread::Failed(error))
+                if matches!(
+                    error.status(),
+                    StatusCode::BAD_REQUEST | StatusCode::REQUEST_TIMEOUT
+                ) =>
+            {
+                Err(refusal(&receiver.refuse_incomplete_body()))
+            }
             Err(Unread::Failed(error)) => Err(error),
         }
     }
+}
+
+/// A receiver that reports what the route refused before its `handle` (the same two
+/// methods on each API's receiver).
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
+trait Refuses {
+    fn refuse_too_large(&self) -> monobank::webhook::WebhookError;
+    fn refuse_incomplete_body(&self) -> monobank::webhook::WebhookError;
+}
+
+macro_rules! refuses {
+    ($($feature:literal => $receiver:ty),* $(,)?) => {$(
+        #[cfg(feature = $feature)]
+        impl Refuses for $receiver {
+            fn refuse_too_large(&self) -> monobank::webhook::WebhookError {
+                <$receiver>::refuse_too_large(self)
+            }
+            fn refuse_incomplete_body(&self) -> monobank::webhook::WebhookError {
+                <$receiver>::refuse_incomplete_body(self)
+            }
+        }
+    )*};
+}
+
+refuses!(
+    "personal" => monobank::personal::webhook::Receiver,
+    "acquiring" => monobank::acquiring::webhook::Receiver,
+    "installment" => monobank::installment::webhook::Receiver,
+    "business" => monobank::business::webhook::Receiver,
+);
+
+/// The answer to a refusal made while the body was read: a client error with its fixed
+/// text, as [`answer`] gives one.
+#[cfg(any(
+    feature = "personal",
+    feature = "acquiring",
+    feature = "installment",
+    feature = "business"
+))]
+fn refusal(error: &monobank::webhook::WebhookError) -> laravel::Error {
+    laravel::abort_with(error.status(), client_text(error))
 }
 
 #[cfg(any(
@@ -605,7 +668,7 @@ pub async fn personal(
 ) -> laravel::Result<StatusCode> {
     use monobank::personal::webhook::Receiver;
 
-    let (headers, body) = delivery.read()?;
+    let (headers, body) = delivery.read(&*receiver)?;
     let receiver = Receiver::clone(&receiver);
     let outcome = laravel::task::spawn(async move {
         receiver
@@ -633,7 +696,7 @@ pub async fn acquiring(
 ) -> laravel::Result<StatusCode> {
     use monobank::acquiring::webhook::Receiver;
 
-    let (headers, body) = delivery.read()?;
+    let (headers, body) = delivery.read(&*receiver)?;
     let receiver = Receiver::clone(&receiver);
     let outcome = laravel::task::spawn(async move {
         receiver
@@ -660,7 +723,7 @@ pub async fn installment(
     receiver: laravel::container::Inject<crate::InstallmentReceiver>,
     delivery: RawDelivery,
 ) -> laravel::Result<StatusCode> {
-    let (headers, body) = delivery.read()?;
+    let (headers, body) = delivery.read(&*receiver)?;
     let receiver = crate::InstallmentReceiver::clone(&receiver);
     let outcome = laravel::task::spawn(async move {
         receiver
@@ -711,8 +774,8 @@ pub(crate) async fn business_if_configured(
 /// 413 never comes again. So the token endpoint's tokens have to be known here. No token,
 /// a failing token lookup, a clock more than 300 s off and an unknown signature version
 /// are answered 503, which the bank retries. A body that does not arrive whole is 408, as
-/// through `Receiver::into_router`; the receiver never gets it, so its `on_rejected` hook
-/// is not called.
+/// through `Receiver::into_router`, reported through the receiver's
+/// `refuse_incomplete_body`.
 ///
 /// # Errors
 ///
@@ -724,18 +787,7 @@ pub async fn business(
 ) -> laravel::Result<StatusCode> {
     use monobank::business::webhook::Receiver;
 
-    // Laravel says 400 for a body that broke off, after which corp-api never delivers the
-    // event again. 408 it does, as `Receiver::into_router` answers.
-    if delivery.broke_off() {
-        let error = monobank::webhook::WebhookError::IncompleteBody;
-        tracing::debug!(
-            variant = error.log_name(),
-            status = error.status().as_u16(),
-            "monobank: a business webhook was rejected"
-        );
-        return Err(laravel::abort_with(error.status(), error.to_string()));
-    }
-    let (headers, body) = delivery.read()?;
+    let (headers, body) = delivery.read(&*receiver)?;
     let receiver = Receiver::clone(&receiver);
     let outcome = laravel::task::spawn(async move {
         receiver
@@ -941,6 +993,7 @@ fn client_text(error: &monobank::webhook::WebhookError) -> &'static str {
         WebhookError::Signature(_) => "invalid signature",
         WebhookError::InvalidBody(_) => "invalid body",
         WebhookError::TooLarge { .. } => "body too large",
+        WebhookError::IncompleteBody => "body did not arrive whole",
         _ => "invalid request",
     }
 }

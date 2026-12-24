@@ -9,8 +9,8 @@ use monobank_core::webhook::__actix::{
 };
 
 use super::Receiver;
-use super::serving::{API_BODY_CAP, deliver, read_capped, rejected};
-use crate::webhook::{WebhookError, WebhookEvent};
+use super::serving::{API_BODY_CAP, deliver, read_capped};
+use crate::webhook::WebhookEvent;
 
 impl Receiver {
     /// A ready [`actix_web::Resource`] for the webhook URL at `path`: GET (and HEAD)
@@ -87,11 +87,12 @@ impl Receiver {
                     Ok(body) => body,
                     // Refused before `handle` sees it, so reported here.
                     Err(BodyError::TooLarge) => {
-                        let error = WebhookError::TooLarge { limit };
-                        rejected(&receiver, &error);
-                        return error.error_response();
+                        return receiver.refuse_too_large().error_response();
                     }
-                    Err(BodyError::Broken(error)) => return error.error_response(),
+                    // actix-web's own answer would be 400.
+                    Err(BodyError::Broken(_)) => {
+                        return receiver.refuse_incomplete_body().error_response();
+                    }
                 };
                 match deliver(receiver, headers, body, handler).await {
                     Ok(()) => accepted(),
