@@ -53,14 +53,9 @@ impl PublicKey {
     #[must_use]
     pub fn to_sec1_bytes(&self) -> [u8; 65] {
         use k256::elliptic_curve::sec1::ToSec1Point as _;
-        let point = self.0.to_sec1_point(false);
-        let mut bytes = [0; 65];
-        // An uncompressed point of a valid key is always 65 bytes; `zip` would leave
-        // zeros rather than panic if that ever changed.
-        for (to, from) in bytes.iter_mut().zip(point.as_bytes()) {
-            *to = *from;
-        }
-        bytes
+        // An uncompressed point of a valid key is always 65 bytes; the zeros only keep a
+        // panic out of the code.
+        <[u8; 65]>::try_from(self.0.to_sec1_point(false).as_bytes()).unwrap_or([0; 65])
     }
 
     pub(crate) fn as_k256(&self) -> &k256::PublicKey {
@@ -107,18 +102,6 @@ impl fmt::Display for InvalidPublicKey {
 }
 
 impl std::error::Error for InvalidPublicKey {}
-
-/// What `monobank-corporate` needs to make a key without the feature.
-pub(crate) mod glue {
-    use super::PublicKey;
-
-    /// Wraps a key that k256 already checked.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn from_k256(key: k256::PublicKey) -> PublicKey {
-        PublicKey(key)
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -171,7 +154,17 @@ mod tests {
         wrong_y[64] ^= 1;
         let mut wrong_parity = compressed(&point);
         wrong_parity[0] ^= 1; // the other Y of the same X: a valid point, another key
-        let cases: [(&str, Vec<u8>); 9] = [
+        // X = 5: 5³ + 7 = 132 is not a square mod p, so no point has that X.
+        let mut x_off_curve = vec![2_u8];
+        x_off_curve.extend_from_slice(&[0; 31]);
+        x_off_curve.push(5);
+        // X = p + 1, not below the field's modulus p: refused, not reduced to X = 1.
+        let mut x_past_p = vec![2_u8];
+        x_past_p.extend_from_slice(&[0xff; 27]);
+        x_past_p.extend_from_slice(&[0xfe, 0xff, 0xff, 0xfc, 0x30]);
+        let cases: [(&str, Vec<u8>); 11] = [
+            ("compressed, no point with that X", x_off_curve),
+            ("compressed, X not below p", x_past_p),
             ("empty", vec![]),
             ("the identity", vec![0]),
             (

@@ -8,8 +8,8 @@ stay inside. Hidden items (`#[doc(hidden)]`) are not public API and are not read
 
 For each crate it builds rustdoc's JSON (nightly: the format is unstable) with every
 feature except the versioned `reqwest-*` and `k256-*` ones, which exist to expose a
-reqwest client or a k256 key on purpose, and reads every path the public items name: types in signatures, trait bounds,
-trait impls, re-exports. A crate not in ALLOWED fails the check.
+reqwest client or a k256 key on purpose, and reads every path the public items name:
+types in signatures, trait bounds, trait impls, re-exports. A crate not in ALLOWED fails the check.
 
 Usage:  public-deps.py [--toolchain nightly-YYYY-MM-DD] [--list]
         --list prints every crate each public API names, allowed or not.

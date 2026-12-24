@@ -12,7 +12,8 @@ use k256::elliptic_curve::sec1::ToSec1Point as _;
 use k256::elliptic_curve::zeroize::Zeroizing;
 use k256::pkcs8::der::Decode as _;
 use k256::pkcs8::{AssociatedOid as _, ObjectIdentifier, PrivateKeyInfoRef};
-use k256::{PublicKey, Secp256k1, SecretKey};
+use k256::{PublicKey as K256PublicKey, Secp256k1, SecretKey};
+use monobank_personal::PublicKey;
 use sha1::{Digest as _, Sha1};
 
 monobank_core::id_type! {
@@ -60,6 +61,7 @@ monobank_core::id_type! {
 pub struct CorporateKey {
     signing: SigningKey,
     key_id: KeyId,
+    public: PublicKey,
 }
 
 impl fmt::Debug for CorporateKey {
@@ -100,7 +102,7 @@ impl CorporateKey {
         } else {
             from_pkcs8(&der)?
         };
-        Ok(Self::from_secret(&secret))
+        Self::from_secret(&secret)
     }
 
     /// Reads a private key from a PEM file (see [`from_pem`](Self::from_pem)).
@@ -114,10 +116,19 @@ impl CorporateKey {
         Self::from_pem(&text)
     }
 
-    fn from_secret(secret: &SecretKey) -> Self {
+    fn from_secret(secret: &SecretKey) -> Result<Self, KeyError> {
         let signing = SigningKey::from(secret);
-        let key_id = key_id_of(&secret.public_key());
-        Self { signing, key_id }
+        // The public key of a valid scalar is a valid point, so this cannot fail; the
+        // error only keeps a panic out of the code.
+        let public =
+            PublicKey::from_sec1_bytes(secret.public_key().to_sec1_point(false).as_bytes())
+                .map_err(|_| KeyError::InvalidScalar)?;
+        let key_id = key_id_of(&public);
+        Ok(Self {
+            signing,
+            key_id,
+            public,
+        })
     }
 
     /// The key's id, sent as `X-Key-Id`: hex SHA-1 of the uncompressed public point
@@ -168,20 +179,16 @@ impl CorporateKey {
     }
 
     /// The uncompressed public point (65 bytes, `0x04 || X || Y`).
-    pub(crate) fn public_point(&self) -> Vec<u8> {
-        self.signing
-            .verifying_key()
-            .to_sec1_point(false)
-            .as_bytes()
-            .to_vec()
+    pub(crate) fn public_point(&self) -> [u8; 65] {
+        self.public.to_sec1_bytes()
     }
 
     /// The public key, to check signatures with: its SEC1 bytes through
     /// [`PublicKey::to_sec1_bytes`](monobank_personal::PublicKey::to_sec1_bytes), or a
     /// `k256::PublicKey` with the `k256-0_14` feature.
     #[must_use]
-    pub fn public_key(&self) -> monobank_personal::PublicKey {
-        monobank_personal::__private::from_k256(PublicKey::from(self.signing.verifying_key()))
+    pub fn public_key(&self) -> PublicKey {
+        self.public
     }
 
     /// `base64(DER(ECDSA-secp256k1(SHA-256(message))))`, as `X-Sign` carries it.
@@ -207,7 +214,7 @@ fn decode_pem(block: &str) -> Result<Zeroizing<Vec<u8>>, k256::pkcs8::der::pem::
 
 /// `hex(SHA-1(uncompressed point))`.
 fn key_id_of(public: &PublicKey) -> KeyId {
-    let digest = Sha1::digest(public.to_sec1_point(false).as_bytes());
+    let digest = Sha1::digest(public.to_sec1_bytes());
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hex = String::with_capacity(40);
     for byte in digest {
@@ -263,7 +270,7 @@ fn from_sec1(der: &[u8]) -> Result<SecretKey, KeyError> {
     // dropped).
     let secret = SecretKey::from_slice(key.private_key).map_err(|_| KeyError::InvalidScalar)?;
     if let Some(stored) = key.public_key {
-        let stored = PublicKey::from_sec1_bytes(stored).map_err(|_| KeyError::Malformed)?;
+        let stored = K256PublicKey::from_sec1_bytes(stored).map_err(|_| KeyError::Malformed)?;
         if stored != secret.public_key() {
             return Err(KeyError::PublicKeyMismatch);
         }
@@ -289,7 +296,7 @@ fn from_pkcs8(der: &[u8]) -> Result<SecretKey, KeyError> {
     // PKCS#8 v2 (RFC 5958) may carry the public key outside the SEC1 structure too.
     if let Some(outer) = info.public_key {
         let outer = outer.as_bytes().ok_or(KeyError::Malformed)?;
-        let outer = PublicKey::from_sec1_bytes(outer).map_err(|_| KeyError::Malformed)?;
+        let outer = K256PublicKey::from_sec1_bytes(outer).map_err(|_| KeyError::Malformed)?;
         if outer != secret.public_key() {
             return Err(KeyError::PublicKeyMismatch);
         }

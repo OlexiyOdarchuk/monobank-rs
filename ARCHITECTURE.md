@@ -209,12 +209,15 @@ bank sends); `Debug` shows no bytes, and the error is the opaque `InvalidPublicK
 feature `k256-0_14` of personal, corporate and the facade adds `From` both ways with
 `k256::PublicKey`. The feature is named after the k256 in the tree, 0.14 (maintainer,
 2026-12-24; the first note said `k256-0_13`), and a later k256 gets a feature of its own.
-Corporate makes its key through personal's hidden `__private::from_k256`.
+Corporate builds its key's `PublicKey` once, through `from_sec1_bytes`, and keeps it
+(decided by recommendation while the owner was away, 2026-12-24: no hidden function that
+names a k256 type).
 
 `scripts/public-deps.py` checks it: it builds rustdoc's JSON of every crate with all
-features but the versioned `reqwest-*` and `k256-*` ones (nightly), reads every path the public items name,
-and fails on a crate outside its list; the `public-deps` CI job runs it. Hidden items
-(`#[doc(hidden)]`, the glue between our crates) are not public API and are not read:
+features but the versioned `reqwest-*` and `k256-*` ones (nightly), reads every path
+the public items name, and fails on a crate outside its list; the `public-deps` CI job
+runs it. Hidden items (`#[doc(hidden)]`, the glue between our crates) are not public API
+and are not read:
 an API crate that sends requests of its own (the personal webhook relay) reaches reqwest
 through core's hidden `__private::reqwest` and wraps its errors with the hidden
 `TransportError::from_reqwest`, so the URL is removed the same way.

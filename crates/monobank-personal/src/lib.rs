@@ -184,7 +184,6 @@ pub use monobank_types::{Category, Currency, Mcc, Money};
 #[doc(hidden)]
 pub mod __private {
     pub use crate::pages::{check_window, statement_rows};
-    pub use crate::public_key::glue::from_k256;
 }
 
 #[cfg(test)]
