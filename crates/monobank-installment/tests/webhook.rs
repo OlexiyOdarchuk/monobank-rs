@@ -506,6 +506,49 @@ fn build_checks_the_lease() {
     }
 }
 
+/// A host that reads the body itself (the Laravel routes, a framework of your own)
+/// reports what it refused before `handle` through the receiver: logged, given to
+/// `on_rejected` and answered with the receiver's statuses (#334).
+#[tokio::test]
+async fn refusals_made_before_handle_reach_the_hook() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let hook = Arc::clone(&seen);
+    let receiver = Receiver::builder(client())
+        .max_body_bytes(4096)
+        .on_rejected(move |error: &WebhookError| {
+            hook.lock()
+                .unwrap()
+                .push((error.log_name(), error.status().as_u16()));
+        })
+        .build()
+        .unwrap();
+    let too_large = receiver.refuse_too_large();
+    assert!(
+        matches!(too_large, WebhookError::TooLarge { limit: 4096 }),
+        "{too_large:?}"
+    );
+    let incomplete = receiver.refuse_incomplete_body();
+    assert!(
+        matches!(incomplete, WebhookError::IncompleteBody),
+        "{incomplete:?}"
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [("TooLarge", 413), ("IncompleteBody", 408)]
+    );
+}
+
+/// A panicking hook changes no refusal made before `handle`.
+#[tokio::test]
+async fn a_panicking_hook_changes_no_refusal_made_before_handle() {
+    let receiver = Receiver::builder(client())
+        .on_rejected(|_: &WebhookError| panic!("the hook fails"))
+        .build()
+        .unwrap();
+    assert_eq!(receiver.refuse_too_large().status().as_u16(), 413);
+    assert_eq!(receiver.refuse_incomplete_body().status().as_u16(), 408);
+}
+
 #[cfg(any(feature = "axum", feature = "actix-web"))]
 mod router {
     use http::StatusCode;
@@ -971,6 +1014,52 @@ mod router {
         assert_eq!(runs.load(Ordering::SeqCst), 0);
         assert_eq!(*rejected.lock().unwrap(), vec![503]);
     }
+    /// POSTs a body that claims 100 bytes and hangs up its sending side after a few, as a
+    /// connection that breaks while the bank sends; returns the answer's status.
+    async fn post_broken_off(url: &str) -> u16 {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (host, path) = url
+            .strip_prefix("http://")
+            .unwrap()
+            .split_once('/')
+            .unwrap();
+        let mut stream = tokio::net::TcpStream::connect(host).await.unwrap();
+        let request = format!(
+            "POST /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+             Content-Length: 100\r\nConnection: close\r\n\r\n{{\"order_id\""
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).await.unwrap();
+        let answer = String::from_utf8_lossy(&answer);
+        answer.split(' ').nth(1).unwrap().parse().unwrap()
+    }
+
+    /// A body that breaks off is 408, which the bank may retry, and is reported (#334),
+    /// as in the business receiver: the framework's own answer would be 400.
+    async fn a_body_that_breaks_off_is_408_and_reported(framework: Framework) {
+        let rejected = Arc::new(Mutex::new(Vec::new()));
+        let hook = Arc::clone(&rejected);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let handler_runs = Arc::clone(&runs);
+        let router = Receiver::builder(client())
+            .on_rejected(move |error: &WebhookError| {
+                hook.lock()
+                    .unwrap()
+                    .push((error.log_name(), error.status().as_u16()));
+            })
+            .build()
+            .unwrap()
+            .ready(move |_: OrderStateInfo| {
+                handler_runs.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, std::convert::Infallible>(()) }
+            });
+        let url = serve(framework, router).await;
+        assert_eq!(post_broken_off(&url).await, 408);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(*rejected.lock().unwrap(), [("IncompleteBody", 408)]);
+    }
     /// Runs each test above once with every framework that is on.
     macro_rules! on_each_framework {
         ($($name:ident),* $(,)?) => {
@@ -1003,5 +1092,6 @@ mod router {
         a_panicking_hook_keeps_the_answer_and_runs_once,
         a_panic_outside_the_handler_answers_500_and_is_reported_once,
         a_deduper_that_fails_answers_503_and_is_reported,
+        a_body_that_breaks_off_is_408_and_reported,
     );
 }

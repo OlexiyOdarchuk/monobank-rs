@@ -27,6 +27,34 @@ use std::path::Path;
 
 use serde::de::{self, DeserializeOwned, DeserializeSeed, IntoDeserializer, Visitor};
 
+/// What `T` does not take of `body`, for the API crates' tests of the spec's examples:
+/// `new field: <path>` for a key the model does not read (the path ends in `?`, as a
+/// report writes it), `unknown value: <path>` for an enum value kept as `Unknown`,
+/// `does not fit: <path>` for the first field that does not decode, or `not JSON`.
+/// Sorted; empty when the model reads the whole body. A call made while another probe
+/// runs on the same thread (from inside a model's `Deserialize`) is not run and returns
+/// empty. Internal to the SDK's crates.
+#[doc(hidden)]
+#[must_use]
+pub fn __misread_by<T: DeserializeOwned>(body: &[u8]) -> Vec<String> {
+    let Some(tree) = super::tree::Node::read(body) else {
+        return vec!["not JSON".to_owned()];
+    };
+    let found = super::probe::probe::<T>(&tree);
+    let fits = found.mismatch.map(|m| format!("does not fit: {}", m.path));
+    let unknown = found
+        .unknown
+        .into_iter()
+        .map(|(path, _)| format!("unknown value: {path}"));
+    let new = found
+        .new_fields
+        .into_iter()
+        .map(|(path, _)| format!("new field: {path}"));
+    let mut misread: Vec<String> = fits.into_iter().chain(unknown).chain(new).collect();
+    misread.sort();
+    misread
+}
+
 /// The names `T` asks for that the vocabulary does not hold, sorted. Internal to the
 /// SDK's crates, for their tests.
 #[doc(hidden)]
@@ -599,6 +627,38 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    #[allow(dead_code, reason = "only decoded")]
+    struct Row {
+        row_id: String,
+        kind: Kind,
+        rows: Vec<Leaf>,
+    }
+
+    /// `__misread_by` lists what a body has that the model does not read, the enum
+    /// values it keeps as `Unknown`, and the first field that does not fit.
+    #[test]
+    fn misread_lists_what_the_model_does_not_take() {
+        let whole = br#"{"rowId":"r","kind":"one","rows":[{"leaf":true}]}"#;
+        assert!(__misread_by::<Row>(whole).is_empty());
+        assert_eq!(
+            __misread_by::<Row>(
+                br#"{"rowId":"r","kind":"one","rows":[{"leaf":true,"extra":1}],"more":"x"}"#
+            ),
+            ["new field: ?", "new field: rows[].?"]
+        );
+        assert_eq!(
+            __misread_by::<Row>(br#"{"rowId":"r","kind":"two","rows":[]}"#),
+            ["unknown value: kind"]
+        );
+        assert_eq!(
+            __misread_by::<Row>(br#"{"rowId":5,"kind":"one","rows":[]}"#),
+            ["does not fit: rowId"]
+        );
+        assert_eq!(__misread_by::<Row>(b"not json"), ["not JSON"]);
+    }
 
     crate::string_enum! {
         /// A kind.
