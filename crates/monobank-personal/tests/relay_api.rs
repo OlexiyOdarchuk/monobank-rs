@@ -1,6 +1,13 @@
 //! The relay's HTTP API through the public API: `Relay::serve`, the key methods, the
 //! state file, and (with `axum` and `actix-web`) the ready routers.
-#![allow(clippy::unwrap_used, reason = "test fixtures and assertions")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "helpers and the shared tests run on each framework are outside #[test] \
+              functions: clippy.toml allows these only inside them"
+)]
 
 use std::time::Duration;
 
