@@ -308,9 +308,12 @@ monobank_core::endpoints! {
     #[doc(alias = "RequestStatus")]
     pub fn access_status(&self, request_id: &RequestId) -> AuthStatus {
         // The pending answer is a 401 with a known text: expected, so the parse step
-        // tells it from the other 401s, which stay errors.
+        // tells it from the other 401s, which stay errors. An expected status is read up
+        // to `max_body`; an answer of two fields and an error text needs far less than
+        // the default, and a 401 should not be read as far as a statement.
         let request = with_request_id(ApiRequest::get(AUTH_REQUEST), request_id)?
-            .expect(&[StatusCode::OK, StatusCode::UNAUTHORIZED]);
+            .expect(&[StatusCode::OK, StatusCode::UNAUTHORIZED])
+            .max_body(64 * 1024);
         Call::new_at(request, read_access_status)
     }
 

@@ -16,8 +16,8 @@ mod support;
 use futures_util::TryStreamExt as _;
 use monobank_corporate::signature::{Document, DocumentType, SignatureRequest, SignatureRequestId};
 use monobank_corporate::{
-    AccessRequest, AccountId, CompanyUpdate, Permission, Registration, RequestId, RetryPolicy,
-    blocking,
+    AccessDenied, AccessRequest, AccountId, AuthStatus, ClientInfo, CompanyUpdate, Error,
+    KeyRefused, Permission, Registration, RequestId, RetryPolicy, blocking,
 };
 use support::{
     CLIENT_INFO_EXAMPLE, PNG, SETTINGS_EXAMPLE, STATEMENT_EXAMPLE, Signed, assert_call, at, key,
@@ -208,6 +208,125 @@ async fn statement_stream_walks_the_same_windows() {
         let route = a.url.path().to_owned();
         assert_call(a, "GET", &route, None, &Signed::RequestId(REQUEST_ID));
         assert_call(b, "GET", &route, None, &Signed::RequestId(REQUEST_ID));
+    }
+}
+
+/// An answer the call reads as an error or a state: `$call` through both clients
+/// against `$status` with `$body`, the same result from both, which `$check` accepts.
+macro_rules! same_answer_on_both {
+    ($name:ident: $verb:literal $route:literal => $status:literal $body:expr, |$c:ident| $call:expr, $check:expr) => {
+        #[tokio::test(flavor = "multi_thread")]
+        async fn $name() {
+            let (server, client) = setup().await;
+            mount(&server, $verb, $route, $status, $body).await;
+            let asynchronous = {
+                let $c = &client;
+                $call.await
+            };
+            let blocking_client = blocking_on(&server);
+            let blocking = tokio::task::spawn_blocking(move || {
+                let $c = &blocking_client;
+                $call
+            })
+            .await
+            .unwrap();
+            assert_eq!(format!("{asynchronous:?}"), format!("{blocking:?}"));
+            let check = $check;
+            assert!(check(&asynchronous), "{asynchronous:?}");
+            let requests = server.received_requests().await.unwrap();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(sent(&requests[0]), sent(&requests[1]));
+        }
+    };
+}
+
+fn api_status<T>(result: &Result<T, Error>, status: u16) -> bool {
+    matches!(result, Err(Error::Api(e)) if e.status() == status)
+}
+
+same_answer_on_both!(access_status_pending: "GET" "/personal/auth/request" =>
+    401 r#"{"errorDescription":"X-Request-Id unauthorized"}"#,
+    |c| c.access_status(&RequestId::new(REQUEST_ID)),
+    |r: &Result<AuthStatus, Error>| matches!(r, Ok(AuthStatus::Pending)));
+same_answer_on_both!(access_status_rejected: "GET" "/personal/auth/request" =>
+    401 r#"{"errorDescription":"X-Request-Id rejected"}"#,
+    |c| c.access_status(&RequestId::new(REQUEST_ID)),
+    |r: &Result<AuthStatus, Error>| api_status(r, 401)
+        && matches!(r, Err(e) if AccessDenied::of(e).is_some()));
+same_answer_on_both!(client_info_key_refused: "GET" "/personal/client-info" =>
+    403 r#"{"errorDescription":"Key is not active: agreement is not signed"}"#,
+    |c| c.client_info(&RequestId::new(REQUEST_ID)),
+    |r: &Result<ClientInfo, Error>| api_status(r, 403)
+        && matches!(r, Err(e) if KeyRefused::of(e).is_some()));
+same_answer_on_both!(register_failed: "POST" "/personal/auth/registration" =>
+    200 r#"{"status":"FAILED"}"#,
+    |c| c.register(&registration()),
+    |r: &Result<_, Error>| api_status(r, 200));
+
+fn row(id: &str, time: i64) -> String {
+    format!(
+        r#"{{"id":"{id}","time":{time},"description":"","mcc":0,"originalMcc":0,"hold":false,"amount":-1,"operationAmount":-1,"currencyCode":980,"commissionRate":0,"cashbackAmount":0,"balance":0}}"#
+    )
+}
+
+/// A window answered in full (500 rows) is asked again below its oldest second, by
+/// both clients alike.
+#[tokio::test(flavor = "multi_thread")]
+async fn statement_stream_asks_a_full_window_again() {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, ResponseTemplate};
+
+    let full: Vec<String> = (0..500)
+        .map(|i| row(&format!("r{i}"), 1_554_476_000 - i))
+        .collect();
+    let full = format!("[{}]", full.join(","));
+    let (server, client) = setup().await;
+    // Everything but the first statement call of each client: empty.
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(b"[]".to_vec(), "application/json"))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    let first_full = || {
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(full.clone().into_bytes(), "application/json"),
+            )
+            .with_priority(1)
+            .up_to_n_times(1)
+    };
+    first_full().mount(&server).await;
+    let id = RequestId::new(REQUEST_ID);
+    let account = AccountId::new("kKGVoZuHWzqVoZuH");
+    let from = at(1_554_476_347 - 10 * 24 * 60 * 60);
+    let to = Some(at(1_554_476_347));
+    let asynchronous: Vec<_> = client
+        .statement_stream(&id, &account, from, to)
+        .try_collect()
+        .await
+        .unwrap();
+    let asked_async = server.received_requests().await.unwrap().len();
+    first_full().mount(&server).await;
+    let blocking_client = blocking_on(&server);
+    let (id2, account2) = (id.clone(), account.clone());
+    let blocking: Vec<_> = tokio::task::spawn_blocking(move || {
+        blocking_client
+            .statement_stream(&id2, &account2, from, to)
+            .collect::<Result<Vec<_>, _>>()
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(asynchronous, blocking);
+    assert_eq!(asynchronous.len(), 500);
+    // The full window and the same window again, below its oldest row.
+    assert_eq!(asked_async, 2);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 4);
+    assert_ne!(requests[0].url.path(), requests[1].url.path());
+    for (a, b) in requests[..2].iter().zip(&requests[2..]) {
+        assert_eq!(sent(a), sent(b));
     }
 }
 

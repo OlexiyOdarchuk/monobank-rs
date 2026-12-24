@@ -1497,7 +1497,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   paced by `statement_pacing` with `std::thread::sleep`. Features: `std` and `tokio`
   (default), `blocking`. Without a front-end, URLs are checked on the text
   (`check::url_text`). It is stricter than the parser: spaces are refused, `//` is
-  required, and a test shows it accepts nothing the parser refuses. Without `std`,
+  required, the host is plain ASCII labels, a dotted-decimal IPv4 or an IPv6 literal
+  (punycode is refused, as it cannot be verified here), and a test over about 2,800
+  URLs shows it accepts nothing the parser refuses. Without `std`,
   `Debug` hides a whole URL, and `url` is optional because it does not build for
   riscv32imc. The `no_std` build waits on personal's own split (the rest of #164):
   corporate uses its models.

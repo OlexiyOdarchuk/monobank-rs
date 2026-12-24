@@ -31,7 +31,9 @@ std = [
 # The async client on tokio and reqwest (`Client`), its statement stream and the webhook
 # `Receiver` (personal's).
 tokio = ["std", "monobank-core/tokio", "dep:futures-util"]
-# The blocking client on ureq (`blocking::Client`).
+# The blocking client on ureq (`blocking::Client`). The crate's own code needs no tokio
+# or reqwest for it, but `monobank-personal` (models and the statement walk) still brings
+# both until its own split (#164).
 blocking = ["std", "monobank-core/blocking"]
 autoreport = ["tokio", "monobank-core/autoreport"]
 rustls = ["monobank-core/rustls", "monobank-personal/rustls"]

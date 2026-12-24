@@ -154,6 +154,9 @@
 //! - `tokio` (default): the async [`Client`] on tokio and reqwest, its statement
 //!   stream and [`webhook::Receiver`].
 //! - `blocking`: [`blocking::Client`], the same calls on the calling thread, on ureq.
+//!   This crate's own code then needs no tokio or reqwest, but `monobank-personal`,
+//!   whose models and statement walk it uses, still brings both until its own split
+//!   (#164).
 //! - `rustls` (default): TLS through rustls.
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
 //!   drop rustls.

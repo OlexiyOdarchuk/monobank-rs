@@ -443,9 +443,10 @@ fn signature_calls() {
     ))));
 }
 
-/// Signatures the crate made before the calls layer, at 1797499417 with the test key:
-/// the first two are the ones go-monobank-sdk's `ecdsa.VerifyASN1` accepted
-/// (`src/auth.rs`), the rest were printed by the old `CorporateAuth` on 2026-12-24.
+/// Signatures the crate made before the calls layer, at 1797499417 with the test key,
+/// printed by the old `CorporateAuth` on 2026-12-24. The first two sign the same
+/// messages as two of go-monobank-sdk's vectors (`src/auth.rs`); Go signs with a random
+/// nonce, so its signatures are other bytes, which verify with the same key.
 /// ECDSA here is deterministic (RFC 6979), so the same request, key and time must give
 /// the same bytes through `calls`.
 #[test]
