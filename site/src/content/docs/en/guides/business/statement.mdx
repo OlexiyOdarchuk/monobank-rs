@@ -22,8 +22,9 @@ It only reads; it creates no payment.
 MONO_BUSINESS_TOKEN=... cargo run -p monobank --example business_statement --features business
 ```
 
-Dates come from [`jiff`](https://docs.rs/jiff), the time crate of the SDK's API. Add it
-next to `monobank`: `cargo add jiff`.
+Dates come from [`jiff`](https://docs.rs/jiff), the time crate of the SDK's API.
+`monobank::business` re-exports the types it takes (`Timestamp`, `Date`); for spans such
+as `30.days()`, add `jiff` itself next to `monobank`: `cargo add jiff`.
 
 ## The token
 
