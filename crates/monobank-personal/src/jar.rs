@@ -525,7 +525,7 @@ endpoints! {
     }
 }
 
-/// `POST /api/handler` on `send.monobank.ua`, which answers some errors with HTTP 200
+/// `POST https://send.monobank.ua/api/handler`, which answers some errors with HTTP 200
 /// and `{"errCode", "errText"}`: those become [`Error::Api`].
 fn short_id_call(id: &ShortJarId) -> Result<Call<JarPage>> {
     let request = ApiRequest::post(SHORT_ID_ROUTE)
