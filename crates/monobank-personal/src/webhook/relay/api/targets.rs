@@ -46,6 +46,8 @@ pub(crate) struct TargetRules {
     pub(super) allow_private: bool,
     pub(super) max_targets: usize,
     pub(super) failure_ttl: Duration,
+    /// The byte cap of the mailboxes of devices that pull.
+    pub(super) max_pull_bytes: usize,
     /// Whether the options have the admin secret and the account check: without them
     /// the targets of the admin, or of the account, are held back.
     pub(super) has_admin: bool,
@@ -61,6 +63,7 @@ impl std::fmt::Debug for TargetRules {
             .field("failure_ttl", &self.failure_ttl)
             .field("has_admin", &self.has_admin)
             .field("has_check", &self.has_check)
+            .field("max_pull_bytes", &self.max_pull_bytes)
             .finish()
     }
 }
