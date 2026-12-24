@@ -296,7 +296,15 @@ async fn a_5xx_is_reported() {
     // The variant alone: the source (why the key could not be fetched) is not reported.
     response.assert_error_where::<WebhookFailed>(|error| error.0 == "KeyUnavailable");
     let reported = response.error().unwrap();
-    assert_eq!(reported.chain().count(), 1, "{:?}", reported.chain().map(ToString::to_string).collect::<Vec<_>>());
+    assert_eq!(
+        reported.chain().count(),
+        1,
+        "{:?}",
+        reported
+            .chain()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    );
 }
 
 /// The body is read as sent, whatever its `Content-Type`: a multipart body reaches the
