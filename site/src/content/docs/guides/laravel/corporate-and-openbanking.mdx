@@ -1,0 +1,85 @@
+---
+title: "API провайдерів monobank і Open Banking у Laravel for Rust"
+description: "Як працювати з API провайдерів monobank і Open Banking із застосунку на Laravel for Rust: клієнти з файлів ключа й сертифіката, згода клієнта з колбеком банку, залишки рахунків."
+sidebar:
+  order: 6
+  label: "Провайдери й Open Banking"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** застосунок на [Laravel for Rust](https://laravel.com/rust/docs) читає рахунки інших
+людей у monobank з їхньої згоди: як провайдер корпоративного API або як ліцензована третя сторона
+через Open Banking. Обидва клієнти будуються з файлів під час запуску. Як працюють самі API,
+описано в [Рахунках клієнта](/rust/guides/corporate/client-access/) і
+[Рахунках через Open Banking](/rust/guides/openbanking/accounts/), пакет у
+[monobank у Laravel for Rust](/rust/guides/laravel/monobank-laravel/).
+
+## Що потрібно
+
+```toml
+[dependencies]
+monobank-laravel = { version = "0.5", features = ["corporate", "openbanking"] }
+```
+
+```sh
+# Приватний ключ компанії в PEM, не зашифрований: шлях, абсолютний або відносно базового
+# шляху застосунку. Id ключа обчислюється з самого ключа.
+MONOBANK_CORPORATE_KEY_FILE=storage/keys/monobank-corporate.pem
+# Ланцюжок QWAC у PEM (кінцевий сертифікат першим) і ключ кінцевого, не зашифрований:
+# обидва або жодного.
+MONOBANK_OPENBANKING_CERT_FILE=storage/keys/qwac.pem
+MONOBANK_OPENBANKING_KEY_FILE=storage/keys/qwac-key.pem
+# Необов'язково: production (коли не задано) або stage.
+MONOBANK_OPENBANKING_ENVIRONMENT=stage
+# Останній сегмент шляху колбека, змінна самого застосунку (нижче): щонайменше 32 символи
+# A-Z a-z 0-9 - _, наприклад з `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`.
+ACCESS_CALLBACK_SECRET=...
+```
+
+- Застосунок читає файли під час запуску. Відсутній чи недоступний файл, або такий, що не є
+  придатним ключем чи сертифікатом, зупиняє запуск із повідомленням, яке називає змінну й шлях,
+  але ніколи не вміст.
+- Дайте файлам ключів `chmod 600`, тримайте їх поза `public/` і ніколи не комітьте. На Unix файл
+  ключа, який може читати група чи інші, дає попередження під час запуску.
+
+## Застосунок
+
+Колбек банку ніхто не підписує, тож від чужих його береже лише адреса, яку не вгадати: шлях
+закінчується секретом із власної секції конфігурації застосунку. Пакет такої змінної не має,
+тому секцію оголошує застосунок:
+
+<Example example="monobank-laravel/providers_app#config" />
+
+Без придатного секрету маршрут колбека не додається, а запит доступу відповідає 500:
+
+<Example example="monobank-laravel/providers_app#app" />
+
+## Запит доступу
+
+Провайдер просить дозволи, які monobank дав компанії, і відправляє клієнта на сторінку банку.
+Адреса колбека це те, куди банк звернеться, коли клієнт погодиться:
+
+<Example example="monobank-laravel/providers_app#connect" />
+
+## Колбек банку
+
+Банк звертається на колбек через `GET` із заголовком `X-Request-Id`. Цей виклик ніхто не підписує,
+тож його може зробити кожен, хто дізнався адресу: сприймайте його як підказку. Обробник
+відповідає 404 на id, якого застосунок не запитував (`is_ours` треба дописати: шукати id там, де
+`connect` зберіг його з записом клієнта), питає банк, перш ніж щось читати, і відповідає банку
+порожнім 200 без жодних даних клієнта:
+
+<Example example="monobank-laravel/providers_app#callback" />
+
+Коли клієнт відмовляє, банк нічого не повідомляє: про відмову дізнаєтеся з того, що запит так і
+лишається в очікуванні.
+
+## Залишки через Open Banking
+
+Зі згодою, яку дав клієнт, обробник читає рахунки та їхні залишки:
+
+<Example example="monobank-laravel/providers_app#openbanking" />
+
+Як отримати згоду й сертифікат, описано в
+[Рахунках через Open Banking](/rust/guides/openbanking/accounts/).

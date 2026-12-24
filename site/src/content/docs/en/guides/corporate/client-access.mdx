@@ -95,10 +95,29 @@ A row's `amount` is in the **account's** currency, while its `currency_code` is 
 the account, and `row.operation_amount()` the amount in the operation's currency. Never
 pair `amount` with `currency_code`.
 
+For a short period one call is enough: `Client::statement` takes at most 31 days and 1
+hour, and returns the bank's newest 500 rows of it.
+
+<Example example="monobank/corporate_access#one_call" />
+
+## End the access
+
+<Example example="monobank/corporate_access#revoke" />
+
+`Client::revoke_grant` (`POST /personal/corp/grants/revoke`) ends an access in force that
+the client gave this company: calls with its request id stop working, and its webhook
+events stop. The answer's `expires_at` is as the bank sends it (the spec gives no format).
+Sent once: a repeat after a lost answer gets `grant is not active` if the first one
+worked. The list of a company's accesses is only in the cabinet. The example revokes only
+with `MONO_ALLOW_CORPORATE_REVOKE=yes-revoke-the-access`.
+
 ## Before production
 
 - One webhook serves all clients who gave access: serve `webhook::Receiver` first, then
-  call `Client::set_webhook`. `Client::delete_webhook` stops the events.
+  call `Client::set_webhook`. `Client::delete_webhook` stops the events. The company's
+  own calls (application, settings, name, webhook) are on
+  [The company](/rust/en/guides/corporate/provider/); signing documents on the
+  [monoКЕП page](/rust/en/guides/corporate/signature/).
 - The spec documents no rate limit for this API, only HTTP 429 for too many requests from
   one IP. Give the client a rate limiter if you call it often.
 - Reads are repeated after a temporary failure; calls that change something are sent once.

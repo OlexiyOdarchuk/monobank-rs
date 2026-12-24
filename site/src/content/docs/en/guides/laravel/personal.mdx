@@ -1,0 +1,70 @@
+---
+title: "The monobank personal API in Laravel for Rust: balance and transactions"
+description: "Show a monobank balance in a Laravel for Rust app and keep every transaction from the personal webhook once, with the package's route and the monobank:webhook command."
+sidebar:
+  order: 2
+  label: "Balance and transactions"
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** an app on [Laravel for Rust](https://laravel.com/rust/docs) shows the balance of
+a monobank account and stores each new transaction the moment the bank sends it. The package
+is in [monobank in Laravel for Rust](/rust/en/guides/laravel/monobank-laravel/).
+
+## What you need
+
+```toml
+[dependencies]
+monobank-laravel = { version = "0.5", features = ["personal"] }
+```
+
+```sh
+# The personal token from https://api.monobank.ua/
+MONOBANK_PERSONAL_TOKEN=...
+# The secret last segment of the webhook's address: 32 or more of A-Z a-z 0-9 - _
+MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET=...
+# The bank posts webhooks to this origin, so it has to be https and reachable.
+APP_URL=https://app.example
+```
+
+## The app
+
+<Example example="monobank-laravel/personal_app#app" />
+
+## The balance
+
+A handler takes the client by its type. `balance()` is `Money`, whole minor units with the
+account's currency, so it prints without floats:
+
+<Example example="monobank-laravel/personal_app#balance" />
+
+## New transactions
+
+Once the app runs at `APP_URL`, give the bank the address:
+
+```sh
+laravel monobank:webhook
+```
+
+The command sets the webhook to `APP_URL` plus the route's path with its secret, and prints
+only the origin. The spec describes a `GET` to the address before the bank saves it; the
+route answers it 200.
+
+Each verified event becomes a `PersonalWebhook`:
+
+<Example example="monobank-laravel/personal_app#listener" />
+
+- Keep each transaction under its account and id: the bank sends an event again when it gets
+  no answer within 5 s, and can send one twice.
+- Slow work (a database on another host, a mail) belongs in a queued listener; the
+  [main guide](/rust/en/guides/laravel/monobank-laravel/#listeners) shows one.
+- A transaction's amount, description and balance are personal data: do not log them.
+
+## What comes next
+
+- [Statements for any period](/rust/en/guides/personal/statements/) and
+  [Rates](/rust/en/guides/personal/rates/) use the same `monobank::personal::Client` and
+  `monobank::personal::PublicClient`, which the package registers.
+- To limit the calls or send them through a proxy, register your own client:
+  [Your own clients](/rust/en/guides/laravel/own-services/).

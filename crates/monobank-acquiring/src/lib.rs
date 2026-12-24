@@ -152,9 +152,11 @@
 //! # Private data
 //!
 //! Card tokens ([`CardToken`]), card data, Apple Pay and Google Pay tokens and the
-//! merchant token are secrets: `Debug` prints `***`. Card masks, e-mails, IBANs and
-//! people's names and tax numbers are personal data: `Debug` hides them too. Errors
-//! never carry the query string (where a card token or an e-mail may be) or a body.
+//! merchant token are secrets: `Debug` prints `***`. Card masks, e-mails, IBANs,
+//! people's names and tax numbers, free text and names of goods are personal data:
+//! `Debug` hides them too, shows a card number as its last four digits and a URL as
+//! its origin. Errors never carry the query string (where a card token or an e-mail
+//! may be) or a body.
 //!
 //! # Clients
 //!

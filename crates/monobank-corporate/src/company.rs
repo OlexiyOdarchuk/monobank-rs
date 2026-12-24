@@ -11,7 +11,7 @@ use crate::access::RequestId;
 use crate::check::{self, invalid};
 use crate::key::KeyId;
 use crate::permission::Permissions;
-use crate::redact::{Initial, Len, Redacted, UrlOrigin};
+use crate::redact::{Initial, Len, Redacted, UrlOrigin, redact_opt};
 
 /// The most a registration logo may have: 200 KB (the spec).
 pub const MAX_REGISTRATION_LOGO_BYTES: usize = 200 * 1024;
@@ -36,8 +36,8 @@ pub const MAX_UPDATE_LOGO_BYTES: usize = 100 * 1024;
 ///   [`MAX_REGISTRATION_LOGO_BYTES`]; it must also be square within 5 px, which only
 ///   the bank checks. The SDK sends it as base64.
 ///
-/// `Debug` hides the contact person, the phone and the e-mail, and shows the logo's
-/// size.
+/// `Debug` hides the description, the contact person, the phone and the e-mail, and
+/// shows the logo's size.
 #[derive(Clone)]
 #[must_use]
 #[doc(alias = "RegistrationKeyRequest")]
@@ -96,7 +96,7 @@ impl fmt::Debug for Registration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Registration")
             .field("name", &self.name)
-            .field("description", &self.description)
+            .field("description", &Redacted)
             .field("contact_person", &Initial(&self.contact_person))
             .field("phone", &Redacted)
             .field("email", &Redacted)
@@ -210,8 +210,8 @@ fn empty_key_id<'de, D: Deserializer<'de>>(
 /// The company as the bank keeps it (`SettingsResponse`), from
 /// [`Client::settings`](crate::Client::settings).
 ///
-/// `Debug` hides the contact person, phone and e-mail, the webhook's path, and shows
-/// the logo's size.
+/// `Debug` hides the description, contact person, phone and e-mail, the webhook's path,
+/// and shows the logo's size.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -282,7 +282,7 @@ impl fmt::Debug for Settings {
             .field("logo", &Len(self.logo.len()))
             .field("webhook", &self.webhook.as_deref().map(UrlOrigin))
             .field("status", &self.status)
-            .field("description", &self.description)
+            .field("description", &redact_opt(self.description.as_ref()))
             .field(
                 "contact_person",
                 &self.contact_person.as_deref().map(Initial),
@@ -302,7 +302,7 @@ impl fmt::Debug for Settings {
 /// [`Client::update`](crate::Client::update), [`Client::rename`](crate::Client::rename)
 /// and [`Client::cancel_rename`](crate::Client::cancel_rename).
 ///
-/// `Debug` hides the contact person, phone and e-mail.
+/// `Debug` hides the description, contact person, phone and e-mail.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -344,7 +344,7 @@ impl fmt::Debug for CompanyInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CompanyInfo")
             .field("status", &self.status)
-            .field("description", &self.description)
+            .field("description", &redact_opt(self.description.as_ref()))
             .field(
                 "contact_person",
                 &self.contact_person.as_deref().map(Initial),

@@ -134,8 +134,10 @@
 //! # Private data
 //!
 //! The key's `Debug` shows only its id, and the `X-Sign` header is marked sensitive.
-//! Names, IBANs, card numbers, taxpayer numbers, phones, e-mails and signatures are
-//! hidden or masked in `Debug`. Errors never carry a body or a header value.
+//! Names (of people, companies and documents), IBANs, card numbers, taxpayer numbers
+//! and ЄДРПОУ codes, phones, e-mails, descriptions and signatures are hidden or masked
+//! in `Debug`, and a URL shows as its origin. Errors never carry a body or a header
+//! value.
 //!
 //! # Features
 //!
@@ -192,5 +194,7 @@ pub use monobank_personal::{
 };
 pub use monobank_types::{Currency, Mcc, Money};
 
+#[cfg(test)]
+mod redact_tests;
 #[cfg(test)]
 mod report_names_tests;
