@@ -145,6 +145,23 @@ impl<T> Call<T> {
         &self.request
     }
 
+    /// The same call with its request changed by `f`: for what a client adds from its
+    /// own settings before sending (headers the pure form cannot know). The step that
+    /// reads the answer stays.
+    ///
+    /// ```
+    /// use monobank_core::{ApiRequest, Call};
+    ///
+    /// let call: Call<serde_json::Value> = ApiRequest::post("/x").into();
+    /// let call = call.map_request(|request| request.header("x-cms", "WooCommerce"));
+    /// assert_eq!(call.request().headers().get_str("x-cms"), Some("WooCommerce"));
+    /// ```
+    #[must_use]
+    pub fn map_request(mut self, f: impl FnOnce(ApiRequest) -> ApiRequest) -> Self {
+        self.request = f(self.request);
+        self
+    }
+
     /// The same call, its result passed through `f` (an answer wrapped in an object,
     /// say).
     pub fn map<U>(self, f: impl FnOnce(T) -> U + Send + Sync + 'static) -> Call<U>
