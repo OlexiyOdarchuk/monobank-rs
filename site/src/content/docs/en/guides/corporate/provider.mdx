@@ -1,0 +1,116 @@
+---
+title: "monobank providers API: register the company and manage it"
+description: "Apply for the monobank providers API with your company's key in Rust, follow the application, then read the settings and change the contacts, name, permissions and webhook."
+sidebar:
+  order: 2
+  label: "The company"
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** before a service can [ask clients for access](/rust/en/guides/corporate/client-access/),
+the company applies to use the providers API (feature `corporate`), and later keeps its
+details, name and webhook up to date. This page shows those calls of the company itself.
+The program is
+[`examples/corporate_provider.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/corporate_provider.rs);
+each command is one call:
+
+```sh
+export MONO_CORPORATE_KEY_FILE=private.pem
+cargo run -p monobank --example corporate_provider --features corporate -- status
+```
+
+Every command but `status` and `settings` changes something at the bank. Nothing here
+moves money.
+
+## Apply
+
+The company makes a secp256k1 key pair (`openssl ecparam -name secp256k1 -genkey -noout
+-out private.pem`); the client built from it signs every call, as on
+[the access page](/rust/en/guides/corporate/client-access/#the-companys-key). Applying in the
+cabinet at [https://api.monobank.ua/](https://api.monobank.ua/) is the easier way. The API
+does the same:
+
+<Example example="monobank/corporate_provider#apply" />
+
+- `Client::register` (`POST /personal/auth/registration`) sends the key's public half
+  itself. `Registration::new` takes every field the spec requires, and the SDK checks the
+  spec's limits before sending: the name 1 to 200 characters, the description at most
+  94, the contact person 1 to 100, the phone 10 or 12 digits without `+` or spaces, the
+  e-mail, and a PNG or JPEG logo of at most 200 KB (`MAX_REGISTRATION_LOGO_BYTES`). That
+  the logo is square within 5 px only the bank checks.
+- The application starts as `Draft`: the monobank client whose phone it names finishes it
+  in the cabinet and signs the agreement (as a sole proprietor or a company director).
+- The bank answers an application with a key that already has one with HTTP 200 and
+  status `FAILED`; the SDK returns that as an `Error::Api`, not as a state.
+- Not repeated after a failure: read the state instead.
+
+## Follow the application
+
+<Example example="monobank/corporate_provider#status" />
+
+The bank reviews it by hand, usually within 3 working days, so asking once an hour is
+plenty. `RegistrationStatus::is_final` says when to stop: approved, declined, signing
+declined or expired, cancelled. Once `Approved`, `key_id` is the key's id, the `X-Key-Id`
+the client sends with every call. What each state asks of the applicant:
+
+<Example example="monobank/corporate_provider#next_step" />
+
+The tests next to it check each state (`cargo test -p monobank --example
+corporate_provider --features corporate`). `Client::cancel_registration` withdraws an
+application that is not decided yet (`Draft`, `WaitSigner`, `WaitSignAs`, `WaitSign`,
+`New`).
+
+## The company's settings
+
+<Example example="monobank/corporate_provider#settings" />
+
+`Client::settings` (`GET /personal/corp/settings`) returns the name, the permissions the
+company may ask clients for, the webhook (the only way to read it), and the open requests
+to change the permissions or the name. Contacts are personal data: `Debug` hides the
+phone and the e-mail.
+
+## Contacts, logo and permissions
+
+<Example example="monobank/corporate_provider#update" />
+
+`Client::update` (`POST /personal/corp/update`) changes any of the contact e-mail, the
+phone, the logo (PNG or JPEG, at most 100 KB, `MAX_UPDATE_LOGO_BYTES`) and the
+permissions. A permission set is the whole set wanted, so the SDK refuses an empty one,
+and an update with nothing in it. Permissions outside `permissions_whitelist` go to the
+bank's operator: they appear in `permissions_pending` and `permission_request` until it
+decides. The key itself cannot change: a new key means a new application, and every
+client gives access again.
+
+## Rename the company
+
+<Example example="monobank/corporate_provider#rename" />
+
+The name is in the agreement, so `Client::rename` asks for a new one: the owner signs it in
+the monobank app, then the bank's operator reviews it, and the old name stays until then.
+Follow it in `Settings::rename_request`. `Client::cancel_rename` withdraws it while it
+waits; a request whose document is still being made cannot be cancelled, and the bank
+says to try again a second later.
+
+## The webhook
+
+<Example example="monobank/corporate_provider#webhook" />
+
+One URL gets the events of every client who gave access with `s`, `f` or `j`.
+Serve `monobank::corporate::webhook::Receiver` there first: before it answers,
+`Client::set_webhook` makes the bank POST an empty body to the URL (5 s timeout), and the
+call fails if that cannot connect. The URL must be `https`. `Client::delete_webhook` sends
+the empty URL that removes it; `set_webhook` refuses an empty one. After a transport error
+either may or may not have happened: read `settings`.
+
+## When the bank refuses the key
+
+<Example example="monobank/corporate_provider#refused" />
+
+`KeyRefused::of` reads the bank's 403. Since 2026-12-05 an approved key gets
+`AgreementNotSigned` (or `UnknownKey`) until the company signs the bank's new agreement in
+the cabinet; the same key then works again (monobank staff in the API developer chat; not
+in the official docs).
+
+The full list of calls and errors is in the [crate docs](https://docs.rs/monobank-corporate)
+and the bank's [official documentation](https://api.monobank.ua/docs/corporate.html).

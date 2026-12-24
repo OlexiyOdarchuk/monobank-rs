@@ -11,12 +11,15 @@
 //!   cargo run -p monobank --example openbanking_accounts --features openbanking
 //! ```
 //!
-//! For an account that is not in hryvnias, also set `MONO_OPENBANKING_CURRENCY` (alpha-3,
+//! With `MONO_OPENBANKING_REVOKE=yes-revoke-the-consent` the second run also revokes
+//! the consent at the end. For an account that is not in hryvnias, also set `MONO_OPENBANKING_CURRENCY` (alpha-3,
 //! such as `USD`). Then run it again with `MONO_OPENBANKING_CONSENT_ID=<id>`. The stage is used unless
 //! `MONO_OPENBANKING_ENVIRONMENT=production`. Dates come from `jiff`, the time crate of
 //! the SDK's API.
 
+use futures_util::TryStreamExt as _;
 use jiff::ToSpan as _;
+use monobank::openbanking::account::{BookingStatus, TransactionsQuery};
 use monobank::openbanking::consent::{
     AccessRight, AccountAccess, AccountReference, AccountRights, ConsentStatus,
     CreateConsentRequest, Recurrence,
@@ -56,7 +59,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 psu,
                 AccountAccess::new().card(AccountRights::new(
                     AccountReference::new(iban).currency(currency),
-                    [AccessRight::Balances],
+                    [AccessRight::Balances, AccessRight::Transactions],
                 )),
                 Recurrence::Recurring,
                 valid_until,
@@ -95,6 +98,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 balance.balance_amount.currency
             );
         }
+    }
+    // endregion
+
+    // region: transactions
+    // The last 30 days of each account, page after page. The consent grants
+    // `Transactions`; each page is one account call of the day's budget.
+    let today = jiff::Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::get("Europe/Kyiv")?)
+        .date();
+    let query =
+        TransactionsQuery::new(BookingStatus::Booked).date_from(today.checked_sub(30.days())?);
+    for account in client.accounts(&consent).await? {
+        let rows = client.transactions_stream(consent.clone(), account.resource_id, query.clone());
+        let mut rows = std::pin::pin!(rows);
+        let mut count = 0;
+        while let Some(row) = rows.try_next().await? {
+            // Amounts only: the other party's name is personal data.
+            println!(
+                "{} {}",
+                row.transaction_amount.amount, row.transaction_amount.currency
+            );
+            count += 1;
+        }
+        println!("{count} booked transactions");
+    }
+    // endregion
+
+    // region: revoke
+    // When the customer leaves your service. Sent once: after a failure, read the state.
+    if std::env::var("MONO_OPENBANKING_REVOKE").as_deref() == Ok("yes-revoke-the-consent") {
+        client.revoke_consent(&consent).await?;
+        println!("The consent is {}.", client.consent_status(&consent).await?);
     }
     // endregion
     Ok(())

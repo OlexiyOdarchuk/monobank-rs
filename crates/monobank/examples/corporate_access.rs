@@ -18,6 +18,9 @@
 //! MONO_CORPORATE_KEY_FILE=private.pem MONO_CORPORATE_REQUEST_ID=<id> \
 //!   cargo run -p monobank --example corporate_access --features corporate
 //! ```
+//!
+//! With `MONO_CORPORATE_REVOKE=yes-revoke-the-access` it then revokes the access: the
+//! client has to give it again.
 
 use std::time::Duration;
 
@@ -90,6 +93,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             row.amount_in(account.currency_code),
             row.operation_amount()
         );
+    }
+    // endregion
+
+    // region: one_call
+    // One call for a period of at most 31 days and 1 hour: the bank's newest 500 rows.
+    let day_ago = Timestamp::now() - Duration::from_secs(24 * 3600);
+    let rows = client
+        .statement(&request_id, &account.id, day_ago, None)
+        .await?;
+    println!("{} transactions in the last day", rows.len());
+    // endregion
+
+    // region: revoke
+    // The company ends the access itself: calls with the id stop working, and so do
+    // the client's webhook events.
+    if std::env::var("MONO_CORPORATE_REVOKE").as_deref() == Ok("yes-revoke-the-access") {
+        let revoked = client.revoke_grant(&request_id).await?;
+        println!("Revoked; it ends at {:?}", revoked.expires_at);
     }
     // endregion
     Ok(())
