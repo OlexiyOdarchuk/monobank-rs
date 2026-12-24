@@ -113,8 +113,10 @@ Check what the buyer typed before sending it:
 
 <Example example="monobank/acquiring_direct#sync" />
 
-Both are sent once: after `Error::Transport` the card may have been charged, so read the
-invoice before trying again. `Debug` of both requests masks the card data. Keep none of
+Both are sent once: after `Error::Transport` the card may have been charged, and there is
+no invoice id to read. So each request carries your order number as its reference: look
+the payment up by it in the [statement](/rust/en/guides/acquiring/reconcile/) before
+trying again. `Debug` of both requests masks the card data. Keep none of
 it after the call.
 
 ## Links

@@ -1726,7 +1726,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (`installment_lifecycle`) or putting a cart at a real store's QR code
   (`installment_qr_cart`) needs `MONO_ALLOW_INSTALLMENT=yes-change-real-orders`. The
   `acquiring_receipt` example's `send` has the bank mail a real receipt, and runs only with
-  `MONO_ALLOW_RECEIPT_EMAIL=yes-email-a-real-receipt`.
+  `MONO_ALLOW_RECEIPT_EMAIL=yes-email-a-real-receipt`. The `acquiring_direct` example
+  (`payment_direct`, `sync_payment` with card data) reads only `MONO_ACQUIRING_TEST_TOKEN`
+  and builds its client with `Mode::Test`.
   An amount never means "all" by being 0: a full refund is `CancelRequest::full`, and a
   partial refund, a hold capture, a POS refund or a subscription refund of 0 or less is
   refused before sending. `GET invoice/receipt` with `email` is never resent (each

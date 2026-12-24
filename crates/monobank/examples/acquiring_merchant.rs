@@ -59,10 +59,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         println!("submerchant terminal {}", submerchant.code);
     }
     for terminal in client.t2p_terminals().await? {
-        println!(
-            "T2P {} {} ({})",
-            terminal.terminal, terminal.name, terminal.code
-        );
+        // Only the id: a terminal's name may be its cashier's.
+        println!("T2P terminal {} ({})", terminal.terminal, terminal.code);
     }
     // endregion
 

@@ -34,7 +34,7 @@ MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --examp
 
 `CancelRequest::full(invoice)` повертає всю оплату й суму не надсилає.
 `CancelRequest::partial(invoice, amount)` повертає `amount` копійок; 0 чи менше SDK
-відхиляє до надсилання. `ext_ref` є вашим власним ідентифікатор повернення, який
+відхиляє до надсилання. `ext_ref` є вашим власним ідентифікатором повернення, який
 повертається в `cancel_list` рахунку.
 
 <Example example="monobank/acquiring_refund#plan" />
