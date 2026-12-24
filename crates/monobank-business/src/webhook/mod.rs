@@ -754,6 +754,23 @@ impl Receiver {
         }
     }
 
+    /// [`verify`](Self::verify) for the fuzz targets (`fuzz/`, plans/fuzz.md): the
+    /// check of a delivery without I/O, `now` in unix seconds.
+    ///
+    /// # Errors
+    ///
+    /// As `verify`.
+    #[cfg(fuzzing)]
+    #[doc(hidden)]
+    pub fn __fuzz_verify(
+        &self,
+        headers: &HeaderMap,
+        body: &[u8],
+        now: i64,
+    ) -> Result<WebhookEvent, WebhookError> {
+        self.verify(headers, body, now)
+    }
+
     /// Everything but the deduper, in the order of [`Receiver`]'s table (that of
     /// go-monobank-sdk's handler, so both SDKs give one delivery the same answer).
     fn verify(

@@ -484,6 +484,22 @@ mod tests {
         }
     }
 
+    /// Found by the `personal_parse` fuzz target: a number in an unknown event's data
+    /// that is not exactly an `f64` (here an integer past `u64`) must be read to the same
+    /// `f64` from the bank's text and from the shortest text of that `f64`, which the
+    /// value form carries. `serde_json`'s default float reading can be one step off.
+    #[test]
+    fn an_unknown_event_with_an_inexact_number_round_trips_through_a_value() {
+        let body = br#"{"type":"rdBlocked","data":{"card":"x","n":[1,3.5,22222222222222222222222222222222222222222222222222222222222222225,0.1,1.7976931348623157e308,5e-324,null]}}"#;
+        let event = parse(body).unwrap();
+        let value = serde_json::to_value(&event).unwrap();
+        let back: WebhookEvent = serde_json::from_value(value).unwrap();
+        assert_eq!(back, event);
+        let text = serde_json::to_string(&back).unwrap();
+        let again: WebhookEvent = serde_json::from_str(&text).unwrap();
+        assert_eq!(again, event);
+    }
+
     #[test]
     fn the_known_types_are_written_in_the_banks_form() {
         let event = parse(SPEC_EVENT.as_bytes()).unwrap();
