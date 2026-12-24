@@ -38,7 +38,8 @@ currency B:
 - For the others there is only a **cross** rate, one number for both directions.
 - Most currencies are quoted against the hryvnia, so look for `USD/UAH`, not `UAH/USD`.
 - The bank updates the table **at most once in 5 minutes**, and answers frequent calls
-  with HTTP 429. Too many calls from one address can get the address blocked at the
+  with HTTP 429. The corporate spec v261113 states the limit for the same endpoint: **1
+  request per minute per IP address**. Too many calls from one address can get the address blocked at the
   bank's edge for about a day.
 
 So the rule for your program is: **ask once, keep the answer for 5 minutes, serve

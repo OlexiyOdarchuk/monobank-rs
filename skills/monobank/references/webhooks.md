@@ -5,8 +5,8 @@ Rules, whichever framework you use:
 1. **Verify the signature of every webhook** before you act on it. Anyone on the internet can
    post to your URL. The personal API signs events: `X-Key-Id` names the key (the `key_id` of
    `PublicClient::server_key`) and `X-Sign` is the base64 of a raw 64-byte `r||s` ECDSA signature
-   (secp256k1, SHA-256 of the exact body). The spec does not document this; it was observed on
-   2026-12-16. Verify against the exact bytes of the body, before any re-serialising.
+   (secp256k1, SHA-256 of the exact body). The corporate spec v261113 documents this for its
+   webhooks; the personal spec does not, it was observed on 2026-12-16. Verify against the exact bytes of the body, before any re-serialising.
 2. **Answer fast.** The bank waits 5 s for a `200`. It retries after 60 s and 600 s and, after
    the third failure, turns the webhook off; `Client::set_webhook` turns it on again. Do the slow
    work later.

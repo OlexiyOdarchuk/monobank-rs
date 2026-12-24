@@ -195,7 +195,9 @@ pub struct ClientInfo {
     /// `"psfj"`. The spec does not list the letters.
     #[serde(default)]
     pub permissions: String,
-    /// Whether the client is 18 or older (`isAdult`). Absent without grant `A`.
+    /// Whether the client is 18 or older (`isAdult`). Absent without grant `A`, which
+    /// does not mean the client is a minor. `false` means under 18 or a date of birth
+    /// the bank does not know (corporate spec v261113).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_adult: Option<bool>,
     /// The client's accounts (`accounts`).
