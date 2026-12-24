@@ -243,7 +243,9 @@ impl Mailboxes {
                 continue;
             };
             mailbox.last += 1;
-            mailbox.events.push_back((mailbox.last, Arc::clone(forward)));
+            mailbox
+                .events
+                .push_back((mailbox.last, Arc::clone(forward)));
             woken.push(Arc::clone(&mailbox.notify));
             let over = (mailbox.events.len() > MAX_QUEUED)
                 .then(|| mailbox.events.pop_front())
@@ -348,7 +350,9 @@ pub(crate) struct PullTurn {
 
 impl fmt::Debug for PullTurn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PullTurn").field("key", &self.key).finish_non_exhaustive()
+        f.debug_struct("PullTurn")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
     }
 }
 
@@ -439,8 +443,12 @@ mod tests {
     const E2: &str = "bbbbbbbbbbbbbbbb";
 
     fn key(n: u8) -> KeyId {
-        KeyId::parse(&format!("abcdefgh{}{}", char::from(b'a' + n / 26), char::from(b'a' + n % 26)))
-            .unwrap()
+        KeyId::parse(&format!(
+            "abcdefgh{}{}",
+            char::from(b'a' + n / 26),
+            char::from(b'a' + n % 26)
+        ))
+        .unwrap()
     }
 
     fn event(body: &str) -> Arc<Forward> {
@@ -472,7 +480,10 @@ mod tests {
 
     #[test]
     fn cursors_have_the_wire_grammar() {
-        assert_eq!(Cursor::parse("aaaaaaaaaaaaaaaa.0"), Some(Cursor::new(E1, 0)));
+        assert_eq!(
+            Cursor::parse("aaaaaaaaaaaaaaaa.0"),
+            Some(Cursor::new(E1, 0))
+        );
         assert_eq!(
             Cursor::parse("abcdefgh23456723.18446744073709551615"),
             Some(Cursor::new("abcdefgh23456723", u64::MAX))
@@ -505,22 +516,35 @@ mod tests {
         boxes.push(&[key(1)], &event("before"), now);
         let turn = boxes.begin(&key(1), now, || E1.to_owned()).unwrap();
         let step = turn.step(None, now, all);
-        assert_eq!(cursor(&step), "aaaaaaaaaaaaaaaa.0", "nothing from before the first pull");
+        assert_eq!(
+            cursor(&step),
+            "aaaaaaaaaaaaaaaa.0",
+            "nothing from before the first pull"
+        );
         drop(turn);
         boxes.push(&[key(1)], &event("one"), now);
         boxes.push(&[key(1)], &event("two"), now);
         let turn = boxes.begin(&key(1), now, || unreachable!()).unwrap();
         let first = turn.step(None, now, all);
-        assert_eq!((body(&first), cursor(&first)), ("one".into(), format!("{E1}.1")));
+        assert_eq!(
+            (body(&first), cursor(&first)),
+            ("one".into(), format!("{E1}.1"))
+        );
         // At least once: the same event until a cursor acknowledges it.
         assert_eq!(body(&turn.step(None, now, all)), "one");
         assert_eq!(body(&turn.step(Some(&Cursor::new(E1, 0)), now, all)), "one");
         let second = turn.step(Some(&Cursor::new(E1, 1)), now, all);
-        assert_eq!((body(&second), cursor(&second)), ("two".into(), format!("{E1}.2")));
+        assert_eq!(
+            (body(&second), cursor(&second)),
+            ("two".into(), format!("{E1}.2"))
+        );
         let empty = turn.step(Some(&Cursor::new(E1, 2)), now, all);
         assert!(matches!(empty, Step::Empty(_)));
         assert_eq!(cursor(&empty), format!("{E1}.2"), "acknowledges all issued");
-        assert!(matches!(turn.step(Some(&Cursor::new(E1, 3)), now, all), Step::Ahead));
+        assert!(matches!(
+            turn.step(Some(&Cursor::new(E1, 3)), now, all),
+            Step::Ahead
+        ));
         assert_eq!(boxes.total(), 0, "acknowledged bodies are let go");
     }
 
@@ -532,7 +556,10 @@ mod tests {
         boxes.push(&[key(1)], &event("one"), now);
         let turn = boxes.begin(&key(1), now, || unreachable!()).unwrap();
         let step = turn.step(Some(&Cursor::new(E2, 99)), now, all);
-        assert_eq!((body(&step), cursor(&step)), ("one".into(), format!("{E1}.1")));
+        assert_eq!(
+            (body(&step), cursor(&step)),
+            ("one".into(), format!("{E1}.1"))
+        );
     }
 
     #[test]
@@ -541,7 +568,10 @@ mod tests {
         let now = Instant::now();
         let turn = boxes.begin(&key(1), now, || E1.to_owned()).unwrap();
         assert!(boxes.begin(&key(1), now, || E2.to_owned()).is_none());
-        assert!(boxes.begin(&key(2), now, || E2.to_owned()).is_some(), "another key");
+        assert!(
+            boxes.begin(&key(2), now, || E2.to_owned()).is_some(),
+            "another key"
+        );
         drop(turn);
         assert!(boxes.begin(&key(1), now, || E2.to_owned()).is_some());
     }
@@ -557,7 +587,10 @@ mod tests {
         assert_eq!(boxes.dropped(&key(1)), 2);
         let turn = boxes.begin(&key(1), now, || unreachable!()).unwrap();
         let step = turn.step(Some(&Cursor::new(E1, 0)), now, all);
-        assert_eq!((body(&step), cursor(&step)), ("3".into(), format!("{E1}.3")));
+        assert_eq!(
+            (body(&step), cursor(&step)),
+            ("3".into(), format!("{E1}.3"))
+        );
     }
 
     #[test]
@@ -591,7 +624,10 @@ mod tests {
         boxes.push(&[key(1)], &event("yes"), now);
         let turn = boxes.begin(&key(1), now, || unreachable!()).unwrap();
         let step = turn.step(None, now, |forward| forward.body == b"yes");
-        assert_eq!((body(&step), cursor(&step)), ("yes".into(), format!("{E1}.2")));
+        assert_eq!(
+            (body(&step), cursor(&step)),
+            ("yes".into(), format!("{E1}.2"))
+        );
         assert_eq!(boxes.dropped(&key(1)), 1);
     }
 
@@ -609,7 +645,11 @@ mod tests {
         assert_eq!(boxes.total(), 0);
         let turn = boxes.begin(&key(1), much_later, || E2.to_owned()).unwrap();
         let step = turn.step(Some(&Cursor::new(E1, 1)), much_later, all);
-        assert_eq!(cursor(&step), format!("{E2}.0"), "a new epoch tells the device");
+        assert_eq!(
+            cursor(&step),
+            format!("{E2}.0"),
+            "a new epoch tells the device"
+        );
     }
 
     #[test]

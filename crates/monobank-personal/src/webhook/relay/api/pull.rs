@@ -32,16 +32,22 @@ pub(super) struct PullQuery {
 pub(super) fn read_pull_query(query: Option<&str>) -> Result<PullQuery, Refusal> {
     let mut after = None;
     let mut wait = None;
-    for pair in query.unwrap_or_default().split('&').filter(|p| !p.is_empty()) {
+    for pair in query
+        .unwrap_or_default()
+        .split('&')
+        .filter(|p| !p.is_empty())
+    {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         let (Some(name), Some(value)) = (form_decode(name), form_decode(value)) else {
             return Err(Refusal::bad_request("the query has a malformed escape"));
         };
         match name.as_str() {
             "after" => {
-                let cursor = Cursor::parse(&value).filter(|_| after.is_none()).ok_or_else(|| {
-                    Refusal::bad_request("the parameter \"after\" is not a cursor")
-                })?;
+                let cursor = Cursor::parse(&value)
+                    .filter(|_| after.is_none())
+                    .ok_or_else(|| {
+                        Refusal::bad_request("the parameter \"after\" is not a cursor")
+                    })?;
                 after = Some(cursor);
             }
             "wait" => {
@@ -214,8 +220,20 @@ mod tests {
 
     #[test]
     fn the_query_has_after_and_wait_and_ignores_the_rest() {
-        assert_eq!(read(""), Ok(PullQuery { after: None, wait: 0 }));
-        assert_eq!(read_pull_query(None).ok(), Some(PullQuery { after: None, wait: 0 }));
+        assert_eq!(
+            read(""),
+            Ok(PullQuery {
+                after: None,
+                wait: 0
+            })
+        );
+        assert_eq!(
+            read_pull_query(None).ok(),
+            Some(PullQuery {
+                after: None,
+                wait: 0
+            })
+        );
         assert_eq!(
             read("after=aaaaaaaaaaaaaaaa.3&wait=25&x=%zz"),
             Err("the query has a malformed escape".into()),
@@ -241,6 +259,9 @@ mod tests {
             read("after=aaaaaaaaaaaaaaaa.1&after=aaaaaaaaaaaaaaaa.1"),
             Err("the parameter \"after\" is not a cursor".into())
         );
-        assert!(read("after").is_err(), "a name with no value is an empty one");
+        assert!(
+            read("after").is_err(),
+            "a name with no value is an empty one"
+        );
     }
 }

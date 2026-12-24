@@ -820,6 +820,8 @@ receiver.relay().shutdown(Duration::from_secs(10)).await;
      only), `max_targets` (256), `failure_ttl` (24 h). `relay_api` needs one of the
      accounts rules (a bank source, `relay_accounts`, `relay_any_account`), or `build()`
      fails.
+   - Done in #169: pulling events (`GET /relay/v1/events/next`, "Pulling events"),
+     `RelayApi::max_pull_bytes` (64 MiB).
 
 ## Decided (maintainer, 2026-12-16)
 

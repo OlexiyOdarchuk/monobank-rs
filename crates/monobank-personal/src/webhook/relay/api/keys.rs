@@ -16,8 +16,8 @@ use monobank_core::Secret;
 use sha2::{Digest as _, Sha256};
 use tokio::runtime::Handle;
 
-use super::super::mailbox::Mailboxes;
 use super::super::filter::{Filter, FilterError};
+use super::super::mailbox::Mailboxes;
 use super::super::{Registration, TargetOwner};
 use super::state::{self, StateKey, StoredTarget, WriteError, Writer};
 use super::targets::TargetRules;

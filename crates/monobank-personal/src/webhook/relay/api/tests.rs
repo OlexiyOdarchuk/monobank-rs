@@ -849,7 +849,10 @@ async fn info_needs_no_credential() {
     let api = admin_api();
     let answer = call(&api, Method::GET, "/relay/v1/info", "", "").await;
     assert_eq!(answer.status, 200);
-    assert_eq!(answer.body, json!({"protocol": "relay/1", "features": ["pull"]}));
+    assert_eq!(
+        answer.body,
+        json!({"protocol": "relay/1", "features": ["pull"]})
+    );
     assert_eq!(answer.headers["content-type"], "application/json");
 }
 
@@ -1410,6 +1413,10 @@ fn build_refuses_bad_options() {
         "behind a proxy"
     );
     assert!(build(RelayApi::new(INGRESS).max_keys(0)).is_err());
+    assert!(build(RelayApi::new(INGRESS).max_targets(0)).is_err());
+    assert!(build(RelayApi::new(INGRESS).failure_ttl(Duration::ZERO)).is_err());
+    assert!(build(RelayApi::new(INGRESS).max_pull_bytes(0)).is_err());
+    assert!(build(RelayApi::new(INGRESS).max_pull_bytes(1)).is_ok());
     assert!(build(RelayApi::new(INGRESS).trusted_proxies(["proxy"])).is_err());
     assert!(build(RelayApi::new(INGRESS).trusted_proxies(["::ffff:10.0.0.0/104"])).is_ok());
     let mapped = RelayApi::new(INGRESS)
@@ -4573,7 +4580,10 @@ struct Pulled {
 
 impl Pulled {
     fn cursor(&self) -> String {
-        self.headers["x-mono-relay-cursor"].to_str().unwrap().to_owned()
+        self.headers["x-mono-relay-cursor"]
+            .to_str()
+            .unwrap()
+            .to_owned()
     }
 
     fn code(&self) -> String {
@@ -4607,7 +4617,13 @@ async fn bank_sends(relay: &Relay, account: &str, id: &str) -> String {
     let mut headers = signed();
     headers.insert("x-key-id", HeaderValue::from_static("bank-key-id"));
     relay
-        .relay(&headers, body.as_bytes(), None, Duration::from_secs(30), Instant::now())
+        .relay(
+            &headers,
+            body.as_bytes(),
+            None,
+            Duration::from_secs(30),
+            Instant::now(),
+        )
         .await
         .unwrap();
     body
@@ -4617,7 +4633,10 @@ async fn bank_sends(relay: &Relay, account: &str, id: &str) -> String {
 async fn info_names_the_pull_feature() {
     let api = admin_api();
     let answer = call(&api, Method::GET, "/relay/v1/info", "", "").await;
-    assert_eq!(answer.body, json!({"protocol": "relay/1", "features": ["pull"]}));
+    assert_eq!(
+        answer.body,
+        json!({"protocol": "relay/1", "features": ["pull"]})
+    );
 }
 
 #[tokio::test]
@@ -4628,7 +4647,9 @@ async fn only_a_relay_key_pulls_with_a_valid_query() {
     let answer = pull(&relay, ADMIN, "").await;
     assert_eq!((answer.status, answer.code()), (403, "FORBIDDEN".into()));
     assert_eq!(pull(&relay, "", "").await.status, 401);
-    let post = relay.serve(Method::POST, NEXT, &token(&key), b"", None).await;
+    let post = relay
+        .serve(Method::POST, NEXT, &token(&key), b"", None)
+        .await;
     assert_eq!(post.status(), 405);
     assert_eq!(post.headers()["allow"], "GET");
     for query in [
@@ -4644,7 +4665,11 @@ async fn only_a_relay_key_pulls_with_a_valid_query() {
         "after=aaaaaaaaaaaaaaaa.%",
     ] {
         let answer = pull(&relay, &key, query).await;
-        assert_eq!((answer.status, answer.code()), (400, "BAD_REQUEST".into()), "{query}");
+        assert_eq!(
+            (answer.status, answer.code()),
+            (400, "BAD_REQUEST".into()),
+            "{query}"
+        );
     }
     let answer = pull(&relay, &key, "other=1&wait=0").await;
     assert_eq!(answer.status, 204, "other parameters are ignored");
@@ -4673,9 +4698,15 @@ async fn events_come_one_at_a_time_byte_exact_until_the_cursor_moves_on() {
     assert!(answer.headers.get("x-mono-relay-hops").is_none());
     assert_eq!(answer.cursor(), format!("{epoch}.1"));
     // At least once: not acknowledged yet.
-    assert_eq!(pull(&relay, &key, &format!("after={start}")).await.body, one.as_bytes());
+    assert_eq!(
+        pull(&relay, &key, &format!("after={start}")).await.body,
+        one.as_bytes()
+    );
     let answer = pull(&relay, &key, &format!("after={epoch}.1")).await;
-    assert_eq!((answer.body.as_slice(), answer.cursor()), (two.as_bytes(), format!("{epoch}.2")));
+    assert_eq!(
+        (answer.body.as_slice(), answer.cursor()),
+        (two.as_bytes(), format!("{epoch}.2"))
+    );
     let done = pull(&relay, &key, &format!("after={epoch}.2")).await;
     assert_eq!((done.status, done.cursor()), (204, format!("{epoch}.2")));
     let ahead = pull(&relay, &key, &format!("after={epoch}.3")).await;
@@ -4702,7 +4733,10 @@ async fn a_long_poll_answers_the_next_event_or_204_when_the_wait_ends() {
     assert_eq!(busy.headers["retry-after"], "1");
     let one = bank_sends(&relay, "jar", "1").await;
     let answer = waiting.await.unwrap();
-    assert_eq!((answer.status, answer.body.as_slice()), (200, one.as_bytes()));
+    assert_eq!(
+        (answer.status, answer.body.as_slice()),
+        (200, one.as_bytes())
+    );
 
     let cursor = answer.cursor();
     let started = Instant::now();
@@ -4710,7 +4744,10 @@ async fn a_long_poll_answers_the_next_event_or_204_when_the_wait_ends() {
     assert_eq!(answer.status, 204);
     assert_eq!(answer.cursor(), cursor);
     let waited = started.elapsed();
-    assert!(waited >= Duration::from_secs(25) && waited <= Duration::from_secs(26), "{waited:?}");
+    assert!(
+        waited >= Duration::from_secs(25) && waited <= Duration::from_secs(26),
+        "{waited:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -4741,7 +4778,10 @@ async fn a_waiting_pull_ends_with_403_on_revocation_and_503_on_shutdown() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     relay.shutdown(Duration::from_secs(1)).await;
     let answer = waiting.await.unwrap();
-    assert_eq!((answer.status, answer.code()), (503, "SHUTTING_DOWN".into()));
+    assert_eq!(
+        (answer.status, answer.code()),
+        (503, "SHUTTING_DOWN".into())
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -4750,10 +4790,9 @@ async fn a_pull_whose_client_goes_away_frees_the_keys_place() {
     let key = issue_for_target(&api, 1).await;
     let relay = relay_with(api);
     let mut first = Box::pin(pull(&relay, &key, "wait=25"));
-    let waiting = std::future::poll_fn(|cx| {
-        std::task::Poll::Ready(first.as_mut().poll(cx).is_pending())
-    })
-    .await;
+    let waiting =
+        std::future::poll_fn(|cx| std::task::Poll::Ready(first.as_mut().poll(cx).is_pending()))
+            .await;
     assert!(waiting);
     assert_eq!(pull(&relay, &key, "").await.status, 409);
     drop(first);

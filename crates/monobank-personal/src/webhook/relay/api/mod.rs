@@ -4,9 +4,9 @@
 mod adopt;
 mod body;
 mod checklimit;
-mod pull;
 mod credentials;
 mod keys;
+mod pull;
 mod state;
 mod targets;
 #[cfg(test)]
@@ -28,8 +28,8 @@ use tokio::time::Instant;
 
 pub use self::adopt::{AdoptError, BankAnswer};
 pub use self::keys::{IssuedKey, KeyError, KeyId, KeyInfo, KeyRequest, KeyUpdate};
-pub use self::targets::{DEFAULT_FAILURE_TTL, DEFAULT_MAX_TARGETS};
 use self::pull::{CURSOR_HEADER, PATH_EVENTS};
+pub use self::targets::{DEFAULT_FAILURE_TTL, DEFAULT_MAX_TARGETS};
 use super::mailbox::DEFAULT_MAILBOX_BYTES;
 
 /// The keys and targets of a relay, for the delivery tasks.
@@ -288,7 +288,8 @@ impl RelayApi {
     /// How many bytes of event bodies the mailboxes of devices that pull
     /// (`GET /relay/v1/events/next`) hold together, each body counted once however many
     /// mailboxes hold it; past that the mailbox holding the most loses its oldest
-    /// events first. 64 MiB unless set. The count is bounded too: 1024 events per key.
+    /// events first. 64 MiB unless set; at least 1. The count is bounded too: 1024
+    /// events per key.
     #[must_use]
     pub fn max_pull_bytes(mut self, bytes: usize) -> Self {
         self.max_pull_bytes = bytes;
@@ -335,6 +336,9 @@ impl RelayApi {
         }
         if self.failure_ttl.is_zero() {
             return Err(invalid("relay_api: failure_ttl must be more than zero"));
+        }
+        if self.max_pull_bytes == 0 {
+            return Err(invalid("relay_api: max_pull_bytes must be at least 1"));
         }
         let admin = match self.admin_secret {
             Some(secret) if !secret.is_empty() => {
@@ -878,7 +882,9 @@ impl Api {
             return Answer::Refused(refusal);
         }
         if route == Route::Info {
-            return Answer::json(&serde_json::json!({ "protocol": PROTOCOL, "features": ["pull"] }));
+            return Answer::json(
+                &serde_json::json!({ "protocol": PROTOCOL, "features": ["pull"] }),
+            );
         }
         // The account's client-info is the bank's, read with its token.
         let profile = route == Route::ClientInfo;
@@ -1124,6 +1130,7 @@ impl Relay {
     #[doc(alias = "relay/v1/whoami")]
     #[doc(alias = "relay/v1/targets")]
     #[doc(alias = "relay/v1/targets/{id}")]
+    #[doc(alias = "relay/v1/events/next")]
     pub async fn serve(
         &self,
         method: Method,

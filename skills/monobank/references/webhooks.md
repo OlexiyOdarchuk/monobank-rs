@@ -77,10 +77,14 @@ Rules, whichever framework you use:
   `failure_ttl` tune them, `Relay::targets` lists them as `TargetStatus` (`id`, `owner`:
   `TargetOwner`). `Relay::adopt_existing(&client)` puts the relay in front of the
   current webhook (on `AdoptError::is_unknown`, call it again);
-  `Relay::bank_webhook_points_here` checks the bank still points at the relay. With the
-  `axum` or `actix-web` feature, `ReceiverBuilder::on_rejected` sees every error
-  `into_router` or `into_actix_resource` answers, the 413 for a body over the limit and a
-  panic outside the handler included.
+  `Relay::bank_webhook_points_here` checks the bank still points at the relay. Devices
+  behind NAT pull with their relay key: `GET /relay/v1/events/next?after=<cursor>&wait=25`
+  answers the bank's body with `X-Sign`, `X-Key-Id` and `X-Mono-Relay-Cursor` (at least
+  once; a new epoch or a seq gap means catch up with a statement call);
+  `RelayApi::max_pull_bytes` caps the mailboxes' memory. With the `axum` or `actix-web`
+  feature, `ReceiverBuilder::on_rejected` sees every error `into_router` or
+  `into_actix_resource` answers, the 413 for a body over the limit and a panic outside
+  the handler included.
 - Only some accounts in the handler (personal and corporate receivers):
   `ReceiverBuilder::accounts` with the ids of the accounts and jars from client-info
   (`AccountId::from(jar_id)` for a jar). An event of any other account is answered 200, never

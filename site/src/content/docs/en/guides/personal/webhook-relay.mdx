@@ -217,6 +217,29 @@ proxy, list its address in `trusted_proxies`, or every client counts as the prox
 Errors have the bank's shape, `{"errCode","errText"}`; the full table is in the
 `webhook::relay` docs.
 
+### Devices that pull their events
+
+A device behind NAT (a microcontroller at home, a phone) cannot receive webhooks. With a
+relay key of its own it asks `GET /relay/v1/events/next?after=<cursor>&wait=25` instead:
+the answer is the next event exactly as the bank sent it, with the bank's `X-Sign` and
+`X-Key-Id`, so the device checks the signature with the same code as a webhook. A `204`
+means nothing came within `wait` seconds; ask again with the cursor from
+`X-Mono-Relay-Cursor`.
+
+- An event stays until the device asks with a later cursor as `after`. Store the cursor
+  only after the event is processed, and drop repeats by the event's id: delivery is at
+  least once.
+- The cursor is `<epoch>.<seq>`. A new epoch, or a gap in `seq`, means events may have
+  been lost (the relay restarted, the mailbox overflowed): make one statement call to
+  catch up.
+- The mailbox is made on the key's first pull and keeps at most 1024 events, and all
+  mailboxes together `max_pull_bytes` (64 MiB). It is removed with its key, or after a
+  day with no pull. One pull per key at a time: a second one gets `409
+  PULL_IN_PROGRESS`.
+- Let a request to the relay's API run at least 26 seconds: a read or write timeout under
+  that cuts a pull that waits 25. `axum::serve` has no such timeout unless you add one
+  (a `tower_http` timeout layer, for example: set it above 26 s).
+
 ## Personal data
 
 The targets see the transactions their filter lets through: the amounts, the
