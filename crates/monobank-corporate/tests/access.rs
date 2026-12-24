@@ -4,8 +4,8 @@ mod support;
 
 use futures_util::TryStreamExt as _;
 use monobank_corporate::{
-    AccessDenied, AccessRequest, AccountId, AuthStatus, ClientId, Error, Permission, Permissions,
-    ProlongStatus, RequestId, RetryPolicy, SendId,
+    AccessDenied, AccessRequest, AccountId, AuthStatus, ClientId, CompanyUpdate, Error, Permission,
+    Permissions, ProlongStatus, RequestId, RetryPolicy, SendId,
 };
 use serde_json::json;
 use support::{
@@ -105,6 +105,61 @@ async fn request_access_is_checked_and_not_retried() {
         .await
         .unwrap_err();
     assert_eq!(request_count(&server).await, 1);
+}
+
+/// An empty permission set is refused before anything is sent, however it was built
+/// (maintainer, 2026-12-24, #231); a `Permission` is one letter, so it cannot be empty.
+#[tokio::test]
+async fn an_empty_permission_set_is_never_sent() {
+    let (server, client) = setup().await;
+    mount_error(&server, 503, "unavailable").await;
+    for empty in [
+        Permissions::new(),
+        Permissions::from_letters(""),
+        Permissions::from([]),
+        serde_json::from_str::<Permissions>(r#""""#).unwrap(),
+    ] {
+        let refused = client
+            .request_access(&AccessRequest::new().permissions(empty.clone()))
+            .await;
+        assert!(
+            matches!(refused, Err(Error::InvalidRequest(_))),
+            "{empty:?}"
+        );
+        let refused = client
+            .update(&CompanyUpdate::new().permissions(empty.clone()))
+            .await;
+        assert!(
+            matches!(refused, Err(Error::InvalidRequest(_))),
+            "{empty:?}"
+        );
+    }
+    assert_eq!(request_count(&server).await, 0);
+}
+
+/// A letter this version does not know is sent as it is, as before.
+#[tokio::test]
+async fn an_unknown_permission_letter_is_sent() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "POST",
+        "/personal/auth/request",
+        200,
+        r#"{"acceptUrl":"https://mbnk.app/auth/x","tokenRequestId":"x"}"#,
+    )
+    .await;
+    client
+        .request_access(&AccessRequest::new().permissions(Permissions::from_letters("x")))
+        .await
+        .unwrap();
+    assert_call(
+        &only_request(&server).await,
+        "POST",
+        "/personal/auth/request",
+        None,
+        &Signed::Permissions("x"),
+    );
 }
 
 #[tokio::test]
