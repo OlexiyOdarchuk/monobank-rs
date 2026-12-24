@@ -138,6 +138,12 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
    The check is limited only by the relay's own rules here: it does not go through the
    rate limiter of the client it is given, so it neither spends the app's budget nor
    waits in its queue (maintainer, 2026-12-23).
+   The bank call runs on a task of its own (Rust; Go: detached from the request's
+   context), bounded only by its own 5 s timeout: a client that goes away does not end
+   it, and its answer counts exactly as if the client had stayed (kept, the token's
+   wait, the relay-wide pause; a refusal is one failed credential of the client's
+   address). A client gone before the call starts none and takes no relay-wide turn
+   (#223, go-monobank-sdk #365).
 4. Anything else: `403 FORBIDDEN`.
 
 ### Abuse limits

@@ -1160,7 +1160,12 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   most 10,000 addresses (the oldest last failure forgotten, scanning at most 16), IPv6
   by /64, `X-Forwarded-For` only from a trusted peer and then its right-most untrusted
   hop (one it cannot read counts as `unknown@<proxy>`); an attempt is a guard that
-  counts as not failed when dropped, so a cancelled request holds no place. The account
+  counts as not failed when dropped, so a request cancelled before the bank is asked
+  holds no place. The account check's bank call runs on a spawned task that holds the
+  token's turn and the attempt: a server drops the request's future when its client
+  goes away, and the answer (kept, the token's wait, the pause, a refusal counted as a
+  failed credential) must count as if the client had stayed (#223, as go-monobank-sdk
+  #365); a request gone before the call starts none and takes no turn. The account
   check calls `GET /personal/client-info` through the check client's transport without
   its rate limiter (core's `Transport::without_rate_limiter`: the relay's own limit is
   enough, and the app's budget and queue are not touched; maintainer, 2026-12-23) with
