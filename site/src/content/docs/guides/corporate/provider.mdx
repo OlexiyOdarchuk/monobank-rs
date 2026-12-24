@@ -1,0 +1,115 @@
+---
+title: "API для провайдерів monobank: реєстрація компанії й керування нею"
+description: "Подайте заявку на API для провайдерів monobank із ключем компанії на Rust, стежте за нею, а потім читайте налаштування й змінюйте контакти, назву, дозволи й вебхук."
+sidebar:
+  order: 2
+  label: "Компанія"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** перш ніж сервіс зможе [просити клієнтів про доступ](/rust/guides/corporate/client-access/),
+компанія подає заявку на API для провайдерів (фіча `corporate`), а згодом підтримує
+актуальними свої дані, назву й вебхук. Ця сторінка показує виклики самої компанії.
+Програма —
+[`examples/corporate_provider.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/corporate_provider.rs);
+кожна команда — один виклик:
+
+```sh
+export MONO_CORPORATE_KEY_FILE=private.pem
+cargo run -p monobank --example corporate_provider --features corporate -- status
+```
+
+Усі команди, крім `status` і `settings`, щось змінюють у банку. Гроші тут не рухаються.
+
+## Подайте заявку
+
+Компанія створює пару ключів secp256k1 (`openssl ecparam -name secp256k1 -genkey -noout
+-out private.pem`); клієнт, створений із ключа, підписує кожен виклик, як на
+[сторінці доступу](/rust/guides/corporate/client-access/#ключ-компанії). Простіше подати
+заявку в кабінеті на [https://api.monobank.ua/](https://api.monobank.ua/). API робить те
+саме:
+
+<Example example="monobank/corporate_provider#apply" />
+
+- `Client::register` (`POST /personal/auth/registration`) сам додає публічну половину
+  ключа. `Registration::new` бере всі поля, яких вимагає специфікація, а SDK перевіряє її
+  межі до надсилання: назва від 1 до 200 символів, опис щонайбільше 94, контактна особа
+  від 1 до 100, телефон із 10 або 12 цифр без `+` і пробілів, e-mail і логотип PNG чи JPEG
+  до 200 КБ (`MAX_REGISTRATION_LOGO_BYTES`). Що логотип квадратний із точністю до 5 px,
+  перевіряє лише банк.
+- Заявка починається як `Draft`: клієнт monobank, чий телефон у ній указано, завершує її в
+  кабінеті й підписує договір (як ФОП або директор компанії).
+- На заявку з ключем, для якого заявка вже є, банк відповідає HTTP 200 зі статусом
+  `FAILED`; SDK повертає це як `Error::Api`, а не як стан.
+- Після збою не повторюється: прочитайте стан.
+
+## Стежте за заявкою
+
+<Example example="monobank/corporate_provider#status" />
+
+Банк розглядає заявку вручну, зазвичай до 3 робочих днів, тож питати раз на годину
+достатньо. `RegistrationStatus::is_final` каже, коли зупинитися: схвалено, відхилено,
+підписання відхилено чи прострочено, скасовано. Після `Approved` поле `key_id` містить
+ідентифікатор ключа, `X-Key-Id`, який клієнт надсилає з кожним викликом. Чого кожен стан
+чекає від заявника:
+
+<Example example="monobank/corporate_provider#next_step" />
+
+Тести поруч перевіряють кожен стан (`cargo test -p monobank --example corporate_provider
+--features corporate`). `Client::cancel_registration` відкликає заявку, яку ще не
+вирішено (`Draft`, `WaitSigner`, `WaitSignAs`, `WaitSign`, `New`).
+
+## Налаштування компанії
+
+<Example example="monobank/corporate_provider#settings" />
+
+`Client::settings` (`GET /personal/corp/settings`) повертає назву, дозволи, які компанія
+може просити в клієнтів, вебхук (лише так його можна прочитати) і відкриті запити на зміну
+дозволів чи назви. Контакти є персональними даними: `Debug` приховує телефон і e-mail.
+
+## Контакти, логотип і дозволи
+
+<Example example="monobank/corporate_provider#update" />
+
+`Client::update` (`POST /personal/corp/update`) змінює будь-що з контактного e-mail,
+телефону, логотипа (PNG чи JPEG до 100 КБ, `MAX_UPDATE_LOGO_BYTES`) і дозволів. Набір
+дозволів — це весь бажаний набір, тож порожній SDK відхиляє, як і оновлення без жодного
+поля. Дозволи поза `permissions_whitelist` ідуть на розгляд оператору банку: до його
+рішення вони в `permissions_pending` і `permission_request`. Сам ключ змінити не можна:
+новий ключ означає нову заявку, і кожен клієнт дає доступ знову.
+
+## Перейменуйте компанію
+
+<Example example="monobank/corporate_provider#rename" />
+
+Назва є в договорі, тож `Client::rename` просить новий: власник підписує його в застосунку
+monobank, потім його розглядає оператор банку, а доти лишається стара назва. Стежте за
+цим у `Settings::rename_request`. `Client::cancel_rename` відкликає запит, поки він чекає;
+запит, документ якого ще створюється, скасувати не можна, і банк радить спробувати за
+секунду.
+
+## Вебхук
+
+<Example example="monobank/corporate_provider#webhook" />
+
+Одна адреса отримує події всіх клієнтів, що дали доступ із `s`, `f` або `j`. Спершу
+запустіть там `monobank::corporate::webhook::Receiver`: перш ніж відповісти,
+`Client::set_webhook` змушує банк надіслати на адресу POST без тіла (тайм-аут 5 с), і
+виклик не вдається, якщо з'єднатися не вийшло. Адреса має бути `https`.
+`Client::delete_webhook` надсилає порожню адресу, що видаляє вебхук; `set_webhook`
+порожню відхиляє. Після помилки транспорту будь-який із них міг як спрацювати, так і ні:
+прочитайте `settings`.
+
+## Коли банк відхиляє ключ
+
+<Example example="monobank/corporate_provider#refused" />
+
+`KeyRefused::of` читає 403 банку. Від 2026-12-05 схвалений ключ отримує
+`AgreementNotSigned` (або `UnknownKey`), доки компанія не підпише новий договір банку в
+кабінеті; тоді той самий ключ знову працює (працівники monobank у чаті розробників API;
+в офіційній документації цього немає).
+
+Повний перелік викликів і помилок є в
+[документації крейту](https://docs.rs/monobank-corporate) та в
+[офіційній документації](https://api.monobank.ua/docs/corporate.html) банку.
