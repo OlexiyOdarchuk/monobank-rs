@@ -18,8 +18,8 @@ use super::body::read_key_fields;
 use super::credentials::{
     ACCEPTED_FOR, BANK_CHECK_INTERVAL, CheckState, ClientAddr, FAILURE_LIMIT, FAILURE_WINDOW,
     FailureLimiter, IpNet, KNOWN_FOR, KnownTokens, MAX_BANK_WAIT, MAX_CHECK_CACHE,
-    MAX_FAILURE_CLIENTS, MAX_KNOWN_TOKENS, Outcome, REFUSED_FOR, can_be_token, client_addr,
-    client_id_of, client_key, status_outcome,
+    MAX_FAILURE_CLIENTS, MAX_KNOWN_TOKENS, Outcome, PROFILE_FOR, Profile, REFUSED_FOR,
+    can_be_token, client_addr, client_id_of, client_key, status_outcome,
 };
 use super::keys::{KeyFields, KeyId, parse_key};
 use super::state::{WriteError, Writer};
@@ -456,6 +456,67 @@ fn answers_are_kept_for_their_time() {
     // An outage changes nothing in what is known about a token.
     state.store(digest(1), Outcome::Unavailable, Duration::from_secs(5), now);
     assert!(state.known().has(&digest(1), now));
+}
+
+#[test]
+fn the_banks_client_info_is_kept_a_minute_of_the_ten_an_answer_is() {
+    // go-monobank-sdk: profileFor (1 minute) is shorter than acceptedFor (10 minutes);
+    // the profile is personal data, kept only for client-info.
+    let mut state = CheckState::default();
+    let now = Instant::now();
+    let profile = Profile::new(br#"{"clientId":"c"}"#.to_vec());
+    state.store_with(
+        digest(1),
+        Outcome::Accepted,
+        Duration::ZERO,
+        now,
+        Some(profile.clone()),
+    );
+    let just_before = |d: Duration| now + d - Duration::from_millis(1);
+    assert_eq!(
+        state.cached_with(&digest(1), just_before(PROFILE_FOR), true),
+        Some((Outcome::Accepted, Duration::ZERO, Some(profile)))
+    );
+    assert_eq!(
+        state.cached_with(&digest(1), now + PROFILE_FOR, true),
+        None,
+        "the profile is gone: the bank is asked again"
+    );
+    assert_eq!(
+        state.cached_with(&digest(1), now + PROFILE_FOR, false),
+        Some((Outcome::Accepted, Duration::ZERO, None)),
+        "the answer is still kept"
+    );
+}
+
+#[test]
+fn an_outage_while_reading_the_profile_keeps_the_answer() {
+    let mut state = CheckState::default();
+    let now = Instant::now();
+    state.store_with(digest(1), Outcome::Accepted, Duration::ZERO, now, None);
+    let later = now + Duration::from_secs(100);
+    state.store_with(
+        digest(1),
+        Outcome::Unavailable,
+        Duration::from_secs(30),
+        later,
+        None,
+    );
+    assert_eq!(
+        state.cached_with(&digest(1), later, false),
+        Some((Outcome::Accepted, Duration::ZERO, None)),
+        "still accepted"
+    );
+    assert_eq!(
+        state.cached_with(&digest(1), later + Duration::from_secs(10), true),
+        Some((Outcome::Unavailable, Duration::from_secs(20), None)),
+        "the profile waits for the bank's Retry-After"
+    );
+    assert_eq!(
+        state.cached_with(&digest(1), later + Duration::from_secs(30), true),
+        None
+    );
+    assert!(state.known().has(&digest(1), later));
 }
 
 #[test]
@@ -3056,4 +3117,1004 @@ async fn a_value_that_cannot_be_a_token_makes_no_owner_read() {
     let api = account_api(&server).await;
     assert_eq!(whoami_as(&api, "a,b").await.status, 403);
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------- targets over HTTP
+//
+// The cases follow go-monobank-sdk's targets_test.go (#246) and the slot rules of
+// plans/webhook-relay.md.
+
+use super::super::deliver::{GetFailure, Outcome as Sent};
+use super::super::{Relay, Sender, TargetUrl as Url};
+
+const HOOK_BODY: &str = r#"{"webHookUrl":"https://tickets.example/hook"}"#;
+
+/// Validation `GET`s seen by a fake client: `/bad` answers 302, anything else 200.
+/// Deliveries answer `deliver`.
+fn fake_targets(api: &mut Api, deliver: Sent) -> Arc<AtomicUsize> {
+    let gets = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&gets);
+    let sender = Sender::FakeGet(
+        Arc::new(move |_url: &Url, _forward: &super::super::Forward| {
+            Box::pin(async move { deliver })
+        }),
+        Arc::new(move |url: &Url| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let bad = url.raw().ends_with("/bad");
+            Box::pin(async move { if bad { Err(GetFailure::Failed) } else { Ok(()) } })
+        }),
+    );
+    api.strict = sender.clone();
+    api.privileged = sender;
+    gets
+}
+
+async fn issue_for_target(api: &Api, max_targets: u32) -> String {
+    let request = KeyRequest::new("desk")
+        .scope(Filter::default().accounts(["jar"]))
+        .max_targets(max_targets);
+    let issued = api.keys.issue(request.into()).await.unwrap();
+    issued.key.expose_secret().to_owned()
+}
+
+fn targets_of(answer: &Answer) -> Vec<Value> {
+    answer.body["targets"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn target_slots_follow_the_protocol() {
+    let mut api = admin_api();
+    let gets = fake_targets(&mut api, Sent::Delivered);
+    let key = issue_for_target(&api, 2).await;
+    let other = issue_for_target(&api, 1).await;
+    let post = |body: &'static str| {
+        let (api, key) = (&api, key.clone());
+        async move { call(api, Method::POST, "/personal/webhook", &key, body).await }
+    };
+    for (body, want) in [
+        ("{}", "BAD_REQUEST"),
+        (r#"{"webHookUrl":"","webHookUrl":""}"#, "BAD_REQUEST"),
+        (r#"{"webHookUrl":1}"#, "BAD_REQUEST"),
+        (
+            r#"{"webHookUrl":"http://private"}"#,
+            "TARGET_ADDRESS_FORBIDDEN",
+        ),
+        (
+            r#"{"webHookUrl":"https://127.0.0.1"}"#,
+            "TARGET_ADDRESS_FORBIDDEN",
+        ),
+        (
+            r#"{"webHookUrl":"https://relay.example/mono/hook"}"#,
+            "TARGET_ADDRESS_FORBIDDEN",
+        ),
+        (
+            r#"{"webHookUrl":"https://tickets.example/bad"}"#,
+            "TARGET_CHECK_FAILED",
+        ),
+        (
+            r#"{"webHookUrl":"https://tickets.example","filter":{"unknown":1}}"#,
+            "BAD_FILTER",
+        ),
+        (
+            r#"{"webHookUrl":"https://tickets.example","filter":{"accounts":["other"]}}"#,
+            "OUT_OF_SCOPE",
+        ),
+        (
+            r#"{"webHookUrl":"https://tickets.example","url":"x"}"#,
+            "BAD_REQUEST",
+        ),
+    ] {
+        assert_eq!(code(&post(body).await), want, "{body}");
+    }
+    let first = post(
+        r#"{"webHookUrl":"https://TICKETS.example:443/hook","filter":{"direction":"credit"}}"#,
+    )
+    .await;
+    assert_eq!(
+        (first.status, &first.body),
+        (200, &Value::Null),
+        "200 with no body, as the bank"
+    );
+    // The same URL again, with no filter: the filter stays and no GET is sent (two slots).
+    assert_eq!(post(HOOK_BODY).await.status, 200);
+    assert_eq!(
+        gets.load(Ordering::SeqCst),
+        2,
+        "/bad and the first registration"
+    );
+    assert_eq!(
+        post(r#"{"webHookUrl":"https://two.example/"}"#)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        code(&post(r#"{"webHookUrl":"https://three.example/"}"#).await),
+        "KEY_FULL"
+    );
+
+    let theirs = call(&api, Method::GET, "/relay/v1/targets", &other, "").await;
+    assert_eq!(theirs.body, json!({"targets": []}));
+    let mine = call(&api, Method::GET, "/relay/v1/targets", &key, "").await;
+    let list = targets_of(&mine);
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["filter"], json!({"direction": "credit"}));
+    assert_eq!(
+        list[0]["url"], "https://TICKETS.example:443/hook",
+        "the URL as it was sent"
+    );
+    let key_id = &key[4..14];
+    assert_eq!(list[0]["owner"], key_id);
+    assert_eq!(list[0]["paused"], false);
+    assert!(
+        list[0].get("slot").is_none(),
+        "slot is not part of the protocol"
+    );
+    for field in [
+        "createdAt",
+        "lastSuccessAt",
+        "failingSince",
+        "queued",
+        "dropped",
+    ] {
+        assert!(list[0].get(field).is_some(), "{field}");
+    }
+    let id = list[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(id.len(), 16);
+    let path = format!("/relay/v1/targets/{id}");
+
+    let answer = call(&api, Method::POST, "/relay/v1/targets", &key, "{}").await;
+    assert_eq!(
+        (answer.status, code(&answer)),
+        (403, "FORBIDDEN"),
+        "keys take slots only"
+    );
+    assert_eq!(
+        call(&api, Method::DELETE, &path, &other, "").await.status,
+        404
+    );
+    let answer = call(
+        &api,
+        Method::PATCH,
+        &path,
+        &key,
+        r#"{"filter":{"accounts":["other"]}}"#,
+    )
+    .await;
+    assert_eq!((answer.status, code(&answer)), (403, "OUT_OF_SCOPE"));
+    let answer = call(&api, Method::PATCH, &path, &key, r#"{"paused":1}"#).await;
+    assert_eq!((answer.status, code(&answer)), (400, "BAD_REQUEST"));
+    let paused = call(&api, Method::PATCH, &path, &key, r#"{"paused":true}"#).await;
+    assert_eq!(paused.status, 200);
+    assert_eq!(paused.body["paused"], true);
+    assert_eq!(paused.body["filter"], json!({"direction": "credit"}));
+    assert_eq!(
+        call(&api, Method::DELETE, &path, ADMIN, "").await.status,
+        204
+    );
+    assert_eq!(post(r#"{"webHookUrl":""}"#).await.status, 200);
+    assert!(api.registrations(true).is_empty());
+}
+
+#[tokio::test]
+async fn one_slot_is_replaced_as_at_the_bank_and_read_back_in_client_info() {
+    let mut api = admin_api();
+    let gets = fake_targets(&mut api, Sent::Delivered);
+    let key = issue_for_target(&api, 1).await;
+    for url in [
+        "https://tickets.example/hook",
+        "https://second.example/hook",
+        "https://second.example/hook",
+    ] {
+        let body = format!(r#"{{"webHookUrl":"{url}"}}"#);
+        assert_eq!(
+            call(&api, Method::POST, "/personal/webhook", &key, &body)
+                .await
+                .status,
+            200
+        );
+        let info = call(&api, Method::GET, "/personal/client-info", &key, "").await;
+        assert_eq!(
+            info.body,
+            json!({"clientId": &key[4..14], "name": "desk", "webHookUrl": url, "permissions": "", "accounts": [], "jars": []})
+        );
+    }
+    assert_eq!(
+        gets.load(Ordering::SeqCst),
+        3,
+        "one slot is validated again each time, as the bank does"
+    );
+    assert_eq!(api.registrations(true).len(), 1);
+    assert_eq!(
+        call(
+            &api,
+            Method::POST,
+            "/personal/webhook",
+            &key,
+            r#"{"webHookUrl":""}"#
+        )
+        .await
+        .status,
+        200
+    );
+    let info = call(&api, Method::GET, "/personal/client-info", &key, "").await;
+    assert_eq!(info.body["webHookUrl"], "");
+    let admin = call(&api, Method::GET, "/personal/client-info", ADMIN, "").await;
+    assert_eq!(admin.body["clientId"], "admin");
+    assert_eq!(admin.body["name"], "admin");
+}
+
+#[tokio::test]
+async fn the_account_has_one_slot_and_more_targets_and_its_own_client_info() {
+    let server = MockServer::start().await;
+    let mut api = account_api(&server).await;
+    fake_targets(&mut api, Sent::Delivered);
+    assert_eq!(
+        call(
+            &api,
+            Method::POST,
+            "/personal/webhook",
+            OWNER_TOKEN,
+            HOOK_BODY
+        )
+        .await
+        .status,
+        200
+    );
+    let extra = call(
+        &api,
+        Method::POST,
+        "/relay/v1/targets",
+        OWNER_TOKEN,
+        r#"{"url":"https://extra.example/"}"#,
+    )
+    .await;
+    assert_eq!(extra.status, 200);
+    assert_eq!(extra.body["owner"], "account");
+    assert_eq!(extra.body["url"], "https://extra.example/");
+    let before = calls(&server, OWNER_TOKEN).await;
+    let info = call(&api, Method::GET, "/personal/client-info", OWNER_TOKEN, "").await;
+    assert_eq!(info.status, 200);
+    assert_eq!(
+        info.body,
+        json!({"clientId": "c1", "name": "N", "permissions": "psfj", "accounts": [], "jars": [], "webHookUrl": "https://tickets.example/hook"})
+    );
+    // The check of the first request kept the bank's answer: within 60 s it is the
+    // profile, with no call of its own.
+    assert_eq!(
+        calls(&server, OWNER_TOKEN).await,
+        before,
+        "the profile kept from the check"
+    );
+    assert_eq!(
+        call(
+            &api,
+            Method::POST,
+            "/personal/webhook",
+            OWNER_TOKEN,
+            r#"{"webHookUrl":""}"#
+        )
+        .await
+        .status,
+        200
+    );
+    assert_eq!(api.registrations(true).len(), 1, "only the slot is emptied");
+    let admin = call(&api, Method::GET, "/personal/client-info", ADMIN, "").await;
+    assert!(
+        !admin.body.to_string().contains("c1"),
+        "the admin sees no personal data"
+    );
+    let answer = call(
+        &api,
+        Method::POST,
+        "/relay/v1/targets",
+        OWNER_TOKEN,
+        r#"{"url":""}"#,
+    )
+    .await;
+    assert_eq!(
+        answer.body["errText"],
+        "the field \"url\" is missing or empty"
+    );
+}
+
+#[tokio::test]
+async fn the_banks_profile_lives_shorter_than_the_tokens_acceptance() {
+    let server = MockServer::start().await;
+    let api = account_api(&server).await;
+    assert_eq!(
+        call(&api, Method::GET, "/personal/client-info", OWNER_TOKEN, "")
+            .await
+            .status,
+        200
+    );
+    let after_first = calls(&server, OWNER_TOKEN).await;
+    skip(&api, Duration::from_secs(61));
+    assert_eq!(
+        call(&api, Method::GET, "/relay/v1/targets", OWNER_TOKEN, "")
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        calls(&server, OWNER_TOKEN).await,
+        after_first,
+        "still accepted: no call"
+    );
+    assert_eq!(
+        call(&api, Method::GET, "/personal/client-info", OWNER_TOKEN, "")
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        calls(&server, OWNER_TOKEN).await,
+        after_first + 1,
+        "the profile is read again"
+    );
+}
+
+#[tokio::test]
+async fn a_key_revoked_during_validation_gets_no_target() {
+    let mut api = admin_api();
+    let key = issue_for_target(&api, 1).await;
+    let id = KeyId::parse(&key[4..14]).unwrap();
+    let keys = Arc::clone(&api.keys);
+    let sender = Sender::FakeGet(
+        Arc::new(|_url: &Url, _forward: &super::super::Forward| {
+            Box::pin(async { Sent::Delivered })
+        }),
+        Arc::new(move |_url: &Url| {
+            let (keys, id) = (Arc::clone(&keys), id.clone());
+            Box::pin(async move {
+                keys.revoke(id).await.unwrap();
+                Ok(())
+            })
+        }),
+    );
+    api.strict = sender;
+    let answer = call(&api, Method::POST, "/personal/webhook", &key, HOOK_BODY).await;
+    assert_eq!(answer.status, 403);
+    assert!(api.registrations(false).is_empty());
+}
+
+#[tokio::test]
+async fn validation_gets_are_limited_per_owner() {
+    let mut api = admin_api();
+    fake_targets(&mut api, Sent::Delivered);
+    for n in 0..10 {
+        let body = format!(r#"{{"url":"https://t{n}.example/"}}"#);
+        assert_eq!(
+            call(&api, Method::POST, "/relay/v1/targets", ADMIN, &body)
+                .await
+                .status,
+            200,
+            "{n}"
+        );
+    }
+    let answer = call(
+        &api,
+        Method::POST,
+        "/relay/v1/targets",
+        ADMIN,
+        r#"{"url":"https://t10.example/"}"#,
+    )
+    .await;
+    assert_eq!((answer.status, code(&answer)), (429, "RATE_LIMITED"));
+    assert!(answer.headers.contains_key("retry-after"));
+    let key = issue_for_target(&api, 1).await;
+    assert_eq!(
+        call(&api, Method::POST, "/personal/webhook", &key, HOOK_BODY)
+            .await
+            .status,
+        200,
+        "another owner"
+    );
+}
+
+#[tokio::test]
+async fn the_relay_holds_at_most_max_targets() {
+    let mut api = api(RelayApi::new(INGRESS)
+        .admin_secret(ADMIN.into())
+        .max_targets(1));
+    fake_targets(&mut api, Sent::Delivered);
+    assert_eq!(
+        call(
+            &api,
+            Method::POST,
+            "/relay/v1/targets",
+            ADMIN,
+            r#"{"url":"https://a.example/"}"#
+        )
+        .await
+        .status,
+        200
+    );
+    let answer = call(
+        &api,
+        Method::POST,
+        "/relay/v1/targets",
+        ADMIN,
+        r#"{"url":"https://b.example/"}"#,
+    )
+    .await;
+    assert_eq!((answer.status, code(&answer)), (409, "TOO_MANY_TARGETS"));
+}
+
+#[tokio::test]
+async fn a_key_target_whose_host_resolves_to_a_private_address_is_refused() {
+    // The real client: `localhost` passes the URL rules as a name, and its address does
+    // not. Nothing leaves the machine.
+    let api = admin_api();
+    let key = issue_for_target(&api, 1).await;
+    let answer = call(
+        &api,
+        Method::POST,
+        "/personal/webhook",
+        &key,
+        r#"{"webHookUrl":"https://localhost:8443/hook"}"#,
+    )
+    .await;
+    assert_eq!(
+        (answer.status, code(&answer)),
+        (422, "TARGET_ADDRESS_FORBIDDEN")
+    );
+}
+
+#[tokio::test]
+async fn targets_survive_a_restart_and_a_failed_write_changes_nothing() {
+    let path = temp_file("targets");
+    let clock = TestClock::new();
+    let config = || {
+        RelayApi::new(INGRESS)
+            .admin_secret(ADMIN.into())
+            .state_file(&path)
+    };
+    let mut api = api_with(config(), None, &clock);
+    fake_targets(&mut api, Sent::Delivered);
+    let key = issue_for_target(&api, 1).await;
+    assert_eq!(
+        call(&api, Method::POST, "/personal/webhook", &key, HOOK_BODY)
+            .await
+            .status,
+        200
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("https://tickets.example/hook"),
+        "the file keeps the full URL"
+    );
+
+    let mut api = api_with(config(), None, &clock);
+    let targets = api.registrations(true);
+    assert_eq!(targets.len(), 1);
+    let id = targets[0].target.id().clone();
+    fake_targets(&mut api, Sent::Delivered);
+    let api = with_writer(api, failing_writer());
+    for path in ["bad", "replacement"] {
+        let body = format!(r#"{{"webHookUrl":"https://two.example/{path}"}}"#);
+        let answer = call(&api, Method::POST, "/personal/webhook", &key, &body).await;
+        assert!(answer.status >= 400, "{path}");
+        let kept = api.registrations(true);
+        assert_eq!(kept[0].target.url().raw(), "https://tickets.example/hook");
+        assert_eq!(kept[0].target.id(), &id);
+    }
+
+    let api = api_with(config(), None, &clock);
+    api.keys
+        .revoke(KeyId::parse(&key[4..14]).unwrap())
+        .await
+        .unwrap();
+    assert!(
+        api.registrations(false).is_empty(),
+        "a revoked key's targets go with it"
+    );
+    assert!(
+        api_with(config(), None, &clock)
+            .registrations(false)
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_stored_target_the_options_no_longer_allow_is_held_back() {
+    let path = temp_file("held-back");
+    let clock = TestClock::new();
+    let mut api = api_with(
+        RelayApi::new(INGRESS)
+            .admin_secret(ADMIN.into())
+            .state_file(&path),
+        None,
+        &clock,
+    );
+    fake_targets(&mut api, Sent::Delivered);
+    assert_eq!(
+        call(
+            &api,
+            Method::POST,
+            "/relay/v1/targets",
+            ADMIN,
+            r#"{"url":"https://a.example/"}"#
+        )
+        .await
+        .status,
+        200
+    );
+    let key = issue_for_target(&api, 1).await;
+    // Without the admin secret, the admin's target is held back, and listed paused.
+    let api = api_with(RelayApi::new(INGRESS).state_file(&path), None, &clock);
+    let targets = api.registrations(true);
+    assert_eq!(targets.len(), 1);
+    assert!(targets[0].held_back && targets[0].off());
+    assert_eq!(targets[0].owner, super::super::TargetOwner::Admin);
+    drop(api);
+    // The file keeps it as it was: with the secret back it works again.
+    let api = api_with(
+        RelayApi::new(INGRESS)
+            .admin_secret(ADMIN.into())
+            .state_file(&path),
+        None,
+        &clock,
+    );
+    let targets = api.registrations(true);
+    assert!(!targets[0].off());
+    let list = call(&api, Method::GET, "/relay/v1/targets", ADMIN, "").await;
+    assert_eq!(targets_of(&list)[0]["paused"], false);
+    let _ = key;
+}
+
+#[tokio::test]
+async fn a_held_back_target_cannot_be_unpaused_while_not_allowed() {
+    let path = temp_file("held-back-unpause");
+    let clock = TestClock::new();
+    let mut api = api_with(
+        RelayApi::new(INGRESS)
+            .admin_secret(ADMIN.into())
+            .state_file(&path),
+        None,
+        &clock,
+    );
+    fake_targets(&mut api, Sent::Delivered);
+    let key = issue_for_target(&api, 1).await;
+    assert_eq!(
+        call(&api, Method::POST, "/personal/webhook", &key, HOOK_BODY)
+            .await
+            .status,
+        200
+    );
+    // The ingress moved to the target's URL: the target is the relay's own now.
+    let api = api_with(
+        RelayApi::new("https://tickets.example/hook")
+            .admin_secret(ADMIN.into())
+            .state_file(&path),
+        None,
+        &clock,
+    );
+    let list = call(&api, Method::GET, "/relay/v1/targets", &key, "").await;
+    let target = &targets_of(&list)[0];
+    assert_eq!(target["paused"], true);
+    let path = format!("/relay/v1/targets/{}", target["id"].as_str().unwrap());
+    let answer = call(&api, Method::PATCH, &path, &key, r#"{"paused":false}"#).await;
+    assert_eq!(
+        (answer.status, code(&answer)),
+        (422, "TARGET_ADDRESS_FORBIDDEN")
+    );
+}
+
+#[tokio::test]
+async fn changes_are_refused_once_the_relay_shuts_down() {
+    let api = admin_api();
+    api.stop_changes();
+    let error = api
+        .keys
+        .issue(KeyRequest::new("late").into())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, KeyError::ShuttingDown));
+    assert_eq!(error.code(), "SHUTTING_DOWN");
+    let answer = super::Refusal::from(error);
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// A relay with the API, relaying every account, with deliveries answered by `sent`.
+fn relay_with(api: Api) -> Relay {
+    Relay::new(
+        Vec::new(),
+        None,
+        Arc::new(crate::webhook::MemoryDeduper::new()),
+    )
+    .with_accounts(super::super::Accounts::Any)
+    .with_api(Some(api))
+}
+
+fn statement(account: &str, id: &str, amount: i64) -> String {
+    json!({
+        "type": "StatementItem",
+        "data": {"account": account, "statementItem": {
+            "id": id, "time": 1_800_000_000, "description": "d", "mcc": 5411, "originalMcc": 5411,
+            "amount": amount, "operationAmount": amount, "currencyCode": 980,
+            "commissionRate": 0, "cashbackAmount": 0, "balance": 0, "hold": false
+        }}
+    })
+    .to_string()
+}
+
+fn signed() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-sign", HeaderValue::from_static("c2lnbg=="));
+    headers
+}
+
+#[tokio::test(start_paused = true)]
+async fn registered_targets_get_what_their_filter_and_scope_let_through_until_they_fail_for_the_ttl()
+ {
+    let clock = TestClock::new();
+    let mut api = api_with(
+        RelayApi::new(INGRESS).admin_secret(ADMIN.into()),
+        None,
+        &clock,
+    );
+    let posts = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let seen = Arc::clone(&posts);
+    let sender = Sender::Fake(Arc::new(
+        move |_url: &Url, forward: &super::super::Forward| {
+            seen.lock().unwrap().push(forward.body.clone());
+            Box::pin(async {
+                Sent::Refused(super::super::deliver::Failure::Status(
+                    StatusCode::BAD_REQUEST,
+                ))
+            })
+        },
+    ));
+    api.strict = sender.clone();
+    api.privileged = sender;
+    let key = issue_for_target(&api, 1).await;
+    assert_eq!(
+        call(
+            &api,
+            Method::POST,
+            "/personal/webhook",
+            &key,
+            r#"{"webHookUrl":"https://tickets.example/hook","filter":{"direction":"credit"}}"#
+        )
+        .await
+        .status,
+        200
+    );
+    // Again with no filter: the filter stays.
+    assert_eq!(
+        call(&api, Method::POST, "/personal/webhook", &key, HOOK_BODY)
+            .await
+            .status,
+        200
+    );
+    let relay = relay_with(api);
+    let events = [
+        statement("other", "1", 10), // out of the key's scope
+        statement("jar", "2", -10),  // out of the filter
+        statement("jar", "3", 1),    // delivered (and refused by the target)
+        statement("jar", "4", 5),    // after the TTL: the failure removes the target
+    ];
+    for (n, body) in events.iter().enumerate() {
+        if n == 3 {
+            clock.advance(24 * 60 * 60 + 1);
+        }
+        relay
+            .relay(
+                &signed(),
+                body.as_bytes(),
+                None,
+                Duration::from_secs(30),
+                Instant::now(),
+            )
+            .await
+            .unwrap();
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let posted = posts.lock().unwrap().clone();
+    assert_eq!(posted.len(), 2, "events 3 and 4");
+    assert_eq!(posted[0], events[2].as_bytes());
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(
+        relay.targets().is_empty(),
+        "removed after failing for the TTL"
+    );
+    relay.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_is_not_sent_once_the_target_or_its_key_changed() {
+    for action in ["pause", "revoke", "narrow", "expire"] {
+        let clock = TestClock::new();
+        let mut api = api_with(
+            RelayApi::new(INGRESS).admin_secret(ADMIN.into()),
+            None,
+            &clock,
+        );
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&attempts);
+        let sender = Sender::Fake(Arc::new(
+            move |_url: &Url, _forward: &super::super::Forward| {
+                seen.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Sent::Retry(super::super::deliver::Failure::Timeout) })
+            },
+        ));
+        api.strict = sender.clone();
+        api.privileged = sender;
+        let key = issue_for_target(&api, 1).await;
+        let id = KeyId::parse(&key[4..14]).unwrap();
+        assert_eq!(
+            call(&api, Method::POST, "/personal/webhook", &key, HOOK_BODY)
+                .await
+                .status,
+            200
+        );
+        let target = api.registrations(true)[0].target.id().clone();
+        let keys = Arc::clone(&api.keys);
+        let relay = relay_with(api);
+        relay
+            .relay(
+                &signed(),
+                statement("jar", "x", 1).as_bytes(),
+                None,
+                Duration::from_secs(30),
+                Instant::now(),
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(relay.targets()[0].queued, 1, "{action}: the retry waits");
+        let path = format!("/relay/v1/targets/{target}");
+        match action {
+            "pause" => {
+                let answer = relay
+                    .serve(
+                        Method::PATCH,
+                        &path,
+                        &token(&key),
+                        br#"{"paused":true}"#,
+                        None,
+                    )
+                    .await;
+                assert_eq!(answer.status(), 200);
+                assert_eq!(relay.targets()[0].queued, 0, "a pause drops what is queued");
+                let answer = relay
+                    .serve(
+                        Method::PATCH,
+                        &path,
+                        &token(&key),
+                        br#"{"paused":false}"#,
+                        None,
+                    )
+                    .await;
+                assert_eq!(answer.status(), 200);
+            }
+            "revoke" => keys.revoke(id).await.unwrap(),
+            "narrow" => {
+                keys.update(
+                    id,
+                    KeyUpdate::new()
+                        .scope(Filter::default().direction(Direction::Debit))
+                        .into(),
+                )
+                .await
+                .unwrap();
+            }
+            _ => {
+                keys.update(
+                    id,
+                    KeyUpdate::new()
+                        .expires_at(Some(jiff::Timestamp::from_second(clock.get() + 1).unwrap()))
+                        .into(),
+                )
+                .await
+                .unwrap();
+                clock.advance(2);
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(attempts.load(Ordering::SeqCst), 1, "{action}");
+        relay.shutdown(Duration::from_secs(1)).await;
+    }
+}
+
+// ---------------------------------------------------------------- adopt_existing
+
+/// A bank whose client-info says the webhook is `hook`, and whose webhook call answers
+/// `set`.
+async fn adoption_bank(hook: &str, set: u16) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/personal/client-info"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"clientId": "c1", "name": "N", "webHookUrl": hook})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/personal/webhook"))
+        .respond_with(ResponseTemplate::new(set))
+        .mount(&server)
+        .await;
+    server
+}
+
+fn webhook_posts(requests: &[wiremock::Request]) -> Vec<Value> {
+    requests
+        .iter()
+        .filter(|r| r.method.as_str() == "POST")
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn adopt_existing_puts_the_relay_in_front_of_the_old_webhook() {
+    let mut api = admin_api();
+    let gets = fake_targets(&mut api, Sent::Delivered);
+    let relay = relay_with(api);
+
+    let bank = adoption_bank("https://tickets.example/bad", 200).await;
+    let error = relay
+        .adopt_existing(&bank_client(&bank, OWNER_TOKEN))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            super::AdoptError::Target {
+                code: "TARGET_CHECK_FAILED",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(relay.targets().is_empty());
+    assert!(
+        webhook_posts(&bank.received_requests().await.unwrap()).is_empty(),
+        "the bank is not changed"
+    );
+
+    let bank = adoption_bank("https://tickets.example/hook", 400).await;
+    let error = relay
+        .adopt_existing(&bank_client(&bank, OWNER_TOKEN))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, super::AdoptError::Refused { undo: None, .. }),
+        "{error:?}"
+    );
+    assert!(!error.is_unknown());
+    assert!(relay.targets().is_empty(), "removed again");
+
+    let bank = adoption_bank("https://tickets.example/hook", 500).await;
+    let error = relay
+        .adopt_existing(&bank_client(&bank, OWNER_TOKEN))
+        .await
+        .unwrap_err();
+    assert!(error.is_unknown(), "{error:?}");
+    assert!(
+        !error.to_string().contains("tickets"),
+        "no URL in the error: {error}"
+    );
+    assert_eq!(relay.targets().len(), 1, "kept, so the old URL is not lost");
+
+    let bank = adoption_bank("https://tickets.example/hook", 200).await;
+    relay
+        .adopt_existing(&bank_client(&bank, OWNER_TOKEN))
+        .await
+        .unwrap();
+    assert_eq!(
+        webhook_posts(&bank.received_requests().await.unwrap()),
+        [json!({"webHookUrl": INGRESS})]
+    );
+    let targets = relay.targets();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].owner, super::super::TargetOwner::Adopted);
+    assert_eq!(gets.load(Ordering::SeqCst), 4);
+
+    let here = adoption_bank(INGRESS, 200).await;
+    assert!(
+        relay
+            .bank_webhook_points_here(&bank_client(&here, OWNER_TOKEN))
+            .await
+            .unwrap()
+    );
+    relay
+        .adopt_existing(&bank_client(&here, OWNER_TOKEN))
+        .await
+        .unwrap();
+    assert!(
+        webhook_posts(&here.received_requests().await.unwrap()).is_empty(),
+        "nothing to do"
+    );
+    assert!(
+        !relay
+            .bank_webhook_points_here(&bank_client(&bank, OWNER_TOKEN))
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn adopting_again_validates_and_restores_the_settings_and_a_refusal_puts_them_back() {
+    let mut api = admin_api();
+    let gets = fake_targets(&mut api, Sent::Delivered);
+    let relay = relay_with(api);
+    let bank = adoption_bank("https://tickets.example/hook", 200).await;
+    relay
+        .adopt_existing(&bank_client(&bank, OWNER_TOKEN))
+        .await
+        .unwrap();
+    let id = relay.targets()[0].id.clone();
+    let path = format!("/relay/v1/targets/{id}");
+    let answer = relay
+        .serve(
+            Method::PATCH,
+            &path,
+            &token(ADMIN),
+            br#"{"paused":true,"filter":{"direction":"debit"}}"#,
+            None,
+        )
+        .await;
+    assert_eq!(answer.status(), 200);
+
+    let refusing = adoption_bank("https://tickets.example/hook", 403).await;
+    let error = relay
+        .adopt_existing(&bank_client(&refusing, OWNER_TOKEN))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, super::AdoptError::Refused { .. }));
+    let kept = relay.api.as_ref().unwrap().registrations(true);
+    assert!(kept[0].paused, "put back as it was");
+    assert_eq!(
+        kept[0].filter,
+        Filter::default().direction(Direction::Debit)
+    );
+
+    relay
+        .adopt_existing(&bank_client(&bank, OWNER_TOKEN))
+        .await
+        .unwrap();
+    assert_eq!(gets.load(Ordering::SeqCst), 3, "each adoption validates");
+    let kept = relay.api.as_ref().unwrap().registrations(true);
+    assert_eq!(kept.len(), 1);
+    assert!(!kept[0].paused, "every event again, as from the bank");
+    assert_eq!(kept[0].filter, Filter::default());
+}
+
+#[tokio::test]
+async fn adopt_existing_is_refused_without_the_api_and_after_shutdown() {
+    let bank = adoption_bank("https://tickets.example/hook", 200).await;
+    let relay = Relay::new(
+        Vec::new(),
+        None,
+        Arc::new(crate::webhook::MemoryDeduper::new()),
+    );
+    let error = relay
+        .adopt_existing(&bank_client(&bank, OWNER_TOKEN))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, super::AdoptError::NoApi));
+    let relay = relay_with(admin_api());
+    relay.shutdown(Duration::from_secs(1)).await;
+    let error = relay
+        .adopt_existing(&bank_client(&bank, OWNER_TOKEN))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, super::AdoptError::ShuttingDown));
+    let error = relay.issue_key(KeyRequest::new("late")).await.unwrap_err();
+    assert!(matches!(error, KeyError::ShuttingDown));
 }

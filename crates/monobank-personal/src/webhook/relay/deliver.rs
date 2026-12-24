@@ -12,6 +12,8 @@ use http::header::{CONTENT_TYPE, USER_AGENT};
 use monobank_core::__private::reqwest;
 use tokio::time::Instant;
 
+use super::address::forbidden_socket;
+use super::api::Registry;
 use super::{
     DELIVERY_TIMEOUT, Forward, HOPS_HEADER, Job, MAX_IN_FLIGHT, RELAY_USER_AGENT, RETRY_DELAYS,
     Stop, Target, TargetUrl,
@@ -25,15 +27,88 @@ const ANSWER_LIMIT: usize = 4 * 1024;
 pub(crate) enum Sender {
     Http(reqwest::Client),
     /// Unit tests: an answer made up in process, so the schedule can run on tokio's
-    /// paused clock.
+    /// paused clock. A validation `GET` gets `200`.
     #[cfg(test)]
     Fake(Arc<FakeAnswer>),
+    /// Unit tests: [`Fake`](Self::Fake) with a made-up answer to validation `GET`s too.
+    #[cfg(test)]
+    FakeGet(Arc<FakeAnswer>, Arc<FakeGetAnswer>),
 }
 
 /// The answer of [`Sender::Fake`].
 #[cfg(test)]
 pub(crate) type FakeAnswer =
     dyn Fn(&TargetUrl, &Forward) -> monobank_core::BoxFuture<'static, Outcome> + Send + Sync;
+
+/// The answer of [`Sender::FakeGet`] to a validation `GET`.
+#[cfg(test)]
+pub(crate) type FakeGetAnswer =
+    dyn Fn(&TargetUrl) -> monobank_core::BoxFuture<'static, Result<(), GetFailure>> + Send + Sync;
+
+/// The most a target's answer to a validation `GET` may have in headers: nothing in
+/// them is read but the status.
+const MAX_ANSWER_HEADERS: usize = 64 << 10;
+
+/// Why a validation `GET` failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GetFailure {
+    /// The host has an address that is not globally reachable.
+    Forbidden,
+    /// No `200` within 5 s: another status (a redirect too), a timeout, a network error,
+    /// headers over 64 KiB.
+    Failed,
+}
+
+/// Resolves the hosts of targets registered over HTTP and refuses a host when any of
+/// its addresses is not globally reachable, so a name that resolves elsewhere between
+/// two connections is checked again. The connection goes to an address it checked; TLS
+/// still uses the host name.
+struct CheckingResolver {
+    allow_private: bool,
+}
+
+/// The error of [`CheckingResolver`] for a forbidden address.
+#[derive(Debug)]
+struct ForbiddenAddress;
+
+impl fmt::Display for ForbiddenAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the host has an address that is not globally reachable")
+    }
+}
+
+impl std::error::Error for ForbiddenAddress {}
+
+impl reqwest::dns::Resolve for CheckingResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let allow_private = self.allow_private;
+        Box::pin(async move {
+            let found: Vec<std::net::SocketAddr> =
+                tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+            let addrs = checked_addrs(found, allow_private)?;
+            let addrs: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(addrs)
+        })
+    }
+}
+
+/// The addresses a resolver found, IPv4-mapped ones as IPv4 (what is then connected
+/// to), or an error when there is none or one is forbidden.
+fn checked_addrs(
+    found: Vec<std::net::SocketAddr>,
+    allow_private: bool,
+) -> Result<Vec<std::net::SocketAddr>, Box<dyn std::error::Error + Send + Sync>> {
+    if found.is_empty() {
+        return Err("the host has no address".into());
+    }
+    if !allow_private && found.iter().any(|addr| forbidden_socket(*addr)) {
+        return Err(Box::new(ForbiddenAddress));
+    }
+    Ok(found
+        .into_iter()
+        .map(|addr| std::net::SocketAddr::new(addr.ip().to_canonical(), addr.port()))
+        .collect())
+}
 
 impl Sender {
     /// The HTTP client of deliveries: no redirects, no proxies from the environment, a
@@ -51,13 +126,74 @@ impl Sender {
             .map_err(|error| monobank_core::TransportError::from_reqwest(error).into())
     }
 
+    /// The client of targets registered over HTTP and adopted ones: as
+    /// [`http`](Self::http), and it resolves every host itself, refusing one with an
+    /// address that is not globally reachable unless `allow_private`.
+    pub(crate) fn checked(allow_private: bool) -> monobank_core::Result<Self> {
+        let builder = reqwest::Client::builder()
+            .connect_timeout(DELIVERY_TIMEOUT)
+            .no_proxy()
+            .dns_resolver(Arc::new(CheckingResolver { allow_private }))
+            .http2_max_header_list_size(u32::try_from(MAX_ANSWER_HEADERS).unwrap_or(u32::MAX));
+        #[cfg(feature = "native-tls")]
+        let builder = builder.tls_backend_native();
+        builder
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map(Self::Http)
+            .map_err(|error| monobank_core::TransportError::from_reqwest(error).into())
+    }
+
     async fn send(&self, url: &TargetUrl, forward: &Forward) -> Outcome {
         match self {
             Self::Http(client) => post(client, url, forward).await,
             #[cfg(test)]
-            Self::Fake(answer) => answer(url, forward).await,
+            Self::Fake(answer) | Self::FakeGet(answer, _) => answer(url, forward).await,
         }
     }
+
+    /// The `GET` the bank sends a new webhook: the target must answer `200` within 5 s.
+    /// A redirect is another answer; it is not followed.
+    pub(crate) async fn validate(&self, url: &TargetUrl) -> Result<(), GetFailure> {
+        match self {
+            Self::Http(client) => get(client, url).await,
+            #[cfg(test)]
+            Self::Fake(_) => Ok(()),
+            #[cfg(test)]
+            Self::FakeGet(_, answer) => answer(url).await,
+        }
+    }
+}
+
+async fn get(client: &reqwest::Client, url: &TargetUrl) -> Result<(), GetFailure> {
+    let request = client
+        .get(url.url.clone())
+        .header(USER_AGENT, RELAY_USER_AGENT)
+        .send();
+    let response = match tokio::time::timeout(DELIVERY_TIMEOUT, request).await {
+        Err(_elapsed) => return Err(GetFailure::Failed),
+        Ok(Err(error)) => {
+            // The error may name the URL: only whether the resolver refused is read.
+            let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&error);
+            while let Some(error) = cause {
+                if error.is::<ForbiddenAddress>() {
+                    return Err(GetFailure::Forbidden);
+                }
+                cause = error.source();
+            }
+            return Err(GetFailure::Failed);
+        }
+        Ok(Ok(response)) => response,
+    };
+    let headers: usize = response
+        .headers()
+        .iter()
+        .map(|(name, value)| name.as_str().len() + value.len())
+        .sum();
+    if response.status() != StatusCode::OK || headers > MAX_ANSWER_HEADERS {
+        return Err(GetFailure::Failed);
+    }
+    Ok(())
 }
 
 /// What came of one attempt.
@@ -105,7 +241,7 @@ pub(super) fn classify(status: StatusCode) -> Outcome {
 /// One POST of the bank's request to a target.
 async fn post(client: &reqwest::Client, url: &TargetUrl, forward: &Forward) -> Outcome {
     let mut request = client
-        .post(url.0.clone())
+        .post(url.url.clone())
         .header(CONTENT_TYPE, "application/json")
         .header(USER_AGENT, RELAY_USER_AGENT)
         .header("x-sign", forward.x_sign.clone())
@@ -137,17 +273,33 @@ async fn post(client: &reqwest::Client, url: &TargetUrl, forward: &Forward) -> O
     outcome
 }
 
-/// Makes one attempt of `job`.
-async fn attempt(sender: Sender, target: Arc<Target>, mut job: Job) -> (Job, Outcome) {
+/// Makes one attempt of `job`, unless the target no longer gets its event: a retry
+/// may be due after the key was revoked or the target changed. `None`: none was made.
+async fn attempt(
+    sender: Sender,
+    target: Arc<Target>,
+    registry: Option<Registry>,
+    mut job: Job,
+) -> (Job, Option<Outcome>) {
+    if let Some(registry) = &registry
+        && !registry.still_gets(&target, &job.forward.body)
+    {
+        return (job, None);
+    }
     job.attempts = job.attempts.saturating_add(1);
     let outcome = sender.send(&target.url, &job.forward).await;
-    (job, outcome)
+    (job, Some(outcome))
 }
 
 /// The task of one target: starts due jobs, at most [`MAX_IN_FLIGHT`] at a time, and
 /// schedules retries. Ends when the relay is stopping and nothing is left that is due
 /// before `shutdown` stops waiting.
-pub(crate) async fn run(target: Arc<Target>, sender: Sender, stop: Arc<Stop>) {
+pub(crate) async fn run(
+    target: Arc<Target>,
+    sender: Sender,
+    stop: Arc<Stop>,
+    registry: Option<Registry>,
+) {
     let mut in_flight = FuturesUnordered::new();
     loop {
         let now = Instant::now();
@@ -160,7 +312,12 @@ pub(crate) async fn run(target: Arc<Target>, sender: Sender, stop: Arc<Stop>) {
                 let Some(job) = state.waiting.remove(due) else {
                     break;
                 };
-                in_flight.push(attempt(sender.clone(), Arc::clone(&target), job));
+                in_flight.push(attempt(
+                    sender.clone(),
+                    Arc::clone(&target),
+                    registry.clone(),
+                    job,
+                ));
             }
             state.in_flight = in_flight.len();
             if in_flight.is_empty() && stop.lets_end(&state.waiting) {
@@ -185,13 +342,38 @@ pub(crate) async fn run(target: Arc<Target>, sender: Sender, stop: Arc<Stop>) {
             wait.await;
         } else if let Either::Left((Some((job, outcome)), _)) = select(in_flight.next(), wait).await
         {
-            finish(&target, job, outcome);
+            finish(&target, registry.as_ref(), job, outcome);
         }
     }
 }
 
-/// Records what came of an attempt: done, queued again for later, or dropped.
-fn finish(target: &Target, mut job: Job, outcome: Outcome) {
+/// Records what came of an attempt: done, queued again for later, or dropped. For a
+/// target registered over HTTP or adopted, also its health: it is removed once every
+/// delivery failed for longer than the failure TTL.
+fn finish(
+    target: &Arc<Target>,
+    registry: Option<&Registry>,
+    mut job: Job,
+    outcome: Option<Outcome>,
+) {
+    let Some(outcome) = outcome else {
+        let mut state = target.lock();
+        state.in_flight = state.in_flight.saturating_sub(1);
+        state.dropped += 1;
+        return;
+    };
+    let registered = registry.filter(|_| target.is_registered());
+    let (health_changed, remove) = match registered {
+        Some(registry) => {
+            let now = registry.now();
+            let changed = target.note_health(outcome == Outcome::Delivered, now);
+            (
+                changed,
+                target.failing_longer_than(registry.failure_ttl(), now),
+            )
+        }
+        None => (false, false),
+    };
     let mut state = target.lock();
     // The attempt is over: the count is right even if the task ends before its next
     // turn of the loop.
@@ -199,26 +381,108 @@ fn finish(target: &Target, mut job: Job, outcome: Outcome) {
     let failure = match outcome {
         Outcome::Delivered => {
             state.delivered += 1;
-            return;
+            None
+        }
+        Outcome::Retry(_) | Outcome::Refused(_) if state.removed || state.paused => {
+            state.dropped += 1;
+            None
         }
         Outcome::Retry(failure) => {
             let delay = usize::from(job.attempts)
                 .checked_sub(1)
                 .and_then(|i| RETRY_DELAYS.get(i));
-            if let Some(delay) = delay {
-                job.not_before = Instant::now() + *delay;
-                target.push(&mut state, job);
-                return;
+            match delay {
+                Some(delay) => {
+                    job.not_before = Instant::now() + *delay;
+                    target.push(&mut state, job);
+                    return after(target, registered, remove, health_changed, state);
+                }
+                None => Some(failure),
             }
-            failure
         }
-        Outcome::Refused(failure) => failure,
+        Outcome::Refused(failure) => Some(failure),
     };
-    state.dropped += 1;
-    tracing::warn!(
-        host = target.url.host(),
-        attempts = job.attempts,
-        reason = %failure,
-        "monobank relay: an event was dropped for a target"
-    );
+    if let Some(failure) = failure {
+        state.dropped += 1;
+        tracing::warn!(
+            host = target.url.host(),
+            attempts = job.attempts,
+            reason = %failure,
+            "monobank relay: an event was dropped for a target"
+        );
+    }
+    after(target, registered, remove, health_changed, state);
+}
+
+/// What an attempt leaves to do once the target's lock is free: remove a target that
+/// keeps failing, or save that its health changed.
+fn after(
+    target: &Arc<Target>,
+    registry: Option<&Registry>,
+    remove: bool,
+    health_changed: bool,
+    state: std::sync::MutexGuard<'_, super::TargetState>,
+) {
+    drop(state);
+    let Some(registry) = registry else {
+        return;
+    };
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    if remove {
+        runtime.spawn(Arc::clone(registry).remove_failing(Arc::clone(target)));
+    } else if health_changed {
+        runtime.spawn(Arc::clone(registry).save_health());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use std::net::SocketAddr;
+
+    use super::{ForbiddenAddress, checked_addrs};
+
+    fn addrs(list: &[&str]) -> Vec<SocketAddr> {
+        list.iter().map(|addr| addr.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_name_with_any_address_not_globally_reachable_is_refused() {
+        // One bad address is enough: the client may pick any of them.
+        for found in [
+            &["93.184.215.14:443", "127.0.0.1:443"][..],
+            &["10.0.0.1:443"],
+            &["[::1]:443"],
+            &["[::ffff:192.168.1.1]:443"],
+            &["[fd00::1]:443"],
+        ] {
+            let error = checked_addrs(addrs(found), false).unwrap_err();
+            assert!(
+                error.downcast_ref::<ForbiddenAddress>().is_some(),
+                "{found:?}"
+            );
+        }
+        assert!(checked_addrs(Vec::new(), false).is_err());
+    }
+
+    #[test]
+    fn public_addresses_pass_and_mapped_ones_are_dialled_as_ipv4() {
+        let found = addrs(&[
+            "93.184.215.14:443",
+            "[2606:2800:21f:cb07:6820:80da:af6b:8b2c]:443",
+        ]);
+        assert_eq!(checked_addrs(found.clone(), false).unwrap(), found);
+        assert_eq!(
+            checked_addrs(addrs(&["[::ffff:10.0.0.1]:8080"]), true).unwrap(),
+            addrs(&["10.0.0.1:8080"])
+        );
+        assert_eq!(
+            checked_addrs(addrs(&["127.0.0.1:80"]), true).unwrap(),
+            addrs(&["127.0.0.1:80"]),
+            "allowed for privileged owners"
+        );
+    }
 }

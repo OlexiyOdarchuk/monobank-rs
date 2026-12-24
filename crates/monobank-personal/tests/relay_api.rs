@@ -16,7 +16,28 @@ const ADMIN: &str = "synthetic-admin-secret-0123456789abcdef";
 const INGRESS: &str = "https://relay.example/mono/hook";
 
 fn build(api: RelayApi) -> Receiver {
-    Receiver::builder().relay_api(api).build().unwrap()
+    Receiver::builder()
+        .relay_any_account()
+        .relay_api(api)
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn the_api_needs_a_rule_of_whose_events_targets_get() {
+    let built = Receiver::builder()
+        .relay_api(RelayApi::new(INGRESS))
+        .build();
+    assert!(
+        built.is_err(),
+        "no bank source, relay_accounts or relay_any_account"
+    );
+    for builder in [
+        Receiver::builder().relay_any_account(),
+        Receiver::builder().relay_accounts(["acc-1"]),
+    ] {
+        assert!(builder.relay_api(RelayApi::new(INGRESS)).build().is_ok());
+    }
 }
 
 fn headers(token: &str) -> HeaderMap {
@@ -119,6 +140,7 @@ async fn after_shutdown_the_api_answers_503_but_bank_paths_stay_404() {
 fn build_refuses_a_short_admin_secret_or_one_shaped_like_a_key() {
     for secret in ["x".repeat(31), format!("mrk_abcdefgh23_{}", "_".repeat(43))] {
         let built = Receiver::builder()
+            .relay_any_account()
             .relay_api(RelayApi::new(INGRESS).admin_secret(Secret::new(secret)))
             .build();
         assert!(built.is_err());

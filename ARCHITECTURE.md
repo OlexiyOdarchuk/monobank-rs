@@ -128,7 +128,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | Dependency | Why |
 |---|---|
 | `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. Only `monobank-core` depends on it (the personal webhook relay reaches it through core's hidden path), and no reqwest type is public unless the user turns on `reqwest-0_13` (see "Public dependencies"). The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler on the build machine (CMake only for special builds such as FIPS). |
-| `tokio` (`time`, `sync`) | (core: with its `tokio` feature, as are `reqwest`, `bytes`, `url`, `tracing`, `h2` and `sha2`) Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"), and, with the relay's HTTP API, the tasks that finish a key change or the owner's client-info read when the request that started it is dropped. `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key). |
+| `tokio` (`time`, `sync`) | (core: with its `tokio` feature, as are `reqwest`, `bytes`, `url`, `tracing`, `h2` and `sha2`) Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"), and, with the relay's HTTP API, the tasks that finish a key change or the owner's client-info read when the request that started it is dropped. It also takes `net`: the relay resolves a registered target's host itself (`tokio::net::lookup_host`), so that every address is checked before reqwest connects to it. `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key). |
 | `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. The workspace entry of `serde` has no default features, so that `monobank-types` builds `no_std` + `alloc`; the other crates turn on `std`. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). `monobank-business` turns it on too: corp-api sends balances as decimal JSON numbers, and reading their text keeps every digit, where `f64` would not. |
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. |
 | `thiserror` 2 | Error enums. The workspace entry has no default features (so `monobank-core` builds `no_std`); the crates that need `std` turn it on. |
@@ -1245,6 +1245,31 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   INTERNAL_ERROR`, the cause only in a `warn` after the lock is released). The
   receiver's `Debug` and `RelayApi`'s show no secret, URL path or client id; `KeyInfo`
   and the requests mask the key's name; `IssuedKey` holds the key in `Secret`.
+  Targets over HTTP (#180, `relay/registry.rs`, `relay/address.rs`,
+  `relay/api/targets.rs`, `adopt.rs`, `checklimit.rs`), the wire of go-monobank-sdk
+  #246: `POST /personal/webhook` and `GET /personal/client-info` at the API host's
+  root, `/relay/v1/targets` and `targets/<id>`. Keys and targets live in one map under
+  one lock and change one at a time behind the same mutex (a target change is written
+  first, then published to the delivery side; a revocation takes the key's targets
+  with it). A target is a `Registration` (owner as `TargetOwner`, slot, paused, held
+  back, created, filter, a revision for `adopt_existing`'s rollback) around the
+  delivery side's `Target`. Static targets are registrations too, kept by the `Relay`
+  and copied into the API's map, never saved. URLs are parsed as Go's `net/url` parses
+  them, the text kept as sent (`TargetUrl::raw`), compared after lowercasing scheme and
+  host and dropping the default port. Targets of keys use a reqwest client whose DNS
+  resolver (`CheckingResolver`) refuses a name with any address the relay/1 list
+  forbids; the account and admin get another that allows private addresses with
+  `allow_private_targets`. reqwest does not resolve IP literals, so they are checked
+  by the URL rules alone, at registration and at load. The validation `GET` counts as
+  failed past 64 KiB of answer headers (summed after the answer, and HTTP/2's
+  `max_header_list_size`); limits per owner and relay-wide in `checklimit.rs`. Before
+  each attempt, a delivery asks whether the target still gets the event (not removed,
+  not paused, its key's scope as it is now); health (`lastSuccessAt`,
+  `failingSince`) is saved after a delivery changes it, and a target failing longer
+  than `failure_ttl` is removed. The account's client-info answer is the bank's body
+  kept 60 s next to the token's accepted answer, cleared by a task when it ends.
+  `adopt_existing` runs one at a time; its rollback after a definite refusal runs on
+  the change task, so a caller that stops waiting does not stop it.
 - **corporate**: key from PEM, SEC1 (`EC PRIVATE KEY`) or PKCS#8 (`PRIVATE KEY`),
   secp256k1 only (a P-256 key is refused, go-monobank-sdk loads it silently); its
   `Debug` shows only the key id. `X-Key-Id` = hex(SHA-1(uncompressed public point));

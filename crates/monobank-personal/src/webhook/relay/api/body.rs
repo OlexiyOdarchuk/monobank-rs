@@ -178,3 +178,63 @@ fn unsigned(text: &str) -> Option<u64> {
     }
     text.parse().ok()
 }
+
+/// The members of a request about a target. `None`: not sent.
+#[derive(Default, Debug)]
+pub(super) struct TargetFields {
+    /// `webHookUrl` or `url`.
+    pub(super) url: Option<String>,
+    pub(super) filter: Option<Filter>,
+    pub(super) paused: Option<bool>,
+}
+
+/// Reads the body of a request about a target, which may have the members in `allowed`:
+/// `webHookUrl` or `url`, `filter`, `paused`.
+pub(super) fn read_target_fields(
+    body: &[u8],
+    allowed: &[&'static str],
+) -> Result<TargetFields, BodyError> {
+    if body.len() > MAX_BODY_BYTES {
+        return Err(BodyError::Request(Cow::Borrowed(
+            "the body is larger than 65536 bytes",
+        )));
+    }
+    let (members, invalid) = members(body)?;
+    let mut fields = TargetFields::default();
+    for member in members {
+        let Some(&key) = allowed.iter().find(|&&name| name == member.key) else {
+            return Err(unknown_field(&member.key));
+        };
+        let bytes = body.get(member.value.clone()).unwrap_or_default();
+        let has_invalid = invalid
+            .iter()
+            .any(|bad| bad.start < member.value.end && member.value.start < bad.end);
+        let text = if has_invalid {
+            None
+        } else {
+            std::str::from_utf8(bytes).ok()
+        };
+        match key {
+            "filter" => fields.filter = Some(Filter::from_json(bytes).map_err(BodyError::Filter)?),
+            "paused" => {
+                let paused = text
+                    .and_then(|text| serde_json::from_str::<bool>(text).ok())
+                    .ok_or(BodyError::Request(Cow::Borrowed(
+                        "the field \"paused\" must be true or false",
+                    )))?;
+                fields.paused = Some(paused);
+            }
+            _ => {
+                let url = text
+                    .and_then(|text| serde_json::from_str::<String>(text).ok())
+                    .ok_or_else(|| {
+                        BodyError::Request(Cow::Owned(format!(
+                            "the field \"{key}\" must be a string"
+                        )))
+                    })?;
+                fields.url = Some(url);
+            }
+        }
+    }
+    Ok(fields)
+}

@@ -1,5 +1,6 @@
-//! The state file of the relay's HTTP API: its keys, as JSON written atomically with
-//! mode 0600. The format is private to this crate (go-monobank-sdk has its own).
+//! The state file of the relay's HTTP API: its keys and the targets registered over HTTP,
+//! as JSON written atomically with mode 0600. The format is private to this crate
+//! (go-monobank-sdk has its own).
 
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -9,6 +10,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use super::super::Registration;
 use super::super::filter::Filter;
 use super::keys::{KeyId, KeyMeta, MAX_EXPIRY, MAX_KEY_NAME, MAX_KEY_TARGETS, StoredKey};
 
@@ -20,6 +22,54 @@ const STATE_VERSION: u32 = 1;
 struct StateFile {
     version: u32,
     keys: Vec<StateKey>,
+    /// With their full URLs: keep the file as a secret.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    targets: Vec<StoredTarget>,
+}
+
+/// A target registered over HTTP, or adopted, in the file; with its counters, also a
+/// target in the API's answers. A static target is never in the file.
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct StoredTarget {
+    pub(super) id: String,
+    pub(super) url: String,
+    pub(super) filter: Filter,
+    pub(super) owner: String,
+    /// Not part of the protocol: left out of the API's answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) slot: bool,
+    pub(super) paused: bool,
+    pub(super) created_at: i64,
+    pub(super) last_success_at: Option<i64>,
+    pub(super) failing_since: Option<i64>,
+}
+
+impl StoredTarget {
+    pub(super) fn of(registration: &Registration) -> Self {
+        let (last_success, failing_since) = registration.target.health();
+        Self {
+            id: registration.target.id().as_str().to_owned(),
+            url: registration.target.url().raw().to_owned(),
+            filter: registration.filter.clone(),
+            owner: registration.owner.as_str().to_owned(),
+            slot: registration.slot,
+            paused: registration.paused,
+            created_at: registration.created,
+            last_success_at: last_success,
+            // A change after which failures count anew.
+            failing_since: failing_since.filter(|_| !registration.recovered),
+        }
+    }
+}
+
+impl std::fmt::Debug for StoredTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredTarget")
+            .field("id", &self.id)
+            .field("owner", &self.owner)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A key in the file: its SHA-256, never the key itself.
@@ -58,10 +108,11 @@ pub(super) fn atomic_writer() -> Writer {
     Arc::new(write_atomic)
 }
 
-pub(super) fn encode(keys: Vec<StateKey>) -> io::Result<Vec<u8>> {
+pub(super) fn encode(keys: Vec<StateKey>, targets: Vec<StoredTarget>) -> io::Result<Vec<u8>> {
     serde_json::to_vec_pretty(&StateFile {
         version: STATE_VERSION,
         keys,
+        targets,
     })
     .map_err(io::Error::other)
 }
@@ -83,16 +134,21 @@ fn directory(path: &Path) -> PathBuf {
     }
 }
 
-/// Reads the keys from `path`, `now` in unix seconds. A file that does not exist is no
-/// keys. A file others may read or write is made 0600; temporary files an interrupted
-/// write left are removed; expired keys are dropped (the file loses them at its next
-/// write).
-pub(super) fn load(path: &Path, now: i64) -> Result<HashMap<KeyId, StoredKey>, LoadError> {
+/// What the state file holds.
+pub(super) type Loaded = (HashMap<KeyId, StoredKey>, Vec<StoredTarget>);
+
+/// Reads the keys and targets from `path`, `now` in unix seconds. A file that does not
+/// exist is no keys. A file others may read or write is made 0600; temporary files an
+/// interrupted write left are removed; expired keys are dropped, and their targets with
+/// them (the file loses them at its next write). The targets are checked by the caller.
+pub(super) fn load(path: &Path, now: i64) -> Result<Loaded, LoadError> {
     remove_stale_temps(path);
     restrict(path)?;
     let data = match fs::read(path) {
         Ok(data) => data,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok((HashMap::new(), Vec::new()));
+        }
         Err(error) => return Err(LoadError(format!("it cannot be read: {}", error.kind()))),
     };
     // serde's message may quote the file: only the kind of failure is kept.
@@ -113,8 +169,17 @@ pub(super) fn load(path: &Path, now: i64) -> Result<HashMap<KeyId, StoredKey>, L
             return Err(LoadError(format!("key {n}: the id appears twice")));
         }
     }
-    keys.retain(|_, key: &mut StoredKey| !key.expired(now));
-    Ok(keys)
+    let expired: Vec<KeyId> = keys
+        .iter()
+        .filter(|(_, key)| key.expired(now))
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut targets = file.targets;
+    for id in expired {
+        keys.remove(&id);
+        targets.retain(|target| target.owner != id.as_str());
+    }
+    Ok((keys, targets))
 }
 
 impl StateKey {

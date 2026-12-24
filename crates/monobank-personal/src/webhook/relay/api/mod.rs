@@ -1,10 +1,13 @@
 //! The relay's HTTP API (protocol `relay/1`): relay keys and the credentials programs
 //! call it with. See [`RelayApi`] and "HTTP API" in [the relay's docs](super).
 
+mod adopt;
 mod body;
+mod checklimit;
 mod credentials;
 mod keys;
 mod state;
+mod targets;
 #[cfg(test)]
 mod tests;
 
@@ -22,17 +25,24 @@ use monobank_core::{Error, InvalidRequest, Result, Secret};
 use serde::Serialize;
 use tokio::time::Instant;
 
+pub use self::adopt::{AdoptError, BankAnswer};
 pub use self::keys::{IssuedKey, KeyError, KeyId, KeyInfo, KeyRequest, KeyUpdate};
+pub use self::targets::{DEFAULT_FAILURE_TTL, DEFAULT_MAX_TARGETS};
+
+/// The keys and targets of a relay, for the delivery tasks.
+pub(crate) type Registry = Arc<KeyStore>;
 
 use self::body::{BodyError, read_key_fields};
+use self::checklimit::CheckLimiter;
 use self::credentials::{
     AccountCheck, Attempt, Credential, FailureLimiter, IpNet, Outcome, can_be_token, client_addr,
     client_key,
 };
 use self::keys::{Clock, Digest, KeyStore, digests_equal, parse_key, sha256, system_clock};
+use self::targets::{PATH_CLIENT_INFO, PATH_TARGETS, PATH_WEBHOOK, TargetRules};
 use super::accounts::OwnerAccounts;
 use super::filter::Filter;
-use super::{Relay, TargetUrl};
+use super::{RawEvent, Registration, Relay, Sender, Target, TargetUrl};
 use crate::client::Client;
 use crate::client_info::ClientId;
 
@@ -63,6 +73,7 @@ const MIN_ADMIN_SECRET: usize = 32;
 ///
 /// # fn run() -> monobank_personal::Result<()> {
 /// let receiver = Receiver::builder()
+///     .relay_any_account()
 ///     .relay_api(
 ///         RelayApi::new("https://relay.example/mono/hook")
 ///             .admin_secret(Secret::new("an operator secret of 32 characters or more"))
@@ -85,6 +96,9 @@ pub struct RelayApi {
     state_file: Option<PathBuf>,
     trusted_proxies: Vec<String>,
     max_keys: usize,
+    allow_private_targets: bool,
+    max_targets: usize,
+    failure_ttl: Duration,
 }
 
 impl fmt::Debug for RelayApi {
@@ -101,6 +115,9 @@ impl fmt::Debug for RelayApi {
             .field("state_file", &self.state_file.is_some())
             .field("trusted_proxies", &self.trusted_proxies.len())
             .field("max_keys", &self.max_keys)
+            .field("allow_private_targets", &self.allow_private_targets)
+            .field("max_targets", &self.max_targets)
+            .field("failure_ttl", &self.failure_ttl)
             .finish()
     }
 }
@@ -119,6 +136,9 @@ impl RelayApi {
             state_file: None,
             trusted_proxies: Vec::new(),
             max_keys: DEFAULT_MAX_KEYS,
+            allow_private_targets: false,
+            max_targets: DEFAULT_MAX_TARGETS,
+            failure_ttl: DEFAULT_FAILURE_TTL,
         }
     }
 
@@ -228,12 +248,54 @@ impl RelayApi {
         self
     }
 
-    /// Checks the options and reads the state file.
-    pub(crate) fn build(self, owner: Option<Arc<OwnerAccounts>>) -> Result<Api> {
-        self.build_with(owner, system_clock())
+    /// Lets the account and the admin register targets at addresses that are not
+    /// globally reachable (off by default). Relay keys never may, nor
+    /// [`adopt_existing`](super::Relay::adopt_existing).
+    #[must_use]
+    pub fn allow_private_targets(mut self, allow: bool) -> Self {
+        self.allow_private_targets = allow;
+        self
     }
 
+    /// How many targets the relay holds at most, the static ones included:
+    /// [`DEFAULT_MAX_TARGETS`] (256) unless set. Of more in the state file, the last
+    /// are paused.
+    #[must_use]
+    pub fn max_targets(mut self, max_targets: usize) -> Self {
+        self.max_targets = max_targets;
+        self
+    }
+
+    /// How long a target registered over HTTP, or adopted, may go without a success: the
+    /// first failed delivery after that removes it. [`DEFAULT_FAILURE_TTL`] (24 hours)
+    /// unless set. Static targets are never removed.
+    #[must_use]
+    pub fn failure_ttl(mut self, ttl: Duration) -> Self {
+        self.failure_ttl = ttl;
+        self
+    }
+
+    /// Checks the options and reads the state file; `statics` are the static targets,
+    /// which the API lists, and may pause or remove until the process ends.
+    pub(crate) fn build(
+        self,
+        owner: Option<Arc<OwnerAccounts>>,
+        statics: &[Registration],
+    ) -> Result<Api> {
+        self.build_full(owner, statics, system_clock())
+    }
+
+    #[cfg(test)]
     fn build_with(self, owner: Option<Arc<OwnerAccounts>>, clock: Clock) -> Result<Api> {
+        self.build_full(owner, &[], clock)
+    }
+
+    fn build_full(
+        self,
+        owner: Option<Arc<OwnerAccounts>>,
+        statics: &[Registration],
+        clock: Clock,
+    ) -> Result<Api> {
         TargetUrl::parse(&self.ingress_url, true).map_err(|_| {
             invalid(
                 "relay_api: the ingress URL must be an absolute URL with a host, without a \
@@ -242,6 +304,17 @@ impl RelayApi {
         })?;
         if self.max_keys == 0 {
             return Err(invalid("relay_api: max_keys must be at least 1"));
+        }
+        if self.max_targets == 0 {
+            return Err(invalid("relay_api: max_targets must be at least 1"));
+        }
+        if statics.len() > self.max_targets {
+            return Err(invalid(
+                "relay_api: max_targets is less than the static relay targets",
+            ));
+        }
+        if self.failure_ttl.is_zero() {
+            return Err(invalid("relay_api: failure_ttl must be more than zero"));
         }
         let admin = match self.admin_secret {
             Some(secret) if !secret.is_empty() => {
@@ -283,19 +356,42 @@ impl RelayApi {
                     .map_err(|why| invalid(format!("relay_api: trusted proxy {n} {why}")))?,
             );
         }
-        let keys = match &self.state_file {
+        let (keys, stored) = match &self.state_file {
             Some(path) => state::load(path, clock())
                 .map_err(|why| invalid(format!("relay_api: the state file: {}", why.0)))?,
-            None => std::collections::HashMap::new(),
+            None => (std::collections::HashMap::new(), Vec::new()),
         };
-        Ok(Api {
+        let rules = TargetRules {
+            ingress: self.ingress_url,
+            allow_private: self.allow_private_targets,
+            max_targets: self.max_targets,
+            failure_ttl: self.failure_ttl,
+            has_admin: admin.is_some(),
+            has_check: check.is_some(),
+        };
+        let store = Arc::new(KeyStore::new(
+            keys,
+            self.state_file,
+            self.max_keys,
+            clock,
+            rules,
+        ));
+        let api = Api {
             admin,
             check,
             proxies,
             failures: Arc::new(Mutex::new(FailureLimiter::default())),
-            keys: Arc::new(KeyStore::new(keys, self.state_file, self.max_keys, clock)),
+            keys: store,
             no_address_reported: AtomicBool::new(false),
-        })
+            strict: Sender::checked(false)?,
+            privileged: Sender::checked(self.allow_private_targets)?,
+            checks: Arc::new(Mutex::new(CheckLimiter::default())),
+            adopting: tokio::sync::Mutex::new(()),
+        };
+        api.keys
+            .restore(statics, stored, |owner| api.sender_for(owner))
+            .map_err(|why| invalid(format!("relay_api: the state file: {why}")))?;
+        Ok(api)
     }
 }
 
@@ -313,6 +409,37 @@ pub(crate) struct Api {
     keys: Arc<KeyStore>,
     /// Set once a request without the client's address has been reported.
     no_address_reported: AtomicBool,
+    /// The client of the targets of keys and adopted ones, and that of the targets of
+    /// the account and the admin, which may have private addresses with
+    /// `allow_private_targets`. They share no connections.
+    strict: Sender,
+    privileged: Sender,
+    /// The limits on validation `GET`s.
+    checks: Arc<Mutex<CheckLimiter>>,
+    /// One `adopt_existing` at a time: the bank has one webhook.
+    adopting: tokio::sync::Mutex<()>,
+}
+
+impl Api {
+    pub(crate) fn registry(&self) -> Registry {
+        Arc::clone(&self.keys)
+    }
+
+    pub(crate) fn registrations(&self, live: bool) -> Vec<Registration> {
+        self.keys.registrations(live)
+    }
+
+    pub(crate) fn matching(&self, raw: &RawEvent<'_>) -> Vec<Arc<Target>> {
+        self.keys.matching(raw)
+    }
+
+    pub(crate) fn stop_changes(&self) {
+        self.keys.stop_changes();
+    }
+
+    pub(crate) async fn close(&self) {
+        self.keys.close().await;
+    }
 }
 
 impl fmt::Debug for Api {
@@ -402,6 +529,11 @@ impl From<KeyError> for Refusal {
                 "TOO_MANY_KEYS",
                 "the relay holds as many keys as it may",
             ),
+            KeyError::ShuttingDown => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "SHUTTING_DOWN",
+                "the relay is stopping",
+            ),
             error @ (KeyError::NoApi | KeyError::State(_)) => {
                 let cause = std::error::Error::source(&error).map(ToString::to_string);
                 tracing::warn!(
@@ -423,6 +555,8 @@ impl From<KeyError> for Refusal {
 #[derive(Debug)]
 enum Answer {
     Json(Vec<u8>),
+    /// `200` with no body, as the bank answers `POST /personal/webhook`.
+    Empty,
     NoContent,
     Refused(Refusal),
 }
@@ -442,6 +576,7 @@ impl Answer {
     fn into_response(self) -> Response<Bytes> {
         let (status, body, refusal) = match self {
             Self::Json(body) => (StatusCode::OK, Some(body), None),
+            Self::Empty => (StatusCode::OK, None, None),
             Self::NoContent => (StatusCode::NO_CONTENT, None, None),
             Self::Refused(refusal) => {
                 #[derive(Serialize)]
@@ -488,30 +623,52 @@ impl Answer {
 enum Route<'a> {
     Info,
     Whoami,
+    Webhook,
+    ClientInfo,
     Keys,
     /// `/relay/v1/keys/<id>`, with any id that is not empty and has no `/`.
     Key(&'a str),
+    Targets,
+    /// `/relay/v1/targets/<id>`, with any id that is not empty and has no `/`.
+    Target(&'a str),
 }
 
 impl Route<'_> {
     fn read(path: &str) -> Option<Route<'_>> {
+        let id = |prefix: &str| {
+            path.strip_prefix(prefix)
+                .filter(|id| !id.is_empty() && !id.contains('/'))
+        };
         match path {
             "/relay/v1/info" => Some(Route::Info),
             "/relay/v1/whoami" => Some(Route::Whoami),
+            PATH_WEBHOOK => Some(Route::Webhook),
+            PATH_CLIENT_INFO => Some(Route::ClientInfo),
             "/relay/v1/keys" => Some(Route::Keys),
-            _ => path
-                .strip_prefix("/relay/v1/keys/")
-                .filter(|id| !id.is_empty() && !id.contains('/'))
-                .map(Route::Key),
+            PATH_TARGETS => Some(Route::Targets),
+            _ => id("/relay/v1/keys/")
+                .map(Route::Key)
+                .or_else(|| id("/relay/v1/targets/").map(Route::Target)),
         }
     }
 
     /// The methods it takes, as `Allow` lists them.
     fn allow(self) -> &'static str {
         match self {
-            Self::Info | Self::Whoami => "GET",
-            Self::Keys => "GET, POST",
-            Self::Key(_) => "PATCH, DELETE",
+            Self::Info | Self::Whoami | Self::ClientInfo => "GET",
+            Self::Webhook => "POST",
+            Self::Keys | Self::Targets => "GET, POST",
+            Self::Key(_) | Self::Target(_) => "PATCH, DELETE",
+        }
+    }
+
+    /// Whether only the account and the admin may call it: keys, and targets that take
+    /// no slot. Any credential may read about itself and manage its own targets.
+    fn manages(self, method: &Method) -> bool {
+        match self {
+            Self::Keys | Self::Key(_) => true,
+            Self::Targets => *method == Method::POST,
+            _ => false,
         }
     }
 
@@ -598,7 +755,7 @@ fn whoami(credential: &Credential) -> Answer {
             expires_at: key.expires_at.map(jiff::Timestamp::as_second),
         },
         // The account token has one slot, shared by every program using it.
-        Credential::Account => WhoamiAnswer {
+        Credential::Account(_) => WhoamiAnswer {
             kind: "account",
             id: "account",
             name: "account",
@@ -644,17 +801,27 @@ impl Api {
         if route == Route::Info {
             return Answer::json(&serde_json::json!({ "protocol": PROTOCOL }));
         }
-        let credential = match self.authenticate(headers, peer).await {
+        // The account's client-info is the bank's, read with its token.
+        let profile = route == Route::ClientInfo;
+        let credential = match self.authenticate(headers, peer, profile).await {
             Ok(credential) => credential,
             Err(refusal) => return Answer::Refused(refusal),
         };
-        if route != Route::Whoami && !credential.manages() {
+        if route.manages(method) && !credential.manages() {
             return Answer::Refused(Refusal::not_allowed());
         }
         // The body is read only now: its error texts, which may quote a field's name,
-        // go only to the account and the admin.
+        // go only to a credential that is accepted.
         let done = match (route, method) {
             (Route::Whoami | Route::Info, _) => return whoami(&credential),
+            (Route::Webhook, _) => return self.set_webhook(&credential, body).await,
+            (Route::ClientInfo, _) => return self.client_info(&credential),
+            (Route::Targets, &Method::GET) => return self.list_targets(&credential),
+            (Route::Targets, _) => return self.post_target(&credential, body).await,
+            (Route::Target(id), &Method::PATCH) => {
+                return self.patch_target(&credential, id, body).await;
+            }
+            (Route::Target(id), _) => return self.delete_target(&credential, id).await,
             (Route::Keys, &Method::GET) => {
                 let keys = self.keys.list();
                 let keys: Vec<KeyAnswer<'_>> = keys.iter().map(KeyAnswer::from).collect();
@@ -703,6 +870,7 @@ impl Api {
         &self,
         headers: &HeaderMap,
         peer: Option<IpAddr>,
+        profile: bool,
     ) -> std::result::Result<Credential, Refusal> {
         let values: Vec<&HeaderValue> = headers.get_all("x-token").iter().collect();
         match values.as_slice() {
@@ -742,7 +910,7 @@ impl Api {
         };
         // The account check's bank call takes the attempt and ends it itself.
         let mut attempt = Some(attempt);
-        let recognized = self.recognize(&values, &mut attempt).await;
+        let recognized = self.recognize(&values, &mut attempt, profile).await;
         if let Some(attempt) = attempt {
             let failed = recognized
                 .as_ref()
@@ -756,6 +924,7 @@ impl Api {
         &self,
         values: &[&HeaderValue],
         attempt: &mut Option<Attempt>,
+        profile: bool,
     ) -> std::result::Result<Credential, Refusal> {
         let [value] = values else {
             return Err(Refusal::forbidden());
@@ -780,9 +949,9 @@ impl Api {
             if !can_be_token(bytes) {
                 return Err(Refusal::forbidden());
             }
-            match check.check(value, attempt).await {
-                (Outcome::Accepted, _) => return Ok(Credential::Account),
-                (Outcome::Unavailable, wait) => {
+            match check.check(value, attempt, profile).await {
+                (Outcome::Accepted, _, found) => return Ok(Credential::Account(found)),
+                (Outcome::Unavailable, wait, _) => {
                     return Err(Refusal::new(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "BANK_UNAVAILABLE",
@@ -790,7 +959,7 @@ impl Api {
                     )
                     .waiting(wait));
                 }
-                (Outcome::Refused, _) => {}
+                (Outcome::Refused, ..) => {}
             }
         }
         Err(Refusal::forbidden())
@@ -856,6 +1025,7 @@ impl Relay {
     ///
     /// # async fn run() -> monobank_personal::Result<()> {
     /// let receiver = Receiver::builder()
+    ///     .relay_any_account()
     ///     .relay_api(RelayApi::new("https://relay.example/mono/hook"))
     ///     .build()?;
     /// // In your server, for every request to the API host:
@@ -871,6 +1041,8 @@ impl Relay {
     // site's map of the bank's endpoints leaves them out.
     #[doc(alias = "relay/v1/info")]
     #[doc(alias = "relay/v1/whoami")]
+    #[doc(alias = "relay/v1/targets")]
+    #[doc(alias = "relay/v1/targets/{id}")]
     pub async fn serve(
         &self,
         method: Method,
@@ -906,6 +1078,7 @@ impl Relay {
     ///
     /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
     /// let receiver = Receiver::builder()
+    ///     .relay_any_account()
     ///     .relay_api(RelayApi::new("https://relay.example/mono/hook"))
     ///     .build()?;
     /// let request = KeyRequest::new("family bot")
