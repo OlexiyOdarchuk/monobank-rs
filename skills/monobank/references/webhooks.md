@@ -36,6 +36,94 @@ Rules, whichever framework you use:
    comment to its own order, and deduplicates. `ReceiverBuilder::accounts` does the first part
    (below).
 
+## Redeliveries and your own deduper
+
+| API | Bank waits | Delivers again |
+|---|---|---|
+| Personal | 5 s | after 60 and 600 s, then turns the webhook off |
+| Corporate | 5 s | at most 3 tries (at once, 60 s, 600 s); stays on |
+| Acquiring | not documented | up to 3 times |
+| corp-api | 15 s, no redirects | after timeout, connection error, 3xx, 408, 429, 5xx; never after another 4xx |
+
+Dedup keys: personal and corporate `account|id`; acquiring the whole invoice state
+(`invoiceId|modifiedDate|status|...`); corp-api `payment.id|status|reverse|X-Bank-Event-Type`;
+installment `order_id|state|order_sub_state`. In production implement `Deduper` over a
+store all instances share: `claim` takes a free key in one step (`Claim::Claimed(token)`,
+`InProgress` answered 503, `Done` answered 200), `confirm` marks it done for the window
+(no token), `release` frees it only if it still holds the claim's token. Tokens:
+`ClaimToken::random()`. A failed store is `Error::Deduper` (503). Lease 1 to 59 s
+(`dedup_lease`, default 30 s). The trait's docs give the Redis and SQL steps.
+
+<!-- example: monobank/webhook_dedup#deduper -->
+```rust
+/// The table behind a lock, as the `Deduper` a receiver calls. A real one runs the
+/// SQL of `Table`'s comments against a database every instance shares.
+struct TableDeduper {
+    table: Mutex<Table>,
+    started: Instant,
+    /// How long a done key is kept: at least the bank's redelivery span.
+    window: Duration,
+}
+
+impl TableDeduper {
+    fn new(window: Duration) -> Self {
+        Self {
+            table: Mutex::default(),
+            started: Instant::now(),
+            window,
+        }
+    }
+
+    fn now(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// Each change above is one step, so a panic elsewhere leaves the table whole:
+    /// keep serving webhooks.
+    fn table(&self) -> MutexGuard<'_, Table> {
+        self.table.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Deduper for TableDeduper {
+    fn claim<'a>(
+        &'a self,
+        key: &'a str,
+        lease: Duration,
+    ) -> BoxFuture<'a, monobank::Result<Claim>> {
+        Box::pin(async move {
+            // Unique across instances. A store that fails returns `Error::Deduper`,
+            // which the receiver answers 503, so the bank delivers again later.
+            let token = ClaimToken::random()?;
+            let now = self.now();
+            let mut table = self.table();
+            // In one process the cleanup is cheap enough to run on every claim; a
+            // database runs it on a schedule instead.
+            table.sweep(now);
+            Ok(table.claim(key, token, now, lease))
+        })
+    }
+
+    fn confirm<'a>(&'a self, key: &'a str) -> BoxFuture<'a, monobank::Result<()>> {
+        Box::pin(async move {
+            self.table().confirm(key, self.now(), self.window);
+            Ok(())
+        })
+    }
+
+    fn release<'a>(
+        &'a self,
+        key: &'a str,
+        token: &'a ClaimToken,
+    ) -> BoxFuture<'a, monobank::Result<()>> {
+        Box::pin(async move {
+            self.table().release(key, token);
+            Ok(())
+        })
+    }
+}
+```
+
 ## What the SDK gives you
 
 - `Client::set_webhook` (personal): registers your `https` URL; `Client::delete_webhook` turns the

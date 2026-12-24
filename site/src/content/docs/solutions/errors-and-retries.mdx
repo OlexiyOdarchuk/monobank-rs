@@ -54,6 +54,9 @@ import Example from '~/components/Example.astro';
 | `retry_after()` | Скільки банк просив зачекати. |
 | `trace_id()` | Його надсилає «Покупка частинами»; передайте в підтримку банку. |
 
+Який код надсилає кожне API, таблиці кодів еквайрингу й corp-api і відмови
+корпоративного API див. у [Кодах помилок](/rust/solutions/error-codes/).
+
 ## Як читати `TransportError`
 
 `Error::Transport` містить `TransportError`. URL у ньому ніколи не видно; власна помилка

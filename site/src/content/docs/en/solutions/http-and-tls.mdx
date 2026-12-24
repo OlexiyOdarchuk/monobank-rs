@@ -1,0 +1,107 @@
+---
+title: "HTTP client, timeouts and TLS in the monobank SDK"
+description: "Timeouts, a proxy, a private CA, the TLS choice (rustls or native-tls), the reqwest-0_13 and k256-0_14 features, tracing logs, and what each connection error means in the monobank Rust SDK."
+sidebar:
+  order: 7
+  label: "HTTP client and TLS"
+---
+
+import Example from '~/components/Example.astro';
+
+Each API has its own `Client` with a builder, and every builder has the same HTTP
+settings. A client is cheap to clone; clones share the connection pool, the limiter and
+the retries. `Client::new` does no I/O and never fails: the SDK's HTTP client is built on
+the first request. The code is from
+[`examples/http_client.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/http_client.rs);
+its tests make real connection failures on this machine and need no network:
+
+```sh
+cargo test -p monobank --example http_client
+```
+
+## Timeouts, a proxy and a CA
+
+<Example example="monobank/http_client#builder" />
+
+| Setting | Default | What it does |
+|---|---|---|
+| `timeout` | 60 s | One attempt, from connecting to the last byte of the answer. A retry gets the time again |
+| `connect_timeout` | 10 s | Connecting, the TLS handshake included |
+| `proxy(url)` | The environment's proxy | `http://` or `https://`, with `user:password@` if needed. HTTPS to the bank is tunnelled, so the proxy does not see the requests |
+| `root_certificate(pem)` | None | An extra CA for a test host or a TLS-inspecting proxy. The bank needs none |
+| `base_url` | The bank's address | A test server. Plain `http://` only for this machine |
+| `retry`, `rate_limiter` | 3 attempts, no limiter | See [Errors and retries](/rust/en/solutions/errors-and-retries/) and [Rate limits](/rust/en/solutions/rate-limits/) |
+
+Without `proxy` the rules of reqwest apply: `HTTPS_PROXY` for an `https` URL,
+`HTTP_PROXY` for `http`, `ALL_PROXY` when that value is not set, and no proxy for a host
+in `NO_PROXY`. The upper case name is read first. In a CGI script (`REQUEST_METHOD` is
+set) none of them is read. `build` checks the URLs and the certificates and refuses with
+`Error::InvalidRequest` without quoting the proxy URL: it may hold a password.
+
+## Connection failures
+
+`Error::Transport` holds a `TransportError`. It never shows the URL, and the HTTP
+library's error is its `source()`, for logs.
+
+<Example example="monobank/http_client#transport" />
+
+- `is_connect()`: no connection (the name did not resolve, the host refused, the TLS
+  handshake failed). The request was not sent, so the SDK may try again for any method.
+- `is_timeout()`: the time ran out, while connecting or later.
+- `is_body()`: the answer began and broke off. The bank has the request; the SDK does not
+  repeat it.
+
+## TLS: rustls or native-tls
+
+`rustls` is on by default; it builds C code (aws-lc). For the platform's TLS, turn off the
+facade's default features (`default-features = false`):
+
+```sh
+cargo add monobank --no-default-features --features personal,native-tls
+```
+
+Then rustls is really left out of the build: every crate of the SDK has the same `rustls`
+and `native-tls` features, and the facade passes them to every API that is on. With
+neither, `build` refuses `root_certificate`.
+
+## `reqwest-0_13`: settings the builder does not have
+
+The `reqwest-0_13` feature adds `configure_reqwest_0_13` to every builder: a closure over
+reqwest 0.13's `ClientBuilder`, for pool sizes, HTTP/2 options or a client certificate.
+
+<Example example="monobank/http_client#reqwest" />
+
+- The SDK applies its own settings first (timeouts, TLS, proxy, roots), then your closure,
+  then puts its own back: redirects off, certificate and host name checks on, reqwest's
+  own retries limited to its default rule, so a payment is not sent twice.
+- Everything else the closure sets is used as given, including what weakens the
+  connection: `tls_certs_only`, `tls_version_min`, `tls_sslkeylogfile`,
+  `connection_verbose` (logs the raw bytes with the token at trace level). A whole TLS
+  configuration given with `tls_backend_preconfigured` cannot be checked: its safety is
+  yours.
+- With the closure the client is built by `build`, so a TLS start-up failure shows up when
+  the program starts (`Error::Transport`). The SDK's clients cannot share a connection
+  pool with your own reqwest client.
+- Without the feature no reqwest type is part of the API. A new reqwest gets a feature of
+  its own (`reqwest-0_14`), so upgrading reqwest does not break the SDK.
+
+## `k256-0_14`: secp256k1 keys
+
+The bank's webhook key (`ServerKey::public_key`) and the public half of a company's key
+(`CorporateKey::public_key`) are a `PublicKey`: a point of the curve in SEC1 bytes, with no
+k256 type in the API. `Debug` shows no bytes. With the `k256-0_14` feature it converts to
+`k256::PublicKey` (k256 0.14) and back with `From`:
+
+```rust
+let key: k256::PublicKey = server_key.public_key.into();
+```
+
+Without the feature, `PublicKey::to_sec1_bytes` and `PublicKey::from_sec1_bytes` give the
+bytes.
+
+## Logs
+
+Each call is one `tracing` span, `monobank.request`, with the fields `method`, `path`
+(the path template, no ids), `status` and `attempt`. Retries add a `debug` event. Install
+any `tracing` subscriber to see how long a call takes and how often it was repeated. What
+the SDK never logs is in [Security and privacy](/rust/en/solutions/security/).
