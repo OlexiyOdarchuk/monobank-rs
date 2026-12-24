@@ -4564,6 +4564,7 @@ async fn a_host_the_client_cannot_use_fails_the_check() {
     let answer = call(&api, Method::POST, "/relay/v1/targets", ADMIN, body).await;
     assert_eq!((answer.status, code(&answer)), (422, "TARGET_CHECK_FAILED"));
     assert_eq!(gets.load(Ordering::SeqCst), 0);
+}
 
 // ---------------------------------------------------------------- pulling events
 //

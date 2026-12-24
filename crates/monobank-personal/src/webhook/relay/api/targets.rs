@@ -63,6 +63,7 @@ impl std::fmt::Debug for TargetRules {
             .field("failure_ttl", &self.failure_ttl)
             .field("has_admin", &self.has_admin)
             .field("has_check", &self.has_check)
+            .field("max_pull_bytes", &self.max_pull_bytes)
             .finish()
     }
 }
