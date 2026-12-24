@@ -758,6 +758,11 @@ pub(crate) fn unknown_field_text(name: &str) -> String {
     let cut: String = name.chars().take(64).collect();
     // A `String` always serializes; the fallback is never used.
     let quoted = serde_json::to_string(&cut).unwrap_or_else(|_| "\"\"".to_owned());
+    // serde_json leaves U+2028 and U+2029 raw (valid JSON); Go's encoder escapes them,
+    // and so does this, so a log viewer that ends lines at them shows one line.
+    let quoted = quoted
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
     format!("unknown field {quoted}")
 }
 

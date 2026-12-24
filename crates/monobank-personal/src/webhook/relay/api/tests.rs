@@ -4912,8 +4912,8 @@ async fn the_byte_cap_drops_the_oldest_and_the_gap_shows_it() {
 //
 // go-monobank-sdk PR #421 (TestUnknownFieldNameIsQuotedAsJSON): the text quotes the name
 // as a JSON string (RFC 8259, section 7), cut to 64 characters before escaping, in body
-// errors and filter errors alike. Go's U+2028/U+2029 escape is left out: serde_json
-// writes them raw, which is also valid JSON (#288).
+// errors and filter errors alike. U+2028 and U+2029 are escaped as Go's encoder does,
+// so a log viewer that takes them for line ends shows one line.
 
 #[tokio::test]
 async fn an_unknown_field_name_is_quoted_as_json_in_every_error() {
@@ -4950,11 +4950,21 @@ async fn an_unknown_field_name_is_quoted_as_json_in_every_error() {
             "\"\u{7f}\u{200b}\"".into(),
         ),
         ("a backtick", "a`b".into(), "\"a`b\"".into()),
+        (
+            "line and paragraph separators",
+            "a\u{2028}b\u{2029}".into(),
+            r#""a\u2028b\u2029""#.into(),
+        ),
         ("Cyrillic and emoji", "жук 🐞".into(), "\"жук 🐞\"".into()),
         (
             "64 letters",
             "ж".repeat(64),
             format!("\"{}\"", "ж".repeat(64)),
+        ),
+        (
+            "40 letters of two bytes",
+            "ж".repeat(40),
+            format!("\"{}\"", "ж".repeat(40)),
         ),
         (
             "65 characters",
@@ -5013,6 +5023,10 @@ async fn an_unknown_field_name_is_quoted_as_json_in_every_error() {
             assert_eq!(
                 (answer.status, code(&answer)),
                 (400, error_code),
+                "{test}: {method} {path}"
+            );
+            assert_eq!(
+                answer.headers["content-type"], "application/json",
                 "{test}: {method} {path}"
             );
             assert_eq!(
