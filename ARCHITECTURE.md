@@ -1678,8 +1678,13 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   Statement pages follow `_links.next` by its `pageId`, each page with its own
   `X-Request-ID`; a cursor seen before (the starting one included) ends the stream,
   after that page's rows, with `Error::Decode` (a bank-side fault). `PSU-IP-Address`
-  is IPv4 (`format: ipv4`; IPv4-mapped IPv6 is sent as IPv4, other IPv6 refused). The
-  test-certificate desk is its own client, `CertificateDesk`, on its own host and
+  is IPv4 (`format: ipv4`; IPv4-mapped IPv6 is sent as IPv4, other IPv6 refused; whether
+  the bank takes IPv6 is an open question to it). Request values are checked against the
+  spec before sending: IBANs fit its pattern as a whole, `rights` and `creditorIdType`
+  are closed enums (an `Unknown` is refused), and `TPP-Redirect-URI`, sent as given, is
+  checked as text, not as the WHATWG parser reads it (ASCII, none of the characters RFC
+  3986 forbids, whole `%` escapes; `http(s)` needs `//`, a host without `%` and one `@`
+  at most; other schemes, app redirects included, may have no host). The test-certificate desk is its own client, `CertificateDesk`, on its own host and
   without a certificate. The TLS backend of a client with a certificate: see "Clients".
 
 ## Failure behaviour
