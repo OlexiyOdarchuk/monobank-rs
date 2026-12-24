@@ -40,8 +40,8 @@ id_type! {
     /// A phone number in international form (`client_phone`, `phone`,
     /// `seller_phone`): `+380501234567`.
     ///
-    /// Personal data: `Debug` shows only the last two digits (`Phone(***67)`);
-    /// `Display` and [`as_str`](Self::as_str) give the number. The calls that send it
+    /// Personal data: `Debug` prints `Phone(***)`; `Display` and
+    /// [`as_str`](Self::as_str) give the number. The calls that send it
     /// check its form first: `+` and then digits only, at most 15 (E.164).
     #[doc(alias = "client_phone")]
     #[doc(alias = "phone")]
@@ -50,15 +50,7 @@ id_type! {
 
 impl fmt::Debug for Phone {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let tail: String = {
-            let count = self.0.chars().count();
-            if count > 6 {
-                self.0.chars().skip(count - 2).collect()
-            } else {
-                String::new()
-            }
-        };
-        write!(f, "Phone(***{tail})")
+        f.write_str("Phone(***)")
     }
 }
 
@@ -142,6 +134,34 @@ impl fmt::Debug for Initial<'_> {
 /// An optional name as [`Initial`].
 pub(crate) fn initial_opt(value: Option<&String>) -> Option<Initial<'_>> {
     value.map(|v| Initial(v))
+}
+
+/// A URL as its origin and `/***`: the path or query of a callback URL may carry an
+/// order number or a secret. A scheme with no origin of its own (`myshop://`) shows
+/// only the scheme, as `myshop://***`.
+pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
+
+impl fmt::Debug for UrlOrigin<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // `url` through the HTTP client this crate already uses: no dependency of its
+        // own for one `Debug`.
+        use monobank_core::__private::reqwest::Url;
+
+        match Url::parse(self.0) {
+            Ok(url) => {
+                // Only http(s), ws(s) and ftp have a host:port origin; any other
+                // scheme's is opaque and would print as `null`.
+                let origin = url.origin();
+                if origin.is_tuple() {
+                    write!(f, "{}/***", origin.ascii_serialization())
+                } else {
+                    write!(f, "{}://***", url.scheme())
+                }
+            }
+            Err(_) if self.0.is_empty() => f.write_str("\"\""),
+            Err(_) => f.write_str("***"),
+        }
+    }
 }
 
 /// The first `head` and the last four characters, `***` between; `***` for a value too
@@ -310,7 +330,7 @@ mod tests {
 
     #[test]
     fn debug_masks_personal_data() {
-        assert_eq!(format!("{:?}", Phone::new("+380501234567")), "Phone(***67)");
+        assert_eq!(format!("{:?}", Phone::new("+380501234567")), "Phone(***)");
         assert_eq!(format!("{:?}", Phone::new("+38050")), "Phone(***)");
         assert_eq!(
             format!("{:?}", Iban::new("UA213223130000026007233566001")),

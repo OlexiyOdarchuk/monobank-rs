@@ -25,18 +25,21 @@
 //! `P4GL9P`, `P46JZK`, `P453J4`, `P4EXEL`, `P4H8LJ`: on a 409 take another one, cancel
 //! only your own carts, and use a new `store_order_id` each time.
 
+use std::fmt;
+
 use http::StatusCode;
 use monobank_core::{ApiRequest, InvalidRequest, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::Client;
-use crate::common::{OrderId, QrId, StoreOrderId, require_id};
+use crate::common::{OrderId, QrId, StoreOrderId, UrlOrigin, require_id};
 use crate::order::Product;
 
 const CART: &str = "/api/v1/qr/cart";
 const CANCEL: &str = "/api/v1/qr/cart/cancel";
 
-/// A cart for a QR code: what [`Client::create_qr_cart`] sends.
+/// A cart for a QR code: what [`Client::create_qr_cart`] sends. `Debug` hides the
+/// names of the goods and shows the callback URL as its origin.
 ///
 /// ```
 /// use monobank_installment::order::Product;
@@ -51,7 +54,7 @@ const CANCEL: &str = "/api/v1/qr/cart/cancel";
 /// );
 /// # let _ = cart;
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[must_use]
 #[doc(alias = "CreateQrCartRequest")]
 pub struct QrCartRequest {
@@ -59,6 +62,17 @@ pub struct QrCartRequest {
     store_order_id: StoreOrderId,
     products: Vec<Product>,
     result_callback: String,
+}
+
+impl fmt::Debug for QrCartRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QrCartRequest")
+            .field("qr_id", &self.qr_id)
+            .field("store_order_id", &self.store_order_id)
+            .field("products", &self.products)
+            .field("result_callback", &UrlOrigin(&self.result_callback))
+            .finish()
+    }
 }
 
 impl QrCartRequest {
