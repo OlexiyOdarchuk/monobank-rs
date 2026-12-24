@@ -470,17 +470,22 @@ impl Client {
     ///   The calls also go through the client's rate limiter.
     ///
     /// `from` and `to` are included, in whole seconds. `to = None` means the moment the
-    /// stream is first polled. Nothing is fetched until the stream is polled, at most
-    /// one answer (500 rows) is held in memory, and dropping the stream stops it: no
-    /// task keeps running.
+    /// stream is first polled. A `to` more than an hour after that moment is cut to
+    /// that hour: the walk starts at `to`, and the bank refuses a window that starts
+    /// in the future (400 `Value 'from' must be before current time`). The hour leaves
+    /// room for a clock that is behind; if this machine's clock is behind by more,
+    /// newer rows are left out without an error. Nothing is fetched until the stream
+    /// is polled, at most one answer (500 rows) is held in memory, and dropping the
+    /// stream stops it: no task keeps running.
     ///
     /// # Errors
     ///
     /// An error is the stream's last item; the rows before it are correct, so a new
     /// stream can go on from the time of the last row.
     ///
-    /// - [`Error::InvalidRequest`]: `to` is before `from`, or `to = None` and `from`
-    ///   is in the future (nothing is sent); or the token is not valid.
+    /// - [`Error::InvalidRequest`]: `to` is before `from`, or `from` is after the end
+    ///   of the walk (`to`, now with `to = None`, at most an hour after now); nothing
+    ///   is sent. Or the token is not valid.
     /// - [`Error::PageOverflow`]: 500 or more rows share one second, so some rows of
     ///   that second may be missing. Older rows can be fetched with a stream that ends
     ///   a second before [`at`](crate::PageOverflow::at).

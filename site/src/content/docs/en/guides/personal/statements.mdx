@@ -66,7 +66,9 @@ What `statement_stream(&account.id, from, to)` does:
   builder; `Duration::ZERO` turns it off, for a test server). A year takes at least 12
   calls, so at least 11 minutes of waiting between them. Plan for a background job, not a web request.
 - **Whole seconds, both ends included.** `to = None` means the moment the stream is first
-  polled.
+  polled. A `to` more than an hour after that moment is cut to that hour: the bank refuses
+  a window that starts in the future. If the computer's clock is behind by more than an
+  hour, newer rows are left out without an error.
 - **Cheap.** Nothing is fetched until you poll it, at most one answer (500 rows) is held
   in memory, and dropping the stream stops it: no task keeps running.
 
@@ -140,7 +142,7 @@ go on from the time of the last row you saw.
 | More than one call a minute | `Error::Api`, `is_rate_limited()` | Use the limiter above. |
 | Wrong account id, or a period the bank refuses | `Error::Api`, status 400 | Fix the input. |
 | 401, 403 | `Error::Api` | Wrong or revoked token. |
-| `to` before `from`; `to = None` and `from` in the future | `Error::InvalidRequest` | Nothing was sent. Fix the input. |
+| `to` before `from`; `from` more than an hour in the future, or in the future with `to = None` | `Error::InvalidRequest` | Nothing was sent. Fix the input. |
 
 ## Personal data in statement rows
 
