@@ -111,17 +111,37 @@ pub(crate) fn is_uuid(text: &str) -> bool {
         })
 }
 
-/// The headers of the customer that only some calls send.
-pub(crate) fn assert_no_psu(request: &Request) {
-    for name in [
-        "psu-id",
-        "psu-id-type",
-        "psu-corporate-id",
-        "psu-corporate-id-type",
-        "psu-ip-address",
-        "tpp-redirect-uri",
-        "consent-id",
-    ] {
-        assert_eq!(header(request, name), None, "{name}");
+/// The headers of the customer, the TPP and the consent that only some calls send.
+const OPTIONAL_HEADERS: [&str; 8] = [
+    "psu-id",
+    "psu-id-type",
+    "psu-corporate-id",
+    "psu-corporate-id-type",
+    "psu-ip-address",
+    "tpp-redirect-uri",
+    "tpp-sca-approach-preference",
+    "consent-id",
+];
+
+/// Of the headers only some calls send, `request` carries exactly `expected`
+/// (lowercase names): the others are absent.
+pub(crate) fn assert_only_headers(request: &Request, expected: &[&str]) {
+    for name in expected {
+        assert!(
+            OPTIONAL_HEADERS.contains(name),
+            "not an optional header: {name}"
+        );
     }
+    let present: Vec<&str> = OPTIONAL_HEADERS
+        .into_iter()
+        .filter(|name| request.headers.contains_key(*name))
+        .collect();
+    let mut expected = expected.to_vec();
+    expected.sort_unstable_by_key(|name| OPTIONAL_HEADERS.iter().position(|n| n == name));
+    assert_eq!(present, expected);
+}
+
+/// None of the headers only some calls send.
+pub(crate) fn assert_no_psu(request: &Request) {
+    assert_only_headers(request, &[]);
 }

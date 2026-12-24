@@ -18,8 +18,8 @@ use monobank_openbanking::{
 };
 use serde_json::json;
 use support::{
-    assert_call, assert_no_psu, header, mount, nothing_sent, only_request, requests, setup,
-    setup_with,
+    assert_call, assert_no_psu, assert_only_headers, header, mount, nothing_sent, only_request,
+    requests, setup, setup_with,
 };
 
 const CONSENT: &str = "2409105jHHToBoHe3Lqw";
@@ -121,8 +121,15 @@ async fn create_consent_sends_the_spec_request() {
         header(&sent, "tpp-redirect-uri"),
         Some("https://example.com/redirect")
     );
-    assert_eq!(header(&sent, "psu-corporate-id"), None);
-    assert_eq!(header(&sent, "consent-id"), None);
+    assert_only_headers(
+        &sent,
+        &[
+            "psu-id",
+            "psu-id-type",
+            "psu-ip-address",
+            "tpp-redirect-uri",
+        ],
+    );
 }
 
 #[tokio::test]
@@ -159,8 +166,14 @@ async fn create_consent_for_a_legal_entity_one_off() {
         Some("UA173220010000026002700000121")
     );
     assert_eq!(header(&sent, "psu-corporate-id-type"), Some("IBAN"));
-    assert_eq!(header(&sent, "psu-id"), None);
-    assert_eq!(header(&sent, "tpp-redirect-uri"), None);
+    assert_only_headers(
+        &sent,
+        &[
+            "psu-corporate-id",
+            "psu-corporate-id-type",
+            "psu-ip-address",
+        ],
+    );
 }
 
 #[tokio::test]
@@ -368,7 +381,9 @@ async fn consent_status_and_its_states() {
     assert!(status.is_final());
     assert!(!ConsentStatus::Received.is_final());
     assert!(!ConsentStatus::from("paused").is_final());
-    assert_call(&only_request(&server).await, "GET", &route, None);
+    let sent = only_request(&server).await;
+    assert_call(&sent, "GET", &route, None);
+    assert_no_psu(&sent);
 }
 
 #[tokio::test]
@@ -460,6 +475,7 @@ async fn revoke_consent_takes_204_and_is_not_repeated() {
         assert_call(&sent, "DELETE", &route, None),
         serde_json::Value::Null
     );
+    assert_no_psu(&sent);
 
     // go-monobank-sdk repeated a DELETE after a 502 and reported the "already revoked"
     // answer of the repeat as the error.
