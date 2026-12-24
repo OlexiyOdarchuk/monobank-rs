@@ -1035,7 +1035,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   then, neither per token nor per account. The code stays keyed by account (maintainer, 2026-12-24): the
   docs suggest `IntervalLimiter::per_key` of 60 s, and `IntervalLimiter::new` of 60 s
   (which also paces `client-info`) for staying within a per-token limit.
-  `client-info` has no key. `statement_stream` paces its own calls
+  `client-info` and the webhook have no key. Each payment call's key is its route
+  (`/personal/payment/create`, `/status`, `/cancel`; #261), so with `per_key` a status
+  poll in the 3-minute confirmation window waits neither behind `client-info` nor
+  behind the create; a route has slashes, which no account or jar id has.
+  `statement_stream` paces its own calls
   (`statement_pacing`, measured from the end of the previous call) and also goes
   through the limiter. Statement money: `currencyCode` is the operation's currency
   (checked live 2026-12-16; the spec says account currency): on the one row of 82
