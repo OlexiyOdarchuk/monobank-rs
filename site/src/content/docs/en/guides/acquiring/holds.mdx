@@ -53,7 +53,7 @@ In a shop the webhook with status `hold` says the same; the poll is for the exam
 
 - `FinalizeRequest::new(invoice, amount)` captures `amount` kopiykas; the rest is
   released. The amount must be above 0: to take nothing, release the hold instead.
-- With a connected cash register (ПРРО), a capture of less than the payment needs the
+- With a connected cash register, a capture of less than the payment needs the
   goods of the receipt: `FinalizeRequest::item(FiscalItem::new(...))`.
 - Both calls are sent once. After `Error::Transport`, read the invoice before trying
   again: the capture or the release may have been accepted.

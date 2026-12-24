@@ -43,7 +43,7 @@ before sending. `ext_ref` is your own id of the refund, which comes back in the 
   earlier refunds.
 - The example asks for nothing while a refund is still `processing`, so two refunds never
   race for the same money.
-- With a connected cash register (ПРРО), add the goods of the return receipt with
+- With a connected cash register, add the goods of the return receipt with
   `CancelRequest::item(FiscalItem::new(...))`.
 
 ## 2. Ask for the refund

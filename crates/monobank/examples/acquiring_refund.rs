@@ -178,7 +178,7 @@ mod tests {
         move |name| map.get(name).map(|value| (*value).to_owned())
     }
 
-    fn invoice(status: &str, final_amount: i64, refunds: serde_json::Value) -> Invoice {
+    fn invoice(status: &str, final_amount: i64, refunds: &serde_json::Value) -> Invoice {
         serde_json::from_value(serde_json::json!({
             "invoiceId": "p2_9ZgpZVsl3", "status": status, "amount": 10000, "ccy": 980,
             "finalAmount": final_amount, "cancelList": refunds,
@@ -226,7 +226,7 @@ mod tests {
 
     #[test]
     fn a_paid_invoice_without_refunds_is_refunded_whole_or_in_part() {
-        let paid = invoice("success", 10000, serde_json::json!([]));
+        let paid = invoice("success", 10000, &serde_json::json!([]));
         let whole = body(&plan(&paid, None, "r1").unwrap());
         assert_eq!(whole["invoiceId"], "p2_9ZgpZVsl3");
         assert_eq!(whole["extRef"], "r1");
@@ -248,7 +248,7 @@ mod tests {
         let partly = invoice(
             "success",
             7500,
-            serde_json::json!([refund("success", 2500, "r1")]),
+            &serde_json::json!([refund("success", 2500, "r1")]),
         );
         assert_eq!(body(&plan(&partly, None, "r2").unwrap())["amount"], 7500);
         assert_eq!(
@@ -263,7 +263,7 @@ mod tests {
         let busy = invoice(
             "success",
             10000,
-            serde_json::json!([refund("processing", 2500, "r1")]),
+            &serde_json::json!([refund("processing", 2500, "r1")]),
         );
         assert!(plan(&busy, Some(100), "r2").is_err());
         for status in [
@@ -274,10 +274,10 @@ mod tests {
             "expired",
             "reversed",
         ] {
-            let other = invoice(status, 10000, serde_json::json!([]));
+            let other = invoice(status, 10000, &serde_json::json!([]));
             assert!(plan(&other, None, "r1").is_err(), "{status}");
         }
-        let paid = invoice("success", 10000, serde_json::json!([]));
+        let paid = invoice("success", 10000, &serde_json::json!([]));
         assert!(plan(&paid, Some(0), "r1").is_err());
         assert!(plan(&paid, Some(-5), "r1").is_err());
     }
@@ -286,7 +286,7 @@ mod tests {
     fn the_refund_is_found_by_its_own_reference() {
         let refunds =
             serde_json::json!([refund("success", 100, "a"), refund("processing", 200, "b")]);
-        let invoice = invoice("success", 9700, refunds);
+        let invoice = invoice("success", 9700, &refunds);
         assert_eq!(find_refund(&invoice, "b").unwrap().amount, Some(200));
         assert!(find_refund(&invoice, "c").is_none());
     }

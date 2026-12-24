@@ -1,5 +1,5 @@
 //! The receipt of a paid invoice as a PDF file, the bank e-mailing it to the buyer,
-//! and the fiscal checks of a connected cash register (ПРРО). The example of the
+//! and the fiscal checks of a connected cash register. The example of the
 //! documentation page `guides/acquiring/receipts`.
 //!
 //! ```sh

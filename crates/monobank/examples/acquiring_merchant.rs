@@ -43,7 +43,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // The cheapest way to check a token.
     let merchant = client.merchant_details().await?;
     println!(
-        "{} ({}), ЄДРПОУ {}",
+        "{} ({}), EDRPOU {}",
         merchant.merchant_name, merchant.merchant_id, merchant.edrpou
     );
     // endregion

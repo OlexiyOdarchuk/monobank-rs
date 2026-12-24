@@ -32,8 +32,8 @@ guide shows [how to run it](/rust/en/guides/acquiring/testing/#test-token).
   the page can be paid: 24 hours by default, at most 30 days.
 - `redirect_url` is where the browser goes after paying. The return proves nothing:
   anyone can open that address, and the buyer may never come back.
-- A basket (`MerchantPaymInfo::basket_item`) is required with a connected cash register
-  (ПРРО). `destination` and `comment` take at most 280 characters, `metadata` at most 10
+- A basket (`MerchantPaymInfo::basket_item`) is required with a connected cash
+  register. `destination` and `comment` take at most 280 characters, `metadata` at most 10
   entries; the SDK checks this before sending.
 - `create_invoice` is sent once. After `Error::Transport` the invoice may exist: do not
   create another one blindly. The statement shows it later by your `reference`.
