@@ -90,6 +90,8 @@ is wrong), and write Rust the Rust way. Never translate Go line by line.
   opt-in variable with an exact value on top: `MONO_ALLOW_REFUND=yes-refund-real-money`
   (`live_receipt`: a real payment, refunded) and
   `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good` (the `acquiring_split_live` example).
+- Changing a real installment order (`installment_lifecycle`) or putting a cart at a real
+  store's QR code (`installment_qr_cart`) needs `MONO_ALLOW_INSTALLMENT=yes-change-real-orders`.
 - Documents describe how things are now. When your change shows something else, update
   ARCHITECTURE.md or the crate docs in the same branch. Writing down a fact needs nobody's
   leave; changing a decision (public API shape, wire behaviour, security, scope) goes to

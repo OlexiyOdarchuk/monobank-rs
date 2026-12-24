@@ -1,0 +1,57 @@
+---
+title: "Гарантійні листи й денний звіт Покупки частинами на Rust"
+description: "Як на Rust отримати гарантійний лист monobank у PDF чи даними та денний звіт магазину з Покупки частинами."
+sidebar:
+  order: 4
+  label: "Листи й звіт"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** після продажу отримати гарантійний лист банку й звірити день: що банк перерахував і
+яку комісію утримав. Обидва виклики лише читають.
+
+Програма лежить у репозиторії як
+[`examples/installment_guarantee.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/installment_guarantee.rs). Без змінних вона читає з
+пісочниці, з `MONO_INSTALLMENT_STORE_ID` і `MONO_INSTALLMENT_SECRET` — з вашого магазину:
+
+```sh
+cargo run -p monobank --features installment --example installment_guarantee -- letter <id>
+cargo run -p monobank --features installment --example installment_guarantee -- report 2026-12-01
+```
+
+## Лист у PDF
+
+<Example example="monobank/installment_guarantee#pdf" />
+
+SDK приймає відповідь лише як PDF, до 50 МіБ, тож обрізаний файл не повернеться. Лист містить
+ім'я, податковий номер і паспорт покупця: зберігайте його як персональні дані.
+
+## Лист даними
+
+<Example example="monobank/installment_guarantee#data" />
+
+`signed_string` складає рядок, який підписано; підпис — `expansion.sign` (ДСТУ 4145). Саму
+перевірку SDK не робить. `Debug` ховає дані покупця, але код, що читає поля, — ні.
+
+## Денний звіт
+
+<Example example="monobank/installment_guarantee#report" />
+
+<Example example="monobank/installment_guarantee#totals" />
+
+Суми — `Money`, тож копійки не губляться. Рядок без суми нічого не додає. Відповідь читається до
+8 МіБ (близько 25 000 операцій).
+
+## Що може піти не так
+
+| Що видно | Причина |
+|---|---|
+| `Error::Api` 400 | Для цього замовлення листа немає |
+| `Error::Api` 401 | Невірний підпис або ідентифікатор магазину |
+| `Error::Decode` | Замість PDF прийшло інше, наприклад сторінка проксі |
+| Файл уже є | Програма не перезаписує `guarantee.pdf` |
+
+Офіційні сторінки банку:
+[гарантійні листи](https://monobank.ua/api-docs/chast/servisy/harantiini-lysty/post--api--order--guarantee--letter),
+[звітність](https://monobank.ua/api-docs/chast/servisy/zvitnist/post--api--store--report).

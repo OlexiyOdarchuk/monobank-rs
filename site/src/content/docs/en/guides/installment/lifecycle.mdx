@@ -1,0 +1,102 @@
+---
+title: "Purchase in parts: cancel, return and the callback in Rust"
+description: "What to do with a monobank installment order after creating it in Rust: check the buyer, confirm, reject, return, is it paid off, the callback."
+sidebar:
+  order: 2
+  label: "After creation"
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** take an order further: check the buyer, confirm or reject, take goods back, see
+whether everything is paid and receive the callback. Creating an order is in the
+[first guide](/rust/en/guides/installment/order/). You need the store id and secret from the
+bank; for the sandbox the public test store is enough.
+
+:::caution[The sandbox refuses creation now]
+On 2026-12-24 the sandbox answered `create_order` with a 400, "Не вказано обов'язковий
+параметр type" (a required parameter `type` is missing), so the sandbox walk-through stops at
+its first order: [issue #341](https://github.com/OlexiyOdarchuk/monobank-rs/issues/341).
+:::
+
+The program is in the repository as
+[`examples/installment_lifecycle.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/installment_lifecycle.rs):
+
+```sh
+cargo run -p monobank --features installment --example installment_lifecycle
+```
+
+With your store it works on one order. What changes it can move real money, so it needs
+consent:
+
+```sh
+export MONO_INSTALLMENT_STORE_ID=... MONO_INSTALLMENT_SECRET=...
+cargo run -p monobank --features installment --example installment_lifecycle -- state <id>
+export MONO_ALLOW_INSTALLMENT=yes-change-real-orders
+cargo run -p monobank --features installment --example installment_lifecycle -- confirm <id>
+cargo run -p monobank --features installment --example installment_lifecycle -- reject <id>
+cargo run -p monobank --features installment --example installment_lifecycle -- return <id> 100.00 RET-1
+```
+
+<Example example="monobank/installment_lifecycle#consent" />
+
+## Check the buyer
+
+<Example example="monobank/installment_lifecycle#validate" />
+
+The answer is only yes or no: is this phone a monobank client. It does not show the buyer's
+limit.
+
+## Confirm or reject
+
+<Example example="monobank/installment_lifecycle#confirm" />
+
+<Example example="monobank/installment_lifecycle#reject" />
+
+Both calls are sent once. After `Error::Transport`, read `order_state`. Hand over the goods
+only on `SUCCESS`.
+
+## Is it paid off
+
+<Example example="monobank/installment_lifecycle#paid" />
+
+Works only for orders in `SUCCESS`.
+
+## Return
+
+<Example example="monobank/installment_lifecycle#return" />
+
+- The sum is at least 1 UAH and no more than what is still owed; several partial returns are
+  allowed.
+- `RefundMethod::ToCard`: the bank sends the money to the card; `RefundMethod::Cash`: the store
+  pays it out.
+- The call is **never repeated**: a repeat could return the money twice. After an error without
+  an answer, read `reverse_list` of `order_data` first.
+
+<Example example="monobank/installment_lifecycle#data" />
+
+On 2026-12-24 the sandbox answered `check/paid` and `data` of a test order with a 400.
+
+## The callback
+
+You give the address as `result_callback` when you create an order. The bank calls it when the
+buyer accepts and when an order fails; other states are seen only by polling.
+
+<Example example="monobank/installment_lifecycle#callback" />
+
+The receiver checks the `signature` header and runs the handler once per state. By default it
+remembers 10 000 states in the process's memory: several instances need a shared store
+(`deduper`). The signature covers only the body, so a callback is a reason to ask
+`order_state`, not a proof. The mode needs the `axum` feature: `--features installment,axum`,
+argument `callback`, port 8080.
+
+## What can go wrong
+
+| What you see | Cause |
+|---|---|
+| `Error::InvalidRequest` | A blank id or a sum below 1 UAH; nothing is sent |
+| `Error::Api` 400 | A wrong field or a return above what is owed; `check_paid` on an order not in `SUCCESS` |
+| `Error::Api` 401 | A wrong signature or store id |
+| `Error::Api` 404 | No such order |
+
+The bank's pages: [installment orders](https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--return).

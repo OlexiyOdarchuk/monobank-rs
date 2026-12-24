@@ -1,0 +1,81 @@
+---
+title: "Purchase in parts by QR code at a cash desk in Rust"
+description: "Sell in installments at a cash desk in Rust: a cart behind a monobank QR code, waiting for the buyer, cancelling, test codes on the stage."
+sidebar:
+  order: 3
+  label: "QR at the desk"
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** at a cash desk the buyer scans the store's QR code in the monobank app and accepts
+the installments there. No phone and no number of parts: the buyer picks the terms.
+
+The program is in the repository as
+[`examples/installment_qr_cart.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/installment_qr_cart.rs). Without variables it uses the
+bank's **stage** (shared by all partners) with the public test store:
+
+```sh
+cargo run -p monobank --features installment --example installment_qr_cart -- \
+    P42U3Z https://shop.example/installment/callback
+```
+
+Test codes: `P42U3Z`, `P4XN3F`, `P45P23`, `P4UR6Y`, `P4KTG9`, `P4GL9P`, `P46JZK`, `P453J4`,
+`P4EXEL`, `P4H8LJ`. On a 409 take another one. Cancel only your own carts.
+
+With your store a buyer who scans the code pays real money, so it needs consent:
+
+<Example example="monobank/installment_qr_cart#consent" />
+
+## 1. The client
+
+<Example example="monobank/installment_qr_cart#client" />
+
+## 2. Put a cart behind the code
+
+<Example example="monobank/installment_qr_cart#create" />
+
+- `store_order_id` must be a UUID, new for every cart, even after a cancel (409).
+
+<Example example="monobank/installment_qr_cart#uuid" />
+
+- One cart per code. A cart lives 15 minutes.
+- The cart's `id` is the order's `OrderId`. The call is never repeated: after
+  `Error::Transport`, poll the state or cancel the cart.
+
+## 3. Wait for the buyer
+
+<Example example="monobank/installment_qr_cart#wait" />
+
+<Example example="monobank/installment_qr_cart#poll" />
+
+No `confirm_order` here: the order confirms itself. Hand over the goods on `SUCCESS/ACTIVE`,
+once per cart.
+
+<Example example="monobank/installment_qr_cart#next" />
+
+Until the code is scanned there is no order yet. The docs say `order_state` answers 404; on the
+stage on 2026-12-24 it was a 400, "Order [...] not found".
+
+<Example example="monobank/installment_qr_cart#not_scanned" />
+
+A `FAIL/CONFIRM_TIME_EXPIRED` callback comes if nobody scanned in time. Scanned but not
+accepted: no callback at all, so poll.
+
+## 4. Cancel
+
+<Example example="monobank/installment_qr_cart#cancel" />
+
+If the buyer has scanned the code already, the purchase goes on. If `SUCCESS/ACTIVE` then
+arrives for goods you did not hand over, [return them](/rust/en/guides/installment/lifecycle/).
+
+## What can go wrong
+
+| What you see | Cause |
+|---|---|
+| `Error::InvalidRequest` | Not a UUID, a blank callback address or a cart without goods |
+| `Error::Api` 409 | The code has a cart already, or the `store_order_id` was used |
+| `Error::Api` 403 | The bank switched the store off |
+| `Error::Api` 400 | A wrong field, or not your store's code |
+
+The bank's pages: [QR cart](https://monobank.ua/api-docs/chast/servisy/qr-koshyk/post--api--v1--qr--cart).

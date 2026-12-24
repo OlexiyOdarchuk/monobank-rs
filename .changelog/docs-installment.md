@@ -1,0 +1,1 @@
+- Docs: guides for the installment order's later steps, the QR cart, guarantee letters and the daily report, with runnable examples and a skill reference.

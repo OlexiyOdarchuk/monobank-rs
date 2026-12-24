@@ -1,0 +1,59 @@
+---
+title: "Guarantee letters and the daily report of installments in Rust"
+description: "Get a monobank guarantee letter as PDF or data and the daily report of your installment store in Rust."
+sidebar:
+  order: 4
+  label: "Letters and report"
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** after a sale, get the bank's guarantee letter and reconcile the day: what the bank
+transferred and what commission it kept. Both calls only read.
+
+The program is in the repository as
+[`examples/installment_guarantee.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/installment_guarantee.rs). Without variables it
+reads from the sandbox, with `MONO_INSTALLMENT_STORE_ID` and `MONO_INSTALLMENT_SECRET` from your
+store:
+
+```sh
+cargo run -p monobank --features installment --example installment_guarantee -- letter <id>
+cargo run -p monobank --features installment --example installment_guarantee -- report 2026-12-01
+```
+
+## The letter as PDF
+
+<Example example="monobank/installment_guarantee#pdf" />
+
+The SDK accepts the answer only as a PDF, up to 50 MiB, so a cut file never comes back. The
+letter holds the buyer's name, tax number and passport: store it as personal data.
+
+## The letter as data
+
+<Example example="monobank/installment_guarantee#data" />
+
+`signed_string` builds the string that was signed; the signature is `expansion.sign`
+(ДСТУ 4145). The SDK does not check it. `Debug` hides the buyer's data, but code that reads the
+fields does not.
+
+## The daily report
+
+<Example example="monobank/installment_guarantee#report" />
+
+<Example example="monobank/installment_guarantee#totals" />
+
+Amounts are `Money`, so no kopiyka is lost. A row without an amount adds nothing. The answer is
+read up to 8 MiB (about 25 000 operations).
+
+## What can go wrong
+
+| What you see | Cause |
+|---|---|
+| `Error::Api` 400 | No letter for this order |
+| `Error::Api` 401 | A wrong signature or store id |
+| `Error::Decode` | Something other than a PDF, such as a proxy's page |
+| The file exists | The program does not overwrite `guarantee.pdf` |
+
+The bank's pages:
+[guarantee letters](https://monobank.ua/api-docs/chast/servisy/harantiini-lysty/post--api--order--guarantee--letter),
+[reports](https://monobank.ua/api-docs/chast/servisy/zvitnist/post--api--store--report).
