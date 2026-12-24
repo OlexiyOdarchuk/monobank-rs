@@ -354,11 +354,10 @@ async fn the_blocking_form_gives_the_same_result() {
             .build()
             .unwrap(),
     };
-    let (made, refused) = tokio::task::spawn_blocking(move || {
-        (blocking.create("a b", 4200), blocking.create("", 1))
-    })
-    .await
-    .unwrap();
+    let (made, refused) =
+        tokio::task::spawn_blocking(move || (blocking.create("a b", 4200), blocking.create("", 1)))
+            .await
+            .unwrap();
     assert_eq!(made.unwrap(), sent);
     // `?` in the body reaches the blocking caller too, before anything is sent.
     assert!(matches!(refused, Err(Error::InvalidRequest(_))));

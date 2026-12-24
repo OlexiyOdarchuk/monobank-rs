@@ -74,6 +74,10 @@
 extern crate alloc;
 
 mod auth;
+/// The blocking front-end (`blocking` feature); internal to the SDK's crates.
+#[cfg(feature = "blocking")]
+#[doc(hidden)]
+pub mod blocking;
 mod call;
 mod error;
 #[cfg(any(feature = "tokio", feature = "blocking"))]
@@ -90,10 +94,6 @@ pub mod serde_helpers;
 mod string_enum;
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 mod tls;
-/// The blocking front-end (`blocking` feature); internal to the SDK's crates.
-#[cfg(feature = "blocking")]
-#[doc(hidden)]
-pub mod blocking;
 #[cfg(feature = "tokio")]
 mod transport;
 mod transport_error;
@@ -107,12 +107,12 @@ pub use error::{
     SignatureError,
 };
 pub use id::IdempotencyKey;
+#[cfg(feature = "blocking")]
+pub use limit::BlockingRateLimiter;
 #[cfg(feature = "std")]
 pub use limit::IntervalLimiter;
 #[cfg(feature = "tokio")]
 pub use limit::RateLimiter;
-#[cfg(feature = "blocking")]
-pub use limit::BlockingRateLimiter;
 pub use limit::{BoxFuture, RateLimitContext};
 pub use request::{ApiRequest, RetryClass};
 pub use retry::RetryPolicy;
@@ -123,6 +123,9 @@ pub use wire::{HeaderName, HeaderValue, Headers, Method, StatusCode};
 #[doc(hidden)]
 pub use auth::{Authorizer, NoAuth, SignableRequest, TokenAuth};
 #[doc(hidden)]
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+pub use front::{USER_AGENT, ensure_secure_url};
+#[doc(hidden)]
 #[cfg(feature = "std")]
 pub use id::uuid_v4;
 #[doc(hidden)]
@@ -130,9 +133,6 @@ pub use retry::{is_retryable_status, retry_after};
 #[doc(hidden)]
 #[cfg(feature = "tokio")]
 pub use transport::{ApiResponse, Transport, TransportBuilder};
-#[doc(hidden)]
-#[cfg(any(feature = "tokio", feature = "blocking"))]
-pub use front::{USER_AGENT, ensure_secure_url};
 
 /// What the macros of this crate refer to; not part of the API.
 #[doc(hidden)]

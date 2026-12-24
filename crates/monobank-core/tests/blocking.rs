@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use monobank_core::blocking;
 use monobank_core::{
     ApiRequest, Authorizer, BlockingRateLimiter, Call, Error, IdempotencyKey, IntervalLimiter,
-    NoAuth, RateLimitContext, Result, RetryPolicy, Secret, SignableRequest, StatusCode,
-    TokenAuth, Transport, USER_AGENT,
+    NoAuth, RateLimitContext, Result, RetryPolicy, Secret, SignableRequest, StatusCode, TokenAuth,
+    Transport, USER_AGENT,
 };
 use serde::Deserialize;
 use wiremock::matchers::{body_bytes, header, method, path, query_param};
@@ -114,9 +114,10 @@ async fn a_get_has_no_body_and_bytes_come_as_they_are() {
         .mount(&server)
         .await;
     let client = blocking_on(&server);
-    let body = off_runtime(move || client.execute_call(Call::bytes(ApiRequest::get("/doc")), &NoAuth))
-        .await
-        .unwrap();
+    let body =
+        off_runtime(move || client.execute_call(Call::bytes(ApiRequest::get("/doc")), &NoAuth))
+            .await
+            .unwrap();
     assert_eq!(body, b"%PDF-1");
     let sent = server.received_requests().await.unwrap();
     assert!(sent.iter().all(|r| r.body.is_empty()));
@@ -149,7 +150,11 @@ async fn a_temporary_failure_is_repeated_and_signed_each_time() {
     let sent = server.received_requests().await.unwrap();
     let attempts: Vec<_> = sent
         .iter()
-        .map(|r| r.headers.get("x-attempt").map(|v| v.to_str().unwrap_or("").to_owned()))
+        .map(|r| {
+            r.headers
+                .get("x-attempt")
+                .map(|v| v.to_str().unwrap_or("").to_owned())
+        })
         .collect();
     assert_eq!(
         attempts,
@@ -167,11 +172,17 @@ async fn a_post_is_repeated_only_with_an_idempotency_key() {
     let client = blocking_on(&server);
     let plain = client.clone();
     let err = off_runtime(move || {
-        plain.execute_call(Call::<serde_json::Value>::json(ApiRequest::post("/x")), &NoAuth)
+        plain.execute_call(
+            Call::<serde_json::Value>::json(ApiRequest::post("/x")),
+            &NoAuth,
+        )
     })
     .await
     .unwrap_err();
-    assert_eq!(err.api_error().map(|e| e.status()), Some(StatusCode::BAD_GATEWAY));
+    assert_eq!(
+        err.api_error().map(|e| e.status()),
+        Some(StatusCode::BAD_GATEWAY)
+    );
     assert_eq!(requests(&server).await, 1);
 
     let key = IdempotencyKey::new().unwrap();
@@ -203,7 +214,10 @@ async fn a_wait_longer_than_max_delay_is_returned_not_waited() {
     let client = blocking_on(&server);
     let started = Instant::now();
     let err = off_runtime(move || {
-        client.execute_call(Call::<serde_json::Value>::json(ApiRequest::get("/x")), &NoAuth)
+        client.execute_call(
+            Call::<serde_json::Value>::json(ApiRequest::get("/x")),
+            &NoAuth,
+        )
     })
     .await
     .unwrap_err();
@@ -250,8 +264,10 @@ async fn both_front_ends_repeat_alike() {
                 .await;
             let request = || {
                 let request = ApiRequest::new(
-                    monobank_core::Method::try_from(&http::Method::from_bytes(verb.as_bytes()).unwrap())
-                        .unwrap(),
+                    monobank_core::Method::try_from(
+                        &http::Method::from_bytes(verb.as_bytes()).unwrap(),
+                    )
+                    .unwrap(),
                     "/x",
                 );
                 if keyed {
@@ -275,7 +291,10 @@ async fn both_front_ends_repeat_alike() {
             };
             outcomes.push((outcome, requests(&server).await));
         }
-        assert_eq!(outcomes[0], outcomes[1], "{verb} keyed={keyed} {statuses:?}");
+        assert_eq!(
+            outcomes[0], outcomes[1],
+            "{verb} keyed={keyed} {statuses:?}"
+        );
     }
 }
 
@@ -300,11 +319,17 @@ async fn one_limiter_paces_an_async_and_a_blocking_client() {
         .unwrap();
     let started = Instant::now();
     async_client
-        .execute_call(Call::<serde_json::Value>::json(ApiRequest::get("/x")), &NoAuth)
+        .execute_call(
+            Call::<serde_json::Value>::json(ApiRequest::get("/x")),
+            &NoAuth,
+        )
         .await
         .unwrap();
     off_runtime(move || {
-        blocking_client.execute_call(Call::<serde_json::Value>::json(ApiRequest::get("/x")), &NoAuth)
+        blocking_client.execute_call(
+            Call::<serde_json::Value>::json(ApiRequest::get("/x")),
+            &NoAuth,
+        )
     })
     .await
     .unwrap();
@@ -354,7 +379,10 @@ async fn redirects_are_not_followed() {
         .await;
     let client = blocking_on(&server);
     let err = off_runtime(move || {
-        client.execute_call(Call::<serde_json::Value>::json(ApiRequest::get("/x")), &NoAuth)
+        client.execute_call(
+            Call::<serde_json::Value>::json(ApiRequest::get("/x")),
+            &NoAuth,
+        )
     })
     .await
     .unwrap_err();
@@ -410,7 +438,10 @@ fn the_builder_checks_what_it_is_given() {
     let insecure = blocking::Transport::builder("https://api.monobank.ua")
         .base_url("http://example.com")
         .build();
-    assert!(matches!(insecure, Err(Error::InsecureUrl(_))), "{insecure:?}");
+    assert!(
+        matches!(insecure, Err(Error::InsecureUrl(_))),
+        "{insecure:?}"
+    );
     let allowed = blocking::Transport::builder("https://api.monobank.ua")
         .base_url("http://example.com")
         .allow_insecure_base_url(true)
@@ -424,7 +455,10 @@ fn the_builder_checks_what_it_is_given() {
     // A default base URL that does not parse is reported by every call, not by `new`.
     let broken = blocking::Transport::new("not a url");
     let err = broken
-        .execute_call(Call::<serde_json::Value>::json(ApiRequest::get("/x")), &NoAuth)
+        .execute_call(
+            Call::<serde_json::Value>::json(ApiRequest::get("/x")),
+            &NoAuth,
+        )
         .unwrap_err();
     assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
     let debug = format!(

@@ -418,12 +418,12 @@ macro_rules! __transport_builder_methods {
         }
 
         #[doc = concat!(
-            "Trusts the CA certificates of `pem` (one or more ",
-            "`-----BEGIN CERTIFICATE-----` blocks) for the server's certificate, ",
-            $roots,
-            ": for a test host or a TLS-inspecting proxy with a private CA. The bank's ",
-            "hosts need none. Several calls add several roots."
-        )]
+                    "Trusts the CA certificates of `pem` (one or more ",
+                    "`-----BEGIN CERTIFICATE-----` blocks) for the server's certificate, ",
+                    $roots,
+                    ": for a test host or a TLS-inspecting proxy with a private CA. The bank's ",
+                    "hosts need none. Several calls add several roots."
+                )]
         ///
         /// A TLS-inspecting proxy decrypts the traffic: it sees the token, every request
         /// and every answer. Trust its CA only for a proxy you control and trust with
@@ -437,7 +437,6 @@ macro_rules! __transport_builder_methods {
         }
     };
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -507,20 +506,42 @@ mod tests {
             }
         }
         let hinted = headers(&[("retry-after", "7")]);
-        match judge(&get, StatusCode::TOO_MANY_REQUESTS, &hinted, b"", false, now()) {
+        match judge(
+            &get,
+            StatusCode::TOO_MANY_REQUESTS,
+            &hinted,
+            b"",
+            false,
+            now(),
+        ) {
             Verdict::Retry { hint, .. } => assert_eq!(hint, Some(Duration::from_secs(7))),
             other => panic!("{other:?}"),
         }
         // A date 100 s after `now`.
         let dated = headers(&[("retry-after", "Thu, 01 Jan 2026 00:01:40 GMT")]);
-        match judge(&get, StatusCode::SERVICE_UNAVAILABLE, &dated, b"", false, now()) {
+        match judge(
+            &get,
+            StatusCode::SERVICE_UNAVAILABLE,
+            &dated,
+            b"",
+            false,
+            now(),
+        ) {
             Verdict::Retry { hint, .. } => assert_eq!(hint, Some(Duration::from_secs(100))),
             other => panic!("{other:?}"),
         }
         // A key makes a POST repeatable.
-        let keyed = ApiRequest::post("/x").idempotency_key(IdempotencyKey::from_random_bytes([1; 16]));
+        let keyed =
+            ApiRequest::post("/x").idempotency_key(IdempotencyKey::from_random_bytes([1; 16]));
         assert!(matches!(
-            judge(&keyed, StatusCode::BAD_GATEWAY, &Headers::new(), b"", false, now()),
+            judge(
+                &keyed,
+                StatusCode::BAD_GATEWAY,
+                &Headers::new(),
+                b"",
+                false,
+                now()
+            ),
             Verdict::Retry { .. }
         ));
     }
@@ -567,7 +588,11 @@ mod tests {
         assert!(announced_too_large(&get, StatusCode::OK, Some(11)));
         assert!(!announced_too_large(&get, StatusCode::OK, None));
         // An error body is read up to its own limit and cut, whatever its length.
-        assert!(!announced_too_large(&get, StatusCode::BAD_REQUEST, Some(u64::MAX)));
+        assert!(!announced_too_large(
+            &get,
+            StatusCode::BAD_REQUEST,
+            Some(u64::MAX)
+        ));
     }
 
     #[test]
@@ -575,7 +600,11 @@ mod tests {
         let timeout = || TransportError::timeout_for_tests();
         assert!(matches!(
             transport_failure::<()>(timeout(), true),
-            Attempt::Retry { status: None, hint: None, .. }
+            Attempt::Retry {
+                status: None,
+                hint: None,
+                ..
+            }
         ));
         assert!(matches!(
             transport_failure::<()>(timeout(), false),

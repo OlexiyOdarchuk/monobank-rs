@@ -143,7 +143,10 @@ impl Transport {
             let mut builder = http::Request::builder()
                 .method(http::Method::from(method))
                 .uri(uri.clone());
-            match (builder.headers_mut(), http::HeaderMap::try_from(&attempt_headers)) {
+            match (
+                builder.headers_mut(),
+                http::HeaderMap::try_from(&attempt_headers),
+            ) {
                 (Some(slot), Ok(map)) => *slot = map,
                 (_, Err(e)) => return Attempt::Done(Err(e)),
                 (None, Ok(_)) => {
@@ -357,11 +360,7 @@ impl TransportBuilder {
         Ok(transport)
     }
 
-    fn into_transport(
-        self,
-        proxy: Option<ureq::Proxy>,
-        roots: Roots,
-    ) -> Transport {
+    fn into_transport(self, proxy: Option<ureq::Proxy>, roots: Roots) -> Transport {
         let base_url = checked_base_url(
             self.base_url.as_deref(),
             self.default_base_url,

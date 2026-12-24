@@ -11,13 +11,13 @@ use tracing::Instrument;
 use url::Url;
 
 use crate::auth::{Authorizer, SignableRequest};
+use crate::call::{Answer, Call, decode_json};
+use crate::error::{Error, Result};
 use crate::front::{
     CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, announced_too_large, check_proxy_url,
     checked_base_url, judge, request_headers, request_span, request_url, transport_failure,
     url_origin,
 };
-use crate::call::{Answer, Call, decode_json};
-use crate::error::{Error, Result};
 use crate::limit::{RateLimitContext, RateLimiter};
 use crate::report;
 use crate::request::ApiRequest;
@@ -412,8 +412,7 @@ impl Transport {
                             answer: 0,
                             via: &inner.via,
                         };
-                        let known_format =
-                            error.description().is_some() || error.code().is_some();
+                        let known_format = error.description().is_some() || error.code().is_some();
                         report::check_status(&seen, &read.body, known_format);
                     }
                     Attempt::Done(Err(Error::Api(error)))

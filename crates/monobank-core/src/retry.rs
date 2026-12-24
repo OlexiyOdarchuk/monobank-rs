@@ -269,25 +269,29 @@ where
     F: FnMut(u32) -> Fut,
     Fut: Future<Output = Attempt<T>>,
 {
-    run_with_retries_using(policy, random_u64, attempt).await
+    run_with_retries_using(policy, random_u64, tokio::time::sleep, attempt).await
 }
 
-/// [`run_with_retries`] with the random numbers from `random`.
+/// [`run_with_retries`] with the random numbers from `random` and the waits done by
+/// `sleep`.
 #[cfg(feature = "tokio")]
-async fn run_with_retries_using<T, F, Fut>(
+async fn run_with_retries_using<T, F, Fut, S, Slept>(
     policy: &RetryPolicy,
     mut random: impl FnMut() -> u64,
+    mut sleep: S,
     mut attempt: F,
 ) -> Result<T>
 where
     F: FnMut(u32) -> Fut,
     Fut: Future<Output = Attempt<T>>,
+    S: FnMut(Duration) -> Slept,
+    Slept: Future<Output = ()>,
 {
     let mut retries = Retries::new(policy);
     loop {
         match retries.after(attempt(retries.number()).await, random()) {
             Next::Done(result) => return result,
-            Next::Wait(wait) => tokio::time::sleep(wait).await,
+            Next::Wait(wait) => sleep(wait).await,
         }
     }
 }
@@ -295,7 +299,10 @@ where
 /// The blocking twin of [`run_with_retries`]: the same decisions, the calling thread
 /// sleeps between attempts.
 #[cfg(feature = "blocking")]
-pub(crate) fn run_blocking<T>(policy: &RetryPolicy, attempt: impl FnMut(u32) -> Attempt<T>) -> Result<T> {
+pub(crate) fn run_blocking<T>(
+    policy: &RetryPolicy,
+    attempt: impl FnMut(u32) -> Attempt<T>,
+) -> Result<T> {
     run_blocking_using(policy, random_u64, std::thread::sleep, attempt)
 }
 
@@ -612,11 +619,11 @@ mod tests {
         }
     }
 
-    /// The same scenario through the async loop (tokio's paused clock) and the blocking
-    /// loop (a recorded sleep), with the same random numbers: the same attempts, the
-    /// same waits, the same result. The front-ends cannot drift apart.
+    /// The same scenario through the async loop and the blocking loop, each with a
+    /// recorded sleep and the same random numbers: the same attempts, the same waits,
+    /// the same result. The front-ends cannot drift apart.
     #[cfg(all(feature = "tokio", feature = "blocking"))]
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn the_async_and_the_blocking_loops_decide_alike() {
         let scenarios: &[(RetryPolicy, Scenario)] = &[
             (RetryPolicy::default(), &[]),
@@ -627,7 +634,10 @@ mod tests {
             // The bank's wait, within max_delay, then one past it.
             (RetryPolicy::default(), &[Some((429, Some(2)))]),
             (RetryPolicy::default(), &[Some((429, Some(31)))]),
-            (RetryPolicy::default().max_attempts(5), &[None, None, None, None]),
+            (
+                RetryPolicy::default().max_attempts(5),
+                &[None, None, None, None],
+            ),
             (RetryPolicy::none(), &[Some((500, None))]),
         ];
         for (policy, script) in scenarios {
@@ -639,12 +649,20 @@ mod tests {
                 }
             };
 
-            let start = tokio::time::Instant::now();
+            let async_slept = std::cell::Cell::new(Duration::ZERO);
             let mut async_waits = Vec::new();
-            let async_result = run_with_retries_using(policy, numbers(), |n| {
-                async_waits.push(start.elapsed());
-                async move { scripted(script, n) }
-            })
+            let async_result = run_with_retries_using(
+                policy,
+                numbers(),
+                |wait| {
+                    async_slept.set(async_slept.get() + wait);
+                    std::future::ready(())
+                },
+                |n| {
+                    async_waits.push(async_slept.get());
+                    std::future::ready(scripted(script, n))
+                },
+            )
             .await;
 
             let slept = std::cell::Cell::new(Duration::ZERO);
@@ -665,7 +683,11 @@ mod tests {
                 blocking_result.as_ref().ok(),
                 "{script:?}"
             );
-            assert_eq!(async_result.is_err(), blocking_result.is_err(), "{script:?}");
+            assert_eq!(
+                async_result.is_err(),
+                blocking_result.is_err(),
+                "{script:?}"
+            );
         }
     }
 
