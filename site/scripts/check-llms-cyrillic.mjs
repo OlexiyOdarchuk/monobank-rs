@@ -13,14 +13,13 @@ const cyrillic = /[\u0400-\u04ff]/;
 
 // build-llms.mjs writes each page as `# title`, `> description`, `Source: <url>`, body.
 const pages = readFileSync(file, 'utf8').split('\nSource: ').slice(1);
-const bad = pages
-  .map((page) => {
-    const lines = page.split('\n');
-    return { url: lines[0], count: lines.filter((line) => cyrillic.test(line)).length };
-  })
-  .filter((page) => page.count >= LIMIT);
+const counted = pages.map((page) => {
+  const lines = page.split('\n');
+  return { url: lines[0], count: lines.filter((line) => cyrillic.test(line)).length };
+});
+const bad = counted.filter((page) => page.count >= LIMIT);
 
-const most = Math.max(0, ...pages.map((p) => p.split('\n').filter((l) => cyrillic.test(l)).length));
+const most = Math.max(0, ...counted.map((page) => page.count));
 console.log(`${pages.length} pages; the most Cyrillic lines on one page: ${most} (limit ${LIMIT})`);
 for (const page of bad) console.log(`${page.url}: ${page.count} lines with Cyrillic`);
 if (pages.length === 0 || bad.length > 0) process.exit(1);
