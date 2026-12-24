@@ -11,7 +11,8 @@
 //!   cargo run -p monobank --example openbanking_accounts --features openbanking
 //! ```
 //!
-//! Then run it again with `MONO_OPENBANKING_CONSENT_ID=<id>`. The stage is used unless
+//! For an account that is not in hryvnias, also set `MONO_OPENBANKING_CURRENCY` (alpha-3,
+//! such as `USD`). Then run it again with `MONO_OPENBANKING_CONSENT_ID=<id>`. The stage is used unless
 //! `MONO_OPENBANKING_ENVIRONMENT=production`. Dates come from `jiff`, the time crate of
 //! the SDK's API.
 
@@ -40,17 +41,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // region: consent
     let Ok(consent) = std::env::var("MONO_OPENBANKING_CONSENT_ID") else {
         let iban = Iban::new(std::env::var("MONO_OPENBANKING_IBAN")?);
+        // The account's currency: the bank answers CURRENCY_MISMATCH to another. The
+        // stage's test account is in hryvnias.
+        let currency =
+            std::env::var("MONO_OPENBANKING_CURRENCY").unwrap_or_else(|_| "UAH".to_owned());
         // The customer's own IP address, as the spec requires for a request they started.
         let psu = Psu::new(std::env::var("MONO_OPENBANKING_PSU_IP")?.parse()?).person(iban.clone());
         let valid_until = jiff::Timestamp::now()
-            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .to_zoned_datetime(jiff::tz::TimeZone::get("Europe/Kyiv")?)
             .date()
             .checked_add(90.days())?;
         let consent = client
             .create_consent(&CreateConsentRequest::new(
                 psu,
                 AccountAccess::new().card(AccountRights::new(
-                    AccountReference::new(iban).currency("UAH"),
+                    AccountReference::new(iban).currency(currency),
                     [AccessRight::Balances],
                 )),
                 Recurrence::Recurring,

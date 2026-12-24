@@ -118,19 +118,30 @@ for account in client.accounts().await? {
 
 ### Покупка частинами (`installment`)
 
-In the bank's sandbox, which needs no credentials. Full program:
+An order in the bank's sandbox, which needs no credentials; the date comes from the `jiff`
+crate (`cargo add jiff`). Full program:
 [`installment_order`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/installment_order.rs).
 
 ```rust
-use monobank::installment::{Client, Environment, OrderId};
+use jiff::civil::date;
+use monobank::installment::order::{CreateOrderRequest, OrderInvoice, Product, SalesChannel};
+use monobank::installment::{Client, Currency, Environment, Money, Phone, StoreOrderId};
 
-// The sandbox's public test store.
+// The sandbox's public test store; a phone ending in 4 waits for the store to confirm.
 let client = Client::builder("test_store_with_confirm", "secret_98765432--123-123")
     .environment(Environment::Sandbox)
     .build()?;
-let state = client
-    .order_state(&OrderId::new("fa4a8249-336e-4e6d-9b85-79bc8be62377"))
-    .await?;
+let price = Money::parse_major("2499.99", Currency::UAH)?;
+let order = CreateOrderRequest::new(
+    StoreOrderId::new("ORD-1042"),
+    Phone::new("+380501234564"),
+    price,
+    OrderInvoice::new("INV-1042", date(2024, 1, 15), SalesChannel::Internet),
+    [3, 6, 10],
+    [Product::new("Телевізор", 1, price)],
+);
+let created = client.create_order(&order).await?;
+let state = client.order_state(&created.order_id).await?;
 println!("{}", state.state);
 ```
 

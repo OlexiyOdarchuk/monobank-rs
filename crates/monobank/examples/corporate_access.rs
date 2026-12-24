@@ -10,7 +10,9 @@
 //! ```
 //!
 //! After the client has opened the link and agreed, run it again with the id: it prints
-//! the client's name, accounts and last week's transactions of the first account.
+//! the kind and currency of each account the client shared and the amounts of last
+//! week's transactions of the first one, and nothing that identifies the client (no
+//! name, IBAN, card number or description). Keep it that way in your own logs.
 //!
 //! ```sh
 //! MONO_CORPORATE_KEY_FILE=private.pem MONO_CORPORATE_REQUEST_ID=<id> \
@@ -20,7 +22,6 @@
 use std::time::Duration;
 
 use futures_util::TryStreamExt as _;
-use monobank::Money;
 use monobank::corporate::{
     AccessRequest, AuthStatus, Client, CorporateKey, Permission, RequestId, Timestamp,
 };
@@ -66,7 +67,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // region: read
     let info = client.client_info(&request_id).await?;
-    println!("{}: {} accounts", info.name, info.accounts.len());
+    for account in &info.accounts {
+        println!(
+            "{:?} account in {}",
+            account.account_type, account.currency_code
+        );
+    }
     let Some(account) = info.accounts.first() else {
         return Ok(());
     };
@@ -75,8 +81,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rows = client.statement_stream(&request_id, &account.id, from, None);
     let mut rows = std::pin::pin!(rows);
     while let Some(row) = rows.try_next().await? {
-        let amount = Money::new(row.amount, row.currency_code);
-        println!("{} {amount} {}", row.time, row.description);
+        // `amount` is in the account's currency and `currency_code` is the operation's:
+        // `amount_in` pairs the amount with the account's, `operation_amount()` gives
+        // the other side.
+        println!(
+            "{} {} (operation: {})",
+            row.time,
+            row.amount_in(account.currency_code),
+            row.operation_amount()
+        );
     }
     // endregion
     Ok(())

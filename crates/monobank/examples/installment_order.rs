@@ -37,8 +37,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .environment(Environment::Sandbox)
         .build()?;
     let price = Money::parse_major("2499.99", Currency::UAH)?;
+    // The invoice's date as the bank counts days: in Kyiv.
     let today = jiff::Timestamp::now()
-        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .to_zoned_datetime(jiff::tz::TimeZone::get("Europe/Kyiv")?)
         .date();
     // Your own id of the order, unique per store.
     let store_order = StoreOrderId::new(format!("example-{}", jiff::Timestamp::now().as_second()));

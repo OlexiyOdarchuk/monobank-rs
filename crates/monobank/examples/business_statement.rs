@@ -34,7 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rows = client.statement_stream(&account.iban, from, None);
     let mut rows = std::pin::pin!(rows);
     while let Some(row) = rows.try_next().await? {
-        // `amount()` is `None` when the bank sends an amount `Money` cannot hold exactly.
+        // `amount()` is `None` when the row's currency code is missing or unreadable.
         println!("{} {:?}", row.time, row.amount());
     }
     // endregion

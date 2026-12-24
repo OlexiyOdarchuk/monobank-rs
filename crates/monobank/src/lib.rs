@@ -101,8 +101,10 @@
 //! 1. **Money is [`Money`]: whole minor units and a [`Currency`], never `f64`.** Parse
 //!    amounts with `Money::parse_major`, add with `checked_add`, keep one total per
 //!    currency; not every currency has 2 decimals.
-//! 2. **Respect the bank's limits.** Give a client an [`IntervalLimiter`] rather than
-//!    writing sleep loops. Rates change at most once in 5 minutes, so cache them. Too
+//! 2. **Respect the bank's limits.** Personal `client_info` and `statement`: one call per
+//!    60 s (the statement limit counts per token, says monobank's support). Give a
+//!    client an [`IntervalLimiter`] rather than writing sleep loops. Rates change at most
+//!    once in 5 minutes, so cache them. Too
 //!    many calls from one IP get it blocked for about a day
 //!    ([`ApiError::is_edge_block`]). The limits as measured are on the
 //!    [rate limits](https://monobank.ishawyha.dev/rust/en/solutions/rate-limits/) page.
@@ -122,7 +124,9 @@
 //! 7. **Match with a wildcard.** [`Error`] and the bank's enums are `#[non_exhaustive]`;
 //!    new values arrive as `Unknown(..)` and must not crash anything.
 //! 8. **One client per token, built at start-up and shared.** `Client::new` does no I/O
-//!    and cannot fail; clones share the connection pool and the limiter. The SDK starts
+//!    and cannot fail; clones share the connection pool and the limiter. Open Banking has
+//!    no `new`: `Client::builder(environment).identity(..).build()` reads the certificate
+//!    and fails on a bad one, so build it once at start-up and stop there on an error. The SDK starts
 //!    no runtime: use it from tokio.
 //!
 //! # Documentation and examples

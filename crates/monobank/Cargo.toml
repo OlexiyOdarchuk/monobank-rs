@@ -55,7 +55,9 @@ getrandom = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
 axum = { workspace = true, features = ["tokio", "http1"] }
 # Dates in the business, installment and Open Banking examples: the SDK's own time type.
-jiff = { workspace = true, features = ["std"] }
+# The time-zone database ("Europe/Kyiv"): the system's, or bundled on Windows. Both
+# crates are already in the tree through other dependencies.
+jiff = { workspace = true, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 
 # The examples are the code of the guides on the documentation site (site/): the site
 # reads its `// region:` blocks, and CI compiles them. A build without the feature an
