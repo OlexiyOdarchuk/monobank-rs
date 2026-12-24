@@ -15,6 +15,18 @@ import Example from '~/components/Example.astro';
 Він неофіційний і є частиною monobank-rs. Факти нижче перевірено з `laravel-rust` 0.5.0
 (Rust 1.99).
 
+Ця сторінка описує пакет загалом. Готовий код для окремих API є на окремих сторінках:
+
+- [Баланс і транзакції](/rust/guides/laravel/personal/): особистий API та його вебхук.
+- [Оплата карткою](/rust/guides/laravel/acquiring/): рахунок, сторінка оплати, вебхук.
+- [Покупка частинами](/rust/guides/laravel/installment/): замовлення, колбек, підтвердження.
+- [Вебхуки corp-api](/rust/guides/laravel/business/): token endpoint, збереження налаштувань,
+  зарахування платежів.
+- [Провайдери й Open Banking](/rust/guides/laravel/corporate-and-openbanking/): клієнти з файлів
+  ключа й сертифіката.
+- [Власні клієнти](/rust/guides/laravel/own-services/): проксі, обмежувач, довша пам'ять
+  вебхуків.
+
 ## Встановлення
 
 ```toml
