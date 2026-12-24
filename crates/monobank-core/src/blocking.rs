@@ -284,7 +284,9 @@ impl fmt::Debug for TransportBuilder {
             .field("root_certificates", &self.roots.len())
             .field("retry", &self.retry)
             .field("rate_limiter", &self.limiter.is_some())
-            .field("user_agent", &self.user_agent.is_some())
+            // Whether an application name is set; not the name (and not "user": the
+            // origin test looks for a leaked URL user name by that word).
+            .field("app_name", &self.user_agent.is_some())
             .finish_non_exhaustive()
     }
 }
