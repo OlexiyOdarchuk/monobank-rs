@@ -45,10 +45,13 @@ Rules, whichever framework you use:
   bank's key, refreshed when it rotates), `Deduper` with `MemoryDeduper` and `DedupKey` (redelivered
   events), `check_body_size` with `DEFAULT_MAX_BODY_BYTES`, `handle_with` (runs your handler and
   releases the event if it fails, so the redelivery is processed), `Delivery` and `WebhookError` (which knows the status to answer
-  with; with the `axum` feature a handler can return it as is).
+  with; with the `axum` or `actix-web` feature a handler can return it as is).
 - The personal API has a ready receiver: `monobank::personal::webhook::Receiver` checks the
   signature, the body size and redelivery, and gives you a `WebhookEvent`; with the `axum` feature
-  `Receiver::into_router` is a ready `axum::Router` (set the URL without a trailing slash). Run
+  `Receiver::into_router` is a ready `axum::Router`, with the `actix-web` feature
+  `Receiver::into_actix_resource(path, handler)` a ready `actix_web::Resource` with the same
+  answers (set the URL without a trailing slash; clone the receiver into the `HttpServer::new`
+  factory). The acquiring, installment and business receivers have both too. Run
   the receiver in a task of its own, as its docs say. Read `cargo doc -p monobank --all-features`
   for the exact signatures. Other APIs (acquiring) and other frameworks: look for a `webhook`
   module before you write one, use only what you find there and do not invent an API; if there is
@@ -66,16 +69,18 @@ Rules, whichever framework you use:
   `ReceiverBuilder::relay_api` with a `RelayApi` (admin secret, `account_token_check`,
   `state_file`, `trusted_proxies`), then `Relay::issue_key` with a `KeyRequest` (scope,
   `max_targets`, `expires_at`) and serve `/relay/v1` with `Relay::serve` or, with the `axum`
-  feature, `Receiver::relay_api_router`. `relay_api` needs `source(Source::Bank(..))`,
+  feature, `Receiver::relay_api_router` (with `actix-web`, `Receiver::relay_api_actix_service`
+  for `App::default_service`). `relay_api` needs `source(Source::Bank(..))`,
   `relay_accounts` or `relay_any_account`. Programs register targets with the bank's own
   `POST /personal/webhook` (and read them with `GET /personal/client-info`) on the relay's
   host, or over `/relay/v1/targets`; `RelayApi::allow_private_targets`, `max_targets`,
   `failure_ttl` tune them, `Relay::targets` lists them as `TargetStatus` (`id`, `owner`:
   `TargetOwner`). `Relay::adopt_existing(&client)` puts the relay in front of the
   current webhook (on `AdoptError::is_unknown`, call it again);
-  `Relay::bank_webhook_points_here` checks the bank still points at the relay. With the `axum` feature, `ReceiverBuilder::on_rejected` sees every error
-  `into_router` answers, the 413 for a body over the limit and a panic outside the handler
-  included.
+  `Relay::bank_webhook_points_here` checks the bank still points at the relay. With the
+  `axum` or `actix-web` feature, `ReceiverBuilder::on_rejected` sees every error
+  `into_router` or `into_actix_resource` answers, the 413 for a body over the limit and a
+  panic outside the handler included.
 - Only some accounts in the handler (personal and corporate receivers):
   `ReceiverBuilder::accounts` with the ids of the accounts and jars from client-info
   (`AccountId::from(jar_id)` for a jar). An event of any other account is answered 200, never

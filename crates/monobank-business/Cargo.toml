@@ -16,6 +16,8 @@ default = ["rustls"]
 rustls = ["monobank-core/rustls"]
 native-tls = ["monobank-core/native-tls"]
 axum = ["dep:axum", "monobank-core/axum", "dep:tokio", "tokio/rt"]
+# `Receiver::into_actix_resource` and `impl ResponseError for WebhookError`.
+actix-web = ["dep:actix-web", "monobank-core/actix-web", "dep:tokio", "tokio/rt"]
 # `configure_reqwest_0_13` on the client builders: adjust the reqwest 0.13 client.
 reqwest-0_13 = ["monobank-core/reqwest-0_13"]
 
@@ -35,6 +37,7 @@ subtle = { workspace = true }
 uuid = { workspace = true }
 tokio = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
+actix-web = { workspace = true, optional = true }
 url = { workspace = true }
 futures-util = { workspace = true }
 tracing = { workspace = true }
