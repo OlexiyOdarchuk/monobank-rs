@@ -16,7 +16,10 @@
 //!   is not sorted by time, and remembers the first order it sees.
 //!
 //! No call asks for more than 31 days, bounds included: the spec states no limit,
-//! and the personal API's is 31 days and 1 hour. A full answer of one second means
+//! and the personal API's is 31 days and 1 hour. The walk ends at `to`, or now, but
+//! at most an hour after now ([`statement_walk_end`], #276): no row is later, and
+//! oldest first a far `to` would cost one empty call per 31 days. A full answer of
+//! one second means
 //! that second holds a page of rows or more: no window can split it, so the rest is
 //! read on both sides and the stream ends with [`PageOverflow`] for the first such
 //! second.
@@ -26,7 +29,7 @@ use std::future::Future;
 
 use futures_util::Stream;
 use jiff::Timestamp;
-use monobank_core::{DecodeError, Error, PageOverflow, Result};
+use monobank_core::{DecodeError, Error, PageOverflow, Result, statement_walk_end};
 use monobank_core::{Method, StatusCode};
 
 use crate::common::{Page, PaymentId, invalid, second};
@@ -71,8 +74,27 @@ where
     F: FnMut(i64, i64) -> Fut,
     Fut: Future<Output = Result<Vec<StatementItem>>>,
 {
+    let clock = || Timestamp::now().as_second();
+    statement_rows_with_clock(from, to, page_rows, max_call, clock, fetch)
+}
+
+/// [`statement_rows_in_parts`] with the clock (Unix seconds) as an input, read once at
+/// the first poll, so tests can fix "now".
+fn statement_rows_with_clock<F, Fut>(
+    from: i64,
+    to: Option<i64>,
+    page_rows: usize,
+    max_call: i64,
+    clock: fn() -> i64,
+    fetch: F,
+) -> impl Stream<Item = Result<StatementItem>>
+where
+    F: FnMut(i64, i64) -> Fut,
+    Fut: Future<Output = Result<Vec<StatementItem>>>,
+{
     let pager = StatementPager {
         fetch,
+        clock,
         page_rows,
         max_call,
         from,
@@ -95,6 +117,8 @@ where
 
 struct StatementPager<F> {
     fetch: F,
+    /// "Now" in Unix seconds, read once by [`StatementPager::start`].
+    clock: fn() -> i64,
     page_rows: usize,
     /// The longest span of one call.
     max_call: i64,
@@ -176,15 +200,13 @@ where
     }
 
     fn start(&mut self) -> Result<()> {
-        let to = *self.to.get_or_insert_with(|| Timestamp::now().as_second());
         if self.from < 0 {
             return Err(invalid("the statement must not start before 1970"));
         }
-        if to < self.from {
-            return Err(invalid(
-                "the statement range ends before it starts (or starts in the future)",
-            ));
-        }
+        // `to`, or now, at most an hour after now (#276): no row is later, and the
+        // oldest-first walk would spend a call on every 31 days up to a far `to`.
+        let to = statement_walk_end(self.from, self.to, (self.clock)())?;
+        self.to = Some(to);
         // The second after `to` goes out too, and must be a time.
         if to >= Timestamp::MAX.as_second() {
             return Err(invalid(
@@ -778,6 +800,81 @@ mod tests {
         }
     }
 
+    const NOW: i64 = 1_766_000_000;
+    const HOUR: i64 = 60 * 60;
+    const DAY: i64 = 24 * HOUR;
+
+    /// The stream with the clock fixed at [`NOW`]: rows, the error, and the calls.
+    async fn collect_at_now(
+        bank: &Bank,
+        from: i64,
+        to: Option<i64>,
+    ) -> (Vec<StatementItem>, Option<Error>, Vec<(i64, i64)>) {
+        let stream = statement_rows_with_clock(
+            from,
+            to,
+            bank.limit,
+            MAX_CALL_SECONDS,
+            || NOW,
+            |f, t| {
+                let answer = bank.answer(f, t);
+                async move { Ok(answer) }
+            },
+        );
+        let items: Vec<Result<StatementItem>> = stream.collect().await;
+        let mut rows = Vec::new();
+        let mut error = None;
+        for item in items {
+            match item {
+                Ok(row) => rows.push(row),
+                Err(e) => error = Some(e),
+            }
+        }
+        (rows, error, bank.calls.lock().unwrap().clone())
+    }
+
+    /// #276: oldest first, a `to` ten years ahead would walk about 118 empty 31-day
+    /// windows into the future. The walk ends an hour after now instead (the
+    /// neighbouring second the pager sends past `to` may add one).
+    #[tokio::test]
+    async fn a_far_future_to_makes_no_call_past_an_hour_after_now() {
+        let rows = vec![(NOW - 35 * DAY, 0), (NOW - HOUR, 1), (NOW, 2)];
+        for oldest_first in [true, false] {
+            let b = bank(rows.clone(), oldest_first, 500);
+            let (got, error, calls) =
+                collect_at_now(&b, NOW - 40 * DAY, Some(NOW + 10 * 365 * DAY)).await;
+            assert!(error.is_none(), "{error:?}");
+            assert_eq!(got.len(), 3);
+            // 40 days and an hour: two calls of at most 31 days.
+            assert_eq!(calls.len(), 2, "{calls:?}");
+            for (from, to) in calls {
+                assert!(from < to && to <= NOW + HOUR + 1, "{from} {to}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn no_to_ends_at_the_clock_s_now() {
+        let b = bank(vec![(NOW - HOUR, 0), (NOW, 1)], true, 500);
+        let (got, error, calls) = collect_at_now(&b, NOW - DAY, None).await;
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(got.len(), 2);
+        assert!(calls.iter().all(|&(_, to)| to <= NOW + 1), "{calls:?}");
+    }
+
+    #[tokio::test]
+    async fn a_from_more_than_an_hour_ahead_is_refused_without_a_call() {
+        let b = bank(Vec::new(), true, 500);
+        let (_, error, calls) =
+            collect_at_now(&b, NOW + HOUR + 1, Some(NOW + 10 * 365 * DAY)).await;
+        assert!(matches!(error, Some(Error::InvalidRequest(_))), "{error:?}");
+        assert!(calls.is_empty());
+        // An hour ahead is the last second the walk reaches.
+        let (got, error, calls) = collect_at_now(&b, NOW + HOUR, Some(NOW + DAY)).await;
+        assert!(got.is_empty() && error.is_none(), "{error:?}");
+        assert_eq!(calls.len(), 1);
+    }
+
     #[tokio::test]
     async fn unsorted_or_outside_answers_are_errors() {
         let stream = statement_rows(10, Some(20), 3, |_, _| async {
@@ -794,7 +891,11 @@ mod tests {
 
     #[tokio::test]
     async fn bounds_that_are_not_times_are_refused() {
-        for (from, to) in [(20, 10), (-1, 10), (0, Timestamp::MAX.as_second())] {
+        // Since #276 a `to` past an hour after now is cut there, so a `to` at the last
+        // second a `Timestamp` holds is no longer refused for itself; a `from` there is,
+        // as more than an hour in the future.
+        let last = Timestamp::MAX.as_second();
+        for (from, to) in [(20, 10), (-1, 10), (last - 1, last - 1)] {
             let stream = statement_rows(from, Some(to), 3, |_, _| async { Ok(Vec::new()) });
             let items: Vec<_> = stream.collect().await;
             assert!(
@@ -802,11 +903,43 @@ mod tests {
                 "{from} {to}: {items:?}"
             );
         }
-        // The last second that has a second after it is accepted.
-        let to = Timestamp::MAX.as_second() - 1;
-        let stream = statement_rows(to, Some(to), 3, |_, _| async { Ok(Vec::new()) });
+        // The second after `to` goes out too, so with a clock at the last second there
+        // is, the end is refused; a second earlier it is accepted.
+        let clocks: [(fn() -> i64, bool); 2] = [
+            (|| Timestamp::MAX.as_second(), true),
+            (|| Timestamp::MAX.as_second() - 1, false),
+        ];
+        for (clock, refused) in clocks {
+            let from = Timestamp::MAX.as_second() - 1;
+            let stream =
+                statement_rows_with_clock(from, None, 3, MAX_CALL_SECONDS, clock, |_, _| async {
+                    Ok(Vec::new())
+                });
+            let items: Vec<_> = stream.collect().await;
+            assert_eq!(
+                matches!(items.as_slice(), [Err(Error::InvalidRequest(_))]),
+                refused,
+                "{items:?}"
+            );
+            assert!(refused || items.is_empty(), "{items:?}");
+        }
+        // `to = Some(MAX)` with the clock a few seconds before it: the cut leaves `to`
+        // at MAX (now + 1 h is past it), and MAX is refused: the second after it, which
+        // the pager sends, is no time.
+        let last = Timestamp::MAX.as_second();
+        let stream = statement_rows_with_clock(
+            last - 10,
+            Some(last),
+            3,
+            MAX_CALL_SECONDS,
+            || Timestamp::MAX.as_second() - 5,
+            |_, _| async { Ok(Vec::new()) },
+        );
         let items: Vec<_> = stream.collect().await;
-        assert!(items.is_empty(), "{items:?}");
+        assert!(
+            matches!(items.as_slice(), [Err(Error::InvalidRequest(_))]),
+            "{items:?}"
+        );
     }
 
     /// B8: a period of one second is never sent with equal bounds.
