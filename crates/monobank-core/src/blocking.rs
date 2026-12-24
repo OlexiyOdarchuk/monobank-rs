@@ -99,7 +99,12 @@ impl Transport {
         let span = request_span(call.request());
         let _entered = span.enter();
         let (status, headers, body) = self.send_attempts(call.request(), auth, &span)?;
-        call.parse(&answer(status, &headers, &body))
+        // The time, as for an unexpected status: an API that answers some errors with an
+        // expected status may send a `Retry-After` date in them (`Call::new_at`).
+        call.parse_at(
+            &answer(status, &headers, &body),
+            Some(jiff::Timestamp::now()),
+        )
     }
 
     /// Sends the attempts; returns the expected answer.

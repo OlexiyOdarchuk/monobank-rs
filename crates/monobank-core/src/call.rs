@@ -198,6 +198,13 @@ impl<T> Call<T> {
         (self.parse)(answer, None)
     }
 
+    /// As [`parse`](Self::parse), with the time a front-end read the answer at, for a
+    /// parse step of [`new_at`](Self::new_at).
+    #[cfg(feature = "blocking")]
+    pub(crate) fn parse_at(self, answer: &Answer<'_>, now: Option<jiff::Timestamp>) -> Result<T> {
+        (self.parse)(answer, now)
+    }
+
     /// The request and the parse step apart, for a front-end that needs to keep the
     /// request after it has sent it.
     #[cfg(feature = "tokio")]

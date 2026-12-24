@@ -962,3 +962,42 @@ fn direct_child() {
     assert_eq!(answer, serde_json::json!({}));
     assert_eq!(raw.connections(), 1);
 }
+
+// An API that answers an error with an expected status (200) can send a `Retry-After`
+// date in it; the parse step of `Call::new_at` reads it only if the front-end passes
+// the time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_after_date_in_an_expected_answer_is_read() {
+    let date = (jiff::Timestamp::now() + jiff::SignedDuration::from_secs(120))
+        .strftime("%a, %d %b %Y %H:%M:%S GMT")
+        .to_string();
+    let answer = format!(
+        "HTTP/1.1 200 OK\r\nretry-after: {date}\r\ncontent-length: 17\r\nconnection: close\r\n\r\n{{\"errCode\":\"TMR\"}}"
+    );
+    let raw = raw_server("http", vec![Script::Write(answer.into_bytes())]);
+    let (async_client, blocking_client) =
+        both_on(&raw.url, RetryPolicy::none(), Duration::from_secs(5));
+    let call = || {
+        Call::<()>::new_at(ApiRequest::get("/x"), |answer, now| {
+            Err(Error::Api(monobank_core::ApiError::from_answer(
+                monobank_core::Method::GET,
+                "/x",
+                "/x",
+                answer,
+                now,
+            )))
+        })
+    };
+    let asynchronous = async_client.execute_call(call(), &NoAuth).await;
+    let blocking = off_runtime(move || blocking_client.execute_call(call(), &NoAuth)).await;
+    for result in [asynchronous, blocking] {
+        let Err(Error::Api(error)) = result else {
+            panic!("{result:?}");
+        };
+        let wait = error.retry_after().unwrap();
+        assert!(
+            wait > Duration::from_secs(100) && wait <= Duration::from_secs(120),
+            "{wait:?}"
+        );
+    }
+}
