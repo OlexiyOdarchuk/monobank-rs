@@ -73,11 +73,14 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// refuses the calls that go wrong on a test token (split payments, receipts). The webhook
 /// receiver works with either: the bank's webhook key is the same for both.
 ///
-/// `monobank::personal::PublicClient` serves the public endpoints (exchange rates, jars),
-/// so a handler can take it as `Inject<monobank::personal::PublicClient>`, and the personal
-/// webhook receiver fetches the bank's key with it. An app that registers its own (a
-/// proxy, another base URL) changes both: the key that checks the events then comes
-/// through that client, so point it only at the bank or a proxy you trust.
+/// `monobank::personal::PublicClient` serves exchange rates (and the bank's key), so a
+/// handler can take it as `Inject<monobank::personal::PublicClient>`, and the personal
+/// webhook receiver fetches the bank's key with it. Jars are `monobank::personal::jar::JarClient`,
+/// which the provider does not register. An app that registers its own `PublicClient` in
+/// `with_services` (or in a provider added after this one) changes both: the key that
+/// checks the events then comes through that client, so point it only at the bank or a
+/// proxy you trust. A rate limiter on this client also delays the webhook key: give rates
+/// their own client if you limit them.
 ///
 /// A handler takes a client as `Inject<monobank::personal::Client>`. A client that is
 /// not registered fails the request that injects it with Laravel's 500, not the app's
@@ -576,8 +579,9 @@ async fn receiver<R: Send + Sync + 'static, C: Send + Sync + 'static>(
     let Err(error) = app.resolve::<R>().await else {
         return Ok(());
     };
-    // The variables are the cause only when the receiver's client is not there either
-    // (`C = ()`: a receiver that needs no client).
+    // The variables are the cause only when the receiver's client is not there either.
+    // `C = ()` where no variable gives the client: the personal key client is always
+    // registered, and the business receiver's tokens come from the app.
     let no_client = !missing.is_empty() && app.resolve::<C>().await.is_err();
     Err(if no_client {
         laravel::Error::msg(format!(

@@ -87,10 +87,12 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
   for it gets Laravel's 500. Replace any client with your own `app.singleton` in
   `with_services`.
 - With the `personal` feature, `monobank::personal::PublicClient` is always there: it
-  needs no token. Take it for exchange rates and jars. The personal webhook route fetches
-  the bank's key with it, so your own (a proxy, another base URL) serves the route too;
-  point it only at the bank or a proxy you trust, since the key that checks the events
-  comes through it.
+  needs no token. Take it for exchange rates (jars are `monobank::personal::jar::JarClient`).
+  The personal webhook route fetches the bank's key with it, so your own (a proxy, another
+  base URL), registered in `with_services` or in a provider added after this one, serves
+  the route too; point it only at the bank or a proxy you trust, since the key that checks
+  the events comes through it. A rate limiter on this client also delays the webhook key:
+  give rates their own client if you limit them.
 - A bank error (`monobank::Error`) that reaches `?` answers 502. So do the SDK's own
   refusals before sending (`Error::InvalidRequest`), though they are the app's mistakes;
   match the error in the handler to answer those differently. Set another status in

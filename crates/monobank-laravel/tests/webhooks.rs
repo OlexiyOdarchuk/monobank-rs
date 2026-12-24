@@ -101,6 +101,9 @@ async fn bank() -> MockServer {
             "serverPubKey": STANDARD.encode(point.as_bytes()),
             "serverTimeMsec": 1_755_509_467_397_i64,
         })))
+        // Through the app's `PublicClient` (its base URL is this server), and at most
+        // once: the receiver keeps the key. Tests without a personal delivery fetch none.
+        .expect(..=1)
         .mount(&server)
         .await;
     let pem = acquiring_key()
