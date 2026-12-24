@@ -56,7 +56,8 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
 - **Webhook routes**, one line in `app.rs`: a function per API (`acquiring_routes`
   and the rest; `webhooks` mounts every enabled API's), each route with a 1 MiB
   `LimitBody`: `POST /webhooks/monobank/personal/<secret>`
-  (plus `GET`, which the bank calls before it accepts the URL),
+  (plus `GET`, which the spec says the bank calls before it accepts the URL; monobank's
+  support said on 2026-12-23 that it sends none),
   `/acquiring/<secret>`, `/installment`. They go in `routing.routes(..)`, the group-less route file, not in
   `api`: no session, no CSRF, and none of the app's own `api` middleware (Laravel's
   middleware guide adds a bearer-token check to `api` as its example, which would

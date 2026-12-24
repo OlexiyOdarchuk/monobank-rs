@@ -80,8 +80,9 @@ impl Client {
     ///
     /// # fn run() -> monobank_personal::Result<()> {
     /// let client = Client::builder("token")
-    ///     // One statement call per minute per account; the calls without a key
-    ///     // (client info, webhook) share one more minute.
+    ///     // With `per_key`, one statement call per minute for each account; the
+    ///     // calls without a key (client info, webhook) share one more minute.
+    ///     // `IntervalLimiter::new` keeps one minute for every call of the client.
     ///     .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
     ///     .build()?;
     /// # let _ = client;
@@ -118,7 +119,8 @@ impl Client {
     }
 
     /// The transactions of an account or jar from `from` to `to`, at most 31 days and
-    /// 1 hour (2 682 000 s), as one call returns them. For longer periods, or more than
+    /// 1 hour (2 682 000 s; exact, whatever daylight saving time does, monobank's
+    /// support said on 2026-12-23), as one call returns them. For longer periods, or more than
     /// 500 rows, use [`statement_stream`](Self::statement_stream).
     ///
     /// `GET /personal/statement/{account}/{from}/{to}`.
@@ -132,12 +134,17 @@ impl Client {
     ///   bank may reject a period close to the limit that the other would accept.
     ///
     /// The spec limits an answer to 500 rows. In practice the bank returns the
-    /// newest first and leaves older ones out. The bank allows one call
-    /// per 60 s (the spec), and the limit counts per account: on 2026-12-16 four calls
-    /// for four accounts within a second all succeeded (one observation, not a
-    /// guarantee; the spec does not say). The account id is the limiter key, so
+    /// newest first and leaves older ones out. The spec allows one call per 60 s, and
+    /// monobank's support said on 2026-12-23 that the limit counts per token. A live
+    /// check on 2026-12-24 found it not enforced, neither per token nor per account: a
+    /// token with 4 accounts made eight calls for one account within 1.1 s, and calls
+    /// for the others, with no 429 and no rate-limit header (one observation, not a
+    /// guarantee). The account id is the limiter key, so
     /// [`IntervalLimiter::per_key`](crate::IntervalLimiter::per_key) of 60 s gives each
-    /// account its own interval. Retried after a temporary failure (it only reads).
+    /// account its own interval; [`IntervalLimiter::new`](crate::IntervalLimiter::new)
+    /// of 60 s keeps to one call per token (with one client or one shared limiter per
+    /// token), shared with [`client_info`](Self::client_info). Retried after a
+    /// temporary failure (it only reads).
     ///
     /// # Errors
     ///
@@ -200,8 +207,9 @@ impl Client {
     /// - When more rows match than an answer holds (500), the bank keeps the newest
     ///   and leaves older ones out (observed). Following the spec, the stream asks
     ///   the window again up to the oldest row's second and drops rows
-    ///   already yielded by id. The order of the rows inside an answer is not relied
-    ///   on.
+    ///   already yielded by id (transaction ids are unique, also across a client's
+    ///   accounts, monobank's support said on 2026-12-23). The order of the rows inside
+    ///   an answer is not relied on.
     /// - Between its own calls it waits the client's
     ///   [`statement_pacing`](ClientBuilder::statement_pacing) (60 s by default), so a
     ///   year takes 12 calls or more and at least 11 minutes of waiting between them.
@@ -441,11 +449,13 @@ endpoints! {
     /// `POST /personal/webhook` with `{"webHookUrl": url}`.
     /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Kliyentski-personalni-dani/paths/~1personal~1webhook/post).
     ///
-    /// The spec requires a validation `GET` to `url` that answers HTTP 200.
-    /// Developers have reported HTTP 200 from registration even when the bank
-    /// neither checked nor saved the URL. After success, compare
-    /// [`ClientInfo::web_hook_url`] from [`client_info`](Self::client_info) with
-    /// the URL you sent, respecting the one-call-per-minute limit.
+    /// `Ok` means the bank answered 200, which, monobank's support said on 2026-12-23,
+    /// means the address is accepted and saved, and later events go to it. Developers
+    /// have reported a 200 with no address saved, so compare
+    /// [`ClientInfo::web_hook_url`] from [`client_info`](Self::client_info) with `url`
+    /// afterwards, respecting its one-call-per-minute limit. The spec describes a `GET` to
+    /// `url` before the bank accepts it; support said the bank sends none. Answering a
+    /// `GET` with 200 does no harm.
     ///
     /// Then each event is a `POST` that must be answered with 200 within 5 s; the bank
     /// tries again after 60 and 600 s, and after the third failure turns the webhook
@@ -463,8 +473,8 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// - [`Error::Api`]: the bank refused, for example because `url` did not answer
-    ///   its `GET` with 200, 401 or 403 for denied access, 429 when called too often.
+    /// - [`Error::Api`]: the bank refused: 401 or 403 for denied access, 429 when called
+    ///   too often.
     /// - [`Error::InvalidRequest`]: `url` is not an absolute `https` URL as above
     ///   (nothing is sent); the token is empty or not a valid header.
     /// - [`Error::InsecureUrl`]: `url` is plain `http` to another machine (nothing is

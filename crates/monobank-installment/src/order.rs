@@ -256,6 +256,16 @@ pub(crate) fn check_hryvnias(amount: Money, what: &'static str) -> Result<()> {
     }
 }
 
+/// Refuses an amount that is negative or not in hryvnias. For the fields whose spec
+/// gives no minimum (`nds`, `ext_initial_sum`), so 0 is sent.
+fn check_hryvnias_or_zero(amount: Money, what: &'static str) -> Result<()> {
+    if amount.currency() == Currency::UAH && amount.minor() >= 0 {
+        Ok(())
+    } else {
+        Err(InvalidRequest::new(what).into())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Program {
     available_parts_count: Vec<u8>,
@@ -455,10 +465,10 @@ impl CreateOrderRequest {
             phone.check("the seller phone must be + and up to 15 digits")?;
         }
         if let Some(vat) = self.additional_params.nds {
-            check_hryvnias(vat, "the VAT must be a positive amount in UAH")?;
+            check_hryvnias_or_zero(vat, "the VAT must be 0 or more, in UAH")?;
         }
         if let Some(paid) = self.additional_params.ext_initial_sum {
-            check_hryvnias(paid, "the initial payment must be a positive amount in UAH")?;
+            check_hryvnias_or_zero(paid, "the initial payment must be 0 or more, in UAH")?;
         }
         if let Some(code) = &self.financial_company_merchant_info.edrpou_code
             && (code.is_empty() || !code.bytes().all(|b| b.is_ascii_digit()))
@@ -567,7 +577,7 @@ impl ReturnRequest {
         )?;
         check_at_least_one_hryvnia(self.sum, "the return sum (sum) must be at least 1 UAH")?;
         if let Some(vat) = self.additional_params.as_ref().and_then(|p| p.nds) {
-            check_hryvnias(vat, "the VAT must be a positive amount in UAH")?;
+            check_hryvnias_or_zero(vat, "the VAT must be 0 or more, in UAH")?;
         }
         Ok(())
     }
@@ -723,8 +733,9 @@ impl Client {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: an empty
     ///   or too long store order id, a phone not in `+` and digits form, a total below
     ///   1 UAH (the spec's schema says 2 and its text says 1, so the bank may still
-    ///   refuse 1 to 2 UAH), another amount that is not a positive number of hryvnias,
-    ///   no products or no numbers of parts, a
+    ///   refuse 1 to 2 UAH), a product price that is not a positive number of
+    ///   hryvnias, a VAT or initial payment that is negative or not in hryvnias (0 is
+    ///   sent: the spec gives them no minimum), no products or no numbers of parts, a
     ///   number of parts outside 3 to 25, a product with an empty name or count 0, or
     ///   credentials that cannot be sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the order may exist.
@@ -862,8 +873,8 @@ impl Client {
     /// - [`Error::Api`](crate::Error::Api): 400 (a wrong sum, or more than is owed);
     ///   401; 404 (no such order); 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: a blank
-    ///   order id or store return id, a sum below 1 UAH, or a VAT that is not a
-    ///   positive number of hryvnias.
+    ///   order id or store return id, a sum below 1 UAH, or a VAT that is negative or
+    ///   not in hryvnias.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the return may have
     ///   been accepted.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -1037,7 +1048,7 @@ mod tests {
             ),
             order().seller_phone(Phone::new("+38 050")),
             order().vat(uah(-1)),
-            order().initial_payment(uah(0)),
+            order().initial_payment(uah(-1)),
             order().merchant_edrpou("12-34"),
         ];
         for request in bad {
@@ -1066,6 +1077,25 @@ mod tests {
         for kopiykas in [100, 101, 199, 200] {
             assert!(total(kopiykas).check().is_ok(), "{kopiykas}");
         }
+    }
+
+    /// The spec gives `nds` (order and return) and `ext_initial_sum` no minimum, so 0
+    /// is sent. A negative amount and another currency are still refused.
+    #[test]
+    fn vat_and_initial_payment_may_be_zero() {
+        assert!(order().vat(uah(0)).check().is_ok());
+        assert!(order().initial_payment(uah(0)).check().is_ok());
+        let back = ReturnRequest::new(
+            OrderId::new("o"),
+            uah(100),
+            StoreReturnId::new("r"),
+            RefundMethod::Cash,
+        );
+        assert!(back.clone().vat(uah(0)).check().is_ok());
+        let usd = Money::new(0, Currency::USD);
+        assert!(order().vat(usd).check().is_err());
+        assert!(order().initial_payment(usd).check().is_err());
+        assert!(back.vat(usd).check().is_err());
     }
 
     /// `ReturnRequest.sum` has `minimum: 1`.
@@ -1102,7 +1132,7 @@ mod tests {
             RefundMethod::Cash,
         );
         assert!(ok.check().is_ok());
-        assert!(ok.vat(uah(0)).check().is_err());
+        assert!(ok.vat(uah(-1)).check().is_err());
         for bad in [
             ReturnRequest::new(
                 OrderId::new(""),
