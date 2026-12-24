@@ -38,6 +38,7 @@ is wrong), and write Rust the Rust way. Never translate Go line by line.
 | `scripts/facade-features.py` | Runs the facade's doc tests and `cargo doc` with the defaults, with no features, with each feature alone, with the defaults plus each feature, and with all of them; `facade-features.py monobank-laravel` does the same for the Laravel package. |
 | `scripts/docs-inventory.py` | Writes `plans/docs-inventory.md`: every API call, public module and feature, with the site pages (uk and en), examples and skill files that show it. Tests: `python3 -m unittest scripts/test_docs_inventory.py`. |
 | `scripts/brand-bare.mjs` | Writes the `*-bare*.svg` variants of the pictures in `assets/brand` (card colour per theme). |
+| `fuzz/` | The cargo-fuzz targets (`plans/fuzz.md`): its own package and workspace, never published, nightly only. Run by `.github/workflows/fuzz.yml`. |
 | `edge/` | The Cloudflare Worker at monobank.ishawyha.dev: the hub page, `/rust/` and `/go/` proxied from GitHub Pages, robots.txt, llms.txt. `cd edge && node --test`; deployed by hand (`edge/README.md`). |
 
 ## Before you write code
@@ -197,6 +198,17 @@ If you changed the site, an example or the skill (`site/`, `crates/monobank/exam
 (cd site && npm ci && npm run build)   # builds both languages and checks every internal link
 node scripts/check-skill.mjs           # the skill names only what exists in the crates
 (cd site && node scripts/check-translations.mjs)   # warns when one language lags behind
+```
+
+If you changed a parser (webhook or callback bodies, relay requests, reading answers), also
+run its fuzz target (`fuzz/fuzz_targets/`; plan in `plans/fuzz.md`). It needs nightly and
+cargo-fuzz (`cargo install cargo-fuzz --locked`). A crash is fixed in the crate with a
+regression unit test on the input from `fuzz/artifacts/<target>/`, and the input is copied
+to `fuzz/corpus/<target>/`:
+
+```sh
+cargo +nightly fuzz list
+cargo +nightly fuzz run -O <target> -- -max_total_time=60
 ```
 
 If you changed a workflow or `.github/dependabot.yml`, also audit it with
