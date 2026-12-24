@@ -13,7 +13,7 @@ Currency, Mcc, IntervalLimiter, RetryPolicy, Secret}`. The module also has `Time
 | Name, accounts, jars (token) | `Client` | `client_info()` |
 | Up to 31 days, one call (token) | `Client` | `statement()` |
 | Any period, newest first (token) | `Client` | `statement_stream()` |
-| Where the bank pushes events (token) | `Client` | `set_webhook()` |
+| Where the bank pushes events (token) | `Client` | `set_webhook()`, `delete_webhook()` to turn it off |
 
 A token comes from <https://api.monobank.ua/> and reads only its owner's accounts. Read it from
 the environment (`MONO_TOKEN`), never from the source.

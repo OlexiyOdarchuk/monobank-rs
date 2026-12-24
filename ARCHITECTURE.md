@@ -1028,9 +1028,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (first letter), the webhook URL's path, the TIN, and a statement row's description,
   comment, receipt number and counterparty. `set_webhook` requires an `https` URL
   (the base-URL rule with a query allowed: absolute, a host, no user info or fragment,
-  plain `http` only to loopback), because every transaction travels to it; removing
-  the webhook with an empty string is documented by the bank but the setter
-  still rejects empty URLs. `ClientInfo::is_adult` is present with grant `A` and
+  plain `http` only to loopback), because every transaction travels to it, so it
+  refuses an empty URL; `delete_webhook` sends the empty `webHookUrl` the spec
+  documents for turning the webhook off (#158; the same name as corporate's). `ClientInfo::is_adult` is present with grant `A` and
   redacted in `Debug`.
   Client payments require separate activation for the token. Creation, status
   and cancellation are POSTs with no automatic replay once sent. The callback

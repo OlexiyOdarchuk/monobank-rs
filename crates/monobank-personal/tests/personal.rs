@@ -229,6 +229,48 @@ async fn set_webhook_is_not_retried() {
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
+/// The spec (`SetWebHook`, `v250818`): "порожній рядок вимикає вебхук".
+#[tokio::test]
+async fn delete_webhook_posts_an_empty_url() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/personal/webhook"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"status":"ok"}"#))
+        .mount(&server)
+        .await;
+
+    client(&server).delete_webhook().await.unwrap();
+
+    let request = only_request(&server).await;
+    assert_eq!(request.method.as_str(), "POST");
+    assert_eq!(request.url.path(), "/personal/webhook");
+    assert_eq!(request.url.query(), None);
+    assert_token(&request);
+    assert_eq!(
+        request.headers.get("content-type").unwrap(),
+        "application/json"
+    );
+    // The exact bytes: an empty string, not `null` and not a missing field.
+    assert_eq!(request.body, br#"{"webHookUrl":""}"#);
+}
+
+#[tokio::test]
+async fn delete_webhook_is_not_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let client = Client::builder(TOKEN)
+        .base_url(server.uri())
+        .retry(RetryPolicy::default())
+        .build()
+        .unwrap();
+    let err = client.delete_webhook().await.unwrap_err();
+    assert_eq!(err.api_error().unwrap().status().as_u16(), 503);
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn statement_sends_the_window_and_decodes_the_spec_example() {
     let server = MockServer::start().await;
