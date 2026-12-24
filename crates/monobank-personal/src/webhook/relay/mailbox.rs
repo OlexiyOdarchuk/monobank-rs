@@ -1,0 +1,632 @@
+//! Mailboxes of the pull endpoint, `GET /relay/v1/events/next` (#169): one per relay
+//! key, holding the events its scope lets through until the device acknowledges them
+//! with its next cursor. In memory only. The state machine here takes the time as an
+//! input and does no I/O; the waiting is in the API.
+
+use std::collections::{HashMap, VecDeque};
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use tokio::sync::Notify;
+use tokio::time::Instant;
+
+use super::api::KeyId;
+use super::registry::valid_target_id;
+use super::{Forward, MAX_QUEUED};
+
+/// The longest long poll a pull may ask for, in seconds.
+pub(crate) const MAX_WAIT: u64 = 25;
+/// How long a mailbox is kept without a pull.
+pub(crate) const MAILBOX_IDLE: Duration = Duration::from_secs(24 * 60 * 60);
+/// How many bytes of event bodies all mailboxes hold together by default, each body
+/// counted once however many mailboxes hold it.
+pub(crate) const DEFAULT_MAILBOX_BYTES: usize = 64 << 20;
+
+/// A position in a mailbox: `<epoch>.<seq>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Cursor {
+    epoch: String,
+    seq: u64,
+}
+
+impl Cursor {
+    /// Reads a cursor: 16 characters of `[a-z2-7]`, a dot, a decimal `u64` with no sign
+    /// and no leading zeros.
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        let (epoch, seq) = text.split_once('.')?;
+        if !valid_target_id(epoch)
+            || seq.is_empty()
+            || !seq.bytes().all(|c| c.is_ascii_digit())
+            || (seq.len() > 1 && seq.starts_with('0'))
+        {
+            return None;
+        }
+        Some(Self {
+            epoch: epoch.to_owned(),
+            seq: seq.parse().ok()?,
+        })
+    }
+
+    #[cfg(test)]
+    fn new(epoch: &str, seq: u64) -> Self {
+        Self {
+            epoch: epoch.to_owned(),
+            seq,
+        }
+    }
+}
+
+impl fmt::Display for Cursor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.epoch, self.seq)
+    }
+}
+
+/// What one look at a mailbox found.
+pub(crate) enum Step {
+    /// The next event; it stays in the mailbox until a later cursor acknowledges it.
+    Event(Cursor, Arc<Forward>),
+    /// Nothing to answer: the cursor acknowledges everything issued so far.
+    Empty(Cursor),
+    /// The cursor's sequence number is above the last one the mailbox issued.
+    Ahead,
+    /// The mailbox is gone: its key was revoked or expired.
+    Gone,
+    /// The relay is shutting down.
+    Stopped,
+}
+
+// No body in `Debug`: it is the account's personal data.
+impl fmt::Debug for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Event(cursor, _) => f.debug_tuple("Event").field(cursor).finish_non_exhaustive(),
+            Self::Empty(cursor) => f.debug_tuple("Empty").field(cursor).finish(),
+            Self::Ahead => f.write_str("Ahead"),
+            Self::Gone => f.write_str("Gone"),
+            Self::Stopped => f.write_str("Stopped"),
+        }
+    }
+}
+
+struct Mailbox {
+    epoch: String,
+    /// The last sequence number issued; 0 before the first.
+    last: u64,
+    events: VecDeque<(u64, Arc<Forward>)>,
+    last_pull: Instant,
+    /// A pull is in progress: another one is refused.
+    busy: bool,
+    dropped: u64,
+    notify: Arc<Notify>,
+}
+
+impl Mailbox {
+    fn bytes(&self) -> usize {
+        self.events.iter().map(|(_, f)| f.body.len()).sum()
+    }
+}
+
+#[derive(Default)]
+struct Boxes {
+    boxes: HashMap<KeyId, Mailbox>,
+    /// How many mailbox entries hold each body (by the address of its `Forward`), and
+    /// its length: a body counts once toward `total`.
+    bodies: HashMap<usize, (usize, usize)>,
+    total: usize,
+    stopped: bool,
+}
+
+impl Boxes {
+    fn hold(&mut self, forward: &Arc<Forward>) {
+        let entry = self
+            .bodies
+            .entry(Arc::as_ptr(forward) as usize)
+            .or_insert((0, forward.body.len()));
+        if entry.0 == 0 {
+            self.total += entry.1;
+        }
+        entry.0 += 1;
+    }
+
+    fn release(&mut self, forward: &Arc<Forward>) {
+        let key = Arc::as_ptr(forward) as usize;
+        if let Some(entry) = self.bodies.get_mut(&key) {
+            entry.0 = entry.0.saturating_sub(1);
+            if entry.0 == 0 {
+                self.total = self.total.saturating_sub(entry.1);
+                self.bodies.remove(&key);
+            }
+        }
+    }
+
+    fn remove_box(&mut self, key: &KeyId) -> Option<Mailbox> {
+        let mailbox = self.boxes.remove(key)?;
+        for (_, forward) in &mailbox.events {
+            self.release(forward);
+        }
+        Some(mailbox)
+    }
+
+    /// Removes the mailboxes not pulled from for [`MAILBOX_IDLE`] and with no pull in
+    /// progress.
+    fn tidy(&mut self, now: Instant) {
+        let idle: Vec<KeyId> = self
+            .boxes
+            .iter()
+            .filter(|(_, m)| !m.busy && now.saturating_duration_since(m.last_pull) >= MAILBOX_IDLE)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in idle {
+            self.remove_box(&key);
+        }
+    }
+
+    /// Drops the oldest events of the mailbox holding the most bytes until all of
+    /// them hold at most `cap`.
+    fn enforce(&mut self, cap: usize) {
+        while self.total > cap {
+            let Some(key) = self
+                .boxes
+                .iter()
+                .filter(|(_, m)| !m.events.is_empty())
+                .max_by_key(|(_, m)| m.bytes())
+                .map(|(key, _)| key.clone())
+            else {
+                return;
+            };
+            let Some(oldest) = self.boxes.get_mut(&key).and_then(|m| {
+                m.dropped += 1;
+                m.events.pop_front()
+            }) else {
+                return;
+            };
+            self.release(&oldest.1);
+        }
+    }
+}
+
+/// The mailboxes of a relay.
+pub(crate) struct Mailboxes {
+    state: Arc<Mutex<Boxes>>,
+    cap: usize,
+}
+
+impl fmt::Debug for Mailboxes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Mailboxes")
+            .field("cap", &self.cap)
+            .finish_non_exhaustive()
+    }
+}
+
+fn lock(state: &Mutex<Boxes>) -> MutexGuard<'_, Boxes> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Default for Mailboxes {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAILBOX_BYTES)
+    }
+}
+
+impl Mailboxes {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(Boxes::default())),
+            cap,
+        }
+    }
+
+    #[cfg(test)]
+    fn any(&self) -> bool {
+        !lock(&self.state).boxes.is_empty()
+    }
+
+    /// The keys that have a mailbox.
+    pub(crate) fn keys(&self) -> Vec<KeyId> {
+        lock(&self.state).boxes.keys().cloned().collect()
+    }
+
+    /// Puts `forward` in the mailboxes of `keys` (those that have one), dropping the
+    /// oldest past [`MAX_QUEUED`] and past the byte cap, and wakes their pulls.
+    pub(crate) fn push(&self, keys: &[KeyId], forward: &Arc<Forward>, now: Instant) {
+        let mut state = lock(&self.state);
+        if state.stopped {
+            return;
+        }
+        state.tidy(now);
+        let mut woken = Vec::new();
+        for key in keys {
+            let Some(mailbox) = state.boxes.get_mut(key) else {
+                continue;
+            };
+            mailbox.last += 1;
+            mailbox.events.push_back((mailbox.last, Arc::clone(forward)));
+            woken.push(Arc::clone(&mailbox.notify));
+            let over = (mailbox.events.len() > MAX_QUEUED)
+                .then(|| mailbox.events.pop_front())
+                .flatten();
+            if over.is_some() {
+                mailbox.dropped += 1;
+            }
+            state.hold(forward);
+            if let Some((_, old)) = over {
+                state.release(&old);
+            }
+        }
+        state.enforce(self.cap);
+        drop(state);
+        for notify in woken {
+            notify.notify_one();
+        }
+    }
+
+    /// Starts a pull of `key`, making its mailbox if it has none (with `epoch`, a new
+    /// random one). `None` when another pull of the key is in progress or the relay is
+    /// shutting down... the latter as [`Step::Stopped`] on the first step.
+    pub(crate) fn begin(
+        &self,
+        key: &KeyId,
+        now: Instant,
+        epoch: impl FnOnce() -> String,
+    ) -> Option<PullTurn> {
+        let mut state = lock(&self.state);
+        state.tidy(now);
+        let mailbox = state.boxes.entry(key.clone()).or_insert_with(|| Mailbox {
+            epoch: epoch(),
+            last: 0,
+            events: VecDeque::new(),
+            last_pull: now,
+            busy: false,
+            dropped: 0,
+            notify: Arc::new(Notify::new()),
+        });
+        if mailbox.busy {
+            return None;
+        }
+        mailbox.busy = true;
+        mailbox.last_pull = now;
+        Some(PullTurn {
+            state: Arc::clone(&self.state),
+            key: key.clone(),
+            epoch: mailbox.epoch.clone(),
+            notify: Arc::clone(&mailbox.notify),
+        })
+    }
+
+    /// Removes the mailbox of a key revoked or expired, waking its pull.
+    pub(crate) fn forget(&self, key: &KeyId) {
+        let gone = lock(&self.state).remove_box(key);
+        if let Some(mailbox) = gone {
+            mailbox.notify.notify_one();
+        }
+    }
+
+    /// Stops every mailbox for good, waking their pulls. Returns how many events they
+    /// held, all lost.
+    pub(crate) fn stop(&self) -> usize {
+        let mut state = lock(&self.state);
+        state.stopped = true;
+        let keys: Vec<KeyId> = state.boxes.keys().cloned().collect();
+        let mut lost = 0;
+        let mut woken = Vec::new();
+        for key in keys {
+            if let Some(mailbox) = state.remove_box(&key) {
+                lost += mailbox.events.len();
+                woken.push(mailbox.notify);
+            }
+        }
+        drop(state);
+        for notify in woken {
+            notify.notify_one();
+        }
+        lost
+    }
+
+    #[cfg(test)]
+    fn total(&self) -> usize {
+        lock(&self.state).total
+    }
+
+    #[cfg(test)]
+    fn dropped(&self, key: &KeyId) -> u64 {
+        lock(&self.state).boxes.get(key).map_or(0, |m| m.dropped)
+    }
+}
+
+/// A pull in progress: the key's place, given back when it is dropped.
+pub(crate) struct PullTurn {
+    state: Arc<Mutex<Boxes>>,
+    key: KeyId,
+    /// The mailbox this pull began on: another one of the same key (after a removal)
+    /// is not this pull's.
+    epoch: String,
+    notify: Arc<Notify>,
+}
+
+impl fmt::Debug for PullTurn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PullTurn").field("key", &self.key).finish_non_exhaustive()
+    }
+}
+
+impl PullTurn {
+    /// Acknowledges what `after` covers, then finds the next event `passes` lets
+    /// through; the others are dropped, as the key's scope no longer lets them pass.
+    /// The same cursor may be given again.
+    pub(crate) fn step(
+        &self,
+        after: Option<&Cursor>,
+        now: Instant,
+        passes: impl Fn(&Forward) -> bool,
+    ) -> Step {
+        let mut state = lock(&self.state);
+        if state.stopped {
+            return Step::Stopped;
+        }
+        let Boxes { boxes, .. } = &mut *state;
+        let Some(mailbox) = boxes.get_mut(&self.key).filter(|m| m.epoch == self.epoch) else {
+            return Step::Gone;
+        };
+        mailbox.last_pull = now;
+        let mut released = Vec::new();
+        if let Some(after) = after.filter(|after| after.epoch == mailbox.epoch) {
+            if after.seq > mailbox.last {
+                return Step::Ahead;
+            }
+            while mailbox
+                .events
+                .front()
+                .is_some_and(|(seq, _)| *seq <= after.seq)
+            {
+                if let Some((_, forward)) = mailbox.events.pop_front() {
+                    released.push(forward);
+                }
+            }
+        }
+        let mut found = None;
+        while let Some((seq, forward)) = mailbox.events.front() {
+            if passes(forward) {
+                found = Some((*seq, Arc::clone(forward)));
+                break;
+            }
+            mailbox.dropped += 1;
+            if let Some((_, forward)) = mailbox.events.pop_front() {
+                released.push(forward);
+            }
+        }
+        let epoch = mailbox.epoch.clone();
+        let last = mailbox.last;
+        for forward in &released {
+            state.release(forward);
+        }
+        match found {
+            Some((seq, forward)) => Step::Event(Cursor { epoch, seq }, forward),
+            None => Step::Empty(Cursor { epoch, seq: last }),
+        }
+    }
+
+    /// Woken by a new event, the mailbox's removal or the relay's stop.
+    pub(crate) fn notify(&self) -> Arc<Notify> {
+        Arc::clone(&self.notify)
+    }
+}
+
+impl Drop for PullTurn {
+    fn drop(&mut self) {
+        let mut state = lock(&self.state);
+        if let Some(mailbox) = state
+            .boxes
+            .get_mut(&self.key)
+            .filter(|m| m.epoch == self.epoch)
+        {
+            mailbox.busy = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+    use http::HeaderValue;
+
+    use super::*;
+
+    const E1: &str = "aaaaaaaaaaaaaaaa";
+    const E2: &str = "bbbbbbbbbbbbbbbb";
+
+    fn key(n: u8) -> KeyId {
+        KeyId::parse(&format!("abcdefgh{}{}", char::from(b'a' + n / 26), char::from(b'a' + n % 26)))
+            .unwrap()
+    }
+
+    fn event(body: &str) -> Arc<Forward> {
+        Arc::new(Forward {
+            body: body.as_bytes().to_vec(),
+            x_sign: HeaderValue::from_static("c2lnbg=="),
+            x_key_id: None,
+            hops: 1,
+        })
+    }
+
+    fn body(step: &Step) -> String {
+        match step {
+            Step::Event(_, forward) => String::from_utf8(forward.body.clone()).unwrap(),
+            other => panic!("not an event: {other:?}"),
+        }
+    }
+
+    fn cursor(step: &Step) -> String {
+        match step {
+            Step::Event(cursor, _) | Step::Empty(cursor) => cursor.to_string(),
+            other => panic!("no cursor: {other:?}"),
+        }
+    }
+
+    fn all(_: &Forward) -> bool {
+        true
+    }
+
+    #[test]
+    fn cursors_have_the_wire_grammar() {
+        assert_eq!(Cursor::parse("aaaaaaaaaaaaaaaa.0"), Some(Cursor::new(E1, 0)));
+        assert_eq!(
+            Cursor::parse("abcdefgh23456723.18446744073709551615"),
+            Some(Cursor::new("abcdefgh23456723", u64::MAX))
+        );
+        for bad in [
+            "",
+            ".",
+            "aaaaaaaaaaaaaaaa",
+            "aaaaaaaaaaaaaaaa.",
+            "aaaaaaaaaaaaaaaa.01",
+            "aaaaaaaaaaaaaaaa.+1",
+            "aaaaaaaaaaaaaaaa.-1",
+            "aaaaaaaaaaaaaaaa.1.2",
+            "aaaaaaaaaaaaaaaa.18446744073709551616",
+            "AAAAAAAAAAAAAAAA.1",
+            "aaaaaaaaaaaaaaa1.1",
+            "aaaaaaaaaaaaaaa.1",
+            "aaaaaaaaaaaaaaaaa.1",
+            "aaaaaaaaaaaaaaaa. 1",
+        ] {
+            assert_eq!(Cursor::parse(bad), None, "{bad:?}");
+        }
+        assert_eq!(Cursor::new(E1, 7).to_string(), "aaaaaaaaaaaaaaaa.7");
+    }
+
+    #[test]
+    fn a_mailbox_starts_at_the_first_pull_and_keeps_an_event_until_a_later_cursor() {
+        let boxes = Mailboxes::new(DEFAULT_MAILBOX_BYTES);
+        let now = Instant::now();
+        boxes.push(&[key(1)], &event("before"), now);
+        let turn = boxes.begin(&key(1), now, || E1.to_owned()).unwrap();
+        let step = turn.step(None, now, all);
+        assert_eq!(cursor(&step), "aaaaaaaaaaaaaaaa.0", "nothing from before the first pull");
+        drop(turn);
+        boxes.push(&[key(1)], &event("one"), now);
+        boxes.push(&[key(1)], &event("two"), now);
+        let turn = boxes.begin(&key(1), now, || unreachable!()).unwrap();
+        let first = turn.step(None, now, all);
+        assert_eq!((body(&first), cursor(&first)), ("one".into(), format!("{E1}.1")));
+        // At least once: the same event until a cursor acknowledges it.
+        assert_eq!(body(&turn.step(None, now, all)), "one");
+        assert_eq!(body(&turn.step(Some(&Cursor::new(E1, 0)), now, all)), "one");
+        let second = turn.step(Some(&Cursor::new(E1, 1)), now, all);
+        assert_eq!((body(&second), cursor(&second)), ("two".into(), format!("{E1}.2")));
+        let empty = turn.step(Some(&Cursor::new(E1, 2)), now, all);
+        assert!(matches!(empty, Step::Empty(_)));
+        assert_eq!(cursor(&empty), format!("{E1}.2"), "acknowledges all issued");
+        assert!(matches!(turn.step(Some(&Cursor::new(E1, 3)), now, all), Step::Ahead));
+        assert_eq!(boxes.total(), 0, "acknowledged bodies are let go");
+    }
+
+    #[test]
+    fn another_epoch_acknowledges_nothing_and_starts_at_the_oldest() {
+        let boxes = Mailboxes::new(DEFAULT_MAILBOX_BYTES);
+        let now = Instant::now();
+        drop(boxes.begin(&key(1), now, || E1.to_owned()));
+        boxes.push(&[key(1)], &event("one"), now);
+        let turn = boxes.begin(&key(1), now, || unreachable!()).unwrap();
+        let step = turn.step(Some(&Cursor::new(E2, 99)), now, all);
+        assert_eq!((body(&step), cursor(&step)), ("one".into(), format!("{E1}.1")));
+    }
+
+    #[test]
+    fn one_pull_at_a_time_per_key() {
+        let boxes = Mailboxes::new(DEFAULT_MAILBOX_BYTES);
+        let now = Instant::now();
+        let turn = boxes.begin(&key(1), now, || E1.to_owned()).unwrap();
+        assert!(boxes.begin(&key(1), now, || E2.to_owned()).is_none());
+        assert!(boxes.begin(&key(2), now, || E2.to_owned()).is_some(), "another key");
+        drop(turn);
+        assert!(boxes.begin(&key(1), now, || E2.to_owned()).is_some());
+    }
+
+    #[test]
+    fn past_1024_the_oldest_is_dropped_and_the_gap_shows_it() {
+        let boxes = Mailboxes::new(DEFAULT_MAILBOX_BYTES);
+        let now = Instant::now();
+        drop(boxes.begin(&key(1), now, || E1.to_owned()));
+        for n in 1..=MAX_QUEUED + 2 {
+            boxes.push(&[key(1)], &event(&n.to_string()), now);
+        }
+        assert_eq!(boxes.dropped(&key(1)), 2);
+        let turn = boxes.begin(&key(1), now, || unreachable!()).unwrap();
+        let step = turn.step(Some(&Cursor::new(E1, 0)), now, all);
+        assert_eq!((body(&step), cursor(&step)), ("3".into(), format!("{E1}.3")));
+    }
+
+    #[test]
+    fn a_body_counts_once_and_the_largest_mailbox_loses_its_oldest_at_the_cap() {
+        let boxes = Mailboxes::new(10);
+        let now = Instant::now();
+        for n in 1..=2 {
+            drop(boxes.begin(&key(n), now, || if n == 1 { E1 } else { E2 }.to_owned()));
+        }
+        let shared = event("abcd");
+        boxes.push(&[key(1), key(2)], &shared, now);
+        assert_eq!(boxes.total(), 4, "one body in two mailboxes counts once");
+        boxes.push(&[key(1)], &event("efgh"), now);
+        assert_eq!(boxes.total(), 8);
+        // 11 bytes: key 1 holds 8, the most, and loses the shared body, which frees
+        // nothing as key 2 holds it too; then key 2 holds the most (7) and loses it.
+        boxes.push(&[key(2)], &event("ijk"), now);
+        assert_eq!(boxes.dropped(&key(1)), 1);
+        assert_eq!(boxes.dropped(&key(2)), 1);
+        assert_eq!(boxes.total(), 7, "efgh and ijk");
+        let turn = boxes.begin(&key(1), now, || unreachable!()).unwrap();
+        assert_eq!(body(&turn.step(None, now, all)), "efgh");
+    }
+
+    #[test]
+    fn events_the_scope_no_longer_passes_are_dropped_at_the_pull() {
+        let boxes = Mailboxes::new(DEFAULT_MAILBOX_BYTES);
+        let now = Instant::now();
+        drop(boxes.begin(&key(1), now, || E1.to_owned()));
+        boxes.push(&[key(1)], &event("no"), now);
+        boxes.push(&[key(1)], &event("yes"), now);
+        let turn = boxes.begin(&key(1), now, || unreachable!()).unwrap();
+        let step = turn.step(None, now, |forward| forward.body == b"yes");
+        assert_eq!((body(&step), cursor(&step)), ("yes".into(), format!("{E1}.2")));
+        assert_eq!(boxes.dropped(&key(1)), 1);
+    }
+
+    #[test]
+    fn a_mailbox_not_pulled_for_a_day_is_removed_and_made_again_with_a_new_epoch() {
+        let boxes = Mailboxes::new(DEFAULT_MAILBOX_BYTES);
+        let now = Instant::now();
+        drop(boxes.begin(&key(1), now, || E1.to_owned()));
+        boxes.push(&[key(1)], &event("one"), now);
+        let later = now + MAILBOX_IDLE - Duration::from_secs(1);
+        drop(boxes.begin(&key(1), later, || unreachable!()));
+        let much_later = later + MAILBOX_IDLE;
+        boxes.push(&[key(1)], &event("lost"), much_later);
+        assert!(!boxes.any());
+        assert_eq!(boxes.total(), 0);
+        let turn = boxes.begin(&key(1), much_later, || E2.to_owned()).unwrap();
+        let step = turn.step(Some(&Cursor::new(E1, 1)), much_later, all);
+        assert_eq!(cursor(&step), format!("{E2}.0"), "a new epoch tells the device");
+    }
+
+    #[test]
+    fn revocation_and_stop_end_a_pull() {
+        let boxes = Mailboxes::new(DEFAULT_MAILBOX_BYTES);
+        let now = Instant::now();
+        let turn = boxes.begin(&key(1), now, || E1.to_owned()).unwrap();
+        boxes.forget(&key(1));
+        assert!(matches!(turn.step(None, now, all), Step::Gone));
+        // A new mailbox of the key is not the old pull's, nor freed by it.
+        let again = boxes.begin(&key(1), now, || E2.to_owned()).unwrap();
+        drop(turn);
+        assert!(boxes.begin(&key(1), now, || unreachable!()).is_none());
+        boxes.push(&[key(1)], &event("one"), now);
+        assert_eq!(boxes.stop(), 1);
+        assert!(matches!(again.step(None, now, all), Step::Stopped));
+        boxes.push(&[key(1)], &event("late"), now);
+        assert_eq!(boxes.total(), 0);
+    }
+}

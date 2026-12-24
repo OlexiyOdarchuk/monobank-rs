@@ -317,40 +317,74 @@ depends on the relay's HTTP API (#56, keys and serving), which is not built yet 
 and go-monobank-sdk has no relay at all yet.
 
 **Endpoint.** `GET /relay/v1/events/next?after=<cursor>&wait=<0..25>`, header `X-Token`
-with a relay key.
+with a relay key. Wire agreed with go-monobank-sdk on 2026-12-24 (every point below;
+the ones the first draft left open decided by recommendation while the owner was away).
 
-- `200`: one event, exactly as the bank sent it: the body byte for byte as the answer's
-  body, the bank's `X-Sign` and `X-Key-Id` as headers, plus `X-Mono-Relay-Cursor`. The
-  device verifies it with the same code as a pushed webhook, with no JSON wrapping or
-  base64 to undo, and holds one event (1 to 2 KB) at a time.
-- `204` with `X-Mono-Relay-Cursor` when nothing came within `wait` seconds (long poll).
-  25 s stays under the idle timeouts of common proxies and load balancers.
-- Ack is the cursor: asking with `after=n` drops every event up to `n` from the mailbox.
-  The device stores `n` only after it processed the event, so delivery is at least once,
-  and the device drops repeats by `account|id`, as the receiver does.
-- Cursor: `<epoch>.<seq>`. The epoch changes when the relay starts. If the device sends
-  another epoch, the relay answers from the start of its mailbox and the cursor tells
-  the device that events may have been lost; the device then makes one statement call to
-  catch up. So no store is needed for correctness.
-- Errors from the existing table: `401`, `403`, `429`, `503 SHUTTING_DOWN`; `409
-  PULL_IN_PROGRESS` (new code) when the same key already has a waiting pull, so two
-  copies of one device do not split the events between them.
+- Another method: `405 METHOD_NOT_ALLOWED`, `Allow: GET`. The order of checks is the one
+  of "Serving" in plans/webhook-relay.md: path, `/bank/*`, shutdown, route, method,
+  credential, then the query.
+- Only relay keys pull. The account token and the admin secret: `403 FORBIDDEN` ("only a
+  relay key can pull events"). Failed credentials count toward `429 RATE_LIMITED` as
+  everywhere.
+- Query: `after` (optional) is a cursor `<epoch>.<seq>`: `epoch` 16 characters of
+  `[a-z2-7]` (80 random bits), `seq` a decimal `u64` with no sign and no leading zeros
+  (`0` itself allowed). `wait` (optional, default `0`) is one or two ASCII digits, 0 to 25. A
+  malformed `after` is `400 BAD_REQUEST` ("the parameter \"after\" is not a cursor"), a
+  bad `wait` `400 BAD_REQUEST` ("the parameter \"wait\" must be 0 to 25"); either given
+  twice is `400`; other parameters are ignored. Names and values are
+  percent-decoded as a form is (`+` a space); a pair that cannot be decoded is `400`.
+- **Mailbox.** One per key, created on its first pull; events from before are not kept.
+  It gets exactly what push targets get (the accounts rule, the hop limit,
+  `max_event_age`, the relay's record), then the key's scope (scope only in 1.0). At most
+  1024 events; past that the oldest is dropped and counted. An event is checked against
+  the scope as it is when pulled; one that no longer passes is skipped and counted. The
+  mailbox is removed when its key is revoked or expires, or when it has not pulled for
+  24 h (checked on the next event or pull, no timer). In memory only. It is not a
+  target: not in `/relay/v1/targets`, not counted in `max_targets`.
+- **Memory.** 256 keys × 1024 events bound the count; a byte cap bounds the memory: 64
+  MiB in total over every mailbox by default, each distinct body counted once (bodies
+  are shared with the push queues and between mailboxes). At the cap, the oldest events
+  of the largest mailbox (the most bytes of the bodies it holds) are dropped first, counted as the overflow drop is.
+- **Cursor and epoch.** The epoch is per mailbox: a new random one whenever a mailbox is
+  created, so after a restart and after the 24 h removal alike. `seq` starts at 1 in each
+  mailbox and has no gaps. A device sees that events may be lost by an epoch other than
+  the one it sent, or by a gap (the next `seq` above `after + 1`, after a drop), and then
+  makes one statement call to catch up.
+- **Ack.** `after=<same epoch>.<n>` drops every event with `seq ≤ n` and answers the
+  first one above `n`. An `n` above the last `seq` the mailbox issued is `400
+  BAD_REQUEST` ("the cursor is ahead of the relay"). No `after`, or another epoch:
+  nothing is acknowledged, the answer is the oldest event in the mailbox. A `200` does
+  not remove its event; only a later `after` does. So delivery is at least once: the
+  device stores the cursor only after it processed the event and drops repeats by the
+  event's id (`account|id` of the statement item), as for push.
+- `wait` matters only when nothing is left to answer; an event that comes during the
+  wait is answered at once. A waiting pull ends at `wait` + 1 s at the latest, so a
+  half-open connection frees the key's place.
+- **`200`:** the body is the bank's bytes, exactly; headers `Content-Type:
+  application/json`, the bank's `X-Sign`, `X-Key-Id` when the bank sent it, and
+  `X-Mono-Relay-Cursor: <epoch>.<seq of this event>`, plus `X-Mono-Relay: 1` and
+  `Cache-Control: no-store` as on every answer. No hops header.
+- **`204`:** nothing within `wait`. No body; `X-Mono-Relay-Cursor: <epoch>.<last seq
+  issued>` (`0` when none), the cursor for the next `after`: since the mailbox is empty
+  it acknowledges everything issued so far.
+- **`409 PULL_IN_PROGRESS`** ("the key already has a pull waiting"), `Retry-After: 1`:
+  the key has a pull waiting; the first one wins. A pull whose client goes away frees
+  the place (Rust: the request's future is dropped; Go: its context ends).
+- A waiting pull wakes with `200` on a new event, `403 FORBIDDEN` when its key is
+  revoked or expires, `503 SHUTTING_DOWN` at shutdown. After shutdown every pull is
+  `503`; what the mailboxes held is lost and counted.
+- `GET /relay/v1/info` answers `{"protocol":"relay/1","features":["pull"]}`. A relay
+  without the feature answers the path `404 NOT_FOUND`.
+- No rate limit of pulls in 1.0 beyond one waiting pull per key.
+- Server timeouts: a write or read timeout under 26 s on the server that serves the API
+  cuts a legal wait. Leave hyper's (axum's) defaults, which have none, or set them above
+  26 s.
 
-**Who.** Only relay keys. The mailbox gets what the key's scope lets through (scope AND
-nothing else in 1.0; a filter per mailbox can come later). The account token and the
-admin secret cannot pull: they already have the bank or the relay's own handler.
-
-**Where events wait.** A mailbox is a target without a URL. In PR #77 the relay keeps
-`targets: Vec<Arc<Target>>`, each with a `Rule` and a queue (`VecDeque<Job>`, at most
-1024); `Relay::relay` claims the event in the relay record, builds one `Forward` (body,
-`X-Sign`, `X-Key-Id`) and queues it for each target whose rule wants it. A mailbox fits
-that loop: the same `Rule::wants`, the same `Arc<Forward>`, the same bound and the same
-"drop the oldest, count it" rule, plus a sequence number and a `Notify` that wakes a
-waiting pull. No worker task, no retries (the device asks again). It lives in memory,
-like the push queue: a restart loses queued events, which the epoch makes visible. A
-mailbox is created on its key's first pull and removed when the key is revoked or has not
-pulled for 24 h (the rule for failing targets). At most one mailbox per key, so the
-existing bound of 256 keys bounds them.
+**Where events wait (Rust).** A mailbox is a target without a URL in the relay's loop
+(`relay/mailbox.rs`): the same `Arc<Forward>` the push queues hold, the same bound and
+"drop the oldest, count it" rule, plus a sequence number and a `Notify` that wakes the
+waiting pull. No worker task, no retries (the device asks again). Go: a channel in place
+of `Notify`.
 
 **Is it `relay/1`.** Yes, additive. `GET /relay/v1/info` gains `"features": ["pull"]`;
 a client reads `features` and treats a missing one as "no pull". A relay without the

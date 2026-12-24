@@ -145,7 +145,7 @@ HTTP-сервером через `relay().serve(method, path, &headers, &body, c
 
 | Запит | Хто | Відповідь |
 |---|---|---|
-| `GET /relay/v1/info` | будь-хто | `{"protocol":"relay/1"}` |
+| `GET /relay/v1/info` | будь-хто | `{"protocol":"relay/1","features":["pull"]}` |
 | `GET /relay/v1/whoami` | будь-які облікові дані | чиї це облікові дані, їхня область і межі |
 | `GET /relay/v1/keys` | рахунок, адміністратор | ключі, без секретів |
 | `POST /relay/v1/keys` | рахунок, адміністратор | `{"id","key"}`: ключ показано лише тут |

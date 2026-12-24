@@ -249,7 +249,7 @@ async fn the_router_serves_the_api_with_the_client_address(framework: Framework)
     assert_eq!(info.headers()["x-mono-relay"], "1");
     assert_eq!(
         info.json::<Value>().await.unwrap(),
-        json!({"protocol": "relay/1"})
+        json!({"protocol": "relay/1", "features": ["pull"]})
     );
 
     let big = format!(r#"{{"name":"{}"}}"#, "a".repeat(70_000));

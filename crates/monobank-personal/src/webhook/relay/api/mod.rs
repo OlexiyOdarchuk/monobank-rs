@@ -4,6 +4,7 @@
 mod adopt;
 mod body;
 mod checklimit;
+mod pull;
 mod credentials;
 mod keys;
 mod state;
@@ -20,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::{HeaderMap, HeaderValue, Method, Response, StatusCode, header};
+use http::{HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode, header};
 use monobank_core::{Error, InvalidRequest, Result, Secret};
 use serde::Serialize;
 use tokio::time::Instant;
@@ -28,6 +29,8 @@ use tokio::time::Instant;
 pub use self::adopt::{AdoptError, BankAnswer};
 pub use self::keys::{IssuedKey, KeyError, KeyId, KeyInfo, KeyRequest, KeyUpdate};
 pub use self::targets::{DEFAULT_FAILURE_TTL, DEFAULT_MAX_TARGETS};
+use self::pull::{CURSOR_HEADER, PATH_EVENTS};
+use super::mailbox::DEFAULT_MAILBOX_BYTES;
 
 /// The keys and targets of a relay, for the delivery tasks.
 pub(crate) type Registry = Arc<KeyStore>;
@@ -99,6 +102,7 @@ pub struct RelayApi {
     allow_private_targets: bool,
     max_targets: usize,
     failure_ttl: Duration,
+    max_pull_bytes: usize,
 }
 
 impl fmt::Debug for RelayApi {
@@ -118,6 +122,7 @@ impl fmt::Debug for RelayApi {
             .field("allow_private_targets", &self.allow_private_targets)
             .field("max_targets", &self.max_targets)
             .field("failure_ttl", &self.failure_ttl)
+            .field("max_pull_bytes", &self.max_pull_bytes)
             .finish()
     }
 }
@@ -139,6 +144,7 @@ impl RelayApi {
             allow_private_targets: false,
             max_targets: DEFAULT_MAX_TARGETS,
             failure_ttl: DEFAULT_FAILURE_TTL,
+            max_pull_bytes: DEFAULT_MAILBOX_BYTES,
         }
     }
 
@@ -279,6 +285,16 @@ impl RelayApi {
         self
     }
 
+    /// How many bytes of event bodies the mailboxes of devices that pull
+    /// (`GET /relay/v1/events/next`) hold together, each body counted once however many
+    /// mailboxes hold it; past that the mailbox holding the most loses its oldest
+    /// events first. 64 MiB unless set. The count is bounded too: 1024 events per key.
+    #[must_use]
+    pub fn max_pull_bytes(mut self, bytes: usize) -> Self {
+        self.max_pull_bytes = bytes;
+        self
+    }
+
     /// Checks the options and reads the state file; `statics` are the static targets,
     /// which the API lists, and may pause or remove until the process ends.
     pub(crate) fn build(
@@ -370,6 +386,7 @@ impl RelayApi {
             allow_private: self.allow_private_targets,
             max_targets: self.max_targets,
             failure_ttl: self.failure_ttl,
+            max_pull_bytes: self.max_pull_bytes,
             has_admin: admin.is_some(),
             has_check: check.is_some(),
         };
@@ -437,8 +454,28 @@ impl Api {
         self.keys.matching(raw)
     }
 
+    /// The keys whose mailbox wants `raw`: held, not expired, and their scope lets it
+    /// through.
+    pub(crate) fn pull_keys(&self, raw: &RawEvent<'_>) -> Vec<KeyId> {
+        self.keys.pull_keys(raw)
+    }
+
+    pub(crate) fn push_pulled(&self, keys: &[KeyId], forward: &Arc<super::Forward>) {
+        if !keys.is_empty() {
+            self.keys.mailboxes().push(keys, forward, Instant::now());
+        }
+    }
+
     pub(crate) fn stop_changes(&self) {
         self.keys.stop_changes();
+        let lost = self.keys.mailboxes().stop();
+        if lost > 0 {
+            tracing::warn!(
+                lost,
+                "monobank relay: events waiting in the mailboxes of devices that pull were \
+                 lost at shutdown"
+            );
+        }
     }
 
     pub(crate) async fn close(&self) {
@@ -559,6 +596,15 @@ impl From<KeyError> for Refusal {
 #[derive(Debug)]
 enum Answer {
     Json(Vec<u8>),
+    /// A pulled event: the bank's body and signature, and its cursor.
+    Event {
+        body: Vec<u8>,
+        x_sign: HeaderValue,
+        x_key_id: Option<HeaderValue>,
+        cursor: String,
+    },
+    /// No event within the pull's wait, with the cursor for the next one.
+    NoEvent(String),
     /// `200` with no body, as the bank answers `POST /personal/webhook`.
     Empty,
     NoContent,
@@ -578,7 +624,29 @@ impl Answer {
     }
 
     fn into_response(self) -> Response<Bytes> {
+        let mut extra: Vec<(HeaderName, HeaderValue)> = Vec::new();
         let (status, body, refusal) = match self {
+            Self::Event {
+                body,
+                x_sign,
+                x_key_id,
+                cursor,
+            } => {
+                extra.push((HeaderName::from_static("x-sign"), x_sign));
+                if let Some(x_key_id) = x_key_id {
+                    extra.push((HeaderName::from_static("x-key-id"), x_key_id));
+                }
+                if let Ok(cursor) = HeaderValue::from_str(&cursor) {
+                    extra.push((HeaderName::from_static(CURSOR_HEADER), cursor));
+                }
+                (StatusCode::OK, Some(body), None)
+            }
+            Self::NoEvent(cursor) => {
+                if let Ok(cursor) = HeaderValue::from_str(&cursor) {
+                    extra.push((HeaderName::from_static(CURSOR_HEADER), cursor));
+                }
+                (StatusCode::NO_CONTENT, None, None)
+            }
             Self::Json(body) => (StatusCode::OK, Some(body), None),
             Self::Empty => (StatusCode::OK, None, None),
             Self::NoContent => (StatusCode::NO_CONTENT, None, None),
@@ -609,6 +677,9 @@ impl Answer {
                 HeaderValue::from_static("application/json"),
             );
         }
+        for (name, value) in extra {
+            headers.insert(name, value);
+        }
         if let Some(refusal) = refusal {
             if let Some(wait) = refusal.retry_after {
                 let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
@@ -635,6 +706,8 @@ enum Route<'a> {
     Targets,
     /// `/relay/v1/targets/<id>`, with any id that is not empty and has no `/`.
     Target(&'a str),
+    /// `/relay/v1/events/next`.
+    Events,
 }
 
 impl Route<'_> {
@@ -650,6 +723,7 @@ impl Route<'_> {
             PATH_CLIENT_INFO => Some(Route::ClientInfo),
             "/relay/v1/keys" => Some(Route::Keys),
             PATH_TARGETS => Some(Route::Targets),
+            PATH_EVENTS => Some(Route::Events),
             _ => id("/relay/v1/keys/")
                 .map(Route::Key)
                 .or_else(|| id("/relay/v1/targets/").map(Route::Target)),
@@ -659,7 +733,7 @@ impl Route<'_> {
     /// The methods it takes, as `Allow` lists them.
     fn allow(self) -> &'static str {
         match self {
-            Self::Info | Self::Whoami | Self::ClientInfo => "GET",
+            Self::Info | Self::Whoami | Self::ClientInfo | Self::Events => "GET",
             Self::Webhook => "POST",
             Self::Keys | Self::Targets => "GET, POST",
             Self::Key(_) | Self::Target(_) => "PATCH, DELETE",
@@ -785,6 +859,7 @@ impl Api {
         &self,
         method: &Method,
         path: &str,
+        query: Option<&str>,
         headers: &HeaderMap,
         body: &[u8],
         peer: Option<IpAddr>,
@@ -803,7 +878,7 @@ impl Api {
             return Answer::Refused(refusal);
         }
         if route == Route::Info {
-            return Answer::json(&serde_json::json!({ "protocol": PROTOCOL }));
+            return Answer::json(&serde_json::json!({ "protocol": PROTOCOL, "features": ["pull"] }));
         }
         // The account's client-info is the bank's, read with its token.
         let profile = route == Route::ClientInfo;
@@ -820,6 +895,7 @@ impl Api {
             (Route::Whoami | Route::Info, _) => return whoami(&credential),
             (Route::Webhook, _) => return self.set_webhook(&credential, body).await,
             (Route::ClientInfo, _) => return self.client_info(&credential),
+            (Route::Events, _) => return self.pull(&credential, query).await,
             (Route::Targets, &Method::GET) => return self.list_targets(&credential),
             (Route::Targets, _) => return self.post_target(&credential, body).await,
             (Route::Target(id), &Method::PATCH) => {
@@ -1005,7 +1081,8 @@ async fn serve(
             "the relay is stopping",
         ));
     }
-    api.answer(method, &path, headers, body, peer).await
+    let query = path_and_query.split_once('?').map(|(_, query)| query);
+    api.answer(method, &path, query, headers, body, peer).await
 }
 
 impl Relay {

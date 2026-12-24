@@ -16,6 +16,7 @@ use monobank_core::Secret;
 use sha2::{Digest as _, Sha256};
 use tokio::runtime::Handle;
 
+use super::super::mailbox::Mailboxes;
 use super::super::filter::{Filter, FilterError};
 use super::super::{Registration, TargetOwner};
 use super::state::{self, StateKey, StoredTarget, WriteError, Writer};
@@ -526,6 +527,8 @@ pub(super) struct KeyMap {
     pub(super) revoked: HashMap<KeyId, StoredKey>,
     /// Every target, the static ones first. Replaced only while the change lock is held.
     pub(super) targets: Vec<Registration>,
+    /// The mailboxes of devices that pull, one per key: removed with their key.
+    pub(super) mailboxes: Arc<Mailboxes>,
 }
 
 impl KeyMap {
@@ -549,6 +552,7 @@ impl KeyMap {
 
     /// Removes the targets of a key that is gone, and drops what they queued.
     pub(super) fn forget_targets(&mut self, id: &KeyId) {
+        self.mailboxes.forget(id);
         self.targets.retain(|registration| {
             let of_key = registration.owner.key() == Some(id);
             if of_key {
@@ -612,6 +616,7 @@ impl KeyStore {
                 keys,
                 revoked: HashMap::new(),
                 targets: Vec::new(),
+                mailboxes: Arc::new(Mailboxes::new(rules.max_pull_bytes)),
             }),
             changing: Arc::new(tokio::sync::Mutex::new(())),
             file,

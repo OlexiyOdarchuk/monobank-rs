@@ -46,6 +46,8 @@ pub(crate) struct TargetRules {
     pub(super) allow_private: bool,
     pub(super) max_targets: usize,
     pub(super) failure_ttl: Duration,
+    /// The byte cap of the mailboxes of devices that pull.
+    pub(super) max_pull_bytes: usize,
     /// Whether the options have the admin secret and the account check: without them
     /// the targets of the admin, or of the account, are held back.
     pub(super) has_admin: bool,

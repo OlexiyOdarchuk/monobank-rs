@@ -168,7 +168,7 @@
 //! |---|---|---|
 //! | `POST /personal/webhook` | any credential | `{"webHookUrl"}`, optional `"filter"` → `200`, no body; slots below |
 //! | `GET /personal/client-info` | any credential | `200`: the account gets the bank's answer with its slot's `webHookUrl`; a key or the admin `{"clientId","name","webHookUrl","permissions":"","accounts":[],"jars":[]}` |
-//! | `GET /relay/v1/info` | anyone | `200 {"protocol":"relay/1"}` |
+//! | `GET /relay/v1/info` | anyone | `200 {"protocol":"relay/1","features":["pull"]}` |
 //! | `GET /relay/v1/whoami` | any credential | `200 {"kind","id","name","scope","maxTargets","expiresAt"}` |
 //! | `GET /relay/v1/keys` | account, admin | `200 {"keys":[…]}`, no secrets |
 //! | `POST /relay/v1/keys` | account, admin | `{"name","scope","maxTargets","expiresAt"}`, all optional → `200 {"id","key"}`; the key is shown only here |
@@ -272,6 +272,7 @@ mod address;
 mod api;
 mod deliver;
 mod filter;
+mod mailbox;
 mod raw;
 mod registry;
 #[cfg(test)]
@@ -1018,7 +1019,13 @@ impl Relay {
         };
         let raw = RawEvent::from_body(body);
         let targets = self.wanted(&raw, event);
-        if targets.is_empty() {
+        // The keys whose mailbox (a device that pulls) wants it.
+        let pulls = self
+            .api
+            .as_ref()
+            .map(|api| api.pull_keys(&raw))
+            .unwrap_or_default();
+        if targets.is_empty() && pulls.is_empty() {
             return Ok(());
         }
         // The receiver checked the signature, so `X-Sign` is there.
@@ -1076,6 +1083,9 @@ impl Relay {
         }
         for target in &targets {
             self.enqueue(target, &forward, &runtime);
+        }
+        if let Some(api) = &self.api {
+            api.push_pulled(&pulls, &forward);
         }
         drop(gate);
         record.confirm().await;

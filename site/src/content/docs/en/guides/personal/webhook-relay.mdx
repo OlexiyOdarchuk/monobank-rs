@@ -144,7 +144,7 @@ SDKs drop the path of a base URL.
 
 | Request | Who | Answer |
 |---|---|---|
-| `GET /relay/v1/info` | anyone | `{"protocol":"relay/1"}` |
+| `GET /relay/v1/info` | anyone | `{"protocol":"relay/1","features":["pull"]}` |
 | `GET /relay/v1/whoami` | any credential | who the credential is, its scope and limits |
 | `GET /relay/v1/keys` | the account, the admin | the keys, without secrets |
 | `POST /relay/v1/keys` | the account, the admin | `{"id","key"}`: the key is shown only here |
