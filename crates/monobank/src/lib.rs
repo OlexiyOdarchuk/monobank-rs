@@ -19,7 +19,8 @@
 //!
 //! TLS: `rustls` is on by default. For the platform's TLS use
 //! `default-features = false, features = ["personal", "native-tls"]`. The `axum`
-//! feature adds ready webhook handlers. `reqwest-0_13` adds `configure_reqwest_0_13`
+//! feature adds ready webhook handlers (`into_router`), the `actix-web` feature the same
+//! for actix-web 4 (`into_actix_resource`). `reqwest-0_13` adds `configure_reqwest_0_13`
 //! to every client builder, to adjust the reqwest 0.13 client the SDK builds; without
 //! it no reqwest type is part of the API, so a new reqwest is not a breaking change.
 //! `k256-0_14` converts the secp256k1 `PublicKey` of `personal` and `corporate` to and
@@ -176,8 +177,8 @@ pub use monobank_types::{Currency, Mcc, Money};
 /// ([`KeyCache`](webhook::KeyCache)), filtering of redelivered events
 /// ([`Deduper`](webhook::Deduper), [`MemoryDeduper`](webhook::MemoryDeduper)), the body
 /// limit ([`check_body_size`](webhook::check_body_size)) and the answer to give
-/// ([`WebhookError`](webhook::WebhookError), which an axum handler can return as is with the
-/// `axum` feature).
+/// ([`WebhookError`](webhook::WebhookError), which an axum or actix-web handler can return
+/// as is with the `axum` or `actix-web` feature).
 pub use monobank_core::webhook;
 
 /// Personal Open API (`api.monobank.ua`): public rates and jars without a token, and

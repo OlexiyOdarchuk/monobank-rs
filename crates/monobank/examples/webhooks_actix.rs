@@ -1,0 +1,117 @@
+//! Every webhook receiver of the SDK on one actix-web server: personal, acquiring,
+//! installment and corp-api (business).
+//! Run with `cargo run -p monobank --example webhooks_actix --features
+//! personal,acquiring,installment,business,actix-web`, with the variables below set.
+//! It serves http on 127.0.0.1:8080: put an https proxy or a tunnel in front of it.
+
+use actix_web::{App, HttpServer};
+use monobank::Secret;
+
+// region: personal
+use monobank::personal::webhook::{Receiver as PersonalReceiver, WebhookEvent};
+
+/// Runs once per new event; the receiver has checked its signature.
+async fn on_personal(event: WebhookEvent) -> Result<(), std::convert::Infallible> {
+    if let Some(event) = event.as_statement_item() {
+        println!("a transaction of {} kopiyky", event.statement_item.amount);
+    }
+    Ok(())
+}
+// endregion
+
+// region: acquiring
+use monobank::acquiring::invoice::Invoice;
+use monobank::acquiring::webhook::Receiver as AcquiringReceiver;
+
+async fn on_invoice(invoice: Invoice) -> Result<(), std::convert::Infallible> {
+    println!("invoice {} is {}", invoice.invoice_id, invoice.status);
+    Ok(())
+}
+// endregion
+
+// region: installment
+use monobank::installment::OrderStateInfo;
+use monobank::installment::webhook::Receiver as InstallmentReceiver;
+
+async fn on_order(state: OrderStateInfo) -> Result<(), std::convert::Infallible> {
+    println!("order {} is {}", state.order_id, state.state);
+    Ok(())
+}
+// endregion
+
+// region: business
+use monobank::business::webhook::{Receiver as BusinessReceiver, WebhookEvent as Payment};
+
+/// Write the event to a durable queue here: the bank waits for the answer.
+async fn on_payment(event: Payment) -> std::io::Result<()> {
+    if let Payment::Payment(payment) = event {
+        println!("a payment, {:?}", payment.kind);
+    }
+    Ok(())
+}
+// endregion
+
+fn var(name: &str) -> std::io::Result<String> {
+    std::env::var(name).map_err(|_| std::io::Error::other(format!("set {name}")))
+}
+
+fn main() -> std::io::Result<()> {
+    actix_web::rt::System::new().block_on(serve())
+}
+
+async fn serve() -> std::io::Result<()> {
+    // region: server
+    // The secret path segments: at least 32 characters of `A-Z a-z 0-9 - _`.
+    let personal_path = format!(
+        "/webhooks/monobank/personal/{}",
+        var("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET")?
+    );
+    let acquiring_path = format!(
+        "/webhooks/monobank/acquiring/{}",
+        var("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET")?
+    );
+    let personal = PersonalReceiver::new();
+    let acquiring = AcquiringReceiver::new(monobank::acquiring::Client::new(var(
+        "MONO_ACQUIRING_TOKEN",
+    )?));
+    let installment = InstallmentReceiver::new(monobank::installment::Client::new(
+        var("MONOBANK_INSTALLMENT_STORE_ID")?,
+        var("MONOBANK_INSTALLMENT_SECRET")?,
+    ));
+    // The tokens your token endpoint issued and that are still in force: a fast local
+    // lookup. None here, so every payment is answered 503 until there is one.
+    let business = BusinessReceiver::new(
+        Secret::new(var("MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET")?),
+        Vec::<Secret>::new,
+    )
+    .map_err(std::io::Error::other)?;
+
+    // actix-web builds the app once per worker thread: clone the receivers into it.
+    HttpServer::new(move || {
+        App::new()
+            .service(
+                personal
+                    .clone()
+                    .into_actix_resource(&personal_path, on_personal),
+            )
+            .service(
+                acquiring
+                    .clone()
+                    .into_actix_resource(&acquiring_path, on_invoice),
+            )
+            .service(
+                installment
+                    .clone()
+                    .into_actix_resource("/webhooks/monobank/installment", on_order),
+            )
+            .service(
+                business
+                    .clone()
+                    .into_actix_resource("/webhooks/monobank/business", on_payment),
+            )
+    })
+    .bind(("127.0.0.1", 8080))?
+    .run()
+    .await
+    // endregion
+}

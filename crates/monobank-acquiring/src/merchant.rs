@@ -51,8 +51,11 @@ pub struct MerchantDetails {
 /// [`Client::pubkey`].
 ///
 /// `key` is the base64 of a PEM document with an ECDSA (P-256) public key, as the bank
-/// sends it. Checking webhook signatures with it is the job of the webhook support
-/// (issue #11), not of this call.
+/// sends it. This call does not check signatures: [`webhook::Receiver`] and
+/// [`webhook::verify`] do.
+///
+/// [`webhook::Receiver`]: crate::webhook::Receiver
+/// [`webhook::verify`]: crate::webhook::verify
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "PubkeyResponse")]
@@ -225,10 +228,9 @@ pub struct StatementItem {
     pub cancel_list: Vec<StatementRefund>,
     /// Your own data given in
     /// [`MerchantPaymInfo::metadata`](crate::order::MerchantPaymInfo::metadata)
-    /// (`metadata`). Neither the portal nor the `ReDoc` spec `v2410` documents this
-    /// field (go-monobank-sdk reads it), so its values are kept as any JSON, and a
-    /// `metadata` that is not an object reads as empty rather than failing the
-    /// statement.
+    /// (`metadata`; an object of at most 10 entries in the spec `v2412`). The spec
+    /// names no type for the values, so they are kept as any JSON, and a `metadata`
+    /// that is not an object reads as empty rather than failing the statement.
     #[serde(default, deserialize_with = "crate::common::object_or_empty")]
     pub metadata: serde_json::Map<String, serde_json::Value>,
 }

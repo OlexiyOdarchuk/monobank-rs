@@ -1421,7 +1421,7 @@ monobank_core::string_enum! {
         Checkbox = "checkbox",
         /// monopay's own register.
         Monopay = "monopay",
-        /// Вчасно.Каса (go-monobank-sdk; not in the specs).
+        /// Вчасно.Каса.
         VchasnoKasa = "vchasnokasa",
     }
 }
@@ -1750,7 +1750,8 @@ impl Client {
     ///
     /// `POST /api/merchant/invoice/sync-payment`.
     /// [Official docs](https://api.monobank.ua/docs/acquiring.html#tag/Vyklyki-dlya-mercha-z-rozshyrenym-dostupom/paths/~1api~1merchant~1invoice~1sync-payment/post)
-    /// (in the `ReDoc` spec `v2410`; the portal has no page for it).
+    /// (in the `ReDoc` spec `v2410` and the portal spec `v2412`; the portal has no page
+    /// for it).
     ///
     /// The bank grants access through its support, to merchants with the needed
     /// certificates. Sends the CMS headers if the client has them. Not retried.

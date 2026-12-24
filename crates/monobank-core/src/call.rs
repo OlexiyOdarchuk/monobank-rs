@@ -60,8 +60,9 @@ impl fmt::Debug for Answer<'_> {
     }
 }
 
-/// How a call reads an answer with an expected status.
-type Parse<T> = Box<dyn FnOnce(&Answer<'_>) -> Result<T> + Send + Sync>;
+/// How a call reads an answer with an expected status, given the time `finish` was
+/// given (for a `Retry-After` date in an error such an answer carries).
+type Parse<T> = Box<dyn FnOnce(&Answer<'_>, Option<jiff::Timestamp>) -> Result<T> + Send + Sync>;
 
 /// One call to an API without I/O: the [`ApiRequest`] to send and the step that reads
 /// the answer into a `T`.
@@ -119,6 +120,17 @@ impl<T> Call<T> {
         request: ApiRequest,
         parse: impl FnOnce(&Answer<'_>) -> Result<T> + Send + Sync + 'static,
     ) -> Self {
+        Self::new_at(request, move |answer: &Answer<'_>, _| parse(answer))
+    }
+
+    /// As [`new`](Self::new), with `parse` also given the time that
+    /// [`finish`](Self::finish) was given: for an API that answers some errors with an
+    /// expected status, so that [`ApiError::from_answer`](crate::ApiError::from_answer)
+    /// can read a `Retry-After` date in them. [`parse`](Self::parse) gives `None`.
+    pub fn new_at(
+        request: ApiRequest,
+        parse: impl FnOnce(&Answer<'_>, Option<jiff::Timestamp>) -> Result<T> + Send + Sync + 'static,
+    ) -> Self {
         Self {
             request,
             parse: Box::new(parse),
@@ -142,7 +154,7 @@ impl<T> Call<T> {
         let parse = self.parse;
         Call {
             request: self.request,
-            parse: Box::new(move |answer: &Answer<'_>| parse(answer).map(f)),
+            parse: Box::new(move |answer: &Answer<'_>, now| parse(answer, now).map(f)),
             #[cfg(feature = "tokio")]
             model: self.model,
         }
@@ -156,7 +168,7 @@ impl<T> Call<T> {
         let parse = self.parse;
         Call {
             request: self.request,
-            parse: Box::new(move |answer: &Answer<'_>| parse(answer).and_then(f)),
+            parse: Box::new(move |answer: &Answer<'_>, now| parse(answer, now).and_then(f)),
             #[cfg(feature = "tokio")]
             model: self.model,
         }
@@ -173,7 +185,7 @@ impl<T> Call<T> {
         if !self.request.expects(answer.status()) {
             return Err(Error::Api(self.request.error(answer, now)));
         }
-        (self.parse)(answer)
+        (self.parse)(answer, now)
     }
 
     /// Runs the parse step on `answer` without looking at its status: for a front-end
@@ -183,7 +195,7 @@ impl<T> Call<T> {
     ///
     /// [`Error::Decode`] for a body that is not the call's answer.
     pub fn parse(self, answer: &Answer<'_>) -> Result<T> {
-        (self.parse)(answer)
+        (self.parse)(answer, None)
     }
 
     /// The request and the parse step apart, for a front-end that needs to keep the
@@ -483,6 +495,25 @@ mod tests {
             call.parse(&answer(404, &h, br#"{"name":"B"}"#)).unwrap(),
             Info { name: "B".into() }
         );
+    }
+
+    #[test]
+    fn new_at_gives_the_step_the_time_of_finish() {
+        let h = Headers::new();
+        let at = jiff::Timestamp::from_second(1_800_000_000).unwrap();
+        let call = || Call::new_at(ApiRequest::get("/x"), |_: &Answer<'_>, now| Ok(now));
+        assert_eq!(
+            call().finish(&answer(200, &h, b""), Some(at)).unwrap(),
+            Some(at)
+        );
+        assert_eq!(call().finish(&answer(200, &h, b""), None).unwrap(), None);
+        // Through `map`, and without `finish`'s time.
+        let mapped = call().map(|now| now.map(|t| t.as_second()));
+        assert_eq!(
+            mapped.finish(&answer(200, &h, b""), Some(at)).unwrap(),
+            Some(1_800_000_000)
+        );
+        assert_eq!(call().parse(&answer(200, &h, b"")).unwrap(), None);
     }
 
     #[test]

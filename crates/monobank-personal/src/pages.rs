@@ -214,9 +214,13 @@ where
 ///    [`end_answer`](Self::end_answer).
 /// 3. Wait 60 s (the bank's limit) and go back to 1.
 ///
-/// An error from the bank ends the walk; the rows given before it are correct, so a new
-/// walk can go on from the time of the last row. `next_call` gives the same call until
-/// its answer is taken.
+/// The pager does not see errors: [`next_call`](Self::next_call) gives the same call
+/// until an answer to it is taken. When a call fails (the bank refuses it, or the
+/// connection breaks, also halfway through the rows), send it again after the wait,
+/// or stop: the rows given out so far are correct, so a new walk can go on from the
+/// time of the last row. Asking for the call again forgets the rows of the broken
+/// answer that went to [`row`](Self::row), so they are given out again when the
+/// answer comes again: drop the ones you have by id.
 ///
 /// ```
 /// use monobank_personal::{AccountId, Timestamp, calls::StatementPager};
@@ -249,7 +253,9 @@ impl StatementPager {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidRequest`] when the range ends before it starts.
+    /// [`Error::InvalidRequest`] when `to` is before `from`; when `to = None` and
+    /// `from` is after `now`; or when `from` is more than an hour after `now` (the end
+    /// of the walk is cut to that hour, so nothing would be left to read).
     pub fn new(
         account: &AccountId,
         from: Timestamp,
@@ -267,7 +273,9 @@ impl StatementPager {
     }
 
     /// The next call to send, or `None` when the range is read (or the walk ended with
-    /// an error). The same call until its answer is taken.
+    /// an error). The same call until its answer is taken; asking again forgets the
+    /// rows of an answer fed to [`row`](Self::row) without
+    /// [`end_answer`](Self::end_answer).
     pub fn next_call(&mut self) -> Option<Call<Vec<StatementItem>>> {
         let (from, to) = self.walk.next_call()?;
         Some(calls::statement_window(&self.account, from, to))
@@ -356,7 +364,11 @@ impl Walk {
             return None;
         }
         let (from, upto) = match self.pending {
-            Some(pending) => pending,
+            // Asked again: the answer to it broke off, and comes again whole.
+            Some(pending) => {
+                self.tally = Tally::default();
+                pending
+            }
             None => {
                 let Some(bounds) = self.next_bounds() else {
                     self.done = true;
@@ -983,6 +995,34 @@ mod tests {
         }
 
         #[test]
+        fn a_call_asked_again_forgets_the_rows_of_its_broken_answer() {
+            // 400 rows, four a second, from 100 to 199: one answer under a page.
+            let answer: Vec<StatementItem> = (0..400)
+                .map(|i| row(&format!("r{i}"), 199 - i / 4))
+                .collect();
+            let mut p = pager(100, Some(200), NOW).unwrap();
+            assert_eq!(bounds(&mut p), Some((100, 200)));
+            // The connection breaks after 300 rows.
+            let mut given: BTreeSet<String> = BTreeSet::new();
+            for r in &answer[..300] {
+                assert!(p.row(r));
+                given.insert(r.id.to_string());
+            }
+            // The same call again, and its whole answer.
+            assert_eq!(bounds(&mut p), Some((100, 200)));
+            let again = p.take(answer.clone()).unwrap();
+            // Every row of it comes again; the caller drops what it has by id.
+            assert_eq!(again.len(), 400);
+            let new: Vec<_> = again
+                .iter()
+                .filter(|r| given.insert(r.id.to_string()))
+                .collect();
+            assert_eq!(new.len(), 100);
+            // 400 rows are not a full page: the range is read, no further call.
+            assert_eq!(bounds(&mut p), None);
+        }
+
+        #[test]
         fn the_walk_starts_at_to_cut_to_an_hour_after_now() {
             let mut p = pager(NOW - 60 * DAY, Some(NOW + 40 * DAY), NOW).unwrap();
             assert_eq!(
@@ -1248,7 +1288,13 @@ mod tests {
                 run_machine(rows, from, to, oldest_first, shuffle_seed, false);
             prop_assert_eq!(ids_of(&whole), ids_of(&got));
             prop_assert_eq!(&whole_calls, &calls);
-            prop_assert_eq!(whole_error.is_some(), error.is_some());
+            // The same error: none, or an overflow at the same second.
+            let overflow_at = |e: &Option<Error>| match e {
+                None => Ok(None),
+                Some(Error::PageOverflow(o)) => Ok(Some(o.at())),
+                Some(other) => Err(other.to_string()),
+            };
+            prop_assert_eq!(overflow_at(&whole_error), overflow_at(&error));
             let (single, single_error, single_calls) =
                 run_machine(rows, from, to, oldest_first, shuffle_seed, true);
             let mut single_ids = ids_of(&single);
@@ -1257,7 +1303,7 @@ mod tests {
             got_ids.sort();
             prop_assert_eq!(single_ids, got_ids);
             prop_assert_eq!(&single_calls, &calls);
-            prop_assert_eq!(single_error.is_some(), error.is_some());
+            prop_assert_eq!(overflow_at(&single_error), overflow_at(&error));
             let in_range = |r: &&StatementItem| (from..=to).contains(&r.time.as_second());
             let mut per_second: BTreeMap<i64, usize> = BTreeMap::new();
             for r in rows.iter().filter(in_range) {

@@ -7,7 +7,7 @@ the merchant's statement, QR cash desks, saved cards with Apple Pay and Google P
 subscriptions, monopay keys and the signature of the monopay button's orders, split
 payments, terminals in a smartphone (T2P) and POS refunds; and around them: a webhook
 receiver that checks the bank's signature and filters redeliveries (with an axum router
-behind the `axum` feature), waiting for an invoice to settle, a basket checked against the
+behind the `axum` feature and an actix-web resource behind `actix-web`), waiting for an invoice to settle, a basket checked against the
 amount, reconciliation of the statement with your records, and what a failed subscription
 charge means.
 

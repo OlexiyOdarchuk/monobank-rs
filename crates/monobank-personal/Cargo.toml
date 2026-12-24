@@ -23,6 +23,8 @@ k256-0_14 = []
 # `Receiver::into_router`, `Receiver::relay_api_router` (axum's `tokio` feature, for the
 # client address in `ConnectInfo`) and `impl IntoResponse for WebhookError`.
 axum = ["dep:axum", "axum/tokio", "monobank-core/axum", "tokio/rt"]
+# `Receiver::into_actix_resource`, `Receiver::relay_api_actix_service`.
+actix-web = ["dep:actix-web", "monobank-core/actix-web", "tokio/rt"]
 
 [dependencies]
 monobank-core = { workspace = true, features = ["tokio"] }
@@ -46,6 +48,7 @@ http = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
 axum = { workspace = true, optional = true }
+actix-web = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The router in process (`ServiceExt::oneshot`), for the webhook tests on tokio's paused clock.
@@ -54,7 +57,8 @@ tower = { workspace = true }
 monobank-core = { workspace = true, features = ["__report-names"] }
 # An HTTP client for the tests of the webhook router and the relay.
 reqwest = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util", "net"] }
+# io-util: a raw chunked POST in tests/webhook.rs (reqwest has no streaming body here).
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util", "net", "io-util"] }
 wiremock = { workspace = true }
 proptest = { workspace = true }
 # A real server for the router's tests; `http2` for the HTTP/2 test of a space around

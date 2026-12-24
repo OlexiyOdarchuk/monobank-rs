@@ -561,6 +561,9 @@ impl Client {
     /// Every row of an account's statement, page after page from `query`'s page (or
     /// the first), as a stream: booked rows, then pending ones, of each page.
     ///
+    /// Calls `GET /v2/accounts/{accountId}/transactions`, with `Consent-ID`.
+    /// [Official docs](https://ob.mono.bank/#tag/Informaciya-pro-rahunki/paths/~1v2~1accounts~1{accountId}~1transactions/get).
+    ///
     /// Each page is one [`transactions`](Self::transactions) call, made when the
     /// stream needs it; dropping the stream stops. An error ends the stream after the
     /// rows before it. A page whose next cursor was already read (the bank looping)
@@ -568,6 +571,16 @@ impl Client {
     /// instead of looping. Each page gets its own `X-Request-ID`: one pinned with
     /// [`with_request_id`](Self::with_request_id) is not used here, as it would name
     /// several requests.
+    ///
+    /// # Errors
+    ///
+    /// An error is the stream's last item; the rows before it are correct.
+    ///
+    /// - [`Error::Decode`](crate::Error::Decode): the bank gave a next-page cursor that
+    ///   was already followed.
+    /// - The errors of [`transactions`](Self::transactions), from any of its calls.
+    ///
+    /// # Examples
     ///
     /// ```no_run
     /// use futures_util::TryStreamExt;

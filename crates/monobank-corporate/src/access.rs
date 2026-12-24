@@ -86,6 +86,11 @@ impl fmt::Debug for AccessRequest {
 impl AccessRequest {
     /// A request for all the permissions of the company
     /// ([`Settings::permission`](crate::Settings::permission)).
+    ///
+    /// If those include `j` ([`Permission::Jars`]), this asks for jars too, and the
+    /// spec says the bank answers 400 (`permission 'j' requires sendIds`) without
+    /// [`send_ids`](Self::send_ids). Without the client's `sendId`s, name the
+    /// [`permissions`](Self::permissions) you need, leaving `j` out.
     pub fn new() -> Self {
         Self::default()
     }

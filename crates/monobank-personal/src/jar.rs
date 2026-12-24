@@ -538,14 +538,16 @@ fn short_id_call(id: &ShortJarId) -> Result<Call<JarPage>> {
         .retry(RetryClass::Safe)
         // `IntervalLimiter::per_key` then paces each jar on its own.
         .limiter_key(id.as_str());
-    Ok(Call::new(request, |answer: &Answer<'_>| {
+    // `new_at`: the error comes with a 200, so `finish` does not read it, and a
+    // `Retry-After` date in it needs the time.
+    Ok(Call::new_at(request, |answer: &Answer<'_>, now| {
         if ErrorProbe::is_error(answer.body()) {
             return Err(ApiError::from_answer(
                 Method::POST,
                 SHORT_ID_ROUTE,
                 SHORT_ID_ROUTE,
                 answer,
-                None,
+                now,
             )
             .into());
         }

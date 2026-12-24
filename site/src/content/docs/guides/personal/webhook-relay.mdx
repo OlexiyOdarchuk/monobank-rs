@@ -138,7 +138,9 @@ API ретранслятора з ключем, який він видав. Пр
 
 `relay_api` вмикає HTTP API ретранслятора, протокол `relay/1`. Обслуговуйте його будь-яким
 HTTP-сервером через `relay().serve(method, path, &headers, &body, client_address)` або,
-з фічею `axum`, через `relay_api_router()`. Ставте його в корінь хоста: SDK monobank
+з фічею `axum`, через `relay_api_router()`, або, з фічею `actix-web`, через
+`relay_api_actix_service()` у `App::default_service` (адресу клієнта actix-web бере із
+з'єднання). Ставте його в корінь хоста: SDK monobank
 відкидають шлях базової адреси.
 
 | Запит | Хто | Відповідь |

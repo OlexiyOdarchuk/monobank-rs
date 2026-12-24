@@ -5,7 +5,7 @@ use std::time::Duration;
 use futures_util::Stream;
 use jiff::Timestamp;
 use monobank_core::{
-    ApiRequest, Call, Error, InvalidRequest, Result, Secret, TokenAuth, Transport,
+    ApiRequest, Call, Error, InvalidRequest, Result, RetryClass, Secret, TokenAuth, Transport,
     TransportBuilder, endpoints, ensure_secure_url,
 };
 use serde::Serialize;
@@ -319,14 +319,14 @@ endpoints! {
     ///
     /// # Examples
     ///
-    /// ```no_run
-    /// use monobank_personal::{AccountId, Client};
+    /// ```
+    /// use monobank_personal::calls;
     ///
-    /// # async fn run() -> monobank_personal::Result<()> {
-    /// let info = Client::new("token").client_info().await?;
-    /// if let Some(card) = info.account_by_iban("UA733220010000026201234567890") {
-    ///     println!("{}", card.balance());
-    /// }
+    /// # fn main() -> monobank_personal::Result<()> {
+    /// // The async client sends it: `let info = client.client_info().await?;`, then
+    /// // `info.account_by_iban("UA73...")` finds an account.
+    /// let call = calls::client_info()?;
+    /// assert_eq!(call.request().path_and_query()?, "/personal/client-info");
     /// # Ok(())
     /// # }
     /// ```
@@ -360,7 +360,12 @@ endpoints! {
     /// # Errors
     ///
     /// [`Error::InvalidRequest`] for an invalid token header, amount below 1 UAH,
-    /// other currency, invalid field lengths or malformed callback URL. The callback
+    /// other currency, invalid field lengths or malformed callback URL, or a receiver
+    /// in another format than the spec states (nothing is sent; the message never
+    /// quotes the value): an iban of `UA` and 27 digits, a code of 1 to 20 digits, a
+    /// card of 13 to 19 digits with a valid Luhn check digit, a phone `0XXXXXXXXX` or
+    /// `380XXXXXXXXX`. Only ASCII digits count, and the value is checked as given: no
+    /// spaces, dashes or `+`. The callback
     /// follows [`Self::set_webhook`] URL rules ([`Error::InsecureUrl`] for remote HTTP).
     /// [`Error::Api`] covers invalid fields, a duplicate external id within 24 hours,
     /// exceeded limits, another payment awaiting confirmation or push delivery
@@ -371,18 +376,20 @@ endpoints! {
     ///
     /// # Examples
     ///
-    /// ```no_run
-    /// use monobank_personal::{Client, Currency, Money, Secret};
+    /// ```
     /// use monobank_personal::payment::{ExternalId, Payee, PaymentRequest};
+    /// use monobank_personal::{Currency, Money, Secret, calls};
     ///
-    /// # async fn run(client: &Client, phone: Secret) -> monobank_personal::Result<()> {
+    /// # fn main() -> monobank_personal::Result<()> {
     /// let request = PaymentRequest::new(
     ///     ExternalId::new("order-2026-000123"),
-    ///     Payee::Phone { phone },
+    ///     Payee::Phone { phone: Secret::new("380501234567") },
     ///     Money::new(15_000, Currency::UAH),
     ///     "Оплата за послуги",
     /// ).callback_url("https://example.com/payment-callback");
-    /// let payment = client.create_payment(&request).await?;
+    /// // The async client sends it: `client.create_payment(&request).await?`.
+    /// let call = calls::create_payment(&request)?;
+    /// assert_eq!(call.request().path_and_query()?, "/personal/payment/create");
     /// # Ok(())
     /// # }
     /// ```
@@ -395,26 +402,34 @@ endpoints! {
     ///
     /// `POST /personal/payment/status`.
     /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Platezhi-kliyenta/paths/~1personal~1payment~1status/post).
-    /// No automatic replay once sent. No limiter key or documented rate.
+    /// Retried after a temporary failure: it only reads, although it is a `POST`. No
+    /// limiter key or documented rate.
     ///
     /// # Errors
     ///
     /// [`Error::Api`] for an invalid request or an unknown or another client's id
     /// (400), disabled payments or unknown client (403), unsupported method (405),
     /// throttling (429) or an internal error (500).
-    /// [`Error::InvalidRequest`] for an invalid token header.
+    /// [`Error::InvalidRequest`] for an empty `id` (nothing is sent) or an invalid token
+    /// header.
     /// [`Error::Transport`], [`Error::Decode`] or [`Error::ResponseTooLarge`] if the
     /// reply is unavailable, malformed or over the limit.
     ///
-    /// ```no_run
-    /// # async fn run(client: &monobank_personal::Client, id: &monobank_personal::payment::PaymentId) -> monobank_personal::Result<()> {
-    /// let payment = client.payment_status(id).await?;
+    /// ```
+    /// use monobank_personal::calls;
+    /// use monobank_personal::payment::PaymentId;
+    ///
+    /// # fn main() -> monobank_personal::Result<()> {
+    /// // The async client sends it: `client.payment_status(&id).await?`.
+    /// let call = calls::payment_status(&PaymentId::new("2026121500012345"))?;
+    /// assert_eq!(call.request().path_and_query()?, "/personal/payment/status");
     /// # Ok(())
     /// # }
     /// ```
     #[doc(alias = "/personal/payment/status")]
     pub fn payment_status(&self, id: &PaymentId) -> PaymentStatus {
-        payment_by_id("/personal/payment/status", id)?
+        // A read: asking twice changes nothing.
+        payment_by_id("/personal/payment/status", id, RetryClass::Safe)?
     }
 
     /// Cancels a payment awaiting confirmation. The push remains in the app but
@@ -429,18 +444,24 @@ endpoints! {
     /// [`Error::Api`] if the payment is unknown or no longer awaiting confirmation
     /// (400), payments are disabled or the client is unknown (403), the method is
     /// unsupported (405), or the bank reports throttling (429) or an internal error (500).
-    /// [`Error::InvalidRequest`] for an invalid token header. After [`Error::Transport`],
+    /// [`Error::InvalidRequest`] for an empty `id` (nothing is sent) or an invalid token
+    /// header. After [`Error::Transport`],
     /// [`Error::Decode`] or [`Error::ResponseTooLarge`], check [`Self::payment_status`].
     ///
-    /// ```no_run
-    /// # async fn run(client: &monobank_personal::Client, id: &monobank_personal::payment::PaymentId) -> monobank_personal::Result<()> {
-    /// let cancelled = client.cancel_payment(id).await?;
+    /// ```
+    /// use monobank_personal::calls;
+    /// use monobank_personal::payment::PaymentId;
+    ///
+    /// # fn main() -> monobank_personal::Result<()> {
+    /// // The async client sends it: `client.cancel_payment(&id).await?`.
+    /// let call = calls::cancel_payment(&PaymentId::new("2026121500012345"))?;
+    /// assert_eq!(call.request().path_and_query()?, "/personal/payment/cancel");
     /// # Ok(())
     /// # }
     /// ```
     #[doc(alias = "/personal/payment/cancel")]
     pub fn cancel_payment(&self, id: &PaymentId) -> PaymentStatus {
-        payment_by_id("/personal/payment/cancel", id)?
+        payment_by_id("/personal/payment/cancel", id, RetryClass::Never)?
     }
 
     /// Sets the URL where the bank sends an event for every new transaction of the
@@ -487,13 +508,16 @@ endpoints! {
     ///
     /// # Examples
     ///
-    /// ```no_run
-    /// # async fn run() -> monobank_personal::Result<()> {
-    /// let client = monobank_personal::Client::new("token");
+    /// ```
+    /// use monobank_personal::calls;
+    ///
+    /// # fn main() -> monobank_personal::Result<()> {
     /// // The secret segment from config: `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`.
     /// # let secret = "kV2x9Qm4Tz7Lp0Rs8Wn3Yb6Hc1Jd5Fg-";
     /// let url = format!("https://example.com/webhooks/monobank/personal/{secret}");
-    /// client.set_webhook(&url).await?;
+    /// // The async client sends it: `client.set_webhook(&url).await?`.
+    /// let call = calls::set_webhook(&url)?;
+    /// assert_eq!(call.request().path_and_query()?, "/personal/webhook");
     /// # Ok(())
     /// # }
     /// ```
@@ -534,9 +558,13 @@ endpoints! {
     ///
     /// # Examples
     ///
-    /// ```no_run
-    /// # async fn run(client: monobank_personal::Client) -> monobank_personal::Result<()> {
-    /// client.delete_webhook().await?;
+    /// ```
+    /// use monobank_personal::calls;
+    ///
+    /// # fn main() -> monobank_personal::Result<()> {
+    /// // The async client sends it: `client.delete_webhook().await?`.
+    /// let call = calls::delete_webhook()?;
+    /// assert_eq!(call.request().path_and_query()?, "/personal/webhook");
     /// # Ok(())
     /// # }
     /// ```
@@ -549,14 +577,19 @@ endpoints! {
 }
 
 /// The request of `payment/status` and `payment/cancel`: the same body on two routes.
-fn payment_by_id(route: &'static str, id: &PaymentId) -> Result<ApiRequest> {
+fn payment_by_id(route: &'static str, id: &PaymentId, retry: RetryClass) -> Result<ApiRequest> {
+    if id.as_str().is_empty() {
+        return Err(invalid("paymentId is empty"));
+    }
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Body<'a> {
         payment_id: &'a PaymentId,
     }
 
-    ApiRequest::post(route).json(&Body { payment_id: id })
+    Ok(ApiRequest::post(route)
+        .json(&Body { payment_id: id })?
+        .retry(retry))
 }
 
 /// `POST /personal/webhook`, with the relay protocol's optional `filter`. The answer's
@@ -596,6 +629,7 @@ fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
     if !(3..=420).contains(&payment.purpose.chars().count()) {
         return Err(invalid("purpose must have 3 to 420 characters"));
     }
+    crate::payee_check::check_payee(&payment.payee).map_err(invalid)?;
     let callback_url = payment.callback_url.as_ref().map(Secret::expose_secret);
     if let Some(url) = callback_url {
         if url.chars().count() > 2000 {

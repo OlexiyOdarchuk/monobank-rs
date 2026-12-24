@@ -19,8 +19,8 @@ use crate::redact::Initial;
 /// permissions the client gave, so balances, the client's id and the adult flag are
 /// optional. The ids, the jars and the statement rows are `monobank-personal`'s.
 ///
-/// `Debug` shows the first letter of the name and masks ids, IBANs and card numbers.
-/// `Serialize` writes the SDK's JSON form (the bank's names).
+/// `Debug` shows the first letter of the name, masks ids, IBANs and card numbers, and
+/// hides [`is_adult`](Self::is_adult). `Serialize` writes the SDK's JSON form (the bank's names).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -69,7 +69,8 @@ impl fmt::Debug for ClientInfo {
             .field("client_id", &self.client_id)
             .field("name", &Initial(&self.name))
             .field("permissions", &self.permissions)
-            .field("is_adult", &self.is_adult)
+            // Hidden as the personal `ClientInfo` hides it.
+            .field("is_adult", &crate::redact::Redacted)
             .field("accounts", &self.accounts)
             .field("jars", &self.jars)
             .field("managed_clients", &self.managed_clients)
@@ -163,8 +164,13 @@ impl fmt::Debug for Account {
 pub struct ManagedClient {
     /// The client's id (`clientId`).
     pub client_id: ClientId,
-    /// The client's taxpayer number (`tin`, РНОКПП).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The client's taxpayer number (`tin`, РНОКПП). The spec types it as a string;
+    /// a number is read too, as the personal API's spec example has one.
+    #[serde(
+        default,
+        deserialize_with = "tin_from_string_or_number",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub tin: Option<Tin>,
     /// The client's name (`name`).
     #[serde(default)]
@@ -183,6 +189,24 @@ impl fmt::Debug for ManagedClient {
             .field("accounts", &self.accounts)
             .finish()
     }
+}
+
+/// The same reading as `monobank-personal`'s for its `ManagedClient`.
+fn tin_from_string_or_number<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Tin>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Text(String),
+        Number(u64),
+    }
+    Ok(
+        Option::<Wire>::deserialize(deserializer)?.map(|wire| match wire {
+            Wire::Text(text) => Tin::new(text),
+            Wire::Number(number) => Tin::new(number.to_string()),
+        }),
+    )
 }
 
 /// An id that may come empty (`sendId` when topping up is not available).
@@ -244,6 +268,26 @@ mod tests {
         ] {
             assert!(!debug.contains(hidden), "{hidden}: {debug}");
         }
+    }
+
+    /// The spec types `tin` as a string; the personal API's same endpoint has been
+    /// seen with a number (its spec example), so both are read.
+    #[test]
+    fn tin_reads_a_string_or_a_number() {
+        let read = |json: &str| -> Option<Tin> {
+            serde_json::from_str::<ManagedClient>(json).unwrap().tin
+        };
+        assert_eq!(
+            read(r#"{"clientId":"c","tin":"0123456789"}"#),
+            Some(Tin::new("0123456789"))
+        );
+        assert_eq!(
+            read(r#"{"clientId":"c","tin":1234567890}"#),
+            Some(Tin::new("1234567890"))
+        );
+        assert_eq!(read(r#"{"clientId":"c","tin":null}"#), None);
+        assert_eq!(read(r#"{"clientId":"c"}"#), None);
+        assert!(serde_json::from_str::<ManagedClient>(r#"{"clientId":"c","tin":-1}"#).is_err());
     }
 
     /// The spec's `Account.type` enum (`v261113`) has eleven values; the four newest

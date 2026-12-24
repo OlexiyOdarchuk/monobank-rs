@@ -69,13 +69,13 @@ impl PosCancelRequest {
     }
 }
 
-/// What [`Client::pos_cancel`] returns: the refund was started, not done. The portal
-/// shows no example of this answer; an empty one reads as empty fields.
+/// What [`Client::pos_cancel`] returns: the refund was started, not done. An empty
+/// answer reads as empty fields.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PosCancelResult {
-    /// The status of starting it (`status`; the sample sends `ok`).
+    /// The status of starting it (`status`; the portal's example is `ok`).
     #[serde(default)]
     pub status: String,
     /// The refund's transaction (`tranId`). The docs do not say whether it is the
@@ -101,7 +101,8 @@ monobank_core::string_enum! {
 }
 
 /// A POS refund, from [`Client::pos_cancel_status`]. Every field is optional in the
-/// docs; the times stay text, as the docs give no sample of them.
+/// docs; the times are kept as the text the bank sends (the portal's examples are like
+/// `2026-10-01T10:30:00Z`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]

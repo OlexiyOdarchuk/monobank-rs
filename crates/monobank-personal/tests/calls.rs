@@ -20,8 +20,13 @@ const RATES_EXAMPLE: &str = r#"[{"currencyCodeA":840,"currencyCodeB":980,"date":
 const SYNC_EXAMPLE: &str = r#"{"serverKeyId":"2626ff34473bb66260b930af946fa9641a06bcd4","serverPubKey":"BNDZP+AGoRC+ER1plDSUCHOw2/aBNIocmD2gS/v34/b0iQ1HBo+oS3/f402e3OXA5uCxakSjuxGMP6X0XP9VIUk=","serverTimeMsec":1755509467397}"#;
 const JAR_EXAMPLE: &str = r#"{"amount":50,"goal":10000000,"ownerIcon":"https://ava-img.monobank.com.ua/test.jpg","title":"Підтримка розробника","ownerName":"Тарас Ш.","currency":980,"description":"На гарний настрій.","jarId":"5BZHrPrJwr","blago":false,"closed":false}"#;
 const PAGE_EXAMPLE: &str = r#"{"clientType":"jar","name":"Тепловізійний приціл","currency":"980","jarGoal":11000000,"jarAmount":8300328,"extJarId":"2S9ehWkVCcYY4SdcXQw3HDHzpsCUq81d","jarStatus":"CLOSED"}"#;
-const PAYMENT_EXAMPLE: &str =
-    r#"{"paymentId":"2026121500012345","status":"success","amount":15000,"ccy":980}"#;
+/// `ClientPaymentStatus` with the example of each field, as the spec gives them.
+const PAYMENT_EXAMPLE: &str = r#"{"paymentId":"2026121500012345","externalId":"order-2026-000123","status":"success","amount":15000,"ccy":980,"purpose":"Оплата за послуги","receiver":{"type":"card","masked":"444111******1111","maskedName":"Іван П."},"expiresAt":"2026-12-15T10:03:00Z","modified":"2026-12-15T10:00:21.123456Z"}"#;
+/// `ClientPaymentCreateResponse` with the example of each field, as the spec gives them.
+const CREATED_EXAMPLE: &str = r#"{"paymentId":"2026121500012345","status":"awaiting_confirmation","expiresAt":"2026-12-15T10:03:00Z","payer":{"maskedPan":"444111******1111","type":"personal"},"receiver":{"maskedName":"Іван П."}}"#;
+/// The spec's example card, 4441111111111111, fails the Luhn check the spec requires
+/// (#263); this one differs in the check digit only.
+const CARD: &str = "4441111111111112";
 
 /// A `200` answer with `body`, read by `call`.
 fn finish<T>(call: Call<T>, body: &str) -> monobank_personal::Result<T> {
@@ -54,6 +59,7 @@ fn client_info_is_a_get_without_a_body_or_a_key() {
     assert_eq!(*request.method(), Method::GET);
     assert_eq!(request.path_and_query().unwrap(), "/personal/client-info");
     assert!(request.body_bytes().is_none());
+    assert!(request.headers().is_empty());
     assert_eq!(request.limiter_key_str(), None);
     assert!(request.is_replay_safe());
     let info = finish(call, CLIENT_INFO_EXAMPLE).unwrap();
@@ -78,6 +84,7 @@ fn statement_with_to_sends_the_window_keyed_by_account() {
     assert_eq!(request.route(), "/personal/statement/{account}/{from}/{to}");
     assert_eq!(request.limiter_key_str(), Some("kKGVoZuHWzqVoZuH"));
     assert!(request.body_bytes().is_none());
+    assert!(request.headers().is_empty());
     let rows = finish(call, STATEMENT_EXAMPLE).unwrap();
     assert_eq!(rows[0].id.as_str(), "ZuHWzqkKGVo=");
     assert_eq!(rows[0].time, at(1_554_466_347));
@@ -164,7 +171,7 @@ fn create_payment_posts_the_order_and_is_not_retried() {
     let order = PaymentRequest::new(
         ExternalId::new("order-1"),
         Payee::Card {
-            card: Secret::new("4441111111111111"),
+            card: Secret::new(CARD),
         },
         Money::new(15000, Currency::UAH),
         "Оплата",
@@ -177,20 +184,17 @@ fn create_payment_posts_the_order_and_is_not_retried() {
     );
     assert_eq!(
         body_json(&call),
-        json!({"externalId":"order-1","receiver":{"type":"card","card":"4441111111111111"},
+        json!({"externalId":"order-1","receiver":{"type":"card","card":CARD},
                "amount":15000,"ccy":980,"purpose":"Оплата"})
     );
     assert!(matches!(call.request().retry_class(), RetryClass::Never));
-    let created = finish(
-        call,
-        r#"{"paymentId":"2026121500012345","status":"awaiting_confirmation"}"#,
-    )
-    .unwrap();
+    assert_eq!(content_type(&call).as_deref(), Some("application/json"));
+    let created = finish(call, CREATED_EXAMPLE).unwrap();
     assert_eq!(created.payment_id.as_str(), "2026121500012345");
     let too_small = PaymentRequest::new(
         ExternalId::new("order-1"),
         Payee::Card {
-            card: Secret::new("4441111111111111"),
+            card: Secret::new(CARD),
         },
         Money::new(99, Currency::UAH),
         "Оплата",
@@ -204,34 +208,60 @@ fn create_payment_posts_the_order_and_is_not_retried() {
 #[test]
 fn payment_status_and_cancel_post_the_id() {
     let id = PaymentId::new("2026121500012345");
-    for (call, route) in [
+    for (call, route, safe) in [
         (
             calls::payment_status(&id).unwrap(),
             "/personal/payment/status",
+            // A read, although a POST: retried after a temporary failure.
+            true,
         ),
         (
             calls::cancel_payment(&id).unwrap(),
             "/personal/payment/cancel",
+            false,
         ),
     ] {
         assert_eq!(*call.request().method(), Method::POST);
         assert_eq!(call.request().path_and_query().unwrap(), route);
         assert_eq!(body_json(&call), json!({"paymentId": "2026121500012345"}));
+        assert_eq!(content_type(&call).as_deref(), Some("application/json"));
+        assert_eq!(
+            matches!(call.request().retry_class(), RetryClass::Safe),
+            safe,
+            "{route}"
+        );
+        assert_eq!(
+            matches!(call.request().retry_class(), RetryClass::Never),
+            !safe,
+            "{route}"
+        );
         let payment = finish(call, PAYMENT_EXAMPLE).unwrap();
         assert_eq!(payment.payment_id, id);
     }
+    // An empty id is refused before anything is sent.
+    let empty = PaymentId::new("");
+    assert!(matches!(
+        calls::payment_status(&empty),
+        Err(Error::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        calls::cancel_payment(&empty),
+        Err(Error::InvalidRequest(_))
+    ));
 }
 
 #[test]
 fn rates_and_server_key_are_public_gets() {
     let call = calls::rates().unwrap();
     assert_eq!(*call.request().method(), Method::GET);
+    assert!(call.request().headers().is_empty());
     assert_eq!(call.request().path_and_query().unwrap(), "/bank/currency");
     let rates = finish(call, RATES_EXAMPLE).unwrap();
     assert_eq!(rates.as_slice()[0].currency_code_a, Currency::USD);
 
     let call = calls::server_key().unwrap();
     assert_eq!(*call.request().method(), Method::GET);
+    assert!(call.request().headers().is_empty());
     assert_eq!(call.request().path_and_query().unwrap(), "/bank/sync");
     let key = finish(call, SYNC_EXAMPLE).unwrap();
     assert_eq!(
@@ -244,6 +274,7 @@ fn rates_and_server_key_are_public_gets() {
 fn jars_by_long_and_short_id() {
     let call = calls::by_long_id(&LongJarId::new("2zQL6sqnKgTYi7e69271YYWKTXTfMK8g")).unwrap();
     assert_eq!(*call.request().method(), Method::GET);
+    assert!(call.request().headers().is_empty());
     assert_eq!(
         call.request().path_and_query().unwrap(),
         "/bank/jar/2zQL6sqnKgTYi7e69271YYWKTXTfMK8g"

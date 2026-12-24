@@ -86,7 +86,8 @@ pub struct MonopayKey {
     /// Your name for it (`keyName`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_name: Option<String>,
-    /// When it stops working (`expiresAt`), as text: the docs give no sample.
+    /// When it stops working (`expiresAt`), as the text the bank sends (the portal's
+    /// example is `2026-02-02T15:04:05+03:00`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
 }
