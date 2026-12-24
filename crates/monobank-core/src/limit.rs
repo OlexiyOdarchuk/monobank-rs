@@ -206,8 +206,8 @@ impl fmt::Debug for RateLimitContext<'_> {
 /// bounded without a background task. Cheap to share: clone a client, or wrap the
 /// limiter in an [`Arc`](std::sync::Arc) and give it to several clients so they share the limit.
 ///
-/// It paces the async client as a [`RateLimiter`](crate::RateLimiter) (`tokio`
-/// feature) and the blocking one as a [`BlockingRateLimiter`](crate::BlockingRateLimiter)
+/// It paces the async client as a `RateLimiter` (`tokio`
+/// feature) and the blocking one as a `BlockingRateLimiter`
 /// (`blocking` feature). Both take their slots from the same queue, so one limiter in an
 /// `Arc` paces an async and a blocking client together. With `std` alone nothing uses
 /// it.
