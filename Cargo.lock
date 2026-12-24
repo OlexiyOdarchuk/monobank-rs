@@ -2983,6 +2983,7 @@ dependencies = [
  "monobank-personal",
  "monobank-testkit",
  "monobank-types",
+ "reqwest",
  "serde_json",
  "tokio",
 ]

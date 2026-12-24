@@ -139,8 +139,8 @@ registrations (next section).
 server through `relay().serve(method, path, &headers, &body, client_address)`, or with
 the `axum` feature through `relay_api_router()`, or with the `actix-web` feature through
 `relay_api_actix_service()` in `App::default_service` (actix-web takes the client address
-from the connection). Serve it at the root of a host: monobank
-SDKs drop the path of a base URL.
+from the connection). Serve it at the root of a host:
+go-monobank-sdk up to v2.3.0 drops the path of a base URL.
 
 | Request | Who | Answer |
 |---|---|---|
@@ -205,10 +205,7 @@ All credentials come in `X-Token`, as with the bank:
   A value that cannot be a monobank token (longer than 128 bytes, or with a
   character outside `A-Z a-z 0-9 - _ . ~ + / =`) is refused without asking the bank.
   If the bank cannot answer, the answer is `503 BANK_UNAVAILABLE` with `Retry-After`,
-  never a refusal. If the bank's edge refuses a check with its page instead of an API
-  answer (it is blocking the relay's address), every check that would call the bank
-  answers `503` for up to 5 minutes: a token accepted in the last 10 minutes keeps
-  working from the kept answer, any other works again when the pause ends.
+  never a refusal.
 
 After 10 refused credentials in a minute from one address, the relay answers `429
 RATE_LIMITED` with `Retry-After`; a valid key still works from there. A `503
@@ -216,6 +213,11 @@ BANK_UNAVAILABLE` answer is not counted towards this limit. Behind a reverse
 proxy, list its address in `trusted_proxies`, or every client counts as the proxy.
 Errors have the bank's shape, `{"errCode","errText"}`; the full table is in the
 `webhook::relay` docs.
+
+When the bank's edge refuses a check with its own page instead of an API answer
+(it is blocking the relay's address), every check that would call the bank answers `503`
+for up to 5 minutes. A token accepted in the last 10 minutes keeps working from the kept
+answer; any other works again when the pause ends.
 
 ### Devices that pull their events
 
@@ -243,7 +245,49 @@ means nothing came within `wait` seconds; ask again with the cursor from
   that cuts a pull that waits 25. `axum::serve` has no such timeout unless you add one
   (a `tower_http` timeout layer, for example: set it above 26 s). Neither has
   actix-web's `HttpServer`: its `client_request_timeout` (5 s) covers only reading the
-  request's head.
+  request's head. [The SDK in a web app](/rust/en/solutions/web-frameworks/) serves the
+  API next to the webhook on both.
+
+#### The worker loop
+
+A program on a home server pulls with `reqwest`, checks each event with a `Receiver`
+(the bank's key, the signature, repeats) and stores the cursor only after the event is
+processed. The cursor rules and the step after each answer (`on_answer`: process the
+event, decide on a catch-up, catch up, then move the cursor) are plain functions with
+tests (`cargo test -p monobank --example relay_pull`). A gap or a `204` ahead is only a possible loss: it can also be
+events the key's scope no longer lets through, and the statement call tells.
+
+<Example example="monobank/relay_pull#cursor" />
+
+<Example example="monobank/relay_pull#worker" />
+
+A `204` acknowledges everything issued so far, so its cursor is stored too. A `4xx` from
+`handle` means the event will never pass (its signature is not the bank's): the worker
+skips it. A `5xx` (the bank's key could not be fetched) leaves the
+cursor as it was, so the same event comes again. `409` means another pull with the same
+key is waiting: one program per key. A `400` here is "the cursor is ahead of the relay":
+the relay no longer knows the stored cursor (one restored from an old backup, say), so
+the worker drops it, starts again from the relay's oldest event and catches up.
+
+#### Catching up after a loss
+
+When the cursor says events may be missing, one statement call per followed account
+covers the gap (`MONO_ACCOUNTS`: the ids from client-info). The rows go into the store
+under the same `(account, id)` key as the account's events, so the overlap counts once.
+The start is taken before the event that showed the gap is handled, a little before the
+newest event processed until then, and it is kept until the catch-up succeeds. The relay
+key cannot read a statement: the catch-up needs the account's token, so it runs only
+where the token may be kept.
+
+<Example example="monobank/relay_pull#catch_up" />
+
+The spec allows one statement call a minute per token (see
+[statements](/rust/en/guides/personal/statements/)): the example's client has a limiter,
+so with several accounts it waits its turn. One call returns at most 500 rows; past
+that, use `statement_stream`. If a call fails, the worker keeps the old cursor and the
+same start, and tries again a minute later. One call reaches back 31 days and 1 hour: if
+the catch-up keeps failing longer than that, it asks from as far back as one call
+reaches, and the events before that are lost.
 
 ## Personal data
 
