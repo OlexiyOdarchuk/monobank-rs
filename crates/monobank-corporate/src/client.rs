@@ -106,6 +106,8 @@ impl Client {
     ///
     /// # fn run(key: CorporateKey) -> monobank_corporate::Result<()> {
     /// let client = Client::builder(key)
+    ///     // Your application, before `monobank-rs/<version>` in the User-Agent.
+    ///     .user_agent("myshop/2.1")
     ///     .retry(RetryPolicy::default().max_attempts(2))
     ///     .build()?;
     /// # let _ = client;

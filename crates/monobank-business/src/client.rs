@@ -85,6 +85,8 @@ impl Client {
     ///
     /// # fn run() -> monobank_business::Result<()> {
     /// let client = Client::builder("token")
+    ///     // Your application, before `monobank-rs/<version>` in the User-Agent.
+    ///     .user_agent("myshop/2.1")
     ///     .rate_limiter(IntervalLimiter::new(Duration::from_millis(200)))
     ///     .build()?;
     /// # let _ = client;

@@ -122,6 +122,8 @@ impl Client {
     ///
     /// # fn run() -> monobank_installment::Result<()> {
     /// let client = Client::builder("COMFY", "sign_key")
+    ///     // Your application, before `monobank-rs/<version>` in the User-Agent.
+    ///     .user_agent("myshop/2.1")
     ///     .environment(Environment::Stage)
     ///     .build()?;
     /// # let _ = client;

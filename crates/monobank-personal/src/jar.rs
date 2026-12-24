@@ -439,6 +439,8 @@ impl JarClient {
     ///
     /// # fn run() -> monobank_personal::Result<()> {
     /// let client = JarClient::builder()
+    ///     // Your application, before `monobank-rs/<version>` in the User-Agent.
+    ///     .user_agent("myshop/2.1")
     ///     .base_url("http://127.0.0.1:9000")
     ///     .send_base_url("http://127.0.0.1:9001")
     ///     .build()?;

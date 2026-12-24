@@ -248,8 +248,20 @@ let client = monobank::personal::Client::builder(token)
     .base_url("http://127.0.0.1:9000")     // tests; plain http only for loopback
     .retry(RetryPolicy::default())
     .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
+    .user_agent("myshop/2.1")              // User-Agent: myshop/2.1 monobank-rs/<version>
     .build()?;
 ```
+
+Every request carries `User-Agent: monobank-rs/<version>`, so the bank can tell calls
+from this SDK. `user_agent(app)` (async and blocking builders, #361) puts the
+application's part before it, as go-monobank-sdk's `WithUserAgent` does; `build`
+refuses an empty part or one a header cannot carry with `Error::InvalidRequest`, without
+quoting it, and it is never logged. A `User-Agent` a single request sets still wins.
+There is no OS or compiler part (`(<os>; rustc ...)`): the bank needs the SDK's name and
+version, and the compiler's would need a build script (decided by recommendation,
+2026-12-24; go-monobank-sdk keeps its `(<os>; <go version>)`). Reports of undocumented
+behaviour keep the SDK's own `User-Agent`: they go to the SDK's maintainers, not to the
+bank.
 
 `Client::new` never fails, never panics and does no I/O (maintainer, 2026-12-16): the
 SDK's HTTP client is built on the first request, once, and shared by all clones; if that
