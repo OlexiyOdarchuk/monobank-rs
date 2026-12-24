@@ -15,14 +15,18 @@ tests miss. Each target checks a property, not only that nothing panics.
 - `fuzz/`: the package `monobank-fuzz`, `publish = false`, with an empty `[workspace]`
   table so it stays out of the workspace, and its own committed `Cargo.lock` (CI builds
   it with `--locked`). Dependencies: `libfuzzer-sys` 0.4 and `arbitrary` (derive); our
-  crates by path, without default features. Signing inside a target uses `hmac`, `sha2`,
-  `k256` and `p256`, already in the tree. The published crates get no new dependency.
+  crates by path, without default features. What the targets sign and build with
+  (`hmac`, `sha2`, `base64`, `serde`, `serde_json`, `http`, `jiff`) is already in the
+  tree. The published crates get no new dependency.
 - Internals a target needs (the relay's body readers, the corp-api receiver's check) are
   reachable only under `cfg(fuzzing)`, which cargo-fuzz sets: a `#[doc(hidden)]`
   `__fuzz` module in the crate, absent from every normal build. `fuzzing` is declared in
   the workspace's `check-cfg`.
-- Seeds: `fuzz/corpus/<target>/`, the spec examples the tests already use, plus a few
-  edge cases (empty, not JSON, not UTF-8). `_typos.toml` excludes `fuzz/corpus`.
+- Seeds: `fuzz/corpus/<target>/` for the targets that take a bare body: the JSON
+  examples the crates' tests already use, plus a few edge cases (empty, not JSON, not
+  UTF-8, a repeated key). The targets with structured input (`arbitrary`) have flags
+  that make the input valid on purpose (sign it, send the right pair, well-formed
+  headers) instead of seeds. `_typos.toml` excludes `fuzz/corpus`.
 
 ## Targets
 
@@ -35,9 +39,9 @@ tests miss. Each target checks a property, not only that nothing panics.
 | `installment_callback` | body, signature | `parse_callback` does not panic; `verify_callback` is `Ok` exactly for the HMAC the target computes itself |
 | `corporate_signature_callback` | body | `parse_callback` does not panic |
 | `business_token_request` | headers, body | `TokenEndpoint::issue` does not panic; it issues a token only for the right pair |
-| `business_verify` | headers, body | the corp-api receiver's check without I/O (`verify(headers, body, now)`), the body signed by the target with a known secret so the parse behind the MAC is reached; no panic; an unsigned or wrongly signed delivery is refused |
-| `relay_parsers` | text | `Filter::from_json`, the bodies of `POST`/`PATCH /relay/v1/keys`, and (once #315 is merged) the pull query and its cursor: no panic; an error that names a field from the input has it escaped (#288) |
-| `answers` | status, headers, body | `Call::parse(&Answer)` of a set of endpoints (personal client info, statement, rates; acquiring invoice status; installment order state; corp-api accounts): no panic; this covers monobank-core's error-body reader and the models' decoding |
+| `business_verify` | headers, body | the corp-api receiver's check without I/O (`verify(headers, body, now)`), the delivery signed by the target with a known secret so the parse behind the MAC is reached; no panic; a delivery is taken only with the active token and the right signature, and always when it has them, well-formed headers and a fresh time, whatever the body |
+| `relay_parsers` | body | `Filter::from_json`, the bodies of `POST`/`PATCH /relay/v1/keys` and of the three target requests, and (once #315 is merged) the pull query and its cursor: no panic; a refusal's text holds no character below U+0020, so a field name from the input is escaped. The filter's unknown-field error is skipped until #288 escapes it |
+| `answers` | status, headers, body | `Call::json(..).finish(&Answer, now)` for the models of a few endpoints (personal client info, statement, rates; acquiring invoice; installment order state; corp-api accounts): the status check, monobank-core's error-body reader and the models' decoding. No panic; an `ApiError` keeps at most 4 KiB of the body. The API crates expose no per-endpoint `Call` yet, so the target builds one per model |
 
 ## CI
 

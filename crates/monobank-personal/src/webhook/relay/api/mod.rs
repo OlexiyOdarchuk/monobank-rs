@@ -557,6 +557,32 @@ impl Refusal {
     }
 }
 
+/// The relay's request-body readers for the fuzz targets (`fuzz/`, plans/fuzz.md): for
+/// each reader (`POST`/`PATCH /relay/v1/keys`, then the target bodies of
+/// `POST /personal/webhook`, `POST /relay/v1/targets` and `PATCH /relay/v1/targets/<id>`),
+/// the text a refusal of `body` would carry, or `None` if the body is taken.
+#[cfg(fuzzing)]
+pub(crate) fn fuzz_read_bodies(body: &[u8]) -> [Option<String>; 4] {
+    fn text(error: BodyError) -> String {
+        match error {
+            BodyError::Request(text) => text.into_owned(),
+            BodyError::Filter(error) => error.to_string(),
+        }
+    }
+    [
+        read_key_fields(body).err().map(text),
+        body::read_target_fields(body, &["webHookUrl", "filter"])
+            .err()
+            .map(text),
+        body::read_target_fields(body, &["url", "filter"])
+            .err()
+            .map(text),
+        body::read_target_fields(body, &["filter", "paused"])
+            .err()
+            .map(text),
+    ]
+}
+
 impl From<BodyError> for Refusal {
     fn from(error: BodyError) -> Self {
         match error {

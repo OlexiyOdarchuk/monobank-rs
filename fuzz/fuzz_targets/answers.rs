@@ -1,0 +1,79 @@
+//! The bank's answers as the SDK reads them: `Call::finish` (the status check, then the
+//! error-body reader of monobank-core or the model's decoding) for the models of a few
+//! endpoints, on any status, headers and body. No panic; an error's `Display` does not
+//! panic and carries at most the 4 KiB of the body an `ApiError` keeps.
+
+#![no_main]
+
+use arbitrary::Arbitrary;
+use libfuzzer_sys::fuzz_target;
+use monobank_core::{Answer, ApiRequest, Call, Error, Headers, StatusCode};
+
+#[derive(Arbitrary, Debug)]
+struct Input<'a> {
+    model: u8,
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: &'a [u8],
+    /// Seconds since the epoch, for a `Retry-After` given as a date.
+    now: Option<i32>,
+}
+
+fn check<T: serde::de::DeserializeOwned + std::fmt::Debug + 'static>(
+    route: &'static str,
+    answer: &Answer<'_>,
+    now: Option<jiff::Timestamp>,
+) {
+    match Call::<T>::json(ApiRequest::get(route)).finish(answer, now) {
+        Ok(model) => {
+            let _ = format!("{model:?}");
+        }
+        Err(error) => {
+            let _ = error.to_string();
+            let _ = format!("{error:?}");
+            if let Error::Api(api) = &error {
+                assert!(
+                    api.body().len() <= 4096 + 3,
+                    "the body kept is {} bytes",
+                    api.body().len()
+                );
+                let _ = (api.description(), api.code(), api.retry_after());
+                let _ = (
+                    api.is_rate_limited(),
+                    api.is_edge_block(),
+                    api.is_vpn_blocked(),
+                );
+            }
+        }
+    }
+}
+
+fuzz_target!(|input: Input<'_>| {
+    let Ok(status) = StatusCode::from_u16(input.status) else {
+        return;
+    };
+    let mut headers = Headers::default();
+    for (name, value) in input.headers.into_iter().take(16) {
+        headers.append(name, value);
+    }
+    let answer = Answer::new(status, &headers, input.body);
+    let now = input
+        .now
+        .and_then(|seconds| jiff::Timestamp::from_second(i64::from(seconds)).ok());
+    match input.model % 6 {
+        0 => check::<monobank_personal::ClientInfo>("/personal/client-info", &answer, now),
+        1 => check::<Vec<monobank_personal::StatementItem>>(
+            "/personal/statement/{account}/{from}/{to}",
+            &answer,
+            now,
+        ),
+        2 => check::<Vec<monobank_personal::Rate>>("/bank/currency", &answer, now),
+        3 => check::<monobank_acquiring::invoice::Invoice>(
+            "/api/merchant/invoice/status",
+            &answer,
+            now,
+        ),
+        4 => check::<monobank_installment::OrderStateInfo>("/api/order/state", &answer, now),
+        _ => check::<Vec<monobank_business::Account>>("/v1/accounts", &answer, now),
+    }
+});

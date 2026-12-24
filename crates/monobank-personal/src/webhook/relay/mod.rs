@@ -317,6 +317,8 @@
 mod accounts;
 mod address;
 mod api;
+#[cfg(fuzzing)]
+pub(crate) use api::fuzz_read_bodies;
 mod deliver;
 mod filter;
 mod mailbox;

@@ -159,6 +159,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `percent-encoding` (testkit) | Decode the statement account as one path segment, including escaped slashes. Already in the tree through url. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
 | `hyper-util` 0.1.22 (core, dev, `client-proxy`) | The reference for the blocking client's proxy rules: a test compares `proxy_env` with hyper-util's `Matcher`, which reqwest uses. Already in the tree through reqwest. |
+| `libfuzzer-sys` 0.4, `arbitrary` 1 (`fuzz/` only) | The fuzz targets (see "Tests"). `fuzz/` is its own package and workspace, never published, so no crate of the SDK depends on them. |
 | `criterion` 0.8 (`monobank-personal`, dev, no default features) | The decoding benchmark of a 500-row statement page, a row and a webhook event (`cargo bench -p monobank-personal`). A dev-dependency only, so no user's build sees it; without its default features there are no plots and no rayon. Not run in CI: a shared runner's numbers say nothing. |
 | `zeroize` (core, with `rustls`; `monobank-laravel`, with `corporate` or `openbanking`) | Wipes the temporary certificate-plus-key buffer `tls::backend_identity` builds for reqwest (not `Secret`, and not reqwest's own copy); already in the tree through rustls. `monobank-laravel` wipes the buffer a key or certificate file is read into, before the key goes into its `Secret`. |
 | `rcgen`, `tokio-rustls` (openbanking, dev) | A test CA, server and client certificates made in the test, and a local TLS server that requires a client certificate: the mTLS identity is checked over real TLS with each backend, with no key committed. Both use aws-lc-rs, already in the tree through reqwest's rustls. |
@@ -1838,7 +1839,16 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   statement page, one row and a webhook event (`crates/monobank-personal/benches/decode.rs`).
   Run by hand, on a quiet machine, before and after a change to a model; never in CI, whose
   shared runners make the numbers meaningless. CI only compiles them (`clippy --all-targets`).
-- Fuzz targets for webhook parsing/verification (later issue).
+- Fuzz targets (`fuzz/`, cargo-fuzz, nightly; plan in `plans/fuzz.md`): webhook and callback
+  parsing and verification of every API, the corp-api token endpoint and receiver check, the
+  relay's filter and request bodies, and the bank's answers as `Call::finish` reads them. Each
+  target checks a property, not only "no panic" (a serde round trip, a report's size bound, no
+  forged signature taken, a signed delivery always taken, no line break in a refusal). The
+  internals a target needs are reached through hidden hooks that only `cfg(fuzzing)` builds
+  (`monobank_personal::__fuzz`, `Receiver::__fuzz_verify` of business). `.github/workflows/fuzz.yml`
+  runs each target 30 s on pull requests that touch `crates/` or `fuzz/`, and 5 min weekly; a
+  crash uploads its input. A crash is fixed in the crate with a regression unit test on that
+  input, and the input joins `fuzz/corpus/<target>/`.
 
 ## Documentation
 
