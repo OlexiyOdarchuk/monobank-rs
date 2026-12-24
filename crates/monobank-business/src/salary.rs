@@ -919,14 +919,15 @@ impl Client {
     /// `GET /ext/v1/salary-contacts/search?query=..&limit=..&offset=..`.
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/search-salary-contacts).
     ///
-    /// The query travels in the URL but never reaches errors or logs. Retried after a
-    /// temporary failure (it only reads).
+    /// The spec makes `query` optional: an empty `query` is left out of the URL (the
+    /// spec does not say what the bank then returns). The query travels in the URL but
+    /// never reaches errors or logs. Retried after a temporary failure (it only reads).
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `query` is shorter
-    ///   than 3 characters (`minLength` of the spec), or the page's limit is not 1 to
-    ///   500; nothing was sent.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `query` has 1 or 2
+    ///   characters, spaces included (`minLength: 3` of the spec), or the page's limit
+    ///   is not 1 to 500; nothing was sent.
     /// - As [`salary_contacts`](Self::salary_contacts).
     #[doc(alias = "/ext/v1/salary-contacts/search")]
     #[doc(alias = "search-salary-contacts")]
@@ -935,12 +936,15 @@ impl Client {
         query: &str,
         page: Page,
     ) -> Result<SalaryContactPage> {
-        if query.trim().chars().count() < 3 {
-            return Err(invalid("a contact search needs at least 3 characters"));
+        // `minLength` counts characters as they are: no trimming.
+        if (1..3).contains(&query.chars().count()) {
+            return Err(invalid(
+                "a contact search query has at least 3 characters, or is empty",
+            ));
         }
         page.check()?;
         let request = ApiRequest::get(CONTACTS_SEARCH)
-            .query("query", query)
+            .query_opt("query", (!query.is_empty()).then_some(query))
             .query("limit", page.limit.to_string())
             .query("offset", page.offset.to_string());
         self.send(request).await
