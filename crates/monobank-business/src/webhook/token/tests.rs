@@ -405,6 +405,52 @@ fn refusals_have_a_fixed_answer_and_reach_the_hook() {
     );
 }
 
+/// A server that reads the body itself refuses an over-limit or cut-off body before
+/// `issue` sees it. It reports the refusal through the endpoint: the hook gets it once,
+/// like `issue`'s own, and the answer is the endpoint's (413 and 408, go-monobank-sdk's
+/// texts).
+#[test]
+fn refusals_made_before_issue_reach_the_hook() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let endpoint = reporting(&seen);
+
+    let too_large = endpoint.refuse_too_large();
+    assert!(matches!(
+        too_large,
+        TokenError::TooLarge {
+            limit: MAX_TOKEN_REQUEST_BYTES
+        }
+    ));
+    assert_eq!(too_large.status(), 413);
+    assert_eq!(
+        too_large.body(),
+        b"{\"error\":\"request body too large\"}\n"
+    );
+
+    let incomplete = endpoint.refuse_incomplete_body();
+    assert!(matches!(incomplete, TokenError::IncompleteBody));
+    assert_eq!(incomplete.status(), 408);
+    assert_eq!(
+        incomplete.body(),
+        b"{\"error\":\"request body did not arrive whole\"}\n"
+    );
+
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [too_large.to_string(), incomplete.to_string()]
+    );
+}
+
+#[test]
+fn a_panicking_hook_changes_no_refusal_made_before_issue() {
+    let endpoint = TokenEndpoint::builder(pair(LOGIN, SECRET))
+        .on_rejected(|_| panic!("hook"))
+        .build()
+        .unwrap();
+    assert_eq!(endpoint.refuse_too_large().status(), 413);
+    assert_eq!(endpoint.refuse_incomplete_body().status(), 408);
+}
+
 /// A `Content-Type` other than `application/json`, or none, refuses nothing.
 #[test]
 fn an_unusual_content_type_refuses_nothing() {

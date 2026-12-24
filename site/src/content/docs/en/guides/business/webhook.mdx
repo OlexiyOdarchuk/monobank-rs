@@ -31,7 +31,9 @@ synchronised: a delivery with a token out of force is answered 401 and not sent
 again. To replace the token secret, add the new pair beside the old one
 (`TokenEndpoint::builder(..).add_credentials(new)`), save the new settings, and drop
 the old pair 12 minutes later or more. Without axum, pass the headers and the body
-(at most 64 KiB) to `TokenEndpoint::issue` and answer with what it returns.
+(at most 64 KiB) to `TokenEndpoint::issue` and answer with what it returns. A longer
+body, or one cut off, never reaches `issue`: answer with what `refuse_too_large` or
+`refuse_incomplete_body` returns, and `on_rejected` sees the refusal.
 
 On actix-web (the `actix-web` feature instead of `axum`), the same receiver gives
 `Receiver::into_actix_resource(path, handler)`: an `actix_web::Resource` that answers POST

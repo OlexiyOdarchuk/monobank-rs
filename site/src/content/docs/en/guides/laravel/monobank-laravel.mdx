@@ -260,6 +260,11 @@ had succeeded, so make each listener safe to repeat. A queued listener counts as
 job is on the queue: a failure later is handled by the queue's retries and `failed_jobs`, not
 by the bank.
 
+When a listener or the receiver (a deduper, say) panics, the Laravel log gets only that it
+panicked (`a listener of the webhook event panicked`, `the webhook receiver panicked`),
+never the panic's message: it is your code's free text and may hold data from the request.
+Rust's panic hook still prints the message to stderr, as for any panic.
+
 ### Repeats and the deduper
 
 For the personal API the bank waits 5 s for the answer, sends the event again after 60 s and

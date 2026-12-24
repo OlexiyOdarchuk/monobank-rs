@@ -193,7 +193,7 @@ its breaking release would be ours too. So the public API names only crates that
 | `http` 1 | `HeaderMap` and `StatusCode` in webhook receivers; with core's `std` feature, `From`/`PartialEq` between core's `Method`, `StatusCode`, `HeaderName`, `HeaderValue`, `Headers` and `http`'s. Errors, `ApiRequest` and `Call` use core's own types since #162, so the pure layer builds `no_std` | The common vocabulary of Rust HTTP; 1.x since 2023. |
 | `bytes` 1 | `Bytes` of the installment PDF documents and of the personal relay API's answers (`http::Response<Bytes>`) | 1.x; what HTTP bodies are made of. |
 | `serde` 1, `serde_json` 1 | `Serialize`/`Deserialize` of the models, `Value` in a few | 1.x; users interoperate with serde anyway. |
-| `jiff` 1 | `Timestamp`, `civil::Date` | 1.x; time in the API. |
+| `jiff` 1 | `Timestamp`, `civil::Date`, `civil::DateTime` (installment); each API crate re-exports the ones its API uses (#297) | 1.x; time in the API. |
 | `futures-core` 0.3 | `Stream` of the paginators | 0.x, but the ecosystem's stream trait, unchanged since 2019; there is no 1.x to use instead. |
 | `axum` 0.8 | `Router`, `IntoResponse`, only with the `axum` feature | Opt-in; the feature is what the user asks for. |
 | `actix-web` 4 | `Resource`, `Route`, `ResponseError`, only with the `actix-web` feature | Opt-in, as `axum`; 4.x since 2022. actix-web 4 is built on `http` 0.2, so `ResponseError::status_code` in the impl for `WebhookError` returns an `http` 0.2 `StatusCode`. rustdoc names that crate `http` like the 1.x one, so `scripts/public-deps.py`, which checks crate names, cannot tell them apart: the `http` 0.2 type is public only through actix-web's trait, with the feature on. |
@@ -327,7 +327,9 @@ Decided (maintainer, 2026-12-17; `plans/embedded-and-blocking.md`, section 2), b
   status: `Call::json` (an empty body is `null`), `Call::bytes`, `Call::new` for anything
   else, `map`/`and_then`. `call.finish(&Answer, now)` turns an unexpected status into
   `Error::Api` and runs the step; `now` reads a `Retry-After` given as a date (`None` on
-  a device without a clock: only seconds count).
+  a device without a clock: only seconds count). `Call::new_at` gives the step that
+  `now` too, for an API that answers some errors with an expected status
+  (send.monobank.ua's 200 with `errCode`).
 - `endpoints!` writes each endpoint once: `calls::x(args) -> Result<Call<T>>` and
   `Client::x(&self, args) -> Result<T>` (async), which runs the call through the
   client's own method (`impl Client via send;`). Each endpoint starts with its docs and a
@@ -1052,6 +1054,21 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   changed-price payments go to a person; the confirmation is one atomic step of the
   store, deduplicated by `statementItem.id`. Jars are for fundraising: goods and
   services go through acquiring.
+  The `calls` layer (#164, step 3 of `plans/embedded-and-blocking.md`): every endpoint
+  of `Client`, `PublicClient` and `JarClient` is written once in an `endpoints!` list
+  next to its client, which makes the async method and a pure `calls::x` returning a
+  `Call`; the three lists are gathered into one public `calls` module. Each client runs
+  calls through its own `send` (`JarClient` picks the host by the call's route).
+  `calls::statement` is written by hand, since it takes the clock as `now` (the async
+  method passes `Timestamp::now()`). `by_short_id` reads its answer with its own step,
+  as send.monobank.ua answers some errors with 200. The statement walk is a pure
+  machine, `calls::StatementPager` (`next_call`, then `take` for a whole answer or
+  `row` and `end_answer` for one row at a time, so a device never holds an answer);
+  `statement_stream` and corporate's are a small async loop around it that paces and
+  fetches, and the property test checks that the machine, fed either way, gives the
+  stream's rows and calls. Its seen ids are a `BTreeSet`. Not done yet (later pull
+  requests of #164): the `std`/`tokio`/`blocking` features and the `no_std` build, and
+  the blocking forms after #163.
   Personal API (`Client`, X-Token): the statement call's limiter key is the account
   id. The spec allows one statement call per 60 s; monobank's support said on
   2026-12-23 that it counts per token. A live check on 2026-12-24 (a token with 4
@@ -1351,10 +1368,19 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   mailbox).
 - **corporate**: key from PEM, SEC1 (`EC PRIVATE KEY`) or PKCS#8 (`PRIVATE KEY`),
   secp256k1 only (a P-256 key is refused, go-monobank-sdk loads it silently); its
-  `Debug` shows only the key id. `X-Key-Id` = hex(SHA-1(uncompressed public point));
-  `X-Sign` = base64(DER ECDSA(SHA-256(`X-Time` + `X-Request-Id` or `X-Permissions` +
-  path))), the path as sent, never the query; pinned with vectors signed and verified
-  by go-monobank-sdk. Signatures are deterministic (RFC 6979). Which form of the path
+  `Debug` shows only the key id. Key files, here and for the monopay key (#298): a
+  PKCS#8 of version 1 (v2) without the outer public key loads, as Python `ecdsa`
+  writes it and OpenSSL and go-monobank-sdk read it (the `pkcs8` crate refuses it; the
+  loader reads it as version 0, so every other check stays the crate's). Version 0
+  with an outer public key stays refused, as by OpenSSL (go-monobank-sdk loads it). A
+  stored public point in the hybrid form (0x06/0x07, `openssl ec -conv_form hybrid`)
+  is refused with its own error, `HybridPublicKey`, that says to export the key again;
+  go-monobank-sdk reads it. The form is deprecated, and reading it would be more
+  parsing for a value that only has to match the private key.
+  `X-Key-Id` = hex(SHA-1(uncompressed public point)); `X-Sign` =
+  base64(DER ECDSA(SHA-256(`X-Time` + `X-Request-Id` or `X-Permissions` + path))),
+  the path as sent, never the query; pinned with vectors signed and verified by
+  go-monobank-sdk. Signatures are deterministic (RFC 6979). Which form of the path
   the bank checks (as sent or decoded, as go-monobank-sdk signs) is not known, so path
   parameters keep every RFC 3986 `pchar` as it is (`monobank-core`'s
   `encode_segment`): the two forms differ only for ids with `/ ? # %`, a space,
@@ -1480,7 +1506,12 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   rotation; token secrets of at least 32 bytes; credentials compared as SHA-256
   digests over every pair and both fields; a repeated `client_id` or `client_secret`
   is 400. `issue(headers, body)` is the framework-free core; `into_router` (axum)
-  adds 405, 413 and 408.
+  adds 405, 413 and 408. A host that reads the body itself (the axum router, the
+  Laravel route, an actix-web resource, a user's handler) reports the 413 and 408 it
+  makes before `issue` runs with `refuse_too_large` and `refuse_incomplete_body`
+  (#322), so `on_rejected` and the log see every refusal; each returns the
+  `TokenError` to answer with (`TokenError::TooLarge` cannot be built outside the
+  crate, as its fields are `#[non_exhaustive]`).
   Payment amounts retain their decimal digits and `currencyCode` is kept as sent.
   `version` is not read (the spec says to ignore unknown fields of later compatible
   versions). A signed body the SDK cannot read (a field of another JSON type, a

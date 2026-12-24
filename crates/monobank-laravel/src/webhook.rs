@@ -129,6 +129,11 @@
 //! on a receiver of your own to see it. A listener's error is your app's own and is
 //! reported with its text.
 //!
+//! A listener or a receiver (its deduper, say) that panics is reported as `a listener of
+//! the webhook event panicked` or `the webhook receiver panicked`, never with the panic's
+//! message: tokio keeps the message in the task's error, and it is the app's free text,
+//! which may hold request data (#253). Rust's panic hook still prints it to stderr.
+//!
 //! A failing cache store also gets a warning of its own from the deduper: the operation
 //! (`claim`, `confirm` or `release`), the store's name and the class of the error, such
 //! as `std::io::error::Error (ConnectionRefused)`, never its text.
@@ -563,7 +568,8 @@ pub async fn personal(
             })
             .await
     })
-    .await;
+    .await
+    .map_err(|error| TaskEnded::of(error.is_panic()));
     answer(outcome)
 }
 
@@ -590,7 +596,8 @@ pub async fn acquiring(
             })
             .await
     })
-    .await;
+    .await
+    .map_err(|error| TaskEnded::of(error.is_panic()));
     answer(outcome)
 }
 
@@ -616,7 +623,8 @@ pub async fn installment(
             })
             .await
     })
-    .await;
+    .await
+    .map_err(|error| TaskEnded::of(error.is_panic()));
     answer(outcome)
 }
 
@@ -690,7 +698,8 @@ pub async fn business(
             })
             .await
     })
-    .await;
+    .await
+    .map_err(|error| TaskEnded::of(error.is_panic()));
     answer(outcome)
 }
 
@@ -710,7 +719,7 @@ async fn dispatch<E: Send + Sync + 'static>(event: E) -> Result<(), ListenerFail
     match laravel::task::spawn(laravel::event::dispatch(event)).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(error)) => Err(ListenerFailed::Error(error)),
-        Err(panic) => Err(ListenerFailed::Panic(Box::new(panic))),
+        Err(error) => Err(ListenerFailed::Ended(TaskEnded::of(error.is_panic()))),
     }
 }
 
@@ -724,8 +733,8 @@ async fn dispatch<E: Send + Sync + 'static>(event: E) -> Result<(), ListenerFail
     )),
     expect(dead_code, reason = "used only by the webhook handlers")
 )]
-fn answer<P: std::error::Error + Send + Sync + 'static>(
-    outcome: Result<Result<(), monobank::webhook::WebhookError>, P>,
+fn answer(
+    outcome: Result<Result<(), monobank::webhook::WebhookError>, TaskEnded>,
 ) -> laravel::Result<StatusCode> {
     match outcome {
         Ok(Ok(())) => Ok(StatusCode::OK),
@@ -737,9 +746,9 @@ fn answer<P: std::error::Error + Send + Sync + 'static>(
             Err(laravel::abort_with(error.status(), client_text(&error)))
         }
         Ok(Err(error)) => Err(laravel::Error::new(error.status(), without_source(error))),
-        Err(panic) => Err(laravel::Error::new(
+        Err(ended) => Err(laravel::Error::new(
             StatusCode::INTERNAL_SERVER_ERROR,
-            panic,
+            ReceiverFailed(ended),
         )),
     }
 }
@@ -799,26 +808,61 @@ fn client_text(error: &monobank::webhook::WebhookError) -> &'static str {
 #[derive(Debug)]
 enum ListenerFailed {
     Error(laravel::Error),
-    Panic(Box<dyn std::error::Error + Send + Sync>),
+    Ended(TaskEnded),
 }
 
 impl std::fmt::Display for ListenerFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Error(error) => write!(f, "a listener of the webhook event failed: {error}"),
-            Self::Panic(_) => f.write_str("a listener of the webhook event panicked"),
+            Self::Ended(ended) => write!(f, "a listener of the webhook event {ended}"),
         }
     }
 }
 
-impl std::error::Error for ListenerFailed {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Error(_) => None,
-            Self::Panic(panic) => Some(&**panic),
+impl std::error::Error for ListenerFailed {}
+
+/// How a task of listeners or of a receiver ended without finishing: the class only.
+/// tokio's `JoinError` of a panic carries the panic's message, free text from the app's
+/// code that may hold request data, and Laravel logs an error's whole cause chain, so
+/// the error is dropped here and only the class goes on (#253).
+#[derive(Debug, Clone, Copy)]
+enum TaskEnded {
+    Panicked,
+    Cancelled,
+}
+
+impl TaskEnded {
+    fn of(panicked: bool) -> Self {
+        if panicked {
+            Self::Panicked
+        } else {
+            Self::Cancelled
         }
     }
 }
+
+impl std::fmt::Display for TaskEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Panicked => "panicked",
+            Self::Cancelled => "was cancelled",
+        })
+    }
+}
+
+/// A receiver's task that panicked (in a deduper, say) or was cancelled, as Laravel
+/// reports it: a fixed text and no source.
+#[derive(Debug)]
+struct ReceiverFailed(TaskEnded);
+
+impl std::fmt::Display for ReceiverFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the webhook receiver {}", self.0)
+    }
+}
+
+impl std::error::Error for ReceiverFailed {}
 
 #[cfg(all(test, any(feature = "personal", feature = "acquiring")))]
 mod tests {
