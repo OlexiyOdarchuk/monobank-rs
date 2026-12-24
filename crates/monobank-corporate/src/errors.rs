@@ -149,21 +149,24 @@ impl KeyRefused {
 
 #[cfg(test)]
 mod tests {
-    use http::header::HeaderMap;
-    use monobank_core::ApiError;
-    use monobank_core::Method;
+    use monobank_core::{Answer, ApiError, Headers, Method};
 
     use super::*;
 
     fn error(status: u16, description: &str) -> Error {
         let body = serde_json::json!({ "errorDescription": description }).to_string();
-        ApiError::from_response(
+        let headers = Headers::new();
+        let answer = Answer::new(
+            StatusCode::from_u16(status).unwrap(),
+            &headers,
+            body.as_bytes(),
+        );
+        ApiError::from_answer(
             Method::GET,
             "/personal/client-info",
             "/personal/client-info",
-            StatusCode::from_u16(status).unwrap(),
-            &HeaderMap::new(),
-            body.as_bytes(),
+            &answer,
+            None,
         )
         .into()
     }

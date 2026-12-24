@@ -29,7 +29,7 @@
 //! [`Client::signature_status`](crate::Client::signature_status) before acting on it,
 //! and check the signers' signatures themselves if they matter.
 
-use std::fmt;
+use core::fmt;
 
 use jiff::Timestamp;
 use monobank_core::Result;
@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::access::lenient_time;
 use crate::check::{self, invalid};
+use crate::prelude::*;
 use crate::redact::{Initial, Redacted, UrlOrigin, redact_opt};
 
 monobank_core::id_type! {
@@ -468,7 +469,7 @@ impl SignatureCallback {
 ///
 /// [`InvalidBody`] (answer 400) if the body is not that JSON; it never quotes the
 /// body.
-pub fn parse_callback(body: &[u8]) -> std::result::Result<SignatureCallback, InvalidBody> {
+pub fn parse_callback(body: &[u8]) -> core::result::Result<SignatureCallback, InvalidBody> {
     let status = serde_json::from_slice(body).map_err(InvalidBody::json)?;
     Ok(SignatureCallback { status })
 }

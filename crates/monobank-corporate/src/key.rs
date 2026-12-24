@@ -1,8 +1,10 @@
 //! The company's secp256k1 key: loading it, its id, its public half.
 
-use std::fmt;
+use core::fmt;
+#[cfg(feature = "std")]
 use std::path::Path;
 
+use crate::prelude::*;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use k256::ecdsa::signature::Signer as _;
@@ -113,6 +115,7 @@ impl CorporateKey {
     ///
     /// [`KeyError::Io`] if the file cannot be read; otherwise as
     /// [`from_pem`](Self::from_pem).
+    #[cfg(feature = "std")]
     pub fn from_pem_file(path: impl AsRef<Path>) -> Result<Self, KeyError> {
         let text = Zeroizing::new(std::fs::read_to_string(path).map_err(KeyError::Io)?);
         Self::from_pem(&text)
@@ -167,7 +170,7 @@ impl CorporateKey {
         // RFC 7468: lines of 64 characters. Base64 is ASCII, so the byte chunks are
         // whole characters.
         for line in encoded.as_bytes().chunks(64) {
-            pem.push_str(std::str::from_utf8(line).unwrap_or_default());
+            pem.push_str(core::str::from_utf8(line).unwrap_or_default());
             pem.push('\n');
         }
         pem.push_str("-----END PUBLIC KEY-----\n");
@@ -392,6 +395,7 @@ pub enum KeyError {
     )]
     HybridPublicKey,
     /// The key file could not be read.
+    #[cfg(feature = "std")]
     #[error("the key file could not be read")]
     Io(#[source] std::io::Error),
 }

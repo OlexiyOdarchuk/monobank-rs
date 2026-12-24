@@ -216,7 +216,7 @@ pub mod __fuzz {
 /// What `monobank-corporate` shares with this crate; not part of the API.
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::pages::{check_window, statement_rows};
+    pub use crate::pages::{Walk as StatementWalk, check_window, statement_rows};
 }
 
 #[cfg(test)]

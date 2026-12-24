@@ -1,6 +1,6 @@
 //! The company: its registration, settings, name and details.
 
-use std::fmt;
+use core::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -11,6 +11,7 @@ use crate::access::RequestId;
 use crate::check::{self, invalid};
 use crate::key::KeyId;
 use crate::permission::Permissions;
+use crate::prelude::*;
 use crate::redact::{Initial, Len, Redacted, UrlOrigin, redact_opt};
 
 /// The most a registration logo may have: 200 KB (the spec).
@@ -201,7 +202,7 @@ pub struct RegistrationState {
 
 fn empty_key_id<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<KeyId>, D::Error> {
+) -> core::result::Result<Option<KeyId>, D::Error> {
     Ok(Option::<String>::deserialize(deserializer)?
         .filter(|id| !id.is_empty())
         .map(KeyId::new))
@@ -613,7 +614,7 @@ pub struct GrantRevoked {
 /// A string that may come empty or `null` (`webhook`).
 fn empty_as_none<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<String>, D::Error> {
+) -> core::result::Result<Option<String>, D::Error> {
     Ok(Option::<String>::deserialize(deserializer)?.filter(|text| !text.is_empty()))
 }
 

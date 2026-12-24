@@ -11,38 +11,61 @@ categories.workspace = true
 readme = "README.md"
 
 [features]
-autoreport = ["monobank-core/autoreport"]
-default = ["rustls"]
+default = ["std", "tokio", "rustls"]
+# The standard library. Without it the crate is `no_std` + `alloc`: the models, the key,
+# request signing at a time the caller gives, the pure calls (`calls`) and the statement
+# walk (`calls::StatementPager`), for devices. (The device build also needs
+# `monobank-personal` without `std`, which is not split yet.)
+std = [
+    "monobank-core/std",
+    "monobank-types/std",
+    "serde/std",
+    "serde_json/std",
+    "jiff/std",
+    "thiserror/std",
+    "k256/std",
+    "sec1/std",
+    "base64/std",
+    "dep:url",
+]
+# The async client on tokio and reqwest (`Client`), its statement stream and the webhook
+# `Receiver` (personal's).
+tokio = ["std", "monobank-core/tokio", "dep:futures-util"]
+# The blocking client on ureq (`blocking::Client`).
+blocking = ["std", "monobank-core/blocking"]
+autoreport = ["tokio", "monobank-core/autoreport"]
 rustls = ["monobank-core/rustls", "monobank-personal/rustls"]
 native-tls = ["monobank-core/native-tls", "monobank-personal/native-tls"]
 # `configure_reqwest_0_13` on the client builders: adjust the reqwest 0.13 client.
-reqwest-0_13 = ["monobank-core/reqwest-0_13", "monobank-personal/reqwest-0_13"]
+reqwest-0_13 = ["tokio", "monobank-core/reqwest-0_13", "monobank-personal/reqwest-0_13"]
 # `PublicKey` (monobank-personal's) converts to and from `k256::PublicKey` (k256 0.14).
 k256-0_14 = ["monobank-personal/k256-0_14"]
 # `webhook::Receiver::into_router` (from monobank-personal) and
 # `impl IntoResponse for WebhookError`.
-axum = ["monobank-core/axum", "monobank-personal/axum"]
+axum = ["tokio", "monobank-core/axum", "monobank-personal/axum"]
 # `Receiver::into_actix_resource` (personal's receiver) and `impl ResponseError for
 # WebhookError`.
-actix-web = ["monobank-core/actix-web", "monobank-personal/actix-web"]
+actix-web = ["tokio", "monobank-core/actix-web", "monobank-personal/actix-web"]
 
 [dependencies]
-monobank-core = { workspace = true, features = ["tokio"] }
-monobank-types = { workspace = true, features = ["serde", "std"] }
-# The account, jar and statement models, the statement pager and the webhook receiver:
+monobank-core = { workspace = true }
+monobank-types = { workspace = true, features = ["serde"] }
+# The account, jar and statement models, the statement walk and the webhook receiver:
 # the same endpoints with another authorization (ARCHITECTURE.md, "Crates").
 monobank-personal = { workspace = true }
-serde = { workspace = true, features = ["std"] }
-serde_json = { workspace = true, features = ["std"] }
-jiff = { workspace = true, features = ["std", "serde"] }
-http = { workspace = true }
-url = { workspace = true }
+serde = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true, features = ["alloc"] }
+jiff = { workspace = true, features = ["alloc", "serde"] }
+# URL checks of the callback, webhook and document links, and their origin in `Debug`.
+# Only with `std`: url does not build for a chip without atomic read-modify-write
+# (riscv32imc); without it a smaller check of the same rules runs (`check.rs`).
+url = { workspace = true, optional = true }
 base64 = { workspace = true }
 k256 = { workspace = true }
 sec1 = { workspace = true }
 sha1 = { workspace = true }
-futures-util = { workspace = true }
-thiserror = { workspace = true, features = ["std"] }
+futures-util = { workspace = true, optional = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 # The report vocabulary check of the models (`src/report_names_tests.rs`).

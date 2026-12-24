@@ -1,7 +1,8 @@
 //! `Debug` output without personal data.
 
-use std::fmt;
+use core::fmt;
 
+#[cfg(feature = "std")]
 use url::Url;
 
 /// Stands in for a value with personal data (a phone, an e-mail, a signature).
@@ -30,6 +31,20 @@ impl fmt::Debug for Initial<'_> {
 /// `monobank://***`.
 pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 
+// Without `std` there is no URL parser here (`url` does not build for every chip), so
+// the whole URL is hidden.
+#[cfg(not(feature = "std"))]
+impl fmt::Debug for UrlOrigin<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            f.write_str("\"\"")
+        } else {
+            f.write_str("***")
+        }
+    }
+}
+
+#[cfg(feature = "std")]
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match Url::parse(self.0) {
@@ -50,6 +65,7 @@ impl fmt::Debug for UrlOrigin<'_> {
     }
 }
 
+#[cfg(feature = "std")]
 /// Whether `text` is `scheme://...`: the parser lowercases the scheme, and ASCII case
 /// does not change its length.
 fn has_authority(text: &str, scheme: &str) -> bool {

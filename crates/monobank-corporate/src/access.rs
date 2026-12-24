@@ -1,6 +1,6 @@
 //! Asking a client for access, and what the bank says about it.
 
-use std::fmt;
+use core::fmt;
 
 use jiff::Timestamp;
 use monobank_core::Result;
@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::check::{self, invalid};
 use crate::permission::{Permission, Permissions};
+use crate::prelude::*;
 use crate::redact::UrlOrigin;
 
 monobank_core::id_type! {
@@ -269,7 +270,7 @@ monobank_core::string_enum! {
 /// does not fail the whole answer.
 pub(crate) fn lenient_time<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<Timestamp>, D::Error> {
+) -> core::result::Result<Option<Timestamp>, D::Error> {
     Ok(Option::<String>::deserialize(deserializer)?.and_then(|text| text.parse().ok()))
 }
 
