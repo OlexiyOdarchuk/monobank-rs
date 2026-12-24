@@ -1,0 +1,407 @@
+//! The corp-api token endpoint the package serves (#248): the bank's token request through
+//! the Laravel route gets a token, and the same app's business webhook route accepts it.
+//! Requests carry `sec-fetch-site: cross-site`, as the bank's would.
+
+#![cfg(feature = "business")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "helpers outside #[test] functions: clippy.toml allows them only inside"
+)]
+
+mod support;
+
+use std::fmt::Write as _;
+use std::future::ready;
+use std::sync::{Arc, Mutex};
+
+use hmac::{Hmac, KeyInit as _, Mac as _};
+use laravel::container::Container;
+use laravel::event::Event;
+use laravel::foundation::ApplicationBuilder;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use monobank::Secret;
+use monobank::business::webhook::{TokenCredentials, TokenEndpoint};
+use monobank_laravel::webhook::{BUSINESS_PATH, BUSINESS_TOKEN_PATH};
+use monobank_laravel::{BusinessWebhook, MonobankServiceProvider};
+use sha2::Sha256;
+use support::{Capture, VARIABLES, boot_error};
+
+const SIGNING_SECRET: &str = "synthetic signing secret";
+const SIGNING_VARIABLE: &str = "MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET";
+const LOGIN_VARIABLE: &str = "MONOBANK_BUSINESS_WEBHOOK_LOGIN";
+const SECRET_VARIABLE: &str = "MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET";
+const LOGIN: &str = "synthetic-shop-webhooks";
+/// 44 characters, as `openssl rand -base64 32` gives.
+const TOKEN_SECRET: &str = "c3ludGhldGljIHRva2VuIHNlY3JldCBvZiAzMiBieXQ=";
+const OLD_LOGIN: &str = "synthetic-old-shop-webhooks";
+const OLD_TOKEN_SECRET: &str = "b2xkIHN5bnRoZXRpYyB0b2tlbiBzZWNyZXQgb2YgMzI=";
+const EVENT_ID: &str = "8e2dfb3c-b479-4623-a239-b0cc1b850d41";
+const DELIVERY_ID: &str = "c886ec90-a348-42ad-8340-f8fa25807ec9";
+const BODY: &str = r#"{"version":1,"payment":{"id":"pay","time":1789043696,"amount":10.00,"currencyCode":"UAH","reverse":false,"status":"DONE"}}"#;
+
+/// An app with the provider and every `MONOBANK_*` variable unset.
+fn bare() -> ApplicationBuilder {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs(VARIABLES.map(|name| (name, "null")))
+        .with_providers(|providers| {
+            providers.add(MonobankServiceProvider);
+        })
+}
+
+fn with_credentials(builder: ApplicationBuilder) -> ApplicationBuilder {
+    builder
+        .with_env(LOGIN_VARIABLE, LOGIN)
+        .with_env(SECRET_VARIABLE, TOKEN_SECRET)
+}
+
+fn with_routes(builder: ApplicationBuilder) -> ApplicationBuilder {
+    builder.with_routing(|routing, _| {
+        routing.routes(monobank_laravel::webhook::business_routes);
+        routing.routes(monobank_laravel::webhook::business_token_routes);
+    })
+}
+
+fn with_listener(builder: ApplicationBuilder, runs: &Arc<Mutex<usize>>) -> ApplicationBuilder {
+    let runs = Arc::clone(runs);
+    builder.with_events(move |events, _| {
+        let runs = Arc::clone(&runs);
+        events.listen(move |_: Event<BusinessWebhook>| {
+            *runs.lock().unwrap() += 1;
+            ready(Ok::<_, laravel::Error>(()))
+        });
+    })
+}
+
+/// The signing secret, the token credentials, both routes and a listener.
+fn configured(runs: &Arc<Mutex<usize>>) -> ApplicationBuilder {
+    let builder = with_credentials(bare().with_env(SIGNING_VARIABLE, SIGNING_SECRET));
+    with_listener(with_routes(builder), runs)
+}
+
+/// The bank's token request: `login` as `client_id`, `token_secret` as `client_secret`.
+async fn ask_token(app: &Application, login: &str, secret: &str) -> TestResponse {
+    let body = serde_json::json!({ "client_id": login, "client_secret": secret }).to_string();
+    app.post(BUSINESS_TOKEN_PATH)
+        .header("sec-fetch-site", "cross-site")
+        .header("content-type", "application/json")
+        .body(body)
+        .await
+}
+
+fn token_of(response: &TestResponse) -> String {
+    response.json()["access_token"]
+        .as_str()
+        .expect("an access_token")
+        .to_owned()
+}
+
+/// A delivery signed as the protocol says, with `token` as its Bearer token.
+async fn deliver(app: &Application, token: &str) -> TestResponse {
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let kind = "payment.incoming";
+    let mut mac = Hmac::<Sha256>::new_from_slice(SIGNING_SECRET.as_bytes()).unwrap();
+    mac.update(format!("{time}.{EVENT_ID}.{DELIVERY_ID}.{kind}.").as_bytes());
+    mac.update(BODY.as_bytes());
+    let signature = mac
+        .finalize()
+        .into_bytes()
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            write!(hex, "{byte:02x}").unwrap();
+            hex
+        });
+    app.post(BUSINESS_PATH)
+        .header("sec-fetch-site", "cross-site")
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .header("x-bank-event-id", EVENT_ID)
+        .header("x-bank-delivery-id", DELIVERY_ID)
+        .header("x-bank-event-type", kind)
+        .header("x-bank-timestamp", time.to_string())
+        .header("x-bank-signature-version", "1")
+        .header("x-bank-signature", signature)
+        .body(BODY.to_owned())
+        .await
+}
+
+#[laravel::test]
+async fn the_banks_token_is_accepted_by_the_webhook_route() {
+    let runs = Arc::default();
+    let app = configured(&runs).create();
+    app.boot().await.unwrap();
+
+    let response = ask_token(&app, LOGIN, TOKEN_SECRET).await;
+    response
+        .assert_status(200)
+        .assert_header("cache-control", "no-store")
+        .assert_header("content-type", "application/json");
+    assert_eq!(response.json()["expires_in"], 600);
+    let token = token_of(&response);
+
+    deliver(&app, &token).await.assert_status(200);
+    assert_eq!(*runs.lock().unwrap(), 1);
+}
+
+#[laravel::test]
+async fn unknown_credentials_get_401_and_no_token() {
+    let runs = Arc::default();
+    let app = configured(&runs).create();
+    app.boot().await.unwrap();
+
+    let response = ask_token(&app, LOGIN, OLD_TOKEN_SECRET).await;
+    response.assert_status(401);
+    assert_eq!(
+        response.json(),
+        serde_json::json!({ "error": "unknown client credentials" })
+    );
+    assert!(!response.text().contains(LOGIN), "{}", response.text());
+
+    deliver(&app, "made-up-token").await.assert_status(401);
+    assert_eq!(*runs.lock().unwrap(), 0);
+}
+
+#[laravel::test]
+async fn a_body_that_is_not_a_token_request_is_400() {
+    let runs = Arc::default();
+    let app = configured(&runs).create();
+    app.boot().await.unwrap();
+
+    let response = app
+        .post(BUSINESS_TOKEN_PATH)
+        .header("sec-fetch-site", "cross-site")
+        .header("content-type", "application/json")
+        .body("[]".to_owned())
+        .await;
+    response.assert_status(400);
+    assert_eq!(
+        response.json(),
+        serde_json::json!({ "error": "malformed token request" })
+    );
+}
+
+#[laravel::test]
+async fn a_body_over_64_kib_is_413() {
+    let runs = Arc::default();
+    let app = configured(&runs).create();
+    app.boot().await.unwrap();
+
+    let body = format!(r#"{{"client_id":"{}"}}"#, "x".repeat(64 * 1024));
+    app.post(BUSINESS_TOKEN_PATH)
+        .header("sec-fetch-site", "cross-site")
+        .header("content-type", "application/json")
+        .body(body)
+        .await
+        .assert_status(413);
+}
+
+/// While the secret is replaced, both pairs get tokens, and the route accepts both.
+#[laravel::test]
+async fn the_previous_pair_works_while_the_secret_is_replaced() {
+    let runs = Arc::default();
+    let builder = configured(&runs)
+        .with_env("MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN", OLD_LOGIN)
+        .with_env(
+            "MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET",
+            OLD_TOKEN_SECRET,
+        );
+    let app = builder.create();
+    app.boot().await.unwrap();
+
+    let response = ask_token(&app, OLD_LOGIN, OLD_TOKEN_SECRET).await;
+    response.assert_status(200);
+    deliver(&app, &token_of(&response)).await.assert_status(200);
+    assert_eq!(*runs.lock().unwrap(), 1);
+
+    ask_token(&app, LOGIN, TOKEN_SECRET)
+        .await
+        .assert_status(200);
+}
+
+#[laravel::test]
+async fn a_mounted_token_route_needs_the_credentials() {
+    let app = bare().with_routing(|routing, _| {
+        routing.routes(monobank_laravel::webhook::business_token_routes);
+    });
+
+    let error = boot_error(app).await;
+    assert!(error.contains(LOGIN_VARIABLE), "{error}");
+    assert!(error.contains(SECRET_VARIABLE), "{error}");
+}
+
+#[laravel::test]
+async fn a_short_token_secret_stops_the_start() {
+    let short = "too-short-for-a-token-key";
+    let app = bare()
+        .with_env(LOGIN_VARIABLE, LOGIN)
+        .with_env(SECRET_VARIABLE, short);
+
+    let error = boot_error(app).await;
+    assert!(error.contains(SECRET_VARIABLE), "{error}");
+    assert!(error.contains("32 bytes"), "{error}");
+    assert!(!error.contains(short), "{error}");
+}
+
+/// The credentials alone turn the business route on, so the signing secret is asked
+/// for: half a setup stops the start.
+#[laravel::test]
+async fn credentials_without_the_signing_secret_stop_the_start() {
+    let runs = Arc::default();
+    let app = with_listener(with_routes(with_credentials(bare())), &runs);
+
+    let error = boot_error(app).await;
+    assert!(error.contains(SIGNING_VARIABLE), "{error}");
+    assert!(!error.contains(TOKEN_SECRET), "{error}");
+}
+
+/// The app's own endpoint (another pair, a hook) serves the route and the receiver.
+#[laravel::test]
+async fn the_apps_own_token_endpoint_replaces_the_providers() {
+    let runs = Arc::default();
+    let builder = bare()
+        .with_env(SIGNING_VARIABLE, SIGNING_SECRET)
+        .with_services(|app| {
+            app.singleton(|_: Container| {
+                ready(
+                    TokenEndpoint::new(TokenCredentials::new(
+                        OLD_LOGIN,
+                        Secret::from(OLD_TOKEN_SECRET),
+                    ))
+                    .map_err(laravel::Error::from),
+                )
+            });
+        });
+    let app = with_listener(with_routes(builder), &runs).create();
+    app.boot().await.unwrap();
+
+    let response = ask_token(&app, OLD_LOGIN, OLD_TOKEN_SECRET).await;
+    response.assert_status(200);
+    deliver(&app, &token_of(&response)).await.assert_status(200);
+    assert_eq!(*runs.lock().unwrap(), 1);
+}
+
+#[laravel::test]
+async fn an_own_token_endpoint_that_fails_stops_the_start() {
+    let app = bare()
+        .with_services(|app| {
+            app.singleton(|_: Container| {
+                ready(Err::<TokenEndpoint, _>(laravel::Error::msg(
+                    "no secret store",
+                )))
+            });
+        })
+        .with_routing(|routing, _| {
+            routing.routes(monobank_laravel::webhook::business_token_routes);
+        });
+
+    let error = boot_error(app).await;
+    assert!(error.contains("no secret store"), "{error}");
+    assert!(!error.contains(LOGIN_VARIABLE), "{error}");
+}
+
+fn with_webhooks(builder: ApplicationBuilder) -> ApplicationBuilder {
+    #[cfg(any(feature = "personal", feature = "acquiring"))]
+    let path_secret = "path-secret_0123456789abcdefghijklmnop";
+    let other: &[(&str, &str)] = &[
+        #[cfg(feature = "personal")]
+        ("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET", path_secret),
+        #[cfg(feature = "acquiring")]
+        ("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET", path_secret),
+        #[cfg(feature = "acquiring")]
+        ("MONOBANK_ACQUIRING_TOKEN", "synthetic-merchant-token"),
+        #[cfg(feature = "installment")]
+        ("MONOBANK_INSTALLMENT_STORE_ID", "synthetic-store"),
+        #[cfg(feature = "installment")]
+        ("MONOBANK_INSTALLMENT_SECRET", "synthetic-store-secret"),
+    ];
+    other
+        .iter()
+        .fold(builder, |builder, (name, value)| {
+            builder.with_env(*name, *value)
+        })
+        .with_routing(|routing, _| {
+            routing.routes(monobank_laravel::webhooks);
+        })
+        .with_events(|events, _| {
+            #[cfg(feature = "personal")]
+            events.listen(async |_: Event<monobank_laravel::PersonalWebhook>| {});
+            #[cfg(feature = "acquiring")]
+            events.listen(async |_: Event<monobank_laravel::AcquiringWebhook>| {});
+            #[cfg(feature = "installment")]
+            events.listen(async |_: Event<monobank_laravel::InstallmentCallback>| {});
+            let _ = events;
+        })
+}
+
+#[laravel::test]
+async fn webhooks_serves_the_token_route_with_credentials() {
+    let runs = Arc::default();
+    let builder = with_credentials(bare().with_env(SIGNING_VARIABLE, SIGNING_SECRET));
+    let app = with_listener(with_webhooks(builder), &runs).create();
+    app.boot().await.unwrap();
+
+    let response = ask_token(&app, LOGIN, TOKEN_SECRET).await;
+    response.assert_status(200);
+    deliver(&app, &token_of(&response)).await.assert_status(200);
+    assert_eq!(*runs.lock().unwrap(), 1);
+}
+
+#[laravel::test]
+async fn webhooks_leaves_the_token_route_off_without_credentials() {
+    let capture = Capture::default();
+    let _guard = tracing::subscriber::set_default(capture.clone());
+
+    let app = with_webhooks(bare()).create();
+    app.boot().await.unwrap();
+
+    ask_token(&app, LOGIN, TOKEN_SECRET)
+        .await
+        .assert_status(404);
+    let lines = capture.lines.lock().unwrap().clone();
+    let notes: Vec<_> = lines
+        .iter()
+        .filter(|line| line.contains("business token route is off"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{lines:?}");
+    assert!(notes[0].starts_with("INFO:"), "{notes:?}");
+}
+
+/// Neither the credentials nor a token reach the log, whatever the request.
+#[laravel::test]
+async fn no_credential_or_token_reaches_the_log() {
+    let capture = Capture::default();
+    let _guard = tracing::subscriber::set_default(capture.clone());
+
+    let runs = Arc::default();
+    let app = configured(&runs).create();
+    app.boot().await.unwrap();
+    let token = token_of(&ask_token(&app, LOGIN, TOKEN_SECRET).await);
+    ask_token(&app, LOGIN, OLD_TOKEN_SECRET)
+        .await
+        .assert_status(401);
+    ask_token(&app, OLD_LOGIN, TOKEN_SECRET)
+        .await
+        .assert_status(401);
+    deliver(&app, &token).await.assert_status(200);
+
+    let lines = capture.lines.lock().unwrap().clone();
+    assert!(!lines.is_empty());
+    for secret in [
+        LOGIN,
+        TOKEN_SECRET,
+        OLD_LOGIN,
+        OLD_TOKEN_SECRET,
+        token.as_str(),
+    ] {
+        assert!(
+            !lines.iter().any(|line| line.contains(secret)),
+            "{secret} in {lines:?}"
+        );
+    }
+}

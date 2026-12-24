@@ -41,6 +41,15 @@ use monobank::Secret;
 /// |---|---|---|
 /// | [`business_webhook_signing_secret`](Self::business_webhook_signing_secret) | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` | `/webhooks/monobank/business` |
 ///
+/// and the credentials the bank presents to the business webhook's token endpoint, the
+/// `login` and `token_secret` given to `save_webhook` (see
+/// [`webhook`](crate::webhook#the-token-endpoint)):
+///
+/// | Field | Variable | Route |
+/// |---|---|---|
+/// | [`business_webhook_login`](Self::business_webhook_login), [`business_webhook_token_secret`](Self::business_webhook_token_secret) | `MONOBANK_BUSINESS_WEBHOOK_LOGIN`, `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET` | `/webhooks/monobank/business/token` |
+/// | [`business_webhook_previous_login`](Self::business_webhook_previous_login), [`business_webhook_previous_token_secret`](Self::business_webhook_previous_token_secret) | `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN`, `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET` | the same, while the secret is replaced |
+///
 /// Secrets are [`Secret`]s, so `Debug` prints `***` for them. Laravel reads the section
 /// when the app starts; the app may change it in `with_config`:
 ///
@@ -92,6 +101,30 @@ pub struct MonobankConfig {
     /// app registers its own receiver.
     #[env("MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET")]
     pub business_webhook_signing_secret: Option<Secret>,
+
+    /// The `login` of the corp-api payment webhook, as given to `save_webhook`: the bank
+    /// presents it to the token endpoint as `client_id`. With
+    /// [`business_webhook_token_secret`](Self::business_webhook_token_secret), the
+    /// provider serves the token endpoint and the business receiver accepts its tokens.
+    #[env("MONOBANK_BUSINESS_WEBHOOK_LOGIN")]
+    pub business_webhook_login: Option<Secret>,
+
+    /// The `token_secret` of the corp-api payment webhook, as given to `save_webhook`:
+    /// the bank presents it as `client_secret`, and the tokens are computed with it, so
+    /// it is at least 32 bytes (`openssl rand -base64 32`).
+    #[env("MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET")]
+    pub business_webhook_token_secret: Option<Secret>,
+
+    /// The previous `login`, while the credentials are replaced: the token endpoint takes
+    /// both pairs, and the receiver accepts the tokens of both. Remove the pair 12
+    /// minutes or more after `save_webhook` got the new one.
+    #[env("MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN")]
+    pub business_webhook_previous_login: Option<Secret>,
+
+    /// The previous `token_secret`, with
+    /// [`business_webhook_previous_login`](Self::business_webhook_previous_login).
+    #[env("MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET")]
+    pub business_webhook_previous_token_secret: Option<Secret>,
 
     /// The store id of Покупка частинами (`store-id`), given by the bank with the secret.
     #[env("MONOBANK_INSTALLMENT_STORE_ID")]
@@ -146,6 +179,15 @@ pub(crate) const ACQUIRING_TOKEN: &str = "MONOBANK_ACQUIRING_TOKEN";
 pub(crate) const ACQUIRING_TEST_TOKEN: &str = "MONOBANK_ACQUIRING_TEST_TOKEN";
 pub(crate) const BUSINESS_TOKEN: &str = "MONOBANK_BUSINESS_TOKEN";
 pub(crate) const BUSINESS_WEBHOOK_SIGNING_SECRET: &str = "MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET";
+pub(crate) const BUSINESS_WEBHOOK_LOGIN: &str = "MONOBANK_BUSINESS_WEBHOOK_LOGIN";
+pub(crate) const BUSINESS_WEBHOOK_TOKEN_SECRET: &str = "MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET";
+pub(crate) const BUSINESS_WEBHOOK_PREVIOUS_LOGIN: &str = "MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN";
+pub(crate) const BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET: &str =
+    "MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET";
+
+/// The shortest token secret, in bytes: it is the key of the tokens, and
+/// `monobank::business::webhook::TokenEndpoint` refuses a shorter one.
+pub(crate) const MIN_TOKEN_SECRET_BYTES: usize = 32;
 pub(crate) const CORPORATE_KEY_FILE: &str = "MONOBANK_CORPORATE_KEY_FILE";
 pub(crate) const OPENBANKING_CERT_FILE: &str = "MONOBANK_OPENBANKING_CERT_FILE";
 pub(crate) const OPENBANKING_KEY_FILE: &str = "MONOBANK_OPENBANKING_KEY_FILE";
@@ -217,6 +259,26 @@ impl MonobankConfig {
                 cfg!(feature = "business"),
                 BUSINESS_WEBHOOK_SIGNING_SECRET,
                 exposed(self.business_webhook_signing_secret.as_ref()),
+            ),
+            (
+                cfg!(feature = "business"),
+                BUSINESS_WEBHOOK_LOGIN,
+                exposed(self.business_webhook_login.as_ref()),
+            ),
+            (
+                cfg!(feature = "business"),
+                BUSINESS_WEBHOOK_TOKEN_SECRET,
+                exposed(self.business_webhook_token_secret.as_ref()),
+            ),
+            (
+                cfg!(feature = "business"),
+                BUSINESS_WEBHOOK_PREVIOUS_LOGIN,
+                exposed(self.business_webhook_previous_login.as_ref()),
+            ),
+            (
+                cfg!(feature = "business"),
+                BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET,
+                exposed(self.business_webhook_previous_token_secret.as_ref()),
             ),
             (
                 installment,
@@ -314,6 +376,10 @@ impl MonobankConfig {
             self.check_openbanking()?;
         }
 
+        if cfg!(feature = "business") {
+            self.check_token_credentials()?;
+        }
+
         if installment {
             let missing = match (&self.installment_store_id, &self.installment_secret) {
                 (Some(_), None) => Some((INSTALLMENT_SECRET, INSTALLMENT_STORE_ID)),
@@ -334,6 +400,82 @@ impl MonobankConfig {
     /// `APP_ENV`'s value (the default when it is unset).
     pub(crate) fn test_token_in_production(&self, production: bool) -> bool {
         production && cfg!(feature = "acquiring") && self.acquiring_test_token.is_some()
+    }
+
+    /// The token endpoint's pairs: each whole, the previous one only beside the current
+    /// one, and every secret long enough to be the key of the tokens.
+    fn check_token_credentials(&self) -> Result<(), String> {
+        let pairs = [
+            (
+                BUSINESS_WEBHOOK_LOGIN,
+                self.business_webhook_login.as_ref(),
+                BUSINESS_WEBHOOK_TOKEN_SECRET,
+                self.business_webhook_token_secret.as_ref(),
+            ),
+            (
+                BUSINESS_WEBHOOK_PREVIOUS_LOGIN,
+                self.business_webhook_previous_login.as_ref(),
+                BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET,
+                self.business_webhook_previous_token_secret.as_ref(),
+            ),
+        ];
+        for (login_name, login, secret_name, secret) in pairs {
+            match (login, secret) {
+                (Some(_), None) => {
+                    return Err(format!(
+                        "{secret_name} is not set: {login_name} is, and the token endpoint \
+                         needs both"
+                    ));
+                }
+                (None, Some(_)) => {
+                    return Err(format!(
+                        "{login_name} is not set: {secret_name} is, and the token endpoint \
+                         needs both"
+                    ));
+                }
+                (Some(_), Some(secret))
+                    if secret.expose_secret().len() < MIN_TOKEN_SECRET_BYTES =>
+                {
+                    return Err(format!(
+                        "{secret_name} must be at least {MIN_TOKEN_SECRET_BYTES} bytes: the \
+                         tokens are computed with it. Make one with `openssl rand -base64 32`"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if self.business_webhook_login.is_none() && self.business_webhook_previous_login.is_some() {
+            return Err(format!(
+                "{BUSINESS_WEBHOOK_LOGIN} and {BUSINESS_WEBHOOK_TOKEN_SECRET} are not set: \
+                 the previous pair is, which serves only beside the current one"
+            ));
+        }
+        Ok(())
+    }
+
+    /// The token endpoint's credentials, the current pair first; empty when it is not
+    /// set. Whole pairs only: [`check`](Self::check) refuses the rest at the start.
+    #[cfg(feature = "business")]
+    pub(crate) fn token_pairs(&self) -> Vec<monobank::business::webhook::TokenCredentials> {
+        use monobank::business::webhook::TokenCredentials;
+
+        let whole = |login: Option<&Secret>, secret: Option<&Secret>| {
+            Some(TokenCredentials::new(
+                login?.expose_secret(),
+                secret?.clone(),
+            ))
+        };
+        let Some(current) = whole(
+            self.business_webhook_login.as_ref(),
+            self.business_webhook_token_secret.as_ref(),
+        ) else {
+            return Vec::new();
+        };
+        let previous = whole(
+            self.business_webhook_previous_login.as_ref(),
+            self.business_webhook_previous_token_secret.as_ref(),
+        );
+        std::iter::once(current).chain(previous).collect()
     }
 
     /// The Open Banking client needs the certificate and its key together; the
@@ -421,6 +563,30 @@ impl MonobankConfig {
                 self.business_webhook_signing_secret.is_some(),
             ),
             (
+                cfg!(feature = "business"),
+                BUSINESS_WEBHOOK_LOGIN,
+                "business",
+                self.business_webhook_login.is_some(),
+            ),
+            (
+                cfg!(feature = "business"),
+                BUSINESS_WEBHOOK_TOKEN_SECRET,
+                "business",
+                self.business_webhook_token_secret.is_some(),
+            ),
+            (
+                cfg!(feature = "business"),
+                BUSINESS_WEBHOOK_PREVIOUS_LOGIN,
+                "business",
+                self.business_webhook_previous_login.is_some(),
+            ),
+            (
+                cfg!(feature = "business"),
+                BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET,
+                "business",
+                self.business_webhook_previous_token_secret.is_some(),
+            ),
+            (
                 installment,
                 INSTALLMENT_STORE_ID,
                 "installment",
@@ -504,8 +670,25 @@ mod tests {
             (OPENBANKING_ROOT_CERT_FILE, "root.pem"),
             (PERSONAL_WEBHOOK_PATH_SECRET, "pp"),
             (ACQUIRING_WEBHOOK_PATH_SECRET, "ap"),
+            (BUSINESS_WEBHOOK_LOGIN, "bl"),
+            (BUSINESS_WEBHOOK_TOKEN_SECRET, "bs"),
+            (BUSINESS_WEBHOOK_PREVIOUS_LOGIN, "bpl"),
+            (BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET, "bps"),
         ]);
         let config = MonobankConfig::from_env(&env);
+        assert_eq!(exposed(config.business_webhook_login.as_ref()), Some("bl"));
+        assert_eq!(
+            exposed(config.business_webhook_token_secret.as_ref()),
+            Some("bs")
+        );
+        assert_eq!(
+            exposed(config.business_webhook_previous_login.as_ref()),
+            Some("bpl")
+        );
+        assert_eq!(
+            exposed(config.business_webhook_previous_token_secret.as_ref()),
+            Some("bps")
+        );
         assert_eq!(config.corporate_key_file.as_deref(), Some("corporate.pem"));
         assert_eq!(config.openbanking_cert_file.as_deref(), Some("qwac.pem"));
         assert_eq!(config.openbanking_key_file.as_deref(), Some("qwac.key"));
@@ -550,9 +733,23 @@ mod tests {
             (INSTALLMENT_SECRET, "installment-secret"),
             (PERSONAL_WEBHOOK_PATH_SECRET, "personal-path-secret"),
             (ACQUIRING_WEBHOOK_PATH_SECRET, "acquiring-path-secret"),
+            (BUSINESS_WEBHOOK_LOGIN, "business-login-secret"),
+            (BUSINESS_WEBHOOK_TOKEN_SECRET, "business-token-secret"),
+            (
+                BUSINESS_WEBHOOK_PREVIOUS_LOGIN,
+                "business-previous-login-secret",
+            ),
+            (
+                BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET,
+                "business-previous-token-secret",
+            ),
         ]);
         let shown = format!("{:?}", MonobankConfig::from_env(&env));
         for value in [
+            "business-login-secret",
+            "business-token-secret",
+            "business-previous-login-secret",
+            "business-previous-token-secret",
             "personal-secret",
             "acquiring-secret",
             "acquiring-test-secret",
@@ -807,6 +1004,158 @@ mod tests {
         assert!(!config.test_token_in_production(true));
     }
 
+    /// 32 bytes, the shortest token secret the endpoint takes.
+    const TOKEN_SECRET: &str = "0123456789abcdef0123456789abcdef";
+
+    fn token_config(pairs: &[(&'static str, &'static str)]) -> MonobankConfig {
+        MonobankConfig::from_env(&Env::from_iter(pairs.iter().copied()))
+    }
+
+    #[test]
+    fn the_token_credentials_come_in_pairs() {
+        if !cfg!(feature = "business") {
+            return;
+        }
+        for (set, value, missing) in [
+            (
+                BUSINESS_WEBHOOK_LOGIN,
+                "shop",
+                BUSINESS_WEBHOOK_TOKEN_SECRET,
+            ),
+            (
+                BUSINESS_WEBHOOK_TOKEN_SECRET,
+                TOKEN_SECRET,
+                BUSINESS_WEBHOOK_LOGIN,
+            ),
+        ] {
+            let error = token_config(&[(set, value)]).check().unwrap_err();
+            assert!(
+                error.starts_with(&format!("{missing} is not set")),
+                "{error}"
+            );
+            assert!(error.contains(set), "{error}");
+            assert!(!error.contains(value), "{error}");
+        }
+        let current = [
+            (BUSINESS_WEBHOOK_LOGIN, "shop"),
+            (BUSINESS_WEBHOOK_TOKEN_SECRET, TOKEN_SECRET),
+        ];
+        for (set, value, missing) in [
+            (
+                BUSINESS_WEBHOOK_PREVIOUS_LOGIN,
+                "old-shop",
+                BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET,
+            ),
+            (
+                BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET,
+                TOKEN_SECRET,
+                BUSINESS_WEBHOOK_PREVIOUS_LOGIN,
+            ),
+        ] {
+            let mut pairs = current.to_vec();
+            pairs.push((set, value));
+            let error = token_config(&pairs).check().unwrap_err();
+            assert!(
+                error.starts_with(&format!("{missing} is not set")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_previous_pair_needs_the_current_one() {
+        if !cfg!(feature = "business") {
+            return;
+        }
+        let error = token_config(&[
+            (BUSINESS_WEBHOOK_PREVIOUS_LOGIN, "old-shop"),
+            (BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET, TOKEN_SECRET),
+        ])
+        .check()
+        .unwrap_err();
+        assert!(
+            error.starts_with(&format!(
+                "{BUSINESS_WEBHOOK_LOGIN} and {BUSINESS_WEBHOOK_TOKEN_SECRET} are not set"
+            )),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_token_secret_shorter_than_32_bytes_stops_the_start() {
+        if !cfg!(feature = "business") {
+            return;
+        }
+        let short = &TOKEN_SECRET[1..];
+        let error = token_config(&[
+            (BUSINESS_WEBHOOK_LOGIN, "shop"),
+            (BUSINESS_WEBHOOK_TOKEN_SECRET, short),
+        ])
+        .check()
+        .unwrap_err();
+        assert!(
+            error.starts_with(&format!(
+                "{BUSINESS_WEBHOOK_TOKEN_SECRET} must be at least 32 bytes"
+            )),
+            "{error}"
+        );
+        assert!(!error.contains(short), "{error}");
+
+        let error = token_config(&[
+            (BUSINESS_WEBHOOK_LOGIN, "shop"),
+            (BUSINESS_WEBHOOK_TOKEN_SECRET, TOKEN_SECRET),
+            (BUSINESS_WEBHOOK_PREVIOUS_LOGIN, "old-shop"),
+            (BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET, short),
+        ])
+        .check()
+        .unwrap_err();
+        assert!(
+            error.starts_with(&format!(
+                "{BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET} must be at least 32 bytes"
+            )),
+            "{error}"
+        );
+    }
+
+    #[cfg(feature = "business")]
+    #[test]
+    fn whole_pairs_are_fine_and_give_the_credentials() {
+        let config = token_config(&[
+            (BUSINESS_WEBHOOK_LOGIN, "shop"),
+            (BUSINESS_WEBHOOK_TOKEN_SECRET, TOKEN_SECRET),
+            (BUSINESS_WEBHOOK_PREVIOUS_LOGIN, "old-shop"),
+            (BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET, TOKEN_SECRET),
+        ]);
+        assert!(config.check().is_ok());
+        assert_eq!(config.token_pairs().len(), 2);
+        assert_eq!(token_config(&[]).token_pairs().len(), 0);
+        let current = token_config(&[
+            (BUSINESS_WEBHOOK_LOGIN, "shop"),
+            (BUSINESS_WEBHOOK_TOKEN_SECRET, TOKEN_SECRET),
+        ]);
+        assert!(current.check().is_ok());
+        assert_eq!(current.token_pairs().len(), 1);
+    }
+
+    #[test]
+    fn a_blank_token_credential_stops_the_start() {
+        if !cfg!(feature = "business") {
+            return;
+        }
+        for name in [
+            BUSINESS_WEBHOOK_LOGIN,
+            BUSINESS_WEBHOOK_TOKEN_SECRET,
+            BUSINESS_WEBHOOK_PREVIOUS_LOGIN,
+            BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET,
+        ] {
+            let error = token_config(&[(name, "  ")]).check().unwrap_err();
+            assert!(
+                error.contains(&format!("{name} is set but blank")),
+                "{error}"
+            );
+        }
+    }
+
     #[test]
     fn nothing_set_is_fine() {
         let config = MonobankConfig::from_env(&Env::default());
@@ -831,6 +1180,10 @@ mod tests {
             (OPENBANKING_ROOT_CERT_FILE, "r"),
             (PERSONAL_WEBHOOK_PATH_SECRET, "pp"),
             (ACQUIRING_WEBHOOK_PATH_SECRET, "ap"),
+            (BUSINESS_WEBHOOK_LOGIN, "bl"),
+            (BUSINESS_WEBHOOK_TOKEN_SECRET, "bs"),
+            (BUSINESS_WEBHOOK_PREVIOUS_LOGIN, "bpl"),
+            (BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET, "bps"),
         ]);
         let mut expected = Vec::new();
         if !cfg!(feature = "personal") {
@@ -843,6 +1196,14 @@ mod tests {
         if !cfg!(feature = "business") {
             expected.push((BUSINESS_TOKEN, "business"));
             expected.push((BUSINESS_WEBHOOK_SIGNING_SECRET, "business"));
+            for name in [
+                BUSINESS_WEBHOOK_LOGIN,
+                BUSINESS_WEBHOOK_TOKEN_SECRET,
+                BUSINESS_WEBHOOK_PREVIOUS_LOGIN,
+                BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET,
+            ] {
+                expected.push((name, "business"));
+            }
         }
         if !cfg!(feature = "installment") {
             expected.push((INSTALLMENT_STORE_ID, "installment"));

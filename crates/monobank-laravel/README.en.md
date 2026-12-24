@@ -123,14 +123,22 @@ the `web` and `api` groups (in `web`, the CSRF check would answer the bank 403):
 | `acquiring` | `acquiring_routes` | `POST /webhooks/monobank/acquiring/<secret>` | `AcquiringWebhook` |
 | `installment` | `installment_routes` | `POST /webhooks/monobank/installment` | `InstallmentCallback` |
 | `business` | `business_routes` | `POST /webhooks/monobank/business` | `BusinessWebhook` |
+| `business` | `business_token_routes` | `POST /webhooks/monobank/business/token` | none: the token endpoint |
 
 `monobank_laravel::webhooks` mounts the routes of every API feature that is on.
 
 The corp-api route needs the `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` variable (the
-webhook's `signingSecret`) and a `BusinessWebhookTokens` registered in `with_services`: the
-valid `access_token`s your token endpoint issued. With neither the variable nor the list,
-`monobank_laravel::webhooks` leaves this route off (404, one `info` line in the log); with
-only one of the two the app does not start.
+webhook's `signingSecret`) and the valid `access_token`s of the token endpoint. The package
+serves that endpoint: set the webhook's `login` and `token_secret` in
+`MONOBANK_BUSINESS_WEBHOOK_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET` (at least
+32 bytes), mount `business_token_routes` (or `webhooks`), and give the bank
+`<origin>/webhooks/monobank/business/token` as `token_url`; the route's tokens are the ones
+the corp-api route accepts. While the secret is replaced, the old pair goes into
+`MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`.
+With a token endpoint of your own, register a `BusinessWebhookTokens` in `with_services`
+instead. With neither the signing secret nor tokens, `monobank_laravel::webhooks` leaves
+this route off (404, one `info` line in the log); with only one of the two the app does not
+start. The token route under `webhooks` is off the same way without the token credentials.
 
 The app's own `monobank::business::webhook::Receiver` turns the route on too, so it needs a
 `BusinessWebhook` listener. Make the webhook's `hook_url` from your origin and

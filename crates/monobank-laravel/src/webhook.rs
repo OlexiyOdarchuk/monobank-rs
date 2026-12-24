@@ -29,6 +29,7 @@
 //! | `acquiring` | `acquiring_routes` | `POST` `/webhooks/monobank/acquiring/<secret>` | `AcquiringWebhook` |
 //! | `installment` | `installment_routes` | `POST` [`INSTALLMENT_PATH`] | `InstallmentCallback` |
 //! | `business` | `business_routes` | `POST` `/webhooks/monobank/business` | `BusinessWebhook` |
+//! | `business` | `business_token_routes` | `POST` `/webhooks/monobank/business/token` | none: the token endpoint |
 //!
 //! [`routes`] (re-exported as `monobank_laravel::webhooks`) mounts the routes of every
 //! API feature that is on.
@@ -64,14 +65,45 @@
 //!
 //! corp-api signs each event with the webhook's `signingSecret`
 //! (`MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`) and sends the access token your own token
-//! endpoint issued, so the route needs both: the variable, and a `BusinessWebhookTokens`
-//! the app registers in `with_services`. [`webhooks`](crate::webhooks) turns the route on
-//! only when the app has them (see there), `business_routes` asks for them. The bank
+//! endpoint issued, so the route needs both: the variable, and the tokens, from the
+//! package's token endpoint (below) or a `BusinessWebhookTokens` the app registers in
+//! `with_services`. [`webhooks`](crate::webhooks) turns the route on only when the app
+//! has them (see there), `business_routes` asks for them. The bank
 //! does not repeat an event answered 400, 401 or 413, so the tokens have to be known
 //! here. No token at all (or a lookup of `BusinessWebhookTokens::try_new` that
 //! fails), a valid signature more than 300 s off the server's clock and a signature
 //! version the SDK does not know are answered 503, and the bank delivers the event
 //! again.
+//!
+//! # The token endpoint
+//!
+//! The bank gets a token from the address given as `token_url` while `save_webhook`
+//! runs, presenting the webhook's `login` and `token_secret`, and sends the token with
+//! every event. Set the same two in `MONOBANK_BUSINESS_WEBHOOK_LOGIN` and
+//! `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET` (at least 32 bytes, such as
+//! `openssl rand -base64 32`), mount `business_token_routes` (or
+//! [`webhooks`](crate::webhooks)), and the provider:
+//!
+//! - registers a `monobank::business::webhook::TokenEndpoint` with those credentials,
+//!   which serves `POST /webhooks/monobank/business/token`;
+//! - gives the business receiver the endpoint's `active_tokens()` as its
+//!   `BusinessWebhookTokens`.
+//!
+//! Tokens are computed from the credentials and the minute, not stored, so every
+//! instance with the same variables issues and accepts the same tokens, also across a
+//! restart. Serve both routes before calling `save_webhook`: the bank saves the settings
+//! only when it gets a token.
+//!
+//! To replace the secret, put the old pair into `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN`
+//! and `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`, the new one into the two
+//! variables above, call `save_webhook` with the new pair, and remove the old pair 12
+//! minutes later or more: until then tokens issued for it can still arrive.
+//!
+//! An app's own `TokenEndpoint` in `with_services` (an `on_rejected` hook, more pairs)
+//! replaces the provider's for the route and for the receiver's tokens. An app's own
+//! `BusinessWebhookTokens` replaces the tokens only: the receiver then refuses the
+//! package endpoint's tokens, so mount the token route only when the receiver uses them.
+//! The credentials are `Secret`s; no log line holds them or a token.
 //!
 //! # Where the address is recorded
 //!
@@ -306,7 +338,10 @@ pub const fn body_limit() -> LimitBody {
 /// and the app starts, with one `info` line in the log; with one of the two the app does
 /// not start. (`route:list` shows it either way: a route file cannot see the config.)
 /// An app's own `business::webhook::Receiver` turns it on too. `business_routes` asks
-/// for both.
+/// for both. The token route is on when the token endpoint has credentials
+/// (`MONOBANK_BUSINESS_WEBHOOK_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET`, or an
+/// app's own `TokenEndpoint`), and answers 404 with one `info` line otherwise;
+/// `business_token_routes` asks for them.
 ///
 /// Under `webhooks`, make the `hook_url` of the corp-api webhook from `BUSINESS_PATH`
 /// and your origin: `url::route(webhook::business, ())` does not resolve here.
@@ -315,6 +350,10 @@ pub fn routes(route: &mut Router) {
     route
         .post(BUSINESS_PATH, business_if_configured)
         .middleware(body_limit());
+    #[cfg(feature = "business")]
+    route
+        .post(BUSINESS_TOKEN_PATH, business_token_if_configured)
+        .middleware(token_body_limit());
     #[cfg(feature = "personal")]
     personal_routes(route);
     #[cfg(feature = "acquiring")]
@@ -701,6 +740,87 @@ pub async fn business(
     .await
     .map_err(|error| TaskEnded::of(error.is_panic()));
     answer(outcome)
+}
+
+/// Where [`business_token_routes`] mounts the token endpoint of the corp-api payment
+/// webhook (feature `business`).
+#[cfg(feature = "business")]
+pub const BUSINESS_TOKEN_PATH: &str = "/webhooks/monobank/business/token";
+
+/// The token endpoint's own limit: Laravel stops reading at 64 KiB and answers 413.
+#[cfg(feature = "business")]
+const fn token_body_limit() -> LimitBody {
+    LimitBody::bytes(monobank::business::webhook::MAX_TOKEN_REQUEST_BYTES)
+}
+
+/// Mounts `POST` [`BUSINESS_TOKEN_PATH`], the token endpoint of the corp-api payment
+/// webhook, served by the `monobank::business::webhook::TokenEndpoint` singleton. Give
+/// its URL as the `token_url` of `monobank::business::webhooks::WebhookSettings`, with
+/// the same `login` and `token_secret` as in `MONOBANK_BUSINESS_WEBHOOK_LOGIN` and
+/// `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET`. The provider builds the endpoint from
+/// those variables and gives its tokens to the business receiver, so an app needs no
+/// code of its own (see [the token endpoint](self#the-token-endpoint)). The app does not
+/// start when the route is mounted and the variables are not set.
+#[cfg(feature = "business")]
+pub fn business_token_routes(route: &mut Router) {
+    route
+        .post(BUSINESS_TOKEN_PATH, business_token)
+        .middleware(token_body_limit());
+}
+
+/// The token route as [`routes`] mounts it: 404 in an app without the token endpoint's
+/// credentials, as the provider decided at boot.
+#[cfg(feature = "business")]
+pub(crate) async fn business_token_if_configured(
+    unset: laravel::container::Inject<crate::business::TokenEndpointUnset>,
+    delivery: RawDelivery,
+) -> laravel::Result<laravel::axum::response::Response> {
+    use laravel::axum::response::IntoResponse as _;
+
+    if unset.get() {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    let endpoint = laravel::resolve::<monobank::business::webhook::TokenEndpoint>().await?;
+    business_token(endpoint, delivery).await
+}
+
+/// `POST` of the corp-api token endpoint: `TokenEndpoint::issue` with the request's
+/// headers and body. A token is answered 200 with `Cache-Control: no-store`; a refusal
+/// with the endpoint's status and its fixed `{"error":"…"}` (400 not a token request,
+/// 401 unknown credentials, 408 a body that did not arrive whole). Laravel answers a
+/// body over 64 KiB with 413 before the endpoint sees it, so the endpoint's
+/// `on_rejected` hook gets neither that nor the 408.
+///
+/// # Errors
+///
+/// A body over the limit (413), a multipart body (400), or a body that took longer than
+/// the `server` config's `body_timeout` (408).
+#[cfg(feature = "business")]
+pub async fn business_token(
+    endpoint: laravel::container::Inject<monobank::business::webhook::TokenEndpoint>,
+    delivery: RawDelivery,
+) -> laravel::Result<laravel::axum::response::Response> {
+    use laravel::axum::response::IntoResponse as _;
+    use laravel::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+    use monobank::business::webhook::TokenError;
+
+    const JSON: &str = "application/json";
+    let refusal =
+        |error: &TokenError| (error.status(), [(CONTENT_TYPE, JSON)], error.body()).into_response();
+    // Laravel would say 400, the answer for a body that is not a token request.
+    if delivery.broke_off() {
+        return Ok(refusal(&TokenError::IncompleteBody));
+    }
+    let (headers, body) = delivery.read()?;
+    Ok(match endpoint.issue(&headers, &body) {
+        Ok(issued) => (
+            StatusCode::OK,
+            [(CONTENT_TYPE, JSON), (CACHE_CONTROL, "no-store")],
+            issued.body(),
+        )
+            .into_response(),
+        Err(error) => refusal(&error),
+    })
 }
 
 /// Runs the listeners in a task of their own, so a panic in one comes back as an

@@ -71,6 +71,7 @@ middleware вашого API, і перевірка авторизації там
 | corporate (провайдери) | `MONOBANK_CORPORATE_KEY_FILE` | `monobank::corporate::Client` |
 | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, за потреби `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
 | вебхук corp-api | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` | підпис подій, див. [Вебхук corp-api](#вебхук-corp-api) |
+| token endpoint corp-api | `MONOBANK_BUSINESS_WEBHOOK_LOGIN`, `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET`, необов'язкові `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN`, `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET` | `monobank::business::webhook::TokenEndpoint`, див. [Вебхук corp-api](#вебхук-corp-api) |
 | адреси вебхуків | `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`, `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET` | секретний останній сегмент маршрутів, див. [Вебхуки](#вебхуки) |
 
 - Жодна змінна не підміняє іншу. `MONOBANK_PERSONAL_TOKEN` ніколи не береться для еквайрингу.
@@ -141,9 +142,35 @@ middleware вашого API, і перевірка авторизації там
 ### Вебхук corp-api
 
 Банк підписує кожну подію ключем `signingSecret` і надсилає з нею `access_token`, який видав
-ваш власний token endpoint (`tokenUrl` у `save_webhook`). Тому маршрут потребує двох речей:
-змінної `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` і зареєстрованого в `with_services` списку
-чинних токенів:
+token endpoint (`tokenUrl` у `save_webhook`). Цей endpoint пакет теж обслуговує сам, тож усе
+налаштування — це змінні й два маршрути:
+
+```sh
+MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET=...   # signingSecret вебхука
+MONOBANK_BUSINESS_WEBHOOK_LOGIN=shop-webhooks  # його login
+MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET=...     # його token_secret, з `openssl rand -base64 32`
+```
+
+```rust
+routing.routes(monobank_laravel::webhook::business_routes);
+routing.routes(monobank_laravel::webhook::business_token_routes);
+```
+
+Тоді викличте `save_webhook` з `hook_url` `<домен>/webhooks/monobank/business`,
+`token_url` `<домен>/webhooks/monobank/business/token` і тими самими login і token secret.
+Банк бере токен із маршруту токенів, поки триває `save_webhook`, і зберігає налаштування лише
+тоді, коли його отримав, тож спершу запустіть обидва маршрути. Токени маршруту токенів — саме
+ті, які приймає маршрут corp-api. Вони обчислюються з облікових даних і хвилини, тож кожен
+екземпляр із тими самими змінними видає й приймає ті самі токени, зокрема після перезапуску.
+
+- **Заміна секрету:** стару пару запишіть у `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN` і
+  `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`, нову — у дві змінні вище, викличте
+  `save_webhook` з новою парою, а стару приберіть щонайменше за 12 хвилин.
+- Token secret коротший за 32 байти чи пара без однієї половини зупиняють старт.
+- Власний `monobank::business::webhook::TokenEndpoint` у `with_services` (хук `on_rejected`,
+  більше пар) замінює пакетний для обох маршрутів.
+
+Якщо token endpoint у вас свій, зареєструйте натомість список чинних токенів:
 
 ```rust
 app.singleton(|_: Container| {
@@ -154,10 +181,12 @@ app.singleton(|_: Container| {
 });
 ```
 
-Якщо немає ні змінної, ні списку токенів, `monobank_laravel::webhooks` лишає цей маршрут
-вимкненим: він відповідає 404, а в лозі з'являється один рядок `info`. Якщо є лише щось одне,
-застосунок не стартує: налаштування зроблене наполовину. `webhook::business_routes` вимагає
-обидва.
+Якщо немає ні секрету підпису, ні токенів (з облікових даних token endpoint чи зі списку),
+`monobank_laravel::webhooks` лишає цей маршрут вимкненим: він відповідає 404, а в лозі
+з'являється один рядок `info`. Якщо є лише щось одне, застосунок не стартує: налаштування
+зроблене наполовину. `webhook::business_routes` вимагає обидва. Під `webhooks` маршрут
+токенів так само вимкнений без облікових даних token endpoint;
+`webhook::business_token_routes` їх вимагає.
 
 Власний `monobank::business::webhook::Receiver` застосунку теж вмикає маршрут, тож потрібен
 слухач `BusinessWebhook`. `hook_url` вебхука складайте з вашого домену та
