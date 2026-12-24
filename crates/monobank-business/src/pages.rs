@@ -888,17 +888,20 @@ mod tests {
         ids
     }
 
+    #[cfg(feature = "tokio")]
     fn no_equal_bounds(bank: &Bank) {
         for (from, to) in bank.calls.lock().unwrap().iter() {
             assert!(from < to, "sent from {from} to {to}");
         }
     }
 
+    #[cfg(feature = "tokio")]
     fn calls(bank: &Bank) -> Vec<(i64, i64)> {
         bank.calls.lock().unwrap().clone()
     }
 
     /// Each bound included or not, in all four ways.
+    #[cfg(feature = "tokio")]
     fn banks(rows: &[(i64, usize)], oldest_first: bool, limit: usize) -> Vec<Bank> {
         let mut banks = Vec::new();
         for includes_from in [true, false] {
