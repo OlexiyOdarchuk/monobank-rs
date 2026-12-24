@@ -249,7 +249,7 @@ async fn the_router_serves_the_api_with_the_client_address(framework: Framework)
     assert_eq!(info.headers()["x-mono-relay"], "1");
     assert_eq!(
         info.json::<Value>().await.unwrap(),
-        json!({"protocol": "relay/1"})
+        json!({"protocol": "relay/1", "features": ["pull"]})
     );
 
     let big = format!(r#"{{"name":"{}"}}"#, "a".repeat(70_000));
@@ -480,3 +480,19 @@ on_each_framework!(
     the_router_serves_the_api_with_the_client_address,
     a_space_around_the_token_over_http_1_and_http_2,
 );
+
+#[test]
+fn max_pull_bytes_is_at_least_the_body_limit() {
+    let build = |bytes: usize| {
+        Receiver::builder()
+            .relay_any_account()
+            .max_body_bytes(4096)
+            .relay_api(RelayApi::new(INGRESS).max_pull_bytes(bytes))
+            .build()
+    };
+    assert!(
+        build(4095).is_err(),
+        "a cap below one body of the largest size"
+    );
+    assert!(build(4096).is_ok());
+}

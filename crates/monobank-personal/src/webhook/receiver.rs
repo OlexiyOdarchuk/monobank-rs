@@ -1348,6 +1348,14 @@ impl ReceiverBuilder {
             }
             Accounts::listed(&self.relay_accounts, owner.clone())
         };
+        if let Some(api) = &self.relay_api
+            && api.pull_bytes() < self.max_body
+        {
+            return Err(invalid(
+                "relay_api: max_pull_bytes must be at least the receiver's max_body_bytes, \
+                 or the mailboxes would drop every event of the largest size",
+            ));
+        }
         let relay = Relay::new(targets, sender, record);
         let api = self
             .relay_api

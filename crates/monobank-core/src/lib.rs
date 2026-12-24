@@ -109,6 +109,7 @@ mod tls;
 #[cfg(feature = "tokio")]
 mod transport;
 mod transport_error;
+mod walk;
 #[cfg(feature = "tokio")]
 pub mod webhook;
 mod wire;
@@ -145,6 +146,8 @@ pub use retry::{is_retryable_status, retry_after};
 #[doc(hidden)]
 #[cfg(feature = "tokio")]
 pub use transport::{ApiResponse, Transport, TransportBuilder};
+#[doc(hidden)]
+pub use walk::statement_walk_end;
 
 /// What the macros of this crate refer to; not part of the API.
 #[doc(hidden)]

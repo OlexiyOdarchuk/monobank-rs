@@ -549,7 +549,8 @@ with a range ending a second before it. `to = None` is resolved when the stream 
 first polled. The walk starts at `to` (or now), cut to now + 1 h (#233, as
 go-monobank-sdk): a window that starts in the future gets the corporate spec's 400
 `Value 'from' must be before current time`, and the hour covers a client clock that is
-behind. A `from` after that end is `InvalidRequest` (`walk_end`). At most one answer
+behind. A `from` after that end is `InvalidRequest` (`walk_end`, in `monobank-core` as
+`statement_walk_end` since #276, shared with `monobank-business`). At most one answer
 and the ids of one second are held. A property test against a fake bank (any answer
 order, bursts of rows at window edges) checks that every row comes once, or the overflow is
 real.
@@ -1060,7 +1061,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   then, neither per token nor per account. The code stays keyed by account (maintainer, 2026-12-24): the
   docs suggest `IntervalLimiter::per_key` of 60 s, and `IntervalLimiter::new` of 60 s
   (which also paces `client-info`) for staying within a per-token limit.
-  `client-info` has no key. `statement_stream` paces its own calls
+  `client-info` and the webhook have no key. Each payment call's key is its route
+  (`/personal/payment/create`, `/status`, `/cancel`; #261), so with `per_key` a status
+  poll in the 3-minute confirmation window waits neither behind `client-info` nor
+  behind the create; a route has slashes, which no account or jar id has.
+  `statement_stream` paces its own calls
   (`statement_pacing`, measured from the end of the previous call) and also goes
   through the limiter. Statement money: `currencyCode` is the operation's currency
   (checked live 2026-12-16; the spec says account currency): on the one row of 82
@@ -1336,6 +1341,14 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   kept 60 s next to the token's accepted answer, cleared by a task when it ends.
   `adopt_existing` runs one at a time; its rollback after a definite refusal runs on
   the change task, so a caller that stops waiting does not stop it.
+  Pull (#169, `relay/mailbox.rs`, `api/pull.rs`; the wire agreed with go-monobank-sdk
+  on 2026-12-24): one mailbox per key, kept in the key map so a revocation or expiry
+  removes it; the event's `Arc<Forward>` is shared with the push queues, and the byte
+  cap counts each body once (by its `Arc`'s address). The mailbox's state machine
+  takes the time as input; a pull holds the key's place through a guard dropped with
+  the request, and waits on the mailbox's `Notify` until its deadline. Lock order:
+  the key map before the mailboxes (a pull reads the key's scope before it locks its
+  mailbox).
 - **corporate**: key from PEM, SEC1 (`EC PRIVATE KEY`) or PKCS#8 (`PRIVATE KEY`),
   secp256k1 only (a P-256 key is refused, go-monobank-sdk loads it silently); its
   `Debug` shows only the key id. `X-Key-Id` = hex(SHA-1(uncompressed public point));
@@ -1401,15 +1414,17 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   order (oldest or newest first) from the answers rather than from `direction`
   (deprecated). No call spans more than 31 days, the two extra seconds included (the
   spec gives no limit; personal's is 31 days and 1 hour); a longer period is read in
-  parts, oldest first. A `to` in the future is not cut, unlike personal's (#233):
-  corp-api documents no 400 for a `from` in the future, and the walk starts at `from`,
-  so only its last parts reach past now. Whether `{from}` and `{to}` are included is
+  parts, oldest first. The walk ends at `to` (or now) but at most an hour after now
+  (#276, `monobank_core::statement_walk_end`, shared with personal): corp-api documents
+  no 400 for a future window, but oldest first a far `to` cost one empty call per 31
+  days. Whether `{from}` and `{to}` are included is
   not documented (the spec's example suggests `{to}` is), so the stream sends
   `from - 1` (0 stays 0) and `to + 1` and drops rows outside the period, which is
   right either way; a row at
   such a second shows the bank includes that bound, and from then on it is sent
   exactly (a full answer with such rows is asked again). It never sends `from == to`
-  (go-monobank-sdk's B8: the bank answers 400): one second goes out with a
+  (go-monobank-sdk's B8: the bank answers 400; `statement` refuses it before sending,
+  #272): one second goes out with a
   neighbouring second whose rows are dropped; when a full answer holds only the
   neighbour and the bank's order is not known yet, the other neighbour is tried, and
   if that one fills the answer too the second is empty. A full answer within one

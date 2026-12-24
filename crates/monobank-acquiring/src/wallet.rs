@@ -261,8 +261,9 @@ impl Client {
     ///   `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token is blank,
     ///   the amount is 0 or less, the payment type is `verification` (the bank takes
-    ///   `debit` and `hold` here), or the client is in test mode and the basket has a
-    ///   split receiver; nothing was sent.
+    ///   `debit` and `hold` here), order data against the spec v2412 (as for
+    ///   [`create_invoice`](Self::create_invoice)), or the client is in test mode and
+    ///   the basket has a split receiver; nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the card may have
     ///   been charged.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -275,6 +276,9 @@ impl Client {
         // Before the amount: a verification has none, and the type is what is wrong.
         require_no_verification(request.payment_type.as_ref())?;
         require_positive(request.amount.minor(), "the amount must be positive")?;
+        if let Some(info) = &request.merchant_paym_info {
+            info.check()?;
+        }
         let (mut card_token, mut g_token, mut a_token) = (None, None, None);
         match &request.source {
             WalletPaymentSource::Card(token) => {
