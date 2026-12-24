@@ -710,7 +710,7 @@ recommendation while the owner was away (2026-12-24); the owner may reverse it. 
 behaviour on every receiver, the refusal is reported, and a 400 gains nothing, since the
 banks deliver again after an answer that is not 200 (personal: the spec asks for exactly
 200 and retries after 60 and 600 s, written for no answer and taken to hold for any
-other; acquiring: the docs, up to 3 more attempts after no 200; installment: the docs do
+other; acquiring: the spec, up to 3 attempts in all until a 200; installment: the docs do
 not say). The personal receiver's `on_rejected` no longer needs the `axum` or `actix-web`
 feature, so a host without them can report.
 
