@@ -228,6 +228,11 @@ required-features = ["acquiring"]
 test = true
 
 [[example]]
+name = "acquiring_direct"
+required-features = ["acquiring"]
+test = true
+
+[[example]]
 name = "personal_webhook"
 required-features = ["personal", "axum"]
 test = true

@@ -130,10 +130,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         PollOutcome::Done(invoice) => {
             return Err(format!("the invoice ended as {}", invoice.status).into());
         }
-        _ => {
+        // Removed only if last seen unpaid: in `processing` a payment is under way.
+        PollOutcome::TimedOut(Some(last)) if last.status == InvoiceStatus::Created => {
             client.remove_invoice(&created.invoice_id).await?;
             return Err("not paid in 10 minutes: the invoice is removed".into());
         }
+        _ => return Err("not finished in 10 minutes: look at the invoice again later".into()),
     };
     // endregion
 

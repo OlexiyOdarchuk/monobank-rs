@@ -47,6 +47,8 @@ enum Access {
 
 /// Reads the subscription and its charges; the latest charge by `chargedAt` counts.
 fn access(subscription: &Subscription, payments: &[SubscriptionPayment]) -> Access {
+    // Cancelled means no more charges: whatever the last one was, nothing pays for the
+    // next period.
     if subscription.status == SubscriptionStatus::Cancelled {
         return Access::Stop;
     }

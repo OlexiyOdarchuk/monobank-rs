@@ -19,10 +19,10 @@
 use std::error::Error;
 use std::time::Duration;
 
-use monobank::acquiring::invoice::InvoiceRequest;
+use monobank::acquiring::invoice::{InvoiceRequest, InvoiceStatus};
 use monobank::acquiring::poll::{PollOptions, PollOutcome};
 use monobank::acquiring::qr::{QrAmountType, QrCashDesk};
-use monobank::acquiring::{Client, Mode};
+use monobank::acquiring::{Client, Mode, error_code};
 use monobank::{Currency, Money};
 
 const TOKEN_VAR: &str = "MONO_ACQUIRING_TEST_TOKEN";
@@ -107,11 +107,20 @@ async fn charge(client: &Client, wanted: &str, amount: i64) -> Result<(), Box<dy
         PollOutcome::Done(invoice) => {
             println!("invoice {}: {}", invoice.invoice_id, invoice.status);
         }
-        _ => {
-            // Nobody paid: free the desk for the next purchase.
-            client.qr_reset_amount(&desk.qr_id).await?;
-            println!("not paid in 3 minutes: the amount is off the desk");
+        // Nobody started paying: free the desk for the next purchase.
+        PollOutcome::TimedOut(Some(last)) if last.status == InvoiceStatus::Created => {
+            match client.qr_reset_amount(&desk.qr_id).await {
+                Ok(()) => println!("not paid in 3 minutes: the amount is off the desk"),
+                // The buyer scanned it in the meantime.
+                Err(monobank::Error::Api(api))
+                    if api.code() == Some(error_code::ORDER_IN_PROGRESS) =>
+                {
+                    println!("a payment is under way: wait for its webhook");
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
+        _ => println!("not finished in 3 minutes: look at the invoice again later"),
     }
     // endregion
     Ok(())

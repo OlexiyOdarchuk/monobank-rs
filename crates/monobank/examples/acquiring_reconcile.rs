@@ -84,12 +84,23 @@ fn parse_records(text: &str) -> Result<HashMap<InvoiceId, LocalPayment>, String>
 }
 // endregion
 
+/// The period to compare, from the number of days the user gives: a whole number from
+/// 1 to 366, so that a typo neither asks for nothing nor for decades.
+fn days_back(text: &str) -> Result<SignedDuration, String> {
+    match text.parse::<i64>() {
+        Ok(days @ 1..=366) => Ok(SignedDuration::from_hours(days * 24)),
+        _ => Err(format!(
+            "the days back are a whole number from 1 to 366, not {text:?}"
+        )),
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (file, days) = match args.as_slice() {
-        [file] => (file, 1),
-        [file, days] => (file, days.parse::<i64>()?),
+        [file] => (file, SignedDuration::from_hours(24)),
+        [file, days] => (file, days_back(days)?),
         _ => return Err("usage: acquiring_reconcile <orders.csv> [days]".into()),
     };
     let local = parse_records(&std::fs::read_to_string(file)?)?;
@@ -99,7 +110,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // region: statement
     let to = Timestamp::now();
-    let from = to - SignedDuration::from_hours(days * 24);
+    let from = to - days;
     let statement = client
         .statement(&StatementQuery::since(from).to(to))
         .await?;
@@ -149,6 +160,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_period_is_a_whole_number_of_days_from_one_to_a_year() {
+        assert_eq!(days_back("1"), Ok(SignedDuration::from_hours(24)));
+        assert_eq!(days_back("31"), Ok(SignedDuration::from_hours(31 * 24)));
+        assert_eq!(days_back("366"), Ok(SignedDuration::from_hours(366 * 24)));
+        for wrong in ["0", "-1", "367", "1.5", "", "a", "99999999999999999999"] {
+            assert!(days_back(wrong).is_err(), "{wrong:?}");
+        }
+    }
 
     const HEADER: &str = "invoice_id,amount,currency,status,refunded\n";
 

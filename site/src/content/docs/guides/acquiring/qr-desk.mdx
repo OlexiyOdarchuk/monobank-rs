@@ -44,7 +44,7 @@ cargo run -p monobank --features acquiring --example acquiring_qr -- charge OBJE
 
 <Example example="monobank/acquiring_qr#charge" />
 
-- `InvoiceRequest::qr_id` — єдина відмінність від звичайного рахунку. Документація банку
+- `InvoiceRequest::qr_id` є єдиною відмінністю від звичайного рахунку. Документація банку
   каже, що QR-каса приймає лише `debit`; SDK лишає це банку.
 - `qr_details` показує суму на касі та її рахунок; працює лише для активованих кас.
 - `with_app_url` для оплат за QR не підтримується (специфікація v2412).
@@ -52,7 +52,8 @@ cargo run -p monobank --features acquiring --example acquiring_qr -- charge OBJE
 ## 3. Дочекайтеся і звільніть касу
 
 Вебхук рахунку каже, коли його оплачено, як для будь-якого рахунку. Приклад натомість
-опитує і знімає суму, якщо ніхто не заплатив вчасно:
+опитує і знімає суму, якщо востаннє бачив рахунок неоплаченим (`created`); у
+`processing` оплата вже триває, тож касу він не чіпає:
 
 <Example example="monobank/acquiring_qr#wait" />
 
@@ -63,6 +64,8 @@ cargo run -p monobank --features acquiring --example acquiring_qr -- charge OBJE
 
 - `Error::Api` із 404: такої каси нема (неправильний `qrId`) або рахунок називає касу,
   якої в мерчанта нема. 400: невалідний `qrId`.
+- `Error::Api` із 400 `ORDER_IN_PROGRESS` від `qr_reset_amount`: суму вже оплачують.
+  Чекайте далі на вебхук рахунку (`error_code::ORDER_IN_PROGRESS`).
 - Оплати на касі видно у [виписці](/rust/guides/acquiring/reconcile/) з `short_qr_id`
   каси.
 

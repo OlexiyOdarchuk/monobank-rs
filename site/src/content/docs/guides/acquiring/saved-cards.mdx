@@ -88,15 +88,40 @@ cargo run -p monobank --features acquiring --example acquiring_wallet -- charge 
 
 - `WalletPaymentSource` приймає й токен Apple Pay чи Google Pay (`ApplePay`,
   `GooglePay`): той самий `wallet_payment` списує з нього.
-- `payment_direct` платить номером, строком дії й CVV, які взяла ваша власна сторінка
-  (`CardData`); із `save_card` картку буде збережено. Це для мерчантів, сертифікованих
-  працювати з даними карток (PCI DSS); дайте `redirect_url` для 3-D Secure.
+
+## Оплата даними картки з вашої сторінки
+
+`payment_direct` платить номером, строком дії й CVV, які взяла ваша власна сторінка
+(`CardData`); із `save_card` картку буде ще й збережено. `sync_payment` платить одразу
+даними картки з результатом вашого власного 3-D Secure або даними Apple Pay чи Google Pay,
+дістаними з їхнього контейнера, і відповідає рахунком. Обидва лише для мерчантів, яким
+банк дозволив працювати з даними карток (PCI DSS; `sync_payment` через підтримку
+monobank). Програма лежить у репозиторії як
+[`examples/acquiring_direct.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_direct.rs);
+на тестовому токені вона платить тестовим номером картки:
+
+```sh
+MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --example acquiring_direct -- direct 4200
+```
+
+Перевірте введене покупцем, перш ніж надсилати:
+
+<Example example="monobank/acquiring_direct#check" />
+
+<Example example="monobank/acquiring_direct#direct" />
+
+<Example example="monobank/acquiring_direct#sync" />
+
+Обидва надсилаються один раз: після `Error::Transport` з картки могли списати, тож
+прочитайте рахунок, перш ніж пробувати знову. `Debug` обох запитів маскує дані картки.
+Не зберігайте з них нічого після виклику.
 
 ## Посилання
 
 - Rustdoc: [`wallet`](https://docs.rs/monobank/latest/monobank/acquiring/wallet/index.html),
   [`SaveCardData`](https://docs.rs/monobank/latest/monobank/acquiring/struct.SaveCardData.html),
-  [`Client::payment_direct`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.payment_direct).
+  [`Client::payment_direct`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.payment_direct),
+  [`Client::sync_payment`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.sync_payment).
 - Банк: [invoice/create із saveCardData](https://monobank.ua/api-docs/acquiring/extras/tokens/post--api--merchant--invoice--create),
   [wallet](https://monobank.ua/api-docs/acquiring/extras/tokens/get--api--merchant--wallet),
   [wallet/payment](https://monobank.ua/api-docs/acquiring/extras/tokens/post--api--merchant--wallet--payment),

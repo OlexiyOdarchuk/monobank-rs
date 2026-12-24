@@ -7,14 +7,17 @@
 //! openssl ecparam -name prime256v1 -genkey -noout -out monopay-private.pem
 //! openssl ec -in monopay-private.pem -pubout -out monopay-public.pem
 //!
-//! export MONO_ACQUIRING_TOKEN=...
+//! export MONO_ACQUIRING_TEST_TOKEN=...   # a test token from https://api.monobank.ua/
 //! cargo run -p monobank --features acquiring --example acquiring_monopay -- import "$(base64 -w0 monopay-public.pem)" shop-2027
 //! cargo run -p monobank --features acquiring --example acquiring_monopay -- list
 //! cargo run -p monobank --features acquiring --example acquiring_monopay -- sign monopay-private.pem <keyId> 5000
 //! cargo run -p monobank --features acquiring --example acquiring_monopay -- delete <keyId>
 //! ```
 //!
-//! `import` imports the public key for a year and prints its `keyId`. `sign` needs no
+//! `import` imports the public key for a year and prints its `keyId`. The key calls
+//! work with a test token (the bank's pages say so), and the program reads no other
+//! token: `delete` on the shop's token would remove a key the live button signs with.
+//! For the shop, make the same calls with a client of its token. `sign` needs no
 //! token and sends nothing: it prints what the page passes to `window.MonoPay.init` for
 //! an order of that many kopiykas. The bank's docs say the button is in beta, and the
 //! signature has not been checked against the live bank yet.
@@ -25,9 +28,9 @@ use jiff::SignedDuration;
 use monobank::acquiring::monopay::{
     MonopayKey, MonopayKeyId, MonopayKeyImport, MonopaySignedOrder, MonopaySigningKey,
 };
-use monobank::acquiring::{Client, Timestamp};
+use monobank::acquiring::{Client, Mode, Timestamp};
 
-const TOKEN_VAR: &str = "MONO_ACQUIRING_TOKEN";
+const TOKEN_VAR: &str = "MONO_ACQUIRING_TEST_TOKEN";
 /// How long before its end a key is worth replacing.
 const WARN_BEFORE: SignedDuration = SignedDuration::from_hours(30 * 24);
 
@@ -98,9 +101,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     {
         return sign(pem, &MonopayKeyId::new(key.as_str()), amount.parse()?);
     }
-    let token =
-        std::env::var(TOKEN_VAR).map_err(|_| format!("set {TOKEN_VAR} to the shop's token"))?;
-    let client = Client::new(token);
+    let token = std::env::var(TOKEN_VAR)
+        .map_err(|_| format!("set {TOKEN_VAR} to a test token from api.monobank.ua"))?;
+    let client = Client::builder(token).mode(Mode::Test).build()?;
     match args.as_slice() {
         [command, public, name] if command == "import" => {
             // region: import
@@ -179,6 +182,12 @@ maQa6elWKLxk8vGyDC1+n1F3o8KU1EYimQ==
         assert!(needs_attention(&key(Some("2027-01-10T00:00:00+02:00")), now()).is_some());
         assert!(needs_attention(&key(Some("2026-12-01T00:00:00Z")), now()).is_some());
         assert!(needs_attention(&key(Some("2027-06-01")), now()).is_some());
+        // Exactly 30 days left is within the warning; a second more is not.
+        assert!(needs_attention(&key(Some("2027-01-23T12:00:00Z")), now()).is_some());
+        assert_eq!(
+            needs_attention(&key(Some("2027-01-23T12:00:01Z")), now()),
+            None
+        );
         assert_ne!(
             needs_attention(&key(Some("2026-12-01T00:00:00Z")), now()),
             needs_attention(&key(Some("2027-01-10T00:00:00Z")), now()),
@@ -197,12 +206,17 @@ maQa6elWKLxk8vGyDC1+n1F3o8KU1EYimQ==
         let config = init_config(&signed, &MonopayKeyId::new("28F91hHGtzoSFJ"));
         assert_eq!(config["keyId"], "28F91hHGtzoSFJ");
         assert_eq!(config["requestId"], "unique_request_id_12345");
-        // The value the bank's widget page shows for this order.
+        // The base64 of the widget page's order `{"amount":5000,"ccy":980}`, and the
+        // signature go-monobank-sdk's tests expect for it with this key and request id
+        // (signing is deterministic, RFC 6979).
         assert_eq!(
             config["payloadBase64"],
             "eyJhbW91bnQiOjUwMDAsImNjeSI6OTgwfQ=="
         );
-        assert_eq!(config["signature"], signed.signature.as_str());
+        assert_eq!(
+            config["signature"],
+            "MEUCIAyWGt/9UWn7iNeVIOPJzfayN01hg17E/d2zMB/i0qSWAiEAn5DVE+4HdNLyN2+9riN+Df5Wqn0Ulsj1+cwy0e7tR7g="
+        );
         assert_eq!(config.as_object().unwrap().len(), 4);
     }
 

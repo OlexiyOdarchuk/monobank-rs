@@ -61,7 +61,7 @@ MONO_ACQUIRING_TOKEN=... cargo run -p monobank --features acquiring --example ac
 - Поля картки (`masked_pan`, `card_mask`, `approval_code`, `rrn`, `response_code`,
   `country_card`) з'являються через 10–30 секунд після `success`, коли банк сформує запис
   виписки. Для невдалої оплати більшості полів може не бути, а `error_message` каже чому.
-- `ccy` тут — літерний код (`"UAH"`), на відміну від решти еквайрингу; його читають
+- `ccy` тут є літерним кодом (`"UAH"`), на відміну від решти еквайрингу; його читають
   `amount()` і `currency()`.
 
 ## Посилання

@@ -41,6 +41,14 @@ bought. `receipt` only reads and is retried after a temporary failure.
 
 ## 2. E-mail it to the buyer
 
+On the shop's token this mails a real receipt, so the example's `send` runs only with
+`MONO_ALLOW_RECEIPT_EMAIL` set to exactly `yes-email-a-real-receipt`:
+
+```sh
+MONO_ALLOW_RECEIPT_EMAIL=yes-email-a-real-receipt \
+  cargo run -p monobank --features acquiring --example acquiring_receipt -- send p2_9ZgpZVsl3 buyer@example.com
+```
+
 <Example example="monobank/acquiring_receipt#send" />
 
 `send_receipt` is a `GET`, but the SDK sends it once: if the bank sent the mail and the

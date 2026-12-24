@@ -1,0 +1,164 @@
+//! Paying with card data your own page took: `payment_direct`, and `sync_payment` for
+//! merchants with extended access. The example of the "Card data" part of the
+//! documentation page `guides/acquiring/saved-cards`.
+//!
+//! ```sh
+//! export MONO_ACQUIRING_TEST_TOKEN=...   # a test token from https://api.monobank.ua/
+//! cargo run -p monobank --features acquiring --example acquiring_direct -- direct 4200
+//! cargo run -p monobank --features acquiring --example acquiring_direct -- sync 4200
+//! ```
+//!
+//! Both calls are only for merchants the bank allowed to handle card data (PCI DSS;
+//! `sync_payment` through monobank's support). The program pays with the bank's test
+//! card number on a client with `Mode::Test` and reads no other token, so it takes no
+//! money. A real page would take the number, expiry and CVV from the buyer and keep
+//! none of them.
+
+use std::error::Error;
+
+use jiff::civil::Date;
+use monobank::acquiring::invoice::{
+    CardData, CardNumberType, DirectPaymentRequest, PaymentStatus, SyncCardData,
+    SyncPaymentRequest, SyncPaymentSource,
+};
+use monobank::acquiring::{Client, InitiationKind, Mode, Timestamp};
+use monobank::{Currency, Money};
+
+const TOKEN_VAR: &str = "MONO_ACQUIRING_TEST_TOKEN";
+/// The test card number of the testing guide: it passes the Luhn check.
+const TEST_CARD: &str = "4444444444444448";
+const TEST_EXPIRY: &str = "1230";
+const TEST_CVV: &str = "123";
+
+// region: check
+/// What the buyer typed, checked before anything is sent: 13 to 19 digits that pass the
+/// Luhn check, and an expiry `MMYY` whose month has not ended by `today`. The bank
+/// checks again; this only saves the buyer a round trip for a typo.
+fn check_card(pan: &str, exp: &str, today: Date) -> Result<(), &'static str> {
+    let digits: Vec<u32> = pan.chars().map_while(|c| c.to_digit(10)).collect();
+    if digits.len() != pan.len() || !(13..=19).contains(&digits.len()) {
+        return Err("the card number is 13 to 19 digits");
+    }
+    // From the right, every second digit doubled, less 9 above 9; the sum ends in 0.
+    let sum: u32 = digits
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(at, &digit)| match (at % 2, digit * 2) {
+            (0, _) => digit,
+            (_, doubled) if doubled > 9 => doubled - 9,
+            (_, doubled) => doubled,
+        })
+        .sum();
+    if !sum.is_multiple_of(10) {
+        return Err("the card number has a typo");
+    }
+    let (month, year) = match (exp.get(..2), exp.get(2..)) {
+        (Some(month), Some(year)) if exp.len() == 4 => (month, year),
+        _ => return Err("the expiry is MMYY"),
+    };
+    let (Ok(month @ 1..=12), Ok(year)) = (month.parse::<i8>(), year.parse::<i16>()) else {
+        return Err("the expiry is MMYY");
+    };
+    if (2000 + year, month) < (today.year(), today.month()) {
+        return Err("the card has expired");
+    }
+    Ok(())
+}
+// endregion
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (command, amount) = match args.as_slice() {
+        [command, amount] => (command.as_str(), amount.parse::<i64>()?),
+        _ => return Err("usage: acquiring_direct direct|sync <kopiykas>".into()),
+    };
+    let token = std::env::var(TOKEN_VAR)
+        .map_err(|_| format!("set {TOKEN_VAR} to a test token from api.monobank.ua"))?;
+    let client = Client::builder(token).mode(Mode::Test).build()?;
+    let today = jiff::tz::TimeZone::UTC.to_datetime(Timestamp::now()).date();
+    check_card(TEST_CARD, TEST_EXPIRY, today)?;
+    let amount = Money::new(amount, Currency::UAH);
+    match command {
+        "direct" => direct(&client, amount).await,
+        "sync" => sync(&client, amount).await,
+        _ => Err("usage: acquiring_direct direct|sync <kopiykas>".into()),
+    }
+}
+
+async fn direct(client: &Client, amount: Money) -> Result<(), Box<dyn Error>> {
+    // region: direct
+    // The buyer is on your page, so 3-D Secure may be asked for: give the address the
+    // bank sends the buyer back to.
+    let request =
+        DirectPaymentRequest::new(amount, CardData::new(TEST_CARD, TEST_EXPIRY, TEST_CVV))
+            .initiation_kind(InitiationKind::Client)
+            .redirect_url("https://shop.example/paid");
+    // Sent once: a repeat could charge twice. After `Error::Transport` read the status.
+    let result = client.payment_direct(&request).await?;
+    match (&result.tds_url, &result.status) {
+        (Some(url), _) => println!("send the buyer to {url} for 3-D Secure"),
+        (None, PaymentStatus::Success) => println!("paid: invoice {}", result.invoice_id),
+        (None, status) => println!("invoice {}: {status}", result.invoice_id),
+    }
+    // endregion
+    Ok(())
+}
+
+async fn sync(client: &Client, amount: Money) -> Result<(), Box<dyn Error>> {
+    // region: sync
+    // Your own 3-D Secure gives the ECI (`eciIndicator`) and, with it, the CAVV; "07"
+    // means the payment was not authenticated.
+    let card = SyncCardData::new(TEST_CARD, CardNumberType::Fpan, TEST_EXPIRY, "07").cvv(TEST_CVV);
+    let request = SyncPaymentRequest::new(amount, SyncPaymentSource::Card(card))
+        .reference(format!("sync-{}", std::process::id()));
+    // Answers with the invoice at once; sent once, like every call that moves money.
+    let invoice = client.sync_payment(&request).await?;
+    println!("invoice {}: {}", invoice.invoice_id, invoice.status);
+    // endregion
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn date(text: &str) -> Date {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn a_number_passes_with_the_luhn_check_and_13_to_19_digits() {
+        let today = date("2026-12-24");
+        assert_eq!(check_card(TEST_CARD, "1230", today), Ok(()));
+        // The Visa test number of the payment networks; and 13 and 19 digits.
+        assert_eq!(check_card("4111111111111111", "1230", today), Ok(()));
+        assert_eq!(check_card("4222222222222", "1230", today), Ok(()));
+        assert_eq!(check_card("6304000000000000000", "1230", today), Ok(()));
+        // One digit off fails the check.
+        assert!(check_card("4444444444444449", "1230", today).is_err());
+        for wrong in [
+            "",
+            "444444444444",
+            "44444444444444444440",
+            "4444 4444 4444 4448",
+            "444444444444444a",
+        ] {
+            assert!(check_card(wrong, "1230", today).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn a_card_is_valid_to_the_end_of_its_month() {
+        assert_eq!(check_card(TEST_CARD, "1226", date("2026-12-31")), Ok(()));
+        assert!(check_card(TEST_CARD, "1126", date("2026-12-01")).is_err());
+        assert_eq!(check_card(TEST_CARD, "0127", date("2026-12-24")), Ok(()));
+        for wrong in ["", "1", "130", "0026", "1326", "12/26", "12266", "ab26"] {
+            assert!(
+                check_card(TEST_CARD, wrong, date("2026-12-24")).is_err(),
+                "{wrong:?}"
+            );
+        }
+    }
+}

@@ -53,7 +53,8 @@ amount:
 ## 3. Wait, and free the desk
 
 The webhook of the invoice says when it is paid, as for any invoice. The example polls
-instead, and takes the amount off when nobody paid in time:
+instead, and takes the amount off when the invoice was last seen unpaid (`created`);
+in `processing` a payment is under way, so it leaves the desk alone:
 
 <Example example="monobank/acquiring_qr#wait" />
 
@@ -64,6 +65,9 @@ and is not repeated by the SDK.
 
 - `Error::Api` with 404: no such desk (a wrong `qrId`), or the invoice names a desk the
   merchant does not have. 400: an invalid `qrId`.
+- `Error::Api` with 400 `ORDER_IN_PROGRESS` from `qr_reset_amount`: the amount is
+  already being paid. Keep waiting for the invoice's webhook
+  (`error_code::ORDER_IN_PROGRESS`).
 - Payments taken at a desk show up in the
   [statement](/rust/en/guides/acquiring/reconcile/) with the desk's `short_qr_id`.
 

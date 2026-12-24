@@ -6,19 +6,24 @@
 //! export MONO_ACQUIRING_TOKEN=...   # the shop's token: receipts do not work on a test token
 //! cargo run -p monobank --features acquiring --example acquiring_receipt -- pdf p2_9ZgpZVsl3 receipt.pdf
 //! cargo run -p monobank --features acquiring --example acquiring_receipt -- checks p2_9ZgpZVsl3
-//! cargo run -p monobank --features acquiring --example acquiring_receipt -- send p2_9ZgpZVsl3 buyer@example.com
+//! MONO_ALLOW_RECEIPT_EMAIL=yes-email-a-real-receipt \
+//!   cargo run -p monobank --features acquiring --example acquiring_receipt -- send p2_9ZgpZVsl3 buyer@example.com
 //! ```
 //!
 //! The bank's docs say the receipt call does not work with a test token, and a client
 //! in `Mode::Test` refuses it, so this program uses the shop's token. It only reads,
-//! except `send`, which has the bank e-mail the receipt to the address given: each run
-//! sends one more letter.
+//! except `send`, which has the bank e-mail a real receipt to the address given: each
+//! run sends one more letter, so it runs only with `MONO_ALLOW_RECEIPT_EMAIL` set to
+//! exactly `yes-email-a-real-receipt`.
 
 use std::error::Error;
 
 use monobank::acquiring::{Client, Email, InvoiceId};
 
 const TOKEN_VAR: &str = "MONO_ACQUIRING_TOKEN";
+/// `send` mails a real receipt: it needs this variable set to exactly [`EMAIL_CONSENT`].
+const EMAIL_CONSENT_VAR: &str = "MONO_ALLOW_RECEIPT_EMAIL";
+const EMAIL_CONSENT: &str = "yes-email-a-real-receipt";
 
 // region: decode
 /// The bytes of standard base64 (`A-Z a-z 0-9 + /`, padded with `=`), as the bank
@@ -76,6 +81,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
             checks(&client, &InvoiceId::new(invoice.as_str())).await
         }
         [command, invoice, email] if command == "send" => {
+            if std::env::var(EMAIL_CONSENT_VAR).as_deref() != Ok(EMAIL_CONSENT) {
+                return Err(format!(
+                    "send mails a real receipt: set {EMAIL_CONSENT_VAR}={EMAIL_CONSENT}"
+                )
+                .into());
+            }
             // region: send
             // Not repeated by the SDK, although a GET: each request mails the buyer.
             client

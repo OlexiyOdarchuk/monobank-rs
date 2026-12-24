@@ -33,10 +33,13 @@ These are your keys; the bank's key that signs webhooks is another one
 
 ## 2. Import the public key
 
-`keyValue` is the base64 of the public PEM file:
+`keyValue` is the base64 of the public PEM file. The bank's pages say the key calls
+work with a test token, and the example takes only that, with `Mode::Test`: deleting a
+key with the shop's token would stop the live button that signs with it. For the shop,
+make the same calls with a client of its token.
 
 ```sh
-export MONO_ACQUIRING_TOKEN=...
+export MONO_ACQUIRING_TEST_TOKEN=...
 cargo run -p monobank --features acquiring --example acquiring_monopay -- import "$(base64 -w0 monopay-public.pem)" shop-2027
 ```
 
@@ -68,8 +71,8 @@ cargo run -p monobank --features acquiring --example acquiring_monopay -- sign m
 - `MonopaySigningKey::from_pem` and `from_pem_file` read an unencrypted P-256 key, SEC1
   (what `openssl ecparam` writes) or PKCS#8. `Debug` shows nothing of it, and its memory
   is cleared when it is dropped.
-- `sign_order(request_id, payload)` signs the SHA-256 of the payload followed by the
-  request id, as the docs say, and returns the signature, the request id and
+- `sign_order(request_id, payload)` signs the SHA-256 of the payload text with the
+  request id appended, as the docs say, and returns the signature, the request id and
   `payloadBase64`. Signing is deterministic: the same order gives the same signature.
 - The payload is the order as a JSON object with the fields of an invoice, written
   compact as `JSON.stringify` writes it. Take the amount and the items from your own

@@ -17,13 +17,13 @@ import Example from '~/components/Example.astro';
 - діє 9 днів; холд, не фіналізований до того часу, скасовується, і банк надсилає вебхук
   `processing`, а за ним `expired`;
 - до фіналізації `cancel_invoice` розблоковує кошти (reverse); після неї
-  `cancel_invoice` — це повернення (refund). Для карток інших банків розблокування може
+  `cancel_invoice` робить повернення (refund). Для карток інших банків розблокування може
   відобразитися із затримкою; це залежить від банку картки.
 
 Програма лежить у репозиторії як
 [`examples/acquiring_hold.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_hold.rs).
-На тестовому токені вона створює холд на замовлення з трьох рядків і чекає оплати;
-аргументи — рядки, які не вдалося відвантажити:
+На тестовому токені вона створює холд на замовлення з трьох рядків і чекає оплати.
+Аргументи: рядки, які не вдалося відвантажити.
 
 ```sh
 MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --example acquiring_hold -- lamp-1
@@ -33,7 +33,7 @@ MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --examp
 
 <Example example="monobank/acquiring_hold#create" />
 
-`PaymentType::Hold` — єдина відмінність від звичайного рахунку. Сума має бути більшою за
+`PaymentType::Hold` є єдиною відмінністю від звичайного рахунку. Сума має бути більшою за
 0, як і для `debit`.
 
 ## 2. Дочекайтеся блокування

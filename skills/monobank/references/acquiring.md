@@ -15,6 +15,7 @@ examples are `crates/monobank/examples/acquiring_*.rs`.
 | Hold, then capture or release | `PaymentType::Hold`, `finalize_invoice`, `cancel_invoice` |
 | Refund | `cancel_invoice` (`CancelRequest::full`, `CancelRequest::partial`); a POS payment: `pos_cancel`, `pos_cancel_status` |
 | Save a card, charge it, delete it | `SaveCardData`, `Client::wallet`, `wallet_payment`, `delete_card` |
+| Pay with card data your page took (PCI DSS only) | `payment_direct`, `sync_payment` |
 | Recurring payments | `create_subscription`, `subscription_status`, `subscription_payments`, `subscriptions`, `cancel_subscription`, `remove_subscription` |
 | QR desk | `qr_list`, `qr_details`, `InvoiceRequest::qr_id`, `qr_reset_amount` |
 | Split payments | `split_receivers`, `BasketItem::split_receiver` |
@@ -240,7 +241,7 @@ report has `only_remote`, `only_local` and `mismatches`.
 <!-- example: monobank/acquiring_reconcile#statement -->
 ```rust
 let to = Timestamp::now();
-let from = to - SignedDuration::from_hours(days * 24);
+let from = to - days;
 let statement = client
     .statement(&StatementQuery::since(from).to(to))
     .await?;

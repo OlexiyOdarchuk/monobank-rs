@@ -21,7 +21,7 @@ use std::error::Error;
 use std::time::Duration;
 
 use monobank::acquiring::invoice::{
-    InvoiceRequest, PaymentResult, PaymentStatus, WalletData, WalletStatus,
+    InvoiceRequest, InvoiceStatus, PaymentResult, PaymentStatus, WalletData, WalletStatus,
 };
 use monobank::acquiring::poll::{PollOptions, PollOutcome};
 use monobank::acquiring::wallet::{WalletPaymentRequest, WalletPaymentSource};
@@ -31,11 +31,25 @@ use monobank::{Currency, Money};
 const TOKEN_VAR: &str = "MONO_ACQUIRING_TEST_TOKEN";
 
 // region: keep
-/// The wallet id to store for the buyer once the card is saved: the bank's, which is
-/// not always the one you asked for (a card already saved keeps its first wallet).
-/// `None` while saving is not done, or when it failed.
-fn wallet_to_keep(data: &WalletData) -> Option<WalletId> {
-    (data.status == WalletStatus::Created).then(|| data.wallet_id.clone())
+/// Where saving the card stands, from the invoice's `walletData`.
+#[derive(Debug, PartialEq, Eq)]
+enum Saving {
+    /// Saved: store this wallet id for the buyer. It is the bank's, which is not always
+    /// the one you asked for (a card already saved keeps its first wallet).
+    Keep(WalletId),
+    /// Not done yet (`new`, or a status this SDK does not know): wait for the webhook
+    /// or read the invoice again.
+    NotYet,
+    /// Not saved.
+    Failed,
+}
+
+fn saving(data: &WalletData) -> Saving {
+    match data.status {
+        WalletStatus::Created => Saving::Keep(data.wallet_id.clone()),
+        WalletStatus::Failed => Saving::Failed,
+        _ => Saving::NotYet,
+    }
 }
 // endregion
 
@@ -107,14 +121,23 @@ async fn save(client: &Client, wallet: WalletId) -> Result<(), Box<dyn Error>> {
 
     // region: saved
     let options = PollOptions::new(Duration::from_secs(10 * 60));
-    let PollOutcome::Done(invoice) = client.poll_invoice(&created.invoice_id, options).await?
-    else {
-        client.remove_invoice(&created.invoice_id).await?;
-        return Err("no card entered in 10 minutes: the invoice is removed".into());
+    let invoice = match client.poll_invoice(&created.invoice_id, options).await? {
+        PollOutcome::Done(invoice) => invoice,
+        // Removed only if last seen unpaid: in `processing` the card is being checked.
+        PollOutcome::TimedOut(Some(last)) if last.status == InvoiceStatus::Created => {
+            client.remove_invoice(&created.invoice_id).await?;
+            return Err("no card entered in 10 minutes: the invoice is removed".into());
+        }
+        _ => return Err("not finished in 10 minutes: look at the invoice again later".into()),
     };
-    match invoice.wallet_data.as_ref().and_then(wallet_to_keep) {
-        Some(wallet) => println!("card saved; keep the wallet id {wallet}"),
-        None => println!("the card was not saved (invoice {})", invoice.status),
+    match invoice.wallet_data.as_ref().map(saving) {
+        Some(Saving::Keep(wallet)) => println!("card saved; keep the wallet id {wallet}"),
+        Some(Saving::NotYet) => {
+            println!("saving is not done yet: wait for the webhook or read the invoice again");
+        }
+        Some(Saving::Failed) | None => {
+            println!("the card was not saved (invoice {})", invoice.status);
+        }
     }
     // endregion
     Ok(())
@@ -187,17 +210,14 @@ mod tests {
     #[test]
     fn the_wallet_to_keep_is_the_banks_once_the_card_is_saved() {
         assert_eq!(
-            wallet_to_keep(&wallet_data("buyer-1042", "created")),
-            Some(WalletId::new("buyer-1042"))
+            saving(&wallet_data("buyer-1042", "created")),
+            Saving::Keep(WalletId::new("buyer-1042"))
         );
-        // The card was saved before, under another wallet: that one is the one to keep.
-        assert_eq!(
-            wallet_to_keep(&wallet_data("buyer-77", "created")),
-            Some(WalletId::new("buyer-77"))
-        );
-        assert_eq!(wallet_to_keep(&wallet_data("buyer-1042", "new")), None);
-        assert_eq!(wallet_to_keep(&wallet_data("buyer-1042", "failed")), None);
-        assert_eq!(wallet_to_keep(&wallet_data("buyer-1042", "later")), None);
+        // Still saving: neither kept nor failed.
+        assert_eq!(saving(&wallet_data("buyer-1042", "new")), Saving::NotYet);
+        assert_eq!(saving(&wallet_data("buyer-1042", "failed")), Saving::Failed);
+        // A status this SDK does not know is not taken for a failure.
+        assert_eq!(saving(&wallet_data("buyer-1042", "later")), Saving::NotYet);
     }
 
     #[test]

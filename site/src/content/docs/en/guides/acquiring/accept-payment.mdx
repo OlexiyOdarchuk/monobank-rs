@@ -67,8 +67,9 @@ At each change of status the bank POSTs the invoice, signed, to `webHookUrl`.
 `invoice_status` reads the invoice. The bank asks not to use it as the main way to
 follow invoices, but it is the only way to learn that most unpaid invoices expired: the
 bank sends an `expired` webhook only for a hold not captured in time and for an invoice
-created with `saveCardData`. [Wait for the status](/rust/en/guides/acquiring/wait-for-status/)
-shows `poll_invoice`, which does the asking for you.
+created with `saveCardData`.
+[Wait for the status](/rust/en/guides/acquiring/wait-for-status/) shows `poll_invoice`,
+which does the asking for you.
 
 An unpaid invoice you no longer want is closed with `remove_invoice`: its page stops
 working. A paid one is refunded instead (see [Refunds](/rust/en/guides/acquiring/refunds/)).

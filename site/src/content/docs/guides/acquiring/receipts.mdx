@@ -9,7 +9,7 @@ sidebar:
 import Example from '~/components/Example.astro';
 
 **Задача:** дати покупцю квитанцію оплаченого рахунку: файлом PDF, який ви зберігаєте чи
-показуєте, або листом від банку. З підключеним ПРРО — ще й бачити фіскальні чеки, які він
+показуєте, або листом від банку. З підключеним ПРРО також бачити фіскальні чеки, які він
 зробив.
 
 **Що потрібно:** токен магазину. Документація банку каже, що метод квитанції не працює з
@@ -41,9 +41,17 @@ cargo run -p monobank --features acquiring --example acquiring_receipt -- checks
 
 ## 2. Надішліть її покупцю
 
+Із токеном магазину це надсилає справжню квитанцію, тож `send` у прикладі працює лише з
+`MONO_ALLOW_RECEIPT_EMAIL`, рівною `yes-email-a-real-receipt`:
+
+```sh
+MONO_ALLOW_RECEIPT_EMAIL=yes-email-a-real-receipt \
+  cargo run -p monobank --features acquiring --example acquiring_receipt -- send p2_9ZgpZVsl3 buyer@example.com
+```
+
 <Example example="monobank/acquiring_receipt#send" />
 
-`send_receipt` — це `GET`, але SDK надсилає його один раз: якщо банк лист відправив, а
+`send_receipt` є запитом `GET`, але SDK надсилає його один раз: якщо банк лист відправив, а
 відповідь загубилася, повтор надіслав би покупцю ще один. Адреса йде в рядку запиту,
 якого SDK ніколи не пише в журнали чи помилки. Порожню адресу відхилено до надсилання.
 Адреси для фіскального чека ПРРО натомість ідуть у дані замовлення
@@ -58,8 +66,8 @@ cargo run -p monobank --features acquiring --example acquiring_receipt -- checks
 
 - `kind`: `sale` чи `return`. `status`: `new`, `process`, `done` або `failed` (тоді
   `status_description` каже чому).
-- `tax_url` — посилання на чек у податковій; `file`, якщо є, — чек у PDF у base64.
-- `fiscalization_source` — сервіс ПРРО, що його зробив: `checkbox`, `monopay` чи
+- `tax_url`: посилання на чек у податковій; `file`, якщо є: чек у PDF у base64.
+- `fiscalization_source`: сервіс ПРРО, що його зробив: `checkbox`, `monopay` чи
   `vchasnokasa`.
 - Для розщепленого рахунку список містить чеки кожного отримувача з підключеним ПРРО в
   порядку створення; `split_receiver_id` називає отримувача.

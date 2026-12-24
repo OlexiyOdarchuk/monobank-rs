@@ -1,6 +1,6 @@
 ---
 title: "Очікування статусу рахунку monobank на Rust: загублені вебхуки й прострочені рахунки"
-description: "poll_invoice на Rust: читати рахунок еквайрингу, доки його не оплачено, не відхилено чи не прострочено — коли вебхук не прийшов і для прострочених рахунків, про які банк вебхук не надсилає."
+description: "poll_invoice на Rust: читати рахунок еквайрингу, доки його не оплачено, не відхилено чи не прострочено: коли вебхук не прийшов і для прострочених рахунків, про які банк вебхук не надсилає."
 sidebar:
   order: 3
   label: "Очікування статусу"
@@ -24,7 +24,7 @@ import Example from '~/components/Example.astro';
 Програма лежить у репозиторії як
 [`examples/acquiring_poll.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_poll.rs).
 На тестовому токені вона створює рахунок, який можна оплатити 3 хвилини, і чекає на
-нього; з ідентифікатором рахунку — чекає на той рахунок:
+нього; з ідентифікатором рахунку чекає на той рахунок:
 
 ```sh
 MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --example acquiring_poll
@@ -34,10 +34,10 @@ MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --examp
 
 <Example example="monobank/acquiring_poll#poll" />
 
-- `PollOptions::new(timeout)` — найдовше очікування від виклику; щонайбільше 30 днів,
+- `PollOptions::new(timeout)`: найдовше очікування від виклику; щонайбільше 30 днів,
   найдовший строк оплати рахунку. Час в обмежувачі частоти, у повторах і в очікуванні
   відповідей теж рахується.
-- `interval` — пауза між запитами: типово 2 с, щонайменше 500 мс. Банк не документує
+- `interval`: пауза між запитами: типово 2 с, щонайменше 500 мс. Банк не документує
   ліміт для `invoice/status`; не зловживайте.
 - `stop_on_hold()` закінчує очікування й на `hold`, для холду, який ви потім фіналізуєте
   (див. [Холди](/rust/guides/acquiring/holds/)). Без нього `hold` очікується далі.

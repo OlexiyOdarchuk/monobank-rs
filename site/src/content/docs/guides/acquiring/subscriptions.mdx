@@ -27,7 +27,7 @@ cargo run -p monobank --features acquiring --example acquiring_subscription -- s
 <Example example="monobank/acquiring_subscription#create" />
 
 - `Interval::months(1)` надсилає `1m`; є також `days`, `weeks` і `years`.
-- `validity` — скільки часу можна оплатити перше списання: типово 24 години, щонайбільше
+- `validity`: скільки часу можна оплатити перше списання: типово 24 години, щонайбільше
   30 днів.
 - `webhooks(SubscriptionWebhooks::new().charge_url(...).status_url(...))` просить банк
   повідомляти про кожне списання й кожну зміну статусу. Банк не документує ні тіла цих
@@ -39,7 +39,7 @@ cargo run -p monobank --features acquiring --example acquiring_subscription -- s
 ## 2. Вирішіть про доступ
 
 `subscription_status` дає підписку, дату наступного списання й картку, з якої списують;
-`subscription_payments` — її списання від дати, сторінка за сторінкою.
+`subscription_payments` дає її списання від дати, сторінка за сторінкою.
 
 <Example example="monobank/acquiring_subscription#status" />
 
@@ -48,10 +48,10 @@ cargo run -p monobank --features acquiring --example acquiring_subscription -- s
 
 <Example example="monobank/acquiring_subscription#access" />
 
-- Одне невдале списання — ще не кінець: покупець може поповнити картку, і банк спише
+- Одне невдале списання ще не кінець: покупець може поповнити картку, і банк спише
   знову на наступному інтервалі. Чи пробує він раніше, банк не каже.
-- Картка, яку не вдалося зберегти, — кінець: жоден виклик не прив'язує до підписки іншу
-  картку, тож покупцю потрібна нова підписка.
+- Картка, яку не вдалося зберегти, означає кінець: жоден виклик не прив'язує до підписки
+  іншу картку, тож покупцю потрібна нова підписка.
 - Дати «оплачено до» банк не дає. Читайте `next_charge_date`, а дати тримайте текстом, як
   їх надсилає банк: `start_date_timestamp()` та інші методи `*_timestamp()` читають
   дату-час зі зсувом і дають `None` для всього іншого.

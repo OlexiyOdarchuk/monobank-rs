@@ -40,12 +40,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let client = client(|name| std::env::var(name).ok())?;
 
     // region: details
-    // The cheapest way to check a token.
+    // The cheapest way to check a token. Only the id is printed: for a sole proprietor
+    // the name and the tax number are a person's.
     let merchant = client.merchant_details().await?;
-    println!(
-        "{} ({}), EDRPOU {}",
-        merchant.merchant_name, merchant.merchant_id, merchant.edrpou
-    );
+    println!("merchant {}", merchant.merchant_id);
     // endregion
 
     // region: pubkey
