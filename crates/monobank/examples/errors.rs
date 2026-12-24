@@ -111,7 +111,7 @@ fn token_endpoint_problem(error: &Error) -> Option<&'static str> {
 }
 // endregion
 
-#[cfg(not(test))]
+// Also built with the tests, so the items only `main` uses count as used.
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // region: policy

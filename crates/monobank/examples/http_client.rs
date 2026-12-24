@@ -68,7 +68,7 @@ fn tuned() -> monobank::Result<PublicClient> {
 }
 // endregion
 
-#[cfg(not(test))]
+// Also built with the tests, so the items only `main` uses count as used.
 #[tokio::main]
 async fn main() -> Result {
     #[cfg(feature = "reqwest-0_13")]
