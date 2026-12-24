@@ -93,6 +93,8 @@ is wrong), and write Rust the Rust way. Never translate Go line by line.
   `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good` (the `acquiring_split_live` example) and
   `MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-money` (the `personal_payment` example, which also
   needs `MONO_PAYEE_IBAN`).
+- Changing a real installment order (`installment_lifecycle`) or putting a cart at a real
+  store's QR code (`installment_qr_cart`) needs `MONO_ALLOW_INSTALLMENT=yes-change-real-orders`.
 - Documents describe how things are now. When your change shows something else, update
   ARCHITECTURE.md or the crate docs in the same branch. Writing down a fact needs nobody's
   leave; changing a decision (public API shape, wire behaviour, security, scope) goes to
