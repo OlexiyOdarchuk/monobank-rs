@@ -704,6 +704,13 @@ impl Target {
     /// The save of a removal failed: sends again what it queued meanwhile.
     pub(crate) fn release(&self) {
         let mut state = self.lock();
+        if state.held == 0 {
+            // A release with no hold is a bug in the relay: say so, and send on.
+            tracing::warn!(
+                host = self.url.host(),
+                "monobank relay: a target was released that was not held"
+            );
+        }
         state.held = state.held.saturating_sub(1);
         drop(state);
         self.wake.notify_one();
