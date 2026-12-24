@@ -391,7 +391,8 @@ the ones the first draft left open decided by recommendation while the owner was
 - No rate limit of pulls in 1.0 beyond one waiting pull per key.
 - Server timeouts: a write or read timeout under 26 s on the server that serves the API
   cuts a legal wait. Leave hyper's (axum's) defaults, which have none, or set them above
-  26 s.
+  26 s. actix-web has no timeout on the handler either: its `client_request_timeout`
+  (5 s by default) covers only reading the request's head.
 
 **Where events wait (Rust).** A mailbox is a target without a URL in the relay's loop
 (`relay/mailbox.rs`): the same `Arc<Forward>` the push queues hold, the same bound and

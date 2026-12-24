@@ -288,7 +288,8 @@
 //!   revoked, `403` at the end of its wait when the key expired meanwhile, and `503`
 //!   at [`Relay::shutdown`]; the events in the mailboxes are lost then.
 //! - The server must let a request take 26 s: a read or write timeout under that cuts
-//!   a pull that waits 25 s. `axum::serve` and hyper have none unless you add one.
+//!   a pull that waits 25 s. `axum::serve` and hyper have none unless you add one;
+//!   actix-web's `client_request_timeout` covers only reading the request's head.
 //!
 //! # Registering with a relay
 //!

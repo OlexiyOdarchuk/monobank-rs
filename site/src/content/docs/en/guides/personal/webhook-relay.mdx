@@ -236,12 +236,13 @@ means nothing came within `wait` seconds; ask again with the cursor from
   drop as a `warn` with the key id and the count.
 - The mailbox is made on the key's first pull and keeps at most 1024 events, and all
   mailboxes together `max_pull_bytes` (64 MiB; at least the receiver's
-  `max_body_bytes`). It is removed with its key, or after a
-  day with no pull. One pull per key at a time: a second one gets `409
-  PULL_IN_PROGRESS`.
+  `max_body_bytes`). It is removed with its key, or after a day with no pull. One pull
+  per key at a time: a second one gets `409 PULL_IN_PROGRESS`.
 - Let a request to the relay's API run at least 26 seconds: a read or write timeout under
   that cuts a pull that waits 25. `axum::serve` has no such timeout unless you add one
-  (a `tower_http` timeout layer, for example: set it above 26 s).
+  (a `tower_http` timeout layer, for example: set it above 26 s). Neither has
+  actix-web's `HttpServer`: its `client_request_timeout` (5 s) covers only reading the
+  request's head.
 
 ## Personal data
 
