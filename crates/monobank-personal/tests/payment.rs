@@ -506,8 +506,8 @@ impl monobank_personal::RateLimiter for RecordingLimiter {
 
 // Each payment call has its own key, its route: with `IntervalLimiter::per_key` it never
 // shares the keyless interval of `client_info` and `set_webhook`, and a status poll or a
-// cancel does not wait behind the create. A route has slashes, which no account or jar
-// id (the statement keys) has, so the keys cannot meet.
+// cancel does not wait behind the create. Statements have a key of their own,
+// `/personal/statement`, so the keys cannot meet.
 #[tokio::test]
 async fn each_payment_call_has_its_route_as_the_limiter_key() {
     let server = MockServer::start().await;
