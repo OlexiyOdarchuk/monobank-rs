@@ -8,9 +8,17 @@ use core::fmt;
 ///
 /// The webhook events of the API crates implement it (personal: `account|id` of the
 /// transaction; acquiring: `invoiceId`, `modifiedDate` and the state); it is what
-/// their receivers [`claim`](crate::webhook::claim) in the
-/// [`Deduper`](crate::webhook::Deduper), and then confirm or release
-/// ([`Pending`](crate::webhook::Pending)).
+/// their receivers [`claim`] in the [`Deduper`], and then confirm or release
+/// ([`Pending`]).
+///
+// Without `tokio` those are not in this build: the links go to the docs built with every
+// feature, so the text reads the same.
+#[cfg_attr(feature = "tokio", doc = "[`claim`]: crate::webhook::claim")]
+#[cfg_attr(feature = "tokio", doc = "[`Deduper`]: crate::webhook::Deduper")]
+#[cfg_attr(feature = "tokio", doc = "[`Pending`]: crate::webhook::Pending")]
+#[cfg_attr(not(feature = "tokio"), doc = docs_rs_link!("`claim`", "webhook/fn.claim.html"))]
+#[cfg_attr(not(feature = "tokio"), doc = docs_rs_link!("`Deduper`", "webhook/trait.Deduper.html"))]
+#[cfg_attr(not(feature = "tokio"), doc = docs_rs_link!("`Pending`", "webhook/struct.Pending.html"))]
 pub trait DedupKey {
     /// The key, or `None` if the event carries no id: such an event is always new and
     /// is never recorded. Return `None` when the id is empty, never a key built from
