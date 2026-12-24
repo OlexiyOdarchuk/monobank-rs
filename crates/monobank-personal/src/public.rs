@@ -82,7 +82,9 @@ impl PublicClient {
     ///
     /// The bank caches the table and updates it at most once in 5 minutes (the spec),
     /// and answers frequent calls with HTTP 429: keep the [`Rates`] for 5 minutes
-    /// instead of calling again. Use [`Rates::convert`] to convert amounts. Retried
+    /// instead of calling again. The corporate spec v261113, for the same endpoint,
+    /// states the limit: 1 request per minute per IP address, with a 429 body of
+    /// `{"errCode", "errText"}`. Use [`Rates::convert`] to convert amounts. Retried
     /// after a temporary failure (it only reads).
     ///
     /// # Errors
@@ -126,8 +128,11 @@ impl PublicClient {
     /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Publichni-dani/paths/~1bank~1sync/get).
     ///
     /// The bank signs the webhooks of the personal API with this key and names it in
-    /// their `X-Key-Id` header (observed; the spec `v250818` does not document webhook
-    /// signatures). The key changes rarely: keep it, and fetch it again when a webhook
+    /// their `X-Key-Id` header. The signature format is documented for corporate
+    /// webhooks by the corporate spec v261113 (`/bank/sync`): `X-Sign` is base64 of 64
+    /// bytes, raw `r‖s` of an ECDSA secp256k1 signature over the SHA-256 of the body.
+    /// The personal spec `v250818` does not document webhook signatures; the personal
+    /// API's events were observed to be signed the same way. The key changes rarely: keep it, and fetch it again when a webhook
     /// names another [`key_id`](ServerKey::key_id). Retried after a temporary failure
     /// (it only reads).
     ///

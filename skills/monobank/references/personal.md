@@ -20,7 +20,8 @@ the environment (`MONO_TOKEN`), never from the source.
 
 ## Rates
 
-The bank updates the table at most once in 5 minutes and answers frequent calls with 429, so keep
+The bank updates the table at most once in 5 minutes and answers frequent calls with 429 (the
+limit is 1 request per minute per IP, corporate spec v261113), so keep
 the `Rates` for 5 minutes and put a limiter on the client. The cache below refreshes in one
 background task, readers never wait for the bank, and a failed refresh keeps the old rates
 (each snapshot records when it was fetched, so a reader can refuse rates that are too old).

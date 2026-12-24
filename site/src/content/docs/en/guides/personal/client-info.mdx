@@ -46,7 +46,7 @@ starts and share it.
 | `permissions` | One letter per permission of the token, such as `"psfj"`. The spec does not list the letters. |
 | `web_hook_url` | The address the bank sends your transactions to, if one is set. |
 | `managed_clients` | Clients who gave you, as their accountant, access to their sole-proprietor accounts. |
-| `is_adult` | With grant `A`, whether the client is at least 18. Without it the value is `None`. |
+| `is_adult` | With grant `A`, whether the client is at least 18; `false` means under 18 or a date of birth the bank does not know (corporate spec v261113). Without the grant the value is `None`. |
 | `name`, `client_id` | Who you are. Personal data. |
 
 Amounts are fields of minor units (`account.balance` is an `i64`), and every amount has a
