@@ -1,0 +1,80 @@
+---
+title: "Платежі з картки monobank через API на Rust"
+description: "Як створити, відстежити й скасувати платіж із картки власника токена через особистий API monobank на Rust: підтвердження в застосунку, статуси, помилки."
+sidebar:
+  order: 7
+  label: "Платежі з картки"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** попросити власника токена оплатити з його картки: на IBAN, картку чи номер
+телефону. Банк надсилає запит у застосунок monobank, і гроші рухаються лише після
+підтвердження. Платежі треба увімкнути для токена на [api.monobank.ua](https://api.monobank.ua/).
+
+:::caution[Не перевірено наживо]
+Ці виклики зроблено за специфікацією `v250818`; з реальним банком вони не підтверджені.
+Перевірте їх на малій сумі, перш ніж покладатися.
+:::
+
+Уся програма лежить у репозиторії як
+[`examples/personal_payment.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/personal_payment.rs).
+Вона просить 1 грн **справжніх грошей**, тому не запускається без згоди:
+
+```sh
+MONO_TOKEN=... MONO_PAYEE_IBAN=UA... MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-money \
+    cargo run -p monobank --example personal_payment
+# створити й одразу скасувати
+MONO_TOKEN=... MONO_PAYEE_IBAN=UA... MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-money \
+    cargo run -p monobank --example personal_payment -- cancel
+```
+
+<Example example="monobank/personal_payment#consent" />
+
+## 1. Створити
+
+<Example example="monobank/personal_payment#create" />
+
+- Сума: щонайменше 1 грн, лише гривня. Призначення: 3–420 символів. `externalId`: до 50
+  символів, унікальний для клієнта 24 години. SDK перевіряє це до відправлення.
+- Отримувач: `Payee::Iban`, `Payee::Card` або `Payee::Phone`.
+- Виклик **не повторюється сам**. Після тайм-ауту, 5xx чи відповіді, яку не вдалося
+  прочитати, платіж може існувати. Повторити з тим самим `externalId` безпечно; друга
+  відповідь може бути 400 за дублікат, тож перевіряйте статус.
+- Підтверджувати треба 3 хвилини.
+
+## 2. Стежити
+
+<Example example="monobank/personal_payment#final" />
+
+<Example example="monobank/personal_payment#follow" />
+
+`partially_completed` означає, що частину списань виконано: подивіться `legs`. Поля статусу,
+крім ідентифікатора й стану, можуть бути відсутні: не підставляйте замість них нуль.
+
+Замість опитування можна дати `callback_url`: банк надішле туди фінальний статус. Без нього
+статус іде на вебхук токена, де приймач операцій отримає його як `Unparsed`. Як банк
+підписує такий виклик, невідомо, тож дайте окрему адресу й підтверджуйте статус через
+`payment_status`.
+
+## 3. Скасувати
+
+<Example example="monobank/personal_payment#cancel" />
+
+Скасувати можна лише платіж, який ще чекає підтвердження. Повідомлення в застосунку
+лишиться, але підтвердження вже нічого не зробить. Після `Error::Transport` перевірте
+`payment_status`.
+
+## Помилки
+
+| Що видно | Причина |
+|---|---|
+| `Error::InvalidRequest` | Сума, довжини чи адреса callback не проходять перевірку SDK |
+| `Error::Api` 400 | Невірні поля, дубль `externalId`, ліміти, інший платіж уже чекає підтвердження |
+| `Error::Api` 403 | Платежі не увімкнено для токена |
+| `Error::Api` 429 | Занадто часто; ліміт специфікація не називає |
+
+Офіційні сторінки банку:
+[створення](https://api.monobank.ua/docs/index.html#tag/Platezhi-kliyenta/paths/~1personal~1payment~1create/post),
+[статус](https://api.monobank.ua/docs/index.html#tag/Platezhi-kliyenta/paths/~1personal~1payment~1status/post),
+[скасування](https://api.monobank.ua/docs/index.html#tag/Platezhi-kliyenta/paths/~1personal~1payment~1cancel/post).

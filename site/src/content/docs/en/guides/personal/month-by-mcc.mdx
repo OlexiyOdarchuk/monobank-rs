@@ -1,0 +1,64 @@
+---
+title: "A month of monobank spending by category in Rust"
+description: "Sum one calendar month of a monobank statement by MCC category in Rust: month boundaries in Kyiv time, the account's currency and the totals."
+sidebar:
+  order: 3.5
+  label: "A month by category"
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** how much went on groceries, restaurants and transport in November. You need a
+personal token.
+
+The whole program is in the repository as
+[`examples/statement_by_mcc.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/statement_by_mcc.rs):
+
+```sh
+MONO_TOKEN=... cargo run -p monobank --example statement_by_mcc            # this month
+MONO_TOKEN=... cargo run -p monobank --example statement_by_mcc -- 2026-11
+```
+
+## 1. The month in Kyiv time
+
+<Example example="monobank/statement_by_mcc#month" />
+
+A statement takes times in seconds, both ends included. For somebody in Ukraine November
+starts at 00:00 in Kyiv, not in UTC: the difference is two or three hours, so a payment late
+on the last day would otherwise land in the wrong month. October, with the change to winter
+time, lasts 31 days and 1 hour, exactly the longest period of one request.
+
+<Example example="monobank/statement_by_mcc#period" />
+
+## 2. Every transaction of the month
+
+<Example example="monobank/statement_by_mcc#stream" />
+
+`statement_stream` asks again when there are more than 500 transactions, and waits a minute
+between requests. An error ends the program: a total with rows missing would look like a real
+one. The limits: [statement for a period](/rust/en/guides/personal/statements/).
+
+## 3. Summing by category
+
+<Example example="monobank/statement_by_mcc#sum" />
+
+- `amount` is in the **account's** currency, so take it from `Account::currency_code`
+  (`amount_in`). Never add up `operationAmount` of different currencies.
+- A negative amount is money out. Money coming in, refunds included, is neither added nor
+  subtracted.
+- Held (`hold`) transactions count.
+- The category comes from the MCC:
+  [`Mcc::category`](https://docs.rs/monobank-types/latest/monobank_types/struct.Mcc.html#method.category).
+  Transfers have a category of their own, so a transfer between your own cards is in the
+  report too.
+
+<Example example="monobank/statement_by_mcc#report" />
+
+## What can go wrong
+
+| What you see | Cause | What to do |
+|---|---|---|
+| It takes long | A month with more than 500 transactions: one request a minute | Wait, or run it in the background |
+| `Error::PageOverflow` | 500 or more transactions in one second | The total would not be complete, so the program ends |
+| `Error::InvalidRequest` | The month has not started | Choose a past month or this one |
+| `no hryvnia account` | The token has no hryvnia account | Take another account from `client_info` |

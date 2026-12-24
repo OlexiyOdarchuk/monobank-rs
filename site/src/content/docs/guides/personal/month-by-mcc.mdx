@@ -1,0 +1,62 @@
+---
+title: "Витрати monobank за місяць за категоріями на Rust"
+description: "Як порахувати витрати за календарний місяць за категоріями MCC із виписки monobank на Rust: межі місяця за київським часом, валюта рахунку, підсумки."
+sidebar:
+  order: 3.5
+  label: "Місяць за категоріями"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** скільки пішло за листопад на продукти, ресторани й транспорт. Потрібен
+персональний токен.
+
+Уся програма лежить у репозиторії як
+[`examples/statement_by_mcc.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/statement_by_mcc.rs):
+
+```sh
+MONO_TOKEN=... cargo run -p monobank --example statement_by_mcc            # поточний місяць
+MONO_TOKEN=... cargo run -p monobank --example statement_by_mcc -- 2026-11
+```
+
+## 1. Місяць за київським часом
+
+<Example example="monobank/statement_by_mcc#month" />
+
+Виписка приймає час у секундах, обидва кінці включно. Листопад для людини в Україні
+починається о 00:00 за Києвом, а не за UTC: різниця дві або три години, тож операція
+ввечері останнього дня інакше потрапила б в інший місяць. Жовтень разом із переходом на
+зимовий час триває 31 добу й 1 годину, це якраз найдовший період одного запиту.
+
+<Example example="monobank/statement_by_mcc#period" />
+
+## 2. Усі операції місяця
+
+<Example example="monobank/statement_by_mcc#stream" />
+
+`statement_stream` сам дозапитує, коли операцій понад 500, і чекає хвилину між запитами.
+Помилка зупиняє програму: підсумок без частини рядків виглядав би як справжній. Ліміти:
+[виписка за період](/rust/guides/personal/statements/).
+
+## 3. Сума за категоріями
+
+<Example example="monobank/statement_by_mcc#sum" />
+
+- `amount` записано у валюті **рахунку**, тому валюту беруть з `Account::currency_code`
+  (`amount_in`). Ніколи не додавайте `operationAmount` різних валют.
+- Від'ємна сума означає витрату. Надходження, зокрема повернення, не додаються й не
+  віднімаються.
+- Заблоковані (`hold`) операції враховано.
+- Категорія визначається за MCC: [`Mcc::category`](https://docs.rs/monobank-types/latest/monobank_types/struct.Mcc.html#method.category).
+  Перекази мають власну категорію, тож переказ між своїми картками теж буде у звіті.
+
+<Example example="monobank/statement_by_mcc#report" />
+
+## Що може піти не так
+
+| Що видно | Причина | Що робити |
+|---|---|---|
+| Довго працює | Місяць із понад 500 операціями: один запит на хвилину | Зачекайте або запускайте у фоні |
+| `Error::PageOverflow` | 500 і більше операцій в одну секунду | Сума не була б повною, тому програма завершується |
+| `Error::InvalidRequest` | Місяць ще не почався | Виберіть минулий або поточний |
+| `no hryvnia account` | У токена немає гривневого рахунку | Виберіть інший рахунок з `client_info` |

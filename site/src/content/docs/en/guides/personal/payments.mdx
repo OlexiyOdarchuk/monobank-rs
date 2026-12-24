@@ -1,0 +1,80 @@
+---
+title: "Payments from a monobank card through the API in Rust"
+description: "Create, follow and cancel a payment from the token owner's card with the monobank personal API in Rust: confirmation in the app, states and errors."
+sidebar:
+  order: 7
+  label: "Payments from the card"
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** ask the token's owner to pay from their card: to an IBAN, a card or a phone
+number. The bank sends the request to the monobank app, and money moves only after the owner
+confirms it. Payments have to be enabled for the token at
+[api.monobank.ua](https://api.monobank.ua/).
+
+:::caution[Not confirmed live]
+These calls follow the spec `v250818`; they have not been confirmed against the live bank.
+Try them with a small amount before you rely on them.
+:::
+
+The whole program is in the repository as
+[`examples/personal_payment.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/personal_payment.rs).
+It asks for 1 UAH of **real money**, so it does not run without consent:
+
+```sh
+MONO_TOKEN=... MONO_PAYEE_IBAN=UA... MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-money \
+    cargo run -p monobank --example personal_payment
+# create and cancel at once
+MONO_TOKEN=... MONO_PAYEE_IBAN=UA... MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-money \
+    cargo run -p monobank --example personal_payment -- cancel
+```
+
+<Example example="monobank/personal_payment#consent" />
+
+## 1. Create
+
+<Example example="monobank/personal_payment#create" />
+
+- Amount: at least 1 UAH, hryvnia only. Purpose: 3 to 420 characters. `externalId`: up to 50
+  characters, unique for the client for 24 hours. The SDK checks these before sending.
+- Payee: `Payee::Iban`, `Payee::Card` or `Payee::Phone`.
+- The call is **never repeated by itself**. After a timeout, a 5xx or an answer that cannot be
+  read, the payment may exist. Repeating with the same `externalId` is safe; the second answer
+  may be a 400 for the duplicate, so check the status.
+- There are 3 minutes to confirm.
+
+## 2. Follow
+
+<Example example="monobank/personal_payment#final" />
+
+<Example example="monobank/personal_payment#follow" />
+
+`partially_completed` means only some debits succeeded: look at `legs`. Status fields other
+than the id and the state may be missing: do not read them as zero.
+
+Instead of polling you can give a `callback_url`: the bank sends the final status there.
+Without one the status goes to the token's webhook, where the transaction receiver gets it as
+`Unparsed`. How the bank signs this call is unknown, so give it an address of its own and
+confirm with `payment_status`.
+
+## 3. Cancel
+
+<Example example="monobank/personal_payment#cancel" />
+
+Only a payment that still waits for confirmation can be cancelled. The push stays in the app,
+but confirming it then does nothing. After `Error::Transport`, check `payment_status`.
+
+## Errors
+
+| What you see | Cause |
+|---|---|
+| `Error::InvalidRequest` | The amount, a length or the callback address fails the SDK's check |
+| `Error::Api` 400 | Bad fields, a duplicate `externalId`, limits, another payment awaiting confirmation |
+| `Error::Api` 403 | Payments are not enabled for the token |
+| `Error::Api` 429 | Too often; the spec names no rate |
+
+The bank's pages:
+[create](https://api.monobank.ua/docs/index.html#tag/Platezhi-kliyenta/paths/~1personal~1payment~1create/post),
+[status](https://api.monobank.ua/docs/index.html#tag/Platezhi-kliyenta/paths/~1personal~1payment~1status/post),
+[cancel](https://api.monobank.ua/docs/index.html#tag/Platezhi-kliyenta/paths/~1personal~1payment~1cancel/post).
