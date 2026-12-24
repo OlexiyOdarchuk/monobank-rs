@@ -157,8 +157,8 @@ monobank_core::string_enum! {
 
 /// A jar, as [`JarClient::by_long_id`] returns it.
 ///
-/// `Debug` hides the owner's name and avatar. `Serialize` writes the SDK's JSON form,
-/// which `Deserialize` reads back.
+/// `Debug` hides the owner's name and avatar, the title and the description.
+/// `Serialize` writes the SDK's JSON form, which `Deserialize` reads back.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -209,8 +209,11 @@ impl fmt::Debug for Jar {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Jar")
             .field("jar_id", &self.jar_id)
-            .field("title", &self.title)
-            .field("description", &self.description)
+            // The owner's own text, hidden as a statement row's description is.
+            .field("title", &Redacted)
+            // Unlike the private jar's always-`***`, this shows whether there is a
+            // description: that is useful when debugging and says nothing about the owner.
+            .field("description", &self.description.as_ref().map(|_| Redacted))
             .field("owner_name", &Redacted)
             .field("owner_icon", &self.owner_icon.as_ref().map(|_| Redacted))
             .field("amount", &self.amount)
@@ -225,8 +228,9 @@ impl fmt::Debug for Jar {
 ///
 /// The fields come from another endpoint than [`Jar`] and have other names. Most are
 /// optional: the short id of a share link may also belong to something that is not a
-/// jar. `Debug` hides the owner's name. `Serialize` writes the SDK's JSON form (the
-/// long id as `extJarId`, the currency as a number), which `Deserialize` reads back.
+/// jar. `Debug` hides the owner's name, the jar's picture, the title and the
+/// description. `Serialize` writes the SDK's JSON form (the long id as `extJarId`, the
+/// currency as a number), which `Deserialize` reads back.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", from = "JarPageWire")]
 #[non_exhaustive]
@@ -282,9 +286,12 @@ impl JarPage {
 impl fmt::Debug for JarPage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JarPage")
-            .field("name", &self.name)
-            .field("description", &self.description)
-            .field("avatar", &self.avatar)
+            // The owner's own text, hidden as a statement row's description is.
+            .field("name", &Redacted)
+            // Whether there is one, unlike the private jar's always-`***`: see `Jar`.
+            .field("description", &self.description.as_ref().map(|_| Redacted))
+            // The owner's uploaded picture, often their photo: a stable link to them.
+            .field("avatar", &self.avatar.as_ref().map(|_| Redacted))
             .field("owner_name", &self.owner_name.as_ref().map(|_| Redacted))
             .field("jar_amount", &self.jar_amount)
             .field("jar_goal", &self.jar_goal)
@@ -698,6 +705,62 @@ mod tests {
         assert_eq!(page(r#"{"extJarId":"ext","longJarId":"old"}"#), long("ext"));
         assert_eq!(page(r#"{"extJarId":"","longJarId":"old"}"#), long("old"));
         assert_eq!(page(r#"{"name":"x"}"#), None);
+    }
+
+    // The title and the description are the owner's own text, and fundraising texts
+    // often carry a card, a phone or a name (#323): `Debug` hides both, as the private
+    // `client_info::Jar` does, and says only whether there is a description. Ids and
+    // amounts stay, so a log line still finds the jar.
+    #[test]
+    fn debug_hides_the_owner_s_texts_and_keeps_ids_and_amounts() {
+        let title = "Збір для Івана Петренка";
+        let text = "Картка 4441111111111112, тел. +380501234567";
+        let jar: Jar = serde_json::from_value(serde_json::json!({
+            "jarId": "5BZHrPrJwr", "title": title, "description": text,
+            "amount": 150, "goal": 700, "currency": 980
+        }))
+        .unwrap();
+        let page: JarPage = serde_json::from_value(serde_json::json!({
+            "name": title, "description": text, "jarAmount": 150, "jarGoal": 700,
+            "avatar": "https://example.com/avatars/owner-photo.jpg",
+            "currency": "980", "extJarId": "ext-1", "isTrusted": true
+        }))
+        .unwrap();
+        for debug in [
+            format!("{jar:?}"),
+            format!("{jar:#?}"),
+            format!("{page:?}"),
+            format!("{page:#?}"),
+        ] {
+            for hidden in [
+                "4441111111111112",
+                "380501234567",
+                "Івана",
+                "Збір",
+                "Картка",
+                "owner-photo",
+            ] {
+                assert!(!debug.contains(hidden), "{hidden} in {debug}");
+            }
+            assert!(debug.contains("150") && debug.contains("700"), "{debug}");
+        }
+        let debug = format!("{jar:?}");
+        assert!(
+            debug.contains("5BZHrPrJwr") && debug.contains("title: ***"),
+            "{debug}"
+        );
+        assert!(debug.contains("description: Some(***)"), "{debug}");
+        let debug = format!("{page:?}");
+        assert!(
+            debug.contains("ext-1") && debug.contains("name: ***"),
+            "{debug}"
+        );
+        assert!(debug.contains("avatar: Some(***)"), "{debug}");
+        let bare: Jar = serde_json::from_value(serde_json::json!({
+            "jarId": "a", "title": "t", "amount": 1, "currency": 980
+        }))
+        .unwrap();
+        assert!(format!("{bare:?}").contains("description: None"));
     }
 
     #[test]
