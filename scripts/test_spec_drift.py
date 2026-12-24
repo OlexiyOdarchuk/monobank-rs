@@ -255,3 +255,79 @@ class FollowBundleTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PortalSectionsTest(unittest.TestCase):
+    """The portal sections pinned page by page: acquiring and Покупка частинами (chast)."""
+
+    def test_both_sections_are_pinned(self):
+        self.assertEqual(drift.PORTAL_SECTIONS, {
+            "acquiring-portal": "/api-docs/acquiring",
+            "chast-portal": "/api-docs/chast",
+        })
+
+    def test_links_stay_in_their_section(self):
+        page = """
+            <a href="/api-docs/chast">root</a>
+            <a href="/api-docs/chast/servisy/zaiavky-na-pch/">section, trailing slash</a>
+            <a href="/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--create#body">method</a>
+            <a href="/api-docs/chast/servisy/qr-koshyk?x=1">with a query</a>
+            <a href="/api-docs/chast/dev/ai-tools/skill">for AI tools</a>
+            <a href="/api-docs/acquiring/methods/ia">another section</a>
+            <a href="/api-docs/chastx">a similar name</a>
+            <a href="https://monobank.ua/api-docs/chast/servisy/zvitnist">absolute</a>
+            <a href="/api-docs/chast/Servisy">capitals</a>
+        """
+        self.assertEqual(drift.portal_links(page, "/api-docs/chast"), {
+            "/api-docs/chast",
+            "/api-docs/chast/servisy/zaiavky-na-pch",
+            "/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--create",
+            "/api-docs/chast/servisy/qr-koshyk",
+        })
+        self.assertEqual(drift.portal_links(page, "/api-docs/acquiring"),
+                         {"/api-docs/acquiring/methods/ia"})
+
+    def test_discovery_follows_the_links_of_one_section(self):
+        def page(body):
+            return f"<html><main>{body}</main></html>".encode()
+        site = {
+            "https://monobank.ua/api-docs/chast": page(
+                'Покупка частинами <a href="/api-docs/chast/servisy/zvitnist">s</a>'
+                '<a href="/api-docs/acquiring">other</a>'),
+            "https://monobank.ua/api-docs/chast/servisy/zvitnist": page(
+                'Звітність <a href="/api-docs/chast/servisy/zvitnist/post--api--store--report">m</a>'),
+            "https://monobank.ua/api-docs/chast/servisy/zvitnist/post--api--store--report": page(
+                "POST /api/store/report"),
+        }
+        with mock.patch.object(drift, "fetch", side_effect=lambda url: site[url]):
+            texts, errors = drift.portal_discover("/api-docs/chast")
+        self.assertEqual(errors, {})
+        self.assertEqual(sorted(texts), [
+            "index", "servisy/zvitnist", "servisy/zvitnist/post--api--store--report"])
+        self.assertIn("POST /api/store/report", texts["servisy/zvitnist/post--api--store--report"])
+
+    def test_each_section_has_its_own_pins_and_folder(self):
+        def page(body):
+            return f"<html><main>{body}</main></html>".encode()
+        site = {
+            "https://monobank.ua/api-docs/acquiring": page("Еквайринг, сторінка"),
+            "https://monobank.ua/api-docs/chast": page("Покупка частинами, сторінка"),
+        }
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(drift, "SPECS", pathlib.Path(tmp)), \
+                mock.patch.object(drift, "fetch", side_effect=lambda url: site[url]):
+            current, drifted, failed = {}, [], []
+
+            def compare(name, sha, version):
+                current[name] = {"sha256": sha}
+                return "new"
+            for group, root in drift.PORTAL_SECTIONS.items():
+                drift.check_portal({}, compare, current, drifted, failed, False, group, root)
+            self.assertEqual(failed, [])
+            self.assertEqual(sorted(current), ["acquiring-portal/index", "chast-portal/index"])
+            self.assertEqual(
+                (pathlib.Path(tmp) / "chast-portal" / "index.txt").read_text(encoding="utf-8"),
+                "Покупка частинами, сторінка\n")
+            self.assertEqual(
+                current["chast-portal/index"]["sha256"],
+                hashlib.sha256("Покупка частинами, сторінка\n".encode()).hexdigest())
