@@ -1054,7 +1054,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   comment, receipt number and counterparty, and a jar's title and description (#265;
   corporate's `ClientInfo` reuses this `Jar` and hides `is_adult` too). The public
   jar reads (`jar::Jar`, `JarPage`) hide the title, the description (only whether there
-  is one) and the owner's name (#323). `set_webhook` requires an `https` URL
+  is one), the owner's name and the pictures (`ownerIcon`, `avatar`) (#323). `set_webhook` requires an `https` URL
   (the base-URL rule with a query allowed: absolute, a host, no user info or fragment,
   plain `http` only to loopback), because every transaction travels to it, so it
   refuses an empty URL; `delete_webhook` sends the empty `webHookUrl` the spec
