@@ -18,6 +18,7 @@ import Example from '~/components/Example.astro';
 
 ```sh
 cargo add monobank --features axum        # або: --features actix-web
+# з точкою видачі токенів business: --features business,axum (або business,actix-web)
 ```
 
 ## Клієнт у стані застосунку
@@ -66,7 +67,10 @@ personal](/rust/guides/personal/client-info/#приймач-на-actix-web)). Т
 токенів business приклади монтують, лише коли задано її логін і секрет токенів (ті самі,
 що у збережених `WebhookSettings`), за адресою `/webhooks/monobank/business/token`; вона
 приймає лише `POST` і перевіряє тіло, як описано в [гайді з вебхуків
-business](/rust/guides/business/webhook/).
+business](/rust/guides/business/webhook/). Це половина потоку business: самі події йдуть
+на `hookUrl`, до `business::webhook::Receiver`, створеного з `active_tokens` цієї точки,
+і ці приклади його не монтують; це роблять приклади `business_webhook` і
+`webhooks_actix`.
 
 API ретранслятора відповідає на кожен шлях, якого не взяв інший маршрут, тож додавайте його
 останнім і в корінь хоста: go-monobank-sdk до v2.3.0 включно відкидає шлях базової адреси. Адресу клієнта

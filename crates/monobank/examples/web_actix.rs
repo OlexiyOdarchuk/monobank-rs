@@ -89,9 +89,19 @@ const TOKEN_PATH: &str = "/webhooks/monobank/business/token";
 
 /// The business token endpoint, when its credentials are set: the bank asks it for the
 /// access token it then sends with the corp-api payment webhooks. The same login and
-/// token secret as in the `WebhookSettings` you save.
+/// token secret as in the `WebhookSettings` you save; the secret is at least 32 bytes.
+///
+/// This is half of the business webhook flow: the events themselves go to `hookUrl`,
+/// to a `monobank::business::webhook::Receiver` built with this endpoint's
+/// `active_tokens`. The `business_webhook` and `webhooks_actix` examples mount both.
 fn business_tokens() -> std::io::Result<Option<TokenEndpoint>> {
     let Ok(login) = std::env::var("MONOBANK_BUSINESS_WEBHOOK_LOGIN") else {
+        if std::env::var_os("MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET").is_some() {
+            eprintln!(
+                "MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET is set without \
+                 MONOBANK_BUSINESS_WEBHOOK_LOGIN: the token endpoint is not mounted"
+            );
+        }
         return Ok(None);
     };
     let secret = Secret::new(var("MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET")?);
