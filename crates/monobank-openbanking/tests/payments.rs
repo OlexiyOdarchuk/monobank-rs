@@ -253,7 +253,9 @@ async fn payment_status_and_payment() {
         Some(Money::new(10_002, Currency::UAH))
     );
     let creditor = read.creditor.as_ref().unwrap();
-    assert_eq!(creditor.creditor_id_type, CreditorIdType::Rnrct);
+    assert_eq!(creditor.name.as_deref(), Some("Іваненко Іван"));
+    assert_eq!(creditor.creditor_id.as_deref(), Some("3096889974"));
+    assert_eq!(creditor.creditor_id_type, Some(CreditorIdType::Rnrct));
     let debug = format!("{read:?}");
     for hidden in ["3096889974", "Іваненко", "26007233566001"] {
         assert!(!debug.contains(hidden), "{debug}");
@@ -263,6 +265,73 @@ async fn payment_status_and_payment() {
     assert_call(&sent[1], "GET", &route, None);
     for request in &sent {
         assert_no_psu(request);
+    }
+}
+
+#[tokio::test]
+async fn a_partial_creditor_in_the_payment_decodes() {
+    let (server, client) = setup().await;
+    let route = format!("/v2/payments/credit-transfers/{PAYMENT}");
+    mount(
+        &server,
+        "GET",
+        &route,
+        200,
+        r#"{"transactionStatus":"ACCC","paymentId":"1234-wertiq-983",
+            "creditor":{"name":"Іваненко Іван"}}"#,
+        &[],
+    )
+    .await;
+    let read = client
+        .payment(PaymentProduct::CreditTransfers, &payment())
+        .await
+        .unwrap();
+    let creditor = read.creditor.as_ref().unwrap();
+    assert_eq!(creditor.name.as_deref(), Some("Іваненко Іван"));
+    assert_eq!(creditor.creditor_id, None);
+    assert_eq!(creditor.creditor_id_type, None);
+
+    for (body, check) in [
+        (
+            r#"{"creditorId":"3096889974","creditorIdType":"RNRCT"}"#,
+            (None, Some("3096889974"), Some(CreditorIdType::Rnrct)),
+        ),
+        (
+            r#"{"name":null,"creditorId":null,"creditorIdType":"FUTURE"}"#,
+            (
+                None,
+                None,
+                Some(CreditorIdType::Unknown("FUTURE".to_owned())),
+            ),
+        ),
+        (r"{}", (None, None, None)),
+    ] {
+        server.reset().await;
+        mount(
+            &server,
+            "GET",
+            &route,
+            200,
+            &format!(
+                r#"{{"transactionStatus":"ACCC","paymentId":"1234-wertiq-983","creditor":{body}}}"#
+            ),
+            &[],
+        )
+        .await;
+        let read = client
+            .payment(PaymentProduct::CreditTransfers, &payment())
+            .await
+            .unwrap();
+        let creditor = read.creditor.unwrap();
+        assert_eq!(
+            (
+                creditor.name.as_deref(),
+                creditor.creditor_id.as_deref(),
+                creditor.creditor_id_type,
+            ),
+            check,
+            "{body}"
+        );
     }
 }
 
