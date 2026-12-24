@@ -636,9 +636,11 @@ impl ApiError {
     /// Banking message code), such as `"BAD_REQUEST"` or `"1001"`. Each API crate
     /// documents the codes of its calls. At most 512 characters, cut with no mark.
     ///
-    /// A code sent as a JSON number is written as `serde_json` prints it: `5` → `"5"`,
-    /// `5.0` → `"5.0"`, `-7` → `"-7"`, but an exponent such as `1e3` → `"1000.0"`, where
-    /// go-monobank-sdk keeps the raw `1e3`. No bank is known to send that form.
+    /// A code sent as a JSON number is written as `serde_json` prints it (without its
+    /// `arbitrary_precision` feature, which keeps the raw text): `5` → `"5"`, `5.0` →
+    /// `"5.0"`, `-7` → `"-7"`, but a small exponent such as `1e3` → `"1000.0"` (and
+    /// `1e300` → `"1e+300"`), where go-monobank-sdk keeps the raw `1e3`. No bank is known
+    /// to send that form.
     #[must_use]
     pub fn code(&self) -> Option<&str> {
         self.0.code.as_deref()
@@ -844,7 +846,7 @@ impl ParsedBody {
         let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(body) else {
             return Self::default();
         };
-        let text = |key: &str| map.get(key).and_then(non_empty_string);
+        let text = |key: &str| map.get(key).and_then(non_empty_str);
         let code = |key: &str| map.get(key).and_then(code_text);
         // The first entry that is an object, of the first list that has one: an entry
         // that is not an object carries no message. monobank-openbanking's
@@ -860,8 +862,8 @@ impl ParsedBody {
             description: text("errorDescription")
                 .or_else(|| text("errText"))
                 .or_else(|| text("message"))
-                .or_else(|| message_field("text").and_then(non_empty_string))
-                .map(|text| marked_cut(&text)),
+                .or_else(|| message_field("text").and_then(non_empty_str))
+                .map(marked_cut),
             code: code("errorCode")
                 .or_else(|| code("errCode"))
                 .or_else(|| message_field("code").and_then(code_text)),
@@ -870,9 +872,9 @@ impl ParsedBody {
 }
 
 /// The string, whole: [`ParsedBody::parse`] cuts the description and the code each its
-/// own way. The body is at most [`MAX_ERROR_READ`] long, so this copy is bounded too.
-fn non_empty_string(value: &serde_json::Value) -> Option<String> {
-    value.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+/// own way, before copying them.
+fn non_empty_str(value: &serde_json::Value) -> Option<&str> {
+    value.as_str().filter(|s| !s.is_empty())
 }
 
 /// The first [`MAX_MESSAGE_CHARS`] characters of a description, and [`CUT_MARK`] when
@@ -898,10 +900,14 @@ fn cut_chars(s: &str, max: usize) -> &str {
 
 /// A string, or a number written as text: acquiring documents codes such as `1001`
 /// and does not promise they come quoted.
+/// Cut as a string code is: with `serde_json`'s `arbitrary_precision` (which any crate in
+/// the app's tree can turn on) a number keeps its raw text, of any length.
 fn code_text(value: &serde_json::Value) -> Option<String> {
     match value {
-        serde_json::Value::Number(n) => Some(n.to_string()),
-        other => non_empty_string(other).map(|code| cut_chars(&code, MAX_MESSAGE_CHARS).to_owned()),
+        serde_json::Value::Number(n) => {
+            Some(cut_chars(&n.to_string(), MAX_MESSAGE_CHARS).to_owned())
+        }
+        other => non_empty_str(other).map(|code| cut_chars(code, MAX_MESSAGE_CHARS).to_owned()),
     }
 }
 
@@ -1209,6 +1215,32 @@ mod tests {
         );
         assert!(debug.contains(r#"trace_id: Some("abc\tdef")"#), "{debug}");
         assert!(debug.contains("code: None"), "{debug}");
+    }
+
+    #[test]
+    fn a_numeric_code_is_written_as_serde_json_prints_it() {
+        // serde_json's forms without `arbitrary_precision`: a float has `.0` or a signed
+        // exponent (ryu's `1e300` is written `1e+300`).
+        for (sent, shown) in [
+            ("5", "5"),
+            ("5.0", "5.0"),
+            ("-7", "-7"),
+            ("1e3", "1000.0"),
+            ("1e300", "1e+300"),
+        ] {
+            let e = api_error(400, &[], &format!(r#"{{"errCode":{sent}}}"#));
+            assert_eq!(e.code(), Some(shown), "{sent}");
+        }
+    }
+
+    #[test]
+    fn a_long_numeric_code_is_cut() {
+        // Without serde_json's `arbitrary_precision` such a number is out of range and the
+        // body is not read; with it (a dependency of the app can turn it on) the number
+        // keeps its raw text, which must be cut as a string code is.
+        let e = api_error(400, &[], &format!(r#"{{"errCode":{}}}"#, "9".repeat(600)));
+        let shown = e.code().map_or(0, |code| code.chars().count());
+        assert!(shown <= MAX_MESSAGE_CHARS, "{shown}");
     }
 
     #[test]
