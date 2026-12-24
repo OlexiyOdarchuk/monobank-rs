@@ -1,18 +1,24 @@
 //! Receiving the personal API's webhook: the bank's POST for each new transaction.
 //!
 //! 1. Make a [`Receiver`] when the app starts and serve it at an `https` URL: it
-//!    answers the bank's GET with 200 (you do that in your framework, or
+//!    answers a GET with 200 (you do that in your framework, or
 //!    `Receiver::into_router` does, with the `axum` feature) and checks every POST. A
 //!    POST without a body, which is how the bank tests a corporate webhook's URL, it
 //!    answers 200 and does nothing else.
 //! 2. Point the webhook there with [`Client::set_webhook`](crate::Client::set_webhook)
 //!    (`POST /personal/webhook`, [official
 //!    docs](https://api.monobank.ua/docs/index.html#tag/Kliyentski-personalni-dani/paths/~1personal~1webhook/post)).
-//!    The bank first sends a GET to the URL and sets the webhook only if it gets 200.
+//!    The spec describes a GET to the URL first, which must answer 200; monobank's
+//!    support said on 2026-12-23 that the bank sends no such request. Answering a GET
+//!    with 200 does no harm. A 200 from `POST /personal/webhook` means the address is
+//!    accepted and saved (monobank's support said on 2026-12-23), but developers have
+//!    reported otherwise: compare [`ClientInfo::web_hook_url`](crate::ClientInfo::web_hook_url)
+//!    with the URL afterwards.
 //! 3. For each transaction the bank POSTs `{"type": "StatementItem", "data":
 //!    {"account": ..., "statementItem": ...}}`, a [`WebhookEvent`]. Answer 200 within
 //!    5 s; otherwise it delivers again after 60 and 600 s, and after the third failure
-//!    it switches the webhook off (the spec).
+//!    it switches the webhook off (the spec). Asked about delivery attempts,
+//!    monobank's support answered "after three attempts" on 2026-12-23.
 //!
 //! A [client payment](crate::payment) created without a `callbackUrl` sends its final
 //! status to this webhook too. That body is no statement event, so the receiver hands
@@ -24,7 +30,7 @@
 //! Signatures: the spec (`v250818`) documents none, but a live check on 2026-12-16
 //! (issue #7) showed every event signed: `X-Key-Id` is the `serverKeyId` of
 //! `GET /bank/sync`, and `X-Sign` is base64 of a raw 64-byte `r||s` ECDSA signature
-//! (secp256k1) over SHA-256 of the exact body; the bank's GET check comes unsigned.
+//! (secp256k1) over SHA-256 of the exact body. The receiver does not check a GET.
 //! These are observations, not a documented contract. The receiver requires the
 //! signature ([`verify`]), so a stranger who learns the URL cannot make up events.
 //!

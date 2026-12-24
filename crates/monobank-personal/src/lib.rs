@@ -72,11 +72,14 @@
 //! # Limits
 //!
 //! The personal API allows one [`client_info`](Client::client_info) and one
-//! [`statement`](Client::statement) call per 60 s and answers more with HTTP 429; the
-//! statement limit counts per account (observed once, on 2026-12-16). Keep the
-//! [`ClientInfo`], and give the [`Client`] a rate limiter
-//! ([`IntervalLimiter::per_key`] of 60 s: statements are keyed by account) so it waits
-//! instead.
+//! [`statement`](Client::statement) call per 60 s and can answer more with HTTP 429;
+//! the statement limit counts per token, monobank's support said on 2026-12-23 (a live
+//! check on 2026-12-24 found it not enforced at all: one observation, not a
+//! guarantee). Keep the [`ClientInfo`], and give the [`Client`] a rate limiter so it
+//! waits instead: [`IntervalLimiter::per_key`] of 60 s keys statements by account;
+//! [`IntervalLimiter::new`] of 60 s allows one call of any kind per 60 s, which keeps
+//! statements within a per-token limit (with one client or one shared limiter per
+//! token).
 //! [`statement_stream`](Client::statement_stream) waits 60 s between its own calls.
 //!
 //! The bank updates the rate table at most once in 5 minutes and answers frequent calls
@@ -142,6 +145,8 @@
 //! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the
 //!   reqwest 0.13 client the SDK builds. Without it no reqwest type is part of this
 //!   crate's API.
+//! - `k256-0_14`: [`PublicKey`] converts to and from `k256::PublicKey` (k256 0.14).
+//!   Without it no k256 type is part of this crate's API.
 
 mod client;
 mod client_info;
@@ -150,6 +155,7 @@ mod jar_link;
 mod pages;
 pub mod payment;
 mod public;
+mod public_key;
 mod rates;
 mod redact;
 mod server_key;
@@ -162,6 +168,7 @@ pub use client_info::{
     ManagedClient, MaskedPan, SendId, Tin,
 };
 pub use public::{PublicClient, PublicClientBuilder};
+pub use public_key::{InvalidPublicKey, PublicKey};
 pub use rates::{ConvertError, Rate, Rates};
 pub use server_key::{ServerKey, ServerKeyId};
 pub use statement::{StatementItem, StatementItemId};

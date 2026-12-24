@@ -86,6 +86,13 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
 - A client is there only when all its variables are set; otherwise a request that asks
   for it gets Laravel's 500. Replace any client with your own `app.singleton` in
   `with_services`.
+- With the `personal` feature, `monobank::personal::PublicClient` is always there: it
+  needs no token. Take it for exchange rates (jars are `monobank::personal::jar::JarClient`).
+  The personal webhook route fetches the bank's key with it, so your own (a proxy, another
+  base URL), registered in `with_services` or in a provider added after this one, serves
+  the route too; point it only at the bank or a proxy you trust, since the key that checks
+  the events comes through it. A rate limiter on this client also delays the webhook key:
+  give rates their own client if you limit them.
 - A bank error (`monobank::Error`) that reaches `?` answers 502. So do the SDK's own
   refusals before sending (`Error::InvalidRequest`), though they are the app's mistakes;
   match the error in the handler to answer those differently. Set another status in
@@ -147,7 +154,7 @@ MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET=...
 ```
 
 Then give the bank the full address: `webhook::personal_path(secret)` for `set_webhook`
-(the bank's `GET` check uses the same address), `webhook::acquiring_path(secret)` as
+(the route answers `GET` there with 200 too), `webhook::acquiring_path(secret)` as
 the `webHookUrl` of each invoice. Both return the path as a `Secret`, so `Debug` shows
 `***`:
 
@@ -254,16 +261,17 @@ laravel monobank:webhook https://shop.example.com/hooks/mono  # a URL of your ow
   mounted at a path of your own gives that path.
 - The command fails with a message that names what is missing, and sends nothing, when
   there is no personal client (`MONOBANK_PERSONAL_TOKEN`) or, without `url`, the route is
-  not mounted. When the bank refuses (for example because the URL did not answer its
-  `GET` with 200), the command shows the bank's reason and exits with status 1.
+  not mounted. When the bank refuses, the command shows the bank's reason and exits with
+  status 1.
 - Prefer the form without `url`: a URL that holds the secret, given as an argument, ends
   up in the shell's history and in the process list (`ps`). The URL the command builds
   must be `https` (the bank takes only those), so set `APP_URL` to the app's public
   `https` address; otherwise the command names `APP_URL` in its message and sends nothing.
 - It prints only the address's origin (`https://shop.example.com`), never the path, which
   holds the secret; the path is also removed from the bank's messages.
-- The bank calls the URL with a `GET` before it accepts it, so the app must be running at
-  `APP_URL` with the route mounted when the command is run.
+- Events may start right after the bank accepts the URL, so the app must be running at
+  `APP_URL` with the route mounted when the command is run. The spec also describes a
+  `GET` to the URL first; monobank's support said on 2026-12-23 that the bank sends none.
 
 Features, one per API, none on by default: `personal`, `acquiring`, `business`,
 `installment`, `corporate`, `openbanking`; TLS `rustls` (default) or `native-tls`;

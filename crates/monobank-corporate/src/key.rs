@@ -12,7 +12,8 @@ use k256::elliptic_curve::sec1::ToSec1Point as _;
 use k256::elliptic_curve::zeroize::Zeroizing;
 use k256::pkcs8::der::Decode as _;
 use k256::pkcs8::{AssociatedOid as _, ObjectIdentifier, PrivateKeyInfoRef};
-use k256::{PublicKey, Secp256k1, SecretKey};
+use k256::{PublicKey as K256PublicKey, Secp256k1, SecretKey};
+use monobank_personal::PublicKey;
 use sha1::{Digest as _, Sha1};
 
 monobank_core::id_type! {
@@ -60,6 +61,7 @@ monobank_core::id_type! {
 pub struct CorporateKey {
     signing: SigningKey,
     key_id: KeyId,
+    public: PublicKey,
 }
 
 impl fmt::Debug for CorporateKey {
@@ -94,15 +96,13 @@ impl CorporateKey {
             // A legacy OpenSSL key encrypted with a password.
             return Err(KeyError::Encrypted);
         }
-        let (_, der) =
-            k256::pkcs8::der::pem::decode_vec(block.as_bytes()).map_err(|_| KeyError::Malformed)?;
-        let der = Zeroizing::new(der);
+        let der = decode_pem(block).map_err(|_| KeyError::Malformed)?;
         let secret = if label == SEC1_LABEL {
             from_sec1(&der)?
         } else {
             from_pkcs8(&der)?
         };
-        Ok(Self::from_secret(&secret))
+        Self::from_secret(&secret)
     }
 
     /// Reads a private key from a PEM file (see [`from_pem`](Self::from_pem)).
@@ -116,10 +116,19 @@ impl CorporateKey {
         Self::from_pem(&text)
     }
 
-    fn from_secret(secret: &SecretKey) -> Self {
+    fn from_secret(secret: &SecretKey) -> Result<Self, KeyError> {
         let signing = SigningKey::from(secret);
-        let key_id = key_id_of(&secret.public_key());
-        Self { signing, key_id }
+        // The public key of a valid scalar is a valid point, so this cannot fail; the
+        // error only keeps a panic out of the code.
+        let public =
+            PublicKey::from_sec1_bytes(secret.public_key().to_sec1_point(false).as_bytes())
+                .map_err(|_| KeyError::InvalidScalar)?;
+        let key_id = key_id_of(&public);
+        Ok(Self {
+            signing,
+            key_id,
+            public,
+        })
     }
 
     /// The key's id, sent as `X-Key-Id`: hex SHA-1 of the uncompressed public point
@@ -170,18 +179,16 @@ impl CorporateKey {
     }
 
     /// The uncompressed public point (65 bytes, `0x04 || X || Y`).
-    pub(crate) fn public_point(&self) -> Vec<u8> {
-        self.signing
-            .verifying_key()
-            .to_sec1_point(false)
-            .as_bytes()
-            .to_vec()
+    pub(crate) fn public_point(&self) -> [u8; 65] {
+        self.public.to_sec1_bytes()
     }
 
-    /// The public key, to check signatures with.
+    /// The public key, to check signatures with: its SEC1 bytes through
+    /// [`PublicKey::to_sec1_bytes`](monobank_personal::PublicKey::to_sec1_bytes), or a
+    /// `k256::PublicKey` with the `k256-0_14` feature.
     #[must_use]
     pub fn public_key(&self) -> PublicKey {
-        PublicKey::from(self.signing.verifying_key())
+        self.public
     }
 
     /// `base64(DER(ECDSA-secp256k1(SHA-256(message))))`, as `X-Sign` carries it.
@@ -191,9 +198,23 @@ impl CorporateKey {
     }
 }
 
+/// The bytes of one PEM block, its base64 wrapped at any width: RFC 7468's 64, the 76 of
+/// Java's MIME encoder, or all on one line, as Go's `pem.Decode` reads them. The width is
+/// taken from the first line, and every line but the last must have it; anything else
+/// stays an error.
+///
+/// The buffer is sized before decoding, so no copy of the key is left behind by a
+/// reallocation, and it is cleared when dropped, also on an error.
+fn decode_pem(block: &str) -> Result<Zeroizing<Vec<u8>>, k256::pkcs8::der::pem::Error> {
+    let mut decoder = k256::pkcs8::der::pem::Decoder::new_detect_wrap(block.as_bytes())?;
+    let mut der = Zeroizing::new(Vec::with_capacity(decoder.remaining_len()));
+    decoder.decode_to_end(&mut der)?;
+    Ok(der)
+}
+
 /// `hex(SHA-1(uncompressed point))`.
 fn key_id_of(public: &PublicKey) -> KeyId {
-    let digest = Sha1::digest(public.to_sec1_point(false).as_bytes());
+    let digest = Sha1::digest(public.to_sec1_bytes());
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hex = String::with_capacity(40);
     for byte in digest {
@@ -249,7 +270,7 @@ fn from_sec1(der: &[u8]) -> Result<SecretKey, KeyError> {
     // dropped).
     let secret = SecretKey::from_slice(key.private_key).map_err(|_| KeyError::InvalidScalar)?;
     if let Some(stored) = key.public_key {
-        let stored = PublicKey::from_sec1_bytes(stored).map_err(|_| KeyError::Malformed)?;
+        let stored = K256PublicKey::from_sec1_bytes(stored).map_err(|_| KeyError::Malformed)?;
         if stored != secret.public_key() {
             return Err(KeyError::PublicKeyMismatch);
         }
@@ -275,7 +296,7 @@ fn from_pkcs8(der: &[u8]) -> Result<SecretKey, KeyError> {
     // PKCS#8 v2 (RFC 5958) may carry the public key outside the SEC1 structure too.
     if let Some(outer) = info.public_key {
         let outer = outer.as_bytes().ok_or(KeyError::Malformed)?;
-        let outer = PublicKey::from_sec1_bytes(outer).map_err(|_| KeyError::Malformed)?;
+        let outer = K256PublicKey::from_sec1_bytes(outer).map_err(|_| KeyError::Malformed)?;
         if outer != secret.public_key() {
             return Err(KeyError::PublicKeyMismatch);
         }
@@ -509,6 +530,84 @@ DAtb5+k6KI86J84OSUtsAX1u0fntt/PBDg==
         assert!(messages.iter().all(|m| !m.contains("MHQ")), "{messages:?}");
     }
 
+    /// [`SEC1`] and [`PKCS8`] wrapped at 76 characters (as Java's MIME encoder writes)
+    /// and on one line, made with coreutils' `base64 -w 76` and `base64 -w 0` of the
+    /// same bytes.
+    const SEC1_76: &str = "-----BEGIN EC PRIVATE KEY-----
+MHQCAQEEILRmTjxr+CQlx738nebsA2oF19zDYdah2DUQ/LusIkfvoAcGBSuBBAAKoUQDQgAESD9x
+l/SigVh/Lmyca4mubQcHcIses7UW6q+J5kfkfBBtFHJIcCWWZWAerpC1/deaqGYMVZ/LnMOaKO12
+rpD8og==
+-----END EC PRIVATE KEY-----
+";
+    const SEC1_ONE_LINE: &str = "-----BEGIN EC PRIVATE KEY-----
+MHQCAQEEILRmTjxr+CQlx738nebsA2oF19zDYdah2DUQ/LusIkfvoAcGBSuBBAAKoUQDQgAESD9xl/SigVh/Lmyca4mubQcHcIses7UW6q+J5kfkfBBtFHJIcCWWZWAerpC1/deaqGYMVZ/LnMOaKO12rpD8og==
+-----END EC PRIVATE KEY-----
+";
+    const PKCS8_76: &str = "-----BEGIN PRIVATE KEY-----
+MIGEAgEAMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQgtGZOPGv4JCXHvfyd5uwDagXX3MNh1qHY
+NRD8u6wiR++hRANCAARIP3GX9KKBWH8ubJxria5tBwdwix6ztRbqr4nmR+R8EG0UckhwJZZlYB6u
+kLX915qoZgxVn8ucw5oo7XaukPyi
+-----END PRIVATE KEY-----
+";
+    const PKCS8_ONE_LINE: &str = "-----BEGIN PRIVATE KEY-----
+MIGEAgEAMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQgtGZOPGv4JCXHvfyd5uwDagXX3MNh1qHYNRD8u6wiR++hRANCAARIP3GX9KKBWH8ubJxria5tBwdwix6ztRbqr4nmR+R8EG0UckhwJZZlYB6ukLX915qoZgxVn8ucw5oo7XaukPyi
+-----END PRIVATE KEY-----
+";
+
+    #[test]
+    fn a_key_wrapped_at_76_or_on_one_line_is_the_same_key() {
+        const MESSAGE: &[u8] = b"1797499417/personal/corp/settings";
+        let want = CorporateKey::from_pem(SEC1).unwrap();
+        for (name, pem) in [
+            ("SEC1, 76", SEC1_76.to_owned()),
+            ("SEC1, one line", SEC1_ONE_LINE.to_owned()),
+            ("SEC1, 76, CRLF", SEC1_76.replace('\n', "\r\n")),
+            ("PKCS#8, 76", PKCS8_76.to_owned()),
+            ("PKCS#8, one line", PKCS8_ONE_LINE.to_owned()),
+            (
+                "SEC1, one line, no newline at the end",
+                SEC1_ONE_LINE.trim_end().to_owned(),
+            ),
+        ] {
+            let key = CorporateKey::from_pem(&pem).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(key.key_id().as_str(), GO_KEY_ID, "{name}");
+            assert_eq!(key.public_key_pem(), GO_PUBLIC_PEM, "{name}");
+            // RFC 6979: the same key gives the same signature.
+            assert_eq!(key.sign(MESSAGE), want.sign(MESSAGE), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_broken_body_is_refused_whatever_the_wrapping() {
+        let err = |pem: &str| CorporateKey::from_pem(pem).unwrap_err();
+        let edit = |pem: &str, from: &str, to: &str| {
+            assert!(pem.contains(from), "{from:?} is not in the key");
+            pem.replacen(from, to, 1)
+        };
+        // The first line is 76 characters, the rest are 64.
+        let body = SEC1_ONE_LINE.lines().nth(1).unwrap();
+        let (first, rest) = body.split_at(76);
+        let rest: Vec<&str> = (0..rest.len())
+            .step_by(64)
+            .map(|i| &rest[i..rest.len().min(i + 64)])
+            .collect();
+        let two_widths = format!(
+            "-----BEGIN EC PRIVATE KEY-----\n{first}\n{}\n-----END EC PRIVATE KEY-----\n",
+            rest.join("\n")
+        );
+        for (name, pem) in [
+            // A character outside base64.
+            ("76, bad character", edit(SEC1_76, "MHQ", "MH!")),
+            ("one line, bad character", edit(SEC1_ONE_LINE, "MHQ", "MH!")),
+            // Cut short: the DER inside is incomplete.
+            ("one line, cut", edit(SEC1_ONE_LINE, "rpD8og==", "")),
+            ("lines of two widths", two_widths),
+            ("blank line", edit(SEC1_76, "\nl/Sig", "\n\nl/Sig")),
+        ] {
+            assert!(matches!(err(&pem), KeyError::Malformed), "{name}");
+        }
+    }
+
     #[test]
     fn a_missing_file_is_an_io_error() {
         let err = CorporateKey::from_pem_file("/nonexistent/monobank/key.pem").unwrap_err();
@@ -523,7 +622,8 @@ DAtb5+k6KI86J84OSUtsAX1u0fntt/PBDg==
         let sign = key.sign(b"1797499417/personal/corp/settings");
         let der = STANDARD.decode(sign).unwrap();
         let signature = Signature::from_der(&der).unwrap();
-        VerifyingKey::from(&key.public_key())
+        VerifyingKey::from_sec1_bytes(&key.public_key().to_sec1_bytes())
+            .unwrap()
             .verify(b"1797499417/personal/corp/settings", &signature)
             .unwrap();
     }

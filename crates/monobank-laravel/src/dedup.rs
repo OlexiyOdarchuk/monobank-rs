@@ -38,7 +38,12 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// # Errors
 ///
 /// [`Error::Deduper`](monobank::Error::Deduper) when the store cannot be read or written:
-/// the receiver answers 503 and the bank delivers the webhook again.
+/// the receiver answers 503 and the bank delivers the webhook again. Each failure also
+/// logs one warning with the operation (`claim`, `confirm` or `release`), the store's
+/// name and the class of the error (its type and, when an I/O error is anywhere in the
+/// chain, its kind, such as `ConnectionRefused`), never the error's text, which may name a
+/// host or hold a password. A receiver logs its own line beside it when confirming or
+/// releasing fails, saying what happens to a redelivery. The error itself keeps its source, for a receiver's `on_rejected` hook.
 ///
 /// # Panics
 ///
@@ -92,8 +97,18 @@ impl CacheDeduper {
         Ok(self)
     }
 
-    fn failed(&self, error: laravel::Error) -> monobank::Error {
-        let error = error.context(format!("cache store `{}`", self.store.name()));
+    fn failed(&self, operation: Operation, error: laravel::Error) -> monobank::Error {
+        let store = self.store.name();
+        // The provider's receivers have no `on_rejected` hook and the routes keep the
+        // error's source out of the Laravel log (#226), so this line is what an operator
+        // sees of a failing store. Not the text: it may name a host or hold a password.
+        tracing::warn!(
+            operation = operation.as_str(),
+            store,
+            error_class = %error_class(&error),
+            "the webhook deduper's cache store failed"
+        );
+        let error = error.context(format!("cache store `{store}`"));
         monobank::Error::Deduper(error.into())
     }
 }
@@ -112,14 +127,18 @@ impl Deduper for CacheDeduper {
             let lock = self.store.lock(&names.claim, lease);
             // The lock first, so that of two deliveries only one reads "not done" and
             // goes on.
-            let taken = lock.acquire().await.map_err(|error| self.failed(error))?;
+            let taken = lock
+                .acquire()
+                .await
+                .map_err(|error| self.failed(Operation::Claim, error))?;
             let done = self.store.has(&names.done).await;
             if taken && !matches!(done, Ok(false)) {
                 // Nothing will be processed under this claim. A failed release leaves it
                 // to the lease.
                 let _ = lock.release().await;
             }
-            Ok(match (done.map_err(|error| self.failed(error))?, taken) {
+            let done = done.map_err(|error| self.failed(Operation::Claim, error))?;
+            Ok(match (done, taken) {
                 (true, _) => Claim::Done,
                 (false, true) => Claim::Claimed(ClaimToken::new(lock.owner())),
                 (false, false) => Claim::InProgress,
@@ -135,7 +154,7 @@ impl Deduper for CacheDeduper {
             self.store
                 .put(&Names::of(key).done, true, self.window)
                 .await
-                .map_err(|error| self.failed(error))
+                .map_err(|error| self.failed(Operation::Confirm, error))
         })
     }
 
@@ -154,8 +173,44 @@ impl Deduper for CacheDeduper {
             lock.release()
                 .await
                 .map(drop)
-                .map_err(|error| self.failed(error))
+                .map_err(|error| self.failed(Operation::Release, error))
         })
+    }
+}
+
+/// Which call of the [`Deduper`] failed, as the log names it.
+#[derive(Clone, Copy)]
+enum Operation {
+    Claim,
+    Confirm,
+    Release,
+}
+
+impl Operation {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Claim => "claim",
+            Self::Confirm => "confirm",
+            Self::Release => "release",
+        }
+    }
+}
+
+/// What kind of failure a store's error is, for the log: the error's type and, when an I/O
+/// error is anywhere in the chain, that error's kind. Never its text, which may name a host or hold a
+/// password.
+fn error_class(error: &laravel::Error) -> String {
+    let kind = error
+        .downcast_ref::<std::io::Error>()
+        .or_else(|| {
+            error
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+        })
+        .map(std::io::Error::kind);
+    match kind {
+        Some(kind) => format!("{} ({kind:?})", error.type_name()),
+        None => error.type_name().to_owned(),
     }
 }
 
@@ -205,7 +260,7 @@ mod tests {
 
     use std::time::Duration;
 
-    use super::{CacheDeduper, shared_store};
+    use super::{CacheDeduper, error_class, shared_store};
     use monobank::webhook::{Claim, DEFAULT_LEASE, Deduper as _};
 
     fn cache(default: &str) -> Cache {
@@ -254,6 +309,65 @@ mod tests {
         ] {
             assert_eq!(shared_store(&cache(name)), None, "{name}");
         }
+    }
+
+    /// Stands for a host and a password in a store's error.
+    const SOURCE: &str = "cache.internal:6379 password=hunter2";
+
+    fn io(kind: std::io::ErrorKind) -> std::io::Error {
+        std::io::Error::new(kind, SOURCE)
+    }
+
+    /// An error of another type that an I/O error caused, as a database driver's.
+    #[derive(Debug)]
+    struct Driver(std::io::Error);
+
+    impl std::fmt::Display for Driver {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "driver failed at {SOURCE}")
+        }
+    }
+
+    impl std::error::Error for Driver {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    /// The type and the kind of an I/O error, and none of its text.
+    #[test]
+    fn the_class_of_an_io_error_is_its_type_and_kind() {
+        let class = error_class(&laravel::Error::from(io(
+            std::io::ErrorKind::ConnectionRefused,
+        )));
+        assert!(class.contains("io::error::Error"), "{class}");
+        assert!(class.contains("ConnectionRefused"), "{class}");
+        assert!(!class.contains(SOURCE), "{class}");
+    }
+
+    /// An I/O error deeper in the chain still gives its kind; the outer error gives the type.
+    #[test]
+    fn an_io_error_that_caused_another_gives_its_kind() {
+        let error = laravel::Error::from(Driver(io(std::io::ErrorKind::TimedOut)))
+            .context(format!("cache store at {SOURCE}"));
+        let class = error_class(&error);
+        assert!(class.contains("Driver"), "{class}");
+        assert!(class.contains("TimedOut"), "{class}");
+        assert!(!class.contains(SOURCE), "{class}");
+    }
+
+    /// An error with no I/O cause: its type only, never the message.
+    #[test]
+    fn a_message_gives_its_type_only() {
+        let error = laravel::Error::msg(format!("could not reach {SOURCE}"));
+        let class = error_class(&error);
+        assert!(!class.is_empty());
+        assert!(!class.contains(SOURCE), "{class}");
+        assert!(!class.contains("could not reach"), "{class}");
+        assert!(
+            !class.contains('('),
+            "no kind without an I/O error: {class}"
+        );
     }
 
     /// A booted app and its default store, in the process's memory.

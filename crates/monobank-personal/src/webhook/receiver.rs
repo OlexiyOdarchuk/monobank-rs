@@ -126,8 +126,10 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// it goes away (core's [`KeyCache`]): a stranger can neither make it call the bank
 /// often nor keep it from fetching.
 ///
-/// Only the bank's current key is accepted (no grace period for a retired one). When
-/// `X-Key-Id` names a key other than the one held, the receiver fetches the key again:
+/// Only the bank's current key is accepted (no grace period for a retired one). The key
+/// does change: monobank's support said on 2026-12-23 that the key has changed once so
+/// far, recently, and advised planning for it (the answer did not name the API). When `X-Key-Id` names a key other than the one
+/// held, the receiver fetches the key again:
 ///
 /// - if the key it was checked with was fetched by a fetch that started after the
 ///   delivery arrived, it is what the bank served then, and a signature it does not
@@ -563,7 +565,8 @@ impl Receiver {
     /// ([`Source::Bank`], as [`Client::set_webhook`](crate::Client::set_webhook) does)
     /// or at the relay's API base URL with the relay key ([`Source::Relay`]).
     /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Kliyentski-personalni-dani/paths/~1personal~1webhook/post).
-    /// Either one first sends a GET to `url`, which must answer 200. The bank's key
+    /// The spec describes a GET to `url` first, which must answer 200; monobank's
+    /// support said on 2026-12-23 that the bank sends none. The bank's key
     /// that checks the events comes from the bank whichever the source is.
     ///
     /// # Errors
@@ -788,7 +791,10 @@ impl Receiver {
         let x_sign = XSign::parse(x_sign)?;
         let key_id = header(headers, "x-key-id")?;
         let key = self.key(key_id).await?;
-        if let Err(error) = x_sign.verify(&VerifyingKey::from(&key.key().key.public_key), body) {
+        if let Err(error) = x_sign.verify(
+            &VerifyingKey::from(key.key().key.public_key.as_k256()),
+            body,
+        ) {
             // Only the bank's current key is accepted (maintainer, 2026-12-16). A key
             // whose fetch started after this delivery arrived is the bank's key of that
             // moment, so a webhook naming another is 401, whether forged or signed with
@@ -1099,11 +1105,14 @@ impl ReceiverBuilder {
     /// can cause, `warn` otherwise), naming the kind only, never the body, URL or ids.
     /// The error's `Display` carries none of them either.
     ///
-    /// Called once per rejected request. Not called for axum's own 413 (a body over
-    /// [`max_body_bytes`](Self::max_body_bytes), refused before the receiver sees it),
-    /// nor for a panic outside your handler. The hook runs in the request's task: keep
-    /// it quick. A panic in it is caught and logged, and the answer stays as it was
-    /// (401 stays 401, not 500).
+    /// Called once per rejected request, also for a body over
+    /// [`max_body_bytes`](Self::max_body_bytes) that the router refuses while it reads
+    /// it ([`WebhookError::TooLarge`], 413) and for a panic outside your handler, in a
+    /// deduper for one ([`WebhookError::Handler`], 500). Other failures to read the
+    /// body, such as a client that disconnects halfway, are answered as axum answers
+    /// them and not reported. The hook runs in the request's task: keep it quick. A
+    /// panic in it is caught and logged, and the answer stays as it was (401 stays
+    /// 401, not 500).
     #[cfg(feature = "axum")]
     pub fn on_rejected<F>(mut self, hook: F) -> Self
     where
@@ -1388,6 +1397,8 @@ mod with_axum {
     use axum::Router;
     use axum::body::Bytes;
     use axum::extract::DefaultBodyLimit;
+    use axum::extract::rejection::BytesRejection;
+    use axum::response::IntoResponse as _;
     use axum::routing::get;
     use http::{HeaderMap, StatusCode};
     use tracing::Level;
@@ -1418,14 +1429,21 @@ mod with_axum {
         out
     }
 
-    /// Logs a POST the router answers with an error: the variant and status only,
-    /// never the body, URL or ids.
-    fn rejected(error: &WebhookError) {
+    /// Logs a POST the router answers with an error (the variant and status only,
+    /// never the body, URL or ids) and gives it to the `on_rejected` hook.
+    fn rejected(receiver: &Receiver, error: &WebhookError) {
         let (variant, status) = (error.log_name(), error.status().as_u16());
         if error.log_level() == Level::WARN {
             tracing::warn!(variant, status, "monobank webhook rejected");
         } else {
             tracing::debug!(variant, status, "monobank webhook rejected");
+        }
+        if !error.notify(receiver.inner.on_rejected.as_deref()) {
+            tracing::warn!(
+                variant,
+                status,
+                "monobank webhook: the on_rejected hook panicked; the answer is unchanged"
+            );
         }
     }
 
@@ -1450,6 +1468,12 @@ mod with_axum {
         /// even when the bank hangs up after 5 s and axum drops the request, and is not
         /// stopped halfway. If the handler panics, the answer is 500 and the event is
         /// released, so the redelivery runs it again.
+        ///
+        /// Every failure (a body over the limit and a panic outside the handler
+        /// included) is logged with its variant and status, and given to
+        /// [`on_rejected`](super::ReceiverBuilder::on_rejected) if set. Other failures
+        /// to read the body, such as a client that disconnects halfway, are answered
+        /// as axum answers them and not reported.
         ///
         /// Needs the `axum` feature.
         ///
@@ -1477,10 +1501,22 @@ mod with_axum {
             E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
         {
             let limit = self.inner.max_body;
-            let post = move |headers: HeaderMap, body: Bytes| {
+            let post = move |headers: HeaderMap, body: Result<Bytes, BytesRejection>| {
                 let receiver = self.clone();
                 let handler = handler.clone();
                 async move {
+                    let body = match body {
+                        Ok(body) => body,
+                        // `DefaultBodyLimit` refuses it before `handle` sees it; it is
+                        // reported here, so the hook sees every failure.
+                        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                            let error = WebhookError::TooLarge { limit };
+                            rejected(&receiver, &error);
+                            return error.into_response();
+                        }
+                        Err(rejection) => return rejection.into_response(),
+                    };
+                    let reporter = receiver.clone();
                     // A task of its own: axum dropping the request does not stop it.
                     let task = tokio::spawn(async move {
                         // The handler runs in a task of its own too, from the call that
@@ -1495,24 +1531,20 @@ mod with_axum {
                         };
                         let result = receiver.handle(&headers, &body, handler).await;
                         if let Err(error) = &result {
-                            rejected(error);
-                            if !error.notify(receiver.inner.on_rejected.as_deref()) {
-                                tracing::warn!(
-                                    "monobank webhook: the on_rejected hook panicked; \
-                                     the answer is unchanged"
-                                );
-                            }
+                            rejected(&receiver, error);
                         }
                         result
                     });
                     match task.await {
-                        Ok(result) => result.map(|()| StatusCode::OK),
+                        Ok(result) => result.map_or_else(WebhookError::into_response, |()| {
+                            StatusCode::OK.into_response()
+                        }),
                         // Only a panic outside the handler gets here (the handler's own
                         // comes back above); the claim then runs out with its lease.
                         Err(join_error) => {
                             let error = WebhookError::handler(join_error);
-                            rejected(&error);
-                            Err(error)
+                            rejected(&reporter, &error);
+                            error.into_response()
                         }
                     }
                 }

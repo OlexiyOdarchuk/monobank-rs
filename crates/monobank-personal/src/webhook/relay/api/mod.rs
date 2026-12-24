@@ -155,6 +155,10 @@ impl RelayApi {
     /// token whose check would call the bank, one accepted earlier too, gets 503 at
     /// once; a kept answer still holds.
     ///
+    /// A client that goes away while the bank is being asked does not end the call,
+    /// which takes at most 5 s: its answer counts for the next checks as if the client
+    /// had stayed.
+    ///
     /// These calls skip `client`'s [rate limiter](crate::ClientBuilder::rate_limiter):
     /// the relay limits them itself, so they neither spend your app's budget nor wait in
     /// its queue.
@@ -264,7 +268,11 @@ impl RelayApi {
                          account_client_id, or a Source::Bank client to read it with",
                     ));
                 }
-                Some(AccountCheck::new(&client, self.account_client_id, owner))
+                Some(Arc::new(AccountCheck::new(
+                    &client,
+                    self.account_client_id,
+                    owner,
+                )))
             }
             None => None,
         };
@@ -284,7 +292,7 @@ impl RelayApi {
             admin,
             check,
             proxies,
-            failures: Mutex::new(FailureLimiter::default()),
+            failures: Arc::new(Mutex::new(FailureLimiter::default())),
             keys: Arc::new(KeyStore::new(keys, self.state_file, self.max_keys, clock)),
             no_address_reported: AtomicBool::new(false),
         })
@@ -298,9 +306,10 @@ fn invalid(message: impl Into<Cow<'static, str>>) -> Error {
 /// The state of the HTTP API.
 pub(crate) struct Api {
     admin: Option<Digest>,
-    check: Option<AccountCheck>,
+    check: Option<Arc<AccountCheck>>,
     proxies: Vec<IpNet>,
-    failures: Mutex<FailureLimiter>,
+    /// Shared with the account check's bank calls, which end their attempt themselves.
+    failures: Arc<Mutex<FailureLimiter>>,
     keys: Arc<KeyStore>,
     /// Set once a request without the client's address has been reported.
     no_address_reported: AtomicBool,
@@ -731,15 +740,23 @@ impl Api {
                 .waiting(wait));
             }
         };
-        let recognized = self.recognize(&values).await;
-        let failed = recognized
-            .as_ref()
-            .is_err_and(|refusal| refusal.code == "FORBIDDEN");
-        attempt.finish(failed);
+        // The account check's bank call takes the attempt and ends it itself.
+        let mut attempt = Some(attempt);
+        let recognized = self.recognize(&values, &mut attempt).await;
+        if let Some(attempt) = attempt {
+            let failed = recognized
+                .as_ref()
+                .is_err_and(|refusal| refusal.code == "FORBIDDEN");
+            attempt.finish(failed);
+        }
         recognized
     }
 
-    async fn recognize(&self, values: &[&HeaderValue]) -> std::result::Result<Credential, Refusal> {
+    async fn recognize(
+        &self,
+        values: &[&HeaderValue],
+        attempt: &mut Option<Attempt>,
+    ) -> std::result::Result<Credential, Refusal> {
         let [value] = values else {
             return Err(Refusal::forbidden());
         };
@@ -763,7 +780,7 @@ impl Api {
             if !can_be_token(bytes) {
                 return Err(Refusal::forbidden());
             }
-            match check.check(value).await {
+            match check.check(value, attempt).await {
                 (Outcome::Accepted, _) => return Ok(Credential::Account),
                 (Outcome::Unavailable, wait) => {
                     return Err(Refusal::new(

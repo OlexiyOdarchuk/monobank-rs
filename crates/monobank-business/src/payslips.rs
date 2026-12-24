@@ -28,6 +28,9 @@ const DELETED: &[StatusCode] = &[StatusCode::NO_CONTENT, StatusCode::OK];
 /// The most employees one upload may have (`maxItems` of the spec).
 pub const MAX_BATCH_EMPLOYEES: usize = 1000;
 
+/// The longest `identification` of a payslip, in characters (`maxLength` of the spec).
+const MAX_IDENTIFICATION_CHARS: usize = 50;
+
 /// A month of payslips (`period`, written `YYYY-MM`).
 ///
 /// ```
@@ -146,7 +149,8 @@ impl fmt::Debug for Identification {
 }
 
 /// One line of a payslip (`BatchAttribute`): a name and a value, such as
-/// "Базова зарплата" and "50000" with the suffix "грн".
+/// "Базова зарплата" and "50000" with the suffix "грн". The name must not be empty
+/// (`minLength: 1`).
 ///
 /// `Debug` hides the value.
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -202,7 +206,8 @@ pub struct PayslipEmployee {
 
 impl PayslipEmployee {
     /// The payslip of the employee `identification` (tax number or passport number,
-    /// 1 to 50 characters), with at least one line.
+    /// 1 to 50 characters), with at least one line. Checked by
+    /// [`Client::upload_payslips`].
     pub fn new(identification: Identification, attributes: Vec<PayslipAttribute>) -> Self {
         Self {
             identification,
@@ -253,12 +258,22 @@ impl PayslipBatch {
             return Err(invalid("a payslip upload has 1 to 1000 employees"));
         }
         for employee in &self.employees {
-            require_text(
-                employee.identification.as_str(),
-                "an employee's identification is empty",
-            )?;
+            let identification = employee.identification.as_str();
+            require_text(identification, "an employee's identification is empty")?;
+            if identification.chars().count() > MAX_IDENTIFICATION_CHARS {
+                return Err(invalid(
+                    "an employee's identification is longer than 50 characters",
+                ));
+            }
             if employee.attributes.is_empty() {
                 return Err(invalid("a payslip needs at least one line"));
+            }
+            if employee
+                .attributes
+                .iter()
+                .any(|line| line.attribute_name.is_empty())
+            {
+                return Err(invalid("a payslip line has an empty name"));
             }
         }
         Ok(())
@@ -436,8 +451,9 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidRequest`]: no employees or more than 1000, an empty
-    ///   identification, or a payslip without lines; nothing was sent.
+    /// - [`Error::InvalidRequest`]: no employees or more than 1000, an identification
+    ///   that is empty or longer than 50 characters, a payslip without lines, or a line
+    ///   with an empty name; nothing was sent.
     /// - [`Error::Api`]: 400 for data the bank refuses; 401 for a wrong token (the spec
     ///   says 401 here, not 403); 500.
     /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
@@ -679,6 +695,46 @@ mod tests {
         let no_id = PayslipEmployee::new(Identification::new(" "), vec![line]);
         assert!(PayslipBatch::new(p, vec![no_id]).check().is_err());
         assert!(PayslipBatch::new(p, vec![ok; 1001]).check().is_err());
+    }
+
+    /// The spec: `BatchEmployee.identification` has `minLength: 1` and
+    /// `maxLength: 50`, counted in characters; `BatchAttribute.attributeName` has
+    /// `minLength: 1`.
+    #[test]
+    fn identification_and_line_name_lengths() {
+        let p = Period::new(2026, 1).unwrap();
+        let line = PayslipAttribute::new("Премія", "1", 1);
+        let batch = |id: String, lines: Vec<PayslipAttribute>| {
+            PayslipBatch::new(
+                p,
+                vec![PayslipEmployee::new(Identification::new(id), lines)],
+            )
+        };
+        for ok in ["1".repeat(50), "Ж".repeat(50)] {
+            assert!(
+                batch(ok.clone(), vec![line.clone()]).check().is_ok(),
+                "{ok}"
+            );
+        }
+        for long in ["1".repeat(51), "Ж".repeat(51)] {
+            let err = batch(long.clone(), vec![line.clone()]).check().unwrap_err();
+            let text = err.to_string();
+            assert!(text.contains("50"), "{text}");
+            assert!(!text.contains(&long), "{text}");
+        }
+
+        let unnamed = PayslipAttribute::new("", "50000", 1);
+        let err = batch("3262002039".into(), vec![line, unnamed])
+            .check()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            !err.contains("50000") && !err.contains("3262002039"),
+            "{err}"
+        );
+        // A space is a character: `minLength: 1` lets it through.
+        let spaced = PayslipAttribute::new(" ", "1", 1);
+        assert!(batch("1".into(), vec![spaced]).check().is_ok());
     }
 
     #[test]

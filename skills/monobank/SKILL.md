@@ -55,9 +55,11 @@ never print or log it. The corp-api route (`POST /webhooks/monobank/business`, e
    `Money::parse_major`, add with `checked_add`, keep one total per `Currency`. Not every
    currency has 2 decimals. See `references/money.md`.
 2. **Respect the limits.** Personal `client_info` and `statement`: one call per 60 s (the
-   statement limit counts per account). Rates: the bank updates them at most once in 5 minutes, so
-   cache them. Too many calls from one IP get it blocked for about a day (`is_edge_block`).
-   Give the client `IntervalLimiter::per_key`; do not write sleep loops. See
+   statement limit counts per token, says monobank's support). Rates: the bank updates
+   them at most once in 5 minutes, so cache them. Too many calls from one IP get it
+   blocked for about a day (`is_edge_block`). Give the client `IntervalLimiter::per_key`
+   (statements keyed by account) or `IntervalLimiter::new` (one minute per token, with
+   one client or one shared limiter per token); do not write sleep loops. See
    `references/errors-and-limits.md`.
 3. **A statement is capped at 500 rows and 31 days per call, newest first.** Use
    `statement_stream` for anything longer. In a row, `currencyCode` is the *operation's*

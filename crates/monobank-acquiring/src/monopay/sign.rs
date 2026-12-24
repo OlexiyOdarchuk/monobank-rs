@@ -112,9 +112,7 @@ impl MonopaySigningKey {
             if block.label == SEC1_LABEL && block.is_encrypted_legacy() {
                 return Err(MonopayKeyError::Encrypted);
             }
-            let (_, der) = p256::pkcs8::der::pem::decode_vec(block.text.as_bytes())
-                .map_err(|_| MonopayKeyError::Malformed)?;
-            let der = Zeroizing::new(der);
+            let der = decode_pem(block.text).map_err(|_| MonopayKeyError::Malformed)?;
             let secret = if block.label == SEC1_LABEL {
                 from_sec1(&der, CurveFrom::Sec1)?
             } else {
@@ -212,6 +210,22 @@ fn check_payload(payload: &str) -> Result<()> {
         return Err(InvalidRequest::new("the monopay order is not valid JSON").into());
     }
     Ok(())
+}
+
+/// The bytes of one PEM block, its base64 wrapped at any width: RFC 7468's 64, the 76 of
+/// Java's MIME encoder, or all on one line, as Go's `pem.Decode` reads them. The width is
+/// taken from the first line, and every line but the last must have it; anything else
+/// stays an error.
+///
+/// The buffer is sized before decoding, so no copy of the key is left behind by a
+/// reallocation, and it is cleared when dropped, also on an error.
+fn decode_pem(
+    block: &str,
+) -> std::result::Result<Zeroizing<Vec<u8>>, p256::pkcs8::der::pem::Error> {
+    let mut decoder = p256::pkcs8::der::pem::Decoder::new_detect_wrap(block.as_bytes())?;
+    let mut der = Zeroizing::new(Vec::with_capacity(decoder.remaining_len()));
+    decoder.decode_to_end(&mut der)?;
+    Ok(der)
 }
 
 /// A PEM block: its label and its text from `-----BEGIN` to the end of `-----END`.

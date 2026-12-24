@@ -22,6 +22,8 @@
 //! feature adds ready webhook handlers. `reqwest-0_13` adds `configure_reqwest_0_13`
 //! to every client builder, to adjust the reqwest 0.13 client the SDK builds; without
 //! it no reqwest type is part of the API, so a new reqwest is not a breaking change.
+//! `k256-0_14` converts the secp256k1 `PublicKey` of `personal` and `corporate` to and
+//! from `k256::PublicKey` (k256 0.14), in the same way.
 //! `autoreport` sends the reports of undocumented API behaviour, which the SDK always
 //! logs at `warn` with a prefilled issue link, to the issue tracker too: names and JSON
 //! types only, never a value.

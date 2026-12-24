@@ -98,13 +98,16 @@ your accounts and jars to `url`. The rules of the bank, as the SDK documents the
   (`openssl rand -base64 32 | tr '+/' '-_' | tr -d '='` makes one). To change it, serve
   the new path, call `set_webhook` with the new address, and keep the old path for about
   11 minutes, since the bank redelivers after 60 and 600 seconds.
-- The spec requires a validation `GET` to `url` that must answer `200`. Three developers
-  reported a successful registration response without a validation request or a saved
-  URL. Even after `200 ok`, compare `client_info().await?.web_hook_url` with the URL
-  you sent. Respect the 60-second limit.
+- The spec describes a validation `GET` to `url` that must answer `200`. monobank's
+  support said on 2026-12-23 that the bank sends no such request; answering `GET` with
+  `200` does no harm. Support also said that `200` from the registration call means the
+  address is accepted and saved, and later events go to it. Three developers reported a
+  successful response without a saved URL, so even after `200 ok`, compare
+  `client_info().await?.web_hook_url` with the URL you sent. Respect the 60-second limit.
 - Each event is then a `POST` that must be answered `200` **within 5 seconds**. The bank
   tries again after 60 and after 600 seconds, and after the third failure turns the
-  webhook off. Call `set_webhook` again to turn it back on.
+  webhook off. Asked about delivery attempts, monobank's support answered "after three
+  attempts" on 2026-12-23. Call `set_webhook` again to turn it back on.
 - Events of a managed client's accounts are not sent.
 - The bank accepts an empty `webHookUrl` for removal. The SDK setter rejects empty URLs.
 - A token has one webhook address: a new call replaces the old one.

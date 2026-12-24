@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use monobank_core::id_type;
 
+use crate::PublicKey;
+
 id_type! {
     /// The id of the bank's key (`serverKeyId`, a hex string). Webhooks name the key
     /// that signed them in the `X-Key-Id` header; when it differs from the id of the
@@ -33,7 +35,7 @@ pub struct ServerKey {
     /// The key (`serverPubKey`: base64 of the uncompressed SEC1 point, 65 bytes
     /// starting with `0x04`; a compressed point would be accepted too).
     #[serde(rename = "serverPubKey", with = "public_key")]
-    pub public_key: k256::PublicKey,
+    pub public_key: PublicKey,
     /// The bank's clock when it answered (`serverTimeMsec`, unix milliseconds).
     #[serde(rename = "serverTimeMsec", with = "serde_helpers::unix_millis")]
     pub server_time: Timestamp,
@@ -43,40 +45,39 @@ pub struct ServerKey {
 mod public_key {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
-    use k256::elliptic_curve::sec1::ToSec1Point as _;
 
     use serde::de::Error as _;
     use serde::{Deserialize, Deserializer, Serializer};
 
+    use crate::PublicKey;
+
     /// Writes base64 of the uncompressed point, as the bank sends it.
     pub(super) fn serialize<S: Serializer>(
-        key: &k256::PublicKey,
+        key: &PublicKey,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&STANDARD.encode(key.to_sec1_point(false).as_bytes()))
+        serializer.serialize_str(&STANDARD.encode(key.to_sec1_bytes()))
     }
 
     /// Reads base64 of a SEC1 point (uncompressed or compressed).
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<k256::PublicKey, D::Error> {
+    ) -> Result<PublicKey, D::Error> {
         // Owned: a JSON string may escape `/` as `\/`, and then it cannot be borrowed.
         let text = String::deserialize(deserializer)?;
         let bytes = STANDARD
             .decode(text.as_bytes())
             .map_err(|_| D::Error::custom("serverPubKey is not base64"))?;
-        k256::PublicKey::from_sec1_bytes(&bytes)
+        PublicKey::from_sec1_bytes(&bytes)
             .map_err(|_| D::Error::custom("serverPubKey is not a secp256k1 point"))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
-    use k256::elliptic_curve::sec1::ToSec1Point as _;
-
-    use super::*;
 
     /// The example of the spec (`SyncInfo`, `v250818`).
     const SPEC_EXAMPLE: &str = r#"{
@@ -96,8 +97,7 @@ mod tests {
             "2626ff34473bb66260b930af946fa9641a06bcd4"
         );
         assert_eq!(key.server_time.as_millisecond(), 1_755_509_467_397);
-        let point = key.public_key.to_sec1_point(false);
-        assert_eq!(STANDARD.encode(point.as_bytes()), SPEC_KEY);
+        assert_eq!(STANDARD.encode(key.public_key.to_sec1_bytes()), SPEC_KEY);
     }
 
     #[test]

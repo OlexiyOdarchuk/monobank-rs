@@ -6,7 +6,6 @@
 )]
 
 use http::StatusCode;
-use k256::elliptic_curve::sec1::ToSec1Point as _;
 use monobank_personal::{Currency, Error, PublicClient, RetryPolicy};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -88,8 +87,8 @@ async fn server_key_sends_get_bank_sync_and_decodes_the_spec_example() {
         "2626ff34473bb66260b930af946fa9641a06bcd4"
     );
     assert_eq!(key.server_time.as_millisecond(), 1_755_509_467_397);
-    let point = key.public_key.to_sec1_point(false);
-    assert_eq!(point.as_bytes().len(), 65);
+    let point = key.public_key.to_sec1_bytes();
+    assert_eq!(&point[..4], [0x04, 0xd0, 0xd9, 0x3f]);
 }
 
 #[tokio::test]

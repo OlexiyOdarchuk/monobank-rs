@@ -74,7 +74,7 @@ pub struct MonobankConfig {
 
     /// The acquiring test token (`X-Token`), the personal token from
     /// <https://api.monobank.ua/>. It gives a client built with
-    /// [`Mode::Test`](monobank::acquiring::Mode::Test), which refuses the calls that go
+    /// `monobank::acquiring::Mode::Test`, which refuses the calls that go
     /// wrong on a test token (split payments, receipts). The mode travels with the
     /// credential, so there is no flag to leave on in production; the app does not start
     /// when this and [`acquiring_token`](Self::acquiring_token) are both set, and logs a
@@ -88,7 +88,7 @@ pub struct MonobankConfig {
 
     /// The `signingSecret` of the company's corp-api payment webhook, as registered with
     /// `save_webhook`. Needed when
-    /// [`webhook::business_routes`](crate::webhook::business_routes) is mounted, unless the
+    /// `webhook::business_routes` is mounted, unless the
     /// app registers its own receiver.
     #[env("MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET")]
     pub business_webhook_signing_secret: Option<Secret>,
@@ -128,13 +128,13 @@ pub struct MonobankConfig {
 
     /// The last segment of the personal webhook route's path, so its address is one
     /// outsiders cannot guess: at least 32 characters of `A-Z a-z 0-9 - _`. Needed when
-    /// [`webhook::personal_routes`](crate::webhook::personal_routes) is mounted.
+    /// `webhook::personal_routes` is mounted.
     #[env("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET")]
     pub personal_webhook_path_secret: Option<Secret>,
 
     /// The last segment of the acquiring webhook route's path, as
     /// [`personal_webhook_path_secret`](Self::personal_webhook_path_secret). Needed when
-    /// [`webhook::acquiring_routes`](crate::webhook::acquiring_routes) is mounted.
+    /// `webhook::acquiring_routes` is mounted.
     #[env("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET")]
     pub acquiring_webhook_path_secret: Option<Secret>,
 }
