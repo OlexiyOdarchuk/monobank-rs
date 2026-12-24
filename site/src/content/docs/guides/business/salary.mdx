@@ -1,0 +1,177 @@
+---
+title: "corp-api monobank: зарплатні контакти й відомості на Rust"
+description: "Як на Rust вести зарплатні контакти компанії в monobank і створювати зарплатні відомості через corp-api: одним викликом або пакетами до 1000 людей, статуси й пошук одержувача."
+sidebar:
+  order: 3
+  label: "Зарплата"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** виплатити зарплату з рахунку компанії за списком із вашої облікової
+системи: завести людей як зарплатні контакти, створити відомість і дізнатися, кому
+гроші дійшли. Це corp-api (feature `business`). Як і платіж, відомість банк проводить
+лише після підпису в бізнес-кабінеті або в застосунку.
+
+Програма цього посібника лежить у репозиторії як
+[`examples/business_salary.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/business_salary.rs).
+Без аргументів вона лише читає типи відомостей і рахує контакти. Команди, що змінюють
+дані компанії, не запускаються без згоди:
+
+```sh
+MONO_BUSINESS_TOKEN=... cargo run -p monobank --example business_salary --features business
+MONO_BUSINESS_TOKEN=... cargo run -p monobank --example business_salary --features business -- search Петренко
+MONO_BUSINESS_TOKEN=... MONO_SENDER_IBAN=UA... MONO_ALLOW_SALARY=yes-change-real-salary-data \
+    cargo run -p monobank --example business_salary --features business -- \
+    registry salary.csv <type> 2026-09
+```
+
+Інші команди (`add`, `delete`, `registry-one`, `recipient`) описано на початку файлу.
+
+## Людина: ІПН або документ
+
+Банк знає людину або за ІПН (`inn`), або за документом, але не за обома. `PersonId` це
+й виражає: `Inn::new("…").into()` або `Document::new(DocumentType::…, "номер")`.
+Для `OldPassport` і `ForeignPassport` додайте `.series("АБ")`: без серії номер може бути
+не унікальним. Для `IdCard` банк серію ігнорує. Порожній ІПН чи номер документа SDK
+відхиляє до відправлення.
+
+## Типи відомостей
+
+<Example example="monobank/business_salary#types" />
+
+`Client::salary_registry_types`, `GET /ext/v1/payments/salary/registries/types`.
+`alias` іде у відомість як її тип (`salaryRegistryType`). Якщо
+`additional_purpose_allowed` дорівнює `false`, одержувачам цього типу не можна давати
+`additional_purpose`. Інакше банк відхилить усю відомість з кодом
+`SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED`.
+
+## Зарплатні контакти
+
+<Example example="monobank/business_salary#contacts" />
+
+<Example example="monobank/business_salary#search" />
+
+- `Client::salary_contacts`, `GET /ext/v1/salary-contacts?limit=…&offset=…`: одна
+  сторінка. `Page::new(limit, offset)`, ліміт від 1 до 500; `Page::default()` дає
+  100 рядків від початку, як банк за замовчуванням.
+- `Client::salary_contacts_stream`: усі контакти, по 500 за виклик. Список читається
+  за зсувом, тож контакт, доданий чи видалений під час читання, може зсунути решту.
+- `Client::search_salary_contacts` і `Client::search_salary_contacts_stream`,
+  `GET /ext/v1/salary-contacts/search?query=…&limit=…&offset=…`: пошук за ІПН, серією й
+  номером документа, повним ім'ям, повним чи частковим номером картки або IBAN. Запит
+  має щонайменше 3 символи; порожній запит SDK не додає до адреси.
+- `Client::salary_contact`, `GET /ext/v1/salary-contacts/{id}`: один контакт.
+  Ідентифікатор має бути UUID; інакше SDK відмовить до відправлення.
+
+`Debug` контакту показує лише ідентифікатор і першу літеру імені.
+
+### Додати й видалити
+
+<Example example="monobank/business_salary#add" />
+
+<Example example="monobank/business_salary#delete" />
+
+- `Client::create_salary_contact`, `POST /ext/v1/salary-contacts`. Банк відповідає `{}`,
+  а не новим контактом, тому його ідентифікатор шукайте пошуком. Виклик іде один раз і
+  не повторюється: ключа ідемпотентності тут немає, і повтор міг би додати людину двічі.
+  Після мережевої помилки спершу пошукайте, а тоді додавайте знову.
+- `Client::delete_salary_contact`, `DELETE /ext/v1/salary-contacts/{id}`, і
+  `Client::delete_salary_contacts`, `DELETE /ext/v1/salary-contacts/batch` з
+  `{"ids": [...]}`. Теж по одному разу: після помилки прочитайте контакт, щоб
+  побачити, чи його вже немає.
+
+## Відомість пакетами
+
+Великий список надсилайте частинами: до 1000 людей у пакеті й до 100 000 у відомості.
+Програма читає список із файлу, по рядку на людину:
+
+```text
+# ІПН;ПІБ;IBAN;сума в гривнях
+3096889974;Петренко Петро Петрович;UA213223130000026007233566001;25000.00
+```
+
+<Example example="monobank/business_salary#recipients" />
+
+<Example example="monobank/business_salary#batches" />
+
+- `Client::submit_salary_registry_batch`, `POST /ext/v2/payments/salary/registries` із
+  заголовком `Idempotency-Key`. Перший пакет з новим `RegistryReference` створює
+  відомість у стані `API_LOADING`. Наступні додають до неї й мусять повторювати назву,
+  IBAN відправника, тип і період; інакше банк відхиляє пакет і нічого з нього не
+  зберігає.
+- `Client::finalize_salary_registry`, `POST /ext/v2/payments/salary/registries/finalize`
+  з `{"registryReference": ...}`: усі пакети надіслано. Відомість стає `ADDED`, щойно
+  банк опрацює всі пакети. Виклик іде один раз: специфікація не каже, що робить повтор.
+
+Ключ має бути UUID (`IdempotencyKey::new()`), окремий для кожного пакета. Повтор пакета
+з тим самим ключем не додає його вдруге, тож SDK сам повторює виклик після мережевої
+помилки чи 5xx. Якщо помилка лишилася, надішліть **той самий пакет із тим самим
+ключем**: новий ключ може додати пакет двічі. Тому приклад друкує посилання відомості
+й ключ кожного пакета до відправлення. Після збою
+`registry <файл> <тип> <YYYY-MM> <посилання> <пакет> <ключ>` продовжує ту саму відомість:
+пропускає пакети перед `<пакет>`, надсилає його з надрукованим ключем, а решту з новими.
+Без посилання повторний запуск почав би другу відомість.
+
+## Відомість одним викликом
+
+<Example example="monobank/business_salary#one_call" />
+
+- `Client::create_salary_registry`, `POST /ext/v1/payments/salary/registries` із
+  заголовком `Idempotency-Key` (UUID). Кожен одержувач тут мусить мати `full_name`.
+  Обмеження на кількість одержувачів специфікація не називає. Ключ працює так само, як
+  для пакета.
+- `Client::salary_registry_status`, `GET /ext/v1/payments/salary/registries/{id}/status`.
+  Опитуйте, доки `RegistryStatus::is_final()`.
+
+| `RegistryStatus` | Що це означає |
+|---|---|
+| `Saved` (`SAVED`) | Збережено |
+| `InProgress` (`IN_PROGRESS`) | Обробляється |
+| `Prepared` (`PREPARED`) | Підготовлено |
+| `ChangeRequired` (`CHANGE_REQUIRED`) | Банк просить зміни |
+| `Failed` (`FAILED`) | Відхилено; причина в `decline_reason` |
+| `Succeeded` (`SUCCEEDED`) | Виплачено |
+
+`Debug` статусу ховає `decline_reason`: це вільний текст банку, і в ньому може бути
+ім'я людини.
+
+## Чи дійшли гроші до людини
+
+<Example example="monobank/business_salary#recipient" />
+
+`Client::search_salary_registry_recipients`,
+`POST /ext/v2/payments/salary/registries/recipients/search`. Це `POST`, який лише
+читає, тож він повторюється після тимчасового збою. Відомість задає `RegistryLookup`:
+ідентифікатор з відповіді на пакет або ваш `RegistryReference`. Людину задає
+`PersonId`. Повертається масив, бо одна людина може бути у відомості кілька разів,
+наприклад з двома рахунками.
+
+Пошук працює лише для відомостей, які банк уже взяв в обробку: `registry_state`
+дорівнює `IN_PROGRESS`, `DONE` або `REJECTED`. `REJECTED` означає, що банк не переказав
+гроші відомості на транзитний рахунок і нічого не виплачено. У рядка `status` буває
+`IN_PROGRESS`, `DONE`, `REVERSED` (банк одержувача повернув гроші) або `FAILED` (тоді
+`errors` пояснює, що не так з рядком). `receipt_id`, номер квитанції для check.gov.ua,
+є лише в `DONE` і `REVERSED`, і то не одразу.
+
+| Код (`ApiError::code`) | Що означає |
+|---|---|
+| `error_code::REGISTRY_NOT_PROCESSED` (409) | Відомість ще не в банку: завантажується, редагується, чекає підпису |
+| `error_code::REGISTRY_NOT_FOUND` (404) | Немає такої відомості, вона чужа або видалена |
+| `error_code::RECIPIENT_NOT_FOUND` (404) | Людини з таким ІПН чи документом у відомості немає |
+| `error_code::VALIDATION_ERROR` (400) | Ідентифікатор не UUID, ІПН не з 10 цифр або невідомий тип документа |
+
+## Суми й помилки
+
+Суми у відомості лише в гривнях, від 0.01 до 100 000 000.00 грн за людину; банк отримує
+їх у копійках. Інша валюта, порожній IBAN чи тип відомості, порожня назва або ПІБ
+одержувача у відомості одним викликом, `to`, раніший за `from`, або ключ не у форматі
+UUID дають `Error::InvalidRequest`, і нічого не надсилається. 429 означає, що вичерпано ліміт запитів компанії.
+
+Офіційні сторінки банку:
+[зарплатні контакти](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/get-salary-contacts),
+[пакетне завантаження](https://corp-api.monobank.ua/docs/#tag/salary-registry/operation/submit-salary-registry-batch),
+[відомість одним викликом](https://corp-api.monobank.ua/docs/#tag/salary-registry/operation/create-salary-registries),
+[пошук одержувача](https://corp-api.monobank.ua/docs/#tag/salary-registry/operation/search-salary-registry-recipients).
+Типи лежать у модулі `monobank::business::salary`; усі поля описано в [документації крейту](https://docs.rs/monobank/latest/monobank/business/salary/).
+Щоб показати людям розрахункові листи, перейдіть до [наступного посібника](/rust/guides/business/payslips/).

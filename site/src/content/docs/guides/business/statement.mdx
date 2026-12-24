@@ -46,7 +46,7 @@ MONO_BUSINESS_TOKEN=... cargo run -p monobank --example business_statement --fea
 `statement_stream` питає банк сторінками по 500 операцій і не пропускає жодної: після
 повної сторінки він питає знову від секунди, де сторінку обрізано, і відкидає операції,
 які вже віддав. Для однієї сторінки з власними фільтрами є `Client::statement` зі
-`StatementQuery`.
+`StatementQuery`, `GET /ext/v1/statement/{account}/{from}/{to}`.
 
 - Рядки зберігають сирий `amount` у мінімальних одиницях, а `amount()` дає `Money`. Він
   `None`, коли код валюти рядка відсутній або нечитабельний.
@@ -59,6 +59,21 @@ MONO_BUSINESS_TOKEN=... cargo run -p monobank --example business_statement --fea
 - Помилка є останнім елементом потоку; рядки перед нею правильні.
 - `Error::PageOverflow`: 500 чи більше операцій в одній секунді не розрізнити за часом.
   Потік читає решту періоду й завершується цією помилкою; `at` називає секунду.
+
+### Одна сторінка
+
+<Example example="monobank/business_statement#page" />
+
+Один виклик повертає щонайбільше `limit` операцій і не каже, скільки лишилося поза ним.
+`to` має бути щонайменше на секунду пізніше за `from`.
+
+## Одна операція
+
+`Client::statement_payment`, `GET /ext/v1/statement?id=…` або
+`GET /ext/v1/statement?externalReference=…`, читає один рядок виписки за ідентифікатором
+банку (`PaymentId`) або вашим (`ExternalReference`): так видно, чим закінчився
+підготовлений платіж. 404 означає, що операції у виписці ще немає. Приклад є в
+[посібнику про платежі](/rust/guides/business/payments/#4-знайти-платіж-за-своїм-ідентифікатором).
 
 ## Ліміти й повтори
 
@@ -74,7 +89,8 @@ MONO_BUSINESS_TOKEN=... cargo run -p monobank --example business_statement --fea
 
 ## Що ще тут є
 
-Платежі, зарплатні контакти й реєстри, розрахункові листи і
-[вебхук платежів](/rust/guides/business/webhook/). Повний перелік є в
+[Платежі](/rust/guides/business/payments/), [зарплатні контакти й
+відомості](/rust/guides/business/salary/), [розрахункові
+листи](/rust/guides/business/payslips/) і [вебхук платежів](/rust/guides/business/webhook/). Повний перелік є в
 [документації крейту](https://docs.rs/monobank-business) та в
 [офіційній документації](https://corp-api.monobank.ua/docs/) банку.

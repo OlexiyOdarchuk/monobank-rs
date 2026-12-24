@@ -1,0 +1,131 @@
+---
+title: "corp-api monobank: розрахункові листи на Rust"
+description: "Як на Rust завантажити розрахункові листи працівників у monobank через corp-api, показати їх у застосунку, перевірити статус і отримати лист у PDF."
+sidebar:
+  order: 4
+  label: "Розрахункові листи"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** щомісяця показувати працівникам розрахункові листи в застосунку monobank:
+завантажити їх із вашої облікової системи, перевірити, кого банк не прийняв, і
+надіслати. Це corp-api (feature `business`).
+
+Програма цього посібника лежить у репозиторії як
+[`examples/business_payslips.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/business_payslips.rs).
+Команди `status` і `pdf` лише читають. `upload`, `send`, `delete` і `delete-month`
+змінюють справжні листи або показують їх людям, тож без згоди не запускаються.
+`delete-month` видаляє весь місяць назавжди, тому має окреме значення:
+`MONO_ALLOW_PAYSLIPS=yes-delete-a-whole-month-for-good`.
+
+```sh
+MONO_BUSINESS_TOKEN=... cargo run -p monobank --example business_payslips --features business -- status 2026-01
+MONO_BUSINESS_TOKEN=... MONO_ALLOW_PAYSLIPS=yes-change-real-payslips \
+    cargo run -p monobank --example business_payslips --features business -- upload 2026-01 payslips.csv
+MONO_BUSINESS_TOKEN=... MONO_ALLOW_PAYSLIPS=yes-change-real-payslips \
+    cargo run -p monobank --example business_payslips --features business -- send 2026-01
+```
+
+Місяць задає `Period`: `"2026-01".parse()`, `Period::new(2026, 1)` або
+`Period::from(date)` з дати `jiff`. На дроті він має вигляд `YYYY-MM`.
+
+## 1. Завантажити
+
+Лист складається з рядків: назва, значення й необов'язкова одиниця. Програма читає їх із
+файлу, по рядку листа на рядок файлу:
+
+```text
+# ІПН або номер паспорта;рядок;значення;одиниця
+3262002039;Базова зарплата;50000;грн
+3262002039;Відпрацьовано;21;днів
+```
+
+<Example example="monobank/business_payslips#employees" />
+
+<Example example="monobank/business_payslips#upload" />
+
+`Client::upload_payslips`, `POST /ext/v1/payslips/batch`.
+
+- Працівника банк знаходить за `Identification`: ІПН або номер паспорта, від 1 до 50
+  символів. Без зарплатного контакту з таким ідентифікатором лист не приймається
+  (`FailureReason::ContactNotFound`). Тож спершу заведіть контакт, як описано в
+  [посібнику про зарплату](/rust/guides/business/salary/).
+- В одному завантаженні до 1000 працівників, у кожного щонайменше один рядок, і в
+  кожного рядка є назва. Інакше `Error::InvalidRequest`, і нічого не надсилається.
+- Рядки показуються в порядку `sortOrder`, від меншого; значення завжди текст.
+- Усі завантаження одного місяця потрапляють в один набір: працівника, який там уже є,
+  буде оновлено, а нового додано. Якщо в одному завантаженні працівник трапився двічі,
+  діє останній запис.
+- Відповідь приходить, коли завантаження опрацьовано: `batch_stats` рахує це
+  завантаження, `overall_stats` увесь місяць, `failed_employees` каже, кого не прийнято
+  і чому.
+
+SDK не повторює виклик сам: ключа ідемпотентності тут немає. Повтор того самого
+завантаження оновить тих самих працівників тими самими даними, тож після
+`Error::Transport` чи 5xx його можна надіслати знову або спершу перевірити статус.
+
+## 2. Перевірити статус
+
+<Example example="monobank/business_payslips#status" />
+
+`Client::payslip_import_status`, `GET /ext/v1/payslip-imports/status?period=YYYY-MM`:
+стан і лічильники місяця, без самих листів. `failed_employees` перелічує тих, кого не
+прийнято.
+
+| `ImportStatus` | Що це означає |
+|---|---|
+| `Loading` (`LOADING`) | Завантажується |
+| `Loaded` (`LOADED`) | Завантажено |
+| `Failed` (`FAILED`) | Не вдалося |
+| `Sent` (`SENT`) | Надіслано в застосунок працівників |
+| `Deleted` (`DELETED`) | Видалено |
+
+## 3. Надіслати працівникам
+
+<Example example="monobank/business_payslips#send" />
+
+`Client::send_payslips`, `POST /ext/v1/payslip-imports/send?period=YYYY-MM`: листи
+місяця стають видимими працівникам у застосунку, а місяць переходить у `SENT`.
+`employees_sent` каже, скільком працівникам їх надіслано; чи їх доставлено або
+прочитано, специфікація не каже. Виклик іде один раз: що робить повтор, невідомо.
+Після `Error::Transport` перевірте статус.
+
+## 4. Лист у PDF
+
+<Example example="monobank/business_payslips#pdf" />
+
+`Client::payslip_pdf`, `GET /ext/v1/payslips/pdf?identification=…&period=YYYY-MM` із
+заголовком `Accept: application/pdf`. Повертає байти документа. Документ понад 8 МіБ
+дає `Error::ResponseTooLarge`. Ідентифікатор іде в адресі, але не потрапляє ні в
+помилки, ні в журнали.
+
+## Видалити
+
+- `Client::delete_payslips(period, &identifications)`, `DELETE /ext/v1/payslips/batch` з
+  `{"period": "YYYY-MM", "identifications": [...]}`: листи окремих працівників.
+  Тих, кого в місяці немає, банк пропускає.
+- `Client::delete_payslip_import(period)`, `DELETE /ext/v1/payslip-imports?period=YYYY-MM`:
+  увесь місяць з усіма листами. Скасувати це не можна.
+
+Обидва виклики йдуть один раз: якщо банк уже видалив, а проксі відповів 502, повтор
+отримав би 404 за видалення, яке вдалося. Після помилки перевірте статус.
+
+## Помилки
+
+| Що видно | Причина |
+|---|---|
+| `Error::InvalidRequest` | Порожній чи задовгий ідентифікатор, лист без рядків, рядок без назви, понад 1000 працівників; нічого не надіслано |
+| `Error::Api` 400 | Банк не прийняв дані |
+| `Error::Api` 401 | Хибний токен (специфікація тут пише 401, а не 403) |
+| `Error::Api` 404 | За цей місяць нічого не завантажено або такого листа немає |
+
+Специфікація не згадує `X-Token` для цих адрес. SDK надсилає його, як і для решти
+corp-api.
+
+Офіційні сторінки банку:
+[завантаження](https://corp-api.monobank.ua/docs/#tag/payslips/operation/batchUploadPayslips),
+[статус](https://corp-api.monobank.ua/docs/#tag/payslips/operation/getImportStatus),
+[надсилання](https://corp-api.monobank.ua/docs/#tag/payslips/operation/sendToMobile),
+[PDF](https://corp-api.monobank.ua/docs/#tag/payslips/operation/generatePayslipPdfByIdentification).
+Типи лежать у модулі `monobank::business::payslips`; усі поля описано в [документації крейту](https://docs.rs/monobank/latest/monobank/business/payslips/).
