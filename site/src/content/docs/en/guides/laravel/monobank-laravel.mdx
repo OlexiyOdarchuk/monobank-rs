@@ -30,6 +30,13 @@ This page covers the package as a whole. Working code for each API is on its own
 - [Your own clients](/rust/en/guides/laravel/own-services/): a proxy, a rate limiter, a longer
   memory of webhooks.
 
+On its own, Laravel finds listeners (`#[listener]`) and config sections (`#[derive(Section)]`)
+only in the app's crate, the one named `app`. Another crate opts in with
+`events.discover(env!("CARGO_CRATE_NAME"))` in `with_events` for listeners and
+`config.discover(env!("CARGO_CRATE_NAME"), env)` in `with_config` for sections. The examples
+on these pages are built as separate binaries, so move their code into your app instead of
+running the example.
+
 ## Install
 
 ```toml
