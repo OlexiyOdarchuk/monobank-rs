@@ -52,9 +52,11 @@ Rules, whichever framework you use:
   `Receiver::into_actix_resource(path, handler)` a ready `actix_web::Resource` with the same
   answers (set the URL without a trailing slash; clone the receiver into the `HttpServer::new`
   factory). The acquiring, installment and business receivers have both too; the
-  business `TokenEndpoint` has only `into_router`, so on actix-web call
-  `TokenEndpoint::issue` and answer `IssuedToken::body` or `TokenError::status` with
-  `TokenError::body`. A whole app on either framework (a client in the state, the
+  business `TokenEndpoint` has only `into_router` so far, so on actix-web read the body
+  up to `MAX_TOKEN_REQUEST_BYTES`, call `TokenEndpoint::issue` and answer
+  `IssuedToken::body` or `TokenError::status` with `TokenError::body`
+  (`TokenEndpoint::refuse_too_large` and `refuse_incomplete_body` for a body not read
+  whole). A whole app on either framework (a client in the state, the
   receiver, the relay's API, the relay stopped before the server on Ctrl+C):
   `crates/monobank/examples/web_axum.rs` and `web_actix.rs`. Run
   the receiver in a task of its own, as its docs say. Read `cargo doc -p monobank --all-features`
@@ -91,9 +93,13 @@ Rules, whichever framework you use:
   A puller checks each pulled event with `Receiver::handle(&headers, &body, handler)`, as a
   webhook (no server needed); it stores the cursor only after the event is processed, keeps
   a `204`'s cursor too, skips an event `handle` refuses with a 4xx and pulls it again after a
-  5xx. The relay key cannot read statements: the catch-up (`Client::statement` from a
-  little before the newest processed event) needs the account's token, and the store drops
-  the overlap by `account` and the item's `id`. The whole loop is
+  5xx. A gap or a `204` ahead is only a possible loss (scope skips look the same); a `400`
+  ("the cursor is ahead of the relay") means drop the stored cursor and catch up. The
+  relay key cannot read statements: the catch-up needs the account's token, one
+  `Client::statement` per followed account under its real id (past 500 rows,
+  `statement_stream`), starting a little before the newest event processed before the
+  answer that showed the gap, the start kept until it succeeds; the store drops the
+  overlap by `(account, id)`. The whole loop is
   `crates/monobank/examples/relay_pull.rs`. A server that serves the relay's API lets a
   request run more than 26 s (`axum::serve` has no timeout; actix-web's client request
   timeout covers only reading the request's head).

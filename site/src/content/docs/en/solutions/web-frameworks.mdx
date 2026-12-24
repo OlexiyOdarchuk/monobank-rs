@@ -45,7 +45,7 @@ table says.
 |---|---|---|
 | A webhook receiver (personal, acquiring, installment, business) | `receiver.into_router(handler)`, under `Router::nest(path, …)` | `receiver.into_actix_resource(path, handler)`, in `App::service` |
 | The personal relay's HTTP API | `receiver.relay_api_router()`, as `Router::fallback_service` | `receiver.relay_api_actix_service()`, in `App::default_service` |
-| The business token endpoint | `TokenEndpoint::into_router()` | none: call `issue(&headers, &body)` and answer `IssuedToken::body` or `TokenError::status` with `TokenError::body` |
+| The business token endpoint | `TokenEndpoint::into_router()` | none yet: read the body up to `MAX_TOKEN_REQUEST_BYTES`, call `issue(&headers, &body)` and answer `IssuedToken::body` or `TokenError::status` with `TokenError::body`; for a body over the limit `refuse_too_large()`, for one that broke off `refuse_incomplete_body()` |
 
 <Example example="monobank/web_axum#routes" />
 
@@ -59,7 +59,7 @@ as `/webhooks/monobank/personal/<secret>` (see [the personal
 webhook](/rust/en/guides/personal/client-info/#a-receiver-on-actix-web)).
 
 The relay's API answers every path no other route takes, so mount it last and at the root
-of a host: monobank SDKs drop the path of a base URL. It reads the client's address from
+of a host: go-monobank-sdk up to v2.3.0 drops the path of a base URL. It reads the client's address from
 the connection: on axum, serve with `into_make_service_with_connect_info::<SocketAddr>()`;
 actix-web gives it on its own. Behind a reverse proxy, list the proxy in
 `RelayApi::trusted_proxies`.
@@ -99,7 +99,9 @@ Every ready handler is a thin layer over a call you can make from any server:
   away;
 - the relay's API is `receiver.relay().serve(method, path_and_query, &headers, &body,
   client_address)`, which returns the whole answer;
-- the business token endpoint is `TokenEndpoint::issue(&headers, &body)`.
+- the business token endpoint is `TokenEndpoint::issue(&headers, &body)`, with
+  `refuse_too_large()` and `refuse_incomplete_body()` for a body your server could not
+  read whole.
 
 [The relay](/rust/en/guides/personal/webhook-relay/#the-worker-loop) shows `handle`
 used on events pulled from a relay, with no server at all.

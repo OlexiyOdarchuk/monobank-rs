@@ -45,7 +45,7 @@ cargo add monobank --features axum        # або: --features actix-web
 |---|---|---|
 | Приймач вебхуків (personal, acquiring, installment, business) | `receiver.into_router(handler)`, під `Router::nest(path, …)` | `receiver.into_actix_resource(path, handler)`, в `App::service` |
 | HTTP API ретранслятора personal | `receiver.relay_api_router()`, як `Router::fallback_service` | `receiver.relay_api_actix_service()`, в `App::default_service` |
-| Точка видачі токенів business | `TokenEndpoint::into_router()` | немає: викличте `issue(&headers, &body)` і відповідайте `IssuedToken::body` або `TokenError::status` з `TokenError::body` |
+| Точка видачі токенів business | `TokenEndpoint::into_router()` | поки немає: прочитайте тіло до `MAX_TOKEN_REQUEST_BYTES`, викличте `issue(&headers, &body)` і відповідайте `IssuedToken::body` або `TokenError::status` з `TokenError::body`; для тіла понад межу — `refuse_too_large()`, для обірваного — `refuse_incomplete_body()` |
 
 <Example example="monobank/web_axum#routes" />
 
@@ -59,7 +59,7 @@ actix-web будує застосунок один раз на кожен роб
 personal](/rust/guides/personal/client-info/#приймач-на-actix-web)).
 
 API ретранслятора відповідає на кожен шлях, якого не взяв інший маршрут, тож додавайте його
-останнім і в корінь хоста: SDK monobank відкидають шлях базової адреси. Адресу клієнта
+останнім і в корінь хоста: go-monobank-sdk до v2.3.0 включно відкидає шлях базової адреси. Адресу клієнта
 воно бере із з'єднання: на axum обслуговуйте через
 `into_make_service_with_connect_info::<SocketAddr>()`; actix-web дає її сам. За
 зворотним проксі вкажіть проксі в `RelayApi::trusted_proxies`.
@@ -100,7 +100,9 @@ API ретранслятора відповідає на кожен шлях, я
   коли клієнт піде;
 - API ретранслятора це `receiver.relay().serve(method, path_and_query, &headers, &body,
   client_address)`, що повертає всю відповідь;
-- точка видачі токенів business це `TokenEndpoint::issue(&headers, &body)`.
+- точка видачі токенів business це `TokenEndpoint::issue(&headers, &body)`, а для тіла,
+  якого ваш сервер не зміг прочитати повністю, — `refuse_too_large()` і
+  `refuse_incomplete_body()`.
 
 [Ретранслятор](/rust/guides/personal/webhook-relay/#цикл-що-забирає-події) показує
 `handle` на подіях, забраних із ретранслятора, взагалі без сервера.

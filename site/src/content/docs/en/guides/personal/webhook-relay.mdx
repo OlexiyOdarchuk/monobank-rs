@@ -139,8 +139,8 @@ registrations (next section).
 server through `relay().serve(method, path, &headers, &body, client_address)`, or with
 the `axum` feature through `relay_api_router()`, or with the `actix-web` feature through
 `relay_api_actix_service()` in `App::default_service` (actix-web takes the client address
-from the connection). Serve it at the root of a host: monobank
-SDKs drop the path of a base URL.
+from the connection). Serve it at the root of a host:
+go-monobank-sdk up to v2.3.0 drops the path of a base URL.
 
 | Request | Who | Answer |
 |---|---|---|
@@ -253,7 +253,8 @@ means nothing came within `wait` seconds; ask again with the cursor from
 A program on a home server pulls with `reqwest`, checks each event with a `Receiver`
 (the bank's key, the signature, repeats) and stores the cursor only after the event is
 processed. The cursor rules are a plain function with tests (`cargo test -p monobank
---example relay_pull`):
+--example relay_pull`). A gap or a `204` ahead is only a possible loss: it can also be
+events the key's scope no longer lets through, and the statement call tells.
 
 <Example example="monobank/relay_pull#cursor" />
 
@@ -263,20 +264,26 @@ A `204` acknowledges everything issued so far, so its cursor is stored too. A `4
 `handle` means the event will never pass (its signature is not the bank's): the worker
 skips it. A `5xx` (the bank's key could not be fetched, your store failed) leaves the
 cursor as it was, so the same event comes again. `409` means another pull with the same
-key is waiting: one program per key.
+key is waiting: one program per key. A `400` here is "the cursor is ahead of the relay":
+the relay no longer knows the stored cursor (one restored from an old backup, say), so
+the worker drops it, starts again from the relay's oldest event and catches up.
 
 #### Catching up after a loss
 
-When the cursor says events may be missing, one statement call covers the gap. The
-store drops what it has already seen, so the overlap does no harm. The relay key cannot
-read a statement: the catch-up needs the account's token, so it runs only where the token
-may be kept.
+When the cursor says events may be missing, one statement call per followed account
+covers the gap (`MONO_ACCOUNTS`: the ids from client-info). The rows go into the store
+under the same `(account, id)` key as the account's events, so the overlap counts once.
+The start is taken before the event that showed the gap is handled, a little before the
+newest event processed until then, and it is kept until the catch-up succeeds. The relay
+key cannot read a statement: the catch-up needs the account's token, so it runs only
+where the token may be kept.
 
 <Example example="monobank/relay_pull#catch_up" />
 
-The statement call counts toward the token's limit of one call a minute (see
-[statements](/rust/en/guides/personal/statements/)). If it fails, the worker keeps the
-old cursor, so the next pull sees the same loss and tries again.
+The spec allows one statement call a minute per token (see
+[statements](/rust/en/guides/personal/statements/)): with several accounts, give the
+client a limiter. One call returns at most 500 rows; past that, use `statement_stream`.
+If a call fails, the worker keeps the old cursor and the same start, and tries again.
 
 ## Personal data
 
