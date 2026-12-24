@@ -367,19 +367,60 @@ impl Psu {
 pub(crate) const PSU_IP_ADDRESS: &str = "PSU-IP-Address";
 
 /// One message of an Open Banking error answer (`apiClientMessages[]`).
+///
+/// Read leniently, as go-monobank-sdk reads it: the spec requires `category` and `code`
+/// as strings, but a message that breaks that is still kept, so it does not cost the
+/// caller the other messages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "clientMessageInformation")]
 #[doc(alias = "apiClientMessages")]
 pub struct ClientMessage {
-    /// How serious, such as `"ERROR"` (`category`).
-    pub category: String,
+    /// How serious, such as `"ERROR"` (`category`). `None` if the message has none, or
+    /// one that is not text.
+    #[serde(
+        default,
+        deserialize_with = "lenient_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub category: Option<String>,
     /// The machine-readable reason, such as `"BAD_REQUEST"` or
-    /// [`CURRENCY_MISMATCH`] (`code`).
+    /// [`CURRENCY_MISMATCH`] (`code`). A number becomes its decimal text (`1001`),
+    /// the way [`ApiError::code`] reads it; empty if the message has no code, or one of
+    /// another type.
+    #[serde(default, deserialize_with = "lenient_code")]
     pub code: String,
-    /// The text, for people (`text`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The text, for people (`text`). `None` if the message has none, or one that is
+    /// not text.
+    #[serde(
+        default,
+        deserialize_with = "lenient_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub text: Option<String>,
+}
+
+/// A string, or `None` for anything else, so one odd field does not drop its message.
+fn lenient_text<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Ok(Some(text)),
+        _ => Ok(None),
+    }
+}
+
+/// A string, or a number as its decimal text (`1001`); empty for anything else.
+fn lenient_code<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(text) => Ok(text),
+        serde_json::Value::Number(number) => Ok(number.to_string()),
+        _ => Ok(String::new()),
+    }
 }
 
 /// The error code of a currency that does not match the account's or card's: the
@@ -391,8 +432,10 @@ pub const CURRENCY_MISMATCH: &str = "CURRENCY_MISMATCH";
 /// Group's `tppMessages` too), in order. [`ApiError::code`] and
 /// [`ApiError::description`] already hold the first one's code and text.
 ///
-/// Empty if the body is not such an answer (an HTML page of a proxy, say), or was
-/// longer than the 4 KiB an [`ApiError`] keeps.
+/// Each message is read on its own: an entry that is not an object is skipped, and a
+/// field of an unexpected type is left empty while the rest of its message stays (see
+/// [`ClientMessage`]). Empty if the body is not such an answer (an HTML page of a proxy,
+/// say), or was longer than the 4 KiB an [`ApiError`] keeps.
 ///
 /// ```no_run
 /// # async fn run(client: monobank_openbanking::Client, consent: monobank_openbanking::ConsentId) {
@@ -409,17 +452,25 @@ pub const CURRENCY_MISMATCH: &str = "CURRENCY_MISMATCH";
 /// ```
 #[must_use]
 pub fn client_messages(error: &ApiError) -> Vec<ClientMessage> {
-    #[derive(Deserialize)]
-    struct Body {
-        #[serde(default, rename = "apiClientMessages")]
-        api: Vec<ClientMessage>,
-        #[serde(default, rename = "tppMessages")]
-        tpp: Vec<ClientMessage>,
-    }
-    match serde_json::from_str::<Body>(error.body()) {
-        Ok(body) if !body.api.is_empty() => body.api,
-        Ok(body) => body.tpp,
-        Err(_) => Vec::new(),
+    let Ok(serde_json::Value::Object(body)) = serde_json::from_str(error.body()) else {
+        return Vec::new();
+    };
+    // Each entry is read on its own: one that is not an object carries no message and
+    // is skipped, and an odd field leaves the rest of its message (see `ClientMessage`).
+    let messages = |key: &str| -> Vec<ClientMessage> {
+        body.get(key)
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry.is_object())
+            .filter_map(|entry| ClientMessage::deserialize(entry).ok())
+            .collect()
+    };
+    let api = messages("apiClientMessages");
+    if api.is_empty() {
+        messages("tppMessages")
+    } else {
+        api
     }
 }
 
@@ -642,6 +693,99 @@ mod tests {
             b"<html></html>",
         );
         assert!(client_messages(&html).is_empty());
+    }
+
+    fn api_error_with(body: &str) -> ApiError {
+        ApiError::from_response(
+            monobank_core::Method::POST,
+            "/v2/payments/{paymentProduct}",
+            "/v2/payments/credit-transfers",
+            http::StatusCode::BAD_REQUEST,
+            &http::header::HeaderMap::new(),
+            body.as_bytes(),
+        )
+    }
+
+    #[test]
+    fn a_message_without_a_category_is_kept() {
+        let messages = client_messages(&api_error_with(
+            r#"{"apiClientMessages":[{"code":"BAD_REQUEST","text":"no category"},
+                {"category":"ERROR","code":"CURRENCY_MISMATCH"}]}"#,
+        ));
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].category, None);
+        assert_eq!(messages[0].code, "BAD_REQUEST");
+        assert_eq!(messages[0].text.as_deref(), Some("no category"));
+        assert_eq!(messages[1].category.as_deref(), Some("ERROR"));
+        assert_eq!(messages[1].code, CURRENCY_MISMATCH);
+    }
+
+    #[test]
+    fn a_message_without_a_code_is_kept_with_an_empty_one() {
+        let messages = client_messages(&api_error_with(
+            r#"{"apiClientMessages":[{"category":"ERROR","text":"no code"}]}"#,
+        ));
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].code, "");
+        assert_eq!(messages[0].category.as_deref(), Some("ERROR"));
+        assert_eq!(messages[0].text.as_deref(), Some("no code"));
+    }
+
+    #[test]
+    fn a_numeric_code_is_kept_as_its_text() {
+        let error = api_error_with(
+            r#"{"apiClientMessages":[{"category":"ERROR","code":1001,"text":"odd"},
+                {"category":"ERROR","code":-2.5}]}"#,
+        );
+        let messages = client_messages(&error);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].code, "1001");
+        assert_eq!(messages[0].text.as_deref(), Some("odd"));
+        assert_eq!(messages[1].code, "-2.5");
+        // The same text as the error's own code.
+        assert_eq!(error.code(), Some("1001"));
+    }
+
+    #[test]
+    fn a_field_of_another_type_is_left_out_and_the_rest_kept() {
+        let messages = client_messages(&api_error_with(
+            r#"{"apiClientMessages":[{"category":7,"code":{"a":1},"text":["x"]},
+                {"category":null,"code":true,"text":"kept"}]}"#,
+        ));
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].category, None);
+        assert_eq!(messages[0].code, "");
+        assert_eq!(messages[0].text, None);
+        assert_eq!(messages[1].category, None);
+        assert_eq!(messages[1].code, "");
+        assert_eq!(messages[1].text.as_deref(), Some("kept"));
+    }
+
+    #[test]
+    fn entries_that_are_not_objects_are_skipped() {
+        let messages = client_messages(&api_error_with(
+            r#"{"apiClientMessages":[1,"text",null,[],{"category":"ERROR","code":"BAD_REQUEST"},false]}"#,
+        ));
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].code, "BAD_REQUEST");
+        let none = client_messages(&api_error_with(r#"{"apiClientMessages":[1,null]}"#));
+        assert!(none.is_empty());
+        // A list that is not one, or a body that is not an object: nothing to read.
+        assert!(
+            client_messages(&api_error_with(r#"{"apiClientMessages":{"code":"X"}}"#)).is_empty()
+        );
+        assert!(client_messages(&api_error_with(r#"[{"code":"X"}]"#)).is_empty());
+    }
+
+    #[test]
+    fn berlin_group_messages_are_read_the_same_way() {
+        let messages = client_messages(&api_error_with(
+            r#"{"apiClientMessages":[null],"tppMessages":[5,{"code":42,"text":"bad cert"}]}"#,
+        ));
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].category, None);
+        assert_eq!(messages[0].code, "42");
+        assert_eq!(messages[0].text.as_deref(), Some("bad cert"));
     }
 
     #[test]

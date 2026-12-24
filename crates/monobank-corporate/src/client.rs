@@ -143,8 +143,7 @@ impl Client {
     /// `pubkey`).
     ///
     /// `POST /personal/auth/registration`.
-    /// [Official docs](https://api.monobank.ua/docs/corporate.html) ("Створення
-    /// заявки").
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1auth~1registration/post).
     ///
     /// The application is created as [`RegistrationStatus::Draft`]: finish it in the
     /// cabinet at <https://api.monobank.ua/> as the monobank client whose phone it
@@ -194,7 +193,7 @@ impl Client {
     /// The state of the application made with this client's key.
     ///
     /// `POST /personal/auth/registration/status` with the key's `pubkey`.
-    /// [Official docs](https://api.monobank.ua/docs/corporate.html) ("Статус заявки").
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1auth~1registration~1status/post).
     ///
     /// Once [`Approved`](RegistrationStatus::Approved), `key_id` is the key's id (the
     /// same as [`CorporateKey::key_id`]). The review is by hand, so polling once an
@@ -227,8 +226,8 @@ impl Client {
     /// [`RegistrationStatus::Canceled`].
     ///
     /// `POST /personal/auth/registration/cancel` (new in `v261113`).
-    /// [Official docs](https://api.monobank.ua/docs/corporate.html) ("Скасування
-    /// заявки"). Sent without `X-Key-Id`. Not repeated: read
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1auth~1registration~1cancel/post).
+    /// Sent without `X-Key-Id`. Not repeated: read
     /// [`registration_status`](Self::registration_status) after a failure.
     ///
     /// # Errors
@@ -256,8 +255,8 @@ impl Client {
     /// change permissions or the name.
     ///
     /// `GET /personal/corp/settings`.
-    /// [Official docs](https://api.monobank.ua/docs/corporate.html) ("Інформація про
-    /// компанію"). Repeated after a temporary failure.
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1corp~1settings/get).
+    /// Repeated after a temporary failure.
     ///
     /// A call of the company, not of a client: it sends no `X-Request-Id` (the spec
     /// `v261113` lists only `X-Key-Id`, `X-Time` and `X-Sign` here), and `X-Sign`
@@ -282,8 +281,7 @@ impl Client {
     /// client who gave access with `s`, `f` or `j`. A new URL replaces the old one.
     ///
     /// `POST /personal/corp/webhook` with `{"webHookUrl": url}`.
-    /// [Official docs](https://api.monobank.ua/docs/corporate.html) ("Встановлення
-    /// вебхуку").
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1corp~1webhook/post).
     ///
     /// Before it answers, the bank sends a test POST without a body to `url` (5 s
     /// timeout); the call fails if that cannot connect or times out. The bank only
@@ -315,13 +313,13 @@ impl Client {
     /// on.
     ///
     /// `POST /personal/corp/webhook` with `{"webHookUrl": ""}`.
-    /// [Official docs](https://api.monobank.ua/docs/corporate.html) ("Встановлення
-    /// вебхуку": "Якщо webHookUrl не передано або він порожній — вебхук видаляється").
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1corp~1webhook/post).
+    /// The spec: "Якщо webHookUrl не передано або він порожній — вебхук видаляється".
     /// [`set_webhook`](Self::set_webhook) refuses an empty URL, because it checks that
-    /// the URL is `https`; this call sends the empty one on purpose and checks
-    /// nothing, as there is no URL. The spec describes the bank's test POST only for
-    /// setting a URL. Like [`settings`](Self::settings), the call sends no
-    /// `X-Request-Id`. Not repeated.
+    /// the URL is `https`; this call sends the empty one on purpose and checks nothing,
+    /// as there is no URL. The spec describes the bank's test POST only for setting a
+    /// URL. Like [`settings`](Self::settings), the call sends no `X-Request-Id`. Not
+    /// repeated.
     ///
     /// ```no_run
     /// # async fn run(client: monobank_corporate::Client) -> monobank_corporate::Result<()> {
@@ -357,10 +355,10 @@ impl Client {
     /// Changes the company's contact e-mail, phone, logo or permissions.
     ///
     /// `POST /personal/corp/update` (new in `v261113`).
-    /// [Official docs](https://api.monobank.ua/docs/corporate.html) ("Зміна даних
-    /// компанії"). The name has its own call, [`rename`](Self::rename); the key cannot
-    /// be changed (a new key needs a new application, and every client must give
-    /// access again). Not repeated.
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1corp~1update/post).
+    /// The name has its own call, [`rename`](Self::rename); the key cannot be changed
+    /// (a new key needs a new application, and every client must give access again).
+    /// Not repeated.
     ///
     /// # Errors
     ///
@@ -382,8 +380,8 @@ impl Client {
     /// old name stays. Follow it in [`Settings::rename_request`].
     ///
     /// `POST /personal/corp/rename` with `{"name": name}` (new in `v261113`).
-    /// [Official docs](https://api.monobank.ua/docs/corporate.html) ("Зміна назви
-    /// компанії"). Not repeated.
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1corp~1rename/post).
+    /// Not repeated.
     ///
     /// # Errors
     ///
@@ -408,9 +406,9 @@ impl Client {
     /// operator.
     ///
     /// `POST /personal/corp/rename/cancel` (new in `v261113`).
-    /// [Official docs](https://api.monobank.ua/docs/corporate.html) ("Скасування
-    /// запиту на зміну назви"). A request whose document is still being made cannot be
-    /// cancelled: the bank says to try again a second later. Not repeated.
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1corp~1rename~1cancel/post).
+    /// A request whose document is still being made cannot be cancelled: the bank says
+    /// to try again a second later. Not repeated.
     ///
     /// # Errors
     ///
@@ -428,9 +426,9 @@ impl Client {
     /// of accesses is only in the cabinet.
     ///
     /// `POST /personal/corp/grants/revoke` with `{"requestId": id}` (new in
-    /// `v261113`). [Official docs](https://api.monobank.ua/docs/corporate.html)
-    /// ("Відкликання доступу"). Not repeated: after a failure, a repeat would answer
-    /// `grant is not active` if the first one worked.
+    /// `v261113`). [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1corp~1grants~1revoke/post).
+    /// Not repeated: after a failure, a repeat would answer `grant is not active` if
+    /// the first one worked.
     ///
     /// # Errors
     ///
@@ -458,8 +456,7 @@ impl Client {
     /// confirm in the monobank app, and the request's id.
     ///
     /// `POST /personal/auth/request`.
-    /// [Official docs](https://api.monobank.ua/docs/corporate.html) ("Ініціалізація
-    /// доступу").
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-kliyentski-personalni-dani/paths/~1personal~1auth~1request/post).
     ///
     /// Headers: `X-Permissions` with the permissions asked for (signed with the
     /// request; none means all of the company's), `X-Callback`, `X-Use-Deeplink`; body
@@ -503,8 +500,7 @@ impl Client {
     /// Whether the client confirmed an access request.
     ///
     /// `GET /personal/auth/request` with `X-Request-Id`.
-    /// [Official docs](https://api.monobank.ua/docs/corporate.html) ("Перевірка
-    /// доступу").
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-kliyentski-personalni-dani/paths/~1personal~1auth~1request/get).
     ///
     /// HTTP 401 `X-Request-Id unauthorized` (and `Request is unauthorized yet`, the
     /// text go-monobank-sdk documents from an earlier spec) is
@@ -536,8 +532,8 @@ impl Client {
     /// The client of an access: name, accounts, jars, as far as the permissions allow.
     ///
     /// `GET /personal/client-info` with `X-Request-Id`.
-    /// [Official docs](https://api.monobank.ua/docs/corporate.html) ("Інформація про
-    /// клієнта"). No rate limit is documented. Repeated after a temporary failure.
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-kliyentski-personalni-dani/paths/~1personal~1client-info/get).
+    /// No rate limit is documented. Repeated after a temporary failure.
     ///
     /// # Errors
     ///
@@ -558,7 +554,7 @@ impl Client {
     /// than 500 rows, use [`statement_stream`](Self::statement_stream).
     ///
     /// `GET /personal/statement/{account}/{from}/{to}` with `X-Request-Id`.
-    /// [Official docs](https://api.monobank.ua/docs/corporate.html) ("Виписка").
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-kliyentski-personalni-dani/paths/~1personal~1statement~1{account}~1{from}~1{to}/get).
     ///
     /// - `account`: an id of [`ClientInfo::accounts`] or [`ClientInfo::jars`], or
     ///   `"0"`, the client's default hryvnia account.
@@ -633,6 +629,8 @@ impl Client {
     /// answer (observed on the personal API; the spec says to repeat with `to` at the
     /// oldest row's time). The order of rows inside an answer is not relied on.
     ///
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-kliyentski-personalni-dani/paths/~1personal~1statement~1{account}~1{from}~1{to}/get).
+    ///
     /// No rate limit is documented for this API, so the calls are not spaced unless the
     /// client was built with [`statement_pacing`](ClientBuilder::statement_pacing); the
     /// client's rate limiter applies. `to = None` means the moment the stream is first
@@ -703,9 +701,9 @@ impl Client {
     /// client opens in the monobank app. The request lives 3 days.
     ///
     /// `POST /personal/signature/create`.
-    /// [Official docs](https://api.monobank.ua/docs/corporate.html) ("Заявка на
-    /// підписання документів"). See [`signature`](crate::signature) for the flow. Not
-    /// repeated: a second request for the same document may make signing fail.
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-monoKEP/paths/~1personal~1signature~1create/post).
+    /// See [`signature`](crate::signature) for the flow. Not repeated: a second request
+    /// for the same document may make signing fail.
     ///
     /// # Errors
     ///
@@ -726,8 +724,8 @@ impl Client {
     /// signatures once signed.
     ///
     /// `GET /personal/signature/status?requestId=...` (the query is not signed).
-    /// [Official docs](https://api.monobank.ua/docs/corporate.html) ("Статус
-    /// підписання"). Repeated after a temporary failure.
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-monoKEP/paths/~1personal~1signature~1status/get).
+    /// Repeated after a temporary failure.
     ///
     /// # Errors
     ///
@@ -750,8 +748,8 @@ impl Client {
     /// stops working.
     ///
     /// `DELETE /personal/signature/cancel?requestId=...` (the query is not signed).
-    /// [Official docs](https://api.monobank.ua/docs/corporate.html) ("Скасування
-    /// заявки"). Not repeated: the spec does not say what a second cancel answers; read
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-monoKEP/paths/~1personal~1signature~1cancel/delete).
+    /// Not repeated: the spec does not say what a second cancel answers; read
     /// [`signature_status`](Self::signature_status) after a failure.
     ///
     /// # Errors

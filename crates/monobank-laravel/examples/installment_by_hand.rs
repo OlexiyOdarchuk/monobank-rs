@@ -1,0 +1,99 @@
+//! The hand-written Laravel for Rust route of the Покупка частинами webhook, for an app that does
+//! not use `MonobankServiceProvider`: the code `monobank::installment::webhook` shows under "Laravel for
+//! Rust". CI compiles it, and `tests/doc_examples.rs` checks that those docs show this
+//! same text (the `routes` region).
+//!
+//! ```sh
+//! cargo build -p monobank-laravel --example installment_by_hand --features installment
+//! ```
+//!
+//! It is not run in CI: it would start a web server and the store's credentials (`MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET`).
+
+#![allow(missing_docs, reason = "an example, not an API")]
+
+use std::process::ExitCode;
+
+use laravel::Application;
+
+// region: routes
+// src/routes/webhooks.rs, registered with `routing.routes(routes::webhooks::routes)`
+use laravel::axum::body::Bytes;
+use laravel::http::StatusCode;
+use laravel::http::header::HeaderMap;
+use laravel::http::middleware::LimitBody;
+use laravel::prelude::*;
+use monobank::installment::OrderState;
+use monobank::installment::webhook::{Receiver, WebhookError};
+use monobank::webhook::DEFAULT_MAX_BODY_BYTES;
+
+pub fn routes(route: &mut Router) {
+    // No secret segment: the store's own secret signs the callback. The receiver's own
+    // limit, applied before the body is read.
+    route
+        .post("/webhooks/monobank/installment", monobank)
+        .middleware(LimitBody::bytes(DEFAULT_MAX_BODY_BYTES));
+}
+
+async fn monobank(
+    receiver: Inject<Receiver>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> laravel::Result<StatusCode> {
+    let receiver = Receiver::clone(&receiver);
+    // A task of its own: it finishes even if the bank hangs up and the request is
+    // dropped.
+    laravel::task::spawn(async move {
+        receiver
+            .handle(&headers, &body, |state| async move {
+                if state.state == OrderState::Fail {
+                    tracing::info!(order = %state.order_id, "monobank: order failed");
+                }
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .await
+    })
+    .await
+    // A panic in the handler is `WebhookError::Handler` too: its message stays out of
+    // the Laravel log (Rust's panic hook still prints it to stderr, as for any panic).
+    .unwrap_or_else(|panic| Err(WebhookError::handler(panic)))
+    .map_err(|error| {
+        if error.status().is_client_error() {
+            // Laravel shows a client error's message to the sender: a fixed text.
+            laravel::abort_with(error.status(), "invalid request")
+        } else {
+            // Laravel logs a 5xx with its whole cause chain: the variant alone.
+            laravel::Error::new(error.status(), WebhookFailed(error.log_name()))
+        }
+    })?;
+    Ok(StatusCode::OK)
+}
+
+/// A 5xx as Laravel reports it, without the source, which may name a host or a store.
+#[derive(Debug)]
+struct WebhookFailed(&'static str);
+
+impl std::fmt::Display for WebhookFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "monobank webhook failed: {}", self.0)
+    }
+}
+
+impl std::error::Error for WebhookFailed {}
+// endregion
+
+fn main() -> ExitCode {
+    Application::configure()
+        // Registered once; the handler takes it as `Inject<Receiver>`.
+        .with_services(|app| {
+            app.singleton(async |_| {
+                Ok(Receiver::new(monobank::installment::Client::new(
+                    std::env::var("MONOBANK_INSTALLMENT_STORE_ID").unwrap_or_default(),
+                    std::env::var("MONOBANK_INSTALLMENT_SECRET").unwrap_or_default(),
+                )))
+            });
+        })
+        .with_routing(|routing, _| {
+            routing.routes(routes);
+        })
+        .run()
+}
