@@ -1380,9 +1380,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   parts, oldest first. The walk ends at `to` (or now) but at most an hour after now
   (#276, `monobank_core::statement_walk_end`, shared with personal): corp-api documents
   no 400 for a future window, but oldest first a far `to` cost one empty call per 31
-  days. A `to` in the future is not cut, unlike personal's (#233):
-  corp-api documents no 400 for a `from` in the future, and the walk starts at `from`,
-  so only its last parts reach past now. Whether `{from}` and `{to}` are included is
+  days. Whether `{from}` and `{to}` are included is
   not documented (the spec's example suggests `{to}` is), so the stream sends
   `from - 1` (0 stays 0) and `to + 1` and drops rows outside the period, which is
   right either way; a row at

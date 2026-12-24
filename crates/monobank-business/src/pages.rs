@@ -16,7 +16,10 @@
 //!   is not sorted by time, and remembers the first order it sees.
 //!
 //! No call asks for more than 31 days, bounds included: the spec states no limit,
-//! and the personal API's is 31 days and 1 hour. A full answer of one second means
+//! and the personal API's is 31 days and 1 hour. The walk ends at `to`, or now, but
+//! at most an hour after now ([`statement_walk_end`], #276): no row is later, and
+//! oldest first a far `to` would cost one empty call per 31 days. A full answer of
+//! one second means
 //! that second holds a page of rows or more: no window can split it, so the rest is
 //! read on both sides and the stream ends with [`PageOverflow`] for the first such
 //! second.
@@ -920,6 +923,23 @@ mod tests {
             );
             assert!(refused || items.is_empty(), "{items:?}");
         }
+        // `to = Some(MAX)` with the clock a few seconds before it: the cut leaves `to`
+        // at MAX (now + 1 h is past it), and MAX is refused: the second after it, which
+        // the pager sends, is no time.
+        let last = Timestamp::MAX.as_second();
+        let stream = statement_rows_with_clock(
+            last - 10,
+            Some(last),
+            3,
+            MAX_CALL_SECONDS,
+            || Timestamp::MAX.as_second() - 5,
+            |_, _| async { Ok(Vec::new()) },
+        );
+        let items: Vec<_> = stream.collect().await;
+        assert!(
+            matches!(items.as_slice(), [Err(Error::InvalidRequest(_))]),
+            "{items:?}"
+        );
     }
 
     /// B8: a period of one second is never sent with equal bounds.
