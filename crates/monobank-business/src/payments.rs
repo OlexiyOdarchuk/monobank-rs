@@ -400,23 +400,28 @@ impl Client {
             &payment.destination,
             "the payment purpose (destination) is empty",
         )?;
-        // Required by `PaymentRequestReceiver` and `UltimateDebitDto`: a blank one
-        // would only come back as a 400 that does not say which.
+        // The spec lists these as `required` in `PaymentRequestReceiver` and
+        // `UltimateDebitDto`, which in JSON Schema only means the key is present.
+        // Refusing an empty or whitespace-only value is the SDK's own rule: no real
+        // IBAN, code, name or payer id is blank, and the bank's 400 would not say which.
         let receiver = &payment.receiver;
         require_text(
             receiver.iban.as_str(),
-            "the receiver's IBAN (receiver.iban) is empty",
+            "the receiver's IBAN (receiver.iban) is empty or blank",
         )?;
         require_text(
             &receiver.edrpou,
-            "the receiver's code (receiver.edrpou) is empty",
+            "the receiver's code (receiver.edrpou) is empty or blank",
         )?;
         require_text(
             &receiver.name,
-            "the receiver's name (receiver.name) is empty",
+            "the receiver's name (receiver.name) is empty or blank",
         )?;
         if let Some(payer) = &payment.ultimate_debit {
-            require_text(&payer.id, "the payer's id (ultimateDebit.id) is empty")?;
+            require_text(
+                &payer.id,
+                "the payer's id (ultimateDebit.id) is empty or blank",
+            )?;
         }
         payment.check_texts()?;
         let request = ApiRequest::post(PREPARE)

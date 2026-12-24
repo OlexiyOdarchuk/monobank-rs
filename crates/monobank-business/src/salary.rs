@@ -1156,13 +1156,15 @@ impl Client {
     ) -> Result<SalaryRegistryCreated> {
         require_uuid_key(key)?;
         require_text(registry.sender_iban.as_str(), "the sender's IBAN is empty")?;
+        // `required` in the spec only means the key is present; refusing a blank
+        // value is the SDK's own rule, as for the payment texts.
         require_text(
             &registry.registry_name,
-            "the registry's name (registryName) is empty",
+            "the registry's name (registryName) is empty or blank",
         )?;
         require_text(
             registry.salary_registry_type.as_str(),
-            "the registry's type (salaryRegistryType) is empty",
+            "the registry's type (salaryRegistryType) is empty or blank",
         )?;
         if registry.to < registry.from {
             return Err(invalid("the registry's period ends before it starts"));
@@ -1287,7 +1289,7 @@ impl Client {
         require_text(batch.sender_iban.as_str(), "the sender's IBAN is empty")?;
         require_text(
             batch.salary_registry_type.as_str(),
-            "the registry's type (salaryRegistryType) is empty",
+            "the registry's type (salaryRegistryType) is empty or blank",
         )?;
         if batch.to < batch.from {
             return Err(invalid("the registry's period ends before it starts"));
