@@ -100,7 +100,7 @@ name = "installment_by_hand"
 required-features = ["installment"]
 
 # The code of the per-API Laravel guides on the documentation site. CI compiles them and
-# runs their tests (the pure parts: invoices, matching).
+# runs their tests (the pure parts: invoices, orders, matching, the callback path).
 [[example]]
 name = "acquiring_app"
 required-features = ["acquiring"]
@@ -118,6 +118,7 @@ required-features = ["personal"]
 [[example]]
 name = "providers_app"
 required-features = ["corporate", "openbanking"]
+test = true
 
 [[example]]
 name = "own_services"
@@ -126,3 +127,4 @@ required-features = ["personal"]
 [[example]]
 name = "business_app"
 required-features = ["business"]
+test = true

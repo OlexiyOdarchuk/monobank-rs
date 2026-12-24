@@ -89,6 +89,9 @@ pub async fn order(mono: Inject<monobank::installment::Client>) -> laravel::Resu
 #[listener(queued)]
 pub async fn installment(event: Event<InstallmentCallback>) -> laravel::Result<()> {
     let mono = laravel::resolve::<monobank::installment::Client>().await?;
+    // Two workers can take the same callback. What the bank answers a second confirm is not
+    // documented, so hold a lock per order (`laravel::cache::lock`) around the check and
+    // the confirm when more than one worker runs.
     let state = mono.order_state(&event.state.order_id).await?;
     if state.is_waiting_for_store_confirm() {
         // The buyer accepted: confirm, and hand over the goods only on `SUCCESS`.
@@ -106,7 +109,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_order_carries_the_callback_and_the_store_id() {
+    fn the_order_carries_the_callback_the_parts_the_sum_and_the_date() {
         let request = order_request(
             &StoreOrderId::new("shop-order-1001"),
             Phone::new("+380501234564"),
@@ -119,5 +122,12 @@ mod tests {
             "https://shop.example/webhooks/monobank/installment"
         );
         assert_eq!(body["store_order_id"], "shop-order-1001");
+        // The spec's fields: parts in `available_programs[0]`, the sum in hryvnias.
+        assert_eq!(
+            body["available_programs"][0]["available_parts_count"],
+            serde_json::json!([3, 6, 10])
+        );
+        assert_eq!(body["total_sum"].to_string(), "2499.99");
+        assert_eq!(body["invoice"]["date"], "2026-12-24");
     }
 }

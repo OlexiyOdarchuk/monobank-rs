@@ -7,8 +7,8 @@
 //! cargo build -p monobank-laravel --example providers_app --features corporate,openbanking
 //! ```
 //!
-//! CI compiles it. It is not run: it needs the company's key file, a QWAC and a public
-//! `APP_URL` the bank can reach.
+//! CI compiles it and runs its test. The app is not run: it needs the company's key file,
+//! a QWAC and a public `APP_URL` the bank can reach.
 
 #![allow(
     missing_docs,
@@ -19,16 +19,42 @@
 use std::fmt::Write as _;
 use std::process::ExitCode;
 
+use laravel::Application;
+use laravel::OrAbort as _;
+use laravel::config::Section;
 use laravel::container::Inject;
 use laravel::http::Redirect;
 use laravel::http::header::HeaderMap;
-use laravel::{Application, OrAbort as _};
+use monobank::Secret;
 use monobank::corporate::{AccessRequest, AuthStatus, Permission, RequestId};
 use monobank::openbanking::ConsentId;
 use monobank::openbanking::consent::ConsentStatus;
 
-/// Where the bank calls once the client agrees.
-const CALLBACK_PATH: &str = "/monobank/access";
+// region: config
+/// The app's own config section: the secret last segment of the callback's path. Nothing
+/// signs the bank's callback, so an address nobody can guess is what keeps strangers out.
+#[derive(Clone, Debug, Section)]
+pub struct AccessCallback {
+    /// At least 32 characters of `A-Z a-z 0-9 - _`, for example from
+    /// `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`.
+    #[env("ACCESS_CALLBACK_SECRET")]
+    pub secret: Option<Secret>,
+}
+
+impl AccessCallback {
+    /// `/monobank/access/<secret>`, or `None` when the secret is unset or too weak to hide
+    /// the address. A `Secret`, so `Debug` and logs show `***`.
+    #[must_use]
+    pub fn path(&self) -> Option<Secret> {
+        let secret = self.secret.as_ref()?.expose_secret();
+        let unguessable = secret.len() >= 32
+            && secret
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+        unguessable.then(|| Secret::from(format!("/monobank/access/{secret}")))
+    }
+}
+// endregion
 
 // region: app
 fn main() -> ExitCode {
@@ -36,11 +62,17 @@ fn main() -> ExitCode {
         .with_providers(|providers| {
             providers.add(monobank_laravel::MonobankServiceProvider);
         })
-        .with_routing(|routing, _| {
-            routing.web(|route| {
+        .with_routing(|routing, config| {
+            // With no usable secret the callback route is left out, and `connect` answers 500.
+            let callback = config
+                .get::<AccessCallback>()
+                .and_then(AccessCallback::path);
+            routing.web(move |route| {
                 route.post("/connect-monobank", connect);
                 // The bank's call is a `GET`, so the `web` group's CSRF check lets it in.
-                route.get(CALLBACK_PATH, access_granted);
+                if let Some(path) = &callback {
+                    route.get(path.expose_secret(), access_granted);
+                }
                 route.get("/openbanking/accounts", openbanking_accounts);
             });
         })
@@ -51,10 +83,15 @@ fn main() -> ExitCode {
 // region: connect
 /// Asks the client for access and sends them to the bank's page to agree.
 pub async fn connect(mono: Inject<monobank::corporate::Client>) -> laravel::Result<Redirect> {
+    let config = laravel::config();
+    let callback = config
+        .get::<AccessCallback>()
+        .and_then(AccessCallback::path)
+        .or_abort(500)?;
     // Ask only for permissions monobank gave the company, or the bank answers 400.
     let request = AccessRequest::new()
         .permissions([Permission::Name, Permission::PersonalAccounts])
-        .callback(laravel::url::to(CALLBACK_PATH));
+        .callback(laravel::url::to(callback.expose_secret()));
     let access = mono.request_access(&request).await?;
     // Keep `access.request_id` with the client's record: it reads their data later.
     Ok(Redirect::to(access.accept_url))
@@ -63,24 +100,34 @@ pub async fn connect(mono: Inject<monobank::corporate::Client>) -> laravel::Resu
 
 // region: callback
 /// The bank's call with `X-Request-Id` once the client agrees. Nothing signs it, so it is
-/// only a hint: ask the bank before reading anything.
+/// only a hint: the id must be one the app asked for, and the bank is asked before
+/// anything is read. The answer is a bare 200, with nothing about the client in it.
 pub async fn access_granted(
     mono: Inject<monobank::corporate::Client>,
     headers: HeaderMap,
-) -> laravel::Result<String> {
+) -> laravel::Result<()> {
     let request_id = headers
         .get("x-request-id")
         .and_then(|value| value.to_str().ok())
         .map(RequestId::new)
         .or_abort(400)?;
-    // Look the id up among the requests the app made, and answer 404 for one it did not.
-    match mono.access_status(&request_id).await? {
-        AuthStatus::Granted(_) => {}
-        // Still pending, or declined: the bank sends no notice of a refusal.
-        _ => return Ok("not granted".to_owned()),
+    if !is_ours(&request_id) {
+        return Err(laravel::abort(404));
     }
-    let info = mono.client_info(&request_id).await?;
-    Ok(format!("{} accounts", info.accounts.len()))
+    // Still pending, or declined (the bank sends no notice of a refusal): nothing to do.
+    if let AuthStatus::Granted(_) = mono.access_status(&request_id).await? {
+        let info = mono.client_info(&request_id).await?;
+        // Save the client's accounts with their record, or queue that work.
+        let _ = info.accounts;
+    }
+    Ok(())
+}
+
+/// Whether `connect` made this request: look the id up where it was kept with the client's
+/// record. Until that lookup is written, every id is refused.
+fn is_ours(request_id: &RequestId) -> bool {
+    let _ = request_id;
+    false
 }
 // endregion
 
@@ -110,3 +157,38 @@ pub async fn openbanking_accounts(
     Ok(page)
 }
 // endregion
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn callback(secret: Option<&str>) -> AccessCallback {
+        AccessCallback {
+            secret: secret.map(Secret::from),
+        }
+    }
+
+    #[test]
+    fn the_path_needs_a_long_url_safe_secret() {
+        let good = "abcdefghijklmnopqrstuvwxyz-_0123";
+        assert_eq!(
+            callback(Some(good))
+                .path()
+                .map(|path| path.expose_secret().to_owned()),
+            Some(format!("/monobank/access/{good}"))
+        );
+        // Unset, one character short, and a `/` or `%` that would change the path.
+        assert!(callback(None).path().is_none());
+        assert!(callback(Some(&good[1..])).path().is_none());
+        assert!(
+            callback(Some("abcdefghijklmnopqrstuvwxyz/_0123"))
+                .path()
+                .is_none()
+        );
+        assert!(
+            callback(Some("abcdefghijklmnopqrstuvwxyz%_0123"))
+                .path()
+                .is_none()
+        );
+    }
+}

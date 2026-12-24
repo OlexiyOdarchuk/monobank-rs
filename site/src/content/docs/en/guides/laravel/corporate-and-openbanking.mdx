@@ -31,6 +31,9 @@ MONOBANK_OPENBANKING_CERT_FILE=storage/keys/qwac.pem
 MONOBANK_OPENBANKING_KEY_FILE=storage/keys/qwac-key.pem
 # Optional: production (when unset) or stage.
 MONOBANK_OPENBANKING_ENVIRONMENT=stage
+# The last segment of the callback's path, the app's own variable (below): at least 32
+# characters of A-Z a-z 0-9 - _, for example from `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`.
+ACCESS_CALLBACK_SECRET=...
 ```
 
 - The app reads the files when it starts. A missing or unreadable file, or one that is not a
@@ -40,6 +43,14 @@ MONOBANK_OPENBANKING_ENVIRONMENT=stage
   file the group or others can read logs a warning at startup.
 
 ## The app
+
+Nothing signs the bank's callback, so only an address nobody can guess keeps strangers out:
+the path ends in a secret from the app's own config section. The package has no such
+variable, so the app declares the section:
+
+<Example example="monobank-laravel/providers_app#config" />
+
+With no usable secret the callback route is left out, and asking for access answers 500:
 
 <Example example="monobank-laravel/providers_app#app" />
 
@@ -53,8 +64,10 @@ bank's page. The callback address is where the bank calls once the client agrees
 ## The bank's callback
 
 The bank calls the callback with a `GET` that carries `X-Request-Id`. Nothing signs that call,
-so anyone who learns the address can make it: take it as a hint, check the id against the
-requests the app made, and ask the bank before reading anything:
+so anyone who learns the address can make it: take it as a hint. The handler answers 404 to an
+id the app did not ask for (`is_ours` is yours to write: look the id up where `connect` kept it
+with the client's record), asks the bank before reading anything, and answers the bank with a
+bare 200 that holds no client data:
 
 <Example example="monobank-laravel/providers_app#callback" />
 

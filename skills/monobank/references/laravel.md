@@ -16,6 +16,9 @@ Rules:
    and acquiring paths hold a secret: `webhook::personal_path(secret)` and
    `webhook::acquiring_path(secret)` return a `Secret`; expose it only to build the URL, never log
    it. The secret comes from the `MonobankConfig` section (`laravel::config().get::<MonobankConfig>()`).
+   The providers API's access callback is signed by nobody: end its path with a secret from a
+   config section of the app's own, answer 404 to a request id the app did not make, and answer
+   the bank a bare 200 with no client data.
 4. **Check a webhook against your own record** before acting: the signature proves the sender,
    not the order. Act once (redeliveries happen) and queue slow work (`#[listener(queued)]`; not
    for `BusinessWebhook`).
@@ -73,6 +76,9 @@ pub fn matches(order: &Order, invoice_id: &str, invoice: &Invoice) -> bool {
 #[listener(queued)]
 pub async fn installment(event: Event<InstallmentCallback>) -> laravel::Result<()> {
     let mono = laravel::resolve::<monobank::installment::Client>().await?;
+    // Two workers can take the same callback. What the bank answers a second confirm is not
+    // documented, so hold a lock per order (`laravel::cache::lock`) around the check and
+    // the confirm when more than one worker runs.
     let state = mono.order_state(&event.state.order_id).await?;
     if state.is_waiting_for_store_confirm() {
         // The buyer accepted: confirm, and hand over the goods only on `SUCCESS`.

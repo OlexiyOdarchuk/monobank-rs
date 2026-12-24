@@ -21,7 +21,7 @@ use laravel::container::Inject;
 use laravel::event::{Event, listener};
 use laravel::{Application, OrAbort as _};
 use monobank::business::statement::OperationStatus;
-use monobank::business::webhook::{EventType, PaymentEvent, WebhookEvent};
+use monobank::business::webhook::{EventType, Payment, WebhookEvent};
 use monobank::business::webhooks::WebhookSettings;
 use monobank_laravel::{BusinessWebhook, MonobankConfig, webhook};
 
@@ -73,12 +73,10 @@ pub async fn save_webhook(mono: Inject<monobank::business::Client>) -> laravel::
 // endregion
 
 // region: listener
-/// Whether an event is money that arrived: incoming, done, and not a reversal.
+/// Whether a payment event is money that arrived: incoming, done, and not a reversal.
 #[must_use]
-pub fn credits(event: &PaymentEvent) -> bool {
-    event.kind == EventType::Incoming
-        && event.payment.status == OperationStatus::Done
-        && !event.payment.reverse
+pub fn credits(kind: &EventType, payment: &Payment) -> bool {
+    *kind == EventType::Incoming && payment.status == OperationStatus::Done && !payment.reverse
 }
 
 /// Runs inside the request: `BusinessWebhook` cannot go to the queue, so a listener with
@@ -86,7 +84,7 @@ pub fn credits(event: &PaymentEvent) -> bool {
 #[listener]
 pub async fn payment(event: Event<BusinessWebhook>) -> laravel::Result<()> {
     match &event.event {
-        WebhookEvent::Payment(payment) if credits(payment) => {
+        WebhookEvent::Payment(payment) if credits(&payment.kind, &payment.payment) => {
             // Credit `payment.payment.amount` in `payment.payment.currency_code` once, keyed
             // by `payment.payment.id`: the same payment can come again.
         }
@@ -99,3 +97,30 @@ pub async fn payment(event: Event<BusinessWebhook>) -> laravel::Result<()> {
     Ok(())
 }
 // endregion
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `WebhookPayment` with the spec's required fields.
+    fn payment(status: &str, reverse: bool) -> Payment {
+        serde_json::from_value(serde_json::json!({
+            "id": "pay-1",
+            "time": 1_789_043_696,
+            "amount": 10.00,
+            "currencyCode": "UAH",
+            "reverse": reverse,
+            "status": status,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_a_done_incoming_payment_that_is_not_a_reversal_credits() {
+        assert!(credits(&EventType::Incoming, &payment("DONE", false)));
+        // Each condition broken on its own.
+        assert!(!credits(&EventType::Outgoing, &payment("DONE", false)));
+        assert!(!credits(&EventType::Incoming, &payment("PENDING", false)));
+        assert!(!credits(&EventType::Incoming, &payment("DONE", true)));
+    }
+}
