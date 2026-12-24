@@ -11,33 +11,52 @@ categories.workspace = true
 readme = "README.md"
 
 [features]
-autoreport = ["monobank-core/autoreport"]
-default = ["rustls"]
+default = ["std", "tokio", "rustls"]
+# The standard library. Without it the crate is `no_std` + `alloc`: the models, the pure
+# calls (`calls`) and the statement walk (`calls::TransactionsPager`), for devices.
+std = [
+    "monobank-core/std",
+    "monobank-types/std",
+    "serde/std",
+    "serde_json/std",
+    "jiff/std",
+    "base64/std",
+    "dep:url",
+    "dep:sha2",
+]
+# The async client on tokio and reqwest (`Client`, `CertificateDesk`).
+tokio = ["std", "monobank-core/tokio", "dep:futures-util"]
+# The blocking client on ureq (`blocking::Client`, `blocking::CertificateDesk`). No tokio,
+# no reqwest.
+blocking = ["std", "monobank-core/blocking"]
+autoreport = ["tokio", "monobank-core/autoreport"]
 rustls = ["monobank-core/rustls"]
 native-tls = ["monobank-core/native-tls"]
-# `configure_reqwest_0_13` on the client builders: adjust the reqwest 0.13 client.
-reqwest-0_13 = ["monobank-core/reqwest-0_13"]
+# `configure_reqwest_0_13` on the async client builders: adjust the reqwest 0.13 client.
+reqwest-0_13 = ["tokio", "monobank-core/reqwest-0_13"]
 
 [dependencies]
-monobank-core = { workspace = true, features = ["tokio"] }
-monobank-types = { workspace = true, features = ["serde", "std"] }
-serde = { workspace = true, features = ["std"] }
-serde_json = { workspace = true, features = ["std"] }
-jiff = { workspace = true, features = ["std", "serde"] }
-http = { workspace = true }
-url = { workspace = true }
-futures-util = { workspace = true }
-# The certificate's SHA-256 fingerprint for `Debug`, and the test desk's base64 CSR.
+monobank-core = { workspace = true }
+monobank-types = { workspace = true, features = ["serde"] }
+serde = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true, features = ["alloc"] }
+jiff = { workspace = true, features = ["alloc", "serde"] }
+# The redirect URI check and `Debug` of URLs (their origin). Not without `std`: it does
+# not build for riscv32imc; there the redirect URI is checked on its text.
+url = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+# The test desk's base64 CSR; with `std`, the certificate's SHA-256 fingerprint for
+# `Debug` of the clients.
 base64 = { workspace = true }
-sha2 = { workspace = true }
+sha2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The report vocabulary check of the models (`src/report_names_tests.rs`).
 monobank-core = { workspace = true, features = ["__report-names"] }
-# The mock-server tests build a client without a certificate through
-# `configure_reqwest_0_13` (the mock speaks plain HTTP); tests/identity.rs presents a
-# certificate over real TLS.
-monobank-openbanking = { path = ".", default-features = false, features = ["reqwest-0_13"] }
+# The mock-server tests build an async client without a certificate through
+# `configure_reqwest_0_13` (the mock speaks plain HTTP) and run the blocking client next
+# to it; tests/identity.rs presents a certificate over real TLS, from both clients.
+monobank-openbanking = { path = ".", default-features = false, features = ["reqwest-0_13", "blocking"] }
 reqwest = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "io-util"] }
 wiremock = { workspace = true }

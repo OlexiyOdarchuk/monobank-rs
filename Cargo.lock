@@ -3054,6 +3054,7 @@ dependencies = [
  "monobank-core",
  "proptest",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -3142,7 +3143,6 @@ version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
- "http 1.6.0",
  "jiff",
  "monobank-core",
  "monobank-openbanking",

@@ -138,37 +138,82 @@
 
 // docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
 #![cfg_attr(docsrs, feature(doc_cfg))]
+// Tests use the standard library in every build; the library itself is `no_std`
+// without `std`.
+#![cfg_attr(not(any(feature = "std", test)), no_std)]
 
+extern crate alloc;
+
+/// What the standard library's prelude gives, from `alloc`, so that the code reads the
+/// same with and without `std`.
+#[allow(unused_imports, reason = "not every module uses every name")]
+mod prelude {
+    pub(crate) use alloc::borrow::ToOwned;
+    pub(crate) use alloc::boxed::Box;
+    pub(crate) use alloc::format;
+    pub(crate) use alloc::string::{String, ToString};
+    pub(crate) use alloc::vec;
+    pub(crate) use alloc::vec::Vec;
+}
+
+#[cfg(feature = "tokio")]
 mod client;
 mod common;
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+mod front;
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 mod identity;
 
 pub mod account;
+#[cfg(feature = "blocking")]
+pub mod blocking;
+pub mod calls;
 pub mod certificate;
 pub mod consent;
 pub mod payment;
 
+// Where the docs shared by every build link a client method: the async client when it
+// is built, else the blocking one, else the pure call of the same name, so that no link
+// breaks with a feature off.
+#[cfg(all(not(feature = "tokio"), feature = "blocking"))]
+#[allow(unused_imports, reason = "only doc links use it")]
+use blocking::Client as LinkClient;
+#[cfg(not(any(feature = "tokio", feature = "blocking")))]
+#[allow(unused_imports, reason = "only doc links use it")]
+use calls as LinkClient;
+#[cfg(feature = "tokio")]
+#[allow(unused_imports, reason = "only doc links use it")]
+use client::Client as LinkClient;
+
 pub use account::TransactionId;
-pub use certificate::{
-    CERTIFICATE_DESK_URL, CertificateDesk, CertificateDeskBuilder, CertificateRequest, Csr,
-};
-pub use client::{Client, ClientBuilder, Environment};
+#[cfg(feature = "tokio")]
+pub use certificate::{CertificateDesk, CertificateDeskBuilder};
+pub use certificate::{CERTIFICATE_DESK_URL, CertificateRequest, Csr};
+#[cfg(feature = "tokio")]
+pub use client::{Client, ClientBuilder};
 pub use common::{
     AccountId, Amount, AuthorisationId, CURRENCY_MISMATCH, ClientMessage, ConsentId, CurrencyCode,
-    Href, Iban, PageId, PaymentId, Psu, RequestId, ScaApproach, ScaStatus, client_messages,
+    Environment, Href, Iban, PageId, PaymentId, Psu, RequestId, ScaApproach, ScaStatus,
+    client_messages,
 };
 
 pub use monobank_core::{
-    ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, RateLimitContext,
-    RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret, TransportError,
+    ApiError, DecodeError, Error, InvalidRequest, ResponseTooLarge, Result, RetryPolicy, Secret,
+    TransportError,
 };
+#[cfg(feature = "std")]
+pub use monobank_core::IntervalLimiter;
+#[cfg(feature = "tokio")]
+pub use monobank_core::{BoxFuture, RateLimitContext, RateLimiter};
+#[cfg(feature = "blocking")]
+pub use monobank_core::BlockingRateLimiter;
 pub use monobank_types::{Currency, Mcc, Money};
 
 /// Dates and times in the API: from `jiff`, re-exported so the version always matches.
 pub use jiff::Timestamp;
 pub use jiff::civil::Date;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod redact_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "tokio"))]
 mod report_names_tests;

@@ -1,13 +1,50 @@
 //! Identifiers, money, links and statuses that more than one group of calls uses, and
 //! the masking of personal data in `Debug`.
 
-use std::fmt;
-use std::net::IpAddr;
+use core::fmt;
+use core::net::IpAddr;
 
 use monobank_core::{ApiError, InvalidRequest, Result, id_type};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Deserializer, Serialize};
+#[cfg(feature = "std")]
 use url::Url;
+
+use crate::prelude::*;
+
+/// Where the Open Banking API runs. Each needs its own certificate: a production QWAC
+/// from a qualified trust service provider, or a test one for the stage.
+///
+/// | Environment | Base URL | What it is for |
+/// |---|---|---|
+/// | [`Production`](Self::Production) | `https://openbanking.mono.bank/ext` | Real customers, with your QWAC. |
+/// | [`Stage`](Self::Stage) | `https://openbanking-ext.mono.st4g3.com/ext` | Tests, with a test QWAC from the test-certificate desk ([`certificate`](crate::certificate)). Test account `UA973220010000026204373247216` (UAH). |
+///
+/// The URLs are the spec's servers (`2026.11.10`), `/ext` included; every path of the
+/// spec follows it. The third server of the spec, `https://ob-ext.mono.st4g3.com/ext`,
+/// is only for test certificates ([`CERTIFICATE_DESK_URL`](crate::CERTIFICATE_DESK_URL)).
+/// (One example of the spec, a `Location` of a consent, points at that host; its text
+/// says the stage.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum Environment {
+    /// Real customers: `https://openbanking.mono.bank/ext`.
+    #[default]
+    Production,
+    /// Tests with a test QWAC: `https://openbanking-ext.mono.st4g3.com/ext`.
+    Stage,
+}
+
+impl Environment {
+    /// The base URL of the environment, `/ext` included.
+    #[must_use]
+    pub fn base_url(self) -> &'static str {
+        match self {
+            Self::Production => "https://openbanking.mono.bank/ext",
+            Self::Stage => "https://openbanking-ext.mono.st4g3.com/ext",
+        }
+    }
+}
 
 id_type! {
     /// The id of an account-access consent (`consentId`), from
@@ -67,10 +104,14 @@ id_type! {
 impl RequestId {
     /// A new random id (UUID v4).
     ///
+    /// Needs the system's random numbers (`std`); without it, make a UUID your own way
+    /// and wrap it with [`RequestId::new`].
+    ///
     /// # Errors
     ///
     /// [`Error::InvalidRequest`](crate::Error::InvalidRequest) only if the system's random
     /// number generator failed.
+    #[cfg(feature = "std")]
     pub fn random() -> Result<Self> {
         Ok(Self(monobank_core::uuid_v4()?))
     }
@@ -147,7 +188,7 @@ impl TryFrom<Currency> for CurrencyCode {
     /// # Errors
     ///
     /// [`InvalidRequest`] for a currency the SDK has no alpha-3 code for.
-    fn try_from(currency: Currency) -> std::result::Result<Self, Self::Error> {
+    fn try_from(currency: Currency) -> core::result::Result<Self, Self::Error> {
         currency
             .alpha3()
             .map(Self::new)
@@ -182,7 +223,7 @@ impl Amount {
     /// the spec's pattern (`-?[0-9]{1,14}(\.[0-9]{1,3})?`) does not allow: more than 14
     /// digits before the dot, or a currency with more than 3 decimals (the Unidad de
     /// Fomento, `CLF`, has 4).
-    pub fn from_money(money: Money) -> std::result::Result<Self, InvalidRequest> {
+    pub fn from_money(money: Money) -> core::result::Result<Self, InvalidRequest> {
         let currency = CurrencyCode::try_from(money.currency())?;
         let amount = major_units(money);
         if !fits_amount_pattern(&amount) {
@@ -458,7 +499,7 @@ pub struct ClientMessage {
 }
 
 /// A string, or `None` for anything else, so one odd field does not drop its message.
-fn lenient_text<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
+fn lenient_text<'de, D>(deserializer: D) -> core::result::Result<Option<String>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -469,7 +510,7 @@ where
 }
 
 /// A string, or a number as its decimal text (`1001`); empty for anything else.
-fn lenient_code<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
+fn lenient_code<'de, D>(deserializer: D) -> core::result::Result<String, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -605,6 +646,20 @@ impl fmt::Debug for Ends<'_> {
 /// such as `myapp:done`, as `***`); empty as `""`, an unparsable one as `***`.
 pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 
+// Without `std` there is no URL parser here (`url` does not build for every chip), so
+// the whole URL is hidden.
+#[cfg(not(feature = "std"))]
+impl fmt::Debug for UrlOrigin<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            f.write_str("\"\"")
+        } else {
+            f.write_str("***")
+        }
+    }
+}
+
+#[cfg(feature = "std")]
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match Url::parse(self.0) {
@@ -625,6 +680,7 @@ impl fmt::Debug for UrlOrigin<'_> {
     }
 }
 
+#[cfg(feature = "std")]
 /// Whether `text` is `scheme://...`: the parser lowercases the scheme, and ASCII case
 /// does not change its length.
 fn has_authority(text: &str, scheme: &str) -> bool {
@@ -636,7 +692,7 @@ fn has_authority(text: &str, scheme: &str) -> bool {
 /// plain date becomes `None`, so one odd row does not fail a page.
 pub(crate) fn lenient_date<'de, D>(
     deserializer: D,
-) -> std::result::Result<Option<jiff::civil::Date>, D::Error>
+) -> core::result::Result<Option<jiff::civil::Date>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -655,7 +711,7 @@ where
 /// leniently as [`lenient_date`].
 pub(crate) fn lenient_timestamp<'de, D>(
     deserializer: D,
-) -> std::result::Result<Option<jiff::Timestamp>, D::Error>
+) -> core::result::Result<Option<jiff::Timestamp>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -837,18 +893,13 @@ mod tests {
 
     #[test]
     fn client_messages_reads_every_message() {
-        use http::StatusCode;
-        use http::header::HeaderMap;
-        use monobank_core::Method;
         let body = br#"{"apiClientMessages":[
             {"category":"ERROR","code":"CURRENCY_MISMATCH","text":"Currency mismatch: expected UAH, got USD"},
             {"category":"ERROR","code":"BAD_REQUEST"}]}"#;
-        let error = ApiError::from_response(
-            Method::POST,
+        let error = api_error(
             "/v2/payments/{paymentProduct}",
             "/v2/payments/credit-transfers",
-            StatusCode::BAD_REQUEST,
-            &HeaderMap::new(),
+            400,
             body,
         );
         let messages = client_messages(&error);
@@ -856,24 +907,26 @@ mod tests {
         assert_eq!(messages[0].code, CURRENCY_MISMATCH);
         assert_eq!(messages[1].text, None);
         assert_eq!(error.code(), Some(CURRENCY_MISMATCH));
-        let html = ApiError::from_response(
-            Method::GET,
-            "/v2/accounts",
-            "/v2/accounts",
-            StatusCode::BAD_GATEWAY,
-            &HeaderMap::new(),
-            b"<html></html>",
-        );
+        let html = api_error("/v2/accounts", "/v2/accounts", 502, b"<html></html>");
         assert!(client_messages(&html).is_empty());
     }
 
+    /// The error the bank's answer `status` with `body` to a POST of `path` makes.
+    fn api_error(route: &'static str, path: &str, status: u16, body: &[u8]) -> ApiError {
+        let headers = monobank_core::Headers::new();
+        let answer = monobank_core::Answer::new(
+            monobank_core::StatusCode::from_u16(status).unwrap(),
+            &headers,
+            body,
+        );
+        ApiError::from_answer(monobank_core::Method::POST, route, path, &answer, None)
+    }
+
     fn api_error_with(body: &str) -> ApiError {
-        ApiError::from_response(
-            monobank_core::Method::POST,
+        api_error(
             "/v2/payments/{paymentProduct}",
             "/v2/payments/credit-transfers",
-            http::StatusCode::BAD_REQUEST,
-            &http::header::HeaderMap::new(),
+            400,
             body.as_bytes(),
         )
     }

@@ -24,7 +24,7 @@ tokio = ["std", "dep:tokio", "dep:reqwest", "dep:bytes", "dep:url", "dep:tracing
 # the more explicit choice), except by a client with a client certificate, which uses
 # rustls. With neither, only plain-http loopback URLs work (tests). They pick the TLS of
 # a front-end and do not turn one on.
-rustls = ["reqwest?/rustls", "ureq?/rustls", "ureq?/platform-verifier", "dep:zeroize"]
+rustls = ["reqwest?/rustls", "ureq?/rustls", "ureq?/platform-verifier", "dep:zeroize", "dep:rustls"]
 native-tls = ["reqwest?/native-tls", "ureq?/native-tls-no-default"]
 # `WebhookError` implements `axum::response::IntoResponse`; `rt` for the hidden helper
 # the routers run each delivery with (`run_detached`).
@@ -63,6 +63,10 @@ url = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 # Recognises the HTTP/2 refusals reqwest may resend (`configure_reqwest_0_13`).
 h2 = { workspace = true, optional = true }
+# The blocking client's check that a client certificate's key belongs to it, before ureq
+# would panic on the first request (tls.rs). The same rustls ureq uses, with the provider
+# ureq picks.
+rustls = { version = "0.23.48", default-features = false, features = ["std", "tls12", "aws_lc_rs"], optional = true }
 # Wipes the SDK's own copy of a client certificate's key (tls.rs, rustls).
 zeroize = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }

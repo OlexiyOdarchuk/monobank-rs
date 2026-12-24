@@ -232,6 +232,46 @@ impl<T: DeserializeOwned + 'static> Call<T> {
     }
 }
 
+impl<T> Call<T> {
+    /// A call whose answer is one JSON value `B`, read as [`json`](Call::json) reads
+    /// it, then finished by `f`, which also gets the answer: for data the API puts in
+    /// the headers next to the body (a `Location`). Reports of undocumented behaviour
+    /// check `B`, as for [`json`](Call::json).
+    ///
+    /// ```
+    /// use monobank_core::{Answer, ApiRequest, Call, Headers, StatusCode};
+    ///
+    /// # fn main() -> monobank_core::Result<()> {
+    /// let call: Call<(u32, Option<String>)> =
+    ///     Call::json_with(ApiRequest::post("/things"), |id: u32, answer: &Answer<'_>| {
+    ///         let location = answer.headers().get_str("location").map(str::to_owned);
+    ///         Ok((id, location))
+    ///     });
+    /// let mut headers = Headers::new();
+    /// headers.insert("location", "/things/7");
+    /// let answer = Answer::new(StatusCode::OK, &headers, b"7");
+    /// assert_eq!(call.finish(&answer, None)?, (7, Some("/things/7".to_owned())));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn json_with<B: DeserializeOwned + 'static>(
+        request: ApiRequest,
+        f: impl FnOnce(B, &Answer<'_>) -> Result<T> + Send + Sync + 'static,
+    ) -> Self {
+        let (method, route) = (*request.method(), request.route());
+        let mut call = Self::new(request, move |answer: &Answer<'_>| {
+            f(decode_json(method, route, answer)?, answer)
+        });
+        #[cfg(feature = "tokio")]
+        {
+            call.model = Some(crate::report::ModelCheck::of::<B>());
+        }
+        #[cfg(not(feature = "tokio"))]
+        let _ = &mut call;
+        call
+    }
+}
+
 impl Call<Vec<u8>> {
     /// A call whose answer is the body as it came (a PDF).
     pub fn bytes(request: ApiRequest) -> Self {
