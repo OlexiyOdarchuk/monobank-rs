@@ -17,6 +17,8 @@ rustls = ["monobank-core/rustls", "monobank-personal/rustls"]
 native-tls = ["monobank-core/native-tls", "monobank-personal/native-tls"]
 # `configure_reqwest_0_13` on the client builders: adjust the reqwest 0.13 client.
 reqwest-0_13 = ["monobank-core/reqwest-0_13", "monobank-personal/reqwest-0_13"]
+# `PublicKey` (monobank-personal's) converts to and from `k256::PublicKey` (k256 0.14).
+k256-0_14 = ["monobank-personal/k256-0_14"]
 # `webhook::Receiver::into_router` (from monobank-personal) and
 # `impl IntoResponse for WebhookError`.
 axum = ["monobank-core/axum", "monobank-personal/axum"]

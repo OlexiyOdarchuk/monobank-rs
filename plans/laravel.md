@@ -51,7 +51,9 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   `monobank-core` (`Section` parses through `FromStr`).
 - **Clients** as `app.singleton`s, each only when all its variables are set.
   **Receivers** whenever their feature is on, built from the client in the container
-  (review of #97), so an app's own client serves the routes. The app can replace any of
+  (review of #97), so an app's own client serves the routes. The personal receiver's
+  client is `monobank::personal::PublicClient`, registered with the `personal` feature
+  (no token) and fetching the bank's key (#186). The app can replace any of
   them in `with_services` (tests do, see 4).
 - **Webhook routes**, one line in `app.rs`: a function per API (`acquiring_routes`
   and the rest; `webhooks` mounts every enabled API's), each route with a 1 MiB
