@@ -68,12 +68,92 @@
 //!   [`report`] warns about to the SDK's issue tracker, the shape only, never a value
 //!   (see the README's "Undocumented behaviour reports"). Without it the crate has no
 //!   code that sends one; the warn with a prefilled issue link appears either way.
-
+//!
+// Without the feature an item is not in this build: the link goes to the docs built
+// with every feature, so the text reads the same.
+#![cfg_attr(
+    not(feature = "std"),
+    doc = concat!(
+        "[`IntervalLimiter`]: https://docs.rs/monobank-core/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_core/struct.IntervalLimiter.html"
+    )
+)]
+#![cfg_attr(
+    not(feature = "std"),
+    doc = concat!(
+        "[`IdempotencyKey::new`]: https://docs.rs/monobank-core/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_core/struct.IdempotencyKey.html#method.new"
+    )
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`RateLimiter`]: https://docs.rs/monobank-core/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_core/trait.RateLimiter.html"
+    )
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`webhook`]: https://docs.rs/monobank-core/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_core/webhook/index.html"
+    )
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`webhook::Deduper`]: https://docs.rs/monobank-core/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_core/webhook/trait.Deduper.html"
+    )
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`webhook::WebhookError`]: https://docs.rs/monobank-core/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_core/webhook/enum.WebhookError.html"
+    )
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`report`]: https://docs.rs/monobank-core/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_core/report/index.html"
+    )
+)]
 #![cfg_attr(not(feature = "std"), no_std)]
 // docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 extern crate alloc;
+
+/// A link reference definition `[label]: <url on docs.rs>` for an item a feature leaves
+/// out of this build, so a doc that links it reads the same without the feature.
+#[cfg_attr(
+    feature = "tokio",
+    expect(
+        unused_macros,
+        reason = "with `tokio` (and so `std`) every linked item exists"
+    )
+)]
+macro_rules! docs_rs_link {
+    ($label:literal, $path:literal) => {
+        concat!(
+            "[",
+            $label,
+            "]: https://docs.rs/monobank-core/",
+            env!("CARGO_PKG_VERSION"),
+            "/monobank_core/",
+            $path
+        )
+    };
+}
 
 mod auth;
 mod call;

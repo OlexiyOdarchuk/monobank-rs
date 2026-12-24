@@ -567,6 +567,12 @@ async fn subscription_status_decodes_the_spec_example() {
     assert_eq!(sub.status, SubscriptionStatus::Active);
     assert_eq!(sub.start_date.as_deref(), Some("2024-06-01T14:15:22Z"));
     assert_eq!(sub.end_date.as_deref(), Some("2024-06-20T09:30:15Z"));
+    assert_eq!(sub.start_date_timestamp(), Some(at("2024-06-01T14:15:22Z")));
+    assert_eq!(sub.end_date_timestamp(), Some(at("2024-06-20T09:30:15Z")));
+    assert_eq!(
+        sub.next_charge_date_timestamp(),
+        Some(at("2024-07-01T14:15:22Z"))
+    );
     assert_eq!(sub.amount(), Money::new(4200, Currency::UAH));
     assert_eq!(sub.interval, "1m");
     assert_eq!(
@@ -625,6 +631,16 @@ async fn subscription_list_decodes_the_spec_example() {
         Some("2024-07-01T14:15:22Z")
     );
     assert_eq!(item.end_date.as_deref(), Some("2024-09-01T14:15:22Z"));
+    assert_eq!(
+        item.start_date_timestamp(),
+        Some(at("2024-06-01T14:15:22Z"))
+    );
+    assert_eq!(item.created_timestamp(), Some(at("2024-05-30T12:10:05Z")));
+    assert_eq!(
+        item.next_charge_date_timestamp(),
+        Some(at("2024-07-01T14:15:22Z"))
+    );
+    assert_eq!(item.end_date_timestamp(), Some(at("2024-09-01T14:15:22Z")));
     assert_eq!(item.status, SubscriptionStatus::Active);
     let page = list.pagination.as_ref().unwrap();
     assert_eq!(
@@ -664,6 +680,10 @@ async fn subscription_payments_decode_the_spec_example() {
     assert_eq!(payment.amount(), Money::new(4200, Currency::UAH));
     assert_eq!(payment.status, SubscriptionPaymentStatus::Success);
     assert_eq!(payment.charged_at, "2024-06-01T14:15:22Z");
+    assert_eq!(
+        payment.charged_at_timestamp(),
+        Some(at("2024-06-01T14:15:22Z"))
+    );
     let page = payments.pagination.as_ref().unwrap();
     assert_eq!((page.total_items, page.total_pages), (10, 1));
 }
@@ -706,6 +726,8 @@ async fn monopay_key_list_and_import_decode_the_spec_examples() {
     );
     assert_eq!(key.key_name.as_deref(), Some("my_key"));
     assert_eq!(key.expires_at.as_deref(), Some("2026-02-02T15:04:05+03:00"));
+    // The offset is kept in the instant: 15:04:05 in +03:00 is 12:04:05 UTC.
+    assert_eq!(key.expires_at_timestamp(), Some(at("2026-02-02T12:04:05Z")));
     assert_eq!(id, MonopayKeyId::new("28F91hHGtzoSFJ"));
 }
 
@@ -815,7 +837,85 @@ async fn pos_cancel_and_status_decode_the_spec_examples() {
     assert_eq!(refund.cancel_ref, Some(CancelRef::new("1234567890")));
     assert_eq!(refund.create_time.as_deref(), Some("2026-10-01T10:30:00Z"));
     assert_eq!(refund.modify_time.as_deref(), Some("2026-10-01T11:30:00Z"));
+    assert_eq!(
+        refund.create_time_timestamp(),
+        Some(at("2026-10-01T10:30:00Z"))
+    );
+    assert_eq!(
+        refund.modify_time_timestamp(),
+        Some(at("2026-10-01T11:30:00Z"))
+    );
     assert_eq!(refund.original_tran_id.as_deref(), Some("acq123456789"));
     assert_eq!(refund.rrn, Some(Rrn::new("060189181768")));
     assert_eq!(refund.status, Some(PosRefundStatus::New));
+}
+
+/// The date fields stay text; their `*_timestamp()` helpers read RFC 3339 only. A plain
+/// date (go-monobank-sdk's samples), a time without an offset, an empty or a missing
+/// value give `None`: there is no instant to give without guessing a time zone.
+#[test]
+fn date_helpers_read_rfc3339_only() {
+    use monobank_acquiring::monopay::MonopayKey;
+    use monobank_acquiring::pos::PosRefund;
+    use monobank_acquiring::subscription::{
+        Subscription, SubscriptionListItem, SubscriptionPayment,
+    };
+
+    let not_instants = [
+        json!("2026-01-01"),
+        json!("2024-06-01T14:15:22"),
+        json!("2024-06-01 14:15"),
+        json!(""),
+        json!(null),
+    ];
+    for text in not_instants {
+        let refund: PosRefund =
+            serde_json::from_value(json!({"createTime": text, "modifyTime": text})).unwrap();
+        assert_eq!(refund.create_time_timestamp(), None, "{text}");
+        assert_eq!(refund.modify_time_timestamp(), None, "{text}");
+
+        let key: MonopayKey =
+            serde_json::from_value(json!({"keyId": "k", "expiresAt": text})).unwrap();
+        assert_eq!(key.expires_at_timestamp(), None, "{text}");
+
+        let sub: Subscription = serde_json::from_value(json!({
+            "subscriptionId": "s", "status": "active", "amount": 1, "ccy": 980,
+            "interval": "1m", "startDate": text, "endDate": text, "nextChargeDate": text,
+        }))
+        .unwrap();
+        assert_eq!(sub.start_date_timestamp(), None, "{text}");
+        assert_eq!(sub.end_date_timestamp(), None, "{text}");
+        assert_eq!(sub.next_charge_date_timestamp(), None, "{text}");
+
+        let item: SubscriptionListItem = serde_json::from_value(json!({
+            "subscriptionId": "s", "status": "active", "amount": 1, "interval": "1m",
+            "startDate": text, "created": text, "nextChargeDate": text, "endDate": text,
+        }))
+        .unwrap();
+        assert_eq!(item.start_date_timestamp(), None, "{text}");
+        assert_eq!(item.created_timestamp(), None, "{text}");
+        assert_eq!(item.next_charge_date_timestamp(), None, "{text}");
+        assert_eq!(item.end_date_timestamp(), None, "{text}");
+    }
+
+    for text in ["2026-01-01", ""] {
+        let payment: SubscriptionPayment = serde_json::from_value(
+            json!({"amount": 1, "ccy": 980, "status": "success", "chargedAt": text}),
+        )
+        .unwrap();
+        assert_eq!(payment.charged_at_timestamp(), None, "{text}");
+    }
+    // Missing: `chargedAt` defaults to "".
+    let payment: SubscriptionPayment =
+        serde_json::from_value(json!({"amount": 1, "ccy": 980, "status": "success"})).unwrap();
+    assert_eq!(payment.charged_at_timestamp(), None);
+
+    // Fractions of a second and a lower-case `z` are RFC 3339 too.
+    let key: MonopayKey =
+        serde_json::from_value(json!({"keyId": "k", "expiresAt": "2026-02-02t15:04:05.25z"}))
+            .unwrap();
+    assert_eq!(
+        key.expires_at_timestamp(),
+        Some(at("2026-02-02T15:04:05.25Z"))
+    );
 }

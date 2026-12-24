@@ -47,9 +47,12 @@ check would answer the bank 403), and each verified delivery is an event for a `
 (`#[listener(queued)]` for slow work: the bank waits 5 s). The webhook address ends in a secret
 segment from `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET` or `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`:
 never print or log it. The corp-api route (`POST /webhooks/monobank/business`, event
-`BusinessWebhook`) needs `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` and a
-`BusinessWebhookTokens` singleton with the tokens the app's token endpoint issued; with neither,
-`monobank_laravel::webhooks` leaves that route off (404), with one of the two the app does not start. Guide: <https://monobank.ishawyha.dev/rust/en/guides/laravel/monobank-laravel/>.
+`BusinessWebhook`) needs `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` and the tokens of a token
+endpoint: the package serves one at `POST /webhooks/monobank/business/token` from
+`MONOBANK_BUSINESS_WEBHOOK_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET` (the same login
+and token secret as in `save_webhook`), or the app registers a `BusinessWebhookTokens`
+singleton for its own; with neither, `monobank_laravel::webhooks` leaves that route off (404),
+with one of the two the app does not start. Guide: <https://monobank.ishawyha.dev/rust/en/guides/laravel/monobank-laravel/>.
 
 ## Rules that are easy to get wrong
 

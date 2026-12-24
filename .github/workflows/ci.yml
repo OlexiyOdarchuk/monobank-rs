@@ -129,6 +129,21 @@ jobs:
           RUSTDOCFLAGS: "--cfg docsrs -D warnings"
           RUSTC_BOOTSTRAP: "1"
 
+      # The runs above have every feature on, so they never see a link to an item that
+      # exists only with a feature (#296). Each crate again with no features and with
+      # its defaults; the facade and monobank-laravel have their own jobs below, which
+      # build every feature set.
+      - name: cargo doc of each crate with no features and with the defaults
+        run: |
+          for dir in crates/*/; do
+            crate=$(basename "$dir")
+            case "$crate" in monobank | monobank-laravel) continue ;; esac
+            cargo doc -p "$crate" --no-default-features --no-deps --locked
+            cargo doc -p "$crate" --no-deps --locked
+          done
+        env:
+          RUSTDOCFLAGS: -D warnings
+
   facade-features:
     # The facade's modules exist only with their features, so its doc tests and its docs
     # are built with the defaults, with no features, with each feature alone, with the

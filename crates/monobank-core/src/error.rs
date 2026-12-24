@@ -44,8 +44,8 @@ pub type Result<T> = core::result::Result<T, Error>;
 /// | [`InvalidRequest`](Error::InvalidRequest) | The SDK refused to send the request (an empty id, a bad header value, an empty token). In theory also: the system's random number generator failed while making an id. | Fix the input; retrying does not help. |
 /// | [`InsecureUrl`](Error::InsecureUrl) | A client, or a webhook relay target, was configured with a plain `http://` URL of a host that is not this machine. | Use `https://`, or allow it explicitly: `allow_insecure_base_url(true)` for a client, `allow_insecure_relay_targets(true)` for relay targets. |
 /// | [`Signature`](Error::Signature) | A webhook or callback did not carry a valid signature. | Answer the sender with an error; do not act on the content. |
-/// | [`RateLimiter`](Error::RateLimiter) | Your own [`RateLimiter`](crate::RateLimiter) failed (its store is down); nothing was sent. | See its error; the call is safe to repeat later. |
-/// | [`Deduper`](Error::Deduper) | Your own webhook [`Deduper`](crate::webhook::Deduper) failed (its store is down). | See its error; a webhook receiver answers 503 and the bank delivers again. |
+/// | [`RateLimiter`](Error::RateLimiter) | Your own [`RateLimiter`][rate-limiter] failed (its store is down); nothing was sent. | See its error; the call is safe to repeat later. |
+/// | [`Deduper`](Error::Deduper) | Your own webhook [`Deduper`][deduper] failed (its store is down). | See its error; a webhook receiver answers 503 and the bank delivers again. |
 /// | [`PageOverflow`](Error::PageOverflow) | A paginator met a whole answer's worth of rows (or more) at one second, which no request can split; some rows of that second may be missing. It ends the stream; the rows before it are correct. | The stream's docs say what it read: the personal statement stops at [`PageOverflow::at`] (for older rows, start a new range that ends a second before it); the corp-api statement has read the rest of its period. |
 ///
 /// It implements `std::error::Error + Send + Sync + 'static`, so it goes into `anyhow`,
@@ -75,6 +75,11 @@ pub type Result<T> = core::result::Result<T, Error>;
 /// }
 /// # }
 /// ```
+///
+#[cfg_attr(feature = "tokio", doc = "[rate-limiter]: crate::RateLimiter")]
+#[cfg_attr(not(feature = "tokio"), doc = docs_rs_link!("rate-limiter", "trait.RateLimiter.html"))]
+#[cfg_attr(feature = "tokio", doc = "[deduper]: crate::webhook::Deduper")]
+#[cfg_attr(not(feature = "tokio"), doc = docs_rs_link!("deduper", "webhook/trait.Deduper.html"))]
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -109,7 +114,13 @@ pub enum Error {
 
     /// The request was rejected before it was sent. In theory also: the system's
     /// random number generator failed while making an id (see
-    /// [`IdempotencyKey::new`](crate::IdempotencyKey::new)).
+    /// [`IdempotencyKey::new`][new-key]).
+    ///
+    #[cfg_attr(feature = "std", doc = "[new-key]: crate::IdempotencyKey::new")]
+    #[cfg_attr(
+        not(feature = "std"),
+        doc = docs_rs_link!("new-key", "struct.IdempotencyKey.html#method.new")
+    )]
     #[error(transparent)]
     InvalidRequest(InvalidRequest),
 
@@ -128,17 +139,41 @@ pub enum Error {
     #[error(transparent)]
     Signature(SignatureError),
 
-    /// A [`RateLimiter`](crate::RateLimiter) could not decide whether the call may go
+    /// A [`RateLimiter`][rate-limiter] could not decide whether the call may go
     /// (a shared store is unreachable, say). Nothing was sent, so repeating the call
-    /// later is safe. The SDK's [`IntervalLimiter`](crate::IntervalLimiter) never
-    /// returns it; your own limiter puts its error inside.
+    /// later is safe. The SDK's [`IntervalLimiter`][interval-limiter] never returns it;
+    /// your own limiter puts its error inside.
+    ///
+    #[cfg_attr(feature = "tokio", doc = "[rate-limiter]: crate::RateLimiter")]
+    #[cfg_attr(
+        not(feature = "tokio"),
+        doc = docs_rs_link!("rate-limiter", "trait.RateLimiter.html")
+    )]
+    #[cfg_attr(feature = "std", doc = "[interval-limiter]: crate::IntervalLimiter")]
+    #[cfg_attr(
+        not(feature = "std"),
+        doc = docs_rs_link!("interval-limiter", "struct.IntervalLimiter.html")
+    )]
     #[error("the client-side rate limiter failed")]
     RateLimiter(#[source] Box<dyn core::error::Error + Send + Sync + 'static>),
 
-    /// A webhook [`Deduper`](crate::webhook::Deduper) could not claim, confirm or
-    /// release a webhook (its store is unreachable, say). The SDK's
-    /// [`MemoryDeduper`](crate::webhook::MemoryDeduper) never returns it; your own
-    /// deduper puts its error inside.
+    /// A webhook [`Deduper`][deduper] could not claim, confirm or release a webhook
+    /// (its store is unreachable, say). The SDK's [`MemoryDeduper`][memory-deduper]
+    /// never returns it; your own deduper puts its error inside.
+    ///
+    #[cfg_attr(feature = "tokio", doc = "[deduper]: crate::webhook::Deduper")]
+    #[cfg_attr(
+        not(feature = "tokio"),
+        doc = docs_rs_link!("deduper", "webhook/trait.Deduper.html")
+    )]
+    #[cfg_attr(
+        feature = "tokio",
+        doc = "[memory-deduper]: crate::webhook::MemoryDeduper"
+    )]
+    #[cfg_attr(
+        not(feature = "tokio"),
+        doc = docs_rs_link!("memory-deduper", "webhook/struct.MemoryDeduper.html")
+    )]
     #[error("the webhook deduper failed")]
     Deduper(#[source] Box<dyn core::error::Error + Send + Sync + 'static>),
 
@@ -454,6 +489,9 @@ impl core::error::Error for ResponseTooLarge {}
 /// | Покупка частинами (installment) | `{"message"}` | `message` | — |
 /// | Open Banking | `{"apiClientMessages": [{"category", "code", "text"}]}` (Berlin Group `tppMessages` too) | first `text` | first `code` |
 /// | the bank's edge (AWS) | a page: `text/html`, or a body neither blank nor JSON | — | — |
+///
+/// For Open Banking, "first" is the first entry that is an object, of
+/// `apiClientMessages`, or of `tppMessages` when `apiClientMessages` has none.
 ///
 /// # What to do with it
 ///
@@ -790,9 +828,15 @@ impl ParsedBody {
         };
         let text = |key: &str| map.get(key).and_then(non_empty_string);
         let code = |key: &str| map.get(key).and_then(code_text);
-        let first_message = ["apiClientMessages", "tppMessages"]
-            .iter()
-            .find_map(|key| map.get(*key)?.as_array()?.first()?.as_object());
+        // The first entry that is an object, of the first list that has one: an entry
+        // that is not an object carries no message. monobank-openbanking's
+        // `client_messages` keeps the same rule, so its first message is this one.
+        let first_message = ["apiClientMessages", "tppMessages"].iter().find_map(|key| {
+            map.get(*key)?
+                .as_array()?
+                .iter()
+                .find_map(serde_json::Value::as_object)
+        });
         let message_field = |key: &str| first_message.and_then(|m| m.get(key));
         Self {
             description: text("errorDescription")
@@ -1120,6 +1164,20 @@ mod tests {
         );
         assert_eq!(e.code(), Some("CERTIFICATE_INVALID"));
         assert_eq!(e.description(), Some("bad cert"));
+        // The first entry that is an object: one that is not carries no message.
+        let e = api_error(
+            400,
+            &[],
+            r#"{"apiClientMessages":[1,{"code":"X","text":"t"}],"tppMessages":[{"code":"Y","text":"u"}]}"#,
+        );
+        assert_eq!((e.code(), e.description()), (Some("X"), Some("t")));
+        // No object in apiClientMessages: tppMessages.
+        let e = api_error(
+            400,
+            &[],
+            r#"{"apiClientMessages":[null,"a"],"tppMessages":[false,{"code":"Y","text":"u"}]}"#,
+        );
+        assert_eq!((e.code(), e.description()), (Some("Y"), Some("u")));
     }
 
     #[test]

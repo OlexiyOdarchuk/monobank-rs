@@ -796,16 +796,32 @@ these lines are what an operator sees. Otherwise they keep their
 `MemoryDeduper`. A claim cut off by a deploy or a kill runs out with its lease.
 The corp-api route (#91), `business_routes`, is `POST /webhooks/monobank/business` with no
 secret segment (each event carries a Bearer token and an HMAC). Its receiver needs the
-`signingSecret`, `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`, and the tokens the app's own
-token endpoint issued, which only the app knows: it registers `BusinessWebhookTokens`, a
-synchronous lookup, and the provider builds the receiver (with `CacheDeduper` as the
-others) and dispatches `BusinessWebhook`. The package serves no token endpoint.
+`signingSecret`, `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`, and the tokens of the token
+endpoint. The package serves that endpoint too (#248): with
+`MONOBANK_BUSINESS_WEBHOOK_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET` (and an
+optional `..._PREVIOUS_LOGIN`/`..._PREVIOUS_TOKEN_SECRET` pair while the secret is
+replaced) the provider registers `monobank::business::webhook::TokenEndpoint`,
+`business_token_routes` serves it at `POST /webhooks/monobank/business/token` with a
+64 KiB `LimitBody`, and the provider's `BusinessWebhookTokens` is the endpoint's
+`active_tokens()` (the tokens are computed, so instances need no shared store). An app
+with a token endpoint of its own registers `BusinessWebhookTokens`, a synchronous lookup,
+which replaces the provider's; an app's own `TokenEndpoint` replaces the provider's for
+both. The default-then-replace of #186: the provider registers defaults, the app's later
+registration wins. One previous pair, not a list: two pairs cover a rotation, and an app
+that needs more registers its own endpoint (decided by recommendation while the owner was
+away, 2026-12-24). The provider builds the receiver (with `CacheDeduper` as the others)
+and dispatches `BusinessWebhook`.
 `webhooks` turns this route on only in an app that set it up (maintainer, 2026-12-23):
 with neither the secret nor the tokens it answers 404 and the provider logs one `info`
 line; with one of the two the start fails; an app's own receiver turns it on. A route file
 gets only the `Router` in laravel-rust 0.5, so the route is in the table either way, with
 its own handler, and the provider decides at boot. "No tokens" is the provider's placeholder
-`BusinessWebhookTokens` still being there: the app's registration comes later and replaces it. `business_routes` asks for both.
+`BusinessWebhookTokens` still being there (no token credentials either): the app's
+registration comes later and replaces it. `business_routes` asks for both. The token route
+follows the same rule under `webhooks`: off (404, one `info` line) when the provider's
+`TokenEndpoint` found no credentials, a failure otherwise; `business_token_routes` asks
+for them. A token secret shorter than 32 bytes or a half-set pair stops the start, as a
+malformed path secret does.
 `webhook::personal_routes`, `acquiring_routes` and `installment_routes` (or
 `monobank_laravel::webhooks`, every enabled API's) mount the webhook routes outside the
 `web` and `api` groups (`web`'s CSRF check would answer the bank 403), with a 1 MiB
@@ -2049,7 +2065,13 @@ a small shared hub page at `/` (Ukrainian) and `/en/` (English).
   The acquiring pages of the portal are pinned one by one as `acquiring-portal/<page>`:
   their text (not the markup around it) is saved in `specs/acquiring-portal/`, and a page
   that appears or disappears in the portal's navigation counts as a change. The pages for
-  AI tools (`dev/ai-tools`) are not API documentation and are left out. The page text
+  AI tools (`dev/ai-tools`) are not API documentation and are left out. The Покупка
+  частинами pages (monobank.ua/api-docs/chast) are pinned the same way, as
+  `chast-portal/<page>`, and saved in `specs/chast-portal/`. `scripts/endpoints.py`
+  (CI's endpoints job) checks that every link to a page of the acquiring or chast section
+  (in the crates, the site, the skill, the plans and the top-level documents) names a
+  page pinned in `specs/checksums.json`, so a dead "Official docs" link fails CI. The
+  check reads only the pins; the job downloads the specs for its other checks. The page text
   leaves out response schemas, samples and nested request objects, so the spec the pages
   are rendered from (`v2412`, which the portal ships inside its JavaScript as
   `openapi-data-*.js`, reached by following the imports from the page) is pinned too, as
