@@ -1,4 +1,4 @@
-//! The code of the "Покупка частинами in Laravel for Rust" guide on the documentation
+//! The code of the "installments in Laravel for Rust" guide on the documentation
 //! site: a handler that makes an order with the callback address of the package's route,
 //! and a queued listener that asks the bank for the order's state and confirms it.
 //!
@@ -58,7 +58,7 @@ pub fn order_request(
         price,
         OrderInvoice::new(store_order.as_str(), today, SalesChannel::Internet),
         [3, 6, 10],
-        [Product::new("Телевізор", 1, price)],
+        [Product::new("TV set", 1, price)],
     )
     .result_callback(callback)
 }
