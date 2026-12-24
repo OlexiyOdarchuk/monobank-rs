@@ -71,8 +71,10 @@ store it, and then the token is written in clear, on purpose.
   regular payment. `InitiationKind::Client`: the buyer pays with the saved card on the
   spot; give `redirect_url`, as the payment may need 3-D Secure.
 - `payment_type(PaymentType::Hold)` makes it a hold. Verification is refused here.
-- `wallet_payment` is sent once: a repeat could charge twice. After `Error::Transport`,
-  read the invoice before trying again.
+- `wallet_payment` is sent once: a repeat could charge twice. After `Error::Transport`
+  there is no invoice id to read, so the example gives the charge your order number as
+  its reference (`MerchantPaymInfo::reference`): look the payment up by it in the
+  [statement](/rust/en/guides/acquiring/reconcile/) before trying again.
 - No `expired` webhook is promised for these payments: follow them with
   [`poll_invoice`](/rust/en/guides/acquiring/wait-for-status/) if no webhook comes.
 

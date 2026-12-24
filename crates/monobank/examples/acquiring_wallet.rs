@@ -23,6 +23,7 @@ use std::time::Duration;
 use monobank::acquiring::invoice::{
     InvoiceRequest, InvoiceStatus, PaymentResult, PaymentStatus, WalletData, WalletStatus,
 };
+use monobank::acquiring::order::MerchantPaymInfo;
 use monobank::acquiring::poll::{PollOptions, PollOutcome};
 use monobank::acquiring::wallet::{WalletPaymentRequest, WalletPaymentSource};
 use monobank::acquiring::{Client, InitiationKind, Mode, PaymentType, SaveCardData, WalletId};
@@ -160,13 +161,17 @@ async fn charge(client: &Client, wallet: &WalletId, amount: i64) -> Result<(), B
     // region: charge
     let cards = client.wallet(wallet).await?;
     let card = cards.first().ok_or("the wallet has no cards")?;
+    // Your order number: after a lost answer there is no invoice id, only this.
+    let reference = format!("charge-{}", std::process::id());
     let request = WalletPaymentRequest::new(
         WalletPaymentSource::Card(card.card_token.clone()),
         Money::new(amount, Currency::UAH),
         // The shop charges without the buyer at hand, as for a regular payment.
         InitiationKind::Merchant,
-    );
-    // Sent once: after a transport error, read the invoice before trying again.
+    )
+    .merchant_paym_info(MerchantPaymInfo::new().reference(reference.as_str()));
+    // Sent once: a repeat could charge twice. After `Error::Transport` look the payment
+    // up by `reference` in the statement (`Client::statement`) before trying again.
     let result = client.wallet_payment(&request).await?;
     match charge_result(&result) {
         Charge::Confirm(url) => println!("send the buyer to {url}"),

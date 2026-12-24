@@ -41,8 +41,10 @@ the shop's token, `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good` for the split 
 Amounts are `Money` in minor units (kopiykas). A `debit` or `hold` invoice of 0 or less is
 refused before sending: the bank refuses such amounts. `create_invoice`,
 `finalize_invoice`, `cancel_invoice`, `wallet_payment` and the other calls that move money
-are sent once, never retried: after `Error::Transport` read the invoice before trying
-again.
+are sent once, never retried. After `Error::Transport`, read the invoice before trying
+again; a call that makes the invoice (`create_invoice`, `wallet_payment`,
+`payment_direct`) leaves no invoice id, so give it your order number as its reference
+(`MerchantPaymInfo::reference`) and look the payment up by that in the statement.
 
 <!-- example: monobank/acquiring_axum#invoice -->
 ```rust
@@ -204,13 +206,17 @@ charges the card; treat it as a secret.
 ```rust
 let cards = client.wallet(wallet).await?;
 let card = cards.first().ok_or("the wallet has no cards")?;
+// Your order number: after a lost answer there is no invoice id, only this.
+let reference = format!("charge-{}", std::process::id());
 let request = WalletPaymentRequest::new(
     WalletPaymentSource::Card(card.card_token.clone()),
     Money::new(amount, Currency::UAH),
     // The shop charges without the buyer at hand, as for a regular payment.
     InitiationKind::Merchant,
-);
-// Sent once: after a transport error, read the invoice before trying again.
+)
+.merchant_paym_info(MerchantPaymInfo::new().reference(reference.as_str()));
+// Sent once: a repeat could charge twice. After `Error::Transport` look the payment
+// up by `reference` in the statement (`Client::statement`) before trying again.
 let result = client.wallet_payment(&request).await?;
 match charge_result(&result) {
     Charge::Confirm(url) => println!("send the buyer to {url}"),

@@ -71,7 +71,9 @@ cargo run -p monobank --features acquiring --example acquiring_wallet -- charge 
   `redirect_url`, бо може знадобитися 3-D Secure.
 - `payment_type(PaymentType::Hold)` робить холд. Верифікацію тут SDK відхиляє.
 - `wallet_payment` надсилається один раз: повтор міг би списати двічі. Після
-  `Error::Transport` спершу прочитайте рахунок.
+  `Error::Transport` ідентифікатора рахунку, щоб його прочитати, нема, тож приклад дає
+  списанню номер вашого замовлення як reference (`MerchantPaymInfo::reference`): знайдіть
+  оплату за ним у [виписці](/rust/guides/acquiring/reconcile/), перш ніж пробувати знову.
 - Вебхука `expired` для таких оплат не обіцяно: якщо вебхук не прийшов, стежте через
   [`poll_invoice`](/rust/guides/acquiring/wait-for-status/).
 
