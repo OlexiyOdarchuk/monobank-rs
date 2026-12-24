@@ -1104,7 +1104,8 @@ impl Client {
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `key` is not a UUID,
-    ///   there are no recipients, a recipient has no full name, an empty tax number or
+    ///   the sender's IBAN, the registry's name or its type is empty or blank, there
+    ///   are no recipients, a recipient has no full name, an empty tax number or
     ///   document number, an amount not in hryvnias or not 1 to 10 000 000 000 kopiyky,
     ///   or `to` is before `from`; nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 for a registry the bank refuses, among
@@ -1155,6 +1156,14 @@ impl Client {
     ) -> Result<SalaryRegistryCreated> {
         require_uuid_key(key)?;
         require_text(registry.sender_iban.as_str(), "the sender's IBAN is empty")?;
+        require_text(
+            &registry.registry_name,
+            "the registry's name (registryName) is empty",
+        )?;
+        require_text(
+            registry.salary_registry_type.as_str(),
+            "the registry's type (salaryRegistryType) is empty",
+        )?;
         if registry.to < registry.from {
             return Err(invalid("the registry's period ends before it starts"));
         }
@@ -1250,7 +1259,8 @@ impl Client {
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `key` is not a UUID,
-    ///   the batch has no recipients or more than 1000, the reference is empty, a
+    ///   the batch has no recipients or more than 1000, the reference, the sender's
+    ///   IBAN or the registry's type is empty or blank, a
     ///   recipient has an empty tax number or document number or an amount not in
     ///   hryvnias or not 1 to 10 000 000 000 kopiyky, or `to` is before `from`;
     ///   nothing was sent.
@@ -1275,6 +1285,10 @@ impl Client {
             "the registry reference is empty",
         )?;
         require_text(batch.sender_iban.as_str(), "the sender's IBAN is empty")?;
+        require_text(
+            batch.salary_registry_type.as_str(),
+            "the registry's type (salaryRegistryType) is empty",
+        )?;
         if batch.to < batch.from {
             return Err(invalid("the registry's period ends before it starts"));
         }

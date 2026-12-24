@@ -586,6 +586,50 @@ async fn prepare_payment_checks_text_lengths_before_sending() {
     assert_eq!(requests(&server).await.len(), sent);
 }
 
+/// `PaymentRequestReceiver` requires `iban`, `edrpou` and `name`, and `UltimateDebitDto`
+/// requires `id`: a blank one is refused, naming the field, instead of a vague 400.
+#[tokio::test]
+async fn prepare_payment_refuses_blank_required_texts_before_sending() {
+    type Make = fn(&str) -> PaymentRequest;
+    fn with_receiver(receiver: PaymentReceiver) -> PaymentRequest {
+        PaymentRequest::new(
+            iban(),
+            receiver,
+            "Оплата за рахунком 42, без ПДВ",
+            Money::new(150_000, Currency::UAH),
+        )
+    }
+    let fields: [(&str, Make); 4] = [
+        ("receiver.iban", |blank| {
+            with_receiver(PaymentReceiver::new(Iban::new(blank), "21133352", "ТОВ"))
+        }),
+        ("receiver.edrpou", |blank| {
+            with_receiver(PaymentReceiver::new(iban(), blank, "ТОВ"))
+        }),
+        ("receiver.name", |blank| {
+            with_receiver(PaymentReceiver::new(iban(), "21133352", blank))
+        }),
+        ("ultimateDebit.id", |blank| {
+            payment().ultimate_debit(UltimateDebit::new(blank, "Петренко Петро"))
+        }),
+    ];
+    let (server, client) = setup().await;
+    let key = IdempotencyKey::new().unwrap();
+    for (field, make) in fields {
+        for blank in ["", " ", "\t\n"] {
+            let error = client
+                .prepare_payment(&make(blank), &key)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, Error::InvalidRequest(_)) && error.to_string().contains(field),
+                "{field} {blank:?}: {error:?}"
+            );
+        }
+    }
+    assert!(nothing_sent(&server).await);
+}
+
 /// The spec gives `additionalInfo` as the pattern `.{6,130}`, where `.` matches no
 /// line break.
 #[tokio::test]

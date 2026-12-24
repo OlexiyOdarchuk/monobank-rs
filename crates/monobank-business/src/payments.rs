@@ -344,8 +344,9 @@ impl Client {
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is not in
-    ///   hryvnias or not 1 to 10 000 000 000 kopiyky, the sender's IBAN or the purpose
-    ///   is empty, or a text is outside its length (purpose 6 to 420 characters,
+    ///   hryvnias or not 1 to 10 000 000 000 kopiyky, the sender's IBAN, the purpose,
+    ///   the receiver's IBAN, code or name, or the payer's id (`ultimateDebit.id`) is
+    ///   empty or blank, or a text is outside its length (purpose 6 to 420 characters,
     ///   `payCode` 3, `additionalInfo` 6 to 130 and no line break,
     ///   `externalReference` 3 to 256, the payer's name 3 to 240); nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 for a request the bank refuses (its
@@ -399,6 +400,24 @@ impl Client {
             &payment.destination,
             "the payment purpose (destination) is empty",
         )?;
+        // Required by `PaymentRequestReceiver` and `UltimateDebitDto`: a blank one
+        // would only come back as a 400 that does not say which.
+        let receiver = &payment.receiver;
+        require_text(
+            receiver.iban.as_str(),
+            "the receiver's IBAN (receiver.iban) is empty",
+        )?;
+        require_text(
+            &receiver.edrpou,
+            "the receiver's code (receiver.edrpou) is empty",
+        )?;
+        require_text(
+            &receiver.name,
+            "the receiver's name (receiver.name) is empty",
+        )?;
+        if let Some(payer) = &payment.ultimate_debit {
+            require_text(&payer.id, "the payer's id (ultimateDebit.id) is empty")?;
+        }
         payment.check_texts()?;
         let request = ApiRequest::post(PREPARE)
             .json(payment)?
