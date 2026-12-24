@@ -130,6 +130,15 @@
 //!    and fails on a bad one, so build it once at start-up and stop there on an error. The SDK starts
 //!    no runtime: use it from tokio.
 //!
+//! # Dates and times
+//!
+//! The SDK's times are [`jiff`](https://docs.rs/jiff/1) types. Each API module
+//! re-exports the ones its API uses, so their version always matches and a time to
+//! pass in needs no `jiff` of your own: `Timestamp` in `personal`, `corporate`,
+//! `acquiring`, `business` and `openbanking`; `Date` in `business` and `openbanking`;
+//! `Date` and `DateTime` in `installment`. For spans (`ToSpan`) or a time zone
+//! (`Europe/Kyiv`), add `jiff` 1 itself.
+//!
 //! # Documentation and examples
 //!
 //! The guides, in Ukrainian and English, are on the documentation site:

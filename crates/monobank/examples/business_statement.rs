@@ -5,11 +5,12 @@
 //! MONO_BUSINESS_TOKEN=... cargo run -p monobank --example business_statement --features business
 //! ```
 //!
-//! Dates come from `jiff`, the time crate of the SDK's API: add it next to `monobank`.
+//! The times the API takes are `jiff`'s, re-exported (`monobank::business::Timestamp`);
+//! for spans such as `30.days()`, add `jiff` itself next to `monobank`.
 
 use futures_util::TryStreamExt as _;
-use jiff::{Timestamp, ToSpan as _};
-use monobank::business::Client;
+use jiff::ToSpan as _;
+use monobank::business::{Client, Timestamp};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

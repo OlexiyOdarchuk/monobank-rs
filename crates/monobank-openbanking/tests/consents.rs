@@ -281,6 +281,145 @@ async fn create_consent_errors() {
     assert!(nothing_sent(&server).await);
 }
 
+/// The constraints of the spec still sent unchecked before #325: each is refused, and
+/// nothing is sent.
+#[tokio::test]
+async fn create_consent_refuses_the_remaining_spec_constraints() {
+    let (server, client) = setup().await;
+    let psu = || Psu::new("8.8.8.8".parse().unwrap());
+    let with_account = |iban: &str, rights: Vec<AccessRight>| {
+        CreateConsentRequest::new(
+            psu(),
+            AccountAccess::new().card(AccountRights::new(
+                AccountReference::new(Iban::new(iban)),
+                rights,
+            )),
+            Recurrence::Recurring,
+            date(2024, 12, 31),
+            1,
+        )
+    };
+    let mut bad = vec![
+        // `http`/`https` need `//` and a host in the text sent: the URL parser reads
+        // these as `https://done/`, `https://example.com/` and so on.
+        request().redirect_uri("https:///done"),
+        request().redirect_uri("https:example.com/done"),
+        request().redirect_uri("https:/example.com/done"),
+        request().redirect_uri("HTTP:example.com"),
+        request().redirect_uri("https://:443/done"),
+        request().redirect_uri("https://user@/done"),
+        request().redirect_uri("https:\\\\example.com/done"),
+        // A `%` must start an escape of two hex digits, in any scheme.
+        request().redirect_uri("https://example.com/%zz"),
+        request().redirect_uri("https://example.com/done%"),
+        request().redirect_uri("https://example.com/done%4"),
+        request().redirect_uri("myapp:done%g1"),
+        request().redirect_uri("https://e.com\\@evil.com/"),
+        request().redirect_uri("https://e%2Ecom/"),
+        request().redirect_uri("https://пример.укр/done"),
+        request().redirect_uri("https://e.com/a|b{c}"),
+        request().redirect_uri("https://a@b@c/"),
+        // `rights` items are `accessRightsCodes`, a closed enum.
+        with_account(IBAN, vec![AccessRight::from("owner")]),
+        with_account(
+            IBAN,
+            vec![AccessRight::Balances, AccessRight::from("payments")],
+        ),
+        // `IBAN`: `[A-Z]{2,2}[0-9]{2,2}[a-zA-Z0-9]{1,30}`, read as the whole value.
+        with_account("ua413220010000026206347644036", vec![AccessRight::Balances]),
+        with_account("UA4A3220010000026206347644036", vec![AccessRight::Balances]),
+        with_account(
+            "UA41 3220 0100 0002 6206 3476 4403 6",
+            vec![AccessRight::Balances],
+        ),
+        with_account("UA41", vec![AccessRight::Balances]),
+        with_account(
+            &format!("UA41{}", "1".repeat(31)),
+            vec![AccessRight::Balances],
+        ),
+        with_account("UA41322001000002620634764403Ї", vec![AccessRight::Balances]),
+    ];
+    // `PSU-ID` and `PSU-Corporate-ID` are IBANs too (`PSU-ID-Type: IBAN`).
+    for psu in [
+        psu().person(Iban::new("UA41-3220")),
+        psu().corporate(Iban::new("41UA3220010000026206347644036")),
+    ] {
+        bad.push(CreateConsentRequest::new(
+            psu,
+            AccountAccess::new().card(AccountRights::new(
+                AccountReference::new(Iban::new(IBAN)),
+                [AccessRight::Balances],
+            )),
+            Recurrence::Recurring,
+            date(2024, 12, 31),
+            1,
+        ));
+    }
+    for bad in bad {
+        assert!(
+            matches!(
+                client.create_consent(&bad).await,
+                Err(Error::InvalidRequest(_))
+            ),
+            "{bad:?}"
+        );
+    }
+    assert!(nothing_sent(&server).await);
+}
+
+/// The edges of the same constraints are sent, the redirect URI as given.
+#[tokio::test]
+async fn create_consent_sends_the_edges_of_the_spec_constraints() {
+    let longest = format!("UA41{}", "a".repeat(30));
+    let mut cases: Vec<(CreateConsentRequest, Option<&str>)> = [
+        "https://example.com/done?next=%2Fhome%20page#top",
+        "HTTPS://Example.com:8443/done",
+        "http://user@127.0.0.1:8080/done",
+        "https://[2001:db8::1]/done",
+        "https://[::1]:8080/x",
+        // App redirects (RFC 8252) need no host.
+        "myapp:done",
+        "com.example.app:/oauth2redirect",
+        "myapp://",
+    ]
+    .into_iter()
+    .map(|uri| (request().redirect_uri(uri), Some(uri)))
+    .collect();
+    cases.push((
+        CreateConsentRequest::new(
+            Psu::new("8.8.8.8".parse().unwrap()).corporate(Iban::new("GB82WEST12345698765432")),
+            AccountAccess::new()
+                .card(AccountRights::new(
+                    AccountReference::new(Iban::new("UA411")),
+                    [AccessRight::Balances],
+                ))
+                .loan(AccountRights::new(
+                    AccountReference::new(Iban::new(&longest)),
+                    [AccessRight::AccountDetails],
+                )),
+            Recurrence::OneOff,
+            date(2024, 12, 31),
+            1,
+        ),
+        None,
+    ));
+    for (request, uri) in cases {
+        let (server, client) = setup().await;
+        mount(
+            &server,
+            "POST",
+            "/v2/consents/account-access",
+            201,
+            CREATED,
+            &[("Location", LOCATION)],
+        )
+        .await;
+        client.create_consent(&request).await.unwrap();
+        let sent = only_request(&server).await;
+        assert_eq!(header(&sent, "tpp-redirect-uri"), uri);
+    }
+}
+
 #[tokio::test]
 async fn create_consent_is_never_repeated() {
     // The default policy repeats what is safe; a consent is not.

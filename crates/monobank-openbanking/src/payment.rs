@@ -131,7 +131,8 @@ impl TransactionStatus {
 }
 
 monobank_core::string_enum! {
-    /// What [`Creditor::creditor_id`] is (`creditorIdType`).
+    /// What [`Creditor::creditor_id`] is (`creditorIdType`). A payment with
+    /// [`Unknown`](Self::Unknown) is refused before sending: the spec lists only these.
     #[doc(alias = "creditorIdType")]
     pub enum CreditorIdType {
         /// РНОКПП, a person's tax number: exactly 10 digits, not all zeros.
@@ -218,7 +219,14 @@ impl Creditor {
             CreditorIdType::Rnrct => digits(10) && not_all_zeros,
             CreditorIdType::Pspt => digits(9) || letters_and_six_digits(UKRAINIAN_CAPITALS),
             CreditorIdType::Ot => letters_and_six_digits(LATIN_CAPITALS),
-            _ => true,
+            CreditorIdType::Unkn | CreditorIdType::Tran | CreditorIdType::Na => true,
+            // `creditorIdType` is a closed enum in the spec.
+            CreditorIdType::Unknown(_) => {
+                return Err(InvalidRequest::new(
+                    "the creditor's id type is not one the spec lists",
+                )
+                .into());
+            }
         };
         if ok {
             Ok(())
@@ -357,7 +365,8 @@ impl CreatePaymentRequest {
     }
 
     /// Where the bank returns the customer after they confirm (`TPP-Redirect-URI`, an
-    /// absolute URI).
+    /// absolute URI), checked as for
+    /// [`CreateConsentRequest::redirect_uri`](crate::consent::CreateConsentRequest::redirect_uri).
     pub fn redirect_uri(mut self, uri: impl Into<String>) -> Self {
         self.redirect_uri = Some(uri.into());
         self
@@ -520,10 +529,14 @@ impl Client {
     ///   amount of zero or less, a currency without an alpha-3 code, an amount the
     ///   spec's pattern does not allow (more than 14 digits before the dot, or a
     ///   currency with more than 3 decimals, such as `CLF`), an account without an
-    ///   IBAN or with a currency that is not three capital letters, a creditor without
-    ///   a name or with a name over 140 characters, a creditor id not of the form its
-    ///   type needs, a purpose over 420 characters, a redirect URI that is not an
-    ///   absolute URI, a header value that cannot be sent.
+    ///   IBAN or with a currency that is not three capital letters, an IBAN (of an
+    ///   account or the PSU) that does not fit the spec's pattern, a creditor without
+    ///   a name or with a name over 140 characters, a creditor id type the spec does
+    ///   not list ([`CreditorIdType::Unknown`]), a creditor id not of the form its type
+    ///   needs, a purpose over 420 characters, a redirect URI that is not an absolute
+    ///   URI (see
+    ///   [`CreateConsentRequest::redirect_uri`](crate::consent::CreateConsentRequest::redirect_uri)),
+    ///   a header value that cannot be sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the payment may be
     ///   registered.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -792,11 +805,15 @@ mod tests {
             (CreditorIdType::Pspt, "004992266"),
             (CreditorIdType::Ot, "FE123456"),
             (CreditorIdType::Unkn, "anything"),
-            (CreditorIdType::from("NEW"), "anything"),
+            (CreditorIdType::Tran, "anything"),
+            (CreditorIdType::Na, "anything"),
         ] {
             assert!(creditor(kind.clone(), good).is_ok(), "{kind} {good}");
         }
         for (kind, bad) in [
+            // `creditorIdType` is a closed enum in the spec (#325). This was sent before,
+            // on the guess that the bank adds types; a type it does not list is refused.
+            (CreditorIdType::from("NEW"), "anything"),
             (CreditorIdType::Usrc, "00000000"),
             (CreditorIdType::Usrc, "2113335"),
             (CreditorIdType::Usrc, "2113335a"),

@@ -1,6 +1,6 @@
 //! The client for the endpoints of the personal API that need no token.
 
-use monobank_core::{ApiRequest, NoAuth, Result, Transport, TransportBuilder};
+use monobank_core::{ApiRequest, Call, NoAuth, Result, Transport, TransportBuilder, endpoints};
 
 use crate::rates::Rates;
 use crate::server_key::ServerKey;
@@ -75,6 +75,17 @@ impl PublicClient {
         }
     }
 
+    /// Runs a call of this client: the front-end of [`calls`](crate::calls).
+    async fn send<T>(&self, call: Call<T>) -> Result<T> {
+        self.transport.execute_call(call, &NoAuth).await
+    }
+}
+
+endpoints! {
+    /// The pure forms of [`PublicClient`]'s endpoints, gathered in [`calls`](crate::calls).
+    pub(crate) mod public_calls;
+    impl PublicClient via send;
+
     /// The bank's exchange rates: a [`Rate`](crate::Rate) row per currency pair.
     ///
     /// `GET /bank/currency`, no token.
@@ -102,24 +113,21 @@ impl PublicClient {
     ///
     /// # Examples
     ///
-    /// ```no_run
-    /// use monobank_personal::{Currency, Money, PublicClient};
+    /// ```
+    /// use monobank_personal::calls;
     ///
-    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// let rates = PublicClient::new().rates().await?;
-    /// if let Some(usd) = rates.pair(Currency::USD, Currency::UAH) {
-    ///     println!("USD: buy {:?}, sell {:?}", usd.rate_buy, usd.rate_sell);
-    /// }
-    /// let price = rates.convert(Money::new(19_99, Currency::EUR), Currency::UAH)?;
-    /// println!("19.99 EUR = {price}");
+    /// # fn main() -> monobank_personal::Result<()> {
+    /// // The async client sends it: `let rates = PublicClient::new().rates().await?;`,
+    /// // then `rates.pair(Currency::USD, Currency::UAH)` or `rates.convert(..)`.
+    /// let call = calls::rates()?;
+    /// assert_eq!(call.request().path_and_query()?, "/bank/currency");
     /// # Ok(())
     /// # }
     /// ```
     #[doc(alias = "/bank/currency")]
     #[doc(alias = "currency")]
-    pub async fn rates(&self) -> Result<Rates> {
-        let request = ApiRequest::get("/bank/currency");
-        Ok(self.transport.execute(request, &NoAuth).await?.body)
+    pub fn rates(&self) -> Rates {
+        ApiRequest::get("/bank/currency")
     }
 
     /// The bank's current public key, its id, and the bank's clock.
@@ -149,20 +157,20 @@ impl PublicClient {
     ///
     /// # Examples
     ///
-    /// ```no_run
-    /// use monobank_personal::PublicClient;
+    /// ```
+    /// use monobank_personal::calls;
     ///
-    /// # async fn run() -> monobank_personal::Result<()> {
-    /// let key = PublicClient::new().server_key().await?;
-    /// println!("key {} at {}", key.key_id, key.server_time);
+    /// # fn main() -> monobank_personal::Result<()> {
+    /// // The async client sends it: `PublicClient::new().server_key().await?`.
+    /// let call = calls::server_key()?;
+    /// assert_eq!(call.request().path_and_query()?, "/bank/sync");
     /// # Ok(())
     /// # }
     /// ```
     #[doc(alias = "/bank/sync")]
     #[doc(alias = "serverPubKey")]
-    pub async fn server_key(&self) -> Result<ServerKey> {
-        let request = ApiRequest::get("/bank/sync");
-        Ok(self.transport.execute(request, &NoAuth).await?.body)
+    pub fn server_key(&self) -> ServerKey {
+        ApiRequest::get("/bank/sync")
     }
 }
 

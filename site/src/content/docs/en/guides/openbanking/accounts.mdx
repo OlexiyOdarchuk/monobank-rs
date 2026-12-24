@@ -52,7 +52,11 @@ the call fails with `Error::Transport`, not with an HTTP status.
 <Example example="monobank/openbanking_accounts#consent" />
 
 - `Psu` is the customer: their own IP address (the spec requires it for a request they
-  started) and their account.
+  started) and their account. Pass the customer's real IPv4 address, never your
+  server's. The spec types the header as IPv4, so the SDK refuses an IPv6 address
+  before sending (an IPv4-mapped one, such as `::ffff:203.0.113.7`, is sent as IPv4).
+  A customer seen only over IPv6 (common on mobile networks) cannot create a consent or
+  a payment until the bank answers whether it takes IPv6.
 - The consent asks for `Balances` of one account, recurring, for 90 days counted from
   today in Kyiv. The account's currency comes from `MONO_OPENBANKING_CURRENCY` (`UAH` when
   unset): the bank answers `CURRENCY_MISMATCH` to another.
@@ -63,6 +67,11 @@ the call fails with `Error::Transport`, not with an HTTP status.
   calls a day.
 - `start_consent_authorisation` returns the SCA link: send the customer there to confirm in
   the bank. With `.redirect_uri(url)` on the request, the bank sends them back to you.
+  The address is sent as given, so the SDK checks the text itself: ASCII only
+  (percent-encode the path and use punycode for the host); none of the characters RFC
+  3986 forbids (`"` `<` `>` `\` `^` `` ` `` `{` `|` `}`, and `[` `]` only around an IP
+  literal host such as `[::1]`); every `%` starts an escape of two hex digits. `http`
+  and `https` need `//` and a host without `%`, and at most one `@` before the path.
 - Store `consent_id`: the account calls take it.
 
 ## Read the balances

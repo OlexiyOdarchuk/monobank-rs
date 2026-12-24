@@ -234,6 +234,31 @@ async fn create_payment_refuses_bad_input_before_sending() {
         // `TPP-Redirect-URI` is `format: uri`.
         with_amount(Money::new(1, Currency::UAH)).redirect_uri("payment/done"),
         with_amount(Money::new(1, Currency::UAH)).redirect_uri("https://"),
+        with_amount(Money::new(1, Currency::UAH)).redirect_uri("https:///payment/done"),
+        with_amount(Money::new(1, Currency::UAH)).redirect_uri("https://example.com/%zz"),
+        // `creditorIdType` is a closed enum.
+        CreatePaymentRequest::new(
+            psu(),
+            account(DEBTOR),
+            account(CREDITOR),
+            Creditor::new("ТОВ", CreditorIdType::from("FUTURE"), "21133352"),
+            Money::new(1, Currency::UAH),
+        ),
+        // `IBAN`: `[A-Z]{2,2}[0-9]{2,2}[a-zA-Z0-9]{1,30}`.
+        CreatePaymentRequest::new(
+            psu(),
+            account(DEBTOR),
+            account("UA21 3223 1300 0002 6007 2335 6600 1"),
+            creditor(),
+            Money::new(1, Currency::UAH),
+        ),
+        CreatePaymentRequest::new(
+            psu(),
+            account("UAXX3220010000026204373247216"),
+            account(CREDITOR),
+            creditor(),
+            Money::new(1, Currency::UAH),
+        ),
     ] {
         let result = client
             .create_payment(PaymentProduct::CreditTransfers, &bad)
