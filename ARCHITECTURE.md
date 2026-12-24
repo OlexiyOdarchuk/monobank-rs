@@ -521,9 +521,12 @@ length. The oldest row of a full answer is found by time, not by position. A ful
 answer with nothing new (500 or more rows in one second, so some may be missing) ends
 the stream with `Error::PageOverflow`, instead of looping; older rows can be fetched
 with a range ending a second before it. `to = None` is resolved when the stream is
-first polled, and a `from` after it is `InvalidRequest`. At most one answer and the
-ids of one second are held. A property test against a fake bank (any answer order,
-bursts of rows at window edges) checks that every row comes once, or the overflow is
+first polled. The walk starts at `to` (or now), cut to now + 1 h (#233, as
+go-monobank-sdk): a window that starts in the future gets the corporate spec's 400
+`Value 'from' must be before current time`, and the hour covers a client clock that is
+behind. A `from` after that end is `InvalidRequest` (`walk_end`). At most one answer
+and the ids of one second are held. A property test against a fake bank (any answer
+order, bursts of rows at window edges) checks that every row comes once, or the overflow is
 real.
 
 ### Webhooks
@@ -1327,9 +1330,12 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   order (oldest or newest first) from the answers rather than from `direction`
   (deprecated). No call spans more than 31 days, the two extra seconds included (the
   spec gives no limit; personal's is 31 days and 1 hour); a longer period is read in
-  parts, oldest first. Whether `{from}` and `{to}` are included is not documented
-  (the spec's example suggests `{to}` is), so the stream sends `from - 1` (0 stays 0)
-  and `to + 1` and drops rows outside the period, which is right either way; a row at
+  parts, oldest first. A `to` in the future is not cut, unlike personal's (#233):
+  corp-api documents no 400 for a `from` in the future, and the walk starts at `from`,
+  so only its last parts reach past now. Whether `{from}` and `{to}` are included is
+  not documented (the spec's example suggests `{to}` is), so the stream sends
+  `from - 1` (0 stays 0) and `to + 1` and drops rows outside the period, which is
+  right either way; a row at
   such a second shows the bank includes that bound, and from then on it is sent
   exactly (a full answer with such rows is asked again). It never sends `from == to`
   (go-monobank-sdk's B8: the bank answers 400): one second goes out with a
