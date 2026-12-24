@@ -1,0 +1,70 @@
+---
+title: "Покупка частинами in Laravel for Rust: orders and callbacks"
+description: "Sell in installments from a Laravel for Rust app: an order with the package's callback address, and a queued listener that asks the bank for the state and confirms the order."
+sidebar:
+  order: 4
+  label: "Покупка частинами"
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** a shop on [Laravel for Rust](https://laravel.com/rust/docs) offers Покупка
+частинами (monobank's installments), learns from the bank's callback that the buyer accepted,
+and confirms the order. The order's whole life, and the sandbox, are in
+[An installment order](/rust/en/guides/installment/order/); the package itself is in
+[monobank in Laravel for Rust](/rust/en/guides/laravel/monobank-laravel/).
+
+## What you need
+
+```toml
+[dependencies]
+monobank-laravel = { version = "0.5", features = ["installment"] }
+```
+
+```sh
+# Both come from the bank with the store's contract.
+MONOBANK_INSTALLMENT_STORE_ID=...
+MONOBANK_INSTALLMENT_SECRET=...
+# The bank posts callbacks to this origin, so it has to be https and reachable.
+APP_URL=https://shop.example
+```
+
+Set both or neither: one without the other stops the start. The callback route has no
+secret segment, because the bank signs each callback with the store's secret.
+
+## The app
+
+<Example example="monobank-laravel/installment_app#app" />
+
+## Make the order
+
+The order names the parts the buyer may choose and the address of the package's callback
+route, `/webhooks/monobank/installment`:
+
+<Example example="monobank-laravel/installment_app#request" />
+
+The handler dates the invoice in Kyiv, as the bank counts days, and builds the callback's
+address from `APP_URL`:
+
+<Example example="monobank-laravel/installment_app#order" />
+
+The buyer gets a push in the monobank app and picks the terms there. Store the order id the
+bank returns: the callback and `order_state` name the order by it.
+
+## Confirm it
+
+Each verified callback becomes an `InstallmentCallback` event. Its signature covers only the
+body, so a captured callback can be posted again. Take it as a hint, ask the bank for the
+order's state, and confirm only when the bank says the order waits for the store:
+
+<Example example="monobank-laravel/installment_app#listener" />
+
+- A listener gets a client with `laravel::resolve`, as a handler does with `Inject`.
+- Hand over the goods only when the confirmation comes back as `SUCCESS`.
+- The callback can come again: act on it once.
+
+The example's test checks the order's JSON:
+
+```sh
+cargo test -p monobank-laravel --example installment_app --features installment
+```

@@ -1,0 +1,69 @@
+---
+title: "Покупка частинами в Laravel for Rust: замовлення й колбеки"
+description: "Як продавати частинами із застосунку на Laravel for Rust: замовлення з адресою колбека пакета й слухач у черзі, що питає в банку стан і підтверджує замовлення."
+sidebar:
+  order: 4
+  label: "Покупка частинами"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** магазин на [Laravel for Rust](https://laravel.com/rust/docs) пропонує Покупку
+частинами, дізнається з колбека банку, що покупець погодився, і підтверджує замовлення. Увесь шлях
+замовлення й пісочниця описані в [Замовленні частинами](/rust/guides/installment/order/), сам пакет
+у [monobank у Laravel for Rust](/rust/guides/laravel/monobank-laravel/).
+
+## Що потрібно
+
+```toml
+[dependencies]
+monobank-laravel = { version = "0.5", features = ["installment"] }
+```
+
+```sh
+# Обидва дає банк разом із договором магазину.
+MONOBANK_INSTALLMENT_STORE_ID=...
+MONOBANK_INSTALLMENT_SECRET=...
+# Банк надсилає колбеки на це джерело, тож воно має бути https і досяжним.
+APP_URL=https://shop.example
+```
+
+Задайте обидві змінні або жодної: одна без другої зупиняє запуск. Маршрут колбека не має
+секретного сегмента, бо банк підписує кожен колбек секретом магазину.
+
+## Застосунок
+
+<Example example="monobank-laravel/installment_app#app" />
+
+## Замовлення
+
+Замовлення називає кількості частин, з яких покупець може вибрати, і адресу маршруту колбека
+пакета, `/webhooks/monobank/installment`:
+
+<Example example="monobank-laravel/installment_app#request" />
+
+Обробник ставить дату рахунку за київським часом, як дні рахує банк, і складає адресу колбека з
+`APP_URL`:
+
+<Example example="monobank-laravel/installment_app#order" />
+
+Покупець отримує пуш у застосунку monobank і вибирає умови там. Збережіть id замовлення, який
+повертає банк: колбек і `order_state` називають замовлення саме ним.
+
+## Підтвердження
+
+Кожен перевірений колбек стає подією `InstallmentCallback`. Його підпис покриває лише тіло, тож
+перехоплений колбек можна надіслати ще раз. Сприймайте його як підказку, спитайте в банку стан
+замовлення й підтверджуйте лише тоді, коли банк каже, що замовлення чекає на магазин:
+
+<Example example="monobank-laravel/installment_app#listener" />
+
+- Слухач отримує клієнт через `laravel::resolve`, як обробник через `Inject`.
+- Видавайте товар лише тоді, коли підтвердження повернулося як `SUCCESS`.
+- Колбек може прийти ще раз: реагуйте на нього один раз.
+
+Тест прикладу перевіряє JSON замовлення:
+
+```sh
+cargo test -p monobank-laravel --example installment_app --features installment
+```

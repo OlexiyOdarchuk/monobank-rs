@@ -55,6 +55,9 @@ sha2 = { workspace = true, optional = true }
 # which Laravel's test requests cannot.
 futures-util = { workspace = true }
 tower = { workspace = true }
+# The installment guide's example dates an order in Kyiv, as the bank counts days; the
+# facade's examples take it the same way, so it is already in the tree.
+jiff = { workspace = true, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 # The business webhook tests sign deliveries as the bank does.
 hmac = { workspace = true }
 sha2 = { workspace = true }
@@ -95,3 +98,27 @@ required-features = ["acquiring"]
 [[example]]
 name = "installment_by_hand"
 required-features = ["installment"]
+
+# The code of the per-API Laravel guides on the documentation site. CI compiles them and
+# runs their tests (the pure parts: invoices, matching).
+[[example]]
+name = "acquiring_app"
+required-features = ["acquiring"]
+test = true
+
+[[example]]
+name = "installment_app"
+required-features = ["installment"]
+test = true
+
+[[example]]
+name = "personal_app"
+required-features = ["personal"]
+
+[[example]]
+name = "providers_app"
+required-features = ["corporate", "openbanking"]
+
+[[example]]
+name = "own_services"
+required-features = ["personal"]

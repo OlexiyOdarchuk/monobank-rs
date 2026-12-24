@@ -1,0 +1,90 @@
+---
+title: "Card payments in Laravel for Rust with monobank acquiring"
+description: "Take a card payment in a Laravel for Rust app: an invoice from a checkout handler, the bank's payment page, and a queued listener that checks each webhook against the order."
+sidebar:
+  order: 3
+  label: "Card payments"
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** a shop on [Laravel for Rust](https://laravel.com/rust/docs) sends the buyer to
+monobank's payment page and marks the order paid when the bank's webhook says so. This page
+builds on [monobank in Laravel for Rust](/rust/en/guides/laravel/monobank-laravel/), which
+covers installing the package and what every route has in common.
+
+## What you need
+
+```toml
+[dependencies]
+monobank-laravel = { version = "0.5", features = ["acquiring"] }
+```
+
+```sh
+# The merchant token from the business cabinet; for tests, the test token goes into
+# MONOBANK_ACQUIRING_TEST_TOKEN instead (set one of the two).
+MONOBANK_ACQUIRING_TOKEN=...
+# The secret last segment of the webhook's address: 32 or more of A-Z a-z 0-9 - _
+MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET=...
+# The bank posts webhooks to this origin, so it has to be https and reachable.
+APP_URL=https://shop.example
+```
+
+With the test token the client is built in test mode, and the invoices take no money (see
+[The acquiring test token](/rust/en/guides/laravel/monobank-laravel/#the-acquiring-test-token)).
+
+## The app
+
+The provider, the webhook route outside the `web` group, and the shop's checkout route:
+
+<Example example="monobank-laravel/acquiring_app#app" />
+
+## Make the invoice
+
+The invoice carries the order's total, the order's id as its `reference`, and the whole
+address of the webhook route:
+
+<Example example="monobank-laravel/acquiring_app#invoice" />
+
+The checkout handler reads the path secret from the package's config section and puts
+`APP_URL` in front of the path with `laravel::url::to`. `acquiring_path` returns a `Secret`,
+so the path does not show up in `Debug`; expose it only to build the URL.
+
+<Example example="monobank-laravel/acquiring_app#checkout" />
+
+Store the invoice id with the order before the redirect: the webhook names the invoice by
+it, and the buyer may pay within seconds.
+
+## Mark the order paid
+
+Each verified webhook becomes an `AcquiringWebhook` event with the invoice as it is now. The
+signature proves that the bank sent it, not which order it is about, so compare the invoice
+with the order you stored:
+
+<Example example="monobank-laravel/acquiring_app#matches" />
+
+The listener is queued, so the bank gets its answer as soon as the job is on the queue:
+
+<Example example="monobank-laravel/acquiring_app#listener" />
+
+- The same webhook can come again: mark the order paid only once.
+- States of one invoice can arrive out of order: keep the one with the later
+  `modified_date`.
+- A queued job holds the invoice in the queue store and in `failed_jobs`: protect them as you
+  protect the database.
+
+The example's tests check the invoice's JSON and the matching:
+
+```sh
+cargo test -p monobank-laravel --example acquiring_app --features acquiring
+```
+
+## What comes next
+
+- Refunds, holds and saved cards are calls of the same `monobank::acquiring::Client`; a
+  handler takes it with `Inject<monobank::acquiring::Client>` as above.
+- [Testing acquiring](/rust/en/guides/acquiring/testing/) has the test cards and what the
+  test token cannot do.
+- [The bank's answers](/rust/en/guides/laravel/monobank-laravel/#what-the-bank-is-answered)
+  and [repeats](/rust/en/guides/laravel/monobank-laravel/#repeats-and-the-deduper) are the
+  same for every route.
