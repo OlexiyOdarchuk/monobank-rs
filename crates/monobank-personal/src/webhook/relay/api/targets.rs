@@ -599,7 +599,6 @@ impl KeyStore {
     }
 }
 
-/// Logs a change of the relay's own that could not be saved.
 /// Targets held while the change that removes them is saved: released when dropped,
 /// unless [`keep`](Self::keep) says the change committed (they are closed then).
 struct Held(Vec<Arc<Target>>);
@@ -626,6 +625,7 @@ impl Drop for Held {
     }
 }
 
+/// Logs a change of the relay's own that could not be saved.
 fn warn_unsaved(error: &TargetError) {
     let cause = match error {
         TargetError::Key(error) => std::error::Error::source(error).map(ToString::to_string),

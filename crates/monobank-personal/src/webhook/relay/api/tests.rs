@@ -1635,6 +1635,8 @@ struct SlowWriter {
     release: Mutex<bool>,
     released: std::sync::Condvar,
     fail: std::sync::atomic::AtomicBool,
+    /// While set, a write panics.
+    panic: std::sync::atomic::AtomicBool,
     writes: AtomicUsize,
     last: Mutex<Vec<u8>>,
 }
@@ -1647,6 +1649,7 @@ impl SlowWriter {
             release: Mutex::new(false),
             released: std::sync::Condvar::new(),
             fail: std::sync::atomic::AtomicBool::new(false),
+            panic: std::sync::atomic::AtomicBool::new(false),
             writes: AtomicUsize::new(0),
             last: Mutex::new(Vec::new()),
         })
@@ -1655,6 +1658,7 @@ impl SlowWriter {
     fn writer(self: &Arc<Self>) -> Writer {
         let this = Arc::clone(self);
         Arc::new(move |_: &Path, data: &[u8]| {
+            assert!(!this.panic.load(Ordering::SeqCst), "the writer panics");
             if this.free.load(Ordering::SeqCst) {
                 *this.last.lock().unwrap() = data.to_vec();
                 return Ok(());
@@ -5251,6 +5255,22 @@ async fn events_during_a_target_removal_whose_save_fails_are_delivered_after_it(
     );
     held.writer.open_once();
     assert_eq!(remove.await.unwrap(), 500);
+    assert_eq!(held.wait_for_posts(1).await, vec![one.into_bytes()]);
+    held.remove_dir();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_target_whose_removal_panics_while_saved_is_released() {
+    let held = held().await;
+    held.writer.panic.store(true, Ordering::SeqCst);
+    let path = format!("/relay/v1/targets/{}", held.target);
+    let removed = held
+        .relay
+        .serve(Method::DELETE, &path, &token(&held.key), b"", None)
+        .await;
+    assert_eq!(removed.status(), 500);
+    held.writer.panic.store(false, Ordering::SeqCst);
+    let one = bank_sends(&held.relay, "jar", "1").await;
     assert_eq!(held.wait_for_posts(1).await, vec![one.into_bytes()]);
     held.remove_dir();
 }
