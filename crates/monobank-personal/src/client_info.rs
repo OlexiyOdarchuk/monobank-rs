@@ -330,7 +330,8 @@ impl fmt::Debug for Account {
 ///
 /// Not the same as [`jar::Jar`](crate::jar::Jar), which is anyone's jar read without a
 /// token. Amounts are in minor units of [`currency_code`](Self::currency_code); the
-/// methods of the same names give them as [`Money`]. `Debug` masks the id.
+/// methods of the same names give them as [`Money`]. `Debug` masks the id and hides
+/// the title and the description (the owner's own text).
 /// `Serialize` writes the SDK's JSON form.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -376,8 +377,9 @@ impl fmt::Debug for Jar {
         f.debug_struct("Jar")
             .field("id", &self.id)
             .field("send_id", &self.send_id)
-            .field("title", &self.title)
-            .field("description", &self.description)
+            // The owner's own text, hidden as a statement row's description is.
+            .field("title", &crate::redact::Redacted)
+            .field("description", &crate::redact::Redacted)
             .field("currency_code", &self.currency_code)
             .field("balance", &self.balance)
             .field("goal", &self.goal)

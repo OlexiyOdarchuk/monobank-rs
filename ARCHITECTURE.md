@@ -1028,8 +1028,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   attached. `managedClients[].tin` is read as
   a string or a number (the spec's example is a number). `Debug` masks client,
   account, jar and send ids, IBANs (country + last 4), card masks (last 4), names
-  (first letter), the webhook URL's path, the TIN, and a statement row's description,
-  comment, receipt number and counterparty. `set_webhook` requires an `https` URL
+  (first letter), the webhook URL's path, the TIN, a statement row's description,
+  comment, receipt number and counterparty, and a jar's title and description (#265;
+  corporate's `ClientInfo` reuses this `Jar` and hides `is_adult` too). `set_webhook` requires an `https` URL
   (the base-URL rule with a query allowed: absolute, a host, no user info or fragment,
   plain `http` only to loopback), because every transaction travels to it, so it
   refuses an empty URL; `delete_webhook` sends the empty `webHookUrl` the spec
