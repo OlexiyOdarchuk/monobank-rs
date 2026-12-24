@@ -29,8 +29,8 @@ cargo test -p monobank --example security
   with `FromStr`, which never fails. So it can sit in your configuration struct as is.
 - `Debug` of every API's client does not show the token; the corporate API's key shows
   only its id.
-- A token a header cannot carry (an empty one, one with a line break) is not refused by
-  `Client::new`: each call returns `Error::InvalidRequest` and sends nothing.
+- An empty token, or one an HTTP header cannot carry (one with a line break, say), is not
+  refused by `Client::new`: each call returns `Error::InvalidRequest` and sends nothing.
 
 ## Personal data in `Debug`
 
@@ -74,7 +74,9 @@ blocking client (ureq) logs the request line with the path and query at trace le
   points. A 3xx comes back as `ApiError`. An answer from another URL than the request is
   refused too.
 - **Certificate and host name checks are always on**, even after
-  `configure_reqwest_0_13`. See [HTTP client and TLS](/rust/en/solutions/http-and-tls/).
+  `configure_reqwest_0_13`, unless you pass a whole TLS configuration
+  (`tls_backend_preconfigured`): the SDK uses that as is. See
+  [HTTP client and TLS](/rust/en/solutions/http-and-tls/).
 - A proxy that decrypts TLS sees the token and every request. Trust its CA
   (`root_certificate`) only if the proxy is yours.
 
@@ -96,8 +98,9 @@ blocking client (ureq) logs the request line with the path and query at trace le
   acquiring each invoice carries its own `webHookUrl`: give new invoices the new URL and
   keep the old path until the invoices that carry it are final.
 - Relay targets registered over HTTP must be `https` on port 443 or above 1024, with no
-  user info, and every address of the host must be globally reachable: the IPv4 ranges of
-  protocol `relay/1`; for IPv6, the rule Go uses (an allow-list).
+  user info, not the relay's ingress, and every address of the host must be globally
+  reachable: the IPv4 ranges of protocol `relay/1`; for IPv6, the rule Go uses (an
+  allow-list). `allow_private_targets` lifts the address rule for the account and the admin.
 
 ## What is left to you
 

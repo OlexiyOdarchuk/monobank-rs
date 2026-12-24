@@ -11,7 +11,7 @@ import Example from '~/components/Example.astro';
 Each API has its own `Client` with a builder, and every builder has the same HTTP
 settings. A client is cheap to clone; clones share the connection pool, the limiter and
 the retries. `Client::new` does no I/O and never fails: the SDK's HTTP client is built on
-the first request. The code is from
+the first request. Open Banking has only a builder, and its `build` can fail: it checks the client certificate. The code is from
 [`examples/http_client.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/http_client.rs);
 its tests make real connection failures on this machine and need no network:
 
@@ -46,7 +46,8 @@ library's error is its `source()`, for logs.
 <Example example="monobank/http_client#transport" />
 
 - `is_connect()`: no connection (the name did not resolve, the host refused, the TLS
-  handshake failed). The request was not sent, so the SDK may try again for any method.
+  handshake failed). The request was not sent, so the SDK may try again for any method,
+  but not after a connect timeout: then only a request that is safe to repeat is repeated.
 - `is_timeout()`: the time ran out, while connecting or later.
 - `is_body()`: the answer began and broke off. The bank has the request; the SDK does not
   repeat it.
@@ -83,7 +84,7 @@ reqwest 0.13's `ClientBuilder`, for pool sizes, HTTP/2 options or a client certi
   the program starts (`Error::Transport`). The SDK's clients cannot share a connection
   pool with your own reqwest client.
 - Without the feature no reqwest type is part of the API. A new reqwest gets a feature of
-  its own (`reqwest-0_14`), so upgrading reqwest does not break the SDK.
+  its own (`reqwest-0_14`, for example), so upgrading reqwest does not break the SDK.
 
 ## `k256-0_14`: secp256k1 keys
 

@@ -40,7 +40,7 @@ cargo test -p monobank --example webhook_dedup
 |---|---|---|
 | Personal | 5 s | After 60 and 600 s; after the third failure it turns the webhook off |
 | Corporate (providers) | 5 s | At most 3 tries: at once, after 60 and after 600 s; the webhook stays on |
-| Acquiring | Not documented | Up to 3 times, no timing given |
+| Acquiring | Not documented | Up to 3 more times after any answer but 200, no timing given |
 | corp-api (business) | 15 s, no redirects | After a timeout, a connection error, a 3xx, 408, 429, 5xx; never after another 4xx |
 | Installment | Not documented | The docs do not say |
 
@@ -122,10 +122,11 @@ and after the lease it would be processed twice.
 | The receiver answers | Because |
 |---|---|
 | 200 | The event was processed, or it is a redelivery, or the test POST without a body |
+| 400 | Signed, but not a webhook the SDK can read (acquiring, installment) |
 | 401 | The signature (or corp-api's token) is wrong |
 | 408 | A corp-api body did not arrive whole |
 | 413 | The body is over the limit |
-| 503 | No bank key, the event is in progress, the deduper's store failed |
+| 503 | No bank key, the event is in progress, the deduper's store failed, the receiver is shutting down; for corp-api also no access token to check with, a signed time too far from the server's clock, an unknown signature version |
 | 500 | The handler returned an error |
 
 ## Proxies and the address
