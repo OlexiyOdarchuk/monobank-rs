@@ -35,7 +35,7 @@ cargo add monobank --features acquiring   # the same and acquiring
 | `openbanking` (planned) | `monobank::openbanking` | Open Banking. Not ready yet. |
 | `rustls` (default), `native-tls` | | The TLS library of the HTTP client. |
 | `axum` | | A ready webhook router for axum. |
-| `actix-web` | | A ready webhook resource for actix-web 4. |
+| `actix-web` | | A ready webhook resource for actix-web 4 (needs Rust 1.89, as actix-web itself does). |
 
 What every API shares is at the root of the crate: `monobank::{Error, Result, Money,
 Currency, Mcc, Secret, RetryPolicy, IntervalLimiter, ...}`, and the whole money module as

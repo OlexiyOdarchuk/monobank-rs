@@ -67,8 +67,10 @@ uuid = { version = "1", default-features = false }
 tower = { version = "0.5", features = ["util"] }
 zeroize = "1"
 axum = { version = "0.8", default-features = false }
-# Ready webhook resources for actix-web 4 (feature `actix-web`). 4.9: `Payload::to_bytes_limited`.
-actix-web = { version = "4.9", default-features = false }
+# Ready webhook resources for actix-web 4 (feature `actix-web`). 4.24.2: the first that
+# requires an actix-http with every fix of RUSTSEC-2026-0446..0554 (3.23.2); it needs
+# Rust 1.89, so the feature does (ARCHITECTURE.md, "Dependencies").
+actix-web = { version = "4.24.2", default-features = false }
 
 # Tests only.
 wiremock = "0.6"

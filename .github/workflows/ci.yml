@@ -185,7 +185,8 @@ jobs:
   msrv:
     # The rust-version of Cargo.toml must stay true: build with exactly that Rust.
     # monobank-laravel is left out: it has its own rust-version, 1.99, the one laravel-rust
-    # 0.5 needs, and the stable jobs above build it.
+    # 0.5 needs, and the stable jobs above build it. So is the `actix-web` feature: every
+    # actix-web without RUSTSEC-2026-0446..0554 needs Rust 1.89 (ARCHITECTURE.md).
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -199,7 +200,13 @@ jobs:
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo check --workspace --exclude monobank-laravel --all-features --locked
+      - name: Check every feature but actix-web
+        run: |
+          features=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '
+            [.packages[] | select(.name != "monobank-laravel") | .name as $crate
+             | .features | keys[] | select(. != "actix-web") | "\($crate)/\(.)"]
+            | join(",")')
+          cargo check --workspace --exclude monobank-laravel --features "$features" --locked
 
   package:
     # Every crate must still package and build for crates.io as it will be published. This

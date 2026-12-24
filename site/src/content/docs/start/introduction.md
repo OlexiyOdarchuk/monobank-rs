@@ -34,7 +34,7 @@ cargo add monobank --features acquiring   # те саме й еквайринг
 | `openbanking` (заплановано) | `monobank::openbanking` | Open Banking. Ще не готовий. |
 | `rustls` (типово), `native-tls` | | TLS-бібліотека HTTP-клієнта. |
 | `axum` | | Готовий обробник вебхуків для axum. |
-| `actix-web` | | Готовий обробник вебхуків для actix-web 4. |
+| `actix-web` | | Готовий обробник вебхуків для actix-web 4 (потрібен Rust 1.89, як і самому actix-web). |
 
 Спільне для всіх API лежить у корені крейта: `monobank::{Error, Result, Money, Currency,
 Mcc, Secret, RetryPolicy, IntervalLimiter, ...}`, а весь модуль про гроші доступний як
