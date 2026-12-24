@@ -126,8 +126,10 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// it goes away (core's [`KeyCache`]): a stranger can neither make it call the bank
 /// often nor keep it from fetching.
 ///
-/// Only the bank's current key is accepted (no grace period for a retired one). When
-/// `X-Key-Id` names a key other than the one held, the receiver fetches the key again:
+/// Only the bank's current key is accepted (no grace period for a retired one). The key
+/// does change: monobank's support said on 2026-12-23 that the key has changed once so
+/// far, recently, and advised planning for it (the answer did not name the API). When `X-Key-Id` names a key other than the one
+/// held, the receiver fetches the key again:
 ///
 /// - if the key it was checked with was fetched by a fetch that started after the
 ///   delivery arrived, it is what the bank served then, and a signature it does not
@@ -563,7 +565,8 @@ impl Receiver {
     /// ([`Source::Bank`], as [`Client::set_webhook`](crate::Client::set_webhook) does)
     /// or at the relay's API base URL with the relay key ([`Source::Relay`]).
     /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Kliyentski-personalni-dani/paths/~1personal~1webhook/post).
-    /// Either one first sends a GET to `url`, which must answer 200. The bank's key
+    /// The spec describes a GET to `url` first, which must answer 200; monobank's
+    /// support said on 2026-12-23 that the bank sends none. The bank's key
     /// that checks the events comes from the bank whichever the source is.
     ///
     /// # Errors

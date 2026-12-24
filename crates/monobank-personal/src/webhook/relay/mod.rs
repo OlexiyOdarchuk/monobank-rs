@@ -126,7 +126,7 @@
 //!
 //! # Events relayed once
 //!
-//! - Forged events, duplicates, and the bank's validation GET are never relayed.
+//! - Forged events, duplicates, and a GET to the receiver are never relayed.
 //! - If your handler fails, the receiver releases the event so the bank's redelivery
 //!   runs it again; that redelivery is not relayed again. The relay keeps its own
 //!   record of events it queued, with the same key as the receiver's deduper prefixed
@@ -226,8 +226,8 @@
 //!
 //! A receiver whose [`Source`] is [`Source::Relay`] registers with the relay's API
 //! instead of with the bank ([`Receiver::register`](super::Receiver::register)): the
-//! same `POST /personal/webhook`, with its relay key in `X-Token`. The relay validates
-//! the URL with a GET, as the bank does.
+//! same `POST /personal/webhook`, with its relay key in `X-Token`. The relay checks the
+//! URL with a GET before it saves it.
 
 mod accounts;
 mod api;

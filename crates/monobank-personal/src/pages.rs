@@ -21,7 +21,8 @@ use tokio::time::Instant;
 
 use crate::statement::{StatementItem, StatementItemId};
 
-/// The longest window one call may ask for: 31 days and 1 hour (the spec).
+/// The longest window one call may ask for: 31 days and 1 hour (the spec), exactly, as
+/// monobank's support said on 2026-12-23, whatever daylight saving time does.
 pub(crate) const MAX_WINDOW_SECONDS: i64 = 2_682_000;
 
 /// Whether one statement call may ask for `[from, to]` (Unix seconds); `to = None` is
@@ -67,8 +68,9 @@ pub(crate) fn walk_end(from: i64, to: Option<i64>, now: i64) -> Result<i64> {
     Err(Error::InvalidRequest(InvalidRequest::new(message)))
 }
 
-/// The longest window the stream asks for: 31 days, an hour under the spec's maximum,
-/// which nobody has confirmed the bank accepts.
+/// The longest window the stream asks for: 31 days, an hour under the spec's maximum.
+/// The stream was written before monobank's support said on 2026-12-23 that the
+/// maximum is exact; the hour costs a few more calls on long periods, nothing else.
 const WINDOW_SECONDS: i64 = 31 * 24 * 60 * 60;
 
 /// How far after "now" the walk may start ([`walk_end`]).
