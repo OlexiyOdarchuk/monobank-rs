@@ -231,6 +231,10 @@ async fn create_consent_errors() {
         request().redirect_uri("https://example.com/\nX-Evil: 1"),
         // `TPP-Redirect-URI` is `format: uri`.
         request().redirect_uri("not a uri"),
+        // The URL parser would drop these, but the header would carry them.
+        request().redirect_uri("https://example.com/re\tdirect"),
+        request().redirect_uri(" https://example.com/redirect "),
+        request().redirect_uri("https://example.com/redirect\u{7f}"),
         // The spec's currency: three capital letters.
         CreateConsentRequest::new(
             psu(),

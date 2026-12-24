@@ -402,8 +402,14 @@ pub(crate) fn with_redirect(request: ApiRequest, uri: Option<&str>) -> Result<Ap
     match uri {
         Some(uri) => {
             require(uri, "the redirect URI is empty")?;
-            // The spec's `format: uri`: absolute, with a scheme.
-            if url::Url::parse(uri).is_err() {
+            // The spec's `format: uri`: absolute, with a scheme. The parser drops
+            // spaces around the URL and tabs and newlines inside it, but the text is
+            // sent as given, so those are refused first.
+            if uri
+                .bytes()
+                .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+                || url::Url::parse(uri).is_err()
+            {
                 return Err(InvalidRequest::new("the redirect URI is not an absolute URI").into());
             }
             request.try_header(TPP_REDIRECT_URI, uri)
