@@ -156,7 +156,6 @@ impl<T> Call<T> {
     /// let call = call.map_request(|request| request.header("x-cms", "WooCommerce"));
     /// assert_eq!(call.request().headers().get_str("x-cms"), Some("WooCommerce"));
     /// ```
-    #[must_use]
     pub fn map_request(mut self, f: impl FnOnce(ApiRequest) -> ApiRequest) -> Self {
         self.request = f(self.request);
         self
@@ -347,8 +346,13 @@ impl<T: DeserializeOwned + 'static> From<ApiRequest> for Call<T> {
 /// (`#[cfg(feature = "tokio")]`) go onto the generated `impl` block. Then each
 /// endpoint, written like a method:
 ///
-/// - its docs (`///` lines), then `#[doc(alias = "<wire path>")]`, which is required,
-///   then any other attributes, in this order;
+/// - its docs (`///` lines), then, if a client must check something before the
+///   arguments, `#[guard(method(args))]`, then `#[doc(alias = "<wire path>")]`, which is
+///   required, then any other attributes, in this order. The guard is a client method
+///   `fn method(&self, ..) -> Result<()>` that each client form calls first, so its
+///   error comes before any from the body (a client that refuses a call outright says
+///   so, not that an argument of the call is wrong); the pure form has no client and
+///   leaves it out;
 ///
 ///   ```compile_fail
 ///   # use monobank_core::{ApiRequest, Call, Result, endpoints};
@@ -464,6 +468,7 @@ macro_rules! endpoints {
         impl $($blocking:ident)::+ via $blocking_exec:ident;
         $(
             $(#[doc = $doc:literal])*
+            $(#[guard($check:ident($($check_arg:expr),* $(,)?))])?
             #[doc(alias = $alias:literal)]
             $(#[$meta:meta])*
             $vis:vis fn $name:ident(&self $(, $arg:ident : $ty:ty)* $(,)?) -> $ret:ty $body:block
@@ -476,6 +481,7 @@ macro_rules! endpoints {
             impl $client via $exec;
             $(
                 $(#[doc = $doc])*
+                $(#[guard($check($($check_arg),*))])?
                 #[doc(alias = $alias)]
                 $(#[$meta])*
                 $vis fn $name(&self $(, $arg: $ty)*) -> $ret $body
@@ -500,6 +506,7 @@ macro_rules! endpoints {
                 #[doc(alias = $alias)]
                 $(#[$meta])*
                 $vis fn $name(&self $(, $arg: $ty)*) -> $crate::Result<$ret> {
+                    $(self.$check($($check_arg),*)?;)?
                     self.$blocking_exec($calls::$name($($arg),*)?)
                 }
             )*
@@ -512,6 +519,7 @@ macro_rules! endpoints {
         impl $client:ident via $exec:ident;
         $(
             $(#[doc = $doc:literal])*
+            $(#[guard($check:ident($($check_arg:expr),* $(,)?))])?
             #[doc(alias = $alias:literal)]
             $(#[$meta:meta])*
             $vis:vis fn $name:ident(&self $(, $arg:ident : $ty:ty)* $(,)?) -> $ret:ty $body:block
@@ -552,6 +560,7 @@ macro_rules! endpoints {
                 #[doc(alias = $alias)]
                 $(#[$meta])*
                 $vis async fn $name(&self $(, $arg: $ty)*) -> $crate::Result<$ret> {
+                    $(self.$check($($check_arg),*)?;)?
                     self.$exec($calls::$name($($arg),*)?).await
                 }
             )*
