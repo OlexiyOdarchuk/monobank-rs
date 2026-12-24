@@ -270,6 +270,10 @@ async fn statement_refuses_bad_queries_before_sending() {
         StatementQuery::since(from).limit(501),
         StatementQuery::since(from).to(Timestamp::from_second(1_719_399_999).unwrap()),
         StatementQuery::since(Timestamp::from_second(-1).unwrap()),
+        // One second (`from == to`): go-monobank-sdk saw the bank refuse it with 400.
+        StatementQuery::since(from).to(from),
+        // A later `to` in the same second reaches the wire as the same number.
+        StatementQuery::since(from).to(Timestamp::new(1_719_400_000, 500_000_000).unwrap()),
     ] {
         let refused = client.statement(&iban(), &query_).await;
         assert!(
@@ -284,6 +288,16 @@ async fn statement_refuses_bad_queries_before_sending() {
             .is_err()
     );
     assert!(nothing_sent(&server).await);
+}
+
+#[tokio::test]
+async fn statement_sends_a_period_of_two_seconds() {
+    let (server, client) = setup().await;
+    let route = format!("/ext/v1/statement/{IBAN}/1719400000/1719400001");
+    mount(&server, "GET", &route, 200, "[]").await;
+    let from = Timestamp::from_second(1_719_400_000).unwrap();
+    let query_ = StatementQuery::since(from).to(Timestamp::from_second(1_719_400_001).unwrap());
+    assert!(client.statement(&iban(), &query_).await.unwrap().is_empty());
 }
 
 #[tokio::test]

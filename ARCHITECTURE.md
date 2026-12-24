@@ -1362,7 +1362,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   right either way; a row at
   such a second shows the bank includes that bound, and from then on it is sent
   exactly (a full answer with such rows is asked again). It never sends `from == to`
-  (go-monobank-sdk's B8: the bank answers 400): one second goes out with a
+  (go-monobank-sdk's B8: the bank answers 400; `statement` refuses it before sending,
+  #272): one second goes out with a
   neighbouring second whose rows are dropped; when a full answer holds only the
   neighbour and the bank's order is not known yet, the other neighbour is tried, and
   if that one fills the answer too the second is empty. A full answer within one
