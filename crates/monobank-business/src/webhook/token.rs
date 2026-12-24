@@ -22,7 +22,7 @@ use sha2::{Digest as _, Sha256};
 use subtle::{Choice, ConditionallySelectable as _, ConstantTimeEq as _};
 
 use crate::Secret;
-use crate::common::invalid;
+use monobank_core::InvalidRequest;
 
 /// The `expires_in` of every token, in seconds. The spec recommends 5 to 15 minutes.
 pub const TOKEN_EXPIRES_IN: u32 = 600;
@@ -88,6 +88,7 @@ struct Pair {
 /// The token endpoint of the payment webhooks: give its address to
 /// [`save_webhook`](crate::Client::save_webhook) as `token_url`, and its
 /// [`active_tokens`](Self::active_tokens) to the [`Receiver`](super::Receiver).
+/// [Official docs](https://corp-api.monobank.ua/docs/#tag/webhooks).
 ///
 /// ```
 /// use monobank_business::Secret;
@@ -224,22 +225,25 @@ impl TokenEndpointBuilder {
     /// # Errors
     ///
     /// [`Error::InvalidRequest`](crate::Error::InvalidRequest): a login or a token
-    /// secret is empty, or a token secret is shorter than 32 bytes. The error never
-    /// quotes a value.
+    /// secret is empty, or a token secret is shorter than 32 bytes. The error names the
+    /// pair by its place (0 is the one given to [`TokenEndpoint::builder`], then the
+    /// [`add_credentials`](Self::add_credentials) in order), as go-monobank-sdk's does,
+    /// and never quotes a value.
     pub fn build(self) -> crate::Result<TokenEndpoint> {
-        for credentials in &self.credentials {
-            if credentials.login.expose_secret().is_empty() {
-                return Err(invalid("a token endpoint login is empty"));
-            }
+        for (index, credentials) in self.credentials.iter().enumerate() {
             let secret = credentials.token_secret.expose_secret();
-            if secret.is_empty() {
-                return Err(invalid("a token endpoint token secret is empty"));
-            }
-            if secret.len() < MIN_SECRET_BYTES {
-                return Err(invalid(
-                    "a token endpoint token secret is shorter than 32 bytes",
-                ));
-            }
+            let problem = if credentials.login.expose_secret().is_empty() {
+                "login is empty"
+            } else if secret.is_empty() {
+                "token secret is empty"
+            } else if secret.len() < MIN_SECRET_BYTES {
+                "token secret is shorter than 32 bytes"
+            } else {
+                continue;
+            };
+            return Err(crate::Error::InvalidRequest(InvalidRequest::new(format!(
+                "token endpoint credentials {index}: the {problem}"
+            ))));
         }
         Ok(TokenEndpoint {
             inner: Arc::new(Inner {
@@ -495,6 +499,7 @@ fn error_body(text: &str) -> Vec<u8> {
 #[non_exhaustive]
 pub enum TokenError {
     /// The body is over the limit: 413.
+    #[non_exhaustive]
     TooLarge {
         /// The limit, in bytes.
         limit: usize,

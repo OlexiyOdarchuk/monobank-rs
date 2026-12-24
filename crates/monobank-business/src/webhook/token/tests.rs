@@ -244,6 +244,16 @@ fn requests_are_read_field_by_field() {
     ] {
         assert!(read_request(body).is_err());
     }
+    // Not byte for byte with go-monobank-sdk for such malformed keys: Go reads an
+    // unknown key with invalid UTF-8 or a lone surrogate as U+FFFD and ignores it, while
+    // serde_json refuses the body, so the answer here is 400. The bank never sends them
+    // (decided by recommendation while the owner was away, 2026-12-24).
+    for body in [
+        &br#"{"client_id":"a","client_secret":"b","\ud800":1}"#[..],
+        b"{\"client_id\":\"a\",\"client_secret\":\"b\",\"\xff\":1}",
+    ] {
+        assert!(read_request(body).is_err());
+    }
 }
 
 #[test]
@@ -277,6 +287,7 @@ fn build_refuses_bad_credentials() {
             Some(pair("PRIVATE", &format!("PRIVATE{}", "s".repeat(24)))),
         ),
     ] {
+        let index = usize::from(more.is_some());
         let mut builder = TokenEndpoint::builder(credentials);
         if let Some(more) = more {
             builder = builder.add_credentials(more);
@@ -284,6 +295,10 @@ fn build_refuses_bad_credentials() {
         let err = builder.build().unwrap_err();
         assert!(matches!(err, crate::Error::InvalidRequest(_)), "{err:?}");
         assert!(!format!("{err} {err:?}").contains("PRIVATE"), "{err:?}");
+        assert!(
+            err.to_string().contains(&format!("credentials {index}:")),
+            "{err}"
+        );
     }
     // The length is in bytes: 16 two-byte letters are enough.
     for secret in [good, "ї".repeat(16)] {
