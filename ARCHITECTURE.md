@@ -408,8 +408,31 @@ Banking's `X-Request-ID`, which go-monobank-sdk keeps per call) goes into the re
 own headers, not into the authorizer.
 
 Secrets live in `Secret` (`Debug` prints `***`, no `Display`). Types with personal data
-(client name, IBAN, card masks, INN) have a hand-written `Debug` that masks them, so
-`tracing::debug!(?info)` does not leak them.
+have a hand-written `Debug` that masks it, so `tracing::debug!(?info)` does not write it
+to a log; request types count too, since callers log what they send. One rule for every
+API crate (#339; the stricter of this SDK and go-monobank-sdk, decided by recommendation
+while the owner was away, 2026-12-24):
+
+- Hidden as `***` (`Some(***)` for an optional value): free text a person wrote
+  (comments, destinations, descriptions, purposes, titles and names of goods, key and
+  registry names), e-mails, phones, tax numbers, ЄДРПОУ codes, document numbers,
+  addresses, signatures. Images, logos and seals show only whether they are set (or
+  their size).
+- Masked: a person's or a company's name as its first letter (`Ш***`); an IBAN as its
+  country and last four (`UA***6001`); a card number or card mask as its last four
+  (`***1111`; some crates hide a bank's mask entirely).
+- A URL as its origin, `https://host:port/***`; a scheme with no origin (`myshop://`,
+  `mailto:`) as `scheme://***`; an empty one stays `""`, an unparsable one is `***`. The
+  bank's own links (payment pages, deeplinks) too: the id they carry is shown on its
+  own.
+- Visible: ids the bank or the SDK makes (invoice, order, payment ids, references),
+  amounts, currencies, statuses, timestamps, booleans, kinds, counts, the bank's own
+  texts (failure reasons, operator comments). A few ids that name one person's grant
+  (corporate's `RequestId` and `SignatureRequestId`) show only their last four.
+
+Each crate's `redact_tests` (in acquiring, `redact.rs`) formats every such type with
+`{:?}` and `{:#?}` over fake values and checks that none of them comes out. An id
+type's `Display` and `as_str` give the value: that is how a caller reads it.
 
 ### Errors
 
@@ -1483,8 +1506,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   Contact streams follow `hasMore`, or without it go on while pages are full, and
   yield each contact id once.
   `Debug` masks IBANs (country + last 4), tax numbers, documents, names (first
-  letter), card numbers, salary amounts, payment purposes, decline reasons and the
-  webhook URLs' paths and secrets. Payslip calls send `X-Token` though the spec lists
+  letter), card numbers (last 4), salary amounts, payment purposes, registry names,
+  decline reasons and the webhook URLs' paths and secrets. Payslip calls send `X-Token` though the spec lists
   none for them. Webhook URLs must be `https` (the bank calls them; no loopback
   exception). The separate `webhook::Receiver` checks the Bearer token against
   the unexpired access tokens supplied by the company's token endpoint, the
@@ -1620,9 +1643,12 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   handler; then it goes to the optional `on_rejected(|&WebhookError| ..)` hook of the
   builder, for metrics and alerts. A panic in the hook is caught and logged (no
   payload), so the answer stays and the hook runs once per failure.
-  `Debug` of requests and responses shows a URL as its origin (`UrlOrigin`), hides
-  `reference`, `destination`, `comment`, `extRef`, the goods' `header` and `footer` and
-  the values of `metadata`, and shows a receipt's PDF as its size.
+  `Debug` of requests and responses shows a URL as its origin (`UrlOrigin`; the
+  payment page and app links too), hides `reference`, `destination`, `comment`,
+  `extRef`, the goods' `name`, `header` and `footer` (an icon as set or not), the
+  values of `metadata`, a MonoPay key's name and the merchant's code (its name as the
+  first letter: a merchant can be a sole trader), shows a card number as its last four
+  and a receipt's PDF as its size.
   `poll_invoice(id, PollOptions)`: a deadline from the call (at most 30 days), reads
   through the client (limiter and retries count against it), a read still running at
   the deadline is dropped and the result is `PollOutcome::TimedOut(last)`, never an
