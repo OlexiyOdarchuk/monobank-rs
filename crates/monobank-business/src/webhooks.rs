@@ -1,7 +1,20 @@
 //! The company's payment webhook: where the bank sends payment events, and how it
 //! gets a token to send them.
 //!
-//! For incoming events see [`crate::webhook::Receiver`].
+//! For incoming events see [`webhook::Receiver`].
+//!
+#![cfg_attr(
+    feature = "tokio",
+    doc = "[`webhook::Receiver`]: crate::webhook::Receiver"
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`webhook::Receiver`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/webhook/struct.Receiver.html"
+    )
+)]
 
 use core::fmt;
 
@@ -21,7 +34,7 @@ use crate::redact::UrlOrigin;
 
 const WEBHOOKS: &str = "/ext/v1/webhooks";
 
-/// The company's webhook settings for [`Client::save_webhook`](crate::LinkClient::save_webhook) (`WebhookRequest`).
+/// The company's webhook settings for [`Client::save_webhook`] (`WebhookRequest`).
 ///
 /// Before it saves them the bank calls `token_url` with `login` and `token_secret`
 /// as `client_id` and `client_secret`, and wants a non-empty `access_token` back; it
@@ -43,6 +56,18 @@ const WEBHOOKS: &str = "/ext/v1/webhooks";
 /// );
 /// # let _ = settings;
 /// ```
+#[cfg_attr(
+    any(feature = "tokio", feature = "blocking"),
+    doc = "[`Client::save_webhook`]: crate::LinkClient::save_webhook"
+)]
+#[cfg_attr(
+    not(any(feature = "tokio", feature = "blocking")),
+    doc = concat!(
+        "[`Client::save_webhook`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/struct.Client.html#method.save_webhook"
+    )
+)]
 #[derive(Clone)]
 #[must_use]
 #[doc(alias = "WebhookRequest")]

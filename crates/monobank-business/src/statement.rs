@@ -268,12 +268,12 @@ endpoints! {
     /// `to` must be at least one second after `from` once both are cut to whole
     /// seconds, as they go on the wire. go-monobank-sdk saw the bank
     /// refuse `from == to` with 400 (not confirmed here), so the SDK refuses it before
-    /// sending, as go-monobank-sdk does. [`statement_stream`](crate::LinkClient::statement_stream)
+    /// sending, as go-monobank-sdk does. [`statement_stream`]
     /// never sends it either.
     ///
     /// One call returns at most `limit` operations (the bank's default is 10, the
     /// maximum 500) and says nothing of the ones it left out. For a whole period use
-    /// [`statement_stream`](crate::LinkClient::statement_stream). The spec states no longest
+    /// [`statement_stream`]. The spec states no longest
     /// period. Retried after a temporary failure (it only reads).
     ///
     /// # Errors
@@ -303,7 +303,20 @@ endpoints! {
     /// # Ok(())
     /// # }
     /// ```
+    ///
     #[doc(alias = "/ext/v1/statement/{account}/{from}/{to}")]
+    #[cfg_attr(
+        any(feature = "tokio", feature = "blocking"),
+        doc = "[`statement_stream`]: crate::LinkClient::statement_stream"
+    )]
+    #[cfg_attr(
+        not(any(feature = "tokio", feature = "blocking")),
+        doc = concat!(
+            "[`statement_stream`]: https://docs.rs/monobank-business/",
+            env!("CARGO_PKG_VERSION"),
+            "/monobank_business/struct.Client.html#method.statement_stream"
+        )
+    )]
     #[doc(alias = "get-statement")]
     pub fn statement(
         &self,

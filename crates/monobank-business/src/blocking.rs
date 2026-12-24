@@ -3,9 +3,9 @@
 //!
 //! Each method is the async client's method of the same name, without `.await`: the
 //! same checks before sending, the same request, retries, rate limiting and errors.
-//! Both clients run the pure calls of [`calls`](crate::calls), so they cannot drift
+//! Both clients run the pure calls of [`calls`], so they cannot drift
 //! apart. The streams of the async client are iterators here, run on the same machines
-//! ([`calls::StatementPager`](crate::calls::StatementPager) for the statement).
+//! ([`calls::StatementPager`] for the statement).
 //!
 //! Not for async code: a call holds its thread until the answer (and its retries) are
 //! in. From an async task, use the async client, or run this one in
@@ -108,7 +108,7 @@ impl Client {
         }
     }
 
-    /// Runs a call of [`calls`](crate::calls) through the transport.
+    /// Runs a call of [`calls`] through the transport.
     pub(crate) fn send<T>(&self, call: Call<T>) -> Result<T> {
         let inner = &*self.inner;
         inner.transport.execute_call(call, &inner.auth)

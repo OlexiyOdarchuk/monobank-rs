@@ -8,19 +8,19 @@
 //!
 //! # What is here
 //!
-//! Outgoing requests go through one [`Client`](crate::LinkClient) with the company's token (from the business
+//! Outgoing requests go through one [client](crate::LinkClient) with the company's token (from the business
 //! cabinet, <https://web.monobank.ua/?modal=tokens>).
 //!
 //! | Task | Calls |
 //! |---|---|
 //! | Accounts and balances | [`accounts`](crate::LinkClient::accounts), [`account`](crate::LinkClient::account), [`account_balances`](crate::LinkClient::account_balances) |
-//! | Statement | [`statement`](crate::LinkClient::statement), [`statement_stream`](crate::LinkClient::statement_stream), [`statement_payment`](crate::LinkClient::statement_payment) |
+//! | Statement | [`statement`](crate::LinkClient::statement), [`statement_stream`], [`statement_payment`](crate::LinkClient::statement_payment) |
 //! | Payments | [`prepare_payment`](crate::LinkClient::prepare_payment), [`payment_state`](crate::LinkClient::payment_state), [`payment_state_by_reference`](crate::LinkClient::payment_state_by_reference) |
-//! | Salary contacts | [`salary_contacts`](crate::LinkClient::salary_contacts), [`salary_contacts_stream`](crate::LinkClient::salary_contacts_stream), [`search_salary_contacts`](crate::LinkClient::search_salary_contacts), [`search_salary_contacts_stream`](crate::LinkClient::search_salary_contacts_stream), [`salary_contact`](crate::LinkClient::salary_contact), [`create_salary_contact`](crate::LinkClient::create_salary_contact), [`delete_salary_contact`](crate::LinkClient::delete_salary_contact), [`delete_salary_contacts`](crate::LinkClient::delete_salary_contacts) |
+//! | Salary contacts | [`salary_contacts`](crate::LinkClient::salary_contacts), [`salary_contacts_stream`], [`search_salary_contacts`](crate::LinkClient::search_salary_contacts), [`search_salary_contacts_stream`], [`salary_contact`](crate::LinkClient::salary_contact), [`create_salary_contact`](crate::LinkClient::create_salary_contact), [`delete_salary_contact`](crate::LinkClient::delete_salary_contact), [`delete_salary_contacts`](crate::LinkClient::delete_salary_contacts) |
 //! | Salary registry in one call | [`salary_registry_types`](crate::LinkClient::salary_registry_types), [`create_salary_registry`](crate::LinkClient::create_salary_registry), [`salary_registry_status`](crate::LinkClient::salary_registry_status) |
 //! | Salary registry in batches | [`submit_salary_registry_batch`](crate::LinkClient::submit_salary_registry_batch), [`finalize_salary_registry`](crate::LinkClient::finalize_salary_registry), [`search_salary_registry_recipients`](crate::LinkClient::search_salary_registry_recipients) |
 //! | Payslips | [`upload_payslips`](crate::LinkClient::upload_payslips), [`delete_payslips`](crate::LinkClient::delete_payslips), [`payslip_import_status`](crate::LinkClient::payslip_import_status), [`delete_payslip_import`](crate::LinkClient::delete_payslip_import), [`send_payslips`](crate::LinkClient::send_payslips), [`payslip_pdf`](crate::LinkClient::payslip_pdf) |
-//! | Payment webhook | [`save_webhook`](crate::LinkClient::save_webhook) |
+//! | Payment webhook | [`save_webhook`] |
 //! | Any of the calls above without I/O, for a front-end of your own | [`calls`]: [`calls::accounts`], [`calls::StatementPager`], ... |
 //!
 //! [`webhook::Receiver`] verifies payment events using the published protocol.
@@ -104,8 +104,69 @@
 //! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the
 //!   reqwest 0.13 client the SDK builds. Without it no reqwest type is part of this
 //!   crate's API.
+//!
 
 // docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
+#![cfg_attr(
+    any(feature = "tokio", feature = "blocking"),
+    doc = "[`statement_stream`]: crate::LinkClient::statement_stream"
+)]
+#![cfg_attr(
+    not(any(feature = "tokio", feature = "blocking")),
+    doc = concat!(
+        "[`statement_stream`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/struct.Client.html#method.statement_stream"
+    )
+)]
+#![cfg_attr(
+    any(feature = "tokio", feature = "blocking"),
+    doc = "[`salary_contacts_stream`]: crate::LinkClient::salary_contacts_stream"
+)]
+#![cfg_attr(
+    not(any(feature = "tokio", feature = "blocking")),
+    doc = concat!(
+        "[`salary_contacts_stream`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/struct.Client.html#method.salary_contacts_stream"
+    )
+)]
+#![cfg_attr(
+    any(feature = "tokio", feature = "blocking"),
+    doc = "[`search_salary_contacts_stream`]: crate::LinkClient::search_salary_contacts_stream"
+)]
+#![cfg_attr(
+    not(any(feature = "tokio", feature = "blocking")),
+    doc = concat!(
+        "[`search_salary_contacts_stream`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/struct.Client.html#method.search_salary_contacts_stream"
+    )
+)]
+#![cfg_attr(
+    any(feature = "tokio", feature = "blocking"),
+    doc = "[`save_webhook`]: crate::LinkClient::save_webhook"
+)]
+#![cfg_attr(
+    not(any(feature = "tokio", feature = "blocking")),
+    doc = concat!(
+        "[`save_webhook`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/struct.Client.html#method.save_webhook"
+    )
+)]
+#![cfg_attr(
+    feature = "tokio",
+    doc = "[`webhook::Receiver`]: crate::webhook::Receiver"
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`webhook::Receiver`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/webhook/struct.Receiver.html"
+    )
+)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(not(feature = "std"), no_std)]
 

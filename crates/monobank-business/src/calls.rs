@@ -18,8 +18,20 @@
 //! ```
 //!
 //! The statement walk is [`StatementPager`]: it gives the calls of a period one by one
-//! and reads their answers, as [`Client::statement_stream`](crate::LinkClient::statement_stream)
-//! does.
+//! and reads their answers, as [`Client::statement_stream`] does.
+//!
+#![cfg_attr(
+    any(feature = "tokio", feature = "blocking"),
+    doc = "[`Client::statement_stream`]: crate::LinkClient::statement_stream"
+)]
+#![cfg_attr(
+    not(any(feature = "tokio", feature = "blocking")),
+    doc = concat!(
+        "[`Client::statement_stream`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/struct.Client.html#method.statement_stream"
+    )
+)]
 
 pub use monobank_core::Call;
 

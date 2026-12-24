@@ -869,7 +869,7 @@ endpoints! {
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/get-salary-contacts).
     ///
     /// Retried after a temporary failure (it only reads). For every contact use
-    /// [`salary_contacts_stream`](crate::LinkClient::salary_contacts_stream).
+    /// [`salary_contacts_stream`].
     ///
     /// # Errors
     ///
@@ -880,7 +880,20 @@ endpoints! {
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///
     #[doc(alias = "/ext/v1/salary-contacts")]
+    #[cfg_attr(
+        any(feature = "tokio", feature = "blocking"),
+        doc = "[`salary_contacts_stream`]: crate::LinkClient::salary_contacts_stream"
+    )]
+    #[cfg_attr(
+        not(any(feature = "tokio", feature = "blocking")),
+        doc = concat!(
+            "[`salary_contacts_stream`]: https://docs.rs/monobank-business/",
+            env!("CARGO_PKG_VERSION"),
+            "/monobank_business/struct.Client.html#method.salary_contacts_stream"
+        )
+    )]
     #[doc(alias = "get-salary-contacts")]
     pub fn salary_contacts(&self, page: Page) -> SalaryContactPage {
         page.check()?;

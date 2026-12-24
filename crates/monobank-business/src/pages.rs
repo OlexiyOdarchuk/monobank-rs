@@ -178,7 +178,7 @@ where
 /// answer are new. Both ends of the period are included, in whole seconds; the walk
 /// ends at `to`, or `now` for `to = None`, but at most an hour after `now`.
 ///
-/// [`Client::statement_stream`](crate::LinkClient::statement_stream) runs this machine and
+/// [`Client::statement_stream`] runs this machine and
 /// documents the walk (parts of 31 days, the bank's order read from its answers, a full
 /// answer of 500 asked again from the second where it was cut). A front-end of your
 /// own (a blocking client, a device) runs it the same way:
@@ -216,6 +216,18 @@ where
 /// # Ok(())
 /// # }
 /// ```
+#[cfg_attr(
+    any(feature = "tokio", feature = "blocking"),
+    doc = "[`Client::statement_stream`]: crate::LinkClient::statement_stream"
+)]
+#[cfg_attr(
+    not(any(feature = "tokio", feature = "blocking")),
+    doc = concat!(
+        "[`Client::statement_stream`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/struct.Client.html#method.statement_stream"
+    )
+)]
 #[derive(Debug)]
 pub struct StatementPager {
     account: Iban,
