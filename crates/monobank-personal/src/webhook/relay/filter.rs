@@ -408,7 +408,8 @@ impl Filter {
     ///
     /// let unknown = Filter::from_json(br#"{"unknown_key": "credit"}"#).unwrap_err();
     /// assert_eq!(unknown.code(), "BAD_FILTER");
-    /// // The name cut to 64 characters, then escaped as a JSON string.
+    /// // The name cut to 64 characters, then escaped as a JSON string, with invisible and
+    /// // direction marks written as `\uXXXX` too.
     /// assert_eq!(unknown.to_string(), r#"unknown field "unknown_key""#);
     /// # Ok::<(), monobank_personal::webhook::relay::FilterError>(())
     /// ```
@@ -751,29 +752,29 @@ impl FilterError {
 }
 
 /// The text of an unknown field, the same in filter and body errors and in
-/// go-monobank-sdk (#421, #498): `unknown field "<name>"`, the name cut to 64 characters,
+/// go-monobank-sdk (#421, #498, #500): `unknown field "<name>"`, the name cut to 64 characters,
 /// then escaped as a JSON string, so a quote, a backtick or a control character cannot
-/// make the text ambiguous. The name is the sender's own text: kept short.
+/// make the text ambiguous. The characters the bank's error text hides
+/// ([`monobank_core::is_hidden_char`]: controls, line and paragraph separators, invisible
+/// and direction marks, interlinear annotations) are written as `\uXXXX` with lowercase
+/// hex, a surrogate pair beyond the BMP, so none of them can change how the text reads
+/// and the name stays valid JSON. The name is the sender's own text: kept short.
 pub(crate) fn unknown_field_text(name: &str) -> String {
     use std::fmt::Write as _;
 
     let cut: String = name.chars().take(64).collect();
     // A `String` always serializes; the fallback is never used.
-    let quoted = serde_json::to_string(&cut).unwrap_or_else(|_| "\"\"".to_owned());
-    // serde_json escapes C0 controls only. U+2028 and U+2029, DEL and the C1 controls
-    // are escaped here as well, in the form `\u007f` to `\u009f`, as go-monobank-sdk
-    // does since its #498, so a log viewer or terminal that acts on them shows one plain
-    // line. All are valid JSON
-    // either way, so the text still reads back as the name.
-    let mut text = String::with_capacity(quoted.len() + 14);
+    let json = serde_json::to_string(&cut).unwrap_or_else(|_| "\"\"".to_owned());
+    // serde_json escapes only what JSON requires (below U+0020, `"`, `\`); the rest of
+    // the set is left raw, and its escapes hold no character of the set themselves.
+    let mut text = String::with_capacity("unknown field ".len() + json.len());
     text.push_str("unknown field ");
-    for c in quoted.chars() {
-        if c == '\u{7f}'
-            || ('\u{80}'..='\u{9f}').contains(&c)
-            || matches!(c, '\u{2028}' | '\u{2029}')
-        {
-            // Writing to a `String` cannot fail.
-            let _ = write!(text, "\\u{:04x}", u32::from(c));
+    for c in json.chars() {
+        if monobank_core::is_hidden_char(c) {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                // Writing to a `String` cannot fail.
+                let _ = write!(text, "\\u{unit:04x}");
+            }
         } else {
             text.push(c);
         }
