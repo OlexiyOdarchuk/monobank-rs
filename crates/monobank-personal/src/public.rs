@@ -11,6 +11,7 @@ use crate::server_key::ServerKey;
 pub use with_tokio::{PublicClient, PublicClientBuilder};
 
 /// Where the personal API lives (`servers` of the spec).
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 pub(crate) const API_BASE_URL: &str = "https://api.monobank.ua";
 
 monobank_core::endpoints! {
@@ -183,7 +184,7 @@ mod with_tokio {
         }
 
         /// Runs a call of this client: the front-end of [`calls`](crate::calls).
-        async fn send<T>(&self, call: Call<T>) -> Result<T> {
+        pub(crate) async fn send<T>(&self, call: Call<T>) -> Result<T> {
             self.transport.execute_call(call, &NoAuth).await
         }
     }

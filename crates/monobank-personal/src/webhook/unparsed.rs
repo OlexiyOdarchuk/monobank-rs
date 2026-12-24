@@ -15,13 +15,17 @@
 use alloc::borrow::Cow;
 use alloc::collections::BTreeSet;
 use core::cell::RefCell;
-use core::fmt::{self, Write as _};
+use core::fmt;
+#[cfg(feature = "tokio")]
+use core::fmt::Write as _;
 #[cfg(feature = "tokio")]
 use std::collections::HashSet;
+#[cfg(feature = "std")]
+use std::sync::OnceLock;
 #[cfg(feature = "tokio")]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "tokio")]
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
 use serde::de::value::BorrowedStrDeserializer;
@@ -39,14 +43,17 @@ use super::event::{STATEMENT_ITEM, hex};
 use super::text::body_text;
 use crate::prelude::*;
 
+#[cfg(feature = "tokio")]
 /// The note that ends a shape cut to fit the link: a member in an object, an element
 /// in an array, so the shape stays JSON.
 const CUT: &str = "cut to fit the link";
 
+#[cfg(feature = "tokio")]
 /// Room the shape writer keeps free for a member (a known key and a type name), the
 /// note and the brackets it still has to close.
 const SHAPE_ROOM: usize = 128;
 
+#[cfg(feature = "tokio")]
 /// How many bodies [`UnparsedEvent::first_ignored`] remembers, so a stream of new
 /// bodies cannot grow memory without end.
 const MAX_IGNORED: usize = 1024;
@@ -296,7 +303,7 @@ fn known_key(key: &str) -> bool {
 /// [`Probe`], so a field added to a model is known without a list to keep up.
 #[cfg(feature = "std")]
 fn known_keys() -> &'static BTreeSet<&'static str> {
-    static KEYS: std::sync::OnceLock<BTreeSet<&'static str>> = std::sync::OnceLock::new();
+    static KEYS: OnceLock<BTreeSet<&'static str>> = OnceLock::new();
     KEYS.get_or_init(probe_keys)
 }
 
@@ -444,6 +451,7 @@ impl<'de> MapAccess<'de> for ProbeMap<'_> {
     }
 }
 
+#[cfg(feature = "tokio")]
 /// The body with every value replaced by its JSON type, as JSON of at most `limit`
 /// bytes (ASCII only). A longer one is cut: its innermost open object or array gets a
 /// last member `"...":"cut to fit the link"` or element `"cut to fit the link"`, and
@@ -459,11 +467,13 @@ fn shape_of(root: &Node<'_>, limit: usize) -> String {
     shape.out
 }
 
+#[cfg(feature = "tokio")]
 /// The event types whose name the shape shows, as go-monobank-sdk does: any other
 /// `type` value is `"?"`, as an id of letters only (an account id such as
 /// `kKGVoZuHWzqVoZuH`) looks like a name.
 const KNOWN_TYPES: [&str; 1] = [STATEMENT_ITEM];
 
+#[cfg(feature = "tokio")]
 struct Shape {
     out: String,
     limit: usize,
@@ -472,6 +482,7 @@ struct Shape {
     cut: bool,
 }
 
+#[cfg(feature = "tokio")]
 impl Shape {
     /// Whether another member or element fits with room for the note and the brackets;
     /// once one did not, none does.
@@ -590,6 +601,7 @@ impl<'a> Node<'a> {
     }
 
     /// The JSON kind, as the shape writes it.
+    #[cfg(feature = "tokio")]
     fn kind(&self) -> &'static str {
         match self {
             Self::Null => "null",

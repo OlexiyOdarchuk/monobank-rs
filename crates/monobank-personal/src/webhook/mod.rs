@@ -375,6 +375,5 @@ pub use monobank_core::webhook::InvalidBody;
 #[cfg(feature = "tokio")]
 pub use monobank_core::webhook::{
     Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL,
-    Deduper, Delivery, KeyUnavailable, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending,
-    WebhookError,
+    Deduper, Delivery, KeyUnavailable, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending, WebhookError,
 };

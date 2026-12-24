@@ -48,9 +48,9 @@ Spec drift found on 2026-12-16 against the Go SDK's last check (2026-11-16):
 Planned for 1.0.0 (maintainer, 2026-12-17): a blocking client (ureq 3, feature
 `blocking`) and a device front-end for ESP32 with embassy (`monobank-embassy`), both on
 a public layer of calls that build requests and parse answers without I/O. Built so far:
-the calls layer (#162), core's blocking transport (#163), personal's calls (part of
-#164) and acquiring's calls and blocking client (#165); the other API crates' blocking
-clients and the device front-end are not built yet. Design:
+the calls layer (#162), core's blocking transport (#163), personal's calls, blocking
+clients and `no_std` build (#164) and acquiring's calls and blocking client (#165); the
+other API crates' blocking clients and the device front-end are not built yet. Design:
 `plans/embedded-and-blocking.md`.
 
 ### Out of scope (each has an issue for votes and pull requests)
@@ -150,7 +150,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests, and the personal one where a test runs on tokio's paused clock (real sockets would let that clock jump); in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM; the business token endpoint writes its tokens in base64url. |
-| `url` | (core: with `tokio` or `blocking`; acquiring: with `std`, as `url` does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter, so a `no_std` build shows a URL's origin in `Debug` only when it is already in the parser's form, else its scheme or `***`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
+| `url` | (core: with `tokio` or `blocking`; acquiring: with `std`, as `url` does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter, so a `no_std` build shows a URL's origin in `Debug` only when it is already in the parser's form, else its scheme or `***`; personal: with `std`, to check webhook and callback URLs and for `Debug` of them, which without `std` are checked as text and show as `***`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` 0.5 (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
@@ -1129,9 +1129,30 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `row` and `end_answer` for one row at a time, so a device never holds an answer);
   `statement_stream` and corporate's are a small async loop around it that paces and
   fetches, and the property test checks that the machine, fed either way, gives the
-  stream's rows and calls. Its seen ids are a `BTreeSet`. Not done yet (later pull
-  requests of #164): the `std`/`tokio`/`blocking` features and the `no_std` build, and
-  the blocking forms after #163.
+  stream's rows and calls. Its seen ids are a `BTreeSet`. Features (#164): `std`
+  (default), `tokio` (default: the async clients, `statement_stream`, the webhook
+  receiver and the relay), `blocking` (`blocking::{Client, PublicClient, JarClient}` on
+  core's ureq transport, each endpoint's blocking form written by `endpoints!`, and
+  `statement`/`statement_iter` by hand). Without `std` the crate builds `no_std` +
+  `alloc` (checked on `riscv32imc-unknown-none-elf`, Rust 1.89): the models, the calls
+  with `StatementPager`, `webhook::verify`, `webhook::parse` and `UnparsedEvent` (its
+  `reason`; `report()` and the "seen" flag need the receiver, so `tokio`). The async
+  stream and the blocking `statement_iter` share one step machine around the walk
+  (`RowLoop` in `pages.rs`: "give this row", "send this call", "stop"), so they differ
+  only in how they wait and fetch; the property test runs both and compares rows and
+  calls. Without `std` three things change. `set_webhook` and a payment's
+  `callbackUrl` are checked as text, not by the `url` crate, which needs atomic
+  read-modify-write that riscv32imc lacks: the text check accepts only what the parsed
+  check accepts (a property test against the parser) and refuses more (an upper-case or
+  non-ASCII host, `http://127.1`, a backslash); with `std` the check is the parser's, as
+  before. `Debug` of a webhook URL is `***` instead of its origin. The field names
+  `UnparsedEvent::reason` keeps are probed again for each key instead of once
+  (`OnceLock` needs `std`). `f64::round` (rates) is written out for `core`, tested
+  against `f64::round` on every float. `monobank_personal::__private` keeps
+  `check_window` and, with `tokio`, `statement_rows` for corporate; with `blocking` it
+  adds `statement_rows_blocking` for corporate's blocking client. `tests/blocking.rs`
+  runs every method through both kinds of client against one mock and compares the
+  requests and the results.
   Personal API (`Client`, X-Token): the statement call's limiter key is the account
   id. The spec allows one statement call per 60 s; monobank's support said on
   2026-12-23 that it counts per token. A live check on 2026-12-24 (a token with 4

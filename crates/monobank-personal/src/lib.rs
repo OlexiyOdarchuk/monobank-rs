@@ -21,6 +21,7 @@
 //! | Receiving the events (a POST per transaction) | [`webhook::Receiver`] | [`handle`](webhook::Receiver::handle), `into_router` (feature `axum`), `into_actix_resource` (feature `actix-web`) |
 //! | Passing the events on to other programs, each with a filter | [`webhook::Receiver`] | [`relay_to`](webhook::ReceiverBuilder::relay_to), [`webhook::relay`] |
 //! | Any of the calls above without I/O, for a front-end of your own | [`calls`] | [`calls::client_info`], [`calls::StatementPager`], ... |
+//! | The same calls on the calling thread, without tokio (feature `blocking`) | `blocking::Client`, `blocking::PublicClient`, `blocking::JarClient` | the async client's method names, and `statement_iter` |
 //!
 //! [`PublicClient`] and [`jar::JarClient`] need no token or account at monobank.
 //! Use a personal token from <https://api.monobank.ua/> only for your own accounts.
@@ -138,6 +139,20 @@
 //!
 //! # Features
 //!
+//! - `std` (default): the standard library. Without it the crate is `no_std` + `alloc`,
+//!   for devices: the models, [`calls`] (each call as a request and the step that reads
+//!   its answer, sent by a front-end of your own, with [`calls::StatementPager`] for a
+//!   statement over any period) and webhook [`verify`](webhook::verify) and
+//!   [`parse`](webhook::parse). There the webhook and callback URLs are checked as text,
+//!   more strictly (a lower-case ASCII host; see `set_webhook`).
+//! - `tokio` (default): the async clients on tokio and reqwest (`Client`,
+//!   `PublicClient`, `jar::JarClient`), `Client::statement_stream`, the webhook
+//!   `Receiver` and the relay.
+//! - `blocking`: the blocking clients on ureq (`blocking::Client`,
+//!   `blocking::PublicClient`, `blocking::JarClient`): the same calls, made on the
+//!   calling thread, with the same checks, retries and limits, and
+//!   `blocking::Client::statement_iter` for a statement over any period. No tokio and
+//!   no reqwest: `default-features = false, features = ["blocking", "rustls"]`.
 //! - `rustls` (default): TLS through rustls.
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
 //!   drop rustls.
@@ -187,10 +202,10 @@ mod statement;
 mod url_check;
 pub mod webhook;
 
-#[cfg(feature = "tokio")]
-pub use client::{Client, ClientBuilder};
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 pub use client::DEFAULT_STATEMENT_PACING;
+#[cfg(feature = "tokio")]
+pub use client::{Client, ClientBuilder};
 pub use client_info::{
     Account, AccountId, AccountType, CashbackType, ClientId, ClientInfo, Iban, Jar, JarId,
     ManagedClient, MaskedPan, SendId, Tin,

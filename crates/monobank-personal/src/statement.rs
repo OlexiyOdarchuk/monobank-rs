@@ -8,8 +8,8 @@ use monobank_types::{Currency, Mcc, Money};
 use serde::{Deserialize, Serialize};
 
 use crate::client_info::Iban;
-use crate::redact::Redacted;
 use crate::prelude::*;
+use crate::redact::Redacted;
 
 monobank_core::id_type! {
     /// The id of a statement row (`id`), unique per transaction.

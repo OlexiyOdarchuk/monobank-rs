@@ -10,8 +10,8 @@ use sha2::{Digest as _, Sha256};
 
 use super::unparsed::UnparsedEvent;
 use crate::client_info::AccountId;
-use crate::statement::StatementItem;
 use crate::prelude::*;
+use crate::statement::StatementItem;
 
 /// The value of `type` for a transaction.
 pub(super) const STATEMENT_ITEM: &str = "StatementItem";

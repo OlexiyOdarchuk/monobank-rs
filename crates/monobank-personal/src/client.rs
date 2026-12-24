@@ -1,5 +1,6 @@
 //! The client of the personal API with a token: client info, webhook, statements, payments.
 
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 use core::time::Duration;
 
 use monobank_core::{ApiRequest, Call, Error, InvalidRequest, Result, RetryClass, Secret};
@@ -9,7 +10,6 @@ use serde::Serialize;
 use crate::blocking;
 use crate::client_info::ClientInfo;
 use crate::payment::{CreatedPayment, PaymentId, PaymentRequest, PaymentStatus};
-use crate::prelude::*;
 use crate::url_check::check_webhook_url;
 #[cfg(feature = "tokio")]
 pub use with_tokio::{Client, ClientBuilder};
@@ -573,7 +573,7 @@ mod with_tokio {
         }
 
         /// Runs a call of this client: the front-end of [`calls`](crate::calls).
-        async fn send<T>(&self, call: Call<T>) -> Result<T> {
+        pub(crate) async fn send<T>(&self, call: Call<T>) -> Result<T> {
             self.transport.execute_call(call, &self.auth).await
         }
 

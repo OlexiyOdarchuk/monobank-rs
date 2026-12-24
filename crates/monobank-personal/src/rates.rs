@@ -1,10 +1,10 @@
 //! The bank's exchange rates (`GET /bank/currency`) and conversion between currencies.
 
+use crate::prelude::*;
 use jiff::Timestamp;
 use monobank_core::serde_helpers;
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
-use crate::prelude::*;
 
 /// One row of the bank's rate table: what one unit of currency A costs in currency B.
 ///
@@ -199,7 +199,7 @@ impl<'a> IntoIterator for &'a Rates {
 
 impl IntoIterator for Rates {
     type Item = Rate;
-    type IntoIter = alloc::vec::IntoIter<Rate>;
+    type IntoIter = vec::IntoIter<Rate>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.into_iter()
@@ -250,10 +250,52 @@ const RATE_SCALE: i128 = 100_000_000;
 fn usable(rate: Option<f64>) -> Option<i128> {
     // Far above any exchange rate, and far below the range of i128.
     const MAX_SCALED: f64 = 1e30;
-    let scaled = (rate? * 1e8).round();
+    let scaled = round(rate? * 1e8);
     (1.0..=MAX_SCALED)
         .contains(&scaled)
         .then_some(scaled as i128)
+}
+
+/// `f64::round`, which `core` lacks: halves away from zero.
+#[cfg(feature = "std")]
+fn round(x: f64) -> f64 {
+    x.round()
+}
+
+/// `f64::round` without `std`, for the values [`usable`] keeps (from 1 to 1e30) and the
+/// ones it refuses (below 1, NaN). At 2^52 and above every `f64` is a whole number.
+#[cfg(any(not(feature = "std"), test))]
+#[allow(
+    clippy::float_arithmetic,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "below 2^52 the value fits an i64, and the whole part of it is exact in f64"
+)]
+fn round_without_std(x: f64) -> f64 {
+    const WHOLE: f64 = 4_503_599_627_370_496.0; // 2^52
+    if x.is_nan() || x >= WHOLE || x <= -WHOLE {
+        return x;
+    }
+    let whole = x as i64 as f64;
+    let rest = x - whole;
+    let rounded = if rest >= 0.5 {
+        whole + 1.0
+    } else if rest <= -0.5 {
+        whole - 1.0
+    } else {
+        whole
+    };
+    // `-0.4` rounds to `-0.0`, as `f64::round` gives it.
+    if rounded == 0.0 && x.is_sign_negative() {
+        -0.0
+    } else {
+        rounded
+    }
+}
+
+#[cfg(not(feature = "std"))]
+fn round(x: f64) -> f64 {
+    round_without_std(x)
 }
 
 /// `minor` of `from` through the legs, shifted to the decimals of `to`, rounded once,
@@ -308,6 +350,40 @@ fn gcd(mut a: u128, mut b: u128) -> u128 {
 
 #[cfg(test)]
 mod tests {
+
+    /// The rounding of builds without `std` is `f64::round`: halves away from zero, and
+    /// exact at the edges of `usable`.
+    #[test]
+    fn rounding_without_std_is_f64_round() {
+        for x in [
+            0.0,
+            0.49999999999999994,
+            0.5,
+            1.5,
+            2.5,
+            -0.5,
+            -1.5,
+            28_249_999.999_999_996,
+            1e30,
+            4_503_599_627_370_495.5,
+            4_503_599_627_370_497.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+        ] {
+            assert_eq!(round_without_std(x).to_bits(), x.round().to_bits(), "{x}");
+        }
+        assert!(round_without_std(f64::NAN).is_nan());
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn rounding_without_std_matches_any_float(x in proptest::num::f64::ANY) {
+            let (ours, std) = (round_without_std(x), x.round());
+            proptest::prop_assert!(ours.to_bits() == std.to_bits() || (ours.is_nan() && std.is_nan()), "{x}");
+        }
+    }
     use super::*;
 
     const UAH: Currency = Currency::UAH;

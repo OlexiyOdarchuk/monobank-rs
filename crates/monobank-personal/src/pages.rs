@@ -74,7 +74,7 @@ pub fn statement_rows<F, Fut>(
 ) -> impl futures_util::Stream<Item = Result<StatementItem>>
 where
     F: FnMut(i64, i64) -> Fut,
-    Fut: core::future::Future<Output = Result<Vec<StatementItem>>>,
+    Fut: Future<Output = Result<Vec<StatementItem>>>,
 {
     statement_rows_with_clock(from, to, pacing, || Timestamp::now().as_second(), fetch)
 }
@@ -90,7 +90,7 @@ fn statement_rows_with_clock<F, Fut>(
 ) -> impl futures_util::Stream<Item = Result<StatementItem>>
 where
     F: FnMut(i64, i64) -> Fut,
-    Fut: core::future::Future<Output = Result<Vec<StatementItem>>>,
+    Fut: Future<Output = Result<Vec<StatementItem>>>,
 {
     let rows = RowLoop::new(from, to, clock);
     let last_call: Option<tokio::time::Instant> = None;
@@ -202,6 +202,10 @@ where
 
 /// What a statement loop does next: give out a row, make a call, or stop.
 #[cfg(any(feature = "tokio", feature = "blocking"))]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one step at a time, matched at once; a Box per row would only add allocations"
+)]
 enum Step {
     Row(StatementItem),
     /// Send the call for `[from, to]` and give its answer to [`RowLoop::answer`].
@@ -223,7 +227,7 @@ struct RowLoop {
     /// `None` until the first step reads the clock.
     walk: Option<Walk>,
     /// Rows of the last answer not given out yet, newest first.
-    rows: alloc::vec::IntoIter<StatementItem>,
+    rows: vec::IntoIter<StatementItem>,
     done: bool,
 }
 
@@ -575,6 +579,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use futures_util::StreamExt;
+
+    use tokio::time::Instant;
 
     use super::*;
 
@@ -1281,6 +1287,34 @@ mod tests {
             (yielded, error, calls)
         }
 
+        /// [`run`] through the blocking iterator.
+        fn run_blocking(
+            rows: &[StatementItem],
+            from: i64,
+            to: i64,
+            oldest_first: bool,
+            shuffle_seed: Option<u64>,
+        ) -> (Vec<StatementItem>, Option<Error>, Vec<(i64, i64)>) {
+            let mut calls = Vec::new();
+            let mut yielded = Vec::new();
+            let mut error = None;
+            let fetch = |f: i64, t: i64| {
+                assert!(f < t, "from >= to: {f}..{t}");
+                assert!(t - f <= WINDOW_SECONDS, "window longer than 31 days");
+                calls.push((f, t));
+                assert!(calls.len() < 10_000, "runaway");
+                Ok(answer(rows, f, t, oldest_first, shuffle_seed))
+            };
+            for item in statement_rows_blocking(from, Some(to), Duration::ZERO, fetch) {
+                assert!(error.is_none(), "an item after the error");
+                match item {
+                    Ok(row) => yielded.push(row),
+                    Err(e) => error = Some(e),
+                }
+            }
+            (yielded, error, calls)
+        }
+
         /// The bank's answer to `f..=t`: newest first, ties by id, cut to a page (the bank
         /// keeps the newest), then reversed or shuffled as the case says.
         fn answer(
@@ -1384,6 +1418,13 @@ mod tests {
                 Some(other) => Err(other.to_string()),
             };
             prop_assert_eq!(overflow_at(&whole_error), overflow_at(&error));
+            // The blocking iterator, the same step machine on the calling thread: the same
+            // rows in the same order, the same calls, the same end.
+            let (blocking, blocking_error, blocking_calls) =
+                run_blocking(rows, from, to, oldest_first, shuffle_seed);
+            prop_assert_eq!(ids_of(&blocking), ids_of(&got));
+            prop_assert_eq!(&blocking_calls, &calls);
+            prop_assert_eq!(overflow_at(&blocking_error), overflow_at(&error));
             let (single, single_error, single_calls) =
                 run_machine(rows, from, to, oldest_first, shuffle_seed, true);
             let mut single_ids = ids_of(&single);

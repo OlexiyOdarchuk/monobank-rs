@@ -11,6 +11,7 @@
 
 use monobank_core::{Error, InvalidRequest, Result};
 
+#[cfg(any(not(feature = "std"), test))]
 use crate::prelude::*;
 
 /// Refuses a URL that is not an absolute `https` URL with a host, has a user name or
@@ -176,7 +177,11 @@ impl core::fmt::Display for Host<'_> {
         let (mut best, mut run) = ((0, 0), (0, 0));
         for (at, group) in ip.iter().enumerate() {
             if *group == 0 {
-                run = if run.1 == 0 { (at, 1) } else { (run.0, run.1 + 1) };
+                run = if run.1 == 0 {
+                    (at, 1)
+                } else {
+                    (run.0, run.1 + 1)
+                };
                 if run.1 > best.1 {
                     best = run;
                 }
@@ -224,7 +229,11 @@ fn split_port(authority: &str) -> Option<(&str, Option<u16>)> {
     }
     // Leading zeros are allowed by the parser (`:0443` is 443).
     let port = port.trim_start_matches('0');
-    let port = if port.is_empty() { 0 } else { port.parse().ok()? };
+    let port = if port.is_empty() {
+        0
+    } else {
+        port.parse().ok()?
+    };
     Some((host, Some(port)))
 }
 

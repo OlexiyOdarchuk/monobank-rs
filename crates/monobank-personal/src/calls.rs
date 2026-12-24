@@ -35,8 +35,8 @@ use monobank_core::{ApiRequest, Result};
 
 use crate::client_info::AccountId;
 use crate::pages::{ROUTE, check_window};
-use crate::statement::StatementItem;
 use crate::prelude::*;
+use crate::statement::StatementItem;
 
 /// The transactions of an account or jar from `from` to `to`, at most 31 days and 1
 /// hour (2 682 000 s), as one call returns them; the pure form of

@@ -575,7 +575,7 @@ mod with_tokio {
 
         /// Runs a call of this client: [`by_short_id`](Self::by_short_id)'s on
         /// `send.monobank.ua`, the others on `api.monobank.ua`.
-        async fn send<T>(&self, call: Call<T>) -> Result<T> {
+        pub(crate) async fn send<T>(&self, call: Call<T>) -> Result<T> {
             let transport = if call.request().route() == SHORT_ID_ROUTE {
                 &self.send
             } else {

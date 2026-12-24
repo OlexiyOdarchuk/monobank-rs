@@ -6,8 +6,8 @@ use monobank_core::{InvalidRequest, Result};
 use monobank_types::{Currency, Money};
 
 use crate::jar::{SEND_BASE_URL, ShortJarId, is_share_id};
-use crate::redact::Redacted;
 use crate::prelude::*;
+use crate::redact::Redacted;
 
 /// The comment field of the page takes 160 characters, counted in UTF-16 units
 /// (`maxlength="160"` in the page's HTML on 2026-12-17). A script that fills the field

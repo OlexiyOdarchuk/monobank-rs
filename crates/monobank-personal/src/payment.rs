@@ -6,8 +6,8 @@ use core::fmt;
 
 use serde::Deserialize;
 
-use crate::{Currency, Iban, MaskedPan, Money, Secret, Timestamp};
 use crate::prelude::*;
+use crate::{Currency, Iban, MaskedPan, Money, Secret, Timestamp};
 
 monobank_core::id_type! {
     /// The bank's `paymentId`, used for status and cancellation. Not personal data,

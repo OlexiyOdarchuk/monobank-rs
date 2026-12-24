@@ -63,7 +63,12 @@ waits 60 s between its own calls.
 
 The jar endpoints are not in the bank's published specs and can change without notice.
 
-Features: `rustls` (default) or `native-tls` for TLS.
+Features: `rustls` (default) or `native-tls` for TLS. `tokio` (default) gives the async clients
+and the webhook receiver; `blocking` gives the blocking clients on ureq (`blocking::Client`,
+`blocking::PublicClient`, `blocking::JarClient`) without tokio and reqwest:
+`default-features = false, features = ["blocking", "rustls"]`. Without `std` (on by default)
+the crate builds `no_std` + `alloc` for devices: the models, the pure `calls`, and webhook
+signature checks and parsing.
 
 Licence: MIT OR Apache-2.0.
 

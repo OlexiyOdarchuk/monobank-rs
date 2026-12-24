@@ -5,8 +5,8 @@ use core::fmt;
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::redact::{Ends, Initial, UrlOrigin};
 use crate::prelude::*;
+use crate::redact::{Ends, Initial, UrlOrigin};
 
 monobank_core::id_type! {
     #[no_debug]
