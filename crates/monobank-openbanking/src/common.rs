@@ -486,12 +486,12 @@ where
 pub const CURRENCY_MISMATCH: &str = "CURRENCY_MISMATCH";
 
 /// All the messages of an Open Banking error answer (`apiClientMessages`; the Berlin
-/// Group's `tppMessages` too), in order. [`ApiError::code`] and
-/// [`ApiError::description`] already hold the first one's code and text.
+/// Group's `tppMessages` when `apiClientMessages` has no message), in order.
 ///
 /// Each message is read on its own: an entry that is not an object is skipped, and a
 /// field of an unexpected type is left empty while the rest of its message stays (see
-/// [`ClientMessage`]). Empty if the body is not such an answer (an HTML page of a proxy,
+/// [`ClientMessage`]). [`ApiError::code`] and [`ApiError::description`] hold the code
+/// and text of the first message of this list. Empty if the body is not such an answer (an HTML page of a proxy,
 /// say), or was longer than the 4 KiB an [`ApiError`] keeps.
 ///
 /// ```no_run
@@ -914,6 +914,50 @@ mod tests {
             client_messages(&api_error_with(r#"{"apiClientMessages":{"code":"X"}}"#)).is_empty()
         );
         assert!(client_messages(&api_error_with(r#"[{"code":"X"}]"#)).is_empty());
+    }
+
+    /// `ApiError::code`/`description` (core) and `client_messages()[0]` name the same
+    /// message: the first entry that is an object, of `apiClientMessages`, else of
+    /// `tppMessages`.
+    #[test]
+    fn the_error_and_the_messages_start_with_the_same_message() {
+        for (body, code, text) in [
+            (
+                r#"{"apiClientMessages":[1,{"category":"ERROR","code":"X","text":"t"}]}"#,
+                "X",
+                "t",
+            ),
+            (
+                r#"{"apiClientMessages":[1,{"code":"X","text":"t"}],"tppMessages":[{"code":"Y","text":"u"}]}"#,
+                "X",
+                "t",
+            ),
+            (
+                r#"{"apiClientMessages":[1,"a",null],"tppMessages":[false,{"code":"Y","text":"u"}]}"#,
+                "Y",
+                "u",
+            ),
+            (
+                r#"{"apiClientMessages":[],"tppMessages":[{"code":7,"text":"u"}]}"#,
+                "7",
+                "u",
+            ),
+        ] {
+            let error = api_error_with(body);
+            let messages = client_messages(&error);
+            assert_eq!(error.code(), Some(code), "{body}");
+            assert_eq!(error.description(), Some(text), "{body}");
+            assert_eq!(
+                messages.first().map(|m| m.code.as_str()),
+                Some(code),
+                "{body}"
+            );
+            assert_eq!(
+                messages.first().and_then(|m| m.text.as_deref()),
+                Some(text),
+                "{body}"
+            );
+        }
     }
 
     #[test]
