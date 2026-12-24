@@ -372,11 +372,12 @@ async fn webhooks_leaves_the_token_route_off_without_credentials() {
     assert!(notes[0].starts_with("INFO:"), "{notes:?}");
 }
 
-/// Neither the credentials nor a token reach the log, whatever the request.
+/// Neither the credentials nor a token reach the log, whatever the request. The capture
+/// is global, the only one in this binary: the handlers may run on other threads.
 #[laravel::test]
 async fn no_credential_or_token_reaches_the_log() {
     let capture = Capture::default();
-    let _guard = tracing::subscriber::set_default(capture.clone());
+    tracing::subscriber::set_global_default(capture.clone()).unwrap();
 
     let runs = Arc::default();
     let app = configured(&runs).create();
@@ -391,7 +392,13 @@ async fn no_credential_or_token_reaches_the_log() {
     deliver(&app, &token).await.assert_status(200);
 
     let lines = capture.lines.lock().unwrap().clone();
-    assert!(!lines.is_empty());
+    // The refusals were logged, so an empty capture cannot pass.
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("business token request was refused")),
+        "{lines:?}"
+    );
     for secret in [
         LOGIN,
         TOKEN_SECRET,
