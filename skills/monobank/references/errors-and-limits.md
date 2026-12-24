@@ -53,6 +53,63 @@ fn next_step(error: &Error) -> Next {
 }
 ```
 
+## The bank's error codes
+
+`ApiError::code()` is the bank's code: acquiring's `errCode` (constants in
+`monobank::acquiring::error_code`, such as `WRONG_CANCEL_AMOUNT`, `CANCEL_NOT_AVAILABLE`,
+`TOO_MANY_REQUESTS` = `TMR`), corp-api's `errorCode` (`monobank::business::error_code`,
+such as `REGISTRY_NOT_PROCESSED`, `WEBHOOK_TOKEN_UNREACHABLE`), the first
+`apiClientMessages` code of Open Banking (all of them: `client_messages(&api)`; the one
+named code is `CURRENCY_MISMATCH`). The personal and corporate APIs and installment send
+text only: branch on the status, the helpers above, and for corporate on
+`AccessDenied::of(&error)` (401/404 of client calls) and `KeyRefused::of(&error)` (403).
+Installment's `trace_id()` is for the bank's support. The code lists are open: keep a
+wildcard arm. Branch on status and code in a plain function you can test:
+
+<!-- example: monobank/errors#acquiring_codes -->
+```rust
+use monobank::acquiring::error_code as acquiring_code;
+
+/// What a shop does after a refund (`cancel_invoice`) failed.
+#[derive(Debug, PartialEq, Eq)]
+enum RefundNext {
+    /// No answer: the refund may have reached the bank. Read the invoice before repeating.
+    ReadInvoiceFirst,
+    /// A wrong amount, or the payment is refunded already: compare with the invoice.
+    CheckAmount,
+    /// The bank does not refund this payment.
+    NotRefundable,
+    /// Too many requests: wait, then try again.
+    Wait,
+    /// The merchant token is wrong.
+    FixToken,
+    /// Anything else: show the bank's description to a person.
+    Report,
+}
+
+/// The decision from the status and the bank's `errCode`, the parts worth branching on.
+fn refund_next(status: u16, code: Option<&str>) -> RefundNext {
+    match code {
+        Some(acquiring_code::WRONG_CANCEL_AMOUNT) => RefundNext::CheckAmount,
+        Some(acquiring_code::CANCEL_NOT_AVAILABLE) => RefundNext::NotRefundable,
+        Some(acquiring_code::TOO_MANY_REQUESTS) => RefundNext::Wait,
+        Some(acquiring_code::FORBIDDEN) => RefundNext::FixToken,
+        // The list of codes is open: the status alone still says enough here.
+        _ if status == 429 => RefundNext::Wait,
+        _ if status == 403 => RefundNext::FixToken,
+        _ => RefundNext::Report,
+    }
+}
+
+fn after_refund(error: &Error) -> RefundNext {
+    match error {
+        Error::Api(api) => refund_next(api.status().as_u16(), api.code()),
+        Error::Transport(_) => RefundNext::ReadInvoiceFirst,
+        _ => RefundNext::Report,
+    }
+}
+```
+
 ## What the SDK retries
 
 Only a request that cannot do the work twice (`GET`/`HEAD`, a call with an `IdempotencyKey`, or a
@@ -87,6 +144,11 @@ let client = PublicClient::builder()
 | `statement` | one call per 60 s, per token | spec; per token: monobank's support (2026-12-23); not enforced in a live check on 2026-12-24 |
 | Jars | not published; 429 `TMR` seen once (2026-12-16); `send.monobank.ua` is tighter | observed |
 | Too many calls from one IP | blocked for about a day (`is_edge_block`) | observed |
+| Acquiring | not published, 429 `TMR`; T2P payment status: one call in 5 s per payment (limiter key: the payment id) | acquiring docs |
+| corp-api | per company; 429 with `X-Rate-Limit-Retry-After-Seconds`, honoured like `Retry-After` | corp-api docs |
+| Corporate | none documented, only 429 for too many calls from one IP; statement limiter key: the account id | spec v261113 |
+| Installment | not published; 429 among the answers | installment docs |
+| Open Banking | a consent's `frequencyPerDay`; account calls give the consent id as limiter key | spec 2026.11.10 |
 
 An unlisted limit is unknown, not absent.
 

@@ -1,4 +1,5 @@
-//! Run with `cargo run -p monobank --features personal,acquiring,installment --example offline`.
+//! Run with
+//! `cargo run -p monobank --features personal,acquiring,installment,business,corporate --example offline`.
 
 // region: imports
 use http::Method;
@@ -17,7 +18,9 @@ type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 async fn main() -> Result {
     personal_event().await?;
     split_payment().await?;
-    callback().await
+    callback().await?;
+    corporate_event().await?;
+    business_offline().await
 }
 
 // region: personal
@@ -121,6 +124,76 @@ async fn callback() -> Result {
             Ok::<_, Infallible>(())
         })
         .await?;
+    Ok(())
+}
+// endregion
+
+// region: corporate
+#[cfg_attr(test, tokio::test)]
+async fn corporate_event() -> Result {
+    use monobank::corporate::webhook::{Delivery, HeaderMap, Receiver};
+
+    let bank = MockMonobank::start().await;
+    // The company's webhook is signed as the personal one, with the key of /bank/sync.
+    let signer = PersonalWebhookSigner::new()?;
+    bank.mount_server_key(&signer).await;
+    let public = monobank::corporate::PublicClient::builder()
+        .base_url(bank.base_url())
+        .build()?;
+    let receiver = Receiver::builder().key_client(public).build()?;
+
+    // The bank's test POST when the webhook is set has no body: answered 200 at once.
+    let test = receiver.receive(&HeaderMap::new(), b"").await?;
+    assert!(matches!(test, Delivery::Duplicate));
+
+    let now = monobank::corporate::Timestamp::now().as_second();
+    let row = fixtures::statement_item("tea", now, -3000);
+    let post = signer.sign(fixtures::statement_event("client-account", &row).to_string())?;
+    receiver
+        .handle(&post.headers, &post.body, |event| async move {
+            assert_eq!(event.event_type(), "StatementItem");
+            Ok::<_, Infallible>(())
+        })
+        .await?;
+    Ok(())
+}
+// endregion
+
+// region: business
+#[cfg_attr(test, tokio::test)]
+async fn business_offline() -> Result {
+    use monobank::business::webhook::{HeaderMap, Receiver, TokenCredentials, TokenEndpoint};
+    use monobank::business::{Client, Secret};
+
+    let bank = MockMonobank::start().await;
+    bank.mount_json(
+        Method::GET,
+        "/ext/v1/accounts",
+        &json!([{"iban": "UA000000000000000000000000001", "currency": 980, "balance": 42.0}]),
+    )
+    .await;
+    let client = Client::builder("fake").base_url(bank.base_url()).build()?;
+    assert_eq!(client.accounts().await?.len(), 1);
+
+    // The token endpoint answers the bank's login with a token, no server needed.
+    let tokens = TokenEndpoint::new(TokenCredentials::new(
+        "shop-webhooks",
+        Secret::new("synthetic token secret, 32 bytes or more"),
+    ))?;
+    let login = json!({
+        "client_id": "shop-webhooks",
+        "client_secret": "synthetic token secret, 32 bytes or more",
+    });
+    tokens.issue(&HeaderMap::new(), login.to_string().as_bytes())?;
+
+    // The receiver takes the endpoint's live tokens; an unsigned delivery is refused.
+    let receiver = Receiver::new(Secret::new("synthetic signing secret"), move || {
+        tokens.active_tokens()
+    })?;
+    match receiver.receive(&HeaderMap::new(), b"{}").await {
+        Err(error) => assert_eq!(error.status().as_u16(), 401),
+        Ok(_) => return Err("an unsigned delivery must be refused".into()),
+    }
     Ok(())
 }
 // endregion

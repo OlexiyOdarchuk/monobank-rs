@@ -159,8 +159,8 @@ impl Client {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: a blank
     ///   QR id, store order id or callback URL, a store order id that is not a UUID
     ///   (`format: uuid`: 8-4-4-4-12 hexadecimal digits, not the nil UUID), no
-    ///   products, or a product with an empty name, count 0 or a price that is not a
-    ///   positive number of hryvnias.
+    ///   products, or a product with an empty name, count 0, count over `i32::MAX` or a
+    ///   price that is not a positive number of hryvnias.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the cart may exist.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the cart exists
