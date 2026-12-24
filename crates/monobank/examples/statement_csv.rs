@@ -329,7 +329,8 @@ mod tests {
         pub(super) type Calls = Arc<Mutex<Vec<(String, String, String)>>>;
 
         /// The tests' time: they give it to the export, and the mock's rows are an hour
-        /// before it (inside any period asked for). No test reads the clock (#343).
+        /// before it (inside any period asked for), so the results do not depend on the clock
+        /// (#343).
         pub(super) const NOW: &str = "2023-11-14T22:13:20Z";
 
         pub(super) struct Bank {
@@ -463,8 +464,7 @@ mod tests {
         assert_eq!(calls.lock().unwrap().len(), 3);
     }
 
-    /// The period asked for ends at the "now" the export was given, also at the very
-    /// end of a second: a clock read on the way would be another one (#343).
+    /// The period is in whole seconds, truncated: the end is never past `now` (#343).
     #[tokio::test]
     async fn the_period_ends_at_the_time_given_even_at_the_edge_of_a_second() {
         let bank::Bank { client, calls, .. } = bank::start().await;

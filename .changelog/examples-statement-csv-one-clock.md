@@ -1,1 +1,1 @@
-- Examples: `statement_csv` exports the period that ends at the time it is given, and its tests no longer read the clock, so they do not fail across a second boundary.
+- Examples: `statement_csv`'s tests no longer depend on the clock, and the start and end of the exported period come from one reading of it.
