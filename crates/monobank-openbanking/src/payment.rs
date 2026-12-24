@@ -8,8 +8,12 @@
 //! 2. [`Client::start_payment_authorisation`]: people and sole proprietors (ФОП)
 //!    confirm by redirect (send them to `_links.scaRedirect`), legal entities in their
 //!    own app ([`ScaApproach::Decoupled`], no link).
-//! 3. Poll [`Client::payment_authorisation_status`] or [`Client::payment_status`]:
-//!    [`TransactionStatus::AcceptedCreditSettlementCompleted`] is the money credited;
+//! 3. Poll [`Client::payment_authorisation_status`] or [`Client::payment_status`]
+//!    until [`TransactionStatus::is_final`]:
+//!    [`TransactionStatus::AcceptedSettlementCompleted`] is the money debited from the
+//!    payer (for a payee at another bank possibly the last status reported),
+//!    [`TransactionStatus::AcceptedCreditSettlementCompleted`] the money credited to the
+//!    payee ([`TransactionStatus::is_debited`] holds for both);
 //!    [`TransactionStatus::Rejected`] and [`TransactionStatus::Cancelled`] are final
 //!    failures.
 //! 4. [`Client::cancel_payment`] while it can still be cancelled.
@@ -66,15 +70,22 @@ impl PaymentProduct {
 
 monobank_core::string_enum! {
     /// Where a payment is (`transactionStatus`, ISO 20022).
+    ///
+    /// The spec lists five values. [`is_final`](Self::is_final) says when to stop
+    /// polling, and [`is_debited`](Self::is_debited) says whether the money has left the
+    /// payer's account.
     #[doc(alias = "transactionStatus")]
     pub enum TransactionStatus {
         /// Received for processing (`RCVD`).
         Received = "RCVD",
         /// Refused; no money moved (`RJCT`).
         Rejected = "RJCT",
-        /// Debited from the payer's account (`ACSC`).
+        /// Debited from the payer's account (`ACSC`; the spec: "кошти списано з рахунку
+        /// платника"). For a payee at another bank this may be the last status the
+        /// payer's bank reports: see [`is_final`](TransactionStatus::is_final).
         AcceptedSettlementCompleted = "ACSC",
-        /// Credited to the payee's account: done (`ACCC`).
+        /// Credited to the payee's account (`ACCC`; the spec: "кошти зараховано на
+        /// рахунок отримувача").
         AcceptedCreditSettlementCompleted = "ACCC",
         /// Cancelled (`CANC`).
         Cancelled = "CANC",
@@ -82,13 +93,39 @@ monobank_core::string_enum! {
 }
 
 impl TransactionStatus {
-    /// Whether the payment will not change any more: credited (`ACCC`), rejected or
-    /// cancelled. A status this version does not know is not final, so polling goes on.
+    /// Whether a poll of the payment ends here: debited (`ACSC`), credited (`ACCC`),
+    /// rejected (`RJCT`) or cancelled (`CANC`). A status this version does not know is
+    /// not final, so polling goes on.
+    ///
+    /// `ACSC` counts as final although the bank may still move the payment on to
+    /// `ACCC`. In ISO 20022 and the Berlin Group's PSD2 standard (1.3.14), `ACSC` is the
+    /// payer's bank reporting that settlement on the payer's account is complete. It
+    /// knows about a credit at another bank only if that bank tells it, so it may never
+    /// report `ACCC` for such a payee, and a loop that waited for `ACCC` would not end.
+    /// Once the money is settled, the payment is no longer rejected or cancelled: a
+    /// refund would be a new transaction. A caller that needs proof of the credit
+    /// polls on past `ACSC` for
+    /// [`AcceptedCreditSettlementCompleted`](Self::AcceptedCreditSettlementCompleted),
+    /// with its own time limit, and accepts that it may never come.
     #[must_use]
     pub fn is_final(&self) -> bool {
         matches!(
             self,
-            Self::AcceptedCreditSettlementCompleted | Self::Rejected | Self::Cancelled
+            Self::AcceptedSettlementCompleted
+                | Self::AcceptedCreditSettlementCompleted
+                | Self::Rejected
+                | Self::Cancelled
+        )
+    }
+
+    /// Whether the money has left the payer's account: `ACSC` or `ACCC`. This is the
+    /// success test that holds whether or not the bank goes on to report `ACCC`. A
+    /// status this version does not know is not taken as debited.
+    #[must_use]
+    pub fn is_debited(&self) -> bool {
+        matches!(
+            self,
+            Self::AcceptedSettlementCompleted | Self::AcceptedCreditSettlementCompleted
         )
     }
 }
@@ -768,10 +805,24 @@ mod tests {
 
     #[test]
     fn statuses_say_when_to_stop_polling() {
-        assert!(TransactionStatus::AcceptedCreditSettlementCompleted.is_final());
-        assert!(TransactionStatus::Rejected.is_final());
-        assert!(!TransactionStatus::AcceptedSettlementCompleted.is_final());
-        assert!(!TransactionStatus::from("PDNG").is_final());
+        use TransactionStatus as S;
+        // (status, is_final, is_debited)
+        for (status, last, debited) in [
+            (S::Received, false, false),
+            (S::Rejected, true, false),
+            (S::AcceptedSettlementCompleted, true, true),
+            (S::AcceptedCreditSettlementCompleted, true, true),
+            (S::Cancelled, true, false),
+            (S::from("RCVD"), false, false),
+            (S::from("ACSC"), true, true),
+            // Not in the spec: unknown, so a poll goes on and nothing is taken as paid.
+            (S::from("ACSP"), false, false),
+            (S::from("PDNG"), false, false),
+            (S::from("acsc"), false, false),
+        ] {
+            assert_eq!(status.is_final(), last, "{status}");
+            assert_eq!(status.is_debited(), debited, "{status}");
+        }
         assert!(ScaStatus::Failed.is_final());
         assert!(!ScaStatus::Started.is_final());
     }
