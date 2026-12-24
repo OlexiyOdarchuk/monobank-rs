@@ -111,6 +111,15 @@ impl DedupKey for WebhookEvent {
 /// handed on: after a trip through `serde_json::Value`, which does not keep the
 /// spacing of `data`, an unknown event's key may differ, while the event is still equal
 /// to the one sent ([`UnknownEvent`] compares its type and data).
+///
+/// The form uses the bank's field names, not the bank's exact bytes: a transaction
+/// comes back with the fields the SDK models (a missing `description` as `""`, fields
+/// it does not model dropped); only an unknown event's `data` is written as sent.
+///
+/// Serializing an [`Unparsed`](WebhookEvent::Unparsed) event marks it as seen, as
+/// [`UnparsedEvent::body`] does: it hands the body over to whoever stores it (a
+/// queue), so [`Receiver::handle`](super::Receiver::handle) does not warn that the
+/// handler ignored it (decided while the maintainer was away, 2026-12-24).
 impl Serialize for WebhookEvent {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct as _;
@@ -134,9 +143,8 @@ impl Serialize for WebhookEvent {
             Self::Unparsed(event) => {
                 use base64::Engine as _;
                 let mut out = serializer.serialize_struct("WebhookEvent", 1)?;
-                // Not marked as seen: handing the event to a queue is not looking at it,
-                // so a receiver whose handler never reads it still logs its report.
-                let body = base64::engine::general_purpose::STANDARD.encode(event.unseen_body());
+                // `body()` marks it as seen: the body goes to whoever stores the form.
+                let body = base64::engine::general_purpose::STANDARD.encode(event.body());
                 out.serialize_field(UNPARSED, &body)?;
                 out.end()
             }
@@ -553,6 +561,91 @@ mod tests {
                 r#"{{"type":"StatementItem","data":{{"account":"{account}","statementItem":{{"id":"{id}","time":1,"mcc":1,"originalMcc":1,"hold":false,"amount":1,"operationAmount":1,"currencyCode":980,"commissionRate":0,"cashbackAmount":0,"balance":1}}}}}}"#
             );
             assert_eq!(parse(body.as_bytes()).unwrap().dedup_key(), None);
+        }
+    }
+
+    #[test]
+    fn serializing_an_unparsed_event_marks_it_as_seen() {
+        // The receiver warns about an unparsed event its handler did not look at;
+        // handing it to a queue (serializing a clone of it, as laravel-rust does) is a
+        // look.
+        for write in [
+            |event: &WebhookEvent| drop(serde_json::to_string(event).unwrap()),
+            |event: &WebhookEvent| drop(serde_json::to_value(event).unwrap()),
+        ] {
+            let unparsed = UnparsedEvent::from_body(b"{not json");
+            assert!(!unparsed.was_seen());
+            let event = WebhookEvent::Unparsed(unparsed.clone());
+            write(&event);
+            assert!(unparsed.was_seen(), "the receiver would warn");
+        }
+    }
+
+    /// Any JSON value without floats (whose text form is not this test's subject).
+    fn json_value() -> impl proptest::strategy::Strategy<Value = serde_json::Value> {
+        use proptest::prelude::*;
+        let leaf = prop_oneof![
+            Just(serde_json::Value::Null),
+            any::<bool>().prop_map(serde_json::Value::from),
+            any::<i64>().prop_map(serde_json::Value::from),
+            any::<String>().prop_map(serde_json::Value::from),
+        ];
+        leaf.prop_recursive(3, 24, 4, |inner| {
+            prop_oneof![
+                proptest::collection::vec(inner.clone(), 0..4).prop_map(serde_json::Value::from),
+                proptest::collection::btree_map(any::<String>(), inner, 0..4)
+                    .prop_map(|map| serde_json::Value::Object(map.into_iter().collect())),
+            ]
+        })
+    }
+
+    mod props {
+        use proptest::prelude::*;
+        use proptest::test_runner::TestCaseError;
+
+        use super::*;
+
+        proptest! {
+            #[test]
+            fn any_unparsed_body_round_trips(body in proptest::collection::vec(any::<u8>(), 0..512)) {
+                let event = WebhookEvent::Unparsed(UnparsedEvent::from_body(&body));
+                let text = serde_json::to_string(&event).unwrap();
+                let value = serde_json::to_value(&event).unwrap();
+                let backs: [WebhookEvent; 2] = [
+                    serde_json::from_str(&text).unwrap(),
+                    serde_json::from_value(value).unwrap(),
+                ];
+                for back in backs {
+                    let WebhookEvent::Unparsed(back) = back else {
+                        return Err(TestCaseError::fail("not unparsed"));
+                    };
+                    prop_assert_eq!(back.body(), &body[..]);
+                }
+            }
+
+            #[test]
+            fn any_unknown_event_round_trips(
+                event_type in any::<String>().prop_filter("a known type", |t| t != STATEMENT_ITEM),
+                data in json_value(),
+            ) {
+                // `json!` escapes what needs escaping in the type and the data.
+                let body = serde_json::json!({"type": event_type, "data": data}).to_string();
+                let event = parse(body.as_bytes()).unwrap();
+                let text = serde_json::to_string(&event).unwrap();
+                let value = serde_json::to_value(&event).unwrap();
+                let backs: [WebhookEvent; 2] = [
+                    serde_json::from_str(&text).unwrap(),
+                    serde_json::from_value(value).unwrap(),
+                ];
+                for back in backs {
+                    prop_assert_eq!(&back, &event);
+                    let WebhookEvent::Unknown(back) = back else {
+                        return Err(TestCaseError::fail("not unknown"));
+                    };
+                    prop_assert_eq!(back.event_type(), event_type.as_str());
+                    prop_assert_eq!(back.data(), &data);
+                }
+            }
         }
     }
 }

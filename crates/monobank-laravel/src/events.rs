@@ -45,6 +45,8 @@ use laravel::queue::Queueable;
 /// (`#[listener(queued)]`) gets the event through the queue, in the serde form of
 /// [`WebhookEvent`](monobank::personal::webhook::WebhookEvent) (the bank's envelope; an
 /// unparsed body as base64). Its dedup key was used before the event was queued.
+/// Queuing an unparsed event counts as seeing it (the queue stores its body), so the
+/// receiver logs no warning that a listener ignored it.
 #[cfg(feature = "personal")]
 #[derive(Debug, Clone, Event, Queueable)]
 #[non_exhaustive]

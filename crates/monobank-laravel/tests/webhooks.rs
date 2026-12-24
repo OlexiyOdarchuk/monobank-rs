@@ -724,6 +724,14 @@ pub async fn queued_personal(event: Event<PersonalWebhook>) -> laravel::Result<(
             assert_eq!(unparsed.body(), NOT_JSON.as_bytes());
             "unparsed"
         }
+        WebhookEvent::Unknown(unknown) => {
+            assert_eq!(unknown.event_type(), "CardBlocked");
+            assert_eq!(
+                unknown.data(),
+                &serde_json::json!({"card": "x", "n": [1, null]})
+            );
+            "unknown"
+        }
         // The test compares the list, so another kind fails it there.
         _ => "other",
     };
@@ -748,7 +756,16 @@ async fn a_personal_webhook_reaches_a_queued_listener() {
     post_personal(&app, Some(&x_sign), NOT_JSON)
         .await
         .assert_status(200);
-    assert_eq!(*QUEUED_PERSONAL.lock().unwrap(), ["statement", "unparsed"]);
+    // A type the SDK does not know, its data spaced as a sender might write it.
+    let unknown = r#"{"type":"CardBlocked","data":{"card": "x", "n": [1, null]}}"#;
+    let x_sign = personal_sign(&personal_key(), unknown);
+    post_personal(&app, Some(&x_sign), unknown)
+        .await
+        .assert_status(200);
+    assert_eq!(
+        *QUEUED_PERSONAL.lock().unwrap(),
+        ["statement", "unparsed", "unknown"]
+    );
 }
 
 /// Another last segment is an unknown path: 404 before the body is read, the signature

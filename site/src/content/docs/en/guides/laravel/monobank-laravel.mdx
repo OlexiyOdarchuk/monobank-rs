@@ -232,7 +232,8 @@ returns as soon as its job is on the queue, so the bank gets its 200 at once:
 
 - `PersonalWebhook`, `AcquiringWebhook` and `InstallmentCallback` can go to a queued listener
   (`#[listener(queued)]`); `BusinessWebhook` cannot. A personal event that the SDK could not
-  read travels as base64 of its body and comes out as the same `Unparsed` event. The
+  read travels as base64 of its body and comes out as the same `Unparsed` event; handing it
+  to the queue counts as the listener seeing it, so no warning is logged about it. The
   queued job holds the event, with its personal data, in the queue store and in `failed_jobs`:
   keep them as protected as the database.
 - Before acting on an acquiring webhook, match its `invoiceId`, amount, currency and

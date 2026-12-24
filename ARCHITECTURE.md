@@ -1073,7 +1073,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   the bank's envelope for `StatementItem` and an unknown type (its `data` written as
   sent, kept as raw JSON next to the parsed value), read back as `parse` reads it; an
   unparsed event as the SDK's own `{"unparsed": "<base64 of the body>"}`, rebuilt by
-  `from_body` (the body may not be JSON at all). The form is JSON, for `serde_json`.
+  `from_body` (the body may not be JSON at all); serializing it marks it as seen, as
+  `body()` does, since the body goes to whoever stores the form (decided while the
+  maintainer was away, 2026-12-24). The form is JSON, for `serde_json`.
   `UnknownEvent` compares type and data, not its dedup key: the key is the
   delivery's, made before the event is handed on, and a trip through
   `serde_json::Value` loses the spacing of `data` it is the hash of. The
