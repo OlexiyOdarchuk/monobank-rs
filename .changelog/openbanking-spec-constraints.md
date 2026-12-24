@@ -2,9 +2,11 @@
   `InvalidRequest` and nothing sent:
   - `TPP-Redirect-URI` is checked as the text that is sent, not as the URL parser reads
     it. A byte past ASCII is refused (percent-encode the path and use punycode for the
-    host), as are a `\` and a `%` not followed by two hex digits. `http` and `https` need
-    `//` and a host without `%` (`https:///done`, `https:example.com` and `https://e%2Ecom/`
-    are refused). Other schemes, app redirects such as `myapp:done` included, may have no
+    host), as are the characters RFC 3986 forbids (`"` `<` `>` `\` `^` `` ` `` `{` `|`
+    `}`, and `[` `]` outside an IP literal host) and a `%` not followed by two hex digits.
+    `http` and `https` need `//`, a host without `%` and at most one `@` in the authority
+    (`https:///done`, `https:example.com`, `https://e%2Ecom/` and `https://a@b@c/` are
+    refused). Other schemes, app redirects such as `myapp:done` included, may have no
     host.
   - An IBAN (of a consent's or payment's account, or of the PSU) must fit the spec's
     pattern `[A-Z]{2}[0-9]{2}[a-zA-Z0-9]{1,30}`.

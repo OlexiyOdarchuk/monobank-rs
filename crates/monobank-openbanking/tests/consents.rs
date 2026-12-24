@@ -317,6 +317,8 @@ async fn create_consent_refuses_the_remaining_spec_constraints() {
         request().redirect_uri("https://e.com\\@evil.com/"),
         request().redirect_uri("https://e%2Ecom/"),
         request().redirect_uri("https://пример.укр/done"),
+        request().redirect_uri("https://e.com/a|b{c}"),
+        request().redirect_uri("https://a@b@c/"),
         // `rights` items are `accessRightsCodes`, a closed enum.
         with_account(IBAN, vec![AccessRight::from("owner")]),
         with_account(
@@ -374,6 +376,7 @@ async fn create_consent_sends_the_edges_of_the_spec_constraints() {
         "HTTPS://Example.com:8443/done",
         "http://user@127.0.0.1:8080/done",
         "https://[2001:db8::1]/done",
+        "https://[::1]:8080/x",
         // App redirects (RFC 8252) need no host.
         "myapp:done",
         "com.example.app:/oauth2redirect",

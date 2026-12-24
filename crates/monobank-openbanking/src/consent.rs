@@ -382,10 +382,12 @@ impl CreateConsentRequest {
     /// leaves the customer in the bank's page.
     ///
     /// Sent as given, so the text is checked when the request is sent: ASCII only
-    /// (percent-encode the path and use punycode for the host), no `\`, and every
-    /// `%` starts an escape of two hex digits; `http` and `https` need `//` and a host
-    /// without `%` (`https://example.com/done`); other schemes, such as app redirects
-    /// (`myapp:done`, `com.example.app:/oauth2redirect`), may have none. Any scheme is
+    /// (percent-encode the path and use punycode for the host); none of the characters
+    /// RFC 3986 forbids (`"` `<` `>` `\` `^` `` ` `` `{` `|` `}`, and `[` `]` outside an
+    /// IP literal host such as `[::1]`); every `%` starts an escape of two hex digits.
+    /// `http` and `https` need `//`, a host without `%` and at most one `@` in the
+    /// authority (`https://example.com/done`); other schemes, such as app redirects
+    /// (`myapp:done`, `com.example.app:/oauth2redirect`), may have no host. Any scheme is
     /// taken, `javascript:`, `file:` and `data:` too: the spec asks only for an
     /// absolute URI, and the address is your app's own.
     pub fn redirect_uri(mut self, uri: impl Into<String>) -> Self {
@@ -442,10 +444,12 @@ pub(crate) fn with_redirect(request: ApiRequest, uri: Option<&str>) -> Result<Ap
 /// The WHATWG parser forgives a lot: it drops spaces around the URL and tabs and
 /// newlines inside it, reads `https:///done` and `https:example.com` as having a host,
 /// and keeps a bad `%` escape. The text is sent as given, not as parsed, so the text
-/// itself is checked. `http` and `https` need `//` and a host without `%`; other
-/// schemes, such as the app redirects of RFC 8252 (`myapp:done`,
-/// `com.example.app:/oauth2redirect`), may have no host. Every scheme is refused a
-/// byte past ASCII, a `\` and a `%` that does not start an escape of two hex digits.
+/// itself is checked. `http` and `https` need `//`, a host without `%` and at most
+/// one `@` in the authority; other schemes, such as the app redirects of RFC 8252
+/// (`myapp:done`, `com.example.app:/oauth2redirect`), may have no host. Every scheme
+/// is refused a byte past ASCII, a character RFC 3986 does not allow (`"` `<` `>` `\`
+/// `^` `` ` `` `{` `|` `}`, and `[` `]` outside an IP literal host), and a `%` that
+/// does not start an escape of two hex digits.
 fn redirect_uri_problem(uri: &str) -> Option<&'static str> {
     if !uri.is_ascii() {
         return Some(
@@ -457,6 +461,36 @@ fn redirect_uri_problem(uri: &str) -> Option<&'static str> {
         .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
     {
         return Some("the redirect URI is not an absolute URI");
+    }
+    // The text up to the first `:` is the scheme (the parser checks it below); the
+    // authority is what follows `//`, up to the path, query or fragment.
+    let after_scheme = uri.split_once(':').map_or("", |(_, rest)| rest);
+    let authority = after_scheme
+        .strip_prefix("//")
+        .map(|rest| rest.split(['/', '?', '#']).next().unwrap_or_default());
+    let host_port = authority.map(|authority| {
+        authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host_port)| host_port)
+    });
+    // `format: uri` is RFC 3986, which has none of these anywhere, and `[` `]` only
+    // around an IP literal at the start of the host. The parser escapes or accepts
+    // them, while the bank gets the text.
+    if uri
+        .bytes()
+        .any(|b| matches!(b, b'"' | b'<' | b'>' | b'^' | b'`' | b'{' | b'|' | b'}'))
+    {
+        return Some("the redirect URI has a character RFC 3986 does not allow");
+    }
+    let is_bracket = |b: &u8| matches!(b, b'[' | b']');
+    let literal_brackets = host_port
+        .filter(|host_port| host_port.starts_with('['))
+        .and_then(|host_port| host_port.find(']').and_then(|end| host_port.get(..=end)))
+        .map_or(0, |literal| literal.bytes().filter(is_bracket).count());
+    if uri.bytes().filter(is_bracket).count() != literal_brackets
+        || !matches!(literal_brackets, 0 | 2)
+    {
+        return Some("the redirect URI has [ or ] outside an IP literal host");
     }
     // The parser reads `\` as `/` in `http(s)` (`https://e.com\@evil.com/` goes to
     // `e.com`), while the bank gets the text; RFC 3986 has no `\` at all.
@@ -479,12 +513,16 @@ fn redirect_uri_problem(uri: &str) -> Option<&'static str> {
     if !whole_escapes {
         return Some("the redirect URI has a % that is not followed by two hex digits");
     }
+    // Only `http` and `https` get the authority rules. Other schemes, `ws`, `wss` and
+    // `ftp` included, are left as they are: harmless as a redirect, and an app's own
+    // scheme (RFC 8252) has no authority at all.
     if matches!(url.scheme(), "http" | "https") {
-        // The parser accepted it, so the text starts with the scheme and a colon.
-        let after_scheme = uri.split_once(':').map_or("", |(_, rest)| rest);
-        let host = after_scheme.strip_prefix("//").map(|rest| {
-            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-            let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        // A userinfo cannot hold a raw `@`; with two, the parser and the bank may
+        // disagree on where the host starts.
+        if authority.is_some_and(|authority| authority.matches('@').count() > 1) {
+            return Some("the authority of the redirect URI has more than one @");
+        }
+        let host = host_port.map(|host_port| {
             if host_port.starts_with('[') {
                 host_port
             } else {
@@ -826,6 +864,10 @@ mod tests {
             "javascript:alert(1)",
             "file:///tmp/done",
             "data:text/plain,done",
+            "https://[::1]:8080/x",
+            "https://user@[2001:db8::1]/x",
+            "wss://example.com/socket",
+            "ftp://example.com/done",
         ] {
             assert_eq!(redirect_uri_problem(good), None, "{good}");
         }
@@ -853,6 +895,20 @@ mod tests {
             // A `%` in the host.
             "https://e%2Ecom/",
             "https://user@e%2Ecom:443/",
+            // RFC 3986 has none of these anywhere, and `[` `]` only around an IP literal.
+            "https://e.com/a|b{c}",
+            "https://e.com/\"x\"",
+            "https://e.com/<x>",
+            "https://e.com/a^b",
+            "https://e.com/`x`",
+            "https://e.com/a[1]",
+            "https://e.com/?q=]",
+            "https://[::1]]/x",
+            "https://[[::1]/x",
+            "myapp:[x]",
+            // A userinfo cannot hold a raw `@`.
+            "https://a@b@c/",
+            "http://a@b@example.com/done",
         ] {
             assert!(redirect_uri_problem(bad).is_some(), "{bad}");
         }

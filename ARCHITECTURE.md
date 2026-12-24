@@ -1653,9 +1653,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   the bank takes IPv6 is an open question to it). Request values are checked against the
   spec before sending: IBANs fit its pattern as a whole, `rights` and `creditorIdType`
   are closed enums (an `Unknown` is refused), and `TPP-Redirect-URI`, sent as given, is
-  checked as text, not as the WHATWG parser reads it (ASCII, no `\`, whole `%` escapes;
-  `http(s)` needs `//` and a host without `%`; other schemes, app redirects included,
-  may have none). The test-certificate desk is its own client, `CertificateDesk`, on its own host and
+  checked as text, not as the WHATWG parser reads it (ASCII, none of the characters RFC
+  3986 forbids, whole `%` escapes; `http(s)` needs `//`, a host without `%` and one `@`
+  at most; other schemes, app redirects included, may have no host). The test-certificate desk is its own client, `CertificateDesk`, on its own host and
   without a certificate. The TLS backend of a client with a certificate: see "Clients".
 
 ## Failure behaviour

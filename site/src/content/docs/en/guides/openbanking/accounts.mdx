@@ -68,8 +68,10 @@ the call fails with `Error::Transport`, not with an HTTP status.
 - `start_consent_authorisation` returns the SCA link: send the customer there to confirm in
   the bank. With `.redirect_uri(url)` on the request, the bank sends them back to you.
   The address is sent as given, so the SDK checks the text itself: ASCII only
-  (percent-encode the path and use punycode for the host), no `\`, and `//` and a host
-  for `http`/`https`.
+  (percent-encode the path and use punycode for the host); none of the characters RFC
+  3986 forbids (`"` `<` `>` `\` `^` `` ` `` `{` `|` `}`, and `[` `]` only around an IP
+  literal host such as `[::1]`); every `%` starts an escape of two hex digits. `http`
+  and `https` need `//` and a host without `%`, and at most one `@` before the path.
 - Store `consent_id`: the account calls take it.
 
 ## Read the balances
