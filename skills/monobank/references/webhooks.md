@@ -98,8 +98,10 @@ Rules, whichever framework you use:
   relay key cannot read statements: the catch-up needs the account's token, one
   `Client::statement` per followed account under its real id (past 500 rows,
   `statement_stream`), starting a little before the newest event processed before the
-  answer that showed the gap, the start kept until it succeeds; the store drops the
-  overlap by `(account, id)`. The whole loop is
+  answer that showed the gap, the start kept until it succeeds but clamped again to 31
+  days back when used (older events are lost then); the store drops the overlap by
+  `(account, id)`. The `relay_pull` example tests that step as one function, and its
+  client has an `IntervalLimiter`. The whole loop is
   `crates/monobank/examples/relay_pull.rs`. A server that serves the relay's API lets a
   request run more than 26 s (`axum::serve` has no timeout; actix-web's client request
   timeout covers only reading the request's head).

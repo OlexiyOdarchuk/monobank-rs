@@ -252,8 +252,9 @@ means nothing came within `wait` seconds; ask again with the cursor from
 
 A program on a home server pulls with `reqwest`, checks each event with a `Receiver`
 (the bank's key, the signature, repeats) and stores the cursor only after the event is
-processed. The cursor rules are a plain function with tests (`cargo test -p monobank
---example relay_pull`). A gap or a `204` ahead is only a possible loss: it can also be
+processed. The cursor rules and the step after each answer (`on_answer`: process the
+event, decide on a catch-up, catch up, then move the cursor) are plain functions with
+tests (`cargo test -p monobank --example relay_pull`). A gap or a `204` ahead is only a possible loss: it can also be
 events the key's scope no longer lets through, and the statement call tells.
 
 <Example example="monobank/relay_pull#cursor" />
@@ -262,7 +263,7 @@ events the key's scope no longer lets through, and the statement call tells.
 
 A `204` acknowledges everything issued so far, so its cursor is stored too. A `4xx` from
 `handle` means the event will never pass (its signature is not the bank's): the worker
-skips it. A `5xx` (the bank's key could not be fetched, your store failed) leaves the
+skips it. A `5xx` (the bank's key could not be fetched) leaves the
 cursor as it was, so the same event comes again. `409` means another pull with the same
 key is waiting: one program per key. A `400` here is "the cursor is ahead of the relay":
 the relay no longer knows the stored cursor (one restored from an old backup, say), so
@@ -281,9 +282,12 @@ where the token may be kept.
 <Example example="monobank/relay_pull#catch_up" />
 
 The spec allows one statement call a minute per token (see
-[statements](/rust/en/guides/personal/statements/)): with several accounts, give the
-client a limiter. One call returns at most 500 rows; past that, use `statement_stream`.
-If a call fails, the worker keeps the old cursor and the same start, and tries again.
+[statements](/rust/en/guides/personal/statements/)): the example's client has a limiter,
+so with several accounts it waits its turn. One call returns at most 500 rows; past
+that, use `statement_stream`. If a call fails, the worker keeps the old cursor and the
+same start, and tries again a minute later. One call reaches back 31 days and 1 hour: if
+the catch-up keeps failing longer than that, it asks from as far back as one call
+reaches, and the events before that are lost.
 
 ## Personal data
 

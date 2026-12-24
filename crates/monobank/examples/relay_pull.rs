@@ -19,9 +19,9 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use monobank::Secret;
 use monobank::personal::webhook::{HeaderMap, Receiver, WebhookEvent};
 use monobank::personal::{AccountId, Client, StatementItem, Timestamp};
+use monobank::{IntervalLimiter, Secret};
 
 // region: cursor
 /// `X-Mono-Relay-Cursor`: `<epoch>.<seq>`. The epoch is new whenever the relay makes the
@@ -124,12 +124,78 @@ struct State {
     store: Store,
 }
 
+/// A pull's answer once the network part is done.
+enum Answer {
+    /// `200`: the event's cursor, and its transaction if the `Receiver` accepted it and
+    /// it is one (`None` for a refused event or another kind).
+    Event {
+        cursor: Cursor,
+        item: Option<Box<(AccountId, StatementItem)>>,
+    },
+    /// `204`: nothing within `wait`, with the cursor for the next pull.
+    Nothing(Cursor),
+    /// `400` "the cursor is ahead of the relay": it no longer knows the stored cursor (one
+    /// restored from an old backup, say).
+    CursorUnknown,
+}
+
+/// What the loop does after an answer.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// Pull again at once.
+    Pull,
+    /// The catch-up failed: wait, then pull with the same cursor; its start is kept.
+    Wait,
+}
+
+/// The step after an answer, apart from the network: process the event, decide whether
+/// to catch up, catch up, and only then move the cursor.
+async fn on_answer(
+    state: &mut State,
+    answer: Answer,
+    now: Timestamp,
+    accounts: &[AccountId],
+    bank: &impl Statements,
+) -> Step {
+    // The newest event processed before this answer: what was lost is older than the
+    // event that showed the gap, so a catch-up starts from here.
+    let newest = state.store.newest;
+    let (lost, next) = match answer {
+        Answer::Event { cursor, item } => {
+            let lost = may_have_lost(state.cursor.as_ref(), &Pulled::Event(&cursor));
+            if let Some(event) = item {
+                let (account, item) = *event;
+                state.store.process(&account, &item);
+            }
+            (lost, Some(cursor))
+        }
+        Answer::Nothing(cursor) => {
+            let lost = may_have_lost(state.cursor.as_ref(), &Pulled::Nothing(&cursor));
+            (lost, Some(cursor))
+        }
+        // Start again from the relay's oldest event, and catch up.
+        Answer::CursorUnknown => {
+            state.cursor = None;
+            (true, None)
+        }
+    };
+    state.catch_up = pending_catch_up(state.catch_up, lost, newest, now);
+    if !catch_up(state, now, accounts, bank).await {
+        return Step::Wait; // the cursor stays, so the event comes again
+    }
+    // Only now: the event and anything missed before it are processed.
+    if next.is_some() {
+        state.cursor = next;
+    }
+    Step::Pull
+}
+
 const CURSOR_HEADER: &str = "x-mono-relay-cursor";
 
 async fn run(
     api: &str,
     key: &Secret,
-    bank: Option<&Client>,
+    bank: &impl Statements,
     accounts: &[AccountId],
     state: &mut State,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -162,59 +228,38 @@ async fn run(
             .get(CURSOR_HEADER)
             .and_then(|value| value.to_str().ok())
             .and_then(Cursor::parse);
-        match (status, cursor) {
+        let answer = match (status, cursor) {
             (200, Some(cursor)) => {
-                let lost = may_have_lost(state.cursor.as_ref(), &Pulled::Event(&cursor));
-                // Before the event is handled: what was missed is older than it.
-                let newest = state.store.newest;
-                state.catch_up = pending_catch_up(state.catch_up, lost, newest, Timestamp::now());
                 let headers: HeaderMap = answer.headers().clone();
                 let Ok(body) = answer.bytes().await else {
                     continue; // the connection broke off: the event comes again
                 };
+                let mut item = None;
                 let handled = receiver
                     .handle(&headers, &body, |event: WebhookEvent| {
                         if let Some(event) = event.as_statement_item() {
-                            state.store.process(&event.account, &event.statement_item);
+                            item = Some(Box::new((
+                                event.account.clone(),
+                                event.statement_item.clone(),
+                            )));
                         }
                         async { Ok::<_, std::convert::Infallible>(()) }
                     })
                     .await;
                 if let Err(error) = handled {
                     if error.status().is_server_error() {
-                        // The bank's key could not be fetched, or your store failed:
-                        // the event stays in the mailbox, so pull it again later.
+                        // The bank's key could not be fetched: the event stays in the
+                        // mailbox, so pull it again later.
                         tokio::time::sleep(Duration::from_secs(5)).await;
                         continue;
                     }
                     // A 4xx: the event will never pass (not the bank's signature). Skip it.
                     eprintln!("an event was refused: {error}");
                 }
-                if !finish_catch_up(bank, accounts, state).await {
-                    tokio::time::sleep(Duration::from_secs(60)).await;
-                    continue; // the start is kept: the next try asks from the same point
-                }
-                // Only now: the event and anything missed before it are processed.
-                state.cursor = Some(cursor);
+                Answer::Event { cursor, item }
             }
-            (204, Some(cursor)) => {
-                let lost = may_have_lost(state.cursor.as_ref(), &Pulled::Nothing(&cursor));
-                let newest = state.store.newest;
-                state.catch_up = pending_catch_up(state.catch_up, lost, newest, Timestamp::now());
-                if !finish_catch_up(bank, accounts, state).await {
-                    tokio::time::sleep(Duration::from_secs(60)).await;
-                    continue;
-                }
-                state.cursor = Some(cursor);
-            }
-            // "the cursor is ahead of the relay": it no longer knows this cursor (a
-            // stored one from before a restore, say). Start again from its oldest event,
-            // and catch up from the newest event processed.
-            (400, _) => {
-                state.cursor = None;
-                let newest = state.store.newest;
-                state.catch_up = pending_catch_up(state.catch_up, true, newest, Timestamp::now());
-            }
+            (204, Some(cursor)) => Answer::Nothing(cursor),
+            (400, _) => Answer::CursorUnknown,
             // The key was revoked or has expired: ask for a new one.
             (401 | 403, _) => return Err("the relay key is not accepted".into()),
             // 409: another pull with this key is waiting. 429, 503: later.
@@ -226,18 +271,54 @@ async fn run(
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(5);
                 tokio::time::sleep(Duration::from_secs(seconds)).await;
+                continue;
             }
+        };
+        if on_answer(state, answer, Timestamp::now(), accounts, bank).await == Step::Wait {
+            tokio::time::sleep(Duration::from_secs(60)).await;
         }
     }
 }
 // endregion
 
 // region: catch_up
+/// One account's statement from a time: `Client::statement` in the program, a fake in
+/// the tests.
+trait Statements {
+    async fn rows_since(
+        &self,
+        account: &AccountId,
+        from: Timestamp,
+    ) -> Result<Vec<StatementItem>, String>;
+}
+
+/// `None`: no `MONO_TOKEN`, so nothing to catch up with (`main` then follows no account).
+impl Statements for Option<Client> {
+    async fn rows_since(
+        &self,
+        account: &AccountId,
+        from: Timestamp,
+    ) -> Result<Vec<StatementItem>, String> {
+        let Some(client) = self else {
+            return Err("no MONO_TOKEN".to_owned());
+        };
+        client
+            .statement(account, from, None)
+            .await
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// How far back one statement call reaches: 31 days, an hour inside the bank's limit of
+/// 31 days and 1 hour, so the clocks may differ a little.
+fn reach(now: Timestamp) -> Timestamp {
+    now - jiff::SignedDuration::from_hours(31 * 24)
+}
+
 /// Where a catch-up starts: a little before the newest event processed before the loss
-/// was seen, and no further back than one statement call reaches (31 days and 1 hour).
+/// was seen, and no further back than one statement call reaches.
 fn catch_up_start(newest: Option<Timestamp>, now: Timestamp) -> Timestamp {
-    // 31 days, an hour inside the bank's limit, so the clocks may differ a little.
-    let reach = now - jiff::SignedDuration::from_hours(31 * 24);
+    let reach = reach(now);
     newest.map_or(reach, |newest| {
         (newest - jiff::SignedDuration::from_mins(5)).max(reach)
     })
@@ -256,21 +337,33 @@ fn pending_catch_up(
 }
 
 /// Runs the pending catch-up, if any. `false` if it failed: the start stays.
-async fn finish_catch_up(bank: Option<&Client>, accounts: &[AccountId], state: &mut State) -> bool {
-    let Some(from) = state.catch_up else {
+async fn catch_up(
+    state: &mut State,
+    now: Timestamp,
+    accounts: &[AccountId],
+    bank: &impl Statements,
+) -> bool {
+    let Some(start) = state.catch_up else {
         return true;
     };
-    let Some(bank) = bank else {
-        eprintln!("events may have been lost; set MONO_TOKEN to catch up");
+    if accounts.is_empty() {
+        eprintln!("events may have been lost; set MONO_TOKEN and MONO_ACCOUNTS to catch up");
         state.catch_up = None;
         return true;
-    };
+    }
+    // A catch-up that kept failing for over an hour has a start older than one call
+    // reaches, and the bank would refuse every call: ask from as far back as it allows.
+    // The events before that are lost.
+    let from = start.max(reach(now));
+    if from > start {
+        eprintln!("events older than 31 days cannot be caught up");
+    }
     // One statement call per followed account, under its real id: the store's key is
     // `(account, id)`, the same as for the account's events. The relay key cannot read
     // a statement: this needs the account's token. One call returns at most 500 rows;
     // past 500 rows use `statement_stream`.
     for account in accounts {
-        match bank.statement(account, from, None).await {
+        match bank.rows_since(account, from).await {
             Ok(rows) => {
                 state.store.process_rows(account, &rows);
             }
@@ -296,19 +389,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("set MONO_RELAY_API and MONO_RELAY_KEY (and MONO_TOKEN to catch up)");
         return Ok(());
     };
-    let bank = std::env::var("MONO_TOKEN").ok().map(Client::new);
+    // The spec allows one statement call a minute per token: with several accounts the
+    // client waits its turn instead of failing with HTTP 429.
+    let bank = match std::env::var("MONO_TOKEN") {
+        Ok(token) => Some(
+            Client::builder(token)
+                .rate_limiter(IntervalLimiter::new(Duration::from_secs(60)))
+                .build()?,
+        ),
+        Err(_) => None,
+    };
     // The ids of the accounts and jars this program follows, from client-info: the ones
     // the key's scope lets through.
-    let accounts: Vec<AccountId> = std::env::var("MONO_ACCOUNTS")
+    let mut accounts: Vec<AccountId> = std::env::var("MONO_ACCOUNTS")
         .unwrap_or_default()
         .split(',')
         .filter(|id| !id.is_empty())
         .map(AccountId::new)
         .collect();
+    match (&bank, accounts.is_empty()) {
+        (None, _) => {
+            eprintln!("without MONO_TOKEN, events that may have been lost are not caught up");
+            accounts.clear();
+        }
+        (Some(_), true) => {
+            eprintln!("MONO_TOKEN is set but MONO_ACCOUNTS is empty: a catch-up reads nothing");
+        }
+        (Some(_), false) => {}
+    }
     run(
         &api,
         &Secret::new(key),
-        bank.as_ref(),
+        &bank,
         &accounts,
         &mut State::default(),
     )
@@ -341,6 +453,206 @@ mod tests {
     const NOW: i64 = 1_800_000_000;
     const MINUTE: i64 = 60;
     const MONTH: i64 = 31 * 24 * 3600;
+
+    /// A bank that answers each account with its own rows and remembers what it was
+    /// asked.
+    #[derive(Default)]
+    struct FakeBank {
+        rows: Vec<(&'static str, Vec<StatementItem>)>,
+        fails: bool,
+        calls: std::cell::RefCell<Vec<(String, Timestamp)>>,
+    }
+
+    impl Statements for FakeBank {
+        async fn rows_since(
+            &self,
+            account: &AccountId,
+            from: Timestamp,
+        ) -> Result<Vec<StatementItem>, String> {
+            self.calls
+                .borrow_mut()
+                .push((account.as_str().to_owned(), from));
+            if self.fails {
+                return Err("HTTP 500".to_owned());
+            }
+            Ok(self
+                .rows
+                .iter()
+                .find(|(id, _)| *id == account.as_str())
+                .map(|(_, rows)| rows.clone())
+                .unwrap_or_default())
+        }
+    }
+
+    fn keys(store: &Store) -> Vec<(String, String)> {
+        let mut keys: Vec<_> = store.seen.iter().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    fn key(account: &str, id: &str) -> (String, String) {
+        (account.to_owned(), id.to_owned())
+    }
+
+    /// Event 4 at an hour ago was processed; the next pull answers event 7.
+    fn after_four() -> State {
+        let mut state = State {
+            cursor: Some(cursor(EPOCH, 4)),
+            ..State::default()
+        };
+        state
+            .store
+            .process(&AccountId::new("acc"), &row("four", NOW - 3600));
+        state
+    }
+
+    fn seven() -> Answer {
+        Answer::Event {
+            cursor: cursor(EPOCH, 7),
+            item: Some(Box::new((AccountId::new("acc"), row("seven", NOW - 60)))),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_gap_is_caught_up_from_before_the_event_that_showed_it() {
+        let mut state = after_four();
+        let bank = FakeBank {
+            // The bank answers the newest first; 5 and 6 are the lost ones.
+            rows: vec![(
+                "acc",
+                vec![
+                    row("seven", NOW - 60),
+                    row("six", NOW - 600),
+                    row("five", NOW - 1200),
+                    row("four", NOW - 3600),
+                ],
+            )],
+            ..FakeBank::default()
+        };
+        let accounts = [AccountId::new("acc")];
+        let step = on_answer(&mut state, seven(), at(NOW), &accounts, &bank).await;
+        assert_eq!(step, Step::Pull);
+        // From 5 minutes before event 4, not before event 7 (the lost ones are older).
+        assert_eq!(
+            bank.calls.into_inner(),
+            vec![("acc".to_owned(), at(NOW - 3600 - 5 * MINUTE))]
+        );
+        // Under the account's real id: the overlap with the events counts once.
+        assert_eq!(
+            keys(&state.store),
+            vec![
+                key("acc", "five"),
+                key("acc", "four"),
+                key("acc", "seven"),
+                key("acc", "six")
+            ]
+        );
+        assert_eq!(state.cursor, Some(cursor(EPOCH, 7)));
+        assert_eq!(state.catch_up, None);
+    }
+
+    #[tokio::test]
+    async fn each_followed_account_is_caught_up_under_its_own_id() {
+        let mut state = after_four();
+        let bank = FakeBank {
+            rows: vec![
+                ("acc", vec![row("five", NOW - 1200)]),
+                ("jar", vec![row("five", NOW - 1100)]),
+            ],
+            ..FakeBank::default()
+        };
+        let accounts = [AccountId::new("acc"), AccountId::new("jar")];
+        on_answer(&mut state, seven(), at(NOW), &accounts, &bank).await;
+        let asked: Vec<String> = bank
+            .calls
+            .into_inner()
+            .into_iter()
+            .map(|(a, _)| a)
+            .collect();
+        assert_eq!(asked, vec!["acc".to_owned(), "jar".to_owned()]);
+        assert!(state.store.seen.contains(&key("acc", "five")));
+        assert!(state.store.seen.contains(&key("jar", "five")));
+    }
+
+    #[tokio::test]
+    async fn a_failed_catch_up_keeps_the_cursor_and_tries_from_the_same_start() {
+        let mut state = after_four();
+        let failing = FakeBank {
+            fails: true,
+            ..FakeBank::default()
+        };
+        let accounts = [AccountId::new("acc")];
+        let step = on_answer(&mut state, seven(), at(NOW), &accounts, &failing).await;
+        assert_eq!(step, Step::Wait);
+        assert_eq!(state.cursor, Some(cursor(EPOCH, 4)));
+        // Event 7 comes again a minute later; event 7 is now the newest processed.
+        let bank = FakeBank::default();
+        let step = on_answer(&mut state, seven(), at(NOW + MINUTE), &accounts, &bank).await;
+        assert_eq!(step, Step::Pull);
+        assert_eq!(
+            bank.calls.into_inner(),
+            vec![("acc".to_owned(), at(NOW - 3600 - 5 * MINUTE))]
+        );
+        assert_eq!(state.cursor, Some(cursor(EPOCH, 7)));
+    }
+
+    #[tokio::test]
+    async fn a_catch_up_failing_for_long_asks_from_as_far_back_as_one_call_reaches() {
+        let mut state = after_four();
+        state.catch_up = Some(at(NOW - MONTH - 3600));
+        let bank = FakeBank::default();
+        let accounts = [AccountId::new("acc")];
+        let answer = Answer::Nothing(cursor(EPOCH, 4));
+        assert_eq!(
+            on_answer(&mut state, answer, at(NOW), &accounts, &bank).await,
+            Step::Pull
+        );
+        assert_eq!(
+            bank.calls.into_inner(),
+            vec![("acc".to_owned(), at(NOW - MONTH))]
+        );
+        assert_eq!(state.catch_up, None);
+    }
+
+    #[tokio::test]
+    async fn without_a_loss_nothing_is_asked_and_the_cursor_moves() {
+        let mut state = after_four();
+        let bank = FakeBank::default();
+        let accounts = [AccountId::new("acc")];
+        let answer = Answer::Event {
+            cursor: cursor(EPOCH, 5),
+            item: Some(Box::new((AccountId::new("acc"), row("five", NOW - 60)))),
+        };
+        assert_eq!(
+            on_answer(&mut state, answer, at(NOW), &accounts, &bank).await,
+            Step::Pull
+        );
+        assert!(bank.calls.into_inner().is_empty());
+        assert_eq!(state.cursor, Some(cursor(EPOCH, 5)));
+        assert!(state.store.seen.contains(&key("acc", "five")));
+        // A 204 at the same point moves nothing and asks nothing.
+        let bank = FakeBank::default();
+        let answer = Answer::Nothing(cursor(EPOCH, 5));
+        assert_eq!(
+            on_answer(&mut state, answer, at(NOW), &accounts, &bank).await,
+            Step::Pull
+        );
+        assert!(bank.calls.into_inner().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unknown_cursor_starts_again_and_catches_up() {
+        let mut state = after_four();
+        let bank = FakeBank::default();
+        let accounts = [AccountId::new("acc")];
+        let step = on_answer(&mut state, Answer::CursorUnknown, at(NOW), &accounts, &bank).await;
+        assert_eq!(step, Step::Pull);
+        assert_eq!(state.cursor, None);
+        assert_eq!(
+            bank.calls.into_inner(),
+            vec![("acc".to_owned(), at(NOW - 3600 - 5 * MINUTE))]
+        );
+    }
 
     #[test]
     fn a_catch_up_starts_five_minutes_before_the_newest_event() {
