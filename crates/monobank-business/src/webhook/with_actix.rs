@@ -22,8 +22,8 @@ impl Receiver {
     /// like any failure.
     ///
     /// Each POST runs in a task of its own (`tokio::spawn`, on the worker's runtime),
-    /// so the handler finishes even when the bank stops waiting and actix-web drops the
-    /// request. If the handler panics, the answer is 500 and its claim is released for
+    /// so the handler is not stopped halfway even when actix-web drops the request
+    /// (as it does when a graceful shutdown times out). If the handler panics, the answer is 500 and its claim is released for
     /// a retry; a panic elsewhere (a deduper's) is answered 500 and reported too, and
     /// its claim runs out with the lease.
     ///

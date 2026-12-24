@@ -1403,6 +1403,17 @@ mod router {
         Actix,
     }
 
+    impl Framework {
+        const fn drops_the_request_on_hang_up(self) -> bool {
+            match self {
+                #[cfg(feature = "axum")]
+                Self::Axum => true,
+                #[cfg(feature = "actix-web")]
+                Self::Actix => false,
+            }
+        }
+    }
+
     /// A receiver and the handler its ready router or resource runs.
     struct Ready<F> {
         receiver: Receiver,
@@ -1865,7 +1876,12 @@ mod router {
                 () = gate.entered.notified() => {}
                 response = sent => panic!("client finished before the handler: {response:?}"),
             }
-            drop(request.lock().await);
+            // axum drops the request future when the client goes; actix-web does not
+            // notice a hang-up while the handler runs and keeps the future to the end,
+            // so there is no drop to wait for (core's `run_detached` tests cover a drop).
+            if framework.drops_the_request_on_hang_up() {
+                drop(request.lock().await);
+            }
             gate.resume.notify_one();
             gate.confirmed.notified().await;
             assert_eq!(gate.started.load(Ordering::SeqCst), 1);

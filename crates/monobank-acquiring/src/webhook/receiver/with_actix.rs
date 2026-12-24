@@ -28,8 +28,8 @@ impl Receiver {
     /// without running the handler.
     ///
     /// Each POST runs in a task of its own (`tokio::spawn`, on the worker's runtime),
-    /// so the handler finishes even when the bank stops waiting and actix-web drops the
-    /// request, and is not stopped halfway. If the handler panics, the answer is 500
+    /// so the handler is not stopped halfway even when actix-web drops the request
+    /// (as it does when a graceful shutdown times out). If the handler panics, the answer is 500
     /// and the state is released, so the redelivery runs it again.
     ///
     /// Every failure (a body over the limit and a panic outside the handler included)
