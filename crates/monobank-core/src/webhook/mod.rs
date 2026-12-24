@@ -581,11 +581,14 @@ async fn confirm_or_warn<D: Deduper + ?Sized>(dedup: &D, key: &str) {
 /// | [`IncompleteBody`](Self::IncompleteBody) | 408 | The body did not arrive whole (the ready routers and resources, `refuse_incomplete_body`). |
 /// | [`Handler`](Self::Handler) | 500 | Your handler failed. |
 ///
-/// Every answer other than 200 makes the bank deliver the webhook again later (the
-/// personal API: after 60 and 600 seconds, and after the third failure it switches the
-/// webhook off until it is set again). That is what you want after a 5xx; after a 4xx
-/// the redelivery fails the same way, so log those: a 400 for a signed body means the
-/// bank sends something the SDK cannot read.
+/// Which answers bring the webhook again differs by API. corp-api (business) delivers
+/// again after a 5xx, a 408 or a 429, and not after another 4xx. Acquiring tries again
+/// after an answer that is not 200 (its docs: up to 3 more attempts). The personal spec
+/// asks for exactly 200 and says the bank tries again after 60 and 600 s when no answer
+/// comes within 5 s, and switches the webhook off after the third failure; it does not
+/// say what follows another answer. The installment docs do not say. A redelivery is
+/// what you want after a 5xx; after a 4xx it would fail the same way, so log those: a
+/// 400 for a signed body means the bank sends something the SDK cannot read.
 ///
 /// `Display` and `Debug` contain nothing the SDK adds from the request (no body, no
 /// signature, no ids), so the error is safe to log as long as the errors of your

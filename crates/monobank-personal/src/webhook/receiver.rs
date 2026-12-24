@@ -1425,7 +1425,6 @@ impl Receiver {
     /// // Your server stopped reading the body at the receiver's limit:
     /// let refusal = receiver.refuse_too_large();
     /// assert_eq!(refusal.status(), 413);
-    /// # Ok::<_, monobank_personal::Error>(())
     /// ```
     #[must_use = "the error is the answer to send"]
     pub fn refuse_too_large(&self) -> WebhookError {
@@ -1438,7 +1437,10 @@ impl Receiver {
 
     /// Reports a body that did not arrive whole (the connection broke or stalled while
     /// your server read it) and returns what to answer with:
-    /// [`WebhookError::IncompleteBody`], 408. Not 200, so the bank delivers the event again (the spec: after 60 and 600 s).
+    /// [`WebhookError::IncompleteBody`], 408. The spec asks for exactly 200 and says
+    /// the bank tries again after 60 and 600 s when no answer comes within 5 s, and
+    /// switches the webhook off after the third failure; it does not say what follows
+    /// another answer, so a redelivery after a 408 is assumed, not confirmed.
     ///
     /// For a host that reads the body itself, as
     /// [`refuse_too_large`](Self::refuse_too_large): logged and given to
@@ -1452,7 +1454,6 @@ impl Receiver {
     /// // The connection broke while your server read the body:
     /// let refusal = receiver.refuse_incomplete_body();
     /// assert_eq!(refusal.status(), 408);
-    /// # Ok::<_, monobank_personal::Error>(())
     /// ```
     #[must_use = "the error is the answer to send"]
     pub fn refuse_incomplete_body(&self) -> WebhookError {

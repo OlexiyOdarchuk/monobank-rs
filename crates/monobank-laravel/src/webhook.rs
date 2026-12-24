@@ -153,16 +153,19 @@
 //! | 405 | a method the route does not take, such as `GET` on the business route, off or on |
 //! | 408 | a body that did not arrive whole, or took longer than the `server` config's `body_timeout` |
 //! | 413 | the body is over 1 MiB |
+//! | 503 | the bank's key could not be fetched, the cache store could not be reached, or another delivery of the event is being handled; (business) no token, a token lookup that failed, a signature more than 300 s off the server's clock, or a signature version the SDK does not know |
+//! | 500 | a listener failed or panicked: the event is released, the bank's redelivery runs the listeners again |
 //!
 //! The 413 and 408 the route makes while it reads the body go through the receiver's
 //! `refuse_too_large` and `refuse_incomplete_body`: logged, and seen by the `on_rejected`
 //! hook of a receiver the app registers. A `Content-Length` over the limit Laravel
-//! refuses before the handler runs, so that 413 is not reported.
-//! | 503 | the bank's key could not be fetched, the cache store could not be reached, or another delivery of the event is being handled; (business) no token, a token lookup that failed, a signature more than 300 s off the server's clock, or a signature version the SDK does not know |
-//! | 500 | a listener failed or panicked: the event is released, the bank's redelivery runs the listeners again |
+//! refuses before the handler runs, so that 413 is not reported. The
+//! `limit` in a reported `TooLarge` is the receiver's `max_body`, not the route's own
+//! limit (1 MiB) that refused the body: when the two differ, the number is the
+//! receiver's (a known limitation; the answer to the bank is the same 413).
 //!
 //! A 4xx answer has a fixed text (`invalid signature`, `invalid body`, `body too
-//! large`, `body did not arrive whole`): nothing from the request goes back to the
+//! large`, `request body did not arrive whole`): nothing from the request goes back to the
 //! sender.
 //!
 //! # What reaches the Laravel log
@@ -530,8 +533,9 @@ impl RawDelivery {
                 Err(refusal(&receiver.refuse_too_large()))
             }
             // Read without a `Content-Type`, Laravel answers 400 only for a stream that
-            // failed before its end, and 408 for one slower than `body_timeout`. The
-            // banks deliver again after a 408; corp-api never after a 400.
+            // failed before its end, and 408 for one slower than `body_timeout`. corp-api
+            // and acquiring deliver again after a 408 (their docs; personal and
+            // installment do not say); corp-api never after a 400.
             Err(Unread::Failed(error))
                 if matches!(
                     error.status(),
@@ -993,7 +997,7 @@ fn client_text(error: &monobank::webhook::WebhookError) -> &'static str {
         WebhookError::Signature(_) => "invalid signature",
         WebhookError::InvalidBody(_) => "invalid body",
         WebhookError::TooLarge { .. } => "body too large",
-        WebhookError::IncompleteBody => "body did not arrive whole",
+        WebhookError::IncompleteBody => "request body did not arrive whole",
         _ => "invalid request",
     }
 }

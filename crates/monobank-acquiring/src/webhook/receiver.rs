@@ -493,7 +493,8 @@ impl Receiver {
 
     /// Reports a body that did not arrive whole (the connection broke or stalled while
     /// your server read it) and returns what to answer with:
-    /// [`WebhookError::IncompleteBody`], 408. Not 200, so the bank tries the delivery again (the docs: up to 3 more attempts).
+    /// [`WebhookError::IncompleteBody`], 408. Not 200, so the bank tries the delivery
+    /// again (the docs: up to 3 more attempts).
     ///
     /// For a host that reads the body itself, as
     /// [`refuse_too_large`](Self::refuse_too_large): logged and given to

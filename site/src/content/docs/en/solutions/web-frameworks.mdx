@@ -47,6 +47,12 @@ table says.
 | The personal relay's HTTP API | `receiver.relay_api_router()`, as `Router::fallback_service` | `receiver.relay_api_actix_service()`, in `App::default_service` |
 | The business token endpoint | `TokenEndpoint::into_router()` | none yet: read the body up to `MAX_TOKEN_REQUEST_BYTES`, call `issue(&headers, &body)` and answer `IssuedToken::body` or `TokenError::status` with `TokenError::body`; for a body over the limit `refuse_too_large()`, for one that broke off `refuse_incomplete_body()` |
 
+A server that reads the body itself, not through a ready handler, answers a body over the
+limit with `receiver.refuse_too_large()` (`413`) and one that broke off or came too slowly
+with `receiver.refuse_incomplete_body()` (`408`). As with `TokenEndpoint`, every receiver
+logs the refusal and gives it to its `on_rejected` hook, and the method returns the
+`WebhookError` to answer with.
+
 <Example example="monobank/web_axum#routes" />
 
 <Example example="monobank/web_actix#routes" />

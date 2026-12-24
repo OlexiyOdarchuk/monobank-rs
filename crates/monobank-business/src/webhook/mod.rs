@@ -708,7 +708,8 @@ impl Receiver {
 
     /// Reports a body that did not arrive whole (the connection broke or stalled while
     /// your server read it) and returns what to answer with:
-    /// [`WebhookError::IncompleteBody`], 408. corp-api delivers the event again after a 408, and never after a 400.
+    /// [`WebhookError::IncompleteBody`], 408. corp-api delivers the event again after a
+    /// 408, and never after a 400.
     ///
     /// For a host that reads the body itself, as
     /// [`refuse_too_large`](Self::refuse_too_large): logged and given to

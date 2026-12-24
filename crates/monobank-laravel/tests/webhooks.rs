@@ -1334,6 +1334,109 @@ async fn refusals_while_the_body_is_read_reach_the_receivers_hooks() {
     );
 }
 
+/// A body slower than the `server` config's `body_timeout` is 408 too, through
+/// `refuse_incomplete_body`: the receiver's hook sees `IncompleteBody`. The server
+/// enforces the timeout (a router run in process has none), so the app is served on a
+/// port, and the request sends one byte of a longer body and then nothing.
+#[laravel::test]
+async fn a_body_slower_than_the_body_timeout_is_reported_as_incomplete() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let bank = bank().await;
+    let seen = Seen::default();
+    let app = with_reporting_receivers(base(&bank), &bank, &seen)
+        .with_config(|config, _| {
+            config.server.body_timeout = std::time::Duration::from_millis(500).into();
+        })
+        .with_routing(|routing, _| {
+            routing.routes(monobank_laravel::webhooks);
+        })
+        .with_events(|events, _| {
+            #[cfg(feature = "business")]
+            events.listen(async |_: Event<monobank_laravel::BusinessWebhook>| {});
+            events.listen(async |_: Event<PersonalWebhook>| {});
+            events.listen(async |_: Event<AcquiringWebhook>| {});
+            events.listen(async |_: Event<InstallmentCallback>| {});
+        })
+        .create();
+    // A free port: `serve` takes an address, not a listener.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    tokio::spawn(app.serve(("127.0.0.1", port)));
+    let mut stream = loop {
+        match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+            Ok(stream) => break stream,
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+        }
+    };
+    let head = format!(
+        "POST {} HTTP/1.1\r\nhost: 127.0.0.1\r\nsec-fetch-site: cross-site\r\n\
+         content-type: application/json\r\ncontent-length: 100\r\n\r\n{{",
+        acquiring_path()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut status = [0; 12];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        stream.read_exact(&mut status),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(&status, b"HTTP/1.1 408");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [("acquiring", "IncompleteBody", 408)]
+    );
+}
+
+/// A `Content-Length` over the limit is refused by Laravel before the route's handler
+/// runs: 413, and nothing reaches the receiver's hook, as the module docs say.
+#[laravel::test]
+async fn a_content_length_over_the_limit_is_413_and_not_reported() {
+    use laravel::axum::body::Body;
+    use laravel::axum::http::Request;
+    use tower::ServiceExt as _;
+
+    let bank = bank().await;
+    let seen = Seen::default();
+    for path in [
+        personal_path(),
+        acquiring_path(),
+        INSTALLMENT_PATH.to_owned(),
+    ] {
+        let app = with_reporting_receivers(base(&bank), &bank, &seen)
+            .with_routing(|routing, _| {
+                routing.routes(monobank_laravel::webhooks);
+            })
+            .with_events(|events, _| {
+                #[cfg(feature = "business")]
+                events.listen(async |_: Event<monobank_laravel::BusinessWebhook>| {});
+                events.listen(async |_: Event<PersonalWebhook>| {});
+                events.listen(async |_: Event<AcquiringWebhook>| {});
+                events.listen(async |_: Event<InstallmentCallback>| {});
+            })
+            .create();
+        app.boot().await.unwrap();
+        let request = Request::post(&path)
+            .header("sec-fetch-site", "cross-site")
+            .header("content-type", "application/json")
+            .header("content-length", (1024 * 1024 + 1).to_string())
+            .body(Body::from("{}"))
+            .unwrap();
+        let response = app.into_router().oneshot(request).await.unwrap();
+        assert_eq!(response.status().as_u16(), 413, "{path}");
+    }
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "{:?}",
+        seen.lock().unwrap()
+    );
+}
+
 /// No bank sends a form with files; such a body stays 400.
 #[laravel::test]
 async fn a_multipart_body_is_400() {
