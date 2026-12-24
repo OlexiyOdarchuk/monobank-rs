@@ -47,6 +47,8 @@ url = { workspace = true }
 axum = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The router in process (`ServiceExt::oneshot`), for the webhook tests on tokio's paused clock.
+tower = { workspace = true }
 # The report vocabulary check of the models (`src/report_names_tests.rs`).
 monobank-core = { workspace = true, features = ["__report-names"] }
 # An HTTP client for the tests of the webhook router and the relay.

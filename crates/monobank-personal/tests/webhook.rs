@@ -513,45 +513,129 @@ async fn no_key_at_all_is_503() {
     assert_eq!(status(&error), StatusCode::SERVICE_UNAVAILABLE);
 }
 
+/// A `/bank/sync` that holds the answers the test marks as held until the test lets
+/// them go, so a fetch lasts exactly as long as the test needs, however slow the machine.
+/// The `n`-th call answers the `n`-th key (the last one after that).
+struct HeldBank {
+    url: String,
+    /// How many calls have arrived.
+    calls: tokio::sync::watch::Receiver<usize>,
+    /// One permit lets one held answer go.
+    release: Arc<tokio::sync::Semaphore>,
+}
+
+impl HeldBank {
+    async fn start(answers: Vec<(SigningKey, &'static str, bool)>) -> Self {
+        let (count, calls) = tokio::sync::watch::channel(0_usize);
+        let count = Arc::new(count);
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let answers = Arc::new(answers);
+        let held = Arc::clone(&release);
+        let sync = axum::routing::get(move || {
+            let (count, held, answers) =
+                (Arc::clone(&count), Arc::clone(&held), Arc::clone(&answers));
+            async move {
+                let mut call = 0;
+                count.send_modify(|n| {
+                    call = *n;
+                    *n += 1;
+                });
+                let (key, id, hold) = answers.get(call).or_else(|| answers.last()).unwrap();
+                if *hold {
+                    held.acquire().await.unwrap().forget();
+                }
+                let point = key.verifying_key().to_sec1_point(false);
+                let body = serde_json::json!({
+                    "serverKeyId": id,
+                    "serverPubKey": STANDARD.encode(point.as_bytes()),
+                    "serverTimeMsec": 1_755_509_467_397_i64,
+                });
+                (
+                    [(http::header::CONTENT_TYPE, "application/json")],
+                    body.to_string(),
+                )
+            }
+        });
+        let app = axum::Router::new().route("/bank/sync", sync);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self {
+            url,
+            calls,
+            release,
+        }
+    }
+
+    fn client(&self) -> PublicClient {
+        PublicClient::builder()
+            .base_url(&self.url)
+            .retry(RetryPolicy::none())
+            .build()
+            .unwrap()
+    }
+
+    fn calls(&self) -> usize {
+        *self.calls.borrow()
+    }
+
+    /// Waits until `n` calls have arrived.
+    async fn arrived(&self, n: usize) {
+        self.calls
+            .clone()
+            .wait_for(|calls| *calls >= n)
+            .await
+            .unwrap();
+    }
+
+    /// Lets the held answers go.
+    fn release(&self) {
+        self.release.add_permits(1_000);
+    }
+}
+
 #[tokio::test]
 async fn a_slow_key_fetch_is_503_and_the_next_delivery_gets_its_result() {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/bank/sync"))
-        .respond_with(sync_answer(&key_one(), ID_ONE).set_delay(Duration::from_millis(400)))
-        .mount(&server)
-        .await;
-    let receiver = Receiver::builder()
-        .key_client(key_client(&server))
-        .key_timeout(Duration::from_millis(50))
-        .build()
-        .unwrap();
+    // Real time, bounded, so a regression fails instead of hanging.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let bank = HeldBank::start(vec![(key_one(), ID_ONE, true)]).await;
+        let receiver = Receiver::builder()
+            .key_client(bank.client())
+            .key_timeout(Duration::from_millis(50))
+            .build()
+            .unwrap();
 
-    let error = receiver
-        .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(error, WebhookError::KeyUnavailable(_)),
-        "{error:?}"
-    );
+        // The bank holds its answer: the delivery stops waiting after `key_timeout`.
+        let error = receiver
+            .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, WebhookError::KeyUnavailable(_)),
+            "{error:?}"
+        );
+        bank.arrived(1).await;
 
-    // The bank's redelivery (here: soon after the answer arrived) carries the same
-    // fetch on instead of starting another.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let delivery = tokio::time::timeout(
-        Duration::from_secs(5),
-        Receiver::receive(
-            &receiver,
-            &signed(&key_one(), ID_ONE, BODY),
-            BODY.as_bytes(),
-        ),
-    )
+        // The answer comes. The bank's redeliveries carry the same fetch on instead of
+        // starting another: each waits at most `key_timeout` for it, so on a slow
+        // machine the first ones may still be 503, but none fetches again.
+        bank.release();
+        let delivery = loop {
+            match receiver
+                .receive(&signed(&key_one(), ID_ONE, BODY), BODY.as_bytes())
+                .await
+            {
+                Ok(delivery) => break delivery,
+                Err(WebhookError::KeyUnavailable(_)) => assert_eq!(bank.calls(), 1),
+                Err(error) => panic!("{error:?}"),
+            }
+        };
+        // The first attempt failed before the deduper, so this is new.
+        assert!(!delivery.is_duplicate());
+        assert_eq!(bank.calls(), 1);
+    })
     .await
-    .unwrap();
-    // The first attempt failed before the deduper, so this is new.
-    assert!(!delivery.unwrap().is_duplicate());
-    assert_eq!(sync_calls(&server).await, 1);
+    .expect("finished in time");
 }
 
 #[tokio::test]
@@ -560,69 +644,64 @@ async fn a_refresh_started_by_a_dropped_forged_request_does_not_break_genuine_de
     // id, which starts a refresh, and hangs up while it runs. Genuine deliveries,
     // with the old key and with the new one, must not suffer for it: no 401, no
     // second fetch, and the fetch is not lost with the stranger's request.
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/bank/sync"))
-        .respond_with(sync_answer(&key_one(), ID_ONE))
-        .up_to_n_times(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/bank/sync"))
-        .respond_with(sync_answer(&key_two(), ID_TWO).set_delay(Duration::from_millis(300)))
-        .mount(&server)
-        .await;
-    let receiver = Receiver::builder()
-        .key_client(key_client(&server))
-        .min_key_refresh_interval(Duration::ZERO)
-        .build()
-        .unwrap();
-    let first = body_with("tx-1", -100);
-    let _claimed = receiver
-        .receive(&signed(&key_one(), ID_ONE, &first), first.as_bytes())
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let bank =
+            HeldBank::start(vec![(key_one(), ID_ONE, false), (key_two(), ID_TWO, true)]).await;
+        // A key timeout longer than any check below, so only the test's own signals
+        // decide what happens (with the default 30 s lease, 29 s is the longest).
+        let receiver = Receiver::builder()
+            .key_client(bank.client())
+            .min_key_refresh_interval(Duration::ZERO)
+            .key_timeout(Duration::from_secs(29))
+            .build()
+            .unwrap();
+        let first = body_with("tx-1", -100);
+        let _claimed = receiver
+            .receive(&signed(&key_one(), ID_ONE, &first), first.as_bytes())
+            .await
+            .unwrap()
+            .into_new()
+            .expect("new");
+
+        let attacker = SigningKey::from_slice(&[9_u8; 32]).unwrap();
+        let forged = body_with("tx-forged", 1_000_000);
+        let forged_headers = signed(&attacker, "attacker-key-id", &forged);
+        tokio::select! {
+            () = bank.arrived(2) => {}
+            answer = receiver.receive(&forged_headers, forged.as_bytes()) => {
+                panic!("the stranger's request ended during the fetch: {answer:?}")
+            }
+        }
+        // Leaving the `select!` dropped the stranger's request: it hung up while the
+        // refresh it started is held by the bank.
+
+        // A genuine event with the key the receiver holds does not wait for the fetch,
+        // which the bank still holds: had it waited, it would wait until the 29 s key
+        // timeout.
+        let old = body_with("tx-2", -200);
+        let delivery = tokio::time::timeout(
+            Duration::from_secs(10),
+            receiver.receive(&signed(&key_one(), ID_ONE, &old), old.as_bytes()),
+        )
         .await
-        .unwrap()
-        .into_new()
-        .expect("new");
+        .expect("not held up by the stranger's fetch")
+        .unwrap();
+        assert!(!delivery.is_duplicate());
 
-    let attacker = SigningKey::from_slice(&[9_u8; 32]).unwrap();
-    let forged = body_with("tx-forged", 1_000_000);
-    let started = tokio::time::timeout(
-        Duration::from_millis(50),
-        receiver.receive(
-            &signed(&attacker, "attacker-key-id", &forged),
-            forged.as_bytes(),
-        ),
-    )
-    .await;
-    assert!(started.is_err(), "the stranger hung up during the fetch");
-    assert_eq!(sync_calls(&server).await, 2, "the refresh had started");
-
-    // A genuine event with the key the receiver holds does not wait for the fetch.
-    let old = body_with("tx-2", -200);
-    let delivery = tokio::time::timeout(
-        Duration::from_millis(100),
-        receiver.receive(&signed(&key_one(), ID_ONE, &old), old.as_bytes()),
-    )
+        // A genuine event with the new key carries the stranger's fetch on and gets the
+        // new key from it.
+        bank.release();
+        let new = body_with("tx-3", -300);
+        let delivery = receiver
+            .receive(&signed(&key_two(), ID_TWO, &new), new.as_bytes())
+            .await
+            .unwrap();
+        assert!(!delivery.is_duplicate());
+        assert_eq!(bank.calls(), 2, "no fetch beyond the stranger's");
+        assert_eq!(receiver.cached_key().unwrap().key_id.as_str(), ID_TWO);
+    })
     .await
-    .expect("not held up by the stranger's fetch")
-    .unwrap();
-    assert!(!delivery.is_duplicate());
-
-    // A genuine event with the new key carries the stranger's fetch on and gets the
-    // new key from it.
-    let new = body_with("tx-3", -300);
-    let delivery = receiver
-        .receive(&signed(&key_two(), ID_TWO, &new), new.as_bytes())
-        .await
-        .unwrap();
-    assert!(!delivery.is_duplicate());
-    assert_eq!(
-        sync_calls(&server).await,
-        2,
-        "no fetch beyond the stranger's"
-    );
-    assert_eq!(receiver.cached_key().unwrap().key_id.as_str(), ID_TWO);
+    .expect("finished in time");
 }
 
 #[tokio::test]
@@ -1794,67 +1873,90 @@ mod router {
         .expect("concurrent delivery, completion and duplicate");
     }
 
+    /// What the handlers of the lease test wait for and signal.
+    #[derive(Default)]
+    struct Steps {
+        a_started: Notify,
+        a_go: Notify,
+        b_started: Notify,
+        b_go: Notify,
+    }
+
     #[tokio::test]
     async fn a_handler_that_panics_after_its_lease_does_not_free_the_next_claim() {
-        // Real time: bounded, so a regression fails instead of hanging.
-        tokio::time::timeout(Duration::from_secs(20), async {
-            // A's handler panics after its 1 s lease ran out; meanwhile B claimed the
-            // event. A's release (by its token) must leave B's claim: C, inside B's lease,
-            // gets 503 and does not run the handler a third time.
-            let server = bank(&key_one(), ID_ONE).await;
-            let started = Arc::new(AtomicUsize::new(0));
-            let runs = Arc::clone(&started);
-            let router = Receiver::builder()
-                .key_client(key_client(&server))
-                .dedup_lease(Duration::from_secs(1))
-                .build()
-                .unwrap()
-                .into_router(move |_event: WebhookEvent| {
-                    let run = runs.fetch_add(1, Ordering::SeqCst);
-                    async move {
-                        if run == 0 {
-                            tokio::time::sleep(Duration::from_millis(1_200)).await;
-                            panic!("A fails after its lease");
-                        }
-                        tokio::time::sleep(Duration::from_millis(800)).await;
-                        Ok::<_, std::convert::Infallible>(())
-                    }
-                });
-            let url = serve(router).await;
-            let deliver = || {
-                http()
-                    .post(&url)
-                    .headers(signed(&key_one(), ID_ONE, BODY))
-                    .body(BODY)
-                    .send()
-            };
+        use tower::ServiceExt as _;
 
+        // A's handler panics after its 1 s lease ran out; meanwhile B claimed the
+        // event. A's release (by its token) must leave B's claim: C, inside B's lease,
+        // gets 503 and does not run the handler a third time. The lease runs out when
+        // the test moves tokio's paused clock, and the handlers move on the test's
+        // signals, so nothing depends on the speed of the machine.
+        let server = bank(&key_one(), ID_ONE).await;
+        let started = Arc::new(AtomicUsize::new(0));
+        let steps = Arc::new(Steps::default());
+        let receiver = Receiver::builder()
+            .key_client(key_client(&server))
+            .dedup_lease(Duration::from_secs(1))
+            .build()
+            .unwrap();
+        // Fetch the key with another event first, on the real clock: the rest then
+        // needs no I/O, and the requests go to the router in process.
+        let warm = body_with("tx-warm", -1);
+        let _ = receiver
+            .receive(&signed(&key_one(), ID_ONE, &warm), warm.as_bytes())
+            .await
+            .unwrap();
+        tokio::time::pause();
+
+        let (runs, signals) = (Arc::clone(&started), Arc::clone(&steps));
+        let router = receiver.into_router(move |_event: WebhookEvent| {
+            let run = runs.fetch_add(1, Ordering::SeqCst);
+            let steps = Arc::clone(&signals);
+            async move {
+                // A third run would wait for a signal that never comes; fail it at once
+                // with a message instead of at the timeout.
+                assert!(run < 2, "the handler ran a third time: C was not refused");
+                if run == 0 {
+                    steps.a_started.notify_one();
+                    steps.a_go.notified().await;
+                    panic!("A fails after its lease");
+                }
+                steps.b_started.notify_one();
+                steps.b_go.notified().await;
+                Ok::<_, std::convert::Infallible>(())
+            }
+        });
+        let deliver = || {
+            let mut request = http::Request::post("/")
+                .body(axum::body::Body::from(BODY))
+                .unwrap();
+            *request.headers_mut() = signed(&key_one(), ID_ONE, BODY);
+            let router = router.clone();
+            async move { router.oneshot(request).await.unwrap().status() }
+        };
+
+        // The paused clock moves on its own only when every task waits, that is when
+        // the test is stuck, so this ends a regression instead of hanging.
+        tokio::time::timeout(Duration::from_secs(60), async {
             let a = tokio::spawn(deliver());
-            while started.load(Ordering::SeqCst) == 0 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            tokio::time::sleep(Duration::from_millis(1_050)).await;
+            steps.a_started.notified().await;
+            tokio::time::advance(Duration::from_secs(1)).await;
             let b = tokio::spawn(deliver());
-            while started.load(Ordering::SeqCst) < 2 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+            steps.b_started.notified().await;
+            steps.a_go.notify_one();
+            assert_eq!(a.await.unwrap(), StatusCode::INTERNAL_SERVER_ERROR);
             assert_eq!(
-                a.await.unwrap().unwrap().status(),
-                StatusCode::INTERNAL_SERVER_ERROR
-            );
-            let c = deliver().await.unwrap();
-            assert_eq!(
-                c.status(),
+                deliver().await,
                 StatusCode::SERVICE_UNAVAILABLE,
                 "B still holds it"
             );
-            assert_eq!(b.await.unwrap().unwrap().status(), StatusCode::OK);
-            let d = deliver().await.unwrap();
-            assert_eq!(d.status(), StatusCode::OK);
+            steps.b_go.notify_one();
+            assert_eq!(b.await.unwrap(), StatusCode::OK);
+            assert_eq!(deliver().await, StatusCode::OK, "a duplicate");
             assert_eq!(started.load(Ordering::SeqCst), 2);
         })
         .await
-        .expect("finished in time");
+        .expect("finished");
     }
 
     #[tokio::test]
@@ -1919,65 +2021,65 @@ async fn a_key_whose_fetch_started_before_the_delivery_arrived_proves_nothing() 
     // The bank changes its key while a refresh is running: the refresh brings the old
     // key. An event signed with the new key that arrived during that fetch must get
     // 503 (checked again on redelivery), not 401.
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/bank/sync"))
-        .respond_with(sync_answer(&key_one(), ID_ONE))
-        .up_to_n_times(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/bank/sync"))
-        .respond_with(sync_answer(&key_one(), ID_ONE).set_delay(Duration::from_secs(1)))
-        .mount(&server)
-        .await;
-    // Longer than the slow fetch, so the late delivery below cannot start another.
-    let receiver = Receiver::builder()
-        .key_client(key_client(&server))
-        .min_key_refresh_interval(Duration::from_millis(1500))
-        .build()
-        .unwrap();
-    let first = body_with("tx-1", -100);
-    let _claimed = receiver
-        .receive(&signed(&key_one(), ID_ONE, &first), first.as_bytes())
-        .await
-        .unwrap()
-        .into_new()
-        .expect("new");
-    tokio::time::sleep(Duration::from_millis(1550)).await;
+    // Real time, bounded, so a regression fails instead of hanging.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        // The first fetch answers at once; the second is held until the test lets it go.
+        let bank =
+            HeldBank::start(vec![(key_one(), ID_ONE, false), (key_one(), ID_ONE, true)]).await;
+        // Long, so the late delivery below cannot start another fetch.
+        let receiver = Receiver::builder()
+            .key_client(bank.client())
+            .min_key_refresh_interval(Duration::from_millis(1500))
+            .build()
+            .unwrap();
+        let first = body_with("tx-1", -100);
+        let _claimed = receiver
+            .receive(&signed(&key_one(), ID_ONE, &first), first.as_bytes())
+            .await
+            .unwrap()
+            .into_new()
+            .expect("new");
+        // The interval passes on tokio's clock (the key cache reads it), not by sleeping.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_millis(1550)).await;
+        tokio::time::resume();
 
-    // A webhook naming another key starts a refresh, which brings the old key.
-    let starter = {
-        let receiver = receiver.clone();
-        let body = body_with("tx-2", -200);
-        tokio::spawn(async move {
-            receiver
-                .receive(&signed(&key_two(), ID_TWO, &body), body.as_bytes())
-                .await
-        })
-    };
-    // Once the bank has the fetch's request, and while its answer is held back.
-    for _ in 0..200 {
-        if sync_calls(&server).await == 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    assert_eq!(sync_calls(&server).await, 2);
-    assert!(
-        !starter.is_finished(),
-        "the fetch ended before the late delivery"
-    );
-    // Signed with the bank's new key, arriving while that fetch runs.
-    let late = body_with("tx-3", -300);
-    let error = receiver
-        .receive(&signed(&key_two(), ID_TWO, &late), late.as_bytes())
-        .await
-        .unwrap_err();
-    assert_eq!(status(&error), StatusCode::SERVICE_UNAVAILABLE, "{error:?}");
-    // The request that started the fetch arrived before it: the key it got is the
-    // bank's key of that moment, so a signature that fails with it is 401.
-    let error = starter.await.unwrap().unwrap_err();
-    assert_eq!(status(&error), StatusCode::UNAUTHORIZED, "{error:?}");
-    assert_eq!(sync_calls(&server).await, 2);
+        // A webhook naming another key starts a refresh, which brings the old key.
+        let starter = {
+            let receiver = receiver.clone();
+            let body = body_with("tx-2", -200);
+            tokio::spawn(async move {
+                receiver
+                    .receive(&signed(&key_two(), ID_TWO, &body), body.as_bytes())
+                    .await
+            })
+        };
+        // Once the bank has the fetch's request; its answer is held back.
+        bank.arrived(2).await;
+        assert!(
+            !starter.is_finished(),
+            "the fetch ended before the late delivery"
+        );
+        // Signed with the bank's new key, arriving while that fetch runs: polled once,
+        // so it is waiting for the fetch before the bank answers.
+        let late = body_with("tx-3", -300);
+        let late_headers = signed(&key_two(), ID_TWO, &late);
+        let mut delivery = std::pin::pin!(receiver.receive(&late_headers, late.as_bytes()));
+        let polled =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(delivery.as_mut().poll(cx))).await;
+        assert!(
+            polled.is_pending(),
+            "the late delivery did not wait for the fetch"
+        );
+        bank.release();
+        let error = delivery.await.unwrap_err();
+        assert_eq!(status(&error), StatusCode::SERVICE_UNAVAILABLE, "{error:?}");
+        // The request that started the fetch arrived before it: the key it got is the
+        // bank's key of that moment, so a signature that fails with it is 401.
+        let error = starter.await.unwrap().unwrap_err();
+        assert_eq!(status(&error), StatusCode::UNAUTHORIZED, "{error:?}");
+        assert_eq!(bank.calls(), 2);
+    })
+    .await
+    .expect("finished in time");
 }
