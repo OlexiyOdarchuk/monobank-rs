@@ -583,7 +583,7 @@ async fn confirm_or_warn<D: Deduper + ?Sized>(dedup: &D, key: &str) {
 ///
 /// Which answers bring the webhook again differs by API. corp-api (business) delivers
 /// again after a 5xx, a 408 or a 429, and not after another 4xx. Acquiring tries again
-/// after an answer that is not 200 (its docs: up to 3 more attempts). The personal spec
+/// after an answer that is not 200 (its docs: up to 3 attempts in all). The personal spec
 /// asks for exactly 200 and says the bank tries again after 60 and 600 s when no answer
 /// comes within 5 s, and switches the webhook off after the third failure; it does not
 /// say what follows another answer. The installment docs do not say. A redelivery is
