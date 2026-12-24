@@ -1420,7 +1420,7 @@ mod actix_resource {
         .await;
         let get = call_service(&app, TestRequest::get().uri(PATH).to_request()).await;
         assert_eq!(get.status().as_u16(), 405);
-        assert_eq!(get.headers()["allow"], "POST");
+        assert_eq!(get.headers().get("allow").unwrap(), "POST");
     }
 
     /// A deduper that panics when asked to claim: a panic in `handle` outside the

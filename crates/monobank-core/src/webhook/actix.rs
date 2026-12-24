@@ -124,6 +124,7 @@ pub fn accepted() -> HttpResponse {
 /// method router answers (actix-web's own 405 has no `Allow`). `allow` is axum's
 /// spelling: `"GET,HEAD,POST"` or `"POST"`.
 #[doc(hidden)]
+#[must_use]
 pub fn not_allowed(allow: &'static str) -> actix_web::Route {
     actix_web::web::to(move || async move {
         HttpResponse::MethodNotAllowed()
