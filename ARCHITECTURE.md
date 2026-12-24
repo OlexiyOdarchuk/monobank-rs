@@ -1591,7 +1591,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (read only) and `live_receipt` read `MONO_ACQUIRING_TOKEN`; `live_receipt` takes a real
   payment of 1 UAH and refunds it, and needs `MONO_ALLOW_REFUND=yes-refund-real-money`.
   The facade's `acquiring_split_live` example switches split mode on for a test token for
-  good, and runs only with `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good`.
+  good, and runs only with `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good`. The
+  `personal_payment` example asks the token's owner to pay 1 UAH to `MONO_PAYEE_IBAN`, and
+  runs only with `MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-money`.
   An amount never means "all" by being 0: a full refund is `CancelRequest::full`, and a
   partial refund, a hold capture, a POS refund or a subscription refund of 0 or less is
   refused before sending. `GET invoice/receipt` with `email` is never resent (each
@@ -1690,7 +1692,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `MONO_ACQUIRING_TOKEN` for `live_statement_and_qr_list` and `live_receipt`; the latter
   also needs the opt-in `MONO_ALLOW_REFUND=yes-refund-real-money` because it takes a real
   payment and refunds it, and the `acquiring_split_live` example needs
-  `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good`; Open Banking: `MONO_OB_CERT`, `MONO_OB_KEY`, `MONO_OB_PSU_IP`),
+  `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good`, the `personal_payment` example
+  `MONO_PAYEE_IBAN` and `MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-money`; Open Banking: `MONO_OB_CERT`, `MONO_OB_KEY`, `MONO_OB_PSU_IP`),
   run by hand; never in CI, never committed. The `acquiring_axum` example is run by hand too: it
   needs `MONOBANK_ACQUIRING_TEST_TOKEN` (it reads no other token), the address of a tunnel in
   `MONOBANK_PUBLIC_URL` and `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`.

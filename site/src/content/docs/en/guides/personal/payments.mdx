@@ -40,8 +40,11 @@ MONO_TOKEN=... MONO_PAYEE_IBAN=UA... MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-mone
   characters, unique for the client for 24 hours. The SDK checks these before sending.
 - Payee: `Payee::Iban`, `Payee::Card` or `Payee::Phone`.
 - The call is **never repeated by itself**. After a timeout, a 5xx or an answer that cannot be
-  read, the payment may exist. Repeating with the same `externalId` is safe; the second answer
-  may be a 400 for the duplicate, so check the status.
+  read, the payment may exist. Repeating with the same `externalId` is safe: the bank refuses
+  it again for 24 hours (a 400 for the duplicate). But the first payment's `paymentId` is then
+  unknown and the API cannot look up by `externalId`, so you cannot call `payment_status`.
+  The outcome comes with the final status, which carries your `externalId`, at `callback_url`
+  (or at the token's webhook, if one is set), or shows in the owner's app.
 - There are 3 minutes to confirm.
 
 ## 2. Follow
@@ -54,7 +57,7 @@ MONO_TOKEN=... MONO_PAYEE_IBAN=UA... MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-mone
 than the id and the state may be missing: do not read them as zero.
 
 Instead of polling you can give a `callback_url`: the bank sends the final status there.
-Without one the status goes to the token's webhook, where the transaction receiver gets it as
+Without one the status goes to the token's webhook, if one is set, where the transaction receiver gets it as
 `Unparsed`. How the bank signs this call is unknown, so give it an address of its own and
 confirm with `payment_status`.
 
@@ -71,8 +74,10 @@ but confirming it then does nothing. After `Error::Transport`, check `payment_st
 |---|---|
 | `Error::InvalidRequest` | The amount, a length or the callback address fails the SDK's check |
 | `Error::Api` 400 | Bad fields, a duplicate `externalId`, limits, another payment awaiting confirmation |
-| `Error::Api` 403 | Payments are not enabled for the token |
+| `Error::InsecureUrl` | A plain `http` callback address on another machine |
+| `Error::Api` 403 | A token without the payment right, or an unknown client |
 | `Error::Api` 429 | Too often; the spec names no rate |
+| `Error::Api` 500 | An internal error, or the confirmation service is unavailable: the payment may exist |
 
 The bank's pages:
 [create](https://api.monobank.ua/docs/index.html#tag/Platezhi-kliyenta/paths/~1personal~1payment~1create/post),

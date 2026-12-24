@@ -26,7 +26,8 @@ MONO_TOKEN=... cargo run -p monobank --example statement_by_mcc -- 2026-11
 A statement takes times in seconds, both ends included. For somebody in Ukraine November
 starts at 00:00 in Kyiv, not in UTC: the difference is two or three hours, so a payment late
 on the last day would otherwise land in the wrong month. October, with the change to winter
-time, lasts 31 days and 1 hour, exactly the longest period of one request.
+time, lasts 31 days and 1 hour: with both ends included that is 2 681 999 s, one second under
+the limit of one request (2 682 000 s).
 
 <Example example="monobank/statement_by_mcc#period" />
 
