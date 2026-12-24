@@ -56,35 +56,42 @@ impl fmt::Debug for Ends<'_> {
     }
 }
 
-/// A card number for `Debug`: the first six and the last four digits, as on a receipt
-/// (PCI DSS allows no more), or `***` for a value too short to be a card number.
+/// A card number for `Debug`: its last four digits (`***1111`), as a card mask is
+/// shown elsewhere in the SDK, or `***` for a value too short to be a card number.
 pub(crate) struct PanMask<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for PanMask<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let pan = self.0;
-        let digits = pan.len();
-        // Fewer than 13 characters is no card number; showing 10 of them would show
-        // almost all of it.
-        match (pan.get(..6), pan.get(digits.saturating_sub(4)..)) {
-            (Some(head), Some(tail)) if digits >= 13 && pan.is_ascii() => {
-                write!(f, "\"{head}******{tail}\"")
-            }
+        // Fewer than 13 characters is no card number; its last four would be a third
+        // of it.
+        match pan.get(pan.len().saturating_sub(4)..) {
+            Some(tail) if pan.len() >= 13 && pan.is_ascii() => write!(f, "***{tail}"),
             _ => f.write_str("***"),
         }
     }
 }
 
-/// A URL as its origin and `/***`: the path of a webhook URL may hold a secret.
+/// A URL as its origin and `/***`: the path of a webhook URL may hold a secret. A
+/// scheme with no origin of its own (`myapp://`) shows only the scheme, as
+/// `myapp://***`.
 pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match Url::parse(self.0) {
-            Ok(url) if url.has_host() => {
-                write!(f, "{}/***", url.origin().ascii_serialization())
+            Ok(url) => {
+                // Only http(s), ws(s) and ftp have a host:port origin; any other
+                // scheme's is opaque and would print as `null`.
+                let origin = url.origin();
+                if origin.is_tuple() {
+                    write!(f, "{}/***", origin.ascii_serialization())
+                } else {
+                    write!(f, "{}://***", url.scheme())
+                }
             }
-            _ => f.write_str("***"),
+            Err(_) if self.0.is_empty() => f.write_str("\"\""),
+            Err(_) => f.write_str("***"),
         }
     }
 }
@@ -107,10 +114,7 @@ mod tests {
             head: 2,
         };
         assert_eq!(format!("{short:?}"), "***");
-        assert_eq!(
-            format!("{:?}", PanMask("4149499324892051")),
-            "\"414949******2051\""
-        );
+        assert_eq!(format!("{:?}", PanMask("4149499324892051")), "***2051");
         assert_eq!(format!("{:?}", PanMask("4444****18")), "***");
         assert_eq!(
             format!(
