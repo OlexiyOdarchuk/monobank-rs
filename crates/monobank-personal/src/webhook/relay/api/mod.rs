@@ -288,12 +288,19 @@ impl RelayApi {
     /// How many bytes of event bodies the mailboxes of devices that pull
     /// (`GET /relay/v1/events/next`) hold together, each body counted once however many
     /// mailboxes hold it; past that the mailbox holding the most loses its oldest
-    /// events first. 64 MiB unless set; at least 1. The count is bounded too: 1024
-    /// events per key.
+    /// events first. 64 MiB unless set; the receiver's `build` refuses a value below
+    /// its [`max_body_bytes`](crate::webhook::ReceiverBuilder::max_body_bytes) (1 MiB
+    /// by default), since a cap smaller than one event drops events of that size as
+    /// they come. The count is bounded too: 1024 events per key.
     #[must_use]
     pub fn max_pull_bytes(mut self, bytes: usize) -> Self {
         self.max_pull_bytes = bytes;
         self
+    }
+
+    /// The byte cap of the mailboxes, which the receiver compares with its body limit.
+    pub(crate) fn pull_bytes(&self) -> usize {
+        self.max_pull_bytes
     }
 
     /// Checks the options and reads the state file; `statics` are the static targets,
@@ -597,7 +604,6 @@ impl From<KeyError> for Refusal {
 }
 
 /// What an answer of the API is.
-#[derive(Debug)]
 enum Answer {
     Json(Vec<u8>),
     /// A pulled event: the bank's body and signature, and its cursor.
@@ -613,6 +619,23 @@ enum Answer {
     Empty,
     NoContent,
     Refused(Refusal),
+}
+
+// No body and no signature in `Debug`: a pulled event is the account's personal data.
+impl fmt::Debug for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Json(body) => f.debug_tuple("Json").field(&body.len()).finish(),
+            Self::Event { cursor, .. } => f
+                .debug_struct("Event")
+                .field("cursor", cursor)
+                .finish_non_exhaustive(),
+            Self::NoEvent(cursor) => f.debug_tuple("NoEvent").field(cursor).finish(),
+            Self::Empty => f.write_str("Empty"),
+            Self::NoContent => f.write_str("NoContent"),
+            Self::Refused(refusal) => f.debug_tuple("Refused").field(refusal).finish(),
+        }
+    }
 }
 
 impl Answer {

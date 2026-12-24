@@ -445,8 +445,13 @@ the ones the first draft left open decided by recommendation while the owner was
   (`0` itself allowed). `wait` (optional, default `0`) is one or two ASCII digits, 0 to 25. A
   malformed `after` is `400 BAD_REQUEST` ("the parameter \"after\" is not a cursor"), a
   bad `wait` `400 BAD_REQUEST` ("the parameter \"wait\" must be 0 to 25"); either given
-  twice is `400`; other parameters are ignored. Names and values are
-  percent-decoded as a form is (`+` a space); a pair that cannot be decoded is `400`.
+  twice is `400`; other parameters are ignored. Names and values are decoded as
+  `application/x-www-form-urlencoded` (WHATWG): `+` is a space, `;` an ordinary
+  character. The errors come in this order, whatever the order of the pairs (decided by
+  recommendation while the owner was away, 2026-12-24, the same in Go): first every pair
+  is decoded, and one that cannot be (a broken `%` escape, or bytes that are not UTF-8
+  after decoding, such as `x=%ff`) is `400 BAD_REQUEST` ("the query has a malformed
+  escape"); then `after` is checked; then `wait`.
 - **Mailbox.** One per key, created on its first pull; events from before are not kept.
   It gets exactly what push targets get (the accounts rule, the hop limit,
   `max_event_age`, the relay's record), then the key's scope (scope only in 1.0). At most
@@ -456,14 +461,19 @@ the ones the first draft left open decided by recommendation while the owner was
   24 h (checked on the next event or pull, no timer). In memory only. It is not a
   target: not in `/relay/v1/targets`, not counted in `max_targets`.
 - **Memory.** 256 keys × 1024 events bound the count; a byte cap bounds the memory: 64
-  MiB in total over every mailbox by default, each distinct body counted once (bodies
+  MiB in total over every mailbox by default (`max_pull_bytes`, at least the
+  receiver's body limit), each distinct body counted once (bodies
   are shared with the push queues and between mailboxes). At the cap, the oldest events
   of the largest mailbox (the most bytes of the bodies it holds) are dropped first, counted as the overflow drop is.
 - **Cursor and epoch.** The epoch is per mailbox: a new random one whenever a mailbox is
   created, so after a restart and after the 24 h removal alike. `seq` starts at 1 in each
   mailbox and has no gaps. A device sees that events may be lost by an epoch other than
   the one it sent, or by a gap (the next `seq` above `after + 1`, after a drop), and then
-  makes one statement call to catch up.
+  makes one statement call to catch up. A `204` whose cursor is above the device's
+  `after` also means events were dropped. A gap can also come from events the key's
+  scope no longer lets through (skipped at the pull), so a gap is not always a loss;
+  the statement call tells. Every drop (overflow, the byte cap, the scope) is logged as
+  a `warn` with the key id and the count, never the event.
 - **Ack.** `after=<same epoch>.<n>` drops every event with `seq ≤ n` and answers the
   first one above `n`. An `n` above the last `seq` the mailbox issued is `400
   BAD_REQUEST` ("the cursor is ahead of the relay"). No `after`, or another epoch:
@@ -472,8 +482,8 @@ the ones the first draft left open decided by recommendation while the owner was
   device stores the cursor only after it processed the event and drops repeats by the
   event's id (`account|id` of the statement item), as for push.
 - `wait` matters only when nothing is left to answer; an event that comes during the
-  wait is answered at once. A waiting pull ends at `wait` + 1 s at the latest, so a
-  half-open connection frees the key's place.
+  wait is answered at once. The wait ends at exactly `wait`, with one more look at the
+  mailbox at the deadline, so a half-open connection frees the key's place.
 - **`200`:** the body is the bank's bytes, exactly; headers `Content-Type:
   application/json`, the bank's `X-Sign`, `X-Key-Id` when the bank sent it, and
   `X-Mono-Relay-Cursor: <epoch>.<seq of this event>`, plus `X-Mono-Relay: 1` and
@@ -484,9 +494,12 @@ the ones the first draft left open decided by recommendation while the owner was
 - **`409 PULL_IN_PROGRESS`** ("the key already has a pull waiting"), `Retry-After: 1`:
   the key has a pull waiting; the first one wins. A pull whose client goes away frees
   the place (Rust: the request's future is dropped; Go: its context ends).
-- A waiting pull wakes with `200` on a new event, `403 FORBIDDEN` when its key is
-  revoked or expires, `503 SHUTTING_DOWN` at shutdown. After shutdown every pull is
-  `503`; what the mailboxes held is lost and counted.
+- A waiting pull wakes with `200` on a new event. A revocation wakes it at once, after
+  the state file is written: `403 FORBIDDEN` ("the credential is not accepted"). A key
+  that expires during the wait gets the same `403` when the wait ends (at most `wait`
+  seconds, or sooner when expired keys are dropped, a revocation or shutdown wakes it).
+  Shutdown answers `503 SHUTTING_DOWN`; after it every pull is `503`, and what the
+  mailboxes held is lost and logged as a count.
 - `GET /relay/v1/info` answers `{"protocol":"relay/1","features":["pull"]}`. A relay
   without the feature answers the path `404 NOT_FOUND`.
 - No rate limit of pulls in 1.0 beyond one waiting pull per key.

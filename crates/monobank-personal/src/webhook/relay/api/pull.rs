@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use super::super::Forward;
 use super::super::filter::Filter;
-use super::super::mailbox::{Cursor, MAX_WAIT, Mailboxes, Step};
+use super::super::mailbox::{Cursor, MAX_WAIT, Mailboxes, NoTurn, Step};
 use super::super::raw::RawEvent;
 use super::super::registry::TargetId;
 use super::credentials::Credential;
@@ -28,10 +28,12 @@ pub(super) struct PullQuery {
 }
 
 /// Reads `after` and `wait`; other parameters are ignored. Names and values are
-/// percent-decoded (`+` is a space), as a form is.
+/// decoded as `application/x-www-form-urlencoded` (`+` is a space; `;` is an ordinary
+/// character). The errors come in a fixed order, whatever the order of the pairs: a pair
+/// that cannot be decoded (a broken `%` escape, or bytes that are not UTF-8), then
+/// `after`, then `wait`.
 pub(super) fn read_pull_query(query: Option<&str>) -> Result<PullQuery, Refusal> {
-    let mut after = None;
-    let mut wait = None;
+    let mut pairs = Vec::new();
     for pair in query
         .unwrap_or_default()
         .split('&')
@@ -41,33 +43,42 @@ pub(super) fn read_pull_query(query: Option<&str>) -> Result<PullQuery, Refusal>
         let (Some(name), Some(value)) = (form_decode(name), form_decode(value)) else {
             return Err(Refusal::bad_request("the query has a malformed escape"));
         };
-        match name.as_str() {
-            "after" => {
-                let cursor = Cursor::parse(&value)
-                    .filter(|_| after.is_none())
-                    .ok_or_else(|| {
-                        Refusal::bad_request("the parameter \"after\" is not a cursor")
-                    })?;
-                after = Some(cursor);
-            }
-            "wait" => {
-                let seconds = (wait.is_none()
-                    && !value.is_empty()
-                    && value.len() <= 2
-                    && value.bytes().all(|c| c.is_ascii_digit()))
-                .then(|| value.parse::<u64>().ok())
-                .flatten()
-                .filter(|&seconds| seconds <= MAX_WAIT)
-                .ok_or_else(|| Refusal::bad_request("the parameter \"wait\" must be 0 to 25"))?;
-                wait = Some(seconds);
-            }
-            _ => {}
-        }
+        pairs.push((name, value));
     }
-    Ok(PullQuery {
-        after,
-        wait: wait.unwrap_or(0),
-    })
+    let values = |wanted: &str| -> Vec<&str> {
+        pairs
+            .iter()
+            .filter(|(name, _)| name == wanted)
+            .map(|(_, value)| value.as_str())
+            .collect()
+    };
+    let after = match values("after").as_slice() {
+        [] => None,
+        [value] => Some(Cursor::parse(value).ok_or_else(not_a_cursor)?),
+        _ => return Err(not_a_cursor()),
+    };
+    let wait = match values("wait").as_slice() {
+        [] => 0,
+        [value] => read_wait(value).ok_or_else(bad_wait)?,
+        _ => return Err(bad_wait()),
+    };
+    Ok(PullQuery { after, wait })
+}
+
+fn not_a_cursor() -> Refusal {
+    Refusal::bad_request("the parameter \"after\" is not a cursor")
+}
+
+fn bad_wait() -> Refusal {
+    Refusal::bad_request("the parameter \"wait\" must be 0 to 25")
+}
+
+/// One or two ASCII digits, 0 to [`MAX_WAIT`].
+fn read_wait(value: &str) -> Option<u64> {
+    if value.is_empty() || value.len() > 2 || !value.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok().filter(|&seconds| seconds <= MAX_WAIT)
 }
 
 fn form_decode(text: &str) -> Option<String> {
@@ -94,6 +105,14 @@ fn pull_in_progress() -> Refusal {
         "the key already has a pull waiting",
     )
     .waiting(Duration::from_secs(1))
+}
+
+fn shutting_down() -> Refusal {
+    Refusal::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "SHUTTING_DOWN",
+        "the relay is stopping",
+    )
 }
 
 fn key_gone() -> Refusal {
@@ -147,17 +166,20 @@ impl Api {
             Err(refusal) => return Answer::Refused(refusal),
         };
         let id = key.id.clone();
-        let Ok(epoch) = TargetId::random() else {
-            return Answer::Refused(Refusal::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "INTERNAL_ERROR",
-                "the system's random number generator failed",
-            ));
-        };
         let started = Instant::now();
         let mailboxes = self.keys.mailboxes();
-        let Some(turn) = mailboxes.begin(&id, started, || epoch.as_str().to_owned()) else {
-            return Answer::Refused(pull_in_progress());
+        let new_epoch = || TargetId::random().ok().map(|id| id.as_str().to_owned());
+        let turn = match mailboxes.begin(&id, started, new_epoch) {
+            Ok(turn) => turn,
+            Err(NoTurn::Busy) => return Answer::Refused(pull_in_progress()),
+            Err(NoTurn::Stopped) => return Answer::Refused(shutting_down()),
+            Err(NoTurn::NoEpoch) => {
+                return Answer::Refused(Refusal::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "INTERNAL_ERROR",
+                    "the system's random number generator failed",
+                ));
+            }
         };
         let deadline = started + Duration::from_secs(query.wait);
         let notify = turn.notify();
@@ -187,23 +209,15 @@ impl Api {
                     ));
                 }
                 Step::Gone => return Answer::Refused(key_gone()),
-                Step::Stopped => {
-                    return Answer::Refused(Refusal::new(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "SHUTTING_DOWN",
-                        "the relay is stopping",
-                    ));
-                }
+                Step::Stopped => return Answer::Refused(shutting_down()),
                 Step::Empty(cursor) => {
                     if Instant::now() >= deadline {
                         return Answer::NoEvent(cursor.to_string());
                     }
                 }
             }
-            tokio::select! {
-                () = woken => {}
-                () = tokio::time::sleep_until(deadline) => {}
-            }
+            // Either way the loop looks once more: at the deadline that look answers.
+            let _ = tokio::time::timeout_at(deadline, woken).await;
         }
     }
 }
@@ -263,5 +277,51 @@ mod tests {
             read("after").is_err(),
             "a name with no value is an empty one"
         );
+    }
+
+    const ESCAPE: &str = "the query has a malformed escape";
+    const AFTER: &str = "the parameter \"after\" is not a cursor";
+    const WAIT: &str = "the parameter \"wait\" must be 0 to 25";
+
+    #[test]
+    fn errors_come_in_one_order_whatever_the_order_of_the_pairs() {
+        for (pairs, want) in [
+            (["wait=99", "after=x", "y=%zz"], ESCAPE),
+            (["wait=99", "after=x", "y=%ff"], ESCAPE),
+            (["wait=99", "after=x", "y=1"], AFTER),
+            (["wait=99", "after=x", "after=x"], AFTER),
+            (["wait=99", "wait=1", "y=1"], WAIT),
+        ] {
+            for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+                let query = order.map(|i| pairs[i]).join("&");
+                assert_eq!(read(&query), Err(want.into()), "{query}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_query_is_decoded_as_a_form() {
+        let cursor = Cursor::parse("aaaaaaaaaaaaaaaa.3");
+        // `%ff` decodes to a byte that is not UTF-8: refused as an escape.
+        assert_eq!(read("x=%ff"), Err(ESCAPE.into()));
+        assert_eq!(read("x%ff=1"), Err(ESCAPE.into()));
+        assert_eq!(read("x=%f"), Err(ESCAPE.into()));
+        // `+` is a space and `%20` too; `%2B` is a plus: none belongs in a cursor.
+        assert_eq!(read("after=aaaaaaaaaaaaaaaa.+3"), Err(AFTER.into()));
+        assert_eq!(read("after=aaaaaaaaaaaaaaaa.%203"), Err(AFTER.into()));
+        assert_eq!(read("after=aaaaaaaaaaaaaaaa.%2B3"), Err(AFTER.into()));
+        assert_eq!(read("wait=+1"), Err(WAIT.into()));
+        assert_eq!(read("wait=%31%30").map(|q| q.wait), Ok(10));
+        assert_eq!(
+            read("%61fter=aaaaaaaaaaaaaaaa.3").map(|q| q.after),
+            Ok(cursor)
+        );
+        // `;` is an ordinary character: `wait=1;x=2` is one value, and not a number.
+        assert_eq!(read("wait=1;x=2"), Err(WAIT.into()));
+        assert_eq!(
+            read("x=1;after=aaaaaaaaaaaaaaaa.3").map(|q| q.after),
+            Ok(None)
+        );
+        assert_eq!(read("wait=0").map(|q| q.wait), Ok(0), "an explicit 0");
     }
 }

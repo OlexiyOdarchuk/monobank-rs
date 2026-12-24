@@ -229,11 +229,14 @@ means nothing came within `wait` seconds; ask again with the cursor from
 - An event stays until the device asks with a later cursor as `after`. Store the cursor
   only after the event is processed, and drop repeats by the event's id: delivery is at
   least once.
-- The cursor is `<epoch>.<seq>`. A new epoch, or a gap in `seq`, means events may have
-  been lost (the relay restarted, the mailbox overflowed): make one statement call to
-  catch up.
+- The cursor is `<epoch>.<seq>`. A new epoch, a gap in `seq`, or a `204` whose cursor is
+  above your `after` means events may have been lost (the relay restarted, the mailbox
+  overflowed): make one statement call to catch up. A gap can also come from events the
+  key's scope no longer lets through, so it is not always a loss; the relay logs every
+  drop as a `warn` with the key id and the count.
 - The mailbox is made on the key's first pull and keeps at most 1024 events, and all
-  mailboxes together `max_pull_bytes` (64 MiB). It is removed with its key, or after a
+  mailboxes together `max_pull_bytes` (64 MiB; at least the receiver's
+  `max_body_bytes`). It is removed with its key, or after a
   day with no pull. One pull per key at a time: a second one gets `409
   PULL_IN_PROGRESS`.
 - Let a request to the relay's API run at least 26 seconds: a read or write timeout under

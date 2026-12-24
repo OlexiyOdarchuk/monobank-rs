@@ -279,11 +279,14 @@
 //!   seconds (default 0, at most 25), with the cursor for the next pull.
 //! - Delivery is at least once: an event stays until a pull sends a later cursor as
 //!   `after`. Store the cursor after the event is processed, and drop repeats by the
-//!   event's id, as for push. An epoch other than the one sent, or a gap in `seq`,
-//!   means events may be lost: catch up with one statement call.
+//!   event's id, as for push. An epoch other than the one sent, a gap in `seq`, or a
+//!   `204` cursor above the `after` sent means events may be lost: catch up with one
+//!   statement call. A gap may also be events the key's scope no longer lets through;
+//!   every drop is logged as a `warn` with the key id and the count.
 //! - One pull per key at a time (`409 PULL_IN_PROGRESS`); a pull whose client goes
-//!   away frees its place. A waiting pull answers `403` when its key is revoked, and
-//!   `503` at [`Relay::shutdown`]; the events in the mailboxes are lost then.
+//!   away frees its place. A waiting pull answers `403` at once when its key is
+//!   revoked, `403` at the end of its wait when the key expired meanwhile, and `503`
+//!   at [`Relay::shutdown`]; the events in the mailboxes are lost then.
 //! - The server must let a request take 26 s: a read or write timeout under that cuts
 //!   a pull that waits 25 s. `axum::serve` and hyper have none unless you add one.
 //!

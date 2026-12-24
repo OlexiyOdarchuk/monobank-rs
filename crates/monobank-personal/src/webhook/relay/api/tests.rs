@@ -4799,3 +4799,103 @@ async fn a_pull_whose_client_goes_away_frees_the_keys_place() {
     drop(first);
     assert_eq!(pull(&relay, &key, "").await.status, 204);
 }
+
+fn err_text(pulled: &Pulled) -> String {
+    serde_json::from_slice::<Value>(&pulled.body).unwrap()["errText"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_that_expires_during_a_wait_gets_403_when_the_wait_ends() {
+    let clock = TestClock::new();
+    let api = api_with(
+        RelayApi::new(INGRESS).admin_secret(ADMIN.into()),
+        None,
+        &clock,
+    );
+    let request = KeyRequest::new("device")
+        .scope(Filter::default().accounts(["jar"]))
+        .expires_at(jiff::Timestamp::from_second(clock.get() + 10).unwrap());
+    let key = api.keys.issue(request.into()).await.unwrap();
+    let key = key.key.expose_secret().to_owned();
+    let relay = Arc::new(relay_with(api));
+    let started = Instant::now();
+    let waiting = {
+        let (relay, key) = (Arc::clone(&relay), key.clone());
+        tokio::spawn(async move { pull(&relay, &key, "wait=20").await })
+    };
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    clock.advance(60);
+    let answer = waiting.await.unwrap();
+    assert_eq!((answer.status, answer.code()), (403, "FORBIDDEN".into()));
+    assert_eq!(err_text(&answer), "the credential is not accepted");
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_secs(20),
+        "noticed at the wait's end"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_explicit_wait_of_0_answers_at_once() {
+    let api = admin_api();
+    let key = issue_for_target(&api, 1).await;
+    let relay = relay_with(api);
+    let started = Instant::now();
+    let answer = pull(&relay, &key, "wait=0").await;
+    assert_eq!(answer.status, 204);
+    assert_eq!(started.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test]
+async fn the_query_errors_over_the_api_have_one_order_and_their_texts() {
+    let api = admin_api();
+    let key = issue_for_target(&api, 1).await;
+    let relay = relay_with(api);
+    for (query, want) in [
+        ("x=%ff", "the query has a malformed escape"),
+        ("wait=99&after=x&y=%zz", "the query has a malformed escape"),
+        ("y=%zz&after=x&wait=99", "the query has a malformed escape"),
+        ("wait=99&after=x", "the parameter \"after\" is not a cursor"),
+        ("after=x&wait=99", "the parameter \"after\" is not a cursor"),
+        (
+            "after=aaaaaaaaaaaaaaaa.%2B1",
+            "the parameter \"after\" is not a cursor",
+        ),
+        ("wait=99", "the parameter \"wait\" must be 0 to 25"),
+    ] {
+        let answer = pull(&relay, &key, query).await;
+        assert_eq!(
+            (answer.status, answer.code()),
+            (400, "BAD_REQUEST".into()),
+            "{query}"
+        );
+        assert_eq!(err_text(&answer), want, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn the_byte_cap_drops_the_oldest_and_the_gap_shows_it() {
+    let one_body = statement("jar", "1", 100).len();
+    // Room for one body and a half: each new event pushes the one before out.
+    let api = api(RelayApi::new(INGRESS)
+        .admin_secret(ADMIN.into())
+        .max_pull_bytes(one_body * 3 / 2));
+    let key = issue_for_target(&api, 1).await;
+    let relay = relay_with(api);
+    let start = pull(&relay, &key, "").await.cursor();
+    let (epoch, _) = start.split_once('.').unwrap();
+    bank_sends(&relay, "jar", "1").await;
+    bank_sends(&relay, "jar", "2").await;
+    let three = bank_sends(&relay, "jar", "3").await;
+    let answer = pull(&relay, &key, &format!("after={start}")).await;
+    assert_eq!(
+        (answer.status, answer.body.as_slice(), answer.cursor()),
+        (200, three.as_bytes(), format!("{epoch}.3")),
+        "1 and 2 were dropped: the device sees 3 after 0"
+    );
+    let done = pull(&relay, &key, &format!("after={epoch}.3")).await;
+    assert_eq!((done.status, done.cursor()), (204, format!("{epoch}.3")));
+}
