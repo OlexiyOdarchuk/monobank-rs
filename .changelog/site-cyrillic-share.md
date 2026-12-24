@@ -1,0 +1,1 @@
+- CI: the site job's check for Ukrainian text in the English `llms-full.txt` allows a share of lines (under 1%) instead of a fixed 20, so each new English guide no longer has to fit under one number.

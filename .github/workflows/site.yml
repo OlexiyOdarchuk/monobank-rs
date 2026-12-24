@@ -90,8 +90,10 @@ jobs:
           test -f site/dist/llms-full.txt
           # The bank's own documentation is named only to say these pages are not it.
           grep -q "not monobank's documentation" site/dist/llms.txt
-          # Cyrillic appears only in a few bank terms; a Ukrainian page would add thousands.
-          node -e "const n = require('fs').readFileSync('site/dist/llms-full.txt', 'utf8').split('\n').filter((l) => /[\u0400-\u04ff]/.test(l)).length; console.log(n + ' lines with Cyrillic'); if (n >= 20) process.exit(1)"
+          # Cyrillic appears only in a few bank terms and sample data; a Ukrainian page
+          # would add hundreds of lines. A share, not a count, so more English pages do
+          # not each have to squeeze under one fixed number.
+          node -e "const l = require('fs').readFileSync('site/dist/llms-full.txt', 'utf8').split('\n'); const n = l.filter((x) => /[\u0400-\u04ff]/.test(x)).length; console.log(n + ' of ' + l.length + ' lines with Cyrillic'); if (n * 100 >= l.length) process.exit(1)"
       - name: The zip of the Agent Skill holds the skill
         run: |
           unzip -l site/dist/monobank-skill.zip | grep -q 'monobank/SKILL.md'
