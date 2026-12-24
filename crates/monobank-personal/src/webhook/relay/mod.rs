@@ -281,8 +281,9 @@
 //!   `after`. Store the cursor after the event is processed, and drop repeats by the
 //!   event's id, as for push. An epoch other than the one sent, a gap in `seq`, or a
 //!   `204` cursor above the `after` sent means events may be lost: catch up with one
-//!   statement call. A gap may also be events the key's scope no longer lets through;
-//!   every drop is logged as a `warn` with the key id and the count.
+//!   statement call. A gap or such a `204` may also be events the key's scope no longer
+//!   lets through. Every drop, and every removed mailbox that still held events, is
+//!   logged as a `warn` with the key id and the count.
 //! - One pull per key at a time (`409 PULL_IN_PROGRESS`); a pull whose client goes
 //!   away frees its place. A waiting pull answers `403` at once when its key is
 //!   revoked, `403` at the end of its wait when the key expired meanwhile, and `503`

@@ -130,6 +130,12 @@ pub(crate) enum NoTurn {
     NoEpoch,
 }
 
+fn warn_idle(idle: &[(KeyId, u64)]) {
+    for (key, lost) in idle {
+        warn_dropped(key, *lost, "the mailbox had no pull for a day");
+    }
+}
+
 /// Events a mailbox dropped, for the `warn` event: never the key's personal data.
 fn warn_dropped(key: &KeyId, dropped: u64, why: &'static str) {
     if dropped > 0 {
@@ -185,17 +191,21 @@ impl Boxes {
     }
 
     /// Removes the mailboxes not pulled from for [`MAILBOX_IDLE`] and with no pull in
-    /// progress.
-    fn tidy(&mut self, now: Instant) {
+    /// progress. Returns how many events each held, for the `warn` after the lock.
+    fn tidy(&mut self, now: Instant) -> Vec<(KeyId, u64)> {
         let idle: Vec<KeyId> = self
             .boxes
             .iter()
             .filter(|(_, m)| !m.busy && now.saturating_duration_since(m.last_pull) >= MAILBOX_IDLE)
             .map(|(key, _)| key.clone())
             .collect();
+        let mut lost = Vec::new();
         for key in idle {
-            self.remove_box(&key);
+            if let Some(mailbox) = self.remove_box(&key) {
+                lost.push((key, u64::try_from(mailbox.events.len()).unwrap_or(u64::MAX)));
+            }
         }
+        lost
     }
 
     /// Drops the oldest events of the mailbox holding the most bytes until all of
@@ -229,6 +239,8 @@ impl Boxes {
 pub(crate) struct Mailboxes {
     state: Arc<Mutex<Boxes>>,
     cap: usize,
+    /// Events per mailbox: [`MAX_QUEUED`], smaller only in tests.
+    queue: usize,
 }
 
 impl fmt::Debug for Mailboxes {
@@ -254,6 +266,15 @@ impl Mailboxes {
         Self {
             state: Arc::new(Mutex::new(Boxes::default())),
             cap,
+            queue: MAX_QUEUED,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_queue(cap: usize, queue: usize) -> Self {
+        Self {
+            queue,
+            ..Self::new(cap)
         }
     }
 
@@ -274,7 +295,7 @@ impl Mailboxes {
         if state.stopped {
             return;
         }
-        state.tidy(now);
+        let idle = state.tidy(now);
         let mut woken = Vec::new();
         let mut full = Vec::new();
         for key in keys {
@@ -284,7 +305,7 @@ impl Mailboxes {
             mailbox.last += 1;
             mailbox.push_back(mailbox.last, Arc::clone(forward));
             woken.push(Arc::clone(&mailbox.notify));
-            let over = (mailbox.events.len() > MAX_QUEUED)
+            let over = (mailbox.events.len() > self.queue)
                 .then(|| mailbox.pop_front())
                 .flatten();
             if over.is_some() {
@@ -298,6 +319,7 @@ impl Mailboxes {
         }
         let capped = state.enforce(self.cap);
         drop(state);
+        warn_idle(&idle);
         for key in &full {
             warn_dropped(key, 1, "the mailbox holds 1024 events");
         }
@@ -321,7 +343,15 @@ impl Mailboxes {
         if state.stopped {
             return Err(NoTurn::Stopped);
         }
-        state.tidy(now);
+        let idle = state.tidy(now);
+        if !idle.is_empty() {
+            drop(state);
+            warn_idle(&idle);
+            state = lock(&self.state);
+            if state.stopped {
+                return Err(NoTurn::Stopped);
+            }
+        }
         if !state.boxes.contains_key(key) {
             let epoch = epoch().ok_or(NoTurn::NoEpoch)?;
             state.boxes.insert(
@@ -358,6 +388,11 @@ impl Mailboxes {
     pub(crate) fn forget(&self, key: &KeyId) {
         let gone = lock(&self.state).remove_box(key);
         if let Some(mailbox) = gone {
+            warn_dropped(
+                key,
+                u64::try_from(mailbox.events.len()).unwrap_or(u64::MAX),
+                "the key was revoked or expired",
+            );
             mailbox.notify.notify_one();
         }
     }
@@ -753,11 +788,12 @@ mod tests {
     }
 
     /// The invariants of the mailboxes, from their definitions: `total` is the sum of
-    /// the distinct bodies held, each mailbox's `bytes` the sum of its bodies, and its
-    /// sequence numbers strictly increase, ending at most at `last`.
+    /// the distinct bodies held, `bodies` counts how many entries hold each body (as
+    /// rebuilt from the mailboxes), each mailbox's `bytes` is the sum of its bodies, and
+    /// its sequence numbers strictly increase, ending at most at `last`.
     fn check(boxes: &Mailboxes) -> usize {
         let state = lock(&boxes.state);
-        let mut distinct: HashMap<usize, usize> = HashMap::new();
+        let mut reference: HashMap<usize, (usize, usize)> = HashMap::new();
         for mailbox in state.boxes.values() {
             let mut previous = 0;
             let mut sum = 0;
@@ -765,33 +801,53 @@ mod tests {
                 assert!(*seq > previous, "strictly increasing");
                 previous = *seq;
                 sum += forward.body.len();
-                distinct.insert(Arc::as_ptr(forward) as usize, forward.body.len());
+                reference
+                    .entry(Arc::as_ptr(forward) as usize)
+                    .or_insert((0, forward.body.len()))
+                    .0 += 1;
             }
             assert!(previous <= mailbox.last);
             assert_eq!(mailbox.bytes, sum);
-            assert!(mailbox.events.len() <= MAX_QUEUED);
+            assert!(mailbox.events.len() <= boxes.queue);
         }
-        assert_eq!(state.total, distinct.values().sum::<usize>());
+        assert_eq!(state.bodies, reference, "the counts of the bodies");
+        assert_eq!(
+            state.total,
+            reference.values().map(|(_, len)| len).sum::<usize>()
+        );
         state.total
     }
 
     #[derive(Debug, Clone)]
     enum Op {
         Pull(u8),
+        /// A pull whose scope lets through only bodies of an even length.
+        PullEven(u8),
         Push(Vec<u8>, usize),
-        Ack(u8, u64),
+        /// An ack with the mailbox's epoch (`true`) or another one.
+        Ack(u8, bool, u64),
         Forget(u8),
+        /// Time passes beyond [`MAILBOX_IDLE`].
+        Idle,
+        Stop,
     }
 
     fn op() -> impl proptest::strategy::Strategy<Value = Op> {
         use proptest::prelude::*;
         prop_oneof![
-            (0u8..3).prop_map(Op::Pull),
-            (proptest::collection::vec(0u8..3, 0..4), 0usize..30)
+            4 => (0u8..3).prop_map(Op::Pull),
+            2 => (0u8..3).prop_map(Op::PullEven),
+            8 => (proptest::collection::vec(0u8..3, 0..4), 0usize..30)
                 .prop_map(|(keys, len)| Op::Push(keys, len)),
-            (0u8..3, 0u64..40).prop_map(|(key, seq)| Op::Ack(key, seq)),
-            (0u8..3).prop_map(Op::Forget),
+            4 => (0u8..3, any::<bool>(), 0u64..40).prop_map(|(key, same, seq)| Op::Ack(key, same, seq)),
+            1 => (0u8..3).prop_map(Op::Forget),
+            1 => Just(Op::Idle),
+            1 => Just(Op::Stop),
         ]
+    }
+
+    fn even(forward: &Forward) -> bool {
+        forward.body.len().is_multiple_of(2)
     }
 
     proptest::proptest! {
@@ -809,37 +865,73 @@ mod tests {
         #[test]
         fn the_mailboxes_keep_their_invariants(
             cap in 1usize..80,
-            ops in proptest::collection::vec(op(), 0..60),
+            queue in 1usize..6,
+            ops in proptest::collection::vec(op(), 0..80),
         ) {
-            let boxes = Mailboxes::new(cap);
-            let now = Instant::now();
-            let mut seqs: HashMap<u8, u64> = HashMap::new();
+            let boxes = Mailboxes::with_queue(cap, queue);
+            let mut now = Instant::now();
+            let mut stopped = false;
+            // The last cursor each key was answered, by epoch: it never goes back.
+            let mut seen: HashMap<u8, Cursor> = HashMap::new();
             for op in ops {
                 match op {
-                    Op::Pull(k) => drop(boxes.begin(&key(k), now, || Some(E1.to_owned()))),
+                    Op::Pull(k) | Op::PullEven(k) => {
+                        let even_only = matches!(op, Op::PullEven(_));
+                        match boxes.begin(&key(k), now, || Some(E1.to_owned())) {
+                            Ok(turn) => {
+                                proptest::prop_assert!(!stopped);
+                                let step = if even_only {
+                                    turn.step(None, now, even)
+                                } else {
+                                    turn.step(None, now, all)
+                                };
+                                if let Step::Event(_, forward) = &step {
+                                    proptest::prop_assert!(!even_only || even(forward));
+                                }
+                            }
+                            Err(NoTurn::Stopped) => proptest::prop_assert!(stopped),
+                            Err(other) => proptest::prop_assert!(false, "{other:?}"),
+                        }
+                    }
                     Op::Push(keys, len) => {
                         let keys: Vec<KeyId> = keys.into_iter().map(key).collect();
                         boxes.push(&keys, &event(&"x".repeat(len)), now);
                         let total = check(&boxes);
                         proptest::prop_assert!(total <= cap, "{total} > {cap}");
                     }
-                    Op::Ack(k, seq) => {
+                    Op::Ack(k, same, seq) => {
+                        let epoch = if same { E1 } else { E2 };
                         if let Ok(turn) = boxes.begin(&key(k), now, || Some(E1.to_owned()))
                             && let Step::Event(cursor, _) | Step::Empty(cursor) =
-                                turn.step(Some(&Cursor::new(E1, seq)), now, all)
+                                turn.step(Some(&Cursor::new(epoch, seq)), now, all)
                         {
-                            // What a pull answers never goes back within a mailbox.
-                            let before = seqs.entry(k).or_default();
-                            proptest::prop_assert!(cursor.seq >= *before);
-                            *before = cursor.seq;
+                            if let Some(before) = seen.get(&k)
+                                && before.epoch == cursor.epoch
+                            {
+                                proptest::prop_assert!(cursor.seq >= before.seq);
+                            }
+                            seen.insert(k, cursor);
                         }
                     }
                     Op::Forget(k) => {
                         boxes.forget(&key(k));
-                        seqs.remove(&k);
+                        seen.remove(&k);
+                    }
+                    Op::Idle => {
+                        now += MAILBOX_IDLE;
+                        // A mailbox made again after it was tidied starts over.
+                        seen.clear();
+                    }
+                    Op::Stop => {
+                        boxes.stop();
+                        stopped = true;
                     }
                 }
-                check(&boxes);
+                let total = check(&boxes);
+                if stopped {
+                    proptest::prop_assert_eq!(total, 0);
+                    proptest::prop_assert!(!boxes.any());
+                }
             }
         }
     }

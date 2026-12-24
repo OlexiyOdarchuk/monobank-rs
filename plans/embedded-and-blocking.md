@@ -332,8 +332,9 @@ the ones the first draft left open decided by recommendation while the owner was
   malformed `after` is `400 BAD_REQUEST` ("the parameter \"after\" is not a cursor"), a
   bad `wait` `400 BAD_REQUEST` ("the parameter \"wait\" must be 0 to 25"); either given
   twice is `400`; other parameters are ignored. Names and values are decoded as
-  `application/x-www-form-urlencoded` (WHATWG): `+` is a space, `;` an ordinary
-  character. The errors come in this order, whatever the order of the pairs (decided by
+  `application/x-www-form-urlencoded` as WHATWG defines it, but stricter: `+` is a
+  space, `;` an ordinary character, and a broken escape or bytes that are not UTF-8 are
+  refused, not replaced. The errors come in this order, whatever the order of the pairs (decided by
   recommendation while the owner was away, 2026-12-24, the same in Go): first every pair
   is decoded, and one that cannot be (a broken `%` escape, or bytes that are not UTF-8
   after decoding, such as `x=%ff`) is `400 BAD_REQUEST` ("the query has a malformed
@@ -343,8 +344,9 @@ the ones the first draft left open decided by recommendation while the owner was
   `max_event_age`, the relay's record), then the key's scope (scope only in 1.0). At most
   1024 events; past that the oldest is dropped and counted. An event is checked against
   the scope as it is when pulled; one that no longer passes is skipped and counted. The
-  mailbox is removed when its key is revoked or expires, or when it has not pulled for
-  24 h (checked on the next event or pull, no timer). In memory only. It is not a
+  mailbox is removed at once when its key is revoked; when the key expires, at the next
+  `drop_expired` or the 24 h tidy, and nothing reaches it meanwhile; and when it has not
+  pulled for 24 h (checked on the next event or pull, no timer). In memory only. It is not a
   target: not in `/relay/v1/targets`, not counted in `max_targets`.
 - **Memory.** 256 keys × 1024 events bound the count; a byte cap bounds the memory: 64
   MiB in total over every mailbox by default (`max_pull_bytes`, at least the
@@ -356,10 +358,11 @@ the ones the first draft left open decided by recommendation while the owner was
   mailbox and has no gaps. A device sees that events may be lost by an epoch other than
   the one it sent, or by a gap (the next `seq` above `after + 1`, after a drop), and then
   makes one statement call to catch up. A `204` whose cursor is above the device's
-  `after` also means events were dropped. A gap can also come from events the key's
-  scope no longer lets through (skipped at the pull), so a gap is not always a loss;
-  the statement call tells. Every drop (overflow, the byte cap, the scope) is logged as
-  a `warn` with the key id and the count, never the event.
+  `after` means the same. Both can also come from events the key's scope no longer
+  lets through (skipped at the pull), so they are not always a loss; the statement
+  call tells. Every drop (overflow, the byte cap, the scope, and a removed mailbox that
+  still held events: 24 h without a pull, or its key revoked or expired) is logged as a
+  `warn` with the key id, the count and a fixed reason, never the event.
 - **Ack.** `after=<same epoch>.<n>` drops every event with `seq ≤ n` and answers the
   first one above `n`. An `n` above the last `seq` the mailbox issued is `400
   BAD_REQUEST` ("the cursor is ahead of the relay"). No `after`, or another epoch:

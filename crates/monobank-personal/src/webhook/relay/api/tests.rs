@@ -4744,10 +4744,10 @@ async fn a_long_poll_answers_the_next_event_or_204_when_the_wait_ends() {
     let answer = pull(&relay, &key, &format!("after={cursor}&wait=25")).await;
     assert_eq!(answer.status, 204);
     assert_eq!(answer.cursor(), cursor);
-    let waited = started.elapsed();
-    assert!(
-        waited >= Duration::from_secs(25) && waited <= Duration::from_secs(26),
-        "{waited:?}"
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_secs(25),
+        "exactly the wait"
     );
 }
 
@@ -4758,15 +4758,22 @@ async fn a_waiting_pull_ends_with_403_on_revocation_and_503_on_shutdown() {
     let id = KeyId::parse(&key[4..14]).unwrap();
     let keys = Arc::clone(&api.keys);
     let relay = Arc::new(relay_with(api));
+    // Each pull is timed in its own task. On the paused clock a pull that missed its
+    // wake-up would still end, at 25 s, so each must end at 1 s.
     let spawn_pull = |key: &str| {
         let (relay, key) = (Arc::clone(&relay), key.to_owned());
-        tokio::spawn(async move { pull(&relay, &key, "wait=25").await })
+        tokio::spawn(async move {
+            let started = Instant::now();
+            let answer = pull(&relay, &key, "wait=25").await;
+            (answer, started.elapsed())
+        })
     };
     let waiting = spawn_pull(&key);
     tokio::time::sleep(Duration::from_secs(1)).await;
     keys.revoke(id).await.unwrap();
-    let answer = waiting.await.unwrap();
+    let (answer, waited) = waiting.await.unwrap();
     assert_eq!((answer.status, answer.code()), (403, "FORBIDDEN".into()));
+    assert_eq!(waited, Duration::from_secs(1), "woken by the revocation");
 
     let other = relay
         .issue_key(KeyRequest::new("device"))
@@ -4778,11 +4785,12 @@ async fn a_waiting_pull_ends_with_403_on_revocation_and_503_on_shutdown() {
     let waiting = spawn_pull(&other);
     tokio::time::sleep(Duration::from_secs(1)).await;
     relay.shutdown(Duration::from_secs(1)).await;
-    let answer = waiting.await.unwrap();
+    let (answer, waited) = waiting.await.unwrap();
     assert_eq!(
         (answer.status, answer.code()),
         (503, "SHUTTING_DOWN".into())
     );
+    assert_eq!(waited, Duration::from_secs(1), "woken by the shutdown");
 }
 
 #[tokio::test(start_paused = true)]

@@ -81,7 +81,7 @@ Rules, whichever framework you use:
   behind NAT pull with their relay key: `GET /relay/v1/events/next?after=<cursor>&wait=25`
   answers the bank's body with `X-Sign`, `X-Key-Id` and `X-Mono-Relay-Cursor` (at least
   once; a new epoch, a seq gap or a `204` cursor above your `after` means catch up with
-  a statement call, though a gap may also be events the key's scope no longer passes);
+  a statement call, though either may also be events the key's scope no longer passes);
   `RelayApi::max_pull_bytes` caps the mailboxes' memory (at least `max_body_bytes`).
   With the `axum` or `actix-web` feature, `ReceiverBuilder::on_rejected` sees every
   error `into_router` or `into_actix_resource` answers, the 413 for a body over the
