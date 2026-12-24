@@ -33,7 +33,9 @@ monobank_core::id_type! {
 /// A secp256k1 key, as the spec's `openssl ecparam -name secp256k1 -genkey -noout`
 /// writes it (SEC1, `-----BEGIN EC PRIVATE KEY-----`), or in PKCS#8 (`-----BEGIN
 /// PRIVATE KEY-----`, what `openssl genpkey` and `openssl pkcs8 -topk8 -nocrypt`
-/// write). Other PEM blocks in the same text (such as `EC PARAMETERS`) are skipped. The
+/// write; also version 1 without the outer public key, as Python `ecdsa` writes it). A
+/// public key stored in the hybrid form is refused ([`KeyError::HybridPublicKey`]).
+/// Other PEM blocks in the same text (such as `EC PARAMETERS`) are skipped. The
 /// key is checked: it must be on secp256k1, its scalar must be valid (not 0, below the
 /// group order), and a public key stored with it must be its own.
 ///
@@ -270,6 +272,7 @@ fn from_sec1(der: &[u8]) -> Result<SecretKey, KeyError> {
     // dropped).
     let secret = SecretKey::from_slice(key.private_key).map_err(|_| KeyError::InvalidScalar)?;
     if let Some(stored) = key.public_key {
+        refuse_hybrid(stored)?;
         let stored = K256PublicKey::from_sec1_bytes(stored).map_err(|_| KeyError::Malformed)?;
         if stored != secret.public_key() {
             return Err(KeyError::PublicKeyMismatch);
@@ -280,7 +283,22 @@ fn from_sec1(der: &[u8]) -> Result<SecretKey, KeyError> {
 
 /// A PKCS#8 `PrivateKeyInfo` of an EC key on secp256k1, holding a SEC1 key.
 fn from_pkcs8(der: &[u8]) -> Result<SecretKey, KeyError> {
-    let info = PrivateKeyInfoRef::from_der(der).map_err(|_| KeyError::Malformed)?;
+    match PrivateKeyInfoRef::from_der(der) {
+        Ok(info) => from_info(&info),
+        // Python `ecdsa` writes version 1 (v2) without the outer public key, which RFC
+        // 5958 ties to v2 and the `pkcs8` crate therefore refuses. The private key is
+        // the same either way, and OpenSSL and go-monobank-sdk load it: read it as the
+        // version 0 it amounts to. Any other fault fails that parse too.
+        Err(_) => {
+            let v1 = v2_as_v1(der).ok_or(KeyError::Malformed)?;
+            let info = PrivateKeyInfoRef::from_der(&v1).map_err(|_| KeyError::Malformed)?;
+            from_info(&info)
+        }
+    }
+}
+
+/// The checks of [`from_pkcs8`] on a parsed `PrivateKeyInfo`.
+fn from_info(info: &PrivateKeyInfoRef<'_>) -> Result<SecretKey, KeyError> {
     if info.algorithm.oid != ALGORITHM_OID {
         // Not an elliptic-curve key at all (RSA, Ed25519).
         return Err(KeyError::WrongCurve);
@@ -296,12 +314,44 @@ fn from_pkcs8(der: &[u8]) -> Result<SecretKey, KeyError> {
     // PKCS#8 v2 (RFC 5958) may carry the public key outside the SEC1 structure too.
     if let Some(outer) = info.public_key {
         let outer = outer.as_bytes().ok_or(KeyError::Malformed)?;
+        refuse_hybrid(outer)?;
         let outer = K256PublicKey::from_sec1_bytes(outer).map_err(|_| KeyError::Malformed)?;
         if outer != secret.public_key() {
             return Err(KeyError::PublicKeyMismatch);
         }
     }
     Ok(secret)
+}
+
+/// A copy of a PKCS#8 `der` whose version is 1 (v2), with the version set to 0; `None`
+/// when the version is not 1. Only the version byte changes, so the `pkcs8` parser still
+/// checks everything else, and a v2 file that has its outer public key never gets here
+/// (it parses as it is). The copy is cleared when dropped.
+fn v2_as_v1(der: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    // SEQUENCE, its length (short form, or long form in one or two bytes), then the
+    // version: an INTEGER of one byte.
+    let header = match der.get(..2)? {
+        [0x30, len] if *len < 0x80 => 2,
+        [0x30, 0x81] => 3,
+        [0x30, 0x82] => 4,
+        _ => return None,
+    };
+    if der.get(header..header + 3)? != [0x02, 0x01, 0x01] {
+        return None;
+    }
+    let mut copy = Zeroizing::new(der.to_vec());
+    *copy.get_mut(header + 2)? = 0;
+    Some(copy)
+}
+
+/// [`KeyError::HybridPublicKey`] for a public point in the hybrid form (0x06 or 0x07,
+/// then both coordinates), which the `sec1` parser does not know and would call
+/// malformed.
+fn refuse_hybrid(point: &[u8]) -> Result<(), KeyError> {
+    match point.first() {
+        Some(0x06 | 0x07) => Err(KeyError::HybridPublicKey),
+        _ => Ok(()),
+    }
 }
 
 /// Why a private key could not be loaded. Never contains key material.
@@ -332,6 +382,15 @@ pub enum KeyError {
     /// The public key stored with the private key is not its own.
     #[error("the public key stored with the private key does not belong to it")]
     PublicKeyMismatch,
+    /// The public key stored with the private key is in the hybrid form (its point
+    /// starts with 0x06 or 0x07, as `openssl ec -conv_form hybrid` writes it). The form
+    /// is deprecated and not read here; export the key again in the uncompressed or
+    /// compressed form. go-monobank-sdk reads it.
+    #[error(
+        "the public key in the file is in the hybrid form; re-export it \
+         (`openssl ec -conv_form uncompressed` or compressed)"
+    )]
+    HybridPublicKey,
     /// The key file could not be read.
     #[error("the key file could not be read")]
     Io(#[source] std::io::Error),
@@ -612,6 +671,117 @@ MIGEAgEAMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQgtGZOPGv4JCXHvfyd5uwDagXX3MNh1qHYNRD8
     fn a_missing_file_is_an_io_error() {
         let err = CorporateKey::from_pem_file("/nonexistent/monobank/key.pem").unwrap_err();
         assert!(matches!(err, KeyError::Io(_)));
+    }
+
+    /// A throwaway secp256k1 key as Python `ecdsa` 0.19.2 writes it with
+    /// `to_pem(format="pkcs8")`: version 1 (v2) without the outer public key, base64 at
+    /// 76 characters. Its id, from `openssl ec -pubout -outform DER | tail -c 65 |
+    /// sha1sum`, is [`ECDSA_KEY_ID`].
+    const ECDSA_V2_NO_PUBLIC: &str = "-----BEGIN PRIVATE KEY-----
+MIGEAgEBMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQgIi9LV5DtIq+J8qUMBrpOXL9Hg6GYBj3w
+RiMnyTpps++hRANCAARIPIDautkJZCGE08L2QTob2yR+Pmmuf554JKRpp1Hm3D5166iEQrvtHdXD
+KPWQqtuslRizB3febyYEshrsM/da
+-----END PRIVATE KEY-----
+";
+    /// The same key after `openssl pkcs8 -topk8 -nocrypt`: version 0.
+    const ECDSA_V1: &str = "-----BEGIN PRIVATE KEY-----
+MIGEAgEAMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQgIi9LV5DtIq+J8qUMBrpO
+XL9Hg6GYBj3wRiMnyTpps++hRANCAARIPIDautkJZCGE08L2QTob2yR+Pmmuf554
+JKRpp1Hm3D5166iEQrvtHdXDKPWQqtuslRizB3febyYEshrsM/da
+-----END PRIVATE KEY-----
+";
+    const ECDSA_KEY_ID: &str = "80e38bfa771d013c60425a6c8860b43d636c5502";
+    /// The same key after `openssl ec -conv_form hybrid` (SEC1; the point starts with
+    /// 0x06), and that file after `openssl pkcs8 -topk8 -nocrypt`.
+    const HYBRID_SEC1: &str = "-----BEGIN EC PRIVATE KEY-----
+MHQCAQEEICIvS1eQ7SKvifKlDAa6Tly/R4OhmAY98EYjJ8k6abPvoAcGBSuBBAAK
+oUQDQgAGSDyA2rrZCWQhhNPC9kE6G9skfj5prn+eeCSkaadR5tw+deuohEK77R3V
+wyj1kKrbrJUYswd33m8mBLIa7DP3Wg==
+-----END EC PRIVATE KEY-----
+";
+    const HYBRID_PKCS8: &str = "-----BEGIN PRIVATE KEY-----
+MIGEAgEAMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQgIi9LV5DtIq+J8qUMBrpO
+XL9Hg6GYBj3wRiMnyTpps++hRANCAAZIPIDautkJZCGE08L2QTob2yR+Pmmuf554
+JKRpp1Hm3D5166iEQrvtHdXDKPWQqtuslRizB3febyYEshrsM/da
+-----END PRIVATE KEY-----
+";
+    /// [`ECDSA_V2_NO_PUBLIC`] with the outer `[1]` public key added in the hybrid form.
+    /// No tool at hand writes it, so it was assembled byte by byte; `openssl pkey`
+    /// loads it.
+    const HYBRID_OUTER: &str = "-----BEGIN PRIVATE KEY-----
+MIHIAgEBMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQgIi9LV5DtIq+J8qUMBrpO
+XL9Hg6GYBj3wRiMnyTpps++hRANCAARIPIDautkJZCGE08L2QTob2yR+Pmmuf554
+JKRpp1Hm3D5166iEQrvtHdXDKPWQqtuslRizB3febyYEshrsM/dagUIABkg8gNq6
+2QlkIYTTwvZBOhvbJH4+aa5/nngkpGmnUebcPnXrqIRCu+0d1cMo9ZCq26yVGLMH
+d95vJgSyGuwz91o=
+-----END PRIVATE KEY-----
+";
+
+    /// `pem`'s single block with its PKCS#8 version set to `version`.
+    fn with_version(pem: &str, version: u8) -> String {
+        let (_, mut der) = k256::pkcs8::der::pem::decode_vec(pem.as_bytes()).unwrap();
+        // SEQUENCE header (0x30 0x81 len), then INTEGER 0x02 0x01 version.
+        assert_eq!(&der[..2], &[0x30, 0x81]);
+        assert_eq!(&der[3..5], &[0x02, 0x01]);
+        der[5] = version;
+        pem_of("PRIVATE KEY", &der)
+    }
+
+    #[test]
+    fn a_v2_pkcs8_without_a_public_key_loads_as_its_v1_file() {
+        let v2 = CorporateKey::from_pem(ECDSA_V2_NO_PUBLIC).unwrap();
+        let v1 = CorporateKey::from_pem(ECDSA_V1).unwrap();
+        assert_eq!(v2.key_id().as_str(), ECDSA_KEY_ID);
+        assert_eq!(v1.key_id().as_str(), ECDSA_KEY_ID);
+        assert_eq!(v2.public_point(), v1.public_point());
+        assert_eq!(v2.public_key_pem(), v1.public_key_pem());
+        // The openssl file with only its version changed to 1: the same.
+        let v2 = CorporateKey::from_pem(&with_version(ECDSA_V1, 1)).unwrap();
+        assert_eq!(v2.key_id().as_str(), ECDSA_KEY_ID);
+    }
+
+    #[test]
+    fn the_other_pkcs8_versions_stay_refused() {
+        let err = |pem: &str| CorporateKey::from_pem(pem).unwrap_err();
+        // Version 0 with an outer public key, even its own: refused, as by OpenSSL.
+        let own = CorporateKey::from_pem(SEC1).unwrap().public_point();
+        let v1_with_public = with_version(&pkcs8_v2_with(&own), 0);
+        assert!(
+            matches!(err(&v1_with_public), KeyError::Malformed),
+            "{:?}",
+            err(&v1_with_public)
+        );
+        // Versions past 1.
+        for version in [2, 0xff] {
+            assert!(matches!(
+                err(&with_version(ECDSA_V1, version)),
+                KeyError::Malformed
+            ));
+        }
+        // A v2 key with another key's outer public key is still a mismatch.
+        let other = CorporateKey::from_pem(WITH_PARAMS).unwrap().public_point();
+        assert!(matches!(
+            err(&pkcs8_v2_with(&other)),
+            KeyError::PublicKeyMismatch
+        ));
+    }
+
+    #[test]
+    fn a_hybrid_public_point_is_named_in_the_refusal() {
+        for (name, pem) in [
+            ("SEC1", HYBRID_SEC1),
+            ("PKCS#8, inside SEC1", HYBRID_PKCS8),
+            ("PKCS#8, outer", HYBRID_OUTER),
+        ] {
+            let err = CorporateKey::from_pem(pem).unwrap_err();
+            assert!(matches!(err, KeyError::HybridPublicKey), "{name}: {err:?}");
+            assert_eq!(
+                err.to_string(),
+                "the public key in the file is in the hybrid form; re-export it \
+                 (`openssl ec -conv_form uncompressed` or compressed)",
+                "{name}"
+            );
+        }
     }
 
     #[test]

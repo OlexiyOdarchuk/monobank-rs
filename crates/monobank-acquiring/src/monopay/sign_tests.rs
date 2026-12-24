@@ -512,3 +512,144 @@ fn one_key_signs_from_many_threads() {
         assert_eq!(handle.join().unwrap(), want);
     }
 }
+
+/// A throwaway P-256 key as Python `ecdsa` 0.19.2 writes it with
+/// `to_pem(format="pkcs8")`: version 1 (v2) without the outer public key, base64 at 76
+/// characters.
+const ECDSA_V2_NO_PUBLIC: &str = "-----BEGIN PRIVATE KEY-----
+MIGHAgEBMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgloBrrsrlhu3uebGrJ60aWKZk8Be5
+U2JvFR1OP2Ie2tWhRANCAAR2o59ycLT7hymCtmcM3fiHxc20BIJyXefYDxw/LQngjp5YMlqJ3wlm
+5sQtnOBIPrYSonFqsPDdK2soYUo5W+5j
+-----END PRIVATE KEY-----
+";
+/// The same key after `openssl pkcs8 -topk8 -nocrypt`: version 0.
+const ECDSA_V1: &str = "-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgloBrrsrlhu3uebGr
+J60aWKZk8Be5U2JvFR1OP2Ie2tWhRANCAAR2o59ycLT7hymCtmcM3fiHxc20BIJy
+XefYDxw/LQngjp5YMlqJ3wlm5sQtnOBIPrYSonFqsPDdK2soYUo5W+5j
+-----END PRIVATE KEY-----
+";
+/// The same key after `openssl ec -conv_form hybrid` (SEC1; the point starts with
+/// 0x07), and that file after `openssl pkcs8 -topk8 -nocrypt`.
+const HYBRID_SEC1: &str = "-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEIJaAa67K5Ybt7nmxqyetGlimZPAXuVNibxUdTj9iHtrVoAoGCCqGSM49
+AwEHoUQDQgAHdqOfcnC0+4cpgrZnDN34h8XNtASCcl3n2A8cPy0J4I6eWDJaid8J
+ZubELZzgSD62EqJxarDw3StrKGFKOVvuYw==
+-----END EC PRIVATE KEY-----
+";
+const HYBRID_PKCS8: &str = "-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgloBrrsrlhu3uebGr
+J60aWKZk8Be5U2JvFR1OP2Ie2tWhRANCAAd2o59ycLT7hymCtmcM3fiHxc20BIJy
+XefYDxw/LQngjp5YMlqJ3wlm5sQtnOBIPrYSonFqsPDdK2soYUo5W+5j
+-----END PRIVATE KEY-----
+";
+/// [`ECDSA_V2_NO_PUBLIC`] with the outer `[1]` public key added in the hybrid form. No
+/// tool at hand writes it, so it was assembled byte by byte; `openssl pkey` loads it.
+const HYBRID_OUTER: &str = "-----BEGIN PRIVATE KEY-----
+MIHLAgEBMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgloBrrsrlhu3uebGr
+J60aWKZk8Be5U2JvFR1OP2Ie2tWhRANCAAR2o59ycLT7hymCtmcM3fiHxc20BIJy
+XefYDxw/LQngjp5YMlqJ3wlm5sQtnOBIPrYSonFqsPDdK2soYUo5W+5jgUIAB3aj
+n3JwtPuHKYK2Zwzd+IfFzbQEgnJd59gPHD8tCeCOnlgyWonfCWbmxC2c4Eg+thKi
+cWqw8N0rayhhSjlb7mM=
+-----END PRIVATE KEY-----
+";
+
+/// `pem`'s single block with its PKCS#8 version set to `version`.
+fn with_version(pem: &str, version: u8) -> String {
+    use p256::pkcs8::der::pem;
+    let (_, mut der) = pem::decode_vec(pem.as_bytes()).unwrap();
+    // SEQUENCE header (0x30 0x81 len), then INTEGER 0x02 0x01 version.
+    assert_eq!(&der[..2], &[0x30, 0x81]);
+    assert_eq!(&der[3..5], &[0x02, 0x01]);
+    der[5] = version;
+    pem::encode_string("PRIVATE KEY", pem::LineEnding::LF, &der).unwrap()
+}
+
+/// [`ECDSA_V1`] as a v2 key with `public` as its outer `[1]` public key (the encoder
+/// sets the version to 1).
+fn v2_with_public(public: &[u8]) -> String {
+    use p256::pkcs8::der::Encode as _;
+    use p256::pkcs8::der::asn1::BitStringRef;
+    use p256::pkcs8::der::pem;
+    let (_, der) = pem::decode_vec(ECDSA_V1.as_bytes()).unwrap();
+    let mut info = PrivateKeyInfoRef::from_der(&der).unwrap();
+    info.public_key = Some(BitStringRef::from_bytes(public).unwrap());
+    pem::encode_string("PRIVATE KEY", pem::LineEnding::LF, &info.to_der().unwrap()).unwrap()
+}
+
+#[test]
+fn a_v2_pkcs8_without_a_public_key_loads_as_its_v1_file() {
+    let v1 = MonopaySigningKey::from_pem(ECDSA_V1).unwrap();
+    let want = v1.signing.verifying_key();
+    for (name, pem) in [
+        ("ecdsa", ECDSA_V2_NO_PUBLIC.to_owned()),
+        ("openssl's, version 1", with_version(ECDSA_V1, 1)),
+    ] {
+        let v2 = MonopaySigningKey::from_pem(&pem).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(v2.signing.verifying_key(), want, "{name}");
+        assert_eq!(
+            v2.sign_order(REQUEST_ID, ORDER).unwrap(),
+            v1.sign_order(REQUEST_ID, ORDER).unwrap(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_other_pkcs8_versions_stay_refused() {
+    let err = |pem: &str| MonopaySigningKey::from_pem(pem).unwrap_err();
+    let own = MonopaySigningKey::from_pem(ECDSA_V1)
+        .unwrap()
+        .signing
+        .verifying_key()
+        .to_sec1_point(false)
+        .as_bytes()
+        .to_vec();
+    // The key with its own outer public key loads as v2, and is refused as version 0
+    // (as by OpenSSL).
+    assert!(MonopaySigningKey::from_pem(&v2_with_public(&own)).is_ok());
+    let v1_with_public = with_version(&v2_with_public(&own), 0);
+    assert!(
+        matches!(err(&v1_with_public), MonopayKeyError::Malformed),
+        "{:?}",
+        err(&v1_with_public)
+    );
+    for version in [2, 0xff] {
+        assert!(matches!(
+            err(&with_version(ECDSA_V1, version)),
+            MonopayKeyError::Malformed
+        ));
+    }
+    // A v2 key with another key's outer public key.
+    let other = rfc_key()
+        .signing
+        .verifying_key()
+        .to_sec1_point(false)
+        .as_bytes()
+        .to_vec();
+    assert!(matches!(
+        err(&v2_with_public(&other)),
+        MonopayKeyError::PublicKeyMismatch
+    ));
+}
+
+#[test]
+fn a_hybrid_public_point_is_named_in_the_refusal() {
+    for (name, pem) in [
+        ("SEC1", HYBRID_SEC1),
+        ("PKCS#8, inside SEC1", HYBRID_PKCS8),
+        ("PKCS#8, outer", HYBRID_OUTER),
+    ] {
+        let err = MonopaySigningKey::from_pem(pem).unwrap_err();
+        assert!(
+            matches!(err, MonopayKeyError::HybridPublicKey),
+            "{name}: {err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "the public key in the file is in the hybrid form; re-export it \
+             (`openssl ec -conv_form uncompressed` or compressed)",
+            "{name}"
+        );
+    }
+}

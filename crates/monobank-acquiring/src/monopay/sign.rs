@@ -32,7 +32,9 @@ id_type! {
 ///
 /// An ECDSA P-256 key, unencrypted, as SEC1 (`-----BEGIN EC PRIVATE KEY-----`, what
 /// `openssl ecparam -name prime256v1 -genkey -noout` writes) or PKCS#8 (`-----BEGIN
-/// PRIVATE KEY-----`). The key never leaves the process: `Debug` shows nothing of it,
+/// PRIVATE KEY-----`, also version 1 without the outer public key, as Python `ecdsa`
+/// writes it). A public key stored in the hybrid form is refused
+/// ([`MonopayKeyError::HybridPublicKey`]). The key never leaves the process: `Debug` shows nothing of it,
 /// there is no `Display`, and its memory is cleared when it is dropped. Signing is
 /// deterministic (RFC 6979): the same order gives the same signature.
 ///
@@ -297,6 +299,7 @@ fn from_sec1(der: &[u8], curve_from: CurveFrom) -> std::result::Result<SecretKey
     let secret =
         SecretKey::from_slice(key.private_key).map_err(|_| MonopayKeyError::InvalidScalar)?;
     if let Some(stored) = key.public_key {
+        refuse_hybrid(stored)?;
         let stored = PublicKey::from_sec1_bytes(stored).map_err(|_| MonopayKeyError::Malformed)?;
         if stored != secret.public_key() {
             return Err(MonopayKeyError::PublicKeyMismatch);
@@ -307,7 +310,22 @@ fn from_sec1(der: &[u8], curve_from: CurveFrom) -> std::result::Result<SecretKey
 
 /// A PKCS#8 `PrivateKeyInfo` of an EC key on P-256, holding a SEC1 key.
 fn from_pkcs8(der: &[u8]) -> std::result::Result<SecretKey, MonopayKeyError> {
-    let info = PrivateKeyInfoRef::from_der(der).map_err(|_| MonopayKeyError::Malformed)?;
+    match PrivateKeyInfoRef::from_der(der) {
+        Ok(info) => from_info(&info),
+        // Python `ecdsa` writes version 1 (v2) without the outer public key, which RFC
+        // 5958 ties to v2 and the `pkcs8` crate therefore refuses. The private key is
+        // the same either way, and OpenSSL and go-monobank-sdk load it: read it as the
+        // version 0 it amounts to. Any other fault fails that parse too.
+        Err(_) => {
+            let v1 = v2_as_v1(der).ok_or(MonopayKeyError::Malformed)?;
+            let info = PrivateKeyInfoRef::from_der(&v1).map_err(|_| MonopayKeyError::Malformed)?;
+            from_info(&info)
+        }
+    }
+}
+
+/// The checks of [`from_pkcs8`] on a parsed `PrivateKeyInfo`.
+fn from_info(info: &PrivateKeyInfoRef<'_>) -> std::result::Result<SecretKey, MonopayKeyError> {
     if info.algorithm.oid != ALGORITHM_OID {
         // Not an elliptic-curve key at all (RSA, Ed25519).
         return Err(MonopayKeyError::WrongCurve);
@@ -323,12 +341,44 @@ fn from_pkcs8(der: &[u8]) -> std::result::Result<SecretKey, MonopayKeyError> {
     // PKCS#8 v2 (RFC 5958) may carry the public key outside the SEC1 structure too.
     if let Some(outer) = info.public_key {
         let outer = outer.as_bytes().ok_or(MonopayKeyError::Malformed)?;
+        refuse_hybrid(outer)?;
         let outer = PublicKey::from_sec1_bytes(outer).map_err(|_| MonopayKeyError::Malformed)?;
         if outer != secret.public_key() {
             return Err(MonopayKeyError::PublicKeyMismatch);
         }
     }
     Ok(secret)
+}
+
+/// A copy of a PKCS#8 `der` whose version is 1 (v2), with the version set to 0; `None`
+/// when the version is not 1. Only the version byte changes, so the `pkcs8` parser still
+/// checks everything else, and a v2 file that has its outer public key never gets here
+/// (it parses as it is). The copy is cleared when dropped.
+fn v2_as_v1(der: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    // SEQUENCE, its length (short form, or long form in one or two bytes), then the
+    // version: an INTEGER of one byte.
+    let header = match der.get(..2)? {
+        [0x30, len] if *len < 0x80 => 2,
+        [0x30, 0x81] => 3,
+        [0x30, 0x82] => 4,
+        _ => return None,
+    };
+    if der.get(header..header + 3)? != [0x02, 0x01, 0x01] {
+        return None;
+    }
+    let mut copy = Zeroizing::new(der.to_vec());
+    *copy.get_mut(header + 2)? = 0;
+    Some(copy)
+}
+
+/// [`MonopayKeyError::HybridPublicKey`] for a public point in the hybrid form (0x06 or 0x07,
+/// then both coordinates), which the `sec1` parser does not know and would call
+/// malformed.
+fn refuse_hybrid(point: &[u8]) -> std::result::Result<(), MonopayKeyError> {
+    match point.first() {
+        Some(0x06 | 0x07) => Err(MonopayKeyError::HybridPublicKey),
+        _ => Ok(()),
+    }
 }
 
 /// An order signed by [`MonopaySigningKey::sign_order`]: the parameters of
@@ -379,6 +429,11 @@ pub enum MonopayKeyError {
     InvalidScalar,
     /// The public key stored with the private key is not its own.
     PublicKeyMismatch,
+    /// The public key stored with the private key is in the hybrid form (its point
+    /// starts with 0x06 or 0x07, as `openssl ec -conv_form hybrid` writes it). The form
+    /// is deprecated and not read here; export the key again in the uncompressed or
+    /// compressed form. go-monobank-sdk reads it.
+    HybridPublicKey,
     /// The key file could not be read.
     Io(std::io::Error),
 }
@@ -393,6 +448,10 @@ impl fmt::Display for MonopayKeyError {
             Self::InvalidScalar => "the monopay private key's value is not a valid P-256 scalar",
             Self::PublicKeyMismatch => {
                 "the public key stored with the monopay private key does not belong to it"
+            }
+            Self::HybridPublicKey => {
+                "the public key in the file is in the hybrid form; re-export it \
+                 (`openssl ec -conv_form uncompressed` or compressed)"
             }
             Self::Io(_) => "the monopay key file could not be read",
         })
