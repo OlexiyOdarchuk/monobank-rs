@@ -39,6 +39,8 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use monobank::webhook::WebhookError;
 
+mod support;
+
 // ---- the handlers, the same pattern as in the receivers' docs ------------------------
 
 /// A 5xx as Laravel reports it: the variant's name, without the source, which may name
@@ -82,7 +84,8 @@ async fn personal(
             .await
     })
     .await
-    .map_err(WebhookError::handler)?
+    // A panic is `WebhookError::Handler` too, so its message stays out of the log.
+    .unwrap_or_else(|panic| Err(WebhookError::handler(panic)))
     .map_err(|error| refusal(&error))?;
     Ok(StatusCode::OK)
 }
@@ -101,7 +104,8 @@ async fn acquiring(
             .await
     })
     .await
-    .map_err(WebhookError::handler)?
+    // A panic is `WebhookError::Handler` too, so its message stays out of the log.
+    .unwrap_or_else(|panic| Err(WebhookError::handler(panic)))
     .map_err(|error| refusal(&error))?;
     Ok(StatusCode::OK)
 }
@@ -123,7 +127,35 @@ async fn installment(
             .await
     })
     .await
-    .map_err(WebhookError::handler)?
+    // A panic is `WebhookError::Handler` too, so its message stays out of the log.
+    .unwrap_or_else(|panic| Err(WebhookError::handler(panic)))
+    .map_err(|error| refusal(&error))?;
+    Ok(StatusCode::OK)
+}
+
+/// What a panicking handler says, which must reach no log line.
+const PANIC_MARKER: &str = "panic-marker-7f3a";
+
+#[allow(clippy::panic, reason = "the panic is what the test is about")]
+async fn installment_panics(
+    receiver: Inject<monobank::installment::webhook::Receiver>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> laravel::Result<StatusCode> {
+    let receiver = monobank::installment::webhook::Receiver::clone(&receiver);
+    laravel::task::spawn(async move {
+        receiver
+            .handle(&headers, &body, |_state| async move {
+                // The `return` gives the closure its type; the panic always comes first.
+                if PANIC_MARKER.is_empty() {
+                    return Ok::<_, Infallible>(());
+                }
+                panic!("{PANIC_MARKER}");
+            })
+            .await
+    })
+    .await
+    .unwrap_or_else(|panic| Err(WebhookError::handler(panic)))
     .map_err(|error| refusal(&error))?;
     Ok(StatusCode::OK)
 }
@@ -381,4 +413,40 @@ async fn a_signed_body_that_is_not_json_reaches_the_receiver() {
         .body(BODY)
         .await;
     response.assert_status(200);
+}
+
+/// A handler that panics: 500, reported as `WebhookFailed("Handler")` with no source, and
+/// the panic's message in no log line (a `JoinError` as the source would carry it).
+#[laravel::test]
+async fn a_panic_in_the_handler_stays_out_of_the_log() {
+    let capture = support::Capture::default();
+    tracing::subscriber::set_global_default(capture.clone()).unwrap();
+    let app = base()
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.post("/webhooks/monobank/panics", installment_panics);
+            });
+        })
+        .create();
+    let response = post(
+        &app,
+        "/webhooks/monobank/panics",
+        Some(INSTALLMENT_SIGNATURE),
+    )
+    .await;
+    response.assert_status(500);
+    response.assert_error_where::<WebhookFailed>(|error| error.0 == "Handler");
+    let reported = response.error().unwrap();
+    assert_eq!(reported.chain().count(), 1);
+    assert!(
+        !reported
+            .chain()
+            .any(|cause| cause.to_string().contains(PANIC_MARKER)),
+        "{reported:?}"
+    );
+    let lines = capture.lines.lock().unwrap().clone();
+    assert!(
+        !lines.iter().any(|line| line.contains(PANIC_MARKER)),
+        "{lines:?}"
+    );
 }

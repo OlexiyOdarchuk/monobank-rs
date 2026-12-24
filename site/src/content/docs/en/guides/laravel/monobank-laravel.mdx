@@ -344,12 +344,18 @@ things differ from an axum handler:
   `WebhookError` becomes `laravel::abort_with` with a fixed text. A 5xx becomes
   `laravel::Error::new(error.status(), ..)` with the variant's name only
   (`error.log_name()`), because Laravel logs an error with its whole cause chain, and the
-  source of a failed key fetch or deduper may name a host or a store.
+  source of a failed key fetch or deduper may name a host or a store. A panic in the handler
+  comes out of the task with its message, so it is turned into `WebhookError::handler` and
+  mapped the same way.
 - The receiver runs in `laravel::task::spawn`, not `tokio::spawn`.
 - The route goes outside the `web` group, or the CSRF check answers the bank 403.
 
-The package's routes do the same, and more: a body limit, the path secret, the startup
-checks.
+The package's routes work the same way, and also check the path secret and the settings at
+startup. One difference: they answer a multipart body 400, while a hand-written route takes
+it as bytes and answers 401 (the signature does not match). The hand-written routes are
+compiled in the repository as
+[`examples/personal_by_hand.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank-laravel/examples/personal_by_hand.rs)
+and its siblings for acquiring and installments.
 
 The package is in the [repository](https://github.com/OlexiyOdarchuk/monobank-rs/tree/main/crates/monobank-laravel),
 and `ARCHITECTURE.md` explains how the SDK fits into frameworks.

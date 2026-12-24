@@ -698,7 +698,11 @@ Rules that make this so:
   ..)` with the variant's name only (`WebhookError::log_name`), which is reported as a
   failure without its source: Laravel logs the whole cause chain, and the source of a failed
   key fetch or deduper may name a host or a store (#227; `monobank-laravel`'s routes do the
-  same, #226).
+  same, #226). A panic in the handler comes out of `laravel::task::spawn` as a `JoinError`
+  carrying the panic's message, so the examples turn it into `WebhookError::handler` and
+  map it the same way. The examples are compiled as `monobank-laravel`'s
+  `examples/*_by_hand.rs`, and `tests/doc_examples.rs` checks that the API crates' docs show
+  the same text.
 - Errors implement `std::error::Error + Send + Sync + 'static`, so they pass through
   `anyhow`, `thiserror` wrappers and frameworks' own error types.
 - No tokio runtime is started by the SDK and nothing runs in the background, so it

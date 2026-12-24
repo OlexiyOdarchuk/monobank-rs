@@ -105,7 +105,9 @@
 //!   not report it. Map a 5xx (deduper failed, your handler failed) to
 //!   `laravel::Error::new(error.status(), ..)` with the variant's name only
 //!   (`WebhookError::log_name`): Laravel reports it with its whole cause chain, and the
-//!   source of a failed deduper may name a host or a store. Log your handler's own
+//!   source of a failed deduper may name a host or a store. A panic in your handler
+//!   comes out of `laravel::task::spawn` as a `JoinError` with the panic's message: turn
+//!   it into `WebhookError::handler` and map it the same way. Log your handler's own
 //!   errors inside it.
 //! - **Take the body as `Bytes`** and the headers as `HeaderMap`, not Laravel's
 //!   `Request`: `Request` parses a JSON body by its `Content-Type` and answers 400 when
@@ -124,29 +126,31 @@
 //!   bank 403 (`TokenMismatch`, since `laravel-rust` 0.3.0), unless the route has
 //!   `.without_middleware::<PreventRequestForgery>()`.
 //!
-//! The sample below sets no body limit of its own; `monobank-laravel` puts 1 MiB on each
-//! route (`LimitBody::bytes(monobank::webhook::DEFAULT_MAX_BODY_BYTES)`), and a
-//! hand-mounted route should too.
-//!
 //! The `monobank-laravel` package does all of this: its `webhook::installment_routes`
 //! mounts `POST /webhooks/monobank/installment`, builds a [`Receiver`] from the store's
 //! client (exported there as `InstallmentReceiver`) and dispatches an
-//! `InstallmentCallback` event for each new state. By hand, not compiled here (it needs
-//! the `laravel` crate; `monobank-laravel`'s `tests/manual_pattern.rs` compiles and runs
-//! the same pattern, in each of the places above, against `laravel-rust` 0.5.0):
+//! `InstallmentCallback` event for each new state. By hand, the route file below is `monobank-laravel`'s
+//! [`examples/installment_by_hand.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank-laravel/examples/installment_by_hand.rs),
+//! compiled in CI against `laravel-rust` 0.5.0 (`tests/manual_pattern.rs` runs the same
+//! pattern in each of the places above):
 //!
 //! ```ignore
 //! // src/routes/webhooks.rs, registered with `routing.routes(routes::webhooks::routes)`
 //! use laravel::axum::body::Bytes;
 //! use laravel::http::StatusCode;
 //! use laravel::http::header::HeaderMap;
+//! use laravel::http::middleware::LimitBody;
 //! use laravel::prelude::*;
-//! use monobank_installment::OrderState;
-//! use monobank_installment::webhook::{Receiver, WebhookError};
+//! use monobank::installment::OrderState;
+//! use monobank::installment::webhook::{Receiver, WebhookError};
+//! use monobank::webhook::DEFAULT_MAX_BODY_BYTES;
 //!
 //! pub fn routes(route: &mut Router) {
-//!     // No secret segment: the store's own secret signs the callback.
-//!     route.post("/webhooks/monobank/installment", monobank);
+//!     // No secret segment: the store's own secret signs the callback. The receiver's own
+//!     // limit, applied before the body is read.
+//!     route
+//!         .post("/webhooks/monobank/installment", monobank)
+//!         .middleware(LimitBody::bytes(DEFAULT_MAX_BODY_BYTES));
 //! }
 //!
 //! async fn monobank(
@@ -168,7 +172,9 @@
 //!             .await
 //!     })
 //!     .await
-//!     .map_err(WebhookError::handler)?
+//!     // A panic in the handler is `WebhookError::Handler` too, and its message stays out
+//!     // of the log like any other source.
+//!     .unwrap_or_else(|panic| Err(WebhookError::handler(panic)))
 //!     .map_err(|error| {
 //!         if error.status().is_client_error() {
 //!             // Laravel shows a client error's message to the sender: a fixed text.

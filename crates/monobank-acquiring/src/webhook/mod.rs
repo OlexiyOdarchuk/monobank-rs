@@ -133,7 +133,9 @@
 //!   not report it. Map a 5xx (key unavailable, deduper failed, your handler failed)
 //!   to `laravel::Error::new(error.status(), ..)` with the variant's name only
 //!   (`WebhookError::log_name`): Laravel reports it with its whole cause chain, and the
-//!   source of a failed key fetch or deduper may name a host or a store. Log your
+//!   source of a failed key fetch or deduper may name a host or a store. A panic in
+//!   your handler comes out of `laravel::task::spawn` as a `JoinError` with the panic's
+//!   message: turn it into `WebhookError::handler` and map it the same way. Log your
 //!   handler's own errors inside it.
 //! - **Take the body as `Bytes`** and the headers as `HeaderMap`, not Laravel's
 //!   `Request`: `Request` parses a JSON body by its `Content-Type` and answers 400 when
@@ -152,32 +154,35 @@
 //!   bank 403 (`TokenMismatch`, since `laravel-rust` 0.3.0), unless the route has
 //!   `.without_middleware::<PreventRequestForgery>()`.
 //!
-//! The sample below sets no body limit of its own; `monobank-laravel` puts 1 MiB on each
-//! route (`LimitBody::bytes(monobank::webhook::DEFAULT_MAX_BODY_BYTES)`), and a
-//! hand-mounted route should too.
-//!
 //! The `monobank-laravel` package does all of this: its `webhook::acquiring_routes`
 //! mounts the receiver at the secret path from `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`.
-//! By hand, not compiled here (it needs the `laravel` crate; `monobank-laravel`'s
-//! `tests/manual_pattern.rs` compiles and runs the same pattern, in each of the places
-//! above, against `laravel-rust` 0.5.0):
+//! By hand, the route file below is `monobank-laravel`'s
+//! [`examples/acquiring_by_hand.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank-laravel/examples/acquiring_by_hand.rs),
+//! compiled in CI against `laravel-rust` 0.5.0 (`tests/manual_pattern.rs` runs the same
+//! pattern in each of the places above):
 //!
 //! ```ignore
 //! // src/routes/webhooks.rs, registered with `routing.routes(routes::webhooks::routes)`
 //! use laravel::axum::body::Bytes;
 //! use laravel::http::StatusCode;
 //! use laravel::http::header::HeaderMap;
+//! use laravel::http::middleware::LimitBody;
 //! use laravel::prelude::*;
-//! use monobank_acquiring::invoice::InvoiceStatus;
-//! use monobank_acquiring::webhook::{Receiver, WebhookError};
+//! use monobank::acquiring::invoice::InvoiceStatus;
+//! use monobank::acquiring::webhook::{Receiver, WebhookError};
+//! use monobank::webhook::DEFAULT_MAX_BODY_BYTES;
 //!
 //! pub fn routes(route: &mut Router) {
-//!     // The secret segment from config (see step 1 above). Stop at boot without it:
-//!     // an empty segment would leave the webhook at a path anyone can guess.
+//!     // The secret segment from config (step 1 in `monobank::acquiring::webhook`). Stop at
+//!     // boot without it: an empty segment would leave the webhook at a path anyone can
+//!     // guess.
 //!     let Ok(secret) = std::env::var("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET") else {
 //!         panic!("set MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET (32+ characters of A-Z a-z 0-9 - _)");
 //!     };
-//!     route.post(&format!("/webhooks/monobank/acquiring/{secret}"), monobank);
+//!     // The receiver's own limit, applied before the body is read.
+//!     route
+//!         .post(&format!("/webhooks/monobank/acquiring/{secret}"), monobank)
+//!         .middleware(LimitBody::bytes(DEFAULT_MAX_BODY_BYTES));
 //! }
 //!
 //! async fn monobank(
@@ -199,7 +204,9 @@
 //!             .await
 //!     })
 //!     .await
-//!     .map_err(WebhookError::handler)?
+//!     // A panic in the handler is `WebhookError::Handler` too, and its message stays out
+//!     // of the log like any other source.
+//!     .unwrap_or_else(|panic| Err(WebhookError::handler(panic)))
 //!     .map_err(|error| {
 //!         if error.status().is_client_error() {
 //!             // Laravel shows a client error's message to the sender: a fixed text.
