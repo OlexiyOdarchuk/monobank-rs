@@ -148,7 +148,11 @@ MONO_TOKEN=... cargo run
 Повний приклад приймача є в посібнику [Оплата на банку](/rust/guides/personal/jar-payments/).
 Для іншого фреймворку чи іншого API банку в `monobank::webhook` лежать частини, з яких
 складається приймач: `KeyCache`, `Deduper` (з `MemoryDeduper`), `check_body_size`,
-`handle_with` і `WebhookError`, який знає, яким статусом відповісти.
+`handle_with` і `WebhookError`, який знає, яким статусом відповісти. Якщо ваш сервер
+сам читає тіло для `Receiver::handle`, тіло, яке він відхилив під час читання, повідомте
+приймачу: `refuse_too_large()` (413) чи `refuse_incomplete_body()` (408, тіло
+обірвалося). Так відмова потрапить у журнал і в `on_rejected`; так само роблять
+приймачі еквайрингу, Покупки частинами й corp-api.
 
 ### Приймач на actix-web
 

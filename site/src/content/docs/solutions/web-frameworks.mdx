@@ -47,6 +47,12 @@ cargo add monobank --features axum        # або: --features actix-web
 | HTTP API ретранслятора personal | `receiver.relay_api_router()`, як `Router::fallback_service` | `receiver.relay_api_actix_service()`, в `App::default_service` |
 | Точка видачі токенів business | `TokenEndpoint::into_router()` | поки немає: прочитайте тіло до `MAX_TOKEN_REQUEST_BYTES`, викличте `issue(&headers, &body)` і відповідайте `IssuedToken::body` або `TokenError::status` з `TokenError::body`; для тіла понад межу — `refuse_too_large()`, для обірваного — `refuse_incomplete_body()` |
 
+Сервер, який читає тіло сам, а не через готовий обробник, відповідає на тіло понад межу
+`receiver.refuse_too_large()` (`413`), а на обірване чи надто повільне —
+`receiver.refuse_incomplete_body()` (`408`). Так само, як у `TokenEndpoint`, кожен приймач
+записує відмову в лог і передає її хуку `on_rejected`, а метод повертає `WebhookError`, яким
+треба відповісти.
+
 <Example example="monobank/web_axum#routes" />
 
 <Example example="monobank/web_actix#routes" />
