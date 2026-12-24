@@ -455,6 +455,32 @@ async fn payment_direct_sends_the_card_and_debug_hides_it() {
     assert_eq!(result.tds_url, None);
 }
 
+/// The spec (v2412) lists `X-Cms` and `X-Cms-Version` for sync-payment too.
+#[tokio::test]
+async fn sync_payment_sends_the_cms_headers() {
+    let (server, client) = setup_with(|b| b.cms("WooCommerce", "8.9")).await;
+    mount(
+        &server,
+        "POST",
+        "/api/merchant/invoice/sync-payment",
+        200,
+        STATUS,
+    )
+    .await;
+    let google = DeviceTokenData::new("4111111111111111", "1230", "07").cryptogram("AgAAAAAA");
+    client
+        .sync_payment(&SyncPaymentRequest::new(
+            uah(100),
+            SyncPaymentSource::GooglePay(google),
+        ))
+        .await
+        .unwrap();
+    let sent = only_request(&server).await;
+    assert_call(&sent, "POST", "/api/merchant/invoice/sync-payment");
+    assert_eq!(sent.headers.get("x-cms").unwrap(), "WooCommerce");
+    assert_eq!(sent.headers.get("x-cms-version").unwrap(), "8.9");
+}
+
 #[tokio::test]
 async fn sync_payment_sends_one_source() {
     let (server, client) = setup().await;
@@ -745,6 +771,8 @@ async fn create_invoice_refuses_amounts_the_bank_refuses() {
         (Some(PaymentType::Verification), 1),
         (Some(PaymentType::Verification), -1),
         (Some(PaymentType::Unknown("debit".into())), 0),
+        (Some(PaymentType::Unknown("hold".into())), 0),
+        (Some(PaymentType::Unknown("verification".into())), 1),
         (Some(PaymentType::from("instalment")), -1),
     ];
     for (kind, minor) in cases {
@@ -769,7 +797,10 @@ async fn create_invoice_sends_positive_amounts_and_unknown_types() {
     let cases = [
         (None, 1),
         (Some(PaymentType::Debit), 1),
+        (Some(PaymentType::Hold), 1),
         (Some(PaymentType::Hold), 4200),
+        (Some(PaymentType::Unknown("hold".into())), 1),
+        (Some(PaymentType::Unknown("verification".into())), 0),
         (Some(PaymentType::from("instalment")), 0),
         (Some(PaymentType::from("instalment")), 1),
     ];
