@@ -187,7 +187,8 @@ pub struct ClientInfo {
     /// The client's name (`name`): personal data.
     pub name: String,
     /// Where the bank sends the events of the client's accounts (`webHookUrl`), if a
-    /// webhook is set. Set it with [`Client::set_webhook`](crate::Client::set_webhook).
+    /// webhook is set. Set it with [`Client::set_webhook`](crate::Client::set_webhook),
+    /// turn it off with [`Client::delete_webhook`](crate::Client::delete_webhook).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_hook_url: Option<String>,
     /// What the token may do (`permissions`), one letter per permission, such as
