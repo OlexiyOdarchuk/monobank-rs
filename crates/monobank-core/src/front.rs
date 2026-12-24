@@ -412,8 +412,11 @@ macro_rules! __transport_builder_methods {
         /// authentication). HTTPS to the bank is tunnelled through it, so the proxy does
         /// not see the requests.
         ///
-        /// Without it the proxy of the environment is used (`HTTPS_PROXY`, `HTTP_PROXY`,
-        /// `ALL_PROXY`, `NO_PROXY`), as most HTTP tools do. `build` checks the URL and
+        /// Without it the proxy of the environment is used, as most HTTP tools do:
+        /// `HTTPS_PROXY` for an `https` base URL, `HTTP_PROXY` for an `http` one (not
+        /// read in a CGI script, where `REQUEST_METHOD` is set), `ALL_PROXY` when that
+        /// one is unset, and no proxy for a host that `NO_PROXY` names (upper case
+        /// first, then lower case). `build` checks the URL and
         /// refuses one that is not `http` or `https` with `Error::InvalidRequest`,
         /// without quoting it (it may hold a password); `Debug` of the builder does not
         /// show it either.

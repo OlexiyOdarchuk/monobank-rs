@@ -24,7 +24,7 @@ use crate::request::ApiRequest;
 use crate::retry::{Attempt, RetryPolicy, run_blocking};
 use crate::secret::Secret;
 use crate::transport_error::TransportError;
-use crate::wire::{Headers, StatusCode};
+use crate::wire::{Headers, Method, StatusCode};
 
 /// Sends requests for an API crate's blocking client: base URL, retries, rate limit,
 /// errors, tracing, as the async [`Transport`](crate::Transport) does, on the calling
@@ -153,7 +153,11 @@ impl Transport {
                     return Attempt::Done(Err(Error::invalid("the request could not be built")));
                 }
             }
-            let sent = if request.body_bytes().is_some() {
+            // A POST, PUT or PATCH without a body goes with `Content-Length: 0`: ureq
+            // would send it as an empty chunked body, which some servers refuse.
+            let sized = request.body_bytes().is_some()
+                || [Method::POST, Method::PUT, Method::PATCH].contains(&method);
+            let sent = if sized {
                 builder.body(body).map(|r| inner.agent.run(r))
             } else {
                 builder.body(()).map(|r| inner.agent.run(r))
@@ -366,20 +370,27 @@ impl TransportBuilder {
             self.default_base_url,
             self.allow_insecure,
         );
+        let connect = self.connect_timeout.unwrap_or(CONNECT_TIMEOUT);
         let mut config = ureq::Agent::config_builder()
             // Statuses are the SDK's to judge, as with the async client.
             .http_status_as_error(false)
             // A redirect would carry the credential headers to wherever it points. The
             // APIs do not redirect; a 3xx comes back as an error instead.
             .max_redirects(0)
-            .timeout_connect(Some(self.connect_timeout.unwrap_or(CONNECT_TIMEOUT)))
+            // Resolving the name counts as connecting, as with reqwest.
+            .timeout_resolve(Some(connect))
+            .timeout_connect(Some(connect))
             .timeout_global(Some(self.timeout.unwrap_or(REQUEST_TIMEOUT)));
         config = crate::tls::ureq_tls(config, roots);
-        // Without one, ureq reads the proxy of the environment (`ALL_PROXY`,
-        // `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`), as the async client does.
-        if let Some(proxy) = proxy {
-            config = config.proxy(Some(proxy));
-        }
+        // Without one, the proxy of the environment, by the async client's rules
+        // (`proxy_env`), not ureq's own reading of it. A variable that does not parse
+        // is ignored, as reqwest does.
+        let proxy = proxy.or_else(|| {
+            let base = base_url.as_ref().ok()?;
+            let url = crate::proxy_env::proxy_for(base, |name| std::env::var(name).ok())?;
+            ureq::Proxy::new(&url).ok()
+        });
+        config = config.proxy(proxy);
         Transport {
             inner: Arc::new(Inner {
                 agent: config.build().new_agent(),

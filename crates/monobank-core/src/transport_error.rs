@@ -21,6 +21,12 @@ type Source = Box<dyn core::error::Error + Send + Sync + 'static>;
 /// `Display` and `Debug` never show the URL or its query string: a URL can hold ids
 /// and filters, and the library's error has its URL removed before it is kept.
 ///
+/// What counts as connecting depends on the HTTP library: in the blocking client over
+/// rustls, a failed TLS handshake comes as an I/O error of the connection
+/// (`InvalidData`), which it cannot tell from a TLS error in the middle of an answer, so
+/// it is [`is_request`](Self::is_request), not [`is_connect`](Self::is_connect), and a
+/// request that is not safe to repeat is not repeated after it.
+///
 /// Whether the request reached the bank is not known: a payment that failed here may
 /// still have gone through, so check its status before sending it again. The SDK has
 /// already repeated the requests that are safe to repeat (see
@@ -180,6 +186,8 @@ impl TransportError {
             #[cfg(feature = "native-tls")]
             E::NativeTls(_) => (Self::connect_kind(), true),
             E::ConnectProxyFailed(_) => (Self::connect_kind(), false),
+            // Not `InvalidData`: rustls reports a failed handshake so, but also a TLS
+            // error in the middle of an answer, after which a POST must not be repeated.
             E::Io(e) if connect_kind(e) => (Self::connect_kind(), true),
             E::Io(_) | E::Protocol(_) => (
                 Kind {
@@ -236,9 +244,18 @@ impl TransportError {
     /// request reached the host.
     #[cfg(feature = "blocking")]
     pub(crate) fn from_ureq_body(error: std::io::Error) -> Self {
+        // ureq's body reader wraps its own errors: a timeout comes as
+        // `io::Error::other(ureq::Error::Timeout(..))`, whose kind is `Other`.
+        let timeout = error.kind() == std::io::ErrorKind::TimedOut
+            || matches!(
+                error
+                    .get_ref()
+                    .and_then(|inner| inner.downcast_ref::<ureq::Error>()),
+                Some(ureq::Error::Timeout(_))
+            );
         Self {
             kind: Kind {
-                timeout: error.kind() == std::io::ErrorKind::TimedOut,
+                timeout,
                 body: true,
                 ..Kind::default()
             },

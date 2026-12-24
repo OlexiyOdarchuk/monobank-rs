@@ -53,6 +53,10 @@ jobs:
       # on. The libraries alone, without dev-dependencies, are linted as users build them.
       - run: cargo clippy --workspace --lib --locked -- -D warnings
       - run: cargo clippy --workspace --lib --no-default-features --locked -- -D warnings
+      # The workspace runs compile core with tokio; these compile the blocking client without it.
+      - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking --locked -- -D warnings
+      - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking,rustls --locked -- -D warnings
+      - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking,native-tls --locked -- -D warnings
 
   test:
     # An HTTP SDK has little OS-specific code, but TLS backends and paths differ.
@@ -232,7 +236,7 @@ jobs:
           if grep -E '^(rustls|aws-lc-sys) ' tree.txt; then
             exit 1
           fi
-      - name: Check that the blocking client pulls no tokio and no reqwest
+      - name: Check that the blocking client pulls no tokio and no reqwest, and native-tls no rustls
         run: |
           for tls in rustls native-tls; do
             cargo tree -p monobank-core --no-default-features --features "blocking,$tls" --edges normal,build --locked --prefix none > tree.txt
@@ -240,6 +244,10 @@ jobs:
               exit 1
             fi
           done
+          cargo tree -p monobank-core --no-default-features --features blocking,native-tls --edges normal,build --locked --prefix none > tree.txt
+          if grep -E '^(rustls|aws-lc-sys) ' tree.txt; then
+            exit 1
+          fi
       # Keep this last and in its own checkout. Removing dev dependencies changes Cargo.lock.
       - run: cargo install cargo-hack --version '=0.6.48' --locked
       - run: cargo hack check -p monobank --each-feature --no-dev-deps

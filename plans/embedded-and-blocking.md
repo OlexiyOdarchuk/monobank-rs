@@ -245,6 +245,12 @@ Built in #163 (core). What the code showed:
   attributes of that line from an endpoint's docs. The blocking form gets the
   endpoint's docs and alias (not only a "Blocking form of ..." line linking back): the
   async method may not be built, as #221 decided for the pure form.
+- The environment's proxy is chosen by the SDK with reqwest's rules (the variable by
+  the base URL's scheme, `ALL_PROXY` as the fallback, no `HTTP_PROXY` in a CGI script,
+  `NO_PROXY`), not by ureq's `Proxy::try_from_env`, which takes the first of
+  `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY` for any scheme. A body-less `POST`, `PUT` or
+  `PATCH` goes with `Content-Length: 0` (ureq alone sends an empty chunked body; the
+  async client, through hyper, sends no length).
 - ureq's TLS: core's `rustls` maps to ureq's `rustls` plus `platform-verifier` (the
   system's roots, as reqwest's rustls backend), `native-tls` to
   `native-tls-no-default`. A root certificate replaces the system's roots in the

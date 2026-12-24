@@ -611,8 +611,9 @@ mod tests {
     fn scripted(script: Scenario, number: u32) -> Attempt<u32> {
         match script.get(number as usize - 1) {
             None => Attempt::Done(Ok(number)),
+            // Numbered, so a loop that returns another attempt's error is caught.
             Some(failure) => Attempt::Retry {
-                error: Error::invalid("temporary"),
+                error: Error::invalid(alloc::format!("attempt {number}")),
                 status: failure.and_then(|(s, _)| StatusCode::from_u16(s).ok()),
                 hint: failure.and_then(|(_, h)| h).map(Duration::from_secs),
             },
@@ -678,16 +679,14 @@ mod tests {
             );
 
             assert_eq!(async_waits, blocking_waits, "{script:?}");
-            assert_eq!(
-                async_result.as_ref().ok(),
-                blocking_result.as_ref().ok(),
-                "{script:?}"
-            );
-            assert_eq!(
-                async_result.is_err(),
-                blocking_result.is_err(),
-                "{script:?}"
-            );
+            let async_result = async_result.map_err(|e| e.to_string());
+            let blocking_result = blocking_result.map_err(|e| e.to_string());
+            assert_eq!(async_result, blocking_result, "{script:?}");
+            // The last attempt's error, never an earlier one.
+            if let Err(e) = &blocking_result {
+                let last = blocking_waits.len();
+                assert!(e.ends_with(&format!("attempt {last}")), "{e} {script:?}");
+            }
         }
     }
 

@@ -351,9 +351,52 @@ impl<T: DeserializeOwned + 'static> From<ApiRequest> for Call<T> {
 /// The macro then also writes `fn name(&self, args) -> Result<T>` on it, with the
 /// endpoint's docs, alias and attributes and a "Blocking" section, built only with the
 /// calling crate's `blocking` feature (`#[cfg(feature = "blocking")]` is the macro's;
-/// the line takes no attributes of its own).
+/// the line takes no attributes of its own, and one there does not compile).
+///
+/// ```compile_fail
+/// # use monobank_core::{ApiRequest, Call, Result, endpoints};
+/// # pub struct Client;
+/// # impl Client { async fn send<T>(&self, call: Call<T>) -> Result<T> { todo!() } }
+/// # pub struct Blocking;
+/// # impl Blocking { fn send<T>(&self, call: Call<T>) -> Result<T> { todo!() } }
+/// # fn main() {}
+/// endpoints! {
+///     pub mod calls;
+///     impl Client via send;
+///     #[cfg(feature = "blocking")]
+///     impl Blocking via send;
+///
+///     /// The rates.
+///     #[doc(alias = "/bank/currency")]
+///     pub fn rates(&self) -> Vec<u8> {
+///         ApiRequest::get("/bank/currency")
+///     }
+/// }
+/// ```
+///
+/// An endpoint's examples are copied into every form, so they must compile in each,
+/// and in each build: an example that awaits the async client shows on the blocking
+/// method too, where a build with `blocking` alone has no async client. Write them over
+/// the pure form (`calls::name(..)?` and what it sends), or put the lines that need a
+/// front-end behind hidden `# #[cfg(feature = "tokio")]` lines, which compile them to
+/// nothing without it.
 #[macro_export]
 macro_rules! endpoints {
+    // The blocking line with attributes: macro_rules could not tell them from the
+    // first endpoint's docs, so they are refused with a message, not a parse error.
+    (
+        $(#[$mod_meta:meta])*
+        $mod_vis:vis mod $calls:ident;
+        $(#[$impl_meta:meta])*
+        impl $client:ident via $exec:ident;
+        $(#[$blocking_meta:meta])+
+        impl $($rest:tt)*
+    ) => {
+        ::core::compile_error!(
+            "the blocking `impl` line of `endpoints!` takes no attributes: the macro adds \
+             `#[cfg(feature = \"blocking\")]` itself"
+        );
+    };
     // With a blocking client: the forms above, then the blocking one.
     (
         $(#[$mod_meta:meta])*
@@ -392,7 +435,9 @@ macro_rules! endpoints {
                 #[doc = concat!(
                     "The blocking form of `", stringify!($client), "::", stringify!($name),
                     "`: the same call, made on the calling thread, which waits for the ",
-                    "answer (and for the retries and the rate limiter)."
+                    "answer (and for the retries and the rate limiter). Do not call it from ",
+                    "an async task, where it would hold up the executor's thread: there, use ",
+                    "the async form, or run this one in `tokio::task::spawn_blocking`."
                 )]
                 #[doc(alias = $alias)]
                 $(#[$meta])*
@@ -430,7 +475,8 @@ macro_rules! endpoints {
                     "and sends nothing; its errors are those found before sending (a ",
                     "refused argument). Run the [`Call`](", stringify!($crate), "::Call) ",
                     "with a front-end: `", stringify!($client), "::", stringify!($name),
-                    "` is the async one."
+                    "` is the async one, and a crate's blocking client, if it has one, ",
+                    "has a method of the same name."
                 )]
                 #[doc(alias = $alias)]
                 $(#[$meta])*

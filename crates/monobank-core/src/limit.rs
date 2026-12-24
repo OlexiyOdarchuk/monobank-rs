@@ -101,6 +101,10 @@ impl<T: RateLimiter + ?Sized> RateLimiter for Arc<T> {
 /// [`Error::RateLimiter`](crate::Error::RateLimiter): the call fails with it and
 /// nothing is sent.
 ///
+/// `acquire_blocking` may sleep the calling thread. A blocking client is not for async
+/// tasks, where that would hold up the executor's thread: there, use the async client,
+/// or run the blocking call in `tokio::task::spawn_blocking`.
+///
 /// ```
 /// use monobank_core::{BlockingRateLimiter, RateLimitContext};
 ///

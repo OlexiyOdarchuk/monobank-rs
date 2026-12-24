@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use monobank_core::blocking;
 use monobank_core::{
     ApiRequest, Authorizer, BlockingRateLimiter, Call, Error, IdempotencyKey, IntervalLimiter,
-    NoAuth, RateLimitContext, Result, RetryPolicy, Secret, SignableRequest, StatusCode, TokenAuth,
-    Transport, USER_AGENT,
+    NoAuth, RateLimitContext, Result, RetryClass, RetryPolicy, Secret, SignableRequest, StatusCode,
+    TokenAuth, Transport, USER_AGENT,
 };
 use serde::Deserialize;
 use wiremock::matchers::{body_bytes, header, method, path, query_param};
@@ -499,4 +499,392 @@ fn a_blocking_builder_gets_the_transport_settings() {
         transport.base_url().map(url::Url::as_str),
         Some("http://127.0.0.1:9/")
     );
+}
+
+// Answers wiremock cannot give (a stalled or broken body, a raw chunked body, a closed
+// connection, a non-TLS server behind an `https` URL) come from a raw socket.
+
+/// What a raw server does with one connection, after reading the request's head.
+#[derive(Clone)]
+enum Script {
+    /// Closes the connection without an answer.
+    Close,
+    /// Writes these bytes, then closes.
+    Write(Vec<u8>),
+    /// Writes these bytes, then holds the connection open this long.
+    Stall(Vec<u8>, Duration),
+}
+
+struct Raw {
+    url: String,
+    connections: Arc<AtomicUsize>,
+    /// The head of each request, lower case.
+    heads: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Raw {
+    fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+}
+
+/// Serves connection `n` with `scripts[n]`, or the last script past the end.
+#[allow(clippy::unwrap_used)] // a test helper, outside a `#[test]` fn
+fn raw_server(scheme: &str, scripts: Vec<Script>) -> Raw {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "{scheme}://127.0.0.1:{}",
+        listener.local_addr().unwrap().port()
+    );
+    let connections = Arc::new(AtomicUsize::new(0));
+    let heads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (count, seen) = (Arc::clone(&connections), Arc::clone(&heads));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            let script = scripts
+                .get(n)
+                .or_else(|| scripts.last())
+                .cloned()
+                .unwrap_or(Script::Close);
+            stream
+                .set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                match stream.read(&mut byte) {
+                    Ok(1) => head.push(byte[0]),
+                    _ => break,
+                }
+            }
+            seen.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&head).to_ascii_lowercase());
+            match script {
+                Script::Close => {}
+                Script::Write(bytes) => {
+                    let _ = stream.write_all(&bytes);
+                }
+                Script::Stall(bytes, hold) => {
+                    let _ = stream.write_all(&bytes);
+                    let _ = stream.flush();
+                    std::thread::sleep(hold);
+                }
+            }
+        }
+    });
+    Raw {
+        url,
+        connections,
+        heads,
+    }
+}
+
+fn ok_answer() -> Script {
+    Script::Write(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}".to_vec())
+}
+
+#[allow(clippy::unwrap_used)] // a test helper, outside a `#[test]` fn
+fn both_on(url: &str, retry: RetryPolicy, timeout: Duration) -> (Transport, blocking::Transport) {
+    let async_client = Transport::builder("https://api.monobank.ua")
+        .base_url(url)
+        .retry(retry)
+        .timeout(timeout)
+        .build()
+        .unwrap();
+    let blocking_client = blocking::Transport::builder("https://api.monobank.ua")
+        .base_url(url)
+        .retry(retry)
+        .timeout(timeout)
+        .build()
+        .unwrap();
+    (async_client, blocking_client)
+}
+
+/// Runs `call()` through both transports on servers made by `server()`, and returns
+/// each result with the number of connections it took.
+async fn on_both<T: Send + 'static>(
+    server: impl Fn() -> Raw,
+    retry: RetryPolicy,
+    timeout: Duration,
+    call: impl Fn() -> Call<T> + Send + Sync + Clone + 'static,
+) -> [(Result<T>, usize); 2] {
+    let raw = server();
+    let (async_client, _) = both_on(&raw.url, retry, timeout);
+    let async_result = async_client.execute_call(call(), &NoAuth).await;
+    let async_side = (async_result, raw.connections());
+    let raw = server();
+    let (_, blocking_client) = both_on(&raw.url, retry, timeout);
+    let blocking_result = off_runtime(move || blocking_client.execute_call(call(), &NoAuth)).await;
+    [async_side, (blocking_result, raw.connections())]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_timeout_while_the_body_is_read_is_a_timeout() {
+    let partial = b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"a\":".to_vec();
+    let results = on_both(
+        || {
+            raw_server(
+                "http",
+                vec![Script::Stall(partial.clone(), Duration::from_secs(3))],
+            )
+        },
+        fast_retries(),
+        Duration::from_millis(300),
+        || Call::<serde_json::Value>::json(ApiRequest::get("/x")),
+    )
+    .await;
+    for (result, connections) in results {
+        let err = result.unwrap_err();
+        let Error::Transport(transport) = &err else {
+            panic!("{err:?}");
+        };
+        assert!(
+            transport.is_timeout() && transport.is_body(),
+            "{transport:?}"
+        );
+        // The answer began, so the GET is not repeated.
+        assert_eq!(connections, 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_body_cut_short_is_a_body_error_not_repeated() {
+    let cut = b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"a\":".to_vec();
+    let results = on_both(
+        || raw_server("http", vec![Script::Write(cut.clone())]),
+        fast_retries(),
+        Duration::from_secs(5),
+        || Call::<serde_json::Value>::json(ApiRequest::get("/x")),
+    )
+    .await;
+    for (result, connections) in results {
+        let err = result.unwrap_err();
+        let Error::Transport(transport) = &err else {
+            panic!("{err:?}");
+        };
+        assert!(
+            transport.is_body() && !transport.is_timeout(),
+            "{transport:?}"
+        );
+        assert_eq!(connections, 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_closed_before_the_answer_is_repeated_for_a_get() {
+    let results = on_both(
+        || raw_server("http", vec![Script::Close, ok_answer()]),
+        fast_retries(),
+        Duration::from_secs(5),
+        || Call::<serde_json::Value>::json(ApiRequest::get("/x")),
+    )
+    .await;
+    for (result, connections) in results {
+        assert_eq!(result.unwrap(), serde_json::json!({}));
+        assert_eq!(connections, 2);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chunked_body_past_the_limit_is_too_large() {
+    let chunked = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n14\r\naaaaaaaaaaaaaaaaaaaa\r\n0\r\n\r\n".to_vec();
+    let results = on_both(
+        || raw_server("http", vec![Script::Write(chunked.clone())]),
+        fast_retries(),
+        Duration::from_secs(5),
+        || Call::bytes(ApiRequest::get("/x").max_body(10)),
+    )
+    .await;
+    for (result, connections) in results {
+        let err = result.unwrap_err();
+        assert!(matches!(err, Error::ResponseTooLarge(_)), "{err:?}");
+        assert_eq!(connections, 1);
+    }
+}
+
+/// What a request without a body says about its length (corporate's
+/// `POST /personal/auth/request` has none). The blocking client sends
+/// `Content-Length: 0` (ureq alone would send an empty chunked body); the async one
+/// sends no length at all, as hyper does. Neither sends a chunked body.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_without_a_body_is_not_chunked() {
+    let mut lengths = Vec::new();
+    for front in ["async", "blocking"] {
+        let raw = raw_server("http", vec![ok_answer()]);
+        let (async_client, blocking_client) =
+            both_on(&raw.url, RetryPolicy::none(), Duration::from_secs(5));
+        let call = || Call::<serde_json::Value>::json(ApiRequest::post("/personal/auth/request"));
+        if front == "async" {
+            async_client.execute_call(call(), &NoAuth).await.unwrap();
+        } else {
+            off_runtime(move || blocking_client.execute_call(call(), &NoAuth))
+                .await
+                .unwrap();
+        }
+        let head = raw.heads.lock().unwrap()[0].clone();
+        let length: Vec<String> = head
+            .lines()
+            .filter(|line| {
+                line.starts_with("content-length") || line.starts_with("transfer-encoding")
+            })
+            .map(str::to_owned)
+            .collect();
+        lengths.push((front, length));
+    }
+    assert!(lengths[0].1.is_empty(), "{lengths:?}");
+    assert_eq!(lengths[1].1, ["content-length: 0"], "{lengths:?}");
+}
+
+/// A server that speaks plain HTTP behind an `https` URL: the TLS handshake fails.
+/// native-tls reports it as a TLS error (connecting, so even a POST is repeated);
+/// rustls as an I/O error it cannot tell from one in the middle of an answer, so a
+/// POST is not repeated (see `TransportError`).
+#[cfg(any(feature = "rustls", feature = "native-tls"))]
+#[test]
+fn a_failed_tls_handshake_is_reported_by_backend() {
+    let raw = raw_server("https", vec![ok_answer()]);
+    let client = blocking::Transport::builder("https://api.monobank.ua")
+        .base_url(&raw.url)
+        .retry(fast_retries())
+        .build()
+        .unwrap();
+    let err = client
+        .execute_call(
+            Call::<serde_json::Value>::json(ApiRequest::post("/x")),
+            &NoAuth,
+        )
+        .unwrap_err();
+    let Error::Transport(transport) = &err else {
+        panic!("{err:?}");
+    };
+    if cfg!(feature = "native-tls") {
+        assert!(transport.is_connect(), "{transport:?}");
+        assert!(raw.connections() > 1);
+    } else {
+        assert!(
+            !transport.is_connect() && transport.is_request(),
+            "{transport:?}"
+        );
+        assert_eq!(raw.connections(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_after_within_max_delay_is_waited_in_seconds_and_as_a_date() {
+    for form in ["seconds", "date"] {
+        for front in ["async", "blocking"] {
+            let server = MockServer::start().await;
+            let value = if form == "seconds" {
+                "1".to_owned()
+            } else {
+                let at = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(2);
+                jiff::fmt::rfc2822::DateTimePrinter::new()
+                    .timestamp_to_rfc9110_string(&at)
+                    .unwrap()
+            };
+            Mock::given(method("GET"))
+                .respond_with(
+                    ResponseTemplate::new(429).insert_header("retry-after", value.as_str()),
+                )
+                .up_to_n_times(1)
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(b"{}".to_vec()))
+                .with_priority(2)
+                .mount(&server)
+                .await;
+            let call = || Call::<serde_json::Value>::json(ApiRequest::get("/x"));
+            let started = Instant::now();
+            if front == "async" {
+                async_on(&server)
+                    .execute_call(call(), &NoAuth)
+                    .await
+                    .unwrap();
+            } else {
+                let client = blocking_on(&server);
+                off_runtime(move || client.execute_call(call(), &NoAuth))
+                    .await
+                    .unwrap();
+            }
+            // A date has whole seconds, so "in 2 s" may be a little over 1 s away.
+            assert!(
+                started.elapsed() >= Duration::from_millis(900),
+                "{form} {front}: {:?}",
+                started.elapsed()
+            );
+            assert_eq!(requests(&server).await, 2, "{form} {front}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_marked_safe_is_repeated() {
+    for front in ["async", "blocking"] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"{}".to_vec()))
+            .with_priority(2)
+            .mount(&server)
+            .await;
+        let call =
+            || Call::<serde_json::Value>::json(ApiRequest::post("/x").retry(RetryClass::Safe));
+        if front == "async" {
+            async_on(&server)
+                .execute_call(call(), &NoAuth)
+                .await
+                .unwrap();
+        } else {
+            let client = blocking_on(&server);
+            off_runtime(move || client.execute_call(call(), &NoAuth))
+                .await
+                .unwrap();
+        }
+        assert_eq!(requests(&server).await, 2, "{front}");
+    }
+}
+
+/// A 5xx with a body over 64 KiB: the error keeps the status and none of the body, in
+/// both clients.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_error_with_a_huge_body_keeps_the_status_only() {
+    let mut body = br#"{"errorDescription":"early","pad":""#.to_vec();
+    body.resize(70 * 1024, b' ');
+    body.extend_from_slice(br#""}"#);
+    let mut outcomes = Vec::new();
+    for front in ["async", "blocking"] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500).set_body_bytes(body.clone()))
+            .mount(&server)
+            .await;
+        let call = || Call::<serde_json::Value>::json(ApiRequest::post("/x"));
+        let err = if front == "async" {
+            async_on(&server)
+                .execute_call(call(), &NoAuth)
+                .await
+                .unwrap_err()
+        } else {
+            let client = blocking_on(&server);
+            off_runtime(move || client.execute_call(call(), &NoAuth))
+                .await
+                .unwrap_err()
+        };
+        let api = err.api_error().unwrap();
+        assert_eq!(api.status(), StatusCode::INTERNAL_SERVER_ERROR, "{front}");
+        assert_eq!(api.description(), None, "{front}");
+        outcomes.push((err.to_string(), requests(&server).await));
+    }
+    assert_eq!(outcomes[0], outcomes[1]);
 }

@@ -42,9 +42,12 @@
 //!
 //! Each call is one `tracing` span, `monobank.request`, with the method, the path
 //! template of the spec (`/personal/statement/{account}/{from}/{to}`: no ids), the
-//! status and the attempt number; retries add a `debug` event. Tokens, query strings,
-//! bodies and personal data never reach `tracing`, and `Display`/`Debug` of [`Error`]
-//! and [`Secret`] leave them out too.
+//! status and the attempt number; retries add a `debug` event. The SDK logs no tokens,
+//! ids, query strings, bodies or personal data, and `Display`/`Debug` of [`Error`] and
+//! [`Secret`] leave them out too. The HTTP libraries have logs of their own: ureq (the
+//! blocking client) logs the request line, with the path and query, and `Location` at
+//! `log`'s trace level, which `tracing-subscriber` passes on by default; keep `ureq`
+//! below trace.
 //!
 //! # Features
 //!
@@ -58,7 +61,8 @@
 //! - `blocking` (implies `std`): the blocking front-end on ureq 3, which runs calls on
 //!   the calling thread with the same rules (base URL, retries, limits, errors), and the
 //!   `BlockingRateLimiter` trait. No tokio and no reqwest. [`IntervalLimiter`] paces
-//!   async and blocking clients from one queue.
+//!   async and blocking clients from one queue. The blocking client sends no reports of
+//!   undocumented behaviour (they need the async client).
 //! - `rustls` (default): TLS through rustls with the system's certificate store.
 //! - `native-tls`: TLS through the platform's library (OpenSSL, Secure Transport,
 //!   `SChannel`). If both are on, this one is used, except by a client with a client
@@ -89,6 +93,8 @@ mod front;
 mod id;
 mod id_type;
 mod limit;
+#[cfg(feature = "blocking")]
+mod proxy_env;
 #[cfg(feature = "tokio")]
 pub mod report;
 mod request;

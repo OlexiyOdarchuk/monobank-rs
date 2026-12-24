@@ -6,3 +6,7 @@
   `endpoints!` takes a second line, `impl blocking::Client via send;`, and writes the
   blocking form of each endpoint; `transport_builder_methods!(blocking field)` writes a
   blocking client's builder methods.
+  The proxy of the environment follows the async client's rules (the variable by the
+  base URL's scheme, `ALL_PROXY` as the fallback, no `HTTP_PROXY` in a CGI script,
+  `NO_PROXY`). Not meant for async tasks: there, use the async client or
+  `spawn_blocking`.
