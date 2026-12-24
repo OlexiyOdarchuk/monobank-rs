@@ -18,8 +18,8 @@ use monobank_openbanking::{
 };
 use serde_json::{Value, json};
 use support::{
-    assert_call, assert_no_psu, header, mount, nothing_sent, only_request, requests, setup,
-    setup_with,
+    assert_call, assert_no_psu, assert_only_headers, header, mount, nothing_sent, only_request,
+    requests, setup, setup_with,
 };
 
 const PAYMENT: &str = "1234-wertiq-983";
@@ -83,6 +83,58 @@ async fn create_payment_sends_the_spec_request() {
         header(&sent, "tpp-redirect-uri"),
         Some("https://example.com/redirect")
     );
+    assert_only_headers(
+        &sent,
+        &[
+            "psu-id",
+            "psu-id-type",
+            "psu-ip-address",
+            "tpp-redirect-uri",
+        ],
+    );
+}
+
+#[tokio::test]
+async fn create_payment_for_a_legal_entity() {
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "POST",
+        "/v2/payments/credit-transfers",
+        201,
+        r#"{"transactionStatus":"RCVD","paymentId":"1234-wertiq-983"}"#,
+        &[("ASPSP-SCA-Approach", "DECOUPLED")],
+    )
+    .await;
+    let request = CreatePaymentRequest::new(
+        Psu::new("203.0.113.7".parse().unwrap()).corporate(Iban::new(DEBTOR)),
+        AccountReference::new(Iban::new(DEBTOR)).currency("UAH"),
+        AccountReference::new(Iban::new(CREDITOR)).currency("UAH"),
+        Creditor::new("ТОВ \"Фінтех Сервіс\"", CreditorIdType::Usrc, "21133352"),
+        Money::new(10_002, Currency::UAH),
+    );
+    let created = client
+        .create_payment(PaymentProduct::CreditTransfers, &request)
+        .await
+        .unwrap();
+    assert_eq!(created.sca_approach, Some(ScaApproach::Decoupled));
+    let sent = only_request(&server).await;
+    let body = assert_call(&sent, "POST", "/v2/payments/credit-transfers", None);
+    assert_eq!(
+        body["debtorAccount"],
+        json!({"iban": DEBTOR, "currency": "UAH"})
+    );
+    assert_eq!(header(&sent, "psu-corporate-id"), Some(DEBTOR));
+    assert_eq!(header(&sent, "psu-corporate-id-type"), Some("IBAN"));
+    assert_eq!(header(&sent, "psu-ip-address"), Some("203.0.113.7"));
+    assert_only_headers(
+        &sent,
+        &[
+            "psu-corporate-id",
+            "psu-corporate-id-type",
+            "psu-ip-address",
+        ],
+    );
 }
 
 #[tokio::test]
@@ -117,8 +169,7 @@ async fn create_payment_minimal_and_instant() {
     );
     assert_eq!(body.get("remittanceInformationUnstructured"), None);
     assert_eq!(body["debtorAccount"], json!({"iban": DEBTOR}));
-    assert_eq!(header(&sent, "psu-id"), None);
-    assert_eq!(header(&sent, "tpp-redirect-uri"), None);
+    assert_only_headers(&sent, &["psu-ip-address"]);
 }
 
 #[tokio::test]
@@ -344,10 +395,9 @@ async fn cancel_payment_takes_204_once() {
         .cancel_payment(PaymentProduct::InstantCreditTransfers, &payment())
         .await
         .unwrap();
-    assert_eq!(
-        assert_call(&only_request(&server).await, "DELETE", &route, None),
-        Value::Null
-    );
+    let sent = only_request(&server).await;
+    assert_eq!(assert_call(&sent, "DELETE", &route, None), Value::Null);
+    assert_no_psu(&sent);
 
     let (server, client) = setup_with(|b| b.retry(RetryPolicy::default())).await;
     mount(&server, "DELETE", &route, 503, "", &[]).await;
@@ -402,8 +452,8 @@ async fn start_payment_authorisation_with_and_without_preference() {
         header(&sent[0], "tpp-sca-approach-preference"),
         Some("DECOUPLED")
     );
-    assert_eq!(header(&sent[1], "tpp-sca-approach-preference"), None);
-    assert_no_psu(&sent[0]);
+    assert_only_headers(&sent[0], &["tpp-sca-approach-preference"]);
+    assert_no_psu(&sent[1]);
 
     let (server, client) = setup_with(|b| b.retry(RetryPolicy::default())).await;
     mount(&server, "POST", &route, 502, "", &[]).await;
@@ -457,6 +507,9 @@ async fn payment_authorisations_and_their_status() {
     let sent = requests(&server).await;
     assert_call(&sent[0], "GET", &route, None);
     assert_call(&sent[1], "GET", &format!("{route}/auth-2"), None);
+    for request in &sent {
+        assert_no_psu(request);
+    }
 
     let (server, client) = setup().await;
     assert!(matches!(

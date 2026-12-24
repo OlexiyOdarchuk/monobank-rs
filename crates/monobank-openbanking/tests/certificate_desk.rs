@@ -47,6 +47,29 @@ async fn answer(server: &MockServer, route: &str, status: u16, body: &str) {
         .await;
 }
 
+/// What every call of the desk sends: `POST` with a JSON body to `route`, no query, and
+/// none of the headers of the Open Banking calls (the customer, the TPP, the consent).
+fn assert_desk_call(request: &wiremock::Request, route: &str) {
+    assert_eq!(request.method.as_str(), "POST");
+    assert_eq!(request.url.path(), route);
+    assert_eq!(request.url.query(), None);
+    let header = |name: &str| request.headers.get(name).map(|v| v.to_str().unwrap());
+    assert_eq!(header("content-type"), Some("application/json"));
+    assert_eq!(header("accept"), Some("application/json"));
+    for name in [
+        "psu-id",
+        "psu-id-type",
+        "psu-corporate-id",
+        "psu-corporate-id-type",
+        "psu-ip-address",
+        "tpp-redirect-uri",
+        "tpp-sca-approach-preference",
+        "consent-id",
+    ] {
+        assert_eq!(header(name), None, "{name}");
+    }
+}
+
 #[test]
 fn the_desk_has_its_own_host() {
     assert_eq!(CERTIFICATE_DESK_URL, "https://ob-ext.mono.st4g3.com/ext");
@@ -68,8 +91,7 @@ async fn request_certificate_sends_the_spec_body_once() {
     assert_eq!(status, Some(ApplicationStatus::Pending));
     let sent = server.received_requests().await.unwrap();
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].url.path(), "/test-integration/cert-request");
-    assert_eq!(sent[0].url.query(), None);
+    assert_desk_call(&sent[0], "/test-integration/cert-request");
     // The spec gives the desk no X-Request-ID.
     assert!(sent[0].headers.get("x-request-id").is_none());
     let body: serde_json::Value = serde_json::from_slice(&sent[0].body).unwrap();
@@ -134,6 +156,9 @@ async fn certificate_status_reads_the_spec_example_and_is_repeated() {
     assert_eq!(status.reject_reason.as_deref(), Some("Невалідний CSR"));
     let sent = server.received_requests().await.unwrap();
     assert_eq!(sent.len(), 2);
+    for request in &sent {
+        assert_desk_call(request, "/test-integration/cert-request/status");
+    }
     let body: serde_json::Value = serde_json::from_slice(&sent[1].body).unwrap();
     assert_eq!(body, json!({"csrPem": "LS0tLS1CRUdJTi..."}));
 
