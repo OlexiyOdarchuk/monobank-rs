@@ -455,6 +455,9 @@ impl core::error::Error for ResponseTooLarge {}
 /// | Open Banking | `{"apiClientMessages": [{"category", "code", "text"}]}` (Berlin Group `tppMessages` too) | first `text` | first `code` |
 /// | the bank's edge (AWS) | a page: `text/html`, or a body neither blank nor JSON | — | — |
 ///
+/// For Open Banking, "first" is the first entry that is an object, of
+/// `apiClientMessages`, or of `tppMessages` when `apiClientMessages` has none.
+///
 /// # What to do with it
 ///
 /// - **Retry?** Only [`is_rate_limited`](Self::is_rate_limited) (after
@@ -790,9 +793,15 @@ impl ParsedBody {
         };
         let text = |key: &str| map.get(key).and_then(non_empty_string);
         let code = |key: &str| map.get(key).and_then(code_text);
-        let first_message = ["apiClientMessages", "tppMessages"]
-            .iter()
-            .find_map(|key| map.get(*key)?.as_array()?.first()?.as_object());
+        // The first entry that is an object, of the first list that has one: an entry
+        // that is not an object carries no message. monobank-openbanking's
+        // `client_messages` keeps the same rule, so its first message is this one.
+        let first_message = ["apiClientMessages", "tppMessages"].iter().find_map(|key| {
+            map.get(*key)?
+                .as_array()?
+                .iter()
+                .find_map(serde_json::Value::as_object)
+        });
         let message_field = |key: &str| first_message.and_then(|m| m.get(key));
         Self {
             description: text("errorDescription")
@@ -1120,6 +1129,20 @@ mod tests {
         );
         assert_eq!(e.code(), Some("CERTIFICATE_INVALID"));
         assert_eq!(e.description(), Some("bad cert"));
+        // The first entry that is an object: one that is not carries no message.
+        let e = api_error(
+            400,
+            &[],
+            r#"{"apiClientMessages":[1,{"code":"X","text":"t"}],"tppMessages":[{"code":"Y","text":"u"}]}"#,
+        );
+        assert_eq!((e.code(), e.description()), (Some("X"), Some("t")));
+        // No object in apiClientMessages: tppMessages.
+        let e = api_error(
+            400,
+            &[],
+            r#"{"apiClientMessages":[null,"a"],"tppMessages":[false,{"code":"Y","text":"u"}]}"#,
+        );
+        assert_eq!((e.code(), e.description()), (Some("Y"), Some("u")));
     }
 
     #[test]
