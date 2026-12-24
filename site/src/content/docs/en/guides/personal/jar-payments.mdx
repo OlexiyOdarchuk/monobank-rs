@@ -189,8 +189,9 @@ the old path for about 11 minutes, since the bank redelivers after 60 and 600 se
 
 `Client::set_webhook(url)` sets the webhook:
 
-- The server must already be running: before it saves the address, the bank sends it a
-  `GET` and expects `200`.
+- The server must already be running, since events may start right after the call. The
+  spec describes a `GET` to the address before it is saved; monobank's support said on
+  2026-12-23 that none is sent. Answering a `GET` with `200` does no harm.
 - A token has one webhook address, and a new call replaces the old one.
 - The address is `https`, with no trailing slash: the router answers
   `/webhooks/monobank/personal/<secret>`, not the same path with `/` at the end.
