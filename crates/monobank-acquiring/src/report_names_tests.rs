@@ -86,3 +86,27 @@ fn every_derived_model_is_walked_or_left_out_with_a_reason() {
         "walk these in report_names_tests.rs, or say why not: {missing:#?}"
     );
 }
+
+/// The crate's own wrappers of an answer (`{"list": [...]}`, `{"result": ...}`,
+/// `{"checks": [...]}`) read the whole of the spec's example: the tests in `tests/` can
+/// only reach the public models inside them.
+#[test]
+fn the_answer_wrappers_read_the_whole_spec_examples() {
+    use monobank_core::report::__misread_by;
+    let import = br#"{"result":{"keyId":"28F91hHGtzoSFJ"}}"#;
+    let keys = br#"{"result":[{"keyId":"28F91hHGtzoSFJ","keyValue":"LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0K...","keyName":"my_key","expiresAt":"2026-02-02T15:04:05+03:00"}]}"#;
+    let qr = br#"{"list":[{"shortQrId":"OBJE","qrId":"XJ_DiM4rTd5V","amountType":"merchant","pageUrl":"https://pay.mbnk.biz/XJ_DiM4rTd5V"}]}"#;
+    let checks = br#"{"checks":[{"id":"a2fd4aef-cdb8-4e25-9b36-b6d4672c554d","type":"sale","status":"done","statusDescription":"","taxUrl":"https://cabinet.tax.gov.ua/cashregs/check","file":"CJFV...","fiscalizationSource":"monopay","splitReceiverId":"a1b2c3d4"}]}"#;
+    let misread = [
+        __misread_by::<crate::monopay::ResultBody<crate::monopay::ImportResult>>(import),
+        __misread_by::<crate::monopay::ResultBody<Option<Vec<crate::monopay::MonopayKey>>>>(keys),
+        __misread_by::<crate::common::ListBody<crate::qr::QrCashDesk>>(qr),
+        __misread_by::<crate::invoice::FiscalChecks>(checks),
+    ];
+    assert!(misread.iter().all(Vec::is_empty), "{misread:?}");
+    // The check sees a key the wrapper skips.
+    assert_eq!(
+        __misread_by::<crate::common::ListBody<crate::qr::QrCashDesk>>(br#"{"list":[],"total":1}"#),
+        ["new field: ?"]
+    );
+}
