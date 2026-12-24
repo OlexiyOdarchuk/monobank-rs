@@ -1524,15 +1524,17 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   so both SDKs issue and accept the same tokens. Several pairs side by side for
   rotation; token secrets of at least 32 bytes; credentials compared as SHA-256
   digests over every pair and both fields; a repeated `client_id` or `client_secret`
-  is 400. `issue(headers, body)` is the framework-free core; `into_router` (axum)
-  and `into_actix_resource` (actix-web, #299) add 405, 413 and 408, and both build
-  their answers with the same private functions (`answer`, `method_not_allowed`), so
-  the statuses, headers and bodies cannot drift; the same tests run on both. A host that reads the body itself (the axum router, the
-  Laravel route, an actix-web resource, a user's handler) reports the 413 and 408 it
-  makes before `issue` runs with `refuse_too_large` and `refuse_incomplete_body`
-  (#322), so `on_rejected` and the log see every refusal; each returns the
-  `TokenError` to answer with (`TokenError::TooLarge` cannot be built outside the
-  crate, as its fields are `#[non_exhaustive]`).
+  is 400. `issue(headers, body)` is the framework-free core; `into_router` (axum) and
+  `into_actix_resource` (actix-web, #299) add 405, 413 and 408 (and actix-web a JSON
+  400, reported, for a header it gives that `http` 1 refuses), and both build their
+  answers with the same private functions (`answer`, `method_not_allowed`), so the
+  statuses, headers and bodies cannot drift; the same tests run on both. A host that
+  reads the body itself (the axum router, the Laravel route, the actix-web resource, a
+  user's handler) reports the 413 and 408 it makes before `issue` runs with
+  `refuse_too_large` and `refuse_incomplete_body` (#322), so `on_rejected` and the log
+  see every refusal; each returns the `TokenError` to answer with
+  (`TokenError::TooLarge` cannot be built outside the crate, as its fields are
+  `#[non_exhaustive]`).
   Payment amounts retain their decimal digits and `currencyCode` is kept as sent.
   `version` is not read (the spec says to ignore unknown fields of later compatible
   versions). A signed body the SDK cannot read (a field of another JSON type, a

@@ -615,9 +615,11 @@ mod router {
         Actix,
     }
 
-    /// A request body: whole, or a first chunk and then a broken connection.
+    /// A request body: whole, streamed with no `Content-Length` (in two chunks), or a
+    /// first chunk and then a broken connection.
     enum Sent {
         Whole(Vec<u8>),
+        Chunked(Vec<u8>),
         BrokenAfter(&'static [u8]),
     }
 
@@ -633,12 +635,23 @@ mod router {
         }
     }
 
-    /// Sends `method` with `body` (and `Content-Type: application/json`) to `endpoint`
+    /// Sends `method` with `body` and `Content-Type: application/json` to `endpoint`
     /// served by `framework`, in process; returns the status, headers and body.
     async fn send(
         framework: Framework,
         endpoint: TokenEndpoint,
         method: &str,
+        body: Sent,
+    ) -> (u16, HeaderMap, Vec<u8>) {
+        send_as(framework, endpoint, method, Some("application/json"), body).await
+    }
+
+    /// As [`send`], with `content_type` (`None`: no such header).
+    async fn send_as(
+        framework: Framework,
+        endpoint: TokenEndpoint,
+        method: &str,
+        content_type: Option<&str>,
         body: Sent,
     ) -> (u16, HeaderMap, Vec<u8>) {
         match framework {
@@ -649,17 +662,23 @@ mod router {
 
                 let body = match body {
                     Sent::Whole(body) => Body::from(body),
+                    Sent::Chunked(mut body) => {
+                        let second = body.split_off(body.len() / 2);
+                        Body::from_stream(futures_util::stream::iter([
+                            Ok::<_, std::io::Error>(Bytes::from(body)),
+                            Ok(Bytes::from(second)),
+                        ]))
+                    }
                     Sent::BrokenAfter(first) => Body::from_stream(futures_util::stream::iter([
                         Ok(Bytes::from_static(first)),
                         Err(std::io::Error::other("PRIVATE connection reset")),
                     ])),
                 };
-                let request = http::Request::builder()
-                    .method(method)
-                    .uri("/")
-                    .header("content-type", "application/json")
-                    .body(body)
-                    .unwrap();
+                let mut request = http::Request::builder().method(method).uri("/");
+                if let Some(content_type) = content_type {
+                    request = request.header("content-type", content_type);
+                }
+                let request = request.body(body).unwrap();
                 let answer = endpoint.into_router().oneshot(request).await.unwrap();
                 let (parts, body) = answer.into_parts();
                 let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
@@ -675,25 +694,39 @@ mod router {
                 let app =
                     init_service(actix_web::App::new().service(endpoint.into_actix_resource("/")))
                         .await;
-                let request = TestRequest::default()
+                type Stream = std::pin::Pin<
+                    Box<dyn futures_util::Stream<Item = Result<Bytes, PayloadError>>>,
+                >;
+                let streamed = |request: TestRequest, chunks: Vec<Result<Bytes, PayloadError>>| {
+                    let payload: Stream = Box::pin(futures_util::stream::iter(chunks));
+                    request
+                        .to_request()
+                        .replace_payload(Payload::Stream { payload })
+                        .0
+                };
+                let mut request = TestRequest::default()
                     .method(actix_web::http::Method::from_bytes(method.as_bytes()).unwrap())
-                    .uri("/")
-                    .insert_header(("content-type", "application/json"));
+                    .uri("/");
+                if let Some(content_type) = content_type {
+                    request = request.insert_header(("content-type", content_type));
+                }
                 let request = match body {
+                    // `set_payload` also sets `Content-Length`.
                     Sent::Whole(body) => request.set_payload(body).to_request(),
-                    Sent::BrokenAfter(first) => {
-                        let broken = futures_util::stream::iter([
+                    Sent::Chunked(mut body) => {
+                        let second = body.split_off(body.len() / 2);
+                        streamed(
+                            request,
+                            vec![Ok(Bytes::from(body)), Ok(Bytes::from(second))],
+                        )
+                    }
+                    Sent::BrokenAfter(first) => streamed(
+                        request,
+                        vec![
                             Ok(Bytes::from_static(first)),
                             Err(PayloadError::Incomplete(None)),
-                        ]);
-                        let broken: std::pin::Pin<
-                            Box<dyn futures_util::Stream<Item = Result<Bytes, PayloadError>>>,
-                        > = Box::pin(broken);
-                        request
-                            .to_request()
-                            .replace_payload(Payload::Stream { payload: broken })
-                            .0
-                    }
+                        ],
+                    ),
                 };
                 let answer = call_service(&app, request).await;
                 let status = answer.status().as_u16();
@@ -731,6 +764,7 @@ mod router {
             let (status, headers, body) = send(framework, reporting(&seen), method, body).await;
             assert_eq!(status, 405, "{method}");
             assert_eq!(headers["allow"], "POST", "{method}");
+            assert!(headers.get("cache-control").is_none(), "{method}");
             if method != "HEAD" {
                 assert_eq!(headers["content-type"], "application/json", "{method}");
                 assert_eq!(body, b"{\"error\":\"method not allowed\"}\n", "{method}");
@@ -750,12 +784,11 @@ mod router {
         let sent = send(framework, reporting(&seen), "POST", fits.clone().into()).await;
         assert_eq!(sent.0, 200);
 
+        let over = [fits, vec![b' ']].concat();
         for (body, status, text) in [
-            (
-                Sent::Whole([fits, vec![b' ']].concat()),
-                413,
-                "request body too large",
-            ),
+            (Sent::Whole(over.clone()), 413, "request body too large"),
+            // No `Content-Length` to refuse it by: cut off while it is read.
+            (Sent::Chunked(over), 413, "request body too large"),
             (
                 Sent::BrokenAfter(b"{\"client_id\":"),
                 408,
@@ -768,17 +801,32 @@ mod router {
                 "unknown client credentials",
             ),
         ] {
+            let before = seen.lock().unwrap().len();
             let (got, headers, body) = send(framework, reporting(&seen), "POST", body).await;
             assert_eq!(got, status, "{text}");
             assert_eq!(headers["content-type"], "application/json", "{text}");
+            assert!(headers.get("cache-control").is_none(), "{text}");
             assert_eq!(body, format!("{{\"error\":\"{text}\"}}\n").into_bytes());
+            assert_eq!(seen.lock().unwrap().len(), before + 1, "{text}: one report");
         }
         let seen = seen.lock().unwrap();
-        assert_eq!(seen.len(), 4);
+        assert_eq!(seen.len(), 5);
         assert!(
             seen.iter().all(|report| !report.contains("PRIVATE")),
             "{seen:?}"
         );
+    }
+
+    /// The content type refuses nothing, as in `issue`: another one, or none, is
+    /// answered as `application/json` would be.
+    async fn any_content_type_is_taken(framework: Framework) {
+        for content_type in [Some("text/plain"), None] {
+            let body = request(LOGIN, SECRET).into();
+            let (status, headers, _) =
+                send_as(framework, endpoint(), "POST", content_type, body).await;
+            assert_eq!(status, 200, "{content_type:?}");
+            assert_eq!(headers["cache-control"], "no-store", "{content_type:?}");
+        }
     }
 
     /// Runs each test above once with every framework that is on.
@@ -809,5 +857,6 @@ mod router {
         issues_a_token,
         other_methods_get_405_and_are_not_reported,
         refusals_are_answered_and_reported,
+        any_content_type_is_taken,
     );
 }

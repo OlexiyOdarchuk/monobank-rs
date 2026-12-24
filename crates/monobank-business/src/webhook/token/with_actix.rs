@@ -3,11 +3,12 @@
 
 use actix_web::HttpRequest;
 use actix_web::web::{self, Bytes, Payload};
-use monobank_core::webhook::__actix::{
-    BodyError, malformed_headers, read_body, request_headers, response,
-};
+use monobank_core::webhook::__actix::{BodyError, read_body, request_headers, response};
 
-use super::{MAX_TOKEN_REQUEST_BYTES, TokenEndpoint, answer, method_not_allowed};
+use super::{
+    MAX_TOKEN_REQUEST_BYTES, MalformedTokenRequest, TokenEndpoint, TokenError, answer,
+    method_not_allowed,
+};
 
 impl TokenEndpoint {
     /// A ready [`actix_web::Resource`] for the address given as `token_url`, at `path`:
@@ -21,8 +22,9 @@ impl TokenEndpoint {
     /// [`refuse_too_large`](Self::refuse_too_large) and
     /// [`refuse_incomplete_body`](Self::refuse_incomplete_body), so
     /// [`on_rejected`](super::TokenEndpointBuilder::on_rejected) sees them like any
-    /// refusal. Other methods get 405 with `Allow: POST`. Set the server's read
-    /// timeouts: the endpoint sets none.
+    /// refusal. A header that actix-web takes and the `http` crate refuses is answered
+    /// 400, as a malformed request. Other methods get 405 with `Allow: POST`. Set the
+    /// server's read timeouts: the endpoint sets none.
     ///
     /// actix-web builds the app once per worker thread, so clone the endpoint into the
     /// factory (it is an `Arc` inside). Needs the `actix-web` feature.
@@ -52,7 +54,14 @@ impl TokenEndpoint {
             let tokens = self.clone();
             async move {
                 let Some(headers) = request_headers(&request) else {
-                    return malformed_headers();
+                    // A header actix-web took and `http` 1 refuses: answered and reported
+                    // as any malformed request, in the endpoint's JSON.
+                    let error = TokenError::Malformed(MalformedTokenRequest {
+                        field: None,
+                        problem: "a request header is not valid",
+                    });
+                    tokens.rejected(&error);
+                    return response(answer(Err(error)).map(Bytes::from));
                 };
                 let issued = match read_body(&request, payload, MAX_TOKEN_REQUEST_BYTES).await {
                     Ok(body) => tokens.issue(&headers, &body),
