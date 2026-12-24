@@ -356,7 +356,8 @@ impl CreatePaymentRequest {
         self
     }
 
-    /// Where the bank returns the customer after they confirm (`TPP-Redirect-URI`).
+    /// Where the bank returns the customer after they confirm (`TPP-Redirect-URI`, an
+    /// absolute URI).
     pub fn redirect_uri(mut self, uri: impl Into<String>) -> Self {
         self.redirect_uri = Some(uri.into());
         self
@@ -516,10 +517,13 @@ impl Client {
     ///   [`CURRENCY_MISMATCH`](crate::CURRENCY_MISMATCH) when the amount's currency is
     ///   not the accounts'), 401, 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: an
-    ///   amount of zero or less, a currency without an alpha-3 code, an account
-    ///   without an IBAN, a creditor without a name or with a name over 140
-    ///   characters, a creditor id not of the form its type needs, a purpose over 420
-    ///   characters, a header value that cannot be sent.
+    ///   amount of zero or less, a currency without an alpha-3 code, an amount the
+    ///   spec's pattern does not allow (more than 14 digits before the dot, or a
+    ///   currency with more than 3 decimals, such as `CLF`), an account without an
+    ///   IBAN or with a currency that is not three capital letters, a creditor without
+    ///   a name or with a name over 140 characters, a creditor id not of the form its
+    ///   type needs, a purpose over 420 characters, a redirect URI that is not an
+    ///   absolute URI, a header value that cannot be sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the payment may be
     ///   registered.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -673,8 +677,9 @@ impl Client {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400, 401, 500.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `payment` is empty;
-    ///   nothing sent.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent:
+    ///   `payment` is empty, or `preference` is neither [`ScaApproach::Redirect`] nor
+    ///   [`ScaApproach::Decoupled`] (the only values the spec allows).
     /// - [`Error::Transport`](crate::Error::Transport): no answer; list the payment's
     ///   authorisations ([`payment_authorisations`](Self::payment_authorisations))
     ///   before starting another.
@@ -693,7 +698,16 @@ impl Client {
             .param("paymentId", payment.as_str())
             .expect(CREATED);
         let call = match &preference {
-            Some(approach) => call.try_header("TPP-SCA-Approach-Preference", approach.as_str())?,
+            Some(approach @ (ScaApproach::Redirect | ScaApproach::Decoupled)) => {
+                call.try_header("TPP-SCA-Approach-Preference", approach.as_str())?
+            }
+            // The spec allows only REDIRECT and DECOUPLED here.
+            Some(_) => {
+                return Err(InvalidRequest::new(
+                    "the SCA approach preference is neither REDIRECT nor DECOUPLED",
+                )
+                .into());
+            }
             None => call,
         };
         authorisation(self.send(call).await?)
