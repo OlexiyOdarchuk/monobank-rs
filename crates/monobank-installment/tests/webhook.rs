@@ -2,6 +2,7 @@
 //! router and the actix-web resource over a real socket. There is no bank to fake: the store's own secret signs
 //! the callbacks, so the receiver makes no request.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

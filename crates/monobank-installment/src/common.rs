@@ -1,21 +1,23 @@
 //! Identifiers and personal data more than one group of calls uses.
 
-use std::fmt;
+use core::fmt;
 
 use monobank_core::{InvalidRequest, Result, id_type};
 use serde::{Deserialize, Deserializer};
 
+use crate::prelude::*;
+
 id_type! {
     /// The bank's id of an order (`order_id`, a UUID), from
-    /// [`Client::create_order`](crate::Client::create_order) or, for a QR cart,
-    /// [`Client::create_qr_cart`](crate::Client::create_qr_cart). Callbacks carry it too.
+    /// [`Client::create_order`](crate::LinkClient::create_order) or, for a QR cart,
+    /// [`Client::create_qr_cart`](crate::LinkClient::create_qr_cart). Callbacks carry it too.
     #[doc(alias = "order_id")]
     pub struct OrderId;
 }
 
 id_type! {
     /// Your own id of an order (`store_order_id`): 1 to 64 characters for
-    /// [`Client::create_order`](crate::Client::create_order), a UUID for a QR cart.
+    /// [`Client::create_order`](crate::LinkClient::create_order), a UUID for a QR cart.
     ///
     /// It makes creating an order safe to repeat: the bank answers a second request
     /// with the same id with the order it already has.
@@ -171,7 +173,7 @@ impl fmt::Debug for Ends<'_> {
 }
 
 /// A list the bank may send as `null`: read as empty.
-pub(crate) fn null_as_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+pub(crate) fn null_as_default<'de, D, T>(deserializer: D) -> core::result::Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Default + Deserialize<'de>,
@@ -188,7 +190,7 @@ where
 /// not a date and time. Offsets are never interpreted.
 pub(crate) fn lenient_civil_time<'de, D>(
     deserializer: D,
-) -> std::result::Result<Option<jiff::civil::DateTime>, D::Error>
+) -> core::result::Result<Option<jiff::civil::DateTime>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -211,7 +213,7 @@ where
 /// that is not a plain date becomes `None`.
 pub(crate) fn lenient_date<'de, D>(
     deserializer: D,
-) -> std::result::Result<Option<jiff::civil::Date>, D::Error>
+) -> core::result::Result<Option<jiff::civil::Date>, D::Error>
 where
     D: Deserializer<'de>,
 {

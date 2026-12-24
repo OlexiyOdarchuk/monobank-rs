@@ -19,7 +19,7 @@ default = ["personal", "rustls"]
 personal = ["dep:monobank-personal"]
 corporate = ["dep:monobank-corporate"]
 acquiring = ["dep:monobank-acquiring"]
-installment = ["dep:monobank-installment"]
+installment = ["dep:monobank-installment", "monobank-installment/tokio"]
 business = ["dep:monobank-business"]
 openbanking = ["dep:monobank-openbanking"]
 # TLS for the default HTTP client, passed to every API crate that is on. With
