@@ -128,9 +128,8 @@ as `/webhooks/monobank/personal/<secret>` with the secret from
 
 Registering with a relay is the bank's own request, `POST /personal/webhook`, sent to the
 relay's API with the key it issued. The receiver still fetches the bank's key from
-`api.monobank.ua`, never from the relay. A relay built with this SDK issues keys and
-answers `/relay/v1` (next section), but does not take registrations over HTTP yet:
-until it does, give it its targets in code.
+`api.monobank.ua`, never from the relay. A relay built with this SDK takes such
+registrations (next section).
 
 ## Keys for other programs: the relay's HTTP API
 
@@ -151,6 +150,48 @@ SDKs drop the path of a base URL.
 | `POST /relay/v1/keys` | the account, the admin | `{"id","key"}`: the key is shown only here |
 | `PATCH /relay/v1/keys/<id>` | the account, the admin | the changed key |
 | `DELETE /relay/v1/keys/<id>` | the account, the admin | `204`; the key stops working at once |
+| `POST /personal/webhook` | any credential | `200`: sets or clears its webhook, as at the bank |
+| `GET /personal/client-info` | any credential | where its webhook points; the account gets the bank's own answer |
+| `GET /relay/v1/targets` | any credential | its targets; the account and the admin see all |
+| `POST /relay/v1/targets` | the account, the admin | one more target, beside the webhook |
+| `PATCH /relay/v1/targets/<id>` | its owner, the account, the admin | the target with a new filter or paused |
+| `DELETE /relay/v1/targets/<id>` | its owner, the account, the admin | `204`; its queued deliveries are dropped |
+
+`relay_api` needs a rule of whose events go to targets, as static targets do: a
+`Source::Bank`, `relay_accounts` or `relay_any_account`.
+
+A program registers with the bank's own request: any monobank SDK pointed at the relay's
+host, with its key in `X-Token`, sets its webhook, reads it back from `client-info` and
+clears it with `""`. The account's token has one webhook, a key as many as its
+`max_targets`. Before a URL is taken, the relay sends it a `GET`, which must answer `200`
+within 5 seconds. The URL must be `https` on port 443 or above 1024, and the host must
+have only public addresses; the relay checks them again on every connection.
+`allow_private_targets` lets the account and the admin register private addresses. A
+target that keeps failing for a day (`failure_ttl`) is removed. With `state_file`, the
+targets are kept across restarts.
+
+When, after a restart, the options no longer allow a stored target, it stays in the file
+but is paused: listed with `paused: true` and logged once with its `id` and owner (never
+the URL). That happens when `admin_secret` is removed (the admin's targets) or
+`account_token_check` is (the account's), when `max_targets` is lowered, or when the
+address rules or the ingress change. A new value of the secret pauses nothing: the
+targets belong to the admin, not to one value. While the options do not allow the
+target, `{"paused":false}` and registering the same URL again get that error (`409
+TOO_MANY_TARGETS` or `KEY_FULL`, `422 TARGET_ADDRESS_FORBIDDEN`). To resume it, set the
+option back and restart the relay; a target held back by a limit of targets also resumes
+with `{"paused":false}` once another is deleted. Delete a target you no longer need.
+
+### Put the relay in front of the current webhook
+
+`relay().adopt_existing(&client)`, with the account's client, reads the webhook from the
+bank, checks it with a `GET`, makes it a target and sets the bank's webhook to the
+relay's ingress, which must already be served. If the bank refuses, the target is
+removed again, and so it is when the call was not sent at all (`AdoptError::NotSent`, for
+example for a plain `http` ingress). If it is unknown whether the bank switched (a timeout, a `5xx`), the error
+says so (`is_unknown()`): call `adopt_existing` again. A program that checks its webhook
+at the bank and sets it again takes it back from the relay; check now and then with
+`relay().bank_webhook_points_here(&client)`, or point that program at the relay with a
+key of its own.
 
 All credentials come in `X-Token`, as with the bank:
 

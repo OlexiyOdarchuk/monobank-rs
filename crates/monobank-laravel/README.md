@@ -245,7 +245,8 @@ pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
   `memory` повтори розпізнаються лише в пам'яті процесу.
 - Подія, обробку якої обірвали (процес убито), лишається зайнятою не довше 30 с від
   початку: повтор раніше отримує 503, пізніший виконує слухачів спочатку.
-- `PersonalWebhook` не можна поставити в чергу; дві інші події можна.
+- `PersonalWebhook`, `AcquiringWebhook` і `InstallmentCallback` можна віддати слухачу в черзі
+  (`#[listener(queued)]`), `BusinessWebhook` не можна.
 
 ## Команда
 

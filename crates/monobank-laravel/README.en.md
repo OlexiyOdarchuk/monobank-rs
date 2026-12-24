@@ -244,7 +244,8 @@ pub async fn paid(event: Event<AcquiringWebhook>) -> laravel::Result<()> {
 - An event whose handling was cut off (the process was killed) stays claimed for at most
   30 s from its start: a repeat before that gets 503, a later one runs the listeners from
   the beginning.
-- `PersonalWebhook` cannot be queued; the other two can.
+- `PersonalWebhook`, `AcquiringWebhook` and `InstallmentCallback` can go to a queued listener
+  (`#[listener(queued)]`); `BusinessWebhook` cannot.
 
 ## Command
 

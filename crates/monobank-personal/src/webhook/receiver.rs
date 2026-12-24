@@ -21,8 +21,8 @@ use monobank_core::{Error, InvalidRequest, Result, SignatureError};
 
 use super::event::{StatementEvent, WebhookEvent, parse};
 use super::relay::{
-    Accounts, DEFAULT_MAX_EVENT_AGE, Filter, OwnerAccounts, RawEvent, Registration, Relay,
-    RelayApi, Rule, Sender, Source, Target, TargetUrl, event_time,
+    Accounts, DEFAULT_MAX_EVENT_AGE, Filter, OwnerAccounts, RawEvent, Relay, RelayApi, Rule,
+    Sender, Source, SourceClient, Target, TargetUrl, event_time,
 };
 use super::unparsed::UnparsedEvent;
 use super::verify::XSign;
@@ -203,7 +203,7 @@ struct Inner {
     relay: Relay,
     /// Events older than this are ignored; `None`: no age check.
     max_event_age: Option<Duration>,
-    source: Option<Registration>,
+    source: Option<SourceClient>,
     /// The accounts whose events reach the handler; `None`: every account.
     accounts: Option<HashSet<AccountId>>,
     on_other_account: Option<OtherAccountHook>,
@@ -293,7 +293,7 @@ impl Receiver {
         }
     }
 
-    fn from_builder(builder: ReceiverBuilder, relay: Relay, source: Option<Registration>) -> Self {
+    fn from_builder(builder: ReceiverBuilder, relay: Relay, source: Option<SourceClient>) -> Self {
         // The age check guards relayed events against replays: on with relay targets
         // or a relay as the source, or when set explicitly.
         let max_event_age = builder.max_event_age.or_else(|| {
@@ -612,7 +612,7 @@ impl Receiver {
             .await
     }
 
-    fn registration(&self) -> Result<&Registration> {
+    fn registration(&self) -> Result<&SourceClient> {
         self.inner.source.as_ref().ok_or_else(|| {
             invalid("the receiver has no source to register with: set one with `source`")
         })
@@ -1250,7 +1250,10 @@ impl ReceiverBuilder {
     /// Switches on the relay's HTTP API ([`RelayApi`]): relay keys over HTTP, served by
     /// [`Relay::serve`](super::relay::Relay::serve). With a [`Source::Bank`] client,
     /// the API's account-token check reads the owner's `clientId` with it (sharing the
-    /// account rule's reads of client-info). See "HTTP API" in [`relay`](super::relay).
+    /// account rule's reads of client-info). Needs one of the rules of whose events the
+    /// relay passes on (a [`Source::Bank`], [`relay_accounts`](Self::relay_accounts),
+    /// [`relay_any_account`](Self::relay_any_account)): targets registered over HTTP get
+    /// only those. See "HTTP API" in [`relay`](super::relay).
     pub fn relay_api(mut self, api: RelayApi) -> Self {
         self.relay_api = Some(api);
         self
@@ -1271,7 +1274,8 @@ impl ReceiverBuilder {
     /// - a relay target's URL is not valid (see [`relay_to`](Self::relay_to)), or its
     ///   filter breaks the protocol's rules (a value out of range, a list with no values,
     ///   `minAmount` above `maxAmount`);
-    /// - relay targets with no way to tell whose events to relay: none of a
+    /// - relay targets, or a [`relay_api`](Self::relay_api) to register them with, with
+    ///   no way to tell whose events to relay: none of a
     ///   [`Source::Bank`], [`relay_accounts`](Self::relay_accounts) and
     ///   [`relay_any_account`](Self::relay_any_account);
     /// - a [`Source::Relay`] whose `api_url` is not a valid base URL;
@@ -1329,26 +1333,28 @@ impl ReceiverBuilder {
             Some(Source::Bank(client)) => Some(Arc::new(OwnerAccounts::new(client.clone()))),
             _ => None,
         };
-        let api = self
-            .relay_api
-            .take()
-            .map(|api| api.build(owner.clone()))
-            .transpose()?;
         let accounts = if self.relay_any_account {
             Accounts::Any
         } else {
-            if !targets.is_empty() && owner.is_none() && self.relay_accounts.is_empty() {
+            if (!targets.is_empty() || self.relay_api.is_some())
+                && owner.is_none()
+                && self.relay_accounts.is_empty()
+            {
                 return Err(invalid(
-                    "relay targets need the accounts whose events they get: a \
-                     Source::Bank client (the owner's accounts and jars), relay_accounts, or \
-                     relay_any_account",
+                    "relay targets, and a relay API to register them with, need the \
+                     accounts whose events they get: a Source::Bank client (the owner's \
+                     accounts and jars), relay_accounts, or relay_any_account",
                 ));
             }
-            Accounts::listed(&self.relay_accounts, owner)
+            Accounts::listed(&self.relay_accounts, owner.clone())
         };
-        let relay = Relay::new(targets, sender, record)
-            .with_accounts(accounts)
-            .with_api(api);
+        let relay = Relay::new(targets, sender, record);
+        let api = self
+            .relay_api
+            .take()
+            .map(|api| api.build(owner, relay.statics()))
+            .transpose()?;
+        let relay = relay.with_accounts(accounts).with_api(api);
         let source = self
             .source
             .take()

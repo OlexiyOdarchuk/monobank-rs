@@ -1,0 +1,88 @@
+---
+title: "monobank Покупка частинами: an installment order from creation to confirmation"
+description: "Sell in installments with monobank Покупка частинами in Rust: create an order in the sandbox, wait for the buyer, confirm it, and when to hand over the goods."
+sidebar:
+  order: 1
+  label: "An order"
+counterpart: guides/installment/order
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** a shop that lets the buyer pay in 3 to 25 monthly parts without interest,
+while the shop gets the whole price at once. This is Покупка частинами (feature
+`installment`). It needs a store id and a secret from the bank.
+
+The program of this guide takes one order through its whole flow in the bank's sandbox,
+which moves no money and needs no credentials. It is in the repository as
+[`examples/installment_order.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/installment_order.rs):
+
+```sh
+cargo run -p monobank --example installment_order --features installment
+```
+
+With your own store's id and secret it only reads the state of one of your orders. It never
+creates or confirms a real one:
+
+```sh
+MONO_INSTALLMENT_STORE_ID=... MONO_INSTALLMENT_SECRET=... MONO_INSTALLMENT_ORDER_ID=... \
+  cargo run -p monobank --example installment_order --features installment
+```
+
+## Three environments
+
+| `Environment` | What it is for |
+|---|---|
+| `Production` | Real orders, with the store id and secret the bank gave you |
+| `Sandbox` | First tests, no app. The answer depends on the last digit of the phone: `…1` approved, `…2` waits for the client, `…3` over the limit, `…4` waits for the store. Public test store `test_store_with_confirm`, secret `secret_98765432--123-123` |
+| `Stage` | Pre-production with the real monobank app, store `COMFY`, secret `sign_key` |
+
+Every request is signed with the store's secret (HMAC-SHA256 of the exact body); the SDK
+does it.
+
+## Create the order
+
+<Example example="monobank/installment_order#sandbox" />
+
+- `store_order_id` is your own id of the order, unique per store. `create_order` is safe to
+  send again with the same id: the bank answers with the order it already has.
+- Amounts are `Money` in hryvnias. The SDK writes exactly two decimals and reads answers
+  from the number's digits, never through a float. Amounts must be positive and in UAH, and
+  the order's total at least 1 UAH; anything else is refused before sending.
+- `[3, 6, 10]` are the numbers of parts the buyer may choose from.
+- The phone ends in `4`, so the sandbox waits for the store's confirmation.
+
+## Confirm, then hand over the goods
+
+<Example example="monobank/installment_order#confirm" />
+
+The buyer accepts the offer in the monobank app. Then the order waits for the store:
+`is_waiting_for_store_confirm()` is true (`IN_PROCESS/WAITING_FOR_STORE_CONFIRM`). Call
+`confirm_order`, and **hand over the goods only when the confirmation comes back as
+`SUCCESS`**. If you cannot sell after all, `reject_order` cancels the order.
+
+## Callbacks are a hint
+
+With `.result_callback(url)` on the request, the bank posts the order's new state to your
+URL, signed like the requests. `Client::receive_callback` checks the signature and returns
+the state, and the error's `status()` is what to answer.
+
+The signature covers only the body, so a captured callback can be posted again later. Take
+a callback as a reason to look, and act on what `order_state` or `confirm_order` answer.
+To handle the same state twice as one, use `webhook::Receiver`; with the `axum` feature
+`into_router` gives a ready router.
+
+## Read the state of a real order
+
+<Example example="monobank/installment_order#production" />
+
+`order_state` only reads, so it is repeated after a temporary failure. Calls that change an
+order (`confirm_order`, `reject_order`, `return_order`) are sent once: after an error, read
+the state before trying again.
+
+## What else is here
+
+Returns, sales at a cash desk by QR code, checking a buyer first, guarantee letters and
+the day's report. The full list is in the
+[crate docs](https://docs.rs/monobank-installment) and the bank's
+[official documentation](https://monobank.ua/api-docs/chast).

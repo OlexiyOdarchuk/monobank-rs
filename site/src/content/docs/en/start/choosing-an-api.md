@@ -18,10 +18,10 @@ your task first, then check what you need to get from the bank for it.
 | Read your own accounts, balance and statements | `personal`: `Client` in `monobank::personal` | A personal token from <https://api.monobank.ua/> |
 | Get your new transactions pushed to your own server | `personal`: `Client::set_webhook` | The same token and an `https` address reachable from the internet |
 | Take card payments in a shop or on a website: invoices, refunds, holds, receipts | `acquiring`: `monobank::acquiring` | An acquiring contract and a merchant token (the test token is the personal token from <https://api.monobank.ua/>, see [Testing acquiring](/rust/en/guides/acquiring/testing/)) |
-| A service that works with the accounts of many monobank clients, with their consent | `corporate`: `monobank::corporate` | Registration with the bank and your own signing key |
-| A company's business account: payments, statements, payroll | `business`: `monobank::business` | A corp-api token |
-| Instalments with Покупка частинами | `installment`: `monobank::installment` | A store id and its secret |
-| A PSD2 service as a licensed third party | `openbanking` (planned): `monobank::openbanking` | A qualified certificate (QWAC) and mTLS |
+| A service that works with the accounts of many monobank clients, with their consent ([guide](/rust/en/guides/corporate/client-access/)) | `corporate`: `monobank::corporate` | Registration with the bank and your own signing key |
+| A company's business account: payments, statements, payroll ([guide](/rust/en/guides/business/statement/)) | `business`: `monobank::business` | A corp-api token |
+| Instalments with Покупка частинами ([guide](/rust/en/guides/installment/order/)) | `installment`: `monobank::installment` | A store id and its secret |
+| A PSD2 service as a licensed third party ([guide](/rust/en/guides/openbanking/accounts/)) | `openbanking`: `monobank::openbanking` | A qualified certificate (QWAC) and mTLS |
 
 Turn a feature on with `cargo add monobank --features <name>`; `personal` is on by default.
 

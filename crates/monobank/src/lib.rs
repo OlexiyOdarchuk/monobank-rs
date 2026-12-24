@@ -95,7 +95,73 @@
 //! # }
 //! ```
 //!
+//! # Rules that are easy to get wrong
+//!
+//! The same rules as the Agent Skill (`skills/monobank`) and `ARCHITECTURE.md`:
+//!
+//! 1. **Money is [`Money`]: whole minor units and a [`Currency`], never `f64`.** Parse
+//!    amounts with `Money::parse_major`, add with `checked_add`, keep one total per
+//!    currency; not every currency has 2 decimals.
+//! 2. **Respect the bank's limits.** Personal `client_info` and `statement`: one call per
+//!    60 s (the statement limit counts per token, says monobank's support). Give a
+//!    client an [`IntervalLimiter`] rather than writing sleep loops. Rates change at most
+//!    once in 5 minutes, so cache them. Too
+//!    many calls from one IP get it blocked for about a day
+//!    ([`ApiError::is_edge_block`]). The limits as measured are on the
+//!    [rate limits](https://monobank.ishawyha.dev/rust/en/solutions/rate-limits/) page.
+//! 3. **A statement call returns at most 500 rows and 31 days**, newest first. Use the
+//!    `statement_stream` of a client for anything longer. In a personal statement row,
+//!    `currency_code` is the operation's currency; `amount` and `balance` are in the
+//!    account's.
+//! 4. **Retries never do the work twice.** The SDK repeats only reads and calls with an
+//!    [`IdempotencyKey`]. After a failed payment call, read its state before sending it
+//!    again. A [`DecodeError`] on a call that changes something means it was done.
+//! 5. **Verify every webhook** before acting on it (the receivers in each module do),
+//!    answer fast (the personal API waits 5 s, then retries after 60 s and 600 s), and
+//!    make handling idempotent.
+//! 6. **Never log tokens or personal data.** Keep tokens in [`Secret`], read from the
+//!    environment. Printing an [`Error`] is safe; printing `ApiError::body` is not.
+//!    `Debug` of the models masks personal data, code that prints their fields does not.
+//! 7. **Match with a wildcard.** [`Error`] and the bank's enums are `#[non_exhaustive]`;
+//!    new values arrive as `Unknown(..)` and must not crash anything.
+//! 8. **One client per token, built at start-up and shared.** `Client::new` does no I/O
+//!    and cannot fail; clones share the connection pool and the limiter. Open Banking has
+//!    no `new`: `Client::builder(environment).identity(..).build()` reads the certificate
+//!    and fails on a bad one, so build it once at start-up and stop there on an error. The SDK starts
+//!    no runtime: use it from tokio.
+//!
+//! # Documentation and examples
+//!
+//! The guides, in Ukrainian and English, are on the documentation site:
+//! [quick start](https://monobank.ishawyha.dev/rust/en/start/quick-start/), [choosing an API](https://monobank.ishawyha.dev/rust/en/start/choosing-an-api/),
+//! [errors and retries](https://monobank.ishawyha.dev/rust/en/solutions/errors-and-retries/),
+//! [money and currencies](https://monobank.ishawyha.dev/rust/en/solutions/money-and-currencies/), the guides of each API, and
+//! [testing](https://monobank.ishawyha.dev/rust/en/start/testkit/). For AI assistants:
+//! <https://monobank.ishawyha.dev/rust/llms.txt> and the Agent Skill
+//! ([use with AI](https://monobank.ishawyha.dev/rust/en/use-with-ai/)).
+//!
+//! One runnable program per API, in the repository's
+//! [`crates/monobank/examples`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples) (credentials from environment variables, read-only
+//! unless the file says otherwise):
+//!
+//! | Feature | Example | What it does |
+//! |---|---|---|
+//! | `personal` | [`quick_start`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/quick_start.rs), [`rates`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/rates.rs) | Exchange rates, no token |
+//! | `personal` | [`client_info`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/client_info.rs), [`statements`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/statements.rs), [`statement_csv`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/statement_csv.rs) | Your accounts and statements (`MONO_TOKEN`) |
+//! | `personal` | [`jar_progress`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/jar_progress.rs), [`jar_payments`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/jar_payments.rs) | A public jar; payments into it confirmed by webhook |
+//! | `acquiring` | [`acquiring_axum`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_axum.rs) | An invoice and its webhook in an axum server |
+//! | `corporate` | [`corporate_access`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/corporate_access.rs) | Ask a client for access, then read their accounts and statement |
+//! | `business` | [`business_statement`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/business_statement.rs), [`business_webhook`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/business_webhook.rs) | The company's accounts and a 30-day statement; the payment webhook |
+//! | `installment` | [`installment_order`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/installment_order.rs) | An order through its whole flow in the sandbox |
+//! | `openbanking` | [`openbanking_accounts`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/openbanking_accounts.rs) | A customer's consent, then their balances |
+//! | `personal` | [`errors`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/errors.rs), [`webhook_relay`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/webhook_relay.rs) | Handling each error; one webhook shared by several programs |
+//! | none | [`money`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/money.rs) | `Money`, currencies and MCC |
+//! | `personal`, `acquiring`, `installment` | [`offline`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/offline.rs) | Building requests and reading answers without the network |
+//!
 //! Unofficial: this SDK is not made or endorsed by monobank.
+
+// docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 /// Money, currencies and MCC codes, shared by every API.
 pub use monobank_types as types;

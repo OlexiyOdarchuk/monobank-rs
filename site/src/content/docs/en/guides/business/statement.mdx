@@ -1,0 +1,74 @@
+---
+title: "monobank corp-api: a company's accounts and statement"
+description: "Read a company's monobank accounts, exact balances and a statement for any period with corp-api in Rust: the token, pages of 500, money without floats."
+sidebar:
+  order: 1
+  label: "Accounts and statement"
+counterpart: guides/business/statement
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** a company's or a sole proprietor's (ФОП) own accounts in a script or a back
+office: balances, and a statement for reconciliation. This is corp-api (feature
+`business`).
+
+The program of this guide prints the company's accounts with their balances, then the last
+30 days of the first account's statement. It is in the repository as
+[`examples/business_statement.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/business_statement.rs).
+It only reads; it creates no payment.
+
+```sh
+MONO_BUSINESS_TOKEN=... cargo run -p monobank --example business_statement --features business
+```
+
+Dates come from [`jiff`](https://docs.rs/jiff), the time crate of the SDK's API. Add it
+next to `monobank`: `cargo add jiff`.
+
+## The token
+
+The company's token comes from the business cabinet,
+[https://web.monobank.ua/?modal=tokens](https://web.monobank.ua/?modal=tokens), for the chosen company. It is neither a personal
+token nor an acquiring one. Keep it out of the code, as here, in an environment variable.
+
+## Accounts and balances
+
+<Example example="monobank/business_statement#accounts" />
+
+The bank writes a balance as a decimal number (`1234.56`). The SDK keeps its exact text as
+`DecimalAmount`, never a float; `to_money()` turns it into `Money` when you need to count.
+
+## A statement for any period
+
+<Example example="monobank/business_statement#statement" />
+
+`statement_stream` asks the bank in pages of 500 operations and never skips one: after a
+full page it asks again from the second where the page was cut and drops the operations it
+already gave you. For one page with your own filters there is `Client::statement` with a
+`StatementQuery`.
+
+- The rows keep the raw `amount` in minor units, and `amount()` gives `Money`. It is `None`
+  when the row's currency code is missing or unreadable.
+- An error is the stream's last item; the rows before it are correct.
+- `Error::PageOverflow`: 500 or more operations in one second cannot be told apart by time.
+  The stream reads the rest of the period, then ends with this error; `at` names the
+  second.
+
+## Limits and repeats
+
+The bank limits requests per company and answers more with HTTP 429 and
+`X-Rate-Limit-Retry-After-Seconds`; the client's retries wait as long as it says. The
+stream has no pacing of its own: its calls go through the client's rate limiter, if you set
+one.
+
+Reads are repeated after a temporary failure. The three calls that create something and
+have an `idempotency-key` in the spec (`prepare_payment`, `create_salary_registry`,
+`submit_salary_registry_batch`) require an `IdempotencyKey`: after an error you call again
+with the same key.
+
+## What else is here
+
+Payments, salary contacts and registries, payslips, and the
+[payment webhook](/rust/en/guides/business/webhook/). The full list is in the
+[crate docs](https://docs.rs/monobank-business) and the bank's
+[official documentation](https://corp-api.monobank.ua/docs/).
