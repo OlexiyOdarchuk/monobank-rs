@@ -5,6 +5,7 @@ use std::fmt;
 use jiff::civil::date;
 use monobank_types::{Currency, Money};
 
+use crate::common::UrlOrigin;
 use crate::guarantee::GuaranteeLetter;
 use crate::order::{CreateOrderRequest, OrderInvoice, Product, SalesChannel};
 use crate::qr::QrCartRequest;
@@ -140,4 +141,27 @@ fn order_details_hide_the_card_and_account() {
         &[IBAN, "4111 11"],
         &["ORD-1042", "***1111", "UA***6001"],
     );
+}
+
+/// The same cases in every API crate: the origin of an http(s) URL, the scheme of
+/// an app URL with `//`, nothing of anything else.
+#[test]
+fn url_origin_cases() {
+    for (url, shown) in [
+        (
+            "https://e.example:8443/s3cret?order=1042#x",
+            "https://e.example:8443/***",
+        ),
+        ("http://ivan:secret@e.example/p", "http://e.example/***"),
+        ("", "\"\""),
+        ("not a url", "***"),
+        ("mailto:ivan@e.example", "***"),
+        ("myapp://x", "myapp://***"),
+        ("MyApp://pay/1042?code=77", "myapp://***"),
+        ("myapp:done", "***"),
+        // A mistyped URL: its "scheme" is a user name.
+        ("ivan:secret@host.example", "***"),
+    ] {
+        assert_eq!(format!("{:?}", UrlOrigin(url)), shown, "{url}");
+    }
 }

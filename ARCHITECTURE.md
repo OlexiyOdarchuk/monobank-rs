@@ -149,7 +149,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests, and the personal one where a test runs on tokio's paused clock (real sockets would let that clock jump); in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM; the business token endpoint writes its tokens in base64url. |
-| `url` | (core: with `tokio` or `blocking`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
+| `url` | (core: with `tokio` or `blocking`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` 0.5 (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
@@ -421,10 +421,11 @@ while the owner was away, 2026-12-24):
 - Masked: a person's or a company's name as its first letter (`Ш***`); an IBAN as its
   country and last four (`UA***6001`); a card number or card mask as its last four
   (`***1111`; some crates hide a bank's mask entirely).
-- A URL as its origin, `https://host:port/***`; a scheme with no origin (`myshop://`,
-  `mailto:`) as `scheme://***`; an empty one stays empty, an unparsable one is `***`. The
-  bank's own links (payment pages, deeplinks) too: the id they carry is shown on its
-  own.
+- A URL as its origin, `https://host:port/***`; an app scheme with no origin and `//`
+  after it (`myshop://`) as `scheme://***`; an empty one as `""`; anything else
+  (unparsable, `mailto:`, `myapp:done`, a mistyped `ivan:secret@host` whose "scheme" is
+  a user name) as `***`. The bank's own links (payment pages, deeplinks) too: the id
+  they carry is shown on its own.
 - Visible: ids the bank or the SDK makes (invoice, order, payment ids, references),
   amounts, currencies, statuses, timestamps, booleans, kinds, counts, the bank's own
   texts (failure reasons, operator comments). A few ids that name one person's grant
@@ -1507,9 +1508,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   yield each contact id once.
   `Debug` masks IBANs (country + last 4), tax numbers, documents, names (first
   letter), card numbers (last 4), salary amounts, payment purposes, registry names,
-  decline reasons and the webhook URLs' paths and secrets. Payslip calls send `X-Token` though the spec lists
-  none for them. Webhook URLs must be `https` (the bank calls them; no loopback
-  exception). The separate `webhook::Receiver` checks the Bearer token against
+  decline reasons and the webhook URLs' paths and secrets. Payslip calls send
+  `X-Token` though the spec lists none for them. Webhook URLs must be `https` (the
+  bank calls them; no loopback exception). The separate `webhook::Receiver` checks the Bearer token against
   the unexpired access tokens supplied by the company's token endpoint, the
   HMAC-SHA256 over the four headers and raw body, then the signed timestamp
   (±5 min), before parsing JSON. corp-api retries only timeouts and connection

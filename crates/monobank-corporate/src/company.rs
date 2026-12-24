@@ -37,8 +37,7 @@ pub const MAX_UPDATE_LOGO_BYTES: usize = 100 * 1024;
 ///   the bank checks. The SDK sends it as base64.
 ///
 /// `Debug` hides the description, the contact person, the phone and the e-mail, and
-/// shows the logo's
-/// size.
+/// shows the logo's size.
 #[derive(Clone)]
 #[must_use]
 #[doc(alias = "RegistrationKeyRequest")]
@@ -212,8 +211,7 @@ fn empty_key_id<'de, D: Deserializer<'de>>(
 /// [`Client::settings`](crate::Client::settings).
 ///
 /// `Debug` hides the description, contact person, phone and e-mail, the webhook's path,
-/// and shows
-/// the logo's size.
+/// and shows the logo's size.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]

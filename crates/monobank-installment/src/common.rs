@@ -4,6 +4,7 @@ use std::fmt;
 
 use monobank_core::{InvalidRequest, Result, id_type};
 use serde::{Deserialize, Deserializer};
+use url::Url;
 
 id_type! {
     /// The bank's id of an order (`order_id`, a UUID), from
@@ -143,25 +144,29 @@ pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // `url` through the HTTP client this crate already uses: no dependency of its
-        // own for one `Debug`.
-        use monobank_core::__private::reqwest::Url;
-
         match Url::parse(self.0) {
-            Ok(url) => {
-                // Only http(s), ws(s) and ftp have a host:port origin; any other
-                // scheme's is opaque and would print as `null`.
-                let origin = url.origin();
-                if origin.is_tuple() {
-                    write!(f, "{}/***", origin.ascii_serialization())
-                } else {
-                    write!(f, "{}://***", url.scheme())
-                }
+            // http(s), ws(s) and ftp: scheme, host and port.
+            Ok(url) if url.origin().is_tuple() => {
+                write!(f, "{}/***", url.origin().ascii_serialization())
             }
-            Err(_) if self.0.is_empty() => f.write_str("\"\""),
-            Err(_) => f.write_str("***"),
+            // An app's own scheme (`myapp://`) has an opaque origin (`null`), and its
+            // "host" or path can carry anything: the scheme only. Without `//` after
+            // the colon the "scheme" may be a user name of a mistyped URL
+            // (`ivan:secret@host`), so nothing is shown.
+            Ok(url) if has_authority(self.0, url.scheme()) => {
+                write!(f, "{}://***", url.scheme())
+            }
+            _ if self.0.is_empty() => f.write_str("\"\""),
+            _ => f.write_str("***"),
         }
     }
+}
+
+/// Whether `text` is `scheme://...`: the parser lowercases the scheme, and ASCII case
+/// does not change its length.
+fn has_authority(text: &str, scheme: &str) -> bool {
+    text.get(scheme.len()..)
+        .is_some_and(|rest| rest.starts_with("://"))
 }
 
 /// The first `head` and the last four characters, `***` between; `***` for a value too
