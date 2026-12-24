@@ -8,6 +8,7 @@
 use crate::error::{Error, Result};
 
 /// The PEM label of a PKCS#8 private key, the only kind native-tls takes.
+#[cfg(feature = "tokio")]
 const PKCS8: &str = "PRIVATE KEY";
 
 /// Makes the identity the SDK's own client presents in the TLS handshake, for the TLS
@@ -15,7 +16,7 @@ const PKCS8: &str = "PRIVATE KEY";
 /// the private key of the leaf.
 ///
 /// The messages never quote the key: they name what is missing or of the wrong kind.
-#[cfg(any(feature = "rustls", feature = "native-tls"))]
+#[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
 pub(crate) fn identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<reqwest::Identity> {
     check_identity_pem(cert_pem, key_pem)?;
     backend_identity(cert_pem, key_pem)
@@ -23,12 +24,16 @@ pub(crate) fn identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<reqwest::Ident
 
 /// Without a TLS backend reqwest has no identity type: the checks run, so the message
 /// says the most useful thing, and then the missing backend is the error.
-#[cfg(not(any(feature = "rustls", feature = "native-tls")))]
+#[cfg(all(
+    feature = "tokio",
+    not(any(feature = "rustls", feature = "native-tls"))
+))]
 pub(crate) fn check_without_backend(cert_pem: &[u8], key_pem: &[u8]) -> Result<()> {
     check_identity_pem(cert_pem, key_pem)?;
     Err(no_backend())
 }
 
+#[cfg(feature = "tokio")]
 fn check_identity_pem(cert_pem: &[u8], key_pem: &[u8]) -> Result<()> {
     if find_block(cert_pem, "CERTIFICATE").is_none() {
         return Err(Error::invalid(
@@ -58,7 +63,7 @@ fn check_identity_pem(cert_pem: &[u8], key_pem: &[u8]) -> Result<()> {
 /// native-tls cannot present a PEM identity on Windows and reads only RSA keys on
 /// macOS. The key may be PKCS#8, SEC1 (`EC PRIVATE KEY`) or PKCS#1 (`RSA PRIVATE KEY`);
 /// reqwest reads it and the chain from one buffer.
-#[cfg(feature = "rustls")]
+#[cfg(all(feature = "tokio", feature = "rustls"))]
 fn backend_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<reqwest::Identity> {
     // The SDK's own copy of the key is wiped when dropped; reqwest and rustls keep
     // theirs for as long as the client lives.
@@ -76,7 +81,12 @@ fn backend_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<reqwest::Identity
 /// PEM, so an EC key fails here; Windows builds the identity, but schannel refuses it at
 /// the handshake ("The credentials supplied to the package were not recognized"), with
 /// TLS 1.2 and 1.3 alike, so it is refused here instead (below).
-#[cfg(all(feature = "native-tls", not(feature = "rustls"), not(windows)))]
+#[cfg(all(
+    feature = "tokio",
+    feature = "native-tls",
+    not(feature = "rustls"),
+    not(windows)
+))]
 fn backend_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<reqwest::Identity> {
     // native-tls checks that the key text *starts* with the PKCS#8 label, so only the
     // block itself is passed (a file may start with a comment or other blocks).
@@ -99,7 +109,12 @@ fn backend_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<reqwest::Identity
 
 /// native-tls alone on Windows: refused when the client is built, not at the first
 /// handshake (see above).
-#[cfg(all(feature = "native-tls", not(feature = "rustls"), windows))]
+#[cfg(all(
+    feature = "tokio",
+    feature = "native-tls",
+    not(feature = "rustls"),
+    windows
+))]
 fn backend_identity(_cert_pem: &[u8], _key_pem: &[u8]) -> Result<reqwest::Identity> {
     Err(Error::invalid(
         "native-tls on Windows cannot present a client certificate given as PEM \
@@ -112,7 +127,7 @@ fn backend_identity(_cert_pem: &[u8], _key_pem: &[u8]) -> Result<reqwest::Identi
 ///
 /// reqwest's rustls backend reads a root only when the client is built, on the first
 /// request; a trial client is built here, so a malformed root fails now.
-#[cfg(any(feature = "rustls", feature = "native-tls"))]
+#[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
 pub(crate) fn root_certificates(pem: &[u8]) -> Result<Vec<reqwest::Certificate>> {
     check_root_pem(pem)?;
     let unreadable = || Error::invalid("the root certificate could not be read");
@@ -136,7 +151,10 @@ pub(crate) fn root_certificates(pem: &[u8]) -> Result<Vec<reqwest::Certificate>>
     Ok(roots)
 }
 
-#[cfg(not(any(feature = "rustls", feature = "native-tls")))]
+#[cfg(all(
+    feature = "tokio",
+    not(any(feature = "rustls", feature = "native-tls"))
+))]
 pub(crate) fn check_root_without_backend(pem: &[u8]) -> Result<()> {
     check_root_pem(pem)?;
     Err(no_backend())
@@ -149,6 +167,78 @@ fn check_root_pem(pem: &[u8]) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// The roots of `pem` for the blocking client (ureq), which trusts them instead of the
+/// system's. The PEM is decoded here; a block that is not a certificate rustls or
+/// native-tls can use fails the TLS handshake (no root is trusted then), not `build`:
+/// ureq has no way to try a root first.
+#[cfg(all(feature = "blocking", any(feature = "rustls", feature = "native-tls")))]
+pub(crate) fn ureq_roots(pem: &[u8]) -> Result<Vec<ureq::tls::Certificate<'static>>> {
+    check_root_pem(pem)?;
+    let mut roots = Vec::new();
+    for item in ureq::tls::parse_pem(pem) {
+        match item {
+            Ok(ureq::tls::PemItem::Certificate(cert)) => roots.push(cert),
+            Ok(_) => {}
+            Err(_) => return Err(Error::invalid("the root certificate could not be read")),
+        }
+    }
+    if roots.is_empty() {
+        return Err(Error::invalid("the root certificate could not be read"));
+    }
+    Ok(roots)
+}
+
+/// Without a TLS backend a root is of no use: the checks run, then the missing backend
+/// is the error.
+#[cfg(all(
+    feature = "blocking",
+    not(any(feature = "rustls", feature = "native-tls"))
+))]
+pub(crate) fn ureq_roots(pem: &[u8]) -> Result<Vec<core::convert::Infallible>> {
+    check_root_pem(pem)?;
+    Err(no_backend())
+}
+
+/// The TLS settings of the blocking client: the backend this build has (native-tls if
+/// both are on, as for the async client) and the system's roots, or only `roots` if the
+/// user gave some.
+#[cfg(all(feature = "blocking", any(feature = "rustls", feature = "native-tls")))]
+pub(crate) fn ureq_tls(
+    config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
+    roots: &[ureq::tls::Certificate<'static>],
+) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    #[cfg(feature = "native-tls")]
+    let provider = TlsProvider::NativeTls;
+    #[cfg(not(feature = "native-tls"))]
+    let provider = TlsProvider::Rustls;
+    let roots = if roots.is_empty() {
+        // rustls: the platform's verifier (as reqwest's rustls backend); native-tls: the
+        // roots it loads by default.
+        RootCerts::PlatformVerifier
+    } else {
+        RootCerts::new_with_certs(roots)
+    };
+    config.tls_config(
+        TlsConfig::builder()
+            .provider(provider)
+            .root_certs(roots)
+            .build(),
+    )
+}
+
+/// No TLS backend: plain `http` only (tests against loopback).
+#[cfg(all(
+    feature = "blocking",
+    not(any(feature = "rustls", feature = "native-tls"))
+))]
+pub(crate) fn ureq_tls(
+    config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
+    _roots: &[core::convert::Infallible],
+) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    config
 }
 
 #[cfg(not(any(feature = "rustls", feature = "native-tls")))]
@@ -191,6 +281,7 @@ mod tests {
         assert!(find_block(b"", "CERTIFICATE").is_none());
     }
 
+    #[cfg(feature = "tokio")]
     fn check_identity(cert: &[u8], key: &[u8]) -> Result<()> {
         #[cfg(any(feature = "rustls", feature = "native-tls"))]
         return identity(cert, key).map(drop);
@@ -198,7 +289,7 @@ mod tests {
         return check_without_backend(cert, key);
     }
 
-    #[cfg(any(feature = "rustls", feature = "native-tls"))]
+    #[cfg(all(feature = "tokio", any(feature = "rustls", feature = "native-tls")))]
     #[test]
     fn a_malformed_root_fails_at_once() {
         let garbage = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
@@ -209,6 +300,7 @@ mod tests {
         assert!(root_certificates(b"no pem").is_err());
     }
 
+    #[cfg(feature = "tokio")]
     #[test]
     fn refuses_what_is_not_an_identity() {
         let cert = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
@@ -228,7 +320,12 @@ mod tests {
         ));
     }
 
-    #[cfg(all(feature = "native-tls", not(feature = "rustls"), not(windows)))]
+    #[cfg(all(
+        feature = "tokio",
+        feature = "native-tls",
+        not(feature = "rustls"),
+        not(windows)
+    ))]
     #[test]
     fn native_tls_asks_for_pkcs8() {
         let cert = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
@@ -237,7 +334,12 @@ mod tests {
         assert!(err.to_string().contains("PKCS#8"), "{err}");
     }
 
-    #[cfg(all(feature = "native-tls", not(feature = "rustls"), windows))]
+    #[cfg(all(
+        feature = "tokio",
+        feature = "native-tls",
+        not(feature = "rustls"),
+        windows
+    ))]
     #[test]
     fn native_tls_on_windows_is_refused() {
         let cert = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
@@ -246,7 +348,10 @@ mod tests {
         assert!(err.to_string().contains("rustls feature"), "{err}");
     }
 
-    #[cfg(not(any(feature = "rustls", feature = "native-tls")))]
+    #[cfg(all(
+        feature = "tokio",
+        not(any(feature = "rustls", feature = "native-tls"))
+    ))]
     #[test]
     fn without_a_backend_says_so() {
         let cert = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
@@ -254,5 +359,32 @@ mod tests {
         let err = check_identity(cert, key).unwrap_err();
         assert!(err.to_string().contains("TLS backend"), "{err}");
         assert!(check_root_without_backend(cert).is_err());
+    }
+
+    #[cfg(all(feature = "blocking", any(feature = "rustls", feature = "native-tls")))]
+    #[test]
+    fn the_blocking_client_reads_the_roots_of_a_pem() {
+        assert!(matches!(
+            ureq_roots(b"no pem"),
+            Err(Error::InvalidRequest(_))
+        ));
+        let garbage = b"-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n";
+        assert!(matches!(ureq_roots(garbage), Err(Error::InvalidRequest(_))));
+        // Base64 that decodes: two blocks, two roots. Whether they are certificates
+        // rustls takes is up to the handshake (see `ureq_roots`).
+        let two = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n\
+                    -----BEGIN CERTIFICATE-----\nAAEC\n-----END CERTIFICATE-----\n";
+        assert_eq!(ureq_roots(two).map(|r| r.len()).ok(), Some(2));
+    }
+
+    #[cfg(all(
+        feature = "blocking",
+        not(any(feature = "rustls", feature = "native-tls"))
+    ))]
+    #[test]
+    fn the_blocking_client_needs_a_backend_for_roots() {
+        let cert = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        let err = ureq_roots(cert).unwrap_err();
+        assert!(err.to_string().contains("TLS backend"), "{err}");
     }
 }

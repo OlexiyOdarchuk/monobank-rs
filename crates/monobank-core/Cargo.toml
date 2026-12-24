@@ -24,8 +24,8 @@ tokio = ["std", "dep:tokio", "dep:reqwest", "dep:bytes", "dep:url", "dep:tracing
 # the more explicit choice), except by a client with a client certificate, which uses
 # rustls. With neither, only plain-http loopback URLs work (tests). They pick the TLS of
 # a front-end and do not turn one on.
-rustls = ["reqwest?/rustls", "dep:zeroize"]
-native-tls = ["reqwest?/native-tls"]
+rustls = ["reqwest?/rustls", "ureq?/rustls", "ureq?/platform-verifier", "dep:zeroize"]
+native-tls = ["reqwest?/native-tls", "ureq?/native-tls-no-default"]
 # `WebhookError` implements `axum::response::IntoResponse`; `rt` for the hidden helper
 # the routers run each delivery with (`run_detached`).
 axum = ["tokio", "dep:axum", "tokio/rt"]
@@ -42,6 +42,9 @@ __report-names = ["tokio"]
 # `configure_reqwest_0_13` on the client builders: adjust the reqwest 0.13 client.
 # Without it no reqwest type is public; a later reqwest gets a feature of its own.
 reqwest-0_13 = ["tokio"]
+# The blocking front-end on ureq 3: `blocking::Transport`, the `BlockingRateLimiter`
+# trait. No tokio, no reqwest.
+blocking = ["std", "dep:ureq", "dep:url", "dep:tracing"]
 
 [dependencies]
 serde = { workspace = true, features = ["alloc"] }
@@ -51,6 +54,7 @@ thiserror = { workspace = true }
 getrandom = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
+ureq = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["time", "sync"], optional = true }
 # The signature of a report of undocumented behaviour.
 sha2 = { workspace = true, optional = true }
@@ -65,8 +69,9 @@ axum = { workspace = true, optional = true }
 actix-web = { workspace = true, optional = true }
 
 [dev-dependencies]
-# The tests pass their own reqwest client and adjust the SDK's (tests/transport.rs).
-monobank-core = { path = ".", default-features = false, features = ["reqwest-0_13"] }
+# The tests pass their own reqwest client and adjust the SDK's (tests/transport.rs), and
+# run the blocking front-end next to the async one (tests/blocking.rs).
+monobank-core = { path = ".", default-features = false, features = ["reqwest-0_13", "blocking"] }
 http = { workspace = true }
 url = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util", "net"] }
@@ -76,6 +81,9 @@ h2 = { workspace = true }
 bytes = { workspace = true }
 wiremock = { workspace = true }
 proptest = { workspace = true }
+# The proxy rules of the environment that reqwest uses, for comparing the blocking
+# client's port of them (src/proxy_env.rs). Already in the tree through reqwest.
+hyper-util = { version = "0.1.22", default-features = false, features = ["client-proxy"] }
 
 [package.metadata.docs.rs]
 all-features = true

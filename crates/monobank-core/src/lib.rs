@@ -42,9 +42,12 @@
 //!
 //! Each call is one `tracing` span, `monobank.request`, with the method, the path
 //! template of the spec (`/personal/statement/{account}/{from}/{to}`: no ids), the
-//! status and the attempt number; retries add a `debug` event. Tokens, query strings,
-//! bodies and personal data never reach `tracing`, and `Display`/`Debug` of [`Error`]
-//! and [`Secret`] leave them out too.
+//! status and the attempt number; retries add a `debug` event. The SDK logs no tokens,
+//! ids, query strings, bodies or personal data, and `Display`/`Debug` of [`Error`] and
+//! [`Secret`] leave them out too. The HTTP libraries have logs of their own: ureq (the
+//! blocking client) logs the request line, with the path and query, and `Location` at
+//! `log`'s trace level, which `tracing-subscriber` passes on by default; keep `ureq`
+//! below trace.
 //!
 //! # Features
 //!
@@ -55,6 +58,11 @@
 //!   [`RateLimiter`] trait, [`webhook`] and [`report`]. With `std` and `tokio` off the
 //!   crate is `no_std` + `alloc`: errors, [`ApiRequest`], [`Call`], [`endpoints!`],
 //!   [`RetryPolicy::next_delay`], [`Secret`] and the serde helpers, for devices.
+//! - `blocking` (implies `std`): the blocking front-end on ureq 3, which runs calls on
+//!   the calling thread with the same rules (base URL, retries, limits, errors), and the
+//!   `BlockingRateLimiter` trait. No tokio and no reqwest. [`IntervalLimiter`] paces
+//!   async and blocking clients from one queue. The blocking client sends no reports of
+//!   undocumented behaviour (they need the async client).
 //! - `rustls` (default): TLS through rustls with the system's certificate store.
 //! - `native-tls`: TLS through the platform's library (OpenSSL, Secure Transport,
 //!   `SChannel`). If both are on, this one is used, except by a client with a client
@@ -156,11 +164,19 @@ macro_rules! docs_rs_link {
 }
 
 mod auth;
+/// The blocking front-end (`blocking` feature); internal to the SDK's crates.
+#[cfg(feature = "blocking")]
+#[doc(hidden)]
+pub mod blocking;
 mod call;
 mod error;
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+mod front;
 mod id;
 mod id_type;
 mod limit;
+#[cfg(feature = "blocking")]
+mod proxy_env;
 #[cfg(feature = "tokio")]
 pub mod report;
 mod request;
@@ -168,7 +184,7 @@ mod retry;
 mod secret;
 pub mod serde_helpers;
 mod string_enum;
-#[cfg(feature = "tokio")]
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 mod tls;
 #[cfg(feature = "tokio")]
 mod transport;
@@ -184,6 +200,8 @@ pub use error::{
     SignatureError,
 };
 pub use id::IdempotencyKey;
+#[cfg(feature = "blocking")]
+pub use limit::BlockingRateLimiter;
 #[cfg(feature = "std")]
 pub use limit::IntervalLimiter;
 #[cfg(feature = "tokio")]
@@ -198,13 +216,16 @@ pub use wire::{HeaderName, HeaderValue, Headers, Method, StatusCode};
 #[doc(hidden)]
 pub use auth::{Authorizer, NoAuth, SignableRequest, TokenAuth};
 #[doc(hidden)]
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+pub use front::{USER_AGENT, ensure_secure_url};
+#[doc(hidden)]
 #[cfg(feature = "std")]
 pub use id::uuid_v4;
 #[doc(hidden)]
 pub use retry::{is_retryable_status, retry_after};
 #[doc(hidden)]
 #[cfg(feature = "tokio")]
-pub use transport::{ApiResponse, Transport, TransportBuilder, USER_AGENT, ensure_secure_url};
+pub use transport::{ApiResponse, Transport, TransportBuilder};
 #[doc(hidden)]
 pub use walk::statement_walk_end;
 
