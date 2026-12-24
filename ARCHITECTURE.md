@@ -1326,10 +1326,19 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   mailbox).
 - **corporate**: key from PEM, SEC1 (`EC PRIVATE KEY`) or PKCS#8 (`PRIVATE KEY`),
   secp256k1 only (a P-256 key is refused, go-monobank-sdk loads it silently); its
-  `Debug` shows only the key id. `X-Key-Id` = hex(SHA-1(uncompressed public point));
-  `X-Sign` = base64(DER ECDSA(SHA-256(`X-Time` + `X-Request-Id` or `X-Permissions` +
-  path))), the path as sent, never the query; pinned with vectors signed and verified
-  by go-monobank-sdk. Signatures are deterministic (RFC 6979). Which form of the path
+  `Debug` shows only the key id. Key files, here and for the monopay key (#298): a
+  PKCS#8 of version 1 (v2) without the outer public key loads, as Python `ecdsa`
+  writes it and OpenSSL and go-monobank-sdk read it (the `pkcs8` crate refuses it; the
+  loader reads it as version 0, so every other check stays the crate's). Version 0
+  with an outer public key stays refused, as by OpenSSL (go-monobank-sdk loads it). A
+  stored public point in the hybrid form (0x06/0x07, `openssl ec -conv_form hybrid`)
+  is refused with its own error, `HybridPublicKey`, that says to export the key again;
+  go-monobank-sdk reads it. The form is deprecated, and reading it would be more
+  parsing for a value that only has to match the private key.
+  `X-Key-Id` = hex(SHA-1(uncompressed public point)); `X-Sign` =
+  base64(DER ECDSA(SHA-256(`X-Time` + `X-Request-Id` or `X-Permissions` + path))),
+  the path as sent, never the query; pinned with vectors signed and verified by
+  go-monobank-sdk. Signatures are deterministic (RFC 6979). Which form of the path
   the bank checks (as sent or decoded, as go-monobank-sdk signs) is not known, so path
   parameters keep every RFC 3986 `pchar` as it is (`monobank-core`'s
   `encode_segment`): the two forms differ only for ids with `/ ? # %`, a space,
