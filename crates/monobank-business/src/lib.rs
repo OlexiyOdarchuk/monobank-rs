@@ -21,6 +21,7 @@
 //! | Salary registry in batches | [`submit_salary_registry_batch`](Client::submit_salary_registry_batch), [`finalize_salary_registry`](Client::finalize_salary_registry), [`search_salary_registry_recipients`](Client::search_salary_registry_recipients) |
 //! | Payslips | [`upload_payslips`](Client::upload_payslips), [`delete_payslips`](Client::delete_payslips), [`payslip_import_status`](Client::payslip_import_status), [`delete_payslip_import`](Client::delete_payslip_import), [`send_payslips`](Client::send_payslips), [`payslip_pdf`](Client::payslip_pdf) |
 //! | Payment webhook | [`save_webhook`](Client::save_webhook) |
+//! | Any of the calls above without I/O, for a front-end of your own | [`calls`]: [`calls::accounts`], [`calls::StatementPager`], ... |
 //!
 //! [`webhook::Receiver`] verifies payment events using the published protocol.
 //! The delivery details still need a live check.
@@ -99,6 +100,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod accounts;
+pub mod calls;
 mod client;
 mod common;
 pub mod error_code;

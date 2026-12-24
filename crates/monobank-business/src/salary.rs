@@ -860,7 +860,7 @@ endpoints! {
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/get-salary-contacts).
     ///
     /// Retried after a temporary failure (it only reads). For every contact use
-    /// [`salary_contacts_stream`](Self::salary_contacts_stream).
+    /// [`salary_contacts_stream`](crate::Client::salary_contacts_stream).
     ///
     /// # Errors
     ///
@@ -875,10 +875,9 @@ endpoints! {
     #[doc(alias = "get-salary-contacts")]
     pub fn salary_contacts(&self, page: Page) -> SalaryContactPage {
         page.check()?;
-        let request = ApiRequest::get(CONTACTS)
+            ApiRequest::get(CONTACTS)
             .query("limit", page.limit.to_string())
-            .query("offset", page.offset.to_string());
-        request
+            .query("offset", page.offset.to_string())
     }
 
     /// A page of the salary contacts that match `query`: a tax number, a document's
@@ -896,7 +895,7 @@ endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `query` has 1 or 2
     ///   characters, spaces included (`minLength: 3` of the spec), or the page's limit
     ///   is not 1 to 500; nothing was sent.
-    /// - As [`salary_contacts`](Self::salary_contacts).
+    /// - As [`salary_contacts`](crate::Client::salary_contacts).
     #[doc(alias = "/ext/v1/salary-contacts/search")]
     #[doc(alias = "search-salary-contacts")]
     pub fn search_salary_contacts(
@@ -911,11 +910,10 @@ endpoints! {
             ));
         }
         page.check()?;
-        let request = ApiRequest::get(CONTACTS_SEARCH)
+            ApiRequest::get(CONTACTS_SEARCH)
             .query_opt("query", (!query.is_empty()).then_some(query))
             .query("limit", page.limit.to_string())
-            .query("offset", page.offset.to_string());
-        request
+            .query("offset", page.offset.to_string())
     }
 
     /// One salary contact by id.
@@ -930,7 +928,7 @@ endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `id` is not a UUID;
     ///   nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 404 for an unknown id; otherwise as
-    ///   [`salary_contacts`](Self::salary_contacts).
+    ///   [`salary_contacts`](crate::Client::salary_contacts).
     #[doc(alias = "/ext/v1/salary-contacts/{id}")]
     #[doc(alias = "get-salary-contact-by-id")]
     pub fn salary_contact(&self, id: &SalaryContactId) -> SalaryContact {
@@ -944,7 +942,7 @@ endpoints! {
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/create-salary-contact).
     ///
     /// The bank answers `{}`, not the new contact: find it with
-    /// [`search_salary_contacts`](Self::search_salary_contacts). Sent once, never
+    /// [`search_salary_contacts`](crate::Client::search_salary_contacts). Sent once, never
     /// repeated: the spec has no idempotency key here, and a repeat could add the
     /// contact twice. After [`Error::Transport`](crate::Error::Transport) search before
     /// you add it again.
@@ -954,7 +952,7 @@ endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the tax number or
     ///   document number is empty; nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 400 for data the bank refuses; otherwise as
-    ///   [`salary_contacts`](Self::salary_contacts).
+    ///   [`salary_contacts`](crate::Client::salary_contacts).
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the contact may
     ///   have been added.
@@ -979,7 +977,7 @@ endpoints! {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `id` is not a UUID;
     ///   nothing was sent.
     /// - [`Error::Api`](crate::Error::Api): 404 for an unknown id; otherwise as
-    ///   [`salary_contacts`](Self::salary_contacts).
+    ///   [`salary_contacts`](crate::Client::salary_contacts).
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/ext/v1/salary-contacts/{id}")]
@@ -994,13 +992,13 @@ endpoints! {
     /// `DELETE /ext/v1/salary-contacts/batch` with `{"ids": [...]}`.
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/delete-salary-contacts-batch).
     ///
-    /// Sent once, as [`delete_salary_contact`](Self::delete_salary_contact).
+    /// Sent once, as [`delete_salary_contact`](crate::Client::delete_salary_contact).
     ///
     /// # Errors
     ///
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `ids` is empty or has
     ///   an id that is not a UUID; nothing was sent.
-    /// - As [`delete_salary_contact`](Self::delete_salary_contact).
+    /// - As [`delete_salary_contact`](crate::Client::delete_salary_contact).
     #[doc(alias = "/ext/v1/salary-contacts/batch")]
     #[doc(alias = "delete-salary-contacts-batch")]
     pub fn delete_salary_contacts(&self, ids: &[SalaryContactId]) -> () {
@@ -1033,7 +1031,7 @@ endpoints! {
     ///
     /// The spec states no limit on the recipients of this call. A large registry can
     /// be uploaded in parts with
-    /// [`submit_salary_registry_batch`](Self::submit_salary_registry_batch) (`v2`):
+    /// [`submit_salary_registry_batch`](crate::Client::submit_salary_registry_batch) (`v2`):
     /// at most 1000 recipients per batch, 100 000 in the registry.
     ///
     /// # Errors
@@ -1054,14 +1052,12 @@ endpoints! {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use jiff::civil::date;
     /// use monobank_business::salary::{RegistryTypeAlias, SalaryRecipient, SalaryRegistryRequest};
-    /// use monobank_business::{Client, Iban, Inn};
-    /// use monobank_business::{Currency, IdempotencyKey, Money};
+    /// use monobank_business::{Currency, Iban, IdempotencyKey, Inn, Money, calls};
     ///
-    /// # async fn run() -> monobank_business::Result<()> {
-    /// let client = Client::new("token");
+    /// # fn main() -> monobank_business::Result<()> {
     /// let registry = SalaryRegistryRequest::new(
     ///     "Заробітна плата за серпень 2025",
     ///     Iban::new("UA293220010000026000000000001"),
@@ -1076,9 +1072,10 @@ endpoints! {
     ///     .full_name("Петренко Петро Петрович")],
     /// );
     /// let key = IdempotencyKey::new()?; // keep it until you know the outcome
-    /// let created = client.create_salary_registry(&registry, &key).await?;
-    /// let status = client.salary_registry_status(&created.id).await?;
-    /// println!("{}", status.status);
+    /// // The async client: `let created = client.create_salary_registry(&registry, &key).await?;`,
+    /// // then `client.salary_registry_status(&created.id).await?`.
+    /// let call = calls::create_salary_registry(&registry, &key)?;
+    /// assert_eq!(call.request().path_and_query()?, "/ext/v1/payments/salary/registries");
     /// # Ok(())
     /// # }
     /// ```
@@ -1119,10 +1116,9 @@ endpoints! {
                 ));
             }
         }
-        let request = ApiRequest::post(REGISTRIES)
+            ApiRequest::post(REGISTRIES)
             .json(registry)?
-            .idempotency_key(key.clone());
-        request
+            .idempotency_key(key.clone())
     }
 
     /// The types of salary registry the company may create.
@@ -1182,7 +1178,7 @@ endpoints! {
     /// ([`BatchRegistryState::ApiLoading`]); later batches with the same reference add
     /// to it, and must repeat its name, sender's IBAN, type and period. A registry
     /// holds up to 100 000 people. When every batch is sent, call
-    /// [`finalize_salary_registry`](Self::finalize_salary_registry).
+    /// [`finalize_salary_registry`](crate::Client::finalize_salary_registry).
     ///
     /// `key` must be a UUID, one per batch: a repeat of the batch with the same key
     /// does not add it twice, so the SDK repeats the call itself after a network
@@ -1234,10 +1230,9 @@ endpoints! {
         for recipient in &batch.recipients {
             recipient.check()?;
         }
-        let request = ApiRequest::post(BATCH)
+            ApiRequest::post(BATCH)
             .json(batch)?
-            .idempotency_key(key.clone());
-        request
+            .idempotency_key(key.clone())
     }
 
     /// Finalizes a registry uploaded in batches. If every batch is processed, it
@@ -1310,20 +1305,19 @@ endpoints! {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use monobank_business::salary::{RecipientSearch, RegistryReference};
-    /// use monobank_business::{Client, Inn};
+    /// use monobank_business::{Inn, calls};
     ///
-    /// # async fn run() -> monobank_business::Result<()> {
-    /// let client = Client::new("token");
+    /// # fn main() -> monobank_business::Result<()> {
     /// let search = RecipientSearch::new(
     ///     RegistryReference::new("salary-2026-09-acme-001").into(),
     ///     Inn::new("3096889974").into(),
     /// );
-    /// let found = client.search_salary_registry_recipients(&search).await?;
-    /// for row in &found.recipients {
-    ///     println!("{} {:?}", row.status, row.receipt_id);
-    /// }
+    /// // The async client: `let found = client.search_salary_registry_recipients(&search).await?;`,
+    /// // then `found.recipients` holds each payment's status and receipt.
+    /// let call = calls::search_salary_registry_recipients(&search)?;
+    /// assert!(call.request().is_replay_safe());
     /// # Ok(())
     /// # }
     /// ```
@@ -1341,10 +1335,9 @@ endpoints! {
         }
         search.person.check()?;
         // It only reads: a repeat finds the same rows.
-        let request = ApiRequest::post(RECIPIENTS_SEARCH)
+            ApiRequest::post(RECIPIENTS_SEARCH)
             .json(search)?
-            .retry(RetryClass::Safe);
-        request
+            .retry(RetryClass::Safe)
     }
 }
 

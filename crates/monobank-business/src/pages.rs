@@ -32,7 +32,8 @@ use jiff::Timestamp;
 use monobank_core::{DecodeError, Error, PageOverflow, Result, statement_walk_end};
 use monobank_core::{Method, StatusCode};
 
-use crate::common::{Page, PaymentId, invalid, second};
+use crate::calls::{self, Call};
+use crate::common::{Iban, Page, PaymentId, invalid, require_text, second};
 use crate::salary::{SalaryContact, SalaryContactId, SalaryContactPage};
 use crate::statement::StatementItem;
 
@@ -159,6 +160,114 @@ where
                 }
             }
         }
+    }
+}
+
+/// A statement walk without I/O: which call comes next, and which operations of its
+/// answer are new. Both ends of the period are included, in whole seconds; the walk
+/// ends at `to`, or `now` for `to = None`, but at most an hour after `now`.
+///
+/// [`Client::statement_stream`](crate::Client::statement_stream) runs this machine and
+/// documents the walk (parts of 31 days, the bank's order read from its answers, a full
+/// answer of 500 asked again from the second where it was cut). A front-end of your
+/// own (a blocking client, a device) runs it the same way:
+///
+/// 1. [`next_call`](Self::next_call) gives the [`Call`] to send; `None` at the end of
+///    the walk; once, at the very end, [`Error::PageOverflow`] when 500 operations or
+///    more share one second.
+/// 2. Its answer, read with [`Call::finish`], goes to [`take`](Self::take), which
+///    returns the new operations in the bank's order.
+/// 3. Go back to 1. There is no wait of its own: pace the calls as the bank's limits
+///    for the company require.
+///
+/// The pager does not see errors of the calls: [`next_call`](Self::next_call) gives the
+/// same call until an answer to it is taken. When a call fails, send it again, or
+/// stop: the operations given out so far are correct.
+///
+/// ```
+/// use monobank_business::calls::StatementPager;
+/// use monobank_business::{Iban, Timestamp};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let now = Timestamp::from_second(1_767_225_600)?;
+/// let from = Timestamp::from_second(1_764_633_600)?;
+/// let iban = Iban::new("UA293220010000026000000000001");
+/// let mut pager = StatementPager::new(&iban, from, None, now)?;
+/// while let Some(call) = pager.next_call() {
+///     let call = call?;
+///     // Send `call.request()` with the token, read the answer with `call.finish(..)`.
+///     # let _ = call;
+///     let answer = Vec::new();
+///     for row in pager.take(answer)? {
+///         println!("{} {:?}", row.time, row.amount());
+///     }
+/// }
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug)]
+pub struct StatementPager {
+    account: Iban,
+    walk: Walk,
+}
+
+impl StatementPager {
+    /// A walk over the operations of `account` from `from` to `to`, both included
+    /// (`to = None`: until `now`). `now` stands for the current time; the walk ends at
+    /// most an hour after it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`]: `account` is empty; `from` is before 1970; `to` is
+    /// before `from`; with `to = None`, `from` is after `now`; or `from` is more than
+    /// an hour after `now` (the end of the walk is cut to that hour, so nothing would
+    /// be left to read).
+    pub fn new(
+        account: &Iban,
+        from: Timestamp,
+        to: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Result<Self> {
+        require_text(account.as_str(), "the account's IBAN is empty")?;
+        let walk = Walk::new(
+            from.as_second(),
+            to.map(Timestamp::as_second),
+            now.as_second(),
+            usize::from(STATEMENT_PAGE_ROWS),
+            MAX_CALL_SECONDS,
+        )?;
+        Ok(Self {
+            account: account.clone(),
+            walk,
+        })
+    }
+
+    /// The next call to send: `GET /ext/v1/statement/{account}/{from}/{to}?limit=500`,
+    /// at most 31 days, bounds included. The same call until its answer is taken.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PageOverflow`], once, after the last call: 500 operations or more share
+    /// one second, so some of them may be missing. [`at`](crate::PageOverflow::at) is
+    /// the first such second the walk met; every operation of every other second was
+    /// given out.
+    pub fn next_call(&mut self) -> Option<Result<Call<Vec<StatementItem>>>> {
+        Some(
+            self.walk
+                .next_call()?
+                .map(|(from, to)| calls::statement_window(&self.account, from, to)),
+        )
+    }
+
+    /// The answer to the last call: its operations not given out before, in the bank's
+    /// order. An answer with no call waiting for it is ignored.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Decode`]: the answer is not sorted by time or has an operation outside
+    /// the period asked, so the walk cannot know what it missed. The walk is then over.
+    pub fn take(&mut self, answer: Vec<StatementItem>) -> Result<Vec<StatementItem>> {
+        self.walk.take(answer)
     }
 }
 

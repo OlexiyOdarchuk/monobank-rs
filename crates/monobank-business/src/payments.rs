@@ -342,7 +342,7 @@ endpoints! {
     /// [`Error::Decode`](crate::Error::Decode),
     /// [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge)), the bank may have
     /// the payment: call again **with the same key**, or look it up with
-    /// [`payment_state_by_reference`](Self::payment_state_by_reference). Never retry
+    /// [`payment_state_by_reference`](crate::Client::payment_state_by_reference). Never retry
     /// with a new key: that is a second payment.
     ///
     /// # Errors
@@ -364,13 +364,11 @@ endpoints! {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use monobank_business::payments::{PaymentReceiver, PaymentRequest};
-    /// use monobank_business::{Client, ExternalReference, Iban};
-    /// use monobank_business::{Currency, IdempotencyKey, Money};
+    /// use monobank_business::{Currency, ExternalReference, Iban, IdempotencyKey, Money, calls};
     ///
-    /// # async fn run() -> monobank_business::Result<()> {
-    /// let client = Client::new("token");
+    /// # fn main() -> monobank_business::Result<()> {
     /// let payment = PaymentRequest::new(
     ///     Iban::new("UA293220010000026000000000001"),
     ///     PaymentReceiver::new(Iban::new("UA213223130000026007233566001"), "21133352", "ТОВ \"Приклад\""),
@@ -380,9 +378,10 @@ endpoints! {
     /// .external_reference(ExternalReference::new("invoice-42"));
     /// // Store the key with the payment before sending, and reuse it on a retry.
     /// let key = IdempotencyKey::new()?;
-    /// let prepared = client.prepare_payment(&payment, &key).await?;
-    /// let status = client.payment_state(&prepared.id).await?;
-    /// println!("{}", status.state);
+    /// // The async client: `let prepared = client.prepare_payment(&payment, &key).await?;`,
+    /// // then `client.payment_state(&prepared.id).await?`.
+    /// let call = calls::prepare_payment(&payment, &key)?;
+    /// assert_eq!(call.request().headers().get_str("idempotency-key"), Some(key.as_str()));
     /// # Ok(())
     /// # }
     /// ```
@@ -428,10 +427,9 @@ endpoints! {
             )?;
         }
         payment.check_texts()?;
-        let request = ApiRequest::post(PREPARE)
+            ApiRequest::post(PREPARE)
             .json(payment)?
-            .idempotency_key(key.clone());
-        request
+            .idempotency_key(key.clone())
     }
 
     /// The state of a prepared payment, by the bank's id.
@@ -457,7 +455,7 @@ endpoints! {
     }
 
     /// The state of a prepared payment, by your id: when the answer to
-    /// [`prepare_payment`](Self::prepare_payment) was lost, this finds the payment
+    /// [`prepare_payment`](crate::Client::prepare_payment) was lost, this finds the payment
     /// by the [`external_reference`](PaymentRequest::external_reference) you gave it.
     ///
     /// `GET /ext/v1/payment/state?externalReference=...`.
@@ -467,7 +465,7 @@ endpoints! {
     ///
     /// # Errors
     ///
-    /// As [`payment_state`](Self::payment_state).
+    /// As [`payment_state`](crate::Client::payment_state).
     #[doc(alias = "/ext/v1/payment/state")]
     #[doc(alias = "get-payment-state-by-external-reference")]
     pub fn payment_state_by_reference(

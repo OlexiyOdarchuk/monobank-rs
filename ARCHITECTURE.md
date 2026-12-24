@@ -1439,6 +1439,20 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (either order, each bound included or not, rows of a second shuffled) checks that
   every row comes once, rows are missing only at seconds holding a page, and then
   the stream ends with `PageOverflow`.
+  The `calls` layer (#168, step 3 of `plans/embedded-and-blocking.md`): the 27 calls
+  are written once in an `endpoints!` list per module, which makes the async method
+  and a pure `calls::x` returning a `Call`; the six lists are gathered into one public
+  `calls` module, and `Client::send` runs a call through the transport. Calls whose
+  answer the spec documents as empty or `{}` read nothing of a success (`Call::bytes`
+  mapped to `()`); payslip answers wrapped in `result` are unwrapped by a `map`. The
+  statement walk is a pure machine, `calls::StatementPager` (`new(account, from, to,
+  now)`, then `next_call` and `take` for each answer); `statement_stream` is a small
+  async loop around it, and the property test checks that the machine fed directly
+  gives the stream's rows, calls and error. Unlike personal's, its `next_call` gives
+  `Some(Err(PageOverflow))` once after the last call, since the overflow is reported
+  after every other row. Seen ids are a `BTreeSet`, in the contact streams too. Not
+  done yet (later pull requests of #168): the `std`/`tokio`/`blocking` features and the
+  `no_std` build, and the blocking forms after #163.
   Contact streams follow `hasMore`, or without it go on while pages are full, and
   yield each contact id once.
   `Debug` masks IBANs (country + last 4), tax numbers, documents, names (first

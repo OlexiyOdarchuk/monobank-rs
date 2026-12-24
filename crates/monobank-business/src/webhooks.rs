@@ -173,21 +173,23 @@ endpoints! {
     ///
     /// # Examples
     ///
-    /// ```no_run
-    /// use monobank_business::Secret;
-    /// use monobank_business::Client;
+    /// ```
     /// use monobank_business::webhooks::WebhookSettings;
+    /// use monobank_business::{Secret, calls};
     ///
-    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = Client::new(std::env::var("MONO_BUSINESS_TOKEN")?);
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// // Read the secrets from your configuration, never from code.
+    /// # let (token_secret, signing_secret) = ("token-secret", "signing-secret");
     /// let settings = WebhookSettings::new(
     ///     "monobusiness-client-id",
-    ///     Secret::new(std::env::var("WEBHOOK_TOKEN_SECRET")?),
-    ///     Secret::new(std::env::var("WEBHOOK_SIGNING_SECRET")?),
+    ///     Secret::new(token_secret),
+    ///     Secret::new(signing_secret),
     ///     "https://api.company.example/webhooks/token",
     ///     "https://api.company.example/webhooks/payments",
     /// );
-    /// client.save_webhook(&settings).await?;
+    /// // The async client: `client.save_webhook(&settings).await?;`.
+    /// let call = calls::save_webhook(&settings)?;
+    /// assert_eq!(call.request().path_and_query()?, "/ext/v1/webhooks");
     /// # Ok(())
     /// # }
     /// ```

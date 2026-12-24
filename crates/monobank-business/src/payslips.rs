@@ -448,7 +448,7 @@ endpoints! {
     /// Sent once, never repeated by the SDK: it changes data and the spec gives it no
     /// idempotency key. A repeat would update the same employees with the same data,
     /// so after [`Error::Transport`] or a 5xx you may send the same upload again, or
-    /// read [`payslip_import_status`](Self::payslip_import_status) first.
+    /// read [`payslip_import_status`](crate::Client::payslip_import_status) first.
     ///
     /// The spec lists no `X-Token` for the payslip endpoints; the SDK sends it as for
     /// every corp-api call (so does go-monobank-sdk).
@@ -464,13 +464,13 @@ endpoints! {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
+    /// use monobank_business::calls;
     /// use monobank_business::payslips::{
     ///     Identification, PayslipAttribute, PayslipBatch, PayslipEmployee, Period,
     /// };
     ///
-    /// # async fn run() -> monobank_business::Result<()> {
-    /// let client = monobank_business::Client::new("token");
+    /// # fn main() -> monobank_business::Result<()> {
     /// let january = Period::new(2026, 1)?;
     /// let batch = PayslipBatch::new(
     ///     january,
@@ -479,9 +479,10 @@ endpoints! {
     ///         vec![PayslipAttribute::new("Базова зарплата", "50000", 1).suffix("грн")],
     ///     )],
     /// );
-    /// let upload = client.upload_payslips(&batch).await?;
-    /// println!("{} not taken", upload.batch_stats.failed_in_batch);
-    /// client.send_payslips(january).await?;
+    /// // The async client: `let upload = client.upload_payslips(&batch).await?;`, then
+    /// // `client.send_payslips(january).await?` makes them visible.
+    /// let call = calls::upload_payslips(&batch)?;
+    /// assert_eq!(call.request().path_and_query()?, "/ext/v1/payslips/batch");
     /// # Ok(())
     /// # }
     /// ```
@@ -504,7 +505,7 @@ endpoints! {
     /// idempotency key. The spec says employees that are not in the import are
     /// ignored, but not whether an import left empty still exists; a repeat after a
     /// delete that worked might answer 404 (not checked). After [`Error::Transport`]
-    /// or a 5xx, read [`payslip_import_status`](Self::payslip_import_status).
+    /// or a 5xx, read [`payslip_import_status`](crate::Client::payslip_import_status).
     ///
     /// # Errors
     ///
@@ -567,7 +568,7 @@ endpoints! {
     ///
     /// Sent once: had the bank deleted it and a proxy answered 502, a repeat would get
     /// 404 for a delete that worked. After [`Error::Transport`] or a 5xx, read
-    /// [`payslip_import_status`](Self::payslip_import_status).
+    /// [`payslip_import_status`](crate::Client::payslip_import_status).
     ///
     /// # Errors
     ///
@@ -591,7 +592,7 @@ endpoints! {
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/payslips/operation/sendToMobile).
     ///
     /// Sent once: the spec does not say what a repeat does. After
-    /// [`Error::Transport`], read [`payslip_import_status`](Self::payslip_import_status).
+    /// [`Error::Transport`], read [`payslip_import_status`](crate::Client::payslip_import_status).
     ///
     /// # Errors
     ///
@@ -625,15 +626,15 @@ endpoints! {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
+    /// use monobank_business::calls;
     /// use monobank_business::payslips::{Identification, Period};
     ///
-    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = monobank_business::Client::new("token");
-    /// let pdf = client
-    ///     .payslip_pdf(&Identification::new("3262002039"), Period::new(2026, 1)?)
-    ///     .await?;
-    /// std::fs::write("payslip-2026-01.pdf", pdf)?;
+    /// # fn main() -> monobank_business::Result<()> {
+    /// // The async client returns the document's bytes:
+    /// // `let pdf = client.payslip_pdf(&id, period).await?;`
+    /// let call = calls::payslip_pdf(&Identification::new("3262002039"), Period::new(2026, 1)?)?;
+    /// assert_eq!(call.request().headers().get_str("accept"), Some("application/pdf"));
     /// # Ok(())
     /// # }
     /// ```
