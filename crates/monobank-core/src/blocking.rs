@@ -1,6 +1,6 @@
 //! The blocking front-end: runs [`Call`]s on the calling thread, over ureq 3.
 //!
-//! The decisions are the async front-end's ([`crate::front`], [`crate::retry`],
+//! The decisions are the async front-end's (`front`, `retry`,
 //! [`IntervalLimiter`](crate::IntervalLimiter)); only the I/O differs: ureq instead of
 //! reqwest, `std::thread::sleep` instead of tokio's timers. No tokio, no reqwest.
 

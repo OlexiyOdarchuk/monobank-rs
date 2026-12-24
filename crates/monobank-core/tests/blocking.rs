@@ -180,7 +180,7 @@ async fn a_post_is_repeated_only_with_an_idempotency_key() {
     .await
     .unwrap_err();
     assert_eq!(
-        err.api_error().map(|e| e.status()),
+        err.api_error().map(monobank_core::ApiError::status),
         Some(StatusCode::BAD_GATEWAY)
     );
     assert_eq!(requests(&server).await, 1);
@@ -198,7 +198,10 @@ async fn a_post_is_repeated_only_with_an_idempotency_key() {
     assert_eq!(sent.len(), 4);
     for request in sent.iter().skip(1) {
         assert_eq!(
-            request.headers.get("idempotency-key").map(|v| v.as_bytes()),
+            request
+                .headers
+                .get("idempotency-key")
+                .map(http::HeaderValue::as_bytes),
             Some(key.as_str().as_bytes())
         );
     }
@@ -386,7 +389,10 @@ async fn redirects_are_not_followed() {
     })
     .await
     .unwrap_err();
-    assert_eq!(err.api_error().map(|e| e.status()), Some(StatusCode::FOUND));
+    assert_eq!(
+        err.api_error().map(monobank_core::ApiError::status),
+        Some(StatusCode::FOUND)
+    );
     assert_eq!(requests(&server).await, 1);
 }
 
