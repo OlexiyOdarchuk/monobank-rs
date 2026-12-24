@@ -15,3 +15,5 @@
 - Open Banking: the docs of `Psu` and the guide say to pass the customer's real IPv4
   address, never the server's. A customer seen only over IPv6 cannot create a consent or
   a payment until the bank answers whether it takes IPv6.
+- Open Banking: in `Debug` and logs, a redirect URI with an app's own scheme shows as
+  `myapp://***` (the scheme only) instead of `null/***`; http(s) still shows its origin.

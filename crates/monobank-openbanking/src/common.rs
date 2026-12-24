@@ -601,16 +601,24 @@ impl fmt::Debug for Ends<'_> {
     }
 }
 
-/// A URL as its origin and `/***`.
+/// A URL as its origin and `/***` (an app scheme as `scheme://***`); empty stays empty,
+/// an unparsable one is `***`.
 pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            return Ok(());
+        }
         match Url::parse(self.0) {
-            Ok(url) if url.has_host() => {
+            // http(s) and the other special schemes: scheme, host and port.
+            Ok(url) if url.origin().is_tuple() => {
                 write!(f, "{}/***", url.origin().ascii_serialization())
             }
-            _ => f.write_str("***"),
+            // An app's own scheme has an opaque origin (`null`), and its "host" or path
+            // can carry anything: the scheme only.
+            Ok(url) => write!(f, "{}://***", url.scheme()),
+            Err(_) => f.write_str("***"),
         }
     }
 }
@@ -679,6 +687,24 @@ mod tests {
             too_long.as_str(),
         ] {
             assert!(!Iban::new(bad).fits_pattern(), "{bad}");
+        }
+    }
+
+    /// The redirect URI and links in `Debug` and logs: an http(s) origin, an app
+    /// scheme's name only (its "host" can carry anything), nothing of what is unparsable.
+    #[test]
+    fn urls_show_only_their_origin_or_scheme() {
+        for (url, shown) in [
+            ("myapp://callback?code=x", "myapp://***"),
+            ("com.example.app:/oauth2redirect", "com.example.app://***"),
+            ("https://e.com/p?q", "https://e.com/***"),
+            ("https://e.com:8443/p", "https://e.com:8443/***"),
+            ("http://user:secret@e.com/p", "http://e.com/***"),
+            ("myapp:done", "myapp://***"),
+            ("", ""),
+            ("not a url", "***"),
+        ] {
+            assert_eq!(format!("{:?}", UrlOrigin(url)), shown, "{url}");
         }
     }
 
