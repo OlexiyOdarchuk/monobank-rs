@@ -31,7 +31,9 @@ use serde::de::{self, DeserializeOwned, DeserializeSeed, IntoDeserializer, Visit
 /// `new field: <path>` for a key the model does not read (the path ends in `?`, as a
 /// report writes it), `unknown value: <path>` for an enum value kept as `Unknown`,
 /// `does not fit: <path>` for the first field that does not decode, or `not JSON`.
-/// Sorted; empty when the model reads the whole body. Internal to the SDK's crates.
+/// Sorted; empty when the model reads the whole body. A call made while another probe
+/// runs on the same thread (from inside a model's `Deserialize`) is not run and returns
+/// empty. Internal to the SDK's crates.
 #[doc(hidden)]
 #[must_use]
 pub fn __misread_by<T: DeserializeOwned>(body: &[u8]) -> Vec<String> {

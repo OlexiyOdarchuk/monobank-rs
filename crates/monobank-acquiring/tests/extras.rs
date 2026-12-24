@@ -2,9 +2,9 @@
 //! server. The tests named `..._decodes_the_spec_example` decode exactly the example of
 //! each answer in the portal's spec (`specs/acquiring-portal.json`, v2412), put together
 //! from the examples of its fields, and check that the model reads all of it
-//! (`assert_reads_all`; the rest of the answers are in `spec_examples.rs`). The other bodies are the samples of
-//! go-monobank-sdk's tests, kept for the cases the spec has no example of (a failed
-//! card, a T2P answer with most fields missing, an empty 200).
+//! (`assert_reads_all`; the rest of the answers are in `spec_examples.rs`). The other
+//! bodies are the samples of go-monobank-sdk's tests, kept for the cases the spec has no
+//! example of (a failed card, a T2P answer with most fields missing, an empty 200).
 
 #![allow(
     clippy::unwrap_used,
@@ -21,9 +21,9 @@ use monobank_acquiring::pos::{
 };
 use monobank_acquiring::split::SplitReceiverStatus;
 use monobank_acquiring::subscription::{
-    Interval, Subscription, SubscriptionId, SubscriptionListItem, SubscriptionListQuery,
-    SubscriptionPayment, SubscriptionPaymentStatus, SubscriptionPaymentsQuery, SubscriptionRequest,
-    SubscriptionStatus, SubscriptionWebhooks,
+    Interval, Subscription, SubscriptionId, SubscriptionList, SubscriptionListQuery,
+    SubscriptionPaymentStatus, SubscriptionPayments, SubscriptionPaymentsQuery,
+    SubscriptionRequest, SubscriptionStatus, SubscriptionWebhooks,
 };
 use monobank_acquiring::t2p::{
     ExternalPaymentId, T2pPayment, T2pPaymentType, T2pStatus, T2pTerminal,
@@ -657,7 +657,8 @@ async fn subscription_list_decodes_the_spec_example() {
         ),
         (5, 20, 1, 1)
     );
-    assert_reads_all_in::<SubscriptionListItem>(LIST, "list");
+    // The whole page, so a key dropped from `pagination` fails too.
+    assert_reads_all::<SubscriptionList>(LIST);
 }
 
 #[tokio::test]
@@ -693,7 +694,7 @@ async fn subscription_payments_decode_the_spec_example() {
     );
     let page = payments.pagination.as_ref().unwrap();
     assert_eq!((page.total_items, page.total_pages), (10, 1));
-    assert_reads_all_in::<SubscriptionPayment>(PAYMENTS, "payments");
+    assert_reads_all::<SubscriptionPayments>(PAYMENTS);
 }
 
 #[tokio::test]

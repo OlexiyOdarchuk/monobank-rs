@@ -5,9 +5,10 @@
 //! kept as `Unknown` (`assert_reads_all`).
 //!
 //! The spec gives the date-times (`createdDate`, `modifiedDate`, `date`) and the fees of
-//! `paymentInfo` (`fee`, `agentFee`) no example. A required date-time is filled with
-//! `2024-06-01T14:15:22Z` (`format: date-time`); an optional field without an example
-//! is left out.
+//! `paymentInfo` (`fee`, `agentFee`) no example. Every date-time is filled with
+//! `2024-06-01T14:15:22Z` (`format: date-time`), the optional ones of the invoice too, so
+//! the probe sees them; any other optional field without an example is left out. An
+//! enum field without an example takes the first value of the spec's `enum`.
 
 #![allow(
     clippy::unwrap_used,
