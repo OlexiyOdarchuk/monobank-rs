@@ -1,0 +1,1 @@
+- Docs: `cargo doc` of `monobank-core` builds again without its optional features.
