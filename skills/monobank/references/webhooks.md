@@ -42,7 +42,7 @@ Rules, whichever framework you use:
 |---|---|---|
 | Personal | 5 s | after 60 and 600 s, then turns the webhook off |
 | Corporate | 5 s | at most 3 tries (at once, 60 s, 600 s); stays on |
-| Acquiring | not documented | up to 3 times |
+| Acquiring | not documented | up to 3 attempts in all, until it gets 200 (the spec is not consistent on this) |
 | corp-api | 15 s, no redirects | after timeout, connection error, 3xx, 408, 429, 5xx; never after another 4xx |
 
 Dedup keys: personal and corporate `account|id`; acquiring the whole invoice state
