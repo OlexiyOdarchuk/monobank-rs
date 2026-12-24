@@ -401,7 +401,8 @@ macro_rules! __transport_builder_methods {
         }
 
         /// The longest connecting to the host may take, TLS handshake included
-        /// (default: 10 s).
+        /// (default: 10 s). The blocking client gives resolving the host name a budget
+        /// of the same length of its own, so there the worst case is twice this.
         pub fn connect_timeout(mut self, timeout: ::std::time::Duration) -> Self {
             self.$field = self.$field.connect_timeout(timeout);
             self
@@ -412,11 +413,15 @@ macro_rules! __transport_builder_methods {
         /// authentication). HTTPS to the bank is tunnelled through it, so the proxy does
         /// not see the requests.
         ///
-        /// Without it the proxy of the environment is used, as most HTTP tools do:
-        /// `HTTPS_PROXY` for an `https` base URL, `HTTP_PROXY` for an `http` one (not
-        /// read in a CGI script, where `REQUEST_METHOD` is set), `ALL_PROXY` when that
-        /// one is unset, and no proxy for a host that `NO_PROXY` names (upper case
-        /// first, then lower case). `build` checks the URL and
+        /// Without it the proxy of the environment is used, by the rules of reqwest
+        /// (hyper-util), which both clients follow: `HTTPS_PROXY` for an `https` base
+        /// URL, `HTTP_PROXY` for an `http` one, `ALL_PROXY` when that value is not a
+        /// proxy (unset, empty, or a scheme other than `http`, `https` and SOCKS; no
+        /// scheme means `http`), and no proxy for a host that `NO_PROXY` names. Of each
+        /// name the upper case one is read first, and if it is set, even empty, the
+        /// lower case one is not. In a CGI script (`REQUEST_METHOD` is set) none of them
+        /// is read: a request header can set `HTTP_PROXY` there. The blocking client
+        /// cannot use a SOCKS proxy and connects directly instead. `build` checks the URL and
         /// refuses one that is not `http` or `https` with `Error::InvalidRequest`,
         /// without quoting it (it may hold a password); `Debug` of the builder does not
         /// show it either.

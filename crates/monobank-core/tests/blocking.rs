@@ -888,3 +888,55 @@ async fn a_server_error_with_a_huge_body_keeps_the_status_only() {
     }
     assert_eq!(outcomes[0], outcomes[1]);
 }
+
+/// Set in the environment of the child that [`a_socks_proxy_in_the_environment_is_not_used`]
+/// starts.
+const SOCKS_CHILD: &str = "MONOBANK_TEST_SOCKS_CHILD";
+
+// ureq takes a SOCKS proxy from the environment and, without its `socks-proxy` feature,
+// panics on every request through it. The variables belong to the process and setting
+// them needs `unsafe`, so the test runs `socks_proxy_child` in a child process of its
+// own with them set.
+#[test]
+fn a_socks_proxy_in_the_environment_is_not_used() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "socks_proxy_child", "--ignored", "--nocapture"])
+        .env(SOCKS_CHILD, "1")
+        .env("ALL_PROXY", "socks5://127.0.0.1:1080")
+        .env("HTTP_PROXY", "socks5h://127.0.0.1:1080")
+        .env_remove("http_proxy")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .env_remove("REQUEST_METHOD")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(text.contains("1 passed"), "{text}");
+}
+
+#[test]
+#[ignore = "run by a_socks_proxy_in_the_environment_is_not_used"]
+fn socks_proxy_child() {
+    if std::env::var_os(SOCKS_CHILD).is_none() {
+        return;
+    }
+    let raw = raw_server("http", vec![ok_answer()]);
+    let client = blocking::Transport::builder("https://api.monobank.ua")
+        .base_url(&raw.url)
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let answer = client
+        .execute_call(
+            Call::<serde_json::Value>::json(ApiRequest::get("/x")),
+            &NoAuth,
+        )
+        .unwrap();
+    assert_eq!(answer, serde_json::json!({}));
+    assert_eq!(raw.connections(), 1);
+}

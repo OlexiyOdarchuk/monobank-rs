@@ -245,10 +245,15 @@ Built in #163 (core). What the code showed:
   attributes of that line from an endpoint's docs. The blocking form gets the
   endpoint's docs and alias (not only a "Blocking form of ..." line linking back): the
   async method may not be built, as #221 decided for the pure form.
-- The environment's proxy is chosen by the SDK with reqwest's rules (the variable by
-  the base URL's scheme, `ALL_PROXY` as the fallback, no `HTTP_PROXY` in a CGI script,
-  `NO_PROXY`), not by ureq's `Proxy::try_from_env`, which takes the first of
-  `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY` for any scheme. A body-less `POST`, `PUT` or
+- The environment's proxy is chosen by the SDK with exactly the rules of hyper-util
+  0.1.22's `Matcher`, which reqwest uses (a test compares the two): the variable by the
+  base URL's scheme, `ALL_PROXY` when that value is not a proxy, the first name set wins
+  even when empty, no proxy at all in a CGI script, `NO_PROXY` (`*` only for domain
+  names). Not ureq's `Proxy::try_from_env`, which takes the first of `ALL_PROXY`,
+  `HTTPS_PROXY`, `HTTP_PROXY` for any scheme. A SOCKS proxy in the environment means a
+  direct connection: ureq without its `socks-proxy` feature panics on every request
+  through one. Connect errors whose phase ureq does not tell (refused, host or network
+  unreachable) count as connect errors only for a request that is safe to resend. A body-less `POST`, `PUT` or
   `PATCH` goes with `Content-Length: 0` (ureq alone sends an empty chunked body; the
   async client, through hyper, sends no length).
 - ureq's TLS: core's `rustls` maps to ureq's `rustls` plus `platform-verifier` (the

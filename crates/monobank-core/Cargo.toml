@@ -76,6 +76,9 @@ h2 = { workspace = true }
 bytes = { workspace = true }
 wiremock = { workspace = true }
 proptest = { workspace = true }
+# The proxy rules of the environment that reqwest uses, for comparing the blocking
+# client's port of them (src/proxy_env.rs). Already in the tree through reqwest.
+hyper-util = { version = "0.1.22", default-features = false, features = ["client-proxy"] }
 
 [lints]
 workspace = true

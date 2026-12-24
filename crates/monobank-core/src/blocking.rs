@@ -164,7 +164,12 @@ impl Transport {
             };
             let response = match sent {
                 Ok(Ok(response)) => response,
-                Ok(Err(e)) => return transport_failure(TransportError::from_ureq(e), replay_safe),
+                Ok(Err(e)) => {
+                    return transport_failure(
+                        TransportError::from_ureq(e, replay_safe),
+                        replay_safe,
+                    );
+                }
                 Err(_) => {
                     return Attempt::Done(Err(Error::invalid("the request could not be built")));
                 }
@@ -377,17 +382,19 @@ impl TransportBuilder {
             // A redirect would carry the credential headers to wherever it points. The
             // APIs do not redirect; a 3xx comes back as an error instead.
             .max_redirects(0)
-            // Resolving the name counts as connecting, as with reqwest.
+            // Resolving the name is bounded too. ureq gives it a budget of its own, so
+            // the worst case is twice the connect timeout before a byte is sent.
             .timeout_resolve(Some(connect))
             .timeout_connect(Some(connect))
             .timeout_global(Some(self.timeout.unwrap_or(REQUEST_TIMEOUT)));
         config = crate::tls::ureq_tls(config, roots);
         // Without one, the proxy of the environment, by the async client's rules
-        // (`proxy_env`), not ureq's own reading of it. A variable that does not parse
-        // is ignored, as reqwest does.
+        // (`proxy_env`), not ureq's own reading of it, which would also take a SOCKS
+        // proxy and then panic on every request.
         let proxy = proxy.or_else(|| {
             let base = base_url.as_ref().ok()?;
-            let url = crate::proxy_env::proxy_for(base, |name| std::env::var(name).ok())?;
+            let is_cgi = std::env::var_os("REQUEST_METHOD").is_some();
+            let url = crate::proxy_env::proxy_for(base, is_cgi, |name| std::env::var(name).ok())?;
             ureq::Proxy::new(&url).ok()
         });
         config = config.proxy(proxy);

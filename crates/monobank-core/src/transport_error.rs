@@ -62,6 +62,11 @@ impl TransportError {
 
     /// No connection was made: the name did not resolve, the host refused or did not
     /// answer, or the TLS handshake failed. The request was not sent.
+    ///
+    /// In the blocking client a refused connection or an unreachable host or network
+    /// is reported so only for a request that is safe to repeat: the HTTP library does
+    /// not say whether the request was already written when the error came, so for a
+    /// `POST` it is [`is_request`](Self::is_request) alone, and not repeated.
     #[must_use]
     pub fn is_connect(&self) -> bool {
         self.kind.connect
@@ -140,20 +145,27 @@ impl TransportError {
     }
 
     /// From ureq (the blocking front-end), for a failure before the answer's status
-    /// arrived. ureq's errors that can hold a URL (`BadUri`, `RequireHttpsOnly`) or a
-    /// proxy's text are not kept as the source.
+    /// arrived; `replay_safe` is the request's
+    /// [`is_replay_safe`](crate::ApiRequest::is_replay_safe). ureq's errors that can
+    /// hold a URL (`BadUri`, `RequireHttpsOnly`) or a proxy's text are not kept as the
+    /// source.
     #[cfg(feature = "blocking")]
-    pub(crate) fn from_ureq(error: ureq::Error) -> Self {
+    pub(crate) fn from_ureq(error: ureq::Error, replay_safe: bool) -> Self {
+        use std::io::ErrorKind as Io;
         use ureq::Error as E;
         use ureq::Timeout as T;
-        let connect_kind = |e: &std::io::Error| {
-            matches!(
-                e.kind(),
-                std::io::ErrorKind::ConnectionRefused
-                    | std::io::ErrorKind::HostUnreachable
-                    | std::io::ErrorKind::NetworkUnreachable
-                    | std::io::ErrorKind::AddrNotAvailable
-            )
+        // Refused, host or network unreachable: usually `connect()` failing, but they
+        // can also come after the request was written. Linux returns a soft ICMP error
+        // stored on the socket when the retransmission timer runs out, and with a
+        // lowered `tcp_retries2` that is within the timeout. ureq does not say which
+        // phase failed, so they count as connecting (repeated whatever the method) only
+        // for a request that is safe to repeat. For a POST that costs at most a retry
+        // it would have had; repeating it might pay twice. `AddrNotAvailable` comes only
+        // from `connect()`.
+        let connect_kind = |e: &std::io::Error| match e.kind() {
+            Io::AddrNotAvailable => true,
+            Io::ConnectionRefused | Io::HostUnreachable | Io::NetworkUnreachable => replay_safe,
+            _ => false,
         };
         // Retried (by the policy's rules): no answer arrived and a new attempt may get
         // one. Not retried: what fails the same way again (a setting, a bad URL, a
@@ -349,6 +361,35 @@ mod tests {
     use std::error::Error as _;
 
     use super::*;
+
+    // A refused or unreachable error may come after the request was written (a soft
+    // ICMP error when the retransmission timer runs out), and ureq does not say which.
+    #[cfg(feature = "blocking")]
+    #[test]
+    fn a_phase_blind_connect_error_is_connect_only_for_a_safe_request() {
+        use std::io::{Error as IoError, ErrorKind};
+        for kind in [
+            ErrorKind::ConnectionRefused,
+            ErrorKind::HostUnreachable,
+            ErrorKind::NetworkUnreachable,
+        ] {
+            let safe = TransportError::from_ureq(ureq::Error::Io(IoError::from(kind)), true);
+            assert!(safe.is_connect() && safe.is_request(), "{kind:?}");
+            assert!(safe.is_retryable(true), "{kind:?}");
+            let post = TransportError::from_ureq(ureq::Error::Io(IoError::from(kind)), false);
+            assert!(!post.is_connect() && post.is_request(), "{kind:?}");
+            assert!(!post.is_retryable(false), "{kind:?}");
+        }
+        // Only `connect()` returns this one: a connect error for any request.
+        let post = TransportError::from_ureq(
+            ureq::Error::Io(IoError::from(ErrorKind::AddrNotAvailable)),
+            false,
+        );
+        assert!(post.is_connect() && post.is_retryable(false));
+        // ureq's own connect failures name their phase.
+        let post = TransportError::from_ureq(ureq::Error::ConnectionFailed, false);
+        assert!(post.is_connect() && post.is_retryable(false));
+    }
 
     #[tokio::test]
     async fn a_refused_connection_is_connect_and_hides_the_url() {

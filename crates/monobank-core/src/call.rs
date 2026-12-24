@@ -374,6 +374,28 @@ impl<T: DeserializeOwned + 'static> From<ApiRequest> for Call<T> {
 /// }
 /// ```
 ///
+/// The same list without the attribute compiles:
+///
+/// ```
+/// # use monobank_core::{ApiRequest, Call, Result, endpoints};
+/// # pub struct Client;
+/// # impl Client { async fn send<T>(&self, call: Call<T>) -> Result<T> { todo!() } }
+/// # pub struct Blocking;
+/// # impl Blocking { fn send<T>(&self, call: Call<T>) -> Result<T> { todo!() } }
+/// # fn main() {}
+/// endpoints! {
+///     pub mod calls;
+///     impl Client via send;
+///     impl Blocking via send;
+///
+///     /// The rates.
+///     #[doc(alias = "/bank/currency")]
+///     pub fn rates(&self) -> Vec<u8> {
+///         ApiRequest::get("/bank/currency")
+///     }
+/// }
+/// ```
+///
 /// An endpoint's examples are copied into every form, so they must compile in each,
 /// and in each build: an example that awaits the async client shows on the blocking
 /// method too, where a build with `blocking` alone has no async client. Write them over
