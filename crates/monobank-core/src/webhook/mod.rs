@@ -35,7 +35,8 @@
 //! Receivers have two ways in, and the difference is step 5:
 //!
 //! - **Recommended: `handle(&headers, &body, |event| async { .. })`**, one call (built
-//!   on [`handle_with`]); with axum, `into_router(handler)`. The receiver runs your
+//!   on [`handle_with`]); with axum, `into_router(handler)`, with actix-web,
+//!   `into_actix_resource(path, handler)`. The receiver runs your
 //!   closure, confirms the key when it succeeds, and when it fails releases the key
 //!   and answers [`WebhookError::Handler`] (HTTP 500), so the bank's redelivery is
 //!   processed. You never see the claim.
@@ -45,8 +46,8 @@
 //!   drop is safe: its claim holds until the lease runs out (a redelivery is answered
 //!   503 until then and processed after it).
 //!
-//! [`WebhookError::status`] is the HTTP status to answer with; with the `axum` feature
-//! a handler can return the error as is.
+//! [`WebhookError::status`] is the HTTP status to answer with; with the `axum` or the
+//! `actix-web` feature a handler can return the error as is.
 //!
 //! A receiver of your own, with the closure flow (the signature check is a stand-in
 //! for the real one of the API crate):
@@ -130,8 +131,12 @@
 //! # }
 //! ```
 
+#[cfg(feature = "actix-web")]
+mod actix;
 mod dedup;
 mod keys;
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+mod serve;
 
 use std::borrow::Cow;
 use std::convert::Infallible;
@@ -145,6 +150,19 @@ pub use dedup::{
     Claim, ClaimToken, DEFAULT_LEASE, Deduper, MAX_LEASE, MIN_LEASE, MemoryDeduper, check_lease,
 };
 pub use keys::{BankKey, DEFAULT_MIN_REFRESH_INTERVAL, KeyCache, KeyUnavailable};
+
+/// The actix-web glue of the API crates' resources. Not API.
+#[cfg(feature = "actix-web")]
+#[doc(hidden)]
+pub mod __actix {
+    pub use super::actix::{
+        BodyError, accepted, malformed_headers, read_body, request_headers, request_method,
+        response,
+    };
+}
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+#[doc(hidden)]
+pub use serve::{DetachedHandler, run_detached};
 
 use crate::error::{Error, SignatureError};
 
@@ -560,7 +578,7 @@ async fn confirm_or_warn<D: Deduper + ?Sized>(dedup: &D, key: &str) {
 /// | [`TokensUnavailable`](Self::TokensUnavailable) | 503 | No access token to check the request with (business). |
 /// | [`OutsideWindow`](Self::OutsideWindow) | 503 | Signed, but its time is too far from this server's clock (business). |
 /// | [`UnsupportedVersion`](Self::UnsupportedVersion) | 503 | A signature version this SDK does not know (business). |
-/// | [`IncompleteBody`](Self::IncompleteBody) | 408 | The body did not arrive whole (business, axum router). |
+/// | [`IncompleteBody`](Self::IncompleteBody) | 408 | The body did not arrive whole (business, ready routers). |
 /// | [`Handler`](Self::Handler) | 500 | Your handler failed. |
 ///
 /// Every answer other than 200 makes the bank deliver the webhook again later (the
@@ -572,8 +590,9 @@ async fn confirm_or_warn<D: Deduper + ?Sized>(dedup: &D, key: &str) {
 /// `Display` and `Debug` contain nothing the SDK adds from the request (no body, no
 /// signature, no ids), so the error is safe to log as long as the errors of your
 /// handler and deduper inside ([`Handler`](Self::Handler), [`Deduper`](Self::Deduper))
-/// are. With the `axum` feature it implements `axum::response::IntoResponse`: the
-/// status and a short fixed text.
+/// are. With the `axum` feature it implements `axum::response::IntoResponse`, and with
+/// the `actix-web` feature `actix_web::ResponseError`: the status and a short fixed
+/// text.
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum WebhookError {
@@ -741,11 +760,12 @@ impl WebhookError {
     }
 }
 
-#[cfg(feature = "axum")]
-impl axum::response::IntoResponse for WebhookError {
-    fn into_response(self) -> axum::response::Response {
-        // A fixed text per variant: nothing from the request goes back to the sender.
-        let text = match &self {
+impl WebhookError {
+    /// The text a ready router answers with (axum and actix-web alike): fixed per
+    /// variant, so nothing from the request goes back to the sender.
+    #[cfg(any(feature = "axum", feature = "actix-web"))]
+    const fn answer_text(&self) -> &'static str {
+        match self {
             Self::Signature(_) => "invalid signature",
             Self::InvalidBody(_) => "invalid body",
             Self::TooLarge { .. } => "body too large",
@@ -758,8 +778,14 @@ impl axum::response::IntoResponse for WebhookError {
             Self::UnsupportedVersion => "signature version not supported",
             Self::IncompleteBody => "request body did not arrive whole",
             Self::Handler(_) => "handler failed",
-        };
-        (self.status(), text).into_response()
+        }
+    }
+}
+
+#[cfg(feature = "axum")]
+impl axum::response::IntoResponse for WebhookError {
+    fn into_response(self) -> axum::response::Response {
+        (self.status(), self.answer_text()).into_response()
     }
 }
 

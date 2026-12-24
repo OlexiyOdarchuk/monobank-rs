@@ -1,5 +1,5 @@
 //! The callback receiver: signature, size, redeliveries, a failed handler, and the axum
-//! router over a real socket. There is no bank to fake: the store's own secret signs
+//! router and the actix-web resource over a real socket. There is no bank to fake: the store's own secret signs
 //! the callbacks, so the receiver makes no request.
 
 #![allow(
@@ -502,24 +502,129 @@ fn build_checks_the_lease() {
     }
 }
 
-#[cfg(feature = "axum")]
+#[cfg(any(feature = "axum", feature = "actix-web"))]
 mod router {
-    use axum::Router;
     use http::StatusCode;
     use tokio::sync::Notify;
 
     use super::*;
 
-    async fn serve(router: Router) -> String {
-        let app = Router::new().nest("/monobank/installment", router);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        format!("http://{address}/monobank/installment")
+    /// The framework a test serves the receiver with: every test below runs on each
+    /// (the list at the end), so the axum router and the actix-web resource are held
+    /// to the same answers.
+    #[derive(Clone, Copy, Debug)]
+    enum Framework {
+        #[cfg(feature = "axum")]
+        Axum,
+        #[cfg(feature = "actix-web")]
+        Actix,
     }
 
-    #[tokio::test]
-    async fn the_router_answers_the_bank() {
+    /// A receiver and the handler its ready router or resource runs.
+    struct Ready<F> {
+        receiver: Receiver,
+        handler: F,
+        /// Held while each request is in flight, until the framework drops it.
+        held: Option<Arc<tokio::sync::Mutex<()>>>,
+    }
+
+    trait IntoReady: Sized {
+        fn ready<F>(self, handler: F) -> Ready<F>;
+    }
+
+    impl IntoReady for Receiver {
+        fn ready<F>(self, handler: F) -> Ready<F> {
+            Ready {
+                receiver: self,
+                handler,
+                held: None,
+            }
+        }
+    }
+
+    impl<F> Ready<F> {
+        fn holding(mut self, lock: Arc<tokio::sync::Mutex<()>>) -> Self {
+            self.held = Some(lock);
+            self
+        }
+    }
+
+    const PATH: &str = "/monobank/installment";
+
+    /// Serves the receiver at [`PATH`] on a local port with `framework`'s ready router
+    /// or resource; returns its URL.
+    async fn serve<F, Fut, E>(framework: Framework, ready: Ready<F>) -> String
+    where
+        F: Fn(OrderStateInfo) -> Fut + Clone + Send + Sync + 'static,
+        Fut: Future<Output = std::result::Result<(), E>> + Send + 'static,
+        E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
+    {
+        match framework {
+            #[cfg(feature = "axum")]
+            Framework::Axum => {
+                let mut router = ready.receiver.into_router(ready.handler);
+                if let Some(lock) = ready.held {
+                    router = router.layer(axum::middleware::from_fn(
+                        move |req, next: axum::middleware::Next| {
+                            let lock = Arc::clone(&lock);
+                            async move {
+                                let _guard = lock.lock().await;
+                                next.run(req).await
+                            }
+                        },
+                    ));
+                }
+                let app = axum::Router::new().nest(PATH, router);
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = listener.local_addr().unwrap();
+                tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                format!("http://{address}{PATH}")
+            }
+            #[cfg(feature = "actix-web")]
+            Framework::Actix => {
+                let (sent, address) = tokio::sync::oneshot::channel();
+                // actix-web runs its own runtime per worker thread: a server of its own,
+                // as an app would run it.
+                std::thread::spawn(move || {
+                    actix_web::rt::System::new().block_on(async move {
+                        let Ready {
+                            receiver,
+                            handler,
+                            held,
+                        } = ready;
+                        let server = actix_web::HttpServer::new(move || {
+                            let held = held.clone();
+                            actix_web::App::new()
+                                .wrap_fn(move |request, service| {
+                                    use actix_web::dev::Service as _;
+                                    let held = held.clone();
+                                    let answer = service.call(request);
+                                    async move {
+                                        let _guard = match &held {
+                                            Some(lock) => Some(lock.lock().await),
+                                            None => None,
+                                        };
+                                        answer.await
+                                    }
+                                })
+                                .service(
+                                    receiver.clone().into_actix_resource(PATH, handler.clone()),
+                                )
+                        })
+                        .workers(1)
+                        .disable_signals()
+                        .bind(("127.0.0.1", 0))
+                        .unwrap();
+                        sent.send(server.addrs()[0]).unwrap();
+                        server.run().await.unwrap();
+                    });
+                });
+                format!("http://{}{PATH}", address.await.unwrap())
+            }
+        }
+    }
+
+    async fn the_router_answers_the_bank(framework: Framework) {
         let started = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&started);
         let rejected = Arc::new(Mutex::new(Vec::new()));
@@ -531,7 +636,7 @@ mod router {
             })
             .build()
             .unwrap()
-            .into_router(move |state: OrderStateInfo| {
+            .ready(move |state: OrderStateInfo| {
                 let seen = Arc::clone(&seen);
                 async move {
                     if state.state == OrderState::Fail {
@@ -541,12 +646,14 @@ mod router {
                     Ok(())
                 }
             });
-        let url = serve(router).await;
+        let url = serve(framework, router).await;
         let http = reqwest::Client::new();
 
         // A GET needs no signature and gets 200.
         let ping = http.get(&url).send().await.unwrap();
         assert_eq!(ping.status(), StatusCode::OK);
+        let head = http.head(&url).send().await.unwrap();
+        assert_eq!(head.status(), StatusCode::OK);
 
         let post =
             |body: String, headers: HeaderMap| http.post(&url).headers(headers).body(body).send();
@@ -609,15 +716,20 @@ mod router {
         }
     }
 
-    fn gated_router(gate: &Arc<Gate>) -> Router {
+    /// A run of the gated handler.
+    type GatedRun = BoxFuture<'static, std::result::Result<(), std::convert::Infallible>>;
+
+    fn gated_router(
+        gate: &Arc<Gate>,
+    ) -> Ready<impl Fn(OrderStateInfo) -> GatedRun + Clone + Send + Sync + 'static> {
         let gate = Arc::clone(gate);
         Receiver::builder(client())
             .deduper(Arc::clone(&gate))
             .build()
             .unwrap()
-            .into_router(move |state: OrderStateInfo| {
+            .ready(move |state: OrderStateInfo| -> GatedRun {
                 let gate = Arc::clone(&gate);
-                async move {
+                Box::pin(async move {
                     let first = gate.started.fetch_add(1, Ordering::SeqCst) == 0;
                     if first {
                         gate.entered.notify_one();
@@ -628,29 +740,19 @@ mod router {
                         "handler panics on its first run"
                     );
                     gate.finished.fetch_add(1, Ordering::SeqCst);
-                    Ok::<_, std::convert::Infallible>(())
-                }
+                    Ok(())
+                })
             })
     }
 
-    #[tokio::test]
-    async fn a_bank_that_hangs_up_does_not_lose_the_state() {
+    async fn a_bank_that_hangs_up_does_not_lose_the_state(framework: Framework) {
         let gate = Arc::new(Gate::default());
         let router = gated_router(&gate);
-        // The request owns this lock until axum drops its future. Wait for
+        // The request owns this lock until the framework drops its future. Wait for
         // that drop before letting the handler return.
         let request = Arc::new(tokio::sync::Mutex::new(()));
-        let lock = Arc::clone(&request);
-        let router = router.layer(axum::middleware::from_fn(
-            move |req, next: axum::middleware::Next| {
-                let lock = Arc::clone(&lock);
-                async move {
-                    let _guard = lock.lock().await;
-                    next.run(req).await
-                }
-            },
-        ));
-        let url = serve(router).await;
+        let router = router.holding(Arc::clone(&request));
+        let url = serve(framework, router).await;
         let accepted = accepted();
         let sent = reqwest::Client::new()
             .post(&url)
@@ -691,11 +793,10 @@ mod router {
         .expect("disconnect, confirmation and redelivery");
     }
 
-    #[tokio::test]
-    async fn a_delivery_while_the_handler_runs_is_503_and_the_next_a_duplicate() {
+    async fn a_delivery_while_the_handler_runs_is_503_and_the_next_a_duplicate(framework: Framework) {
         let gate = Arc::new(Gate::default());
         let router = gated_router(&gate);
-        let url = serve(router).await;
+        let url = serve(framework, router).await;
         let accepted = accepted();
         let deliver = || {
             reqwest::Client::new()
@@ -723,12 +824,11 @@ mod router {
         .expect("concurrent delivery, completion and duplicate");
     }
 
-    #[tokio::test]
-    async fn a_panicking_handler_answers_500_and_the_redelivery_runs_it_again() {
+    async fn a_panicking_handler_answers_500_and_the_redelivery_runs_it_again(framework: Framework) {
         let gate = Arc::new(Gate::default());
         gate.resume.notify_one();
         let router = gated_router(&gate);
-        let url = serve(router).await;
+        let url = serve(framework, router).await;
         let failed = failed();
         let http = reqwest::Client::new();
         let deliver = || {
@@ -745,8 +845,7 @@ mod router {
         assert_eq!(gate.finished.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
-    async fn a_panicking_hook_keeps_the_answer_and_runs_once() {
+    async fn a_panicking_hook_keeps_the_answer_and_runs_once(framework: Framework) {
         let calls = Arc::new(AtomicUsize::new(0));
         let hook_calls = Arc::clone(&calls);
         let router = Receiver::builder(client())
@@ -756,8 +855,8 @@ mod router {
             })
             .build()
             .unwrap()
-            .into_router(|_: OrderStateInfo| async { Ok::<_, std::convert::Infallible>(()) });
-        let url = serve(router).await;
+            .ready(|_: OrderStateInfo| async { Ok::<_, std::convert::Infallible>(()) });
+        let url = serve(framework, router).await;
         let unsigned = reqwest::Client::new()
             .post(&url)
             .body(accepted())
@@ -787,8 +886,7 @@ mod router {
         }
     }
 
-    #[tokio::test]
-    async fn a_panic_outside_the_handler_answers_500_and_is_reported_once() {
+    async fn a_panic_outside_the_handler_answers_500_and_is_reported_once(framework: Framework) {
         let rejected = Arc::new(Mutex::new(Vec::new()));
         let hook = Arc::clone(&rejected);
         let runs = Arc::new(AtomicUsize::new(0));
@@ -800,11 +898,11 @@ mod router {
             })
             .build()
             .unwrap()
-            .into_router(move |_: OrderStateInfo| {
+            .ready(move |_: OrderStateInfo| {
                 handler_runs.fetch_add(1, Ordering::SeqCst);
                 async { Ok::<_, std::convert::Infallible>(()) }
             });
-        let url = serve(router).await;
+        let url = serve(framework, router).await;
         let accepted = accepted();
         let answer = reqwest::Client::new()
             .post(&url)
@@ -817,4 +915,36 @@ mod router {
         assert_eq!(runs.load(Ordering::SeqCst), 0);
         assert_eq!(*rejected.lock().unwrap(), vec![500]);
     }
+    /// Runs each test above once with every framework that is on.
+    macro_rules! on_each_framework {
+        ($($name:ident),* $(,)?) => {
+            #[cfg(feature = "axum")]
+            mod on_axum {
+                $(
+                    #[tokio::test]
+                    async fn $name() {
+                        super::$name(super::Framework::Axum).await;
+                    }
+                )*
+            }
+            #[cfg(feature = "actix-web")]
+            mod on_actix {
+                $(
+                    #[tokio::test]
+                    async fn $name() {
+                        super::$name(super::Framework::Actix).await;
+                    }
+                )*
+            }
+        };
+    }
+
+    on_each_framework!(
+        the_router_answers_the_bank,
+        a_bank_that_hangs_up_does_not_lose_the_state,
+        a_delivery_while_the_handler_runs_is_503_and_the_next_a_duplicate,
+        a_panicking_handler_answers_500_and_the_redelivery_runs_it_again,
+        a_panicking_hook_keeps_the_answer_and_runs_once,
+        a_panic_outside_the_handler_answers_500_and_is_reported_once,
+    );
 }

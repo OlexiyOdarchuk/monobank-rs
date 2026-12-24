@@ -24,6 +24,12 @@ Handle both events and make each action safe to repeat.
 
 <Example example="monobank/business_webhook#receiver" />
 
+On actix-web (the `actix-web` feature instead of `axum`), the same receiver gives
+`Receiver::into_actix_resource(path, handler)`: an `actix_web::Resource` that answers POST
+only, with the same answers and limits:
+
+<Example example="monobank/webhooks_actix#business" />
+
 Register `webhooks::WebhookSettings` with `Client::save_webhook` once both endpoints
 are running. The bank calls the token service immediately. Registering again
 replaces the previous settings.
@@ -41,13 +47,14 @@ but the clock is more than 300 seconds off the bank's, or the bank uses a signat
 version this SDK does not know yet (logged as an error: update the SDK). A token
 your service does not know or no longer accepts, or a wrong signature, is answered
 401, and that event never comes again: accept each token for its whole lifetime.
-The content type refuses nothing. With axum, a body that breaks off is answered 408.
+The content type refuses nothing. With axum and with actix-web, a body that breaks off is
+answered 408.
 
 While `save_webhook` replaces `signingSecret`, give the receiver both secrets
 (`Receiver::builder(..).add_signing_secret(old)`), so deliveries signed with either
 pass. Every refusal is logged with its variant and status only; `on_rejected` gets
 it for metrics and alerts.
-Without axum, limit the body before buffering it and pass the headers and untouched
+Without axum or actix-web, limit the body before buffering it and pass the headers and untouched
 body to `handle`. For manual control, call `receive` and, for a new delivery,
 `confirm` after storage or `release` on failure.
 

@@ -138,7 +138,9 @@ until it does, give it its targets in code.
 
 `relay_api` turns on the relay's HTTP API, protocol `relay/1`. Serve it with any HTTP
 server through `relay().serve(method, path, &headers, &body, client_address)`, or with
-the `axum` feature through `relay_api_router()`. Serve it at the root of a host: monobank
+the `axum` feature through `relay_api_router()`, or with the `actix-web` feature through
+`relay_api_actix_service()` in `App::default_service` (actix-web takes the client address
+from the connection). Serve it at the root of a host: monobank
 SDKs drop the path of a base URL.
 
 | Request | Who | Answer |

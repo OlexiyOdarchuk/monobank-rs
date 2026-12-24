@@ -146,6 +146,12 @@ cargo run -p monobank --features acquiring,axum --example acquiring_axum
 
 <Example example="monobank/acquiring_axum#webhook" />
 
+На actix-web (фіча `actix-web`) `Receiver::into_actix_resource(path, handler)` дає
+`actix_web::Resource` з тими самими відповідями, що й роутер axum; приклад
+[`examples/webhooks_actix.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/webhooks_actix.rs):
+
+<Example example="monobank/webhooks_actix#acquiring" />
+
 Підпис каже, що вебхук надіслав банк, а не що він про рахунок цієї програми, тож програма
 звіряє `invoiceId`, суму, валюту й `reference`. Вебхук чужого рахунку вона відкладає й усе одно
 відповідає 200, щоб банк не слав його знову.

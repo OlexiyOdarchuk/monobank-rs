@@ -67,6 +67,8 @@ uuid = { version = "1", default-features = false }
 tower = { version = "0.5", features = ["util"] }
 zeroize = "1"
 axum = { version = "0.8", default-features = false }
+# Ready webhook resources for actix-web 4 (feature `actix-web`). 4.9: `Payload::to_bytes_limited`.
+actix-web = { version = "4.9", default-features = false }
 
 # Tests only.
 wiremock = "0.6"

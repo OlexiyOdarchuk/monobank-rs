@@ -52,7 +52,6 @@ Design: `plans/embedded-and-blocking.md`.
 
 ### Out of scope (each has an issue for votes and pull requests)
 
-- actix-web integration for webhooks. Issue: "actix-web handlers".
 - Request/response hooks and a separate OpenTelemetry crate: replaced by `tracing`
   spans (OpenTelemetry through `tracing-opentelemetry`) and by passing your own
   `reqwest::Client`.
@@ -102,12 +101,12 @@ Rules:
   single-core or critical-section mode (esp-hal turns one on). The API crates turn on
   core's `tokio` until their own `std`/`tokio` features come (#164 to #168, #174).
 - The facade has a feature per API (`personal`, `corporate`, `business`, `acquiring`,
-  `installment`, `openbanking`), `axum` for webhook handlers, `rustls` (default) or
+  `installment`, `openbanking`), `axum` and `actix-web` for webhook handlers, `rustls` (default) or
   `native-tls`, and `reqwest-0_13` (see "Public dependencies"). Default features:
   `personal` + `rustls`. Users write
   `cargo add monobank --features acquiring` and `use monobank::acquiring::Client`.
   The facade is wired from the start (2026-12-16): a crate's own pull request adds its
-  feature and re-export to `crates/monobank/` (and its `rustls`/`native-tls`/`axum`
+  feature and re-export to `crates/monobank/` (and its `rustls`/`native-tls`/`axum`/`actix-web`
   passthrough with `?`), so the docs and examples always use `monobank`.
 - All crates share one version and are released together (workspace version), except
   `monobank-laravel` (maintainer, 2026-12-17; `plans/laravel.md`). It sits on top of
@@ -128,7 +127,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | Dependency | Why |
 |---|---|
 | `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. Only `monobank-core` depends on it (the personal webhook relay reaches it through core's hidden path), and no reqwest type is public unless the user turns on `reqwest-0_13` (see "Public dependencies"). The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler on the build machine (CMake only for special builds such as FIPS). |
-| `tokio` (`time`, `sync`) | (core: with its `tokio` feature, as are `reqwest`, `bytes`, `url`, `tracing`, `h2` and `sha2`) Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"), and, with the relay's HTTP API, the tasks that finish a key change or the owner's client-info read when the request that started it is dropped. `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key). |
+| `tokio` (`time`, `sync`) | (core: with its `tokio` feature, as are `reqwest`, `bytes`, `url`, `tracing`, `h2` and `sha2`) Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"), and, with the relay's HTTP API, the tasks that finish a key change or the owner's client-info read when the request that started it is dropped. `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` or `actix-web` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key); so does `monobank-core` with either feature, for the hidden `run_detached` both routers run a delivery with. Under actix-web the task runs on the worker thread's tokio runtime. |
 | `serde`, `serde_json` | JSON from the network, including webhooks from anyone on the internet: a hand-written parser is a security risk, and users' code interoperates with serde types. `monobank-types` has `serde_json` only as a dev-dependency, for its serde tests. The workspace entry of `serde` has no default features, so that `monobank-types` builds `no_std` + `alloc`; the other crates turn on `std`. `monobank-installment` turns on its `raw_value` feature to read a decimal's digits as sent (`arbitrary_precision` would change number handling for the whole tree). `monobank-business` turns it on too: corp-api sends balances as decimal JSON numbers, and reading their text keeps every digit, where `f64` would not. |
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. |
 | `thiserror` 2 | Error enums. The workspace entry has no default features (so `monobank-core` builds `no_std`); the crates that need `std` turn it on. |
@@ -148,7 +147,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` 0.5 (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
 | `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). Optional in `monobank-personal`, `monobank-acquiring`, `monobank-business` and `monobank-installment` for `Receiver::into_router` (and personal's `Receiver::relay_api_router`, which turns on axum's `tokio` feature: the client address comes in `ConnectInfo`, which exists only with it; an app that serves with `axum::serve` has it on anyway); a dev-dependency of personal, acquiring and installment (the router tests serve it) and of the facade, whose `jar_payments` and `acquiring_axum` examples serve the webhook with it. |
-| `wiremock` (testkit, dev) | Mock HTTP server for tests. |
+| `actix-web` 4 (optional, no default features; 4.9 for `Payload::to_bytes_limited`) | Ready webhook resources for actix-web apps (#18; maintainer, 2026-12-24: in 1.0, feature `actix-web`). In `monobank-core` for `impl ResponseError for WebhookError` (orphan rule) and the hidden glue the API crates share (`__actix`: headers from `http` 0.2 to `http` 1 value by value with `append`, so a repeated header reaches the receiver as it came; the body read up to the limit; the answers); optional in `monobank-personal` (`into_actix_resource`, `relay_api_actix_service`), `monobank-acquiring`, `monobank-business` and `monobank-installment` (`into_actix_resource`), passed through by corporate and the facade; a dev-dependency of the facade, whose `webhooks_actix` example serves every receiver. With no default features it adds 18 packages to the lock file (the `actix-*` crates, `http` 0.2, `bytestring`, `derive_more`, `regex-lite`, `language-tags`, `local-waker` and a few small ones) and none to a build without the feature. actix-web 4.24 needs Rust 1.89; the MSRV-aware resolver locks 4.17 (Rust 1.88) for the `msrv` job, and users on a newer Rust get the newest 4.x. Its HTTP/2, TLS, compression and macros stay off: the app that runs the server turns on what it uses. || `wiremock` (testkit, dev) | Mock HTTP server for tests. |
 | `percent-encoding` (testkit) | Decode the statement account as one path segment, including escaped slashes. Already in the tree through url. |
 | `proptest` (dev) | Property tests for money, parsing and signatures. |
 | `criterion` 0.8 (`monobank-personal`, dev, no default features) | The decoding benchmark of a 500-row statement page, a row and a webhook event (`cargo bench -p monobank-personal`). A dev-dependency only, so no user's build sees it; without its default features there are no plots and no rayon. Not run in CI: a shared runner's numbers say nothing. |
@@ -188,6 +187,7 @@ its breaking release would be ours too. So the public API names only crates that
 | `jiff` 1 | `Timestamp`, `civil::Date` | 1.x; time in the API. |
 | `futures-core` 0.3 | `Stream` of the paginators | 0.x, but the ecosystem's stream trait, unchanged since 2019; there is no 1.x to use instead. |
 | `axum` 0.8 | `Router`, `IntoResponse`, only with the `axum` feature | Opt-in; the feature is what the user asks for. |
+| `actix-web` 4 | `Resource`, `Route`, `ResponseError`, only with the `actix-web` feature | Opt-in, as `axum`; 4.x since 2022. actix-web 4 is built on `http` 0.2, so `ResponseError::status_code` in the impl for `WebhookError` returns an `http` 0.2 `StatusCode`. rustdoc names that crate `http` like the 1.x one, so `scripts/public-deps.py`, which checks crate names, cannot tell them apart: the `http` 0.2 type is public only through actix-web's trait, with the feature on. |
 | `k256` 0.14 (`k256-0_14`) | `From` both ways between `PublicKey` and `k256::PublicKey`, only with the `k256-0_14` feature | Opt-in, versioned like `reqwest-0_13` (below). |
 | `laravel-rust` 0.5 (`laravel`) | `monobank-laravel` only: `ServiceProvider`, `Inject`, `Router`, `Config` | It is a package for laravel-rust, and its own version line follows laravel-rust's minor, so a laravel-rust break is a new minor of `monobank-laravel`, not of the SDK. It names no reqwest type. |
 
@@ -623,7 +623,18 @@ deduper (maintainer, 2026-12-16). With the `axum` feature,
 `tokio::spawn` task, so a bank that hangs up does not stop the handler halfway, and
 runs the handler (the call that makes its future, and the future) in a spawned task of
 its own, so a panic comes back as a `JoinError`, a handler error, and the claim is
-released by its token like any failure.
+released by its token like any failure. Both tasks are core's hidden `run_detached`, which
+the routers of every API crate share. With the `actix-web` feature (#18; maintainer,
+2026-12-24), `receiver.into_actix_resource(path, handler)` gives an `actix_web::Resource`
+with the same answers: the same methods (GET and HEAD 200 where the router has GET, other
+methods 405), the same body limit (refused by `Content-Length` before the body is read,
+where axum's `DefaultBodyLimit` waits for the body; whatever the app's `PayloadConfig`,
+since the resource reads the `Payload` itself), the same statuses and texts
+(`ResponseError` for `WebhookError` shares axum's text table), the same reports to
+`on_rejected`, and `run_detached` for each POST. The tests of each axum router run
+unchanged against the actix-web resource on a real server (business: in process, as its
+axum tests). Each receiver keeps a private `deliver` the two share, so only the reading of
+the request differs between them.
 
 Installment's receiver (`monobank_installment::webhook::Receiver`, #103; moved there from
 `monobank-laravel`'s `InstallmentReceiver`, which now re-exports it) has the same shape
@@ -674,7 +685,7 @@ is at least 32 characters of `A-Z a-z 0-9 - _`, in the path, not the query.
 
 The SDK is a library, not a framework: it must drop into axum, [Laravel for
 Rust](https://laravel.com/rust/docs) (`laravel-rust`, built on axum 0.8, http 1 and
-tokio 1, the same stack as ours), actix or a plain tokio program without glue code.
+tokio 1, the same stack as ours), actix-web or a plain tokio program without glue code.
 Rules that make this so:
 
 - Clients and receivers are `Clone + Send + Sync + 'static`, hold no global state, and
@@ -686,8 +697,9 @@ Rules that make this so:
   Rust: `request.headers()` and `request.content().or_abort(400)?`, the body as sent:
   `content()` is an `Option`, `None` for a multipart body). No receiver needs a framework
   type.
-- With the `axum` feature, `WebhookError` implements `axum::response::IntoResponse`, so
-  an axum handler returns it as is; the ready axum `Router` is an extra for plain axum
+- With the `axum` feature, `WebhookError` implements `axum::response::IntoResponse`, and
+  with the `actix-web` feature `actix_web::ResponseError`, so a handler of either returns
+  it as is; the ready axum `Router` (and actix-web `Resource`) is an extra for plain axum
   apps. Laravel for Rust does not take it: its `IntoResponse` is its own trait
   (`laravel::http::IntoResponse`) over a fixed list of types, so `Result<_,
   WebhookError>` is not a valid handler return type there. A Laravel handler returns
@@ -1179,7 +1191,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `state_file`, `trusted_proxies` as IPs or CIDR text, `max_keys`, 256 by default);
   `Relay::serve(method, path_and_query, &headers, &body, client_addr) ->
   http::Response<Bytes>`, framework-free, and with `axum` `Receiver::relay_api_router`
-  (reads 64 KiB + 1 of the body and the peer from `ConnectInfo`); in code
+  (reads 64 KiB + 1 of the body and the peer from `ConnectInfo`), with `actix-web`
+  `Receiver::relay_api_actix_service`, a `Route` for `App::default_service` (the same
+  read; the peer from the connection, which actix-web always has); in code
   `Relay::issue_key`, `keys`, `update_key`, `revoke_key`, with their own `KeyError`
   (like `FilterError`, a value the caller acts on: `code()` is the protocol's
   `errCode`; kept apart from core's `Error` by the maintainer, 2026-12-23). Routes `/relay/v1/info`, `whoami`, `keys`, `keys/<id>`, in the order of
@@ -1365,7 +1379,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   the company's own accounts are each delivered; an unparsed body's key is
   `body|<X-Bank-Event-Type>|<hex SHA-256>`, so the two legs of a transfer with
   byte-identical unreadable bodies both get through. Both keys are Go's. The optional
-  axum router serves POST at the hook URL.
+  axum router and actix-web resource serve POST at the hook URL (a body that breaks off
+  is 408 in both).
   Verified against the 1.0.2 spec and HMAC vector only, pending a live check.
 - **acquiring**: invoices, holds, QR, wallet/tokens, subscriptions, monopay keys and the
   signature of the button's orders (`MonopaySigningKey::sign_order`: ECDSA P-256 over
@@ -1647,7 +1662,8 @@ crate docs name modules in code font, not as links: a link to a module that is n
 compiled in fails `cargo doc`. The `facade-features` CI job (`scripts/facade-features.py`)
 runs `cargo test --doc` and `cargo doc` with the defaults, with no features, with each
 feature alone, with the defaults plus each feature, and with all features (the one set that
-compiles the examples needing two optional features, such as `acquiring` and `axum`); it
+compiles the examples needing two optional features, such as `acquiring` and `axum`, or
+`webhooks_actix`); it
 reads the features from the manifest, so a new one is covered.
 
 `monobank-laravel` has the same rule (#191): its events, routes, receivers and

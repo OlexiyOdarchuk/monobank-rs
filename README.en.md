@@ -30,7 +30,7 @@ a C compiler for `aws-lc-sys`.
 | Open Banking (PSD2, mTLS) | `monobank-openbanking` | `openbanking` |
 
 Beyond the endpoints: webhook signature verification with key rotation and
-deduplication (framework-agnostic, ready `axum` handlers behind a feature), retries that
+deduplication (framework-agnostic, ready `axum` and `actix-web` handlers behind features), retries that
 never repeat a non-idempotent payment, rate limiting, statement streams over long
 periods, typed `Money`, ISO 4217 currencies and MCC categories.
 

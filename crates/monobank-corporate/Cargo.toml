@@ -22,6 +22,9 @@ k256-0_14 = ["monobank-personal/k256-0_14"]
 # `webhook::Receiver::into_router` (from monobank-personal) and
 # `impl IntoResponse for WebhookError`.
 axum = ["monobank-core/axum", "monobank-personal/axum"]
+# `Receiver::into_actix_resource` (personal's receiver) and `impl ResponseError for
+# WebhookError`.
+actix-web = ["monobank-core/actix-web", "monobank-personal/actix-web"]
 
 [dependencies]
 monobank-core = { workspace = true, features = ["tokio"] }

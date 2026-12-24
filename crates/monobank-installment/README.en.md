@@ -5,7 +5,7 @@
 monobank Покупка частинами (installments) for stores: orders and their states, returns,
 QR carts at a cash desk, client checks, guarantee letters (PDF and signed data), the
 daily report, and signed callbacks: the `webhook::Receiver` checks the signature and
-filters redeliveries (with an axum router behind the `axum` feature). Requests are
+filters redeliveries (with an axum router behind the `axum` feature and an actix-web resource behind `actix-web`). Requests are
 signed with HMAC-SHA256 over the exact bytes sent; amounts are exact kopecks, never
 floats.
 

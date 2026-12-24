@@ -23,6 +23,8 @@ k256-0_14 = []
 # `Receiver::into_router`, `Receiver::relay_api_router` (axum's `tokio` feature, for the
 # client address in `ConnectInfo`) and `impl IntoResponse for WebhookError`.
 axum = ["dep:axum", "axum/tokio", "monobank-core/axum", "tokio/rt"]
+# `Receiver::into_actix_resource`, `Receiver::relay_api_actix_service`.
+actix-web = ["dep:actix-web", "monobank-core/actix-web", "tokio/rt"]
 
 [dependencies]
 monobank-core = { workspace = true, features = ["tokio"] }
@@ -45,6 +47,7 @@ http = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
 axum = { workspace = true, optional = true }
+actix-web = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The report vocabulary check of the models (`src/report_names_tests.rs`).

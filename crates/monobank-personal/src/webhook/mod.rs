@@ -156,6 +156,16 @@
 //! # }
 //! ```
 //!
+//! # actix-web
+//!
+//! The ready resource (feature `actix-web`): `Receiver::into_actix_resource(path,
+//! handler)` gives an `actix_web::Resource` at `path` (such as
+//! `/webhooks/monobank/personal/<secret>`) with the answers, limits and `on_rejected` reports of
+//! the axum router. actix-web builds the app once per worker thread, so clone the
+//! receiver into the `HttpServer::new` factory; the method's docs have an example.
+//! The relay's HTTP API has its twin too: `Receiver::relay_api_actix_service`, a `Route`
+//! for `App::default_service`.
+//!
 //! # Laravel for Rust
 //!
 //! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.5.0)

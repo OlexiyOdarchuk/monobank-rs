@@ -34,6 +34,8 @@ reqwest-0_13 = ["monobank-core/reqwest-0_13", "monobank-personal?/reqwest-0_13",
 k256-0_14 = ["monobank-personal?/k256-0_14", "monobank-corporate?/k256-0_14"]
 # Ready webhook handlers for axum.
 axum = ["monobank-core/axum", "monobank-personal?/axum", "monobank-corporate?/axum", "monobank-acquiring?/axum", "monobank-installment?/axum", "monobank-business?/axum"]
+# Ready webhook resources for actix-web 4.
+actix-web = ["monobank-core/actix-web", "monobank-personal?/actix-web", "monobank-corporate?/actix-web", "monobank-acquiring?/actix-web", "monobank-installment?/actix-web", "monobank-business?/actix-web"]
 
 [dependencies]
 monobank-core = { workspace = true, features = ["tokio"] }
@@ -54,6 +56,8 @@ futures-util = { workspace = true }
 getrandom = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
 axum = { workspace = true, features = ["tokio", "http1"] }
+# The actix-web example serves the webhooks with it (with `actix-web`).
+actix-web = { workspace = true }
 
 # The examples are the code of the guides on the documentation site (site/): the site
 # reads its `// region:` blocks, and CI compiles them. A build without the feature an
@@ -118,6 +122,10 @@ name = "money"
 [[example]]
 name = "business_webhook"
 required-features = ["business", "axum"]
+
+[[example]]
+name = "webhooks_actix"
+required-features = ["personal", "acquiring", "installment", "business", "actix-web"]
 
 [[example]]
 name = "offline"

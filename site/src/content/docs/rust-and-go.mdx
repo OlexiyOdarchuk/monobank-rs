@@ -58,7 +58,7 @@ import passingDark from '~/assets/brand/passing-air-bare-dark.svg';
 | Як підключати API | Один крейт `monobank`, фіча на кожен API | Окремий пакет на кожен API |
 | Гроші | `Money`: копійки й валюта; арифметика повертає `Result` | `money.Money`: копійки й код валюти; `Add` повертає `error` |
 | Помилки | Один `enum Error`, який розбирають через `match` | Значення `error`, які перевіряють через `errors.Is` і `errors.As` |
-| Вебхуки | `Receiver` для будь-якого фреймворку, готовий роутер для axum | `http.Handler` для `net/http` і фреймворків поверх нього |
+| Вебхуки | `Receiver` для будь-якого фреймворку, готові обробники для axum і actix-web | `http.Handler` для `net/http` і фреймворків поверх нього |
 
 ## Як обрати
 

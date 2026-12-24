@@ -1239,6 +1239,174 @@ mod router {
     }
 }
 
+/// The tests of `router` above, on the actix-web resource, in process with actix-web's
+/// test service as those use tower's.
+#[cfg(feature = "actix-web")]
+mod actix_resource {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use actix_web::dev::Payload;
+    use actix_web::error::PayloadError;
+    use actix_web::test::{TestRequest, call_service, init_service};
+    use actix_web::web::Bytes;
+    use actix_web::{App, Resource};
+    use monobank_core::BoxFuture;
+
+    use super::*;
+
+    const PATH: &str = "/webhooks/monobank/business";
+
+    fn reporting(seen: &Arc<Mutex<Vec<(&'static str, u16)>>>) -> ReceiverBuilder {
+        let hook = Arc::clone(seen);
+        Receiver::builder(Secret::new(KEY), || Some(Secret::new(TOKEN))).on_rejected(
+            move |error: &WebhookError| {
+                hook.lock()
+                    .unwrap()
+                    .push((error.log_name(), error.status().as_u16()));
+            },
+        )
+    }
+
+    fn post(headers: &HeaderMap) -> TestRequest {
+        headers.iter().fold(TestRequest::post().uri(PATH), |request, (name, value)| {
+            request.append_header((name.as_str(), value.as_bytes()))
+        })
+    }
+
+    /// Sends `request` to an app with `resource`, with `payload` as its body if given,
+    /// and returns the status.
+    async fn status(resource: Resource, request: TestRequest, payload: Option<Payload>) -> u16 {
+        let app = init_service(App::new().service(resource)).await;
+        let mut request = request.to_request();
+        if let Some(payload) = payload {
+            request = request.replace_payload(payload).0;
+        }
+        call_service(&app, request).await.status().as_u16()
+    }
+
+    #[tokio::test]
+    async fn the_resource_releases_on_panic() {
+        let r = receiver();
+        let resource = r.clone().into_actix_resource(PATH, |_| async {
+            panic!("handler failed");
+            #[allow(unreachable_code)]
+            Ok::<_, String>(())
+        });
+        let h = signed(
+            BODY,
+            Timestamp::now().as_second(),
+            EVENT,
+            "payment.incoming",
+        );
+        let request = post(&h).set_payload(BODY);
+        assert_eq!(status(resource, request, None).await, 500);
+        assert!(
+            r.receive(&h, BODY.as_bytes())
+                .await
+                .unwrap()
+                .into_new()
+                .is_some(),
+            "the claim was released"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_resource_answers_408_and_413_and_reports_them() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let resource = || {
+            reporting(&seen)
+                .max_body_bytes(64)
+                .build()
+                .unwrap()
+                .into_actix_resource(PATH, |_| async { Ok::<_, String>(()) })
+        };
+        let h = signed(
+            BODY,
+            Timestamp::now().as_second(),
+            EVENT,
+            "payment.incoming",
+        );
+        let broken = futures_util::stream::iter([
+            Ok(Bytes::from_static(b"{\"version\":1,")),
+            Err(PayloadError::Incomplete(None)),
+        ]);
+        let broken: std::pin::Pin<Box<dyn futures_util::Stream<Item = _>>> = Box::pin(broken);
+        let broken = Some(Payload::Stream { payload: broken });
+        assert_eq!(status(resource(), post(&h), broken).await, 408);
+        let request = post(&h).set_payload(" ".repeat(65));
+        assert_eq!(status(resource(), request, None).await, 413);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![("IncompleteBody", 408), ("TooLarge", 413)]
+        );
+    }
+
+    #[tokio::test]
+    async fn only_post_is_answered() {
+        let app = init_service(
+            App::new().service(
+                receiver().into_actix_resource(PATH, |_| async { Ok::<_, String>(()) }),
+            ),
+        )
+        .await;
+        let get = call_service(&app, TestRequest::get().uri(PATH).to_request()).await;
+        assert_eq!(get.status().as_u16(), 405);
+    }
+
+    /// A deduper that panics when asked to claim: a panic in `handle` outside the
+    /// handler's own task.
+    struct PanickingDeduper;
+
+    impl Deduper for PanickingDeduper {
+        #[allow(clippy::panic, reason = "the panic is what this test deduper is for")]
+        fn claim<'a>(
+            &'a self,
+            _: &'a str,
+            _: Duration,
+        ) -> BoxFuture<'a, monobank_core::Result<Claim>> {
+            panic!("the store is broken")
+        }
+
+        fn confirm<'a>(&'a self, _: &'a str) -> BoxFuture<'a, monobank_core::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn release<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a ClaimToken,
+        ) -> BoxFuture<'a, monobank_core::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panic_outside_the_handler_answers_500_and_is_reported_once() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let handler_runs = Arc::clone(&runs);
+        let resource = reporting(&seen)
+            .deduper(PanickingDeduper)
+            .build()
+            .unwrap()
+            .into_actix_resource(PATH, move |_| {
+                handler_runs.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<_, String>(()) }
+            });
+        let h = signed(
+            BODY,
+            Timestamp::now().as_second(),
+            EVENT,
+            "payment.incoming",
+        );
+        let request = post(&h).set_payload(BODY);
+        assert_eq!(status(resource, request, None).await, 500);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(*seen.lock().unwrap(), vec![("Handler", 500)]);
+    }
+}
+
 // ---- The body: go-monobank-sdk's fixtures and the four differences ----------------
 //
 // The bodies and reasons below are those of go-monobank-sdk's
