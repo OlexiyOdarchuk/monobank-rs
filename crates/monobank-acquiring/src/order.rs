@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use monobank_core::{InvalidRequest, Result};
 use serde::Serialize;
 
 use crate::common::{Decimal, Email, SplitReceiverId};
@@ -36,10 +37,11 @@ pub struct MerchantPaymInfo {
     /// Your number of the order or receipt (`reference`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
-    /// The purpose of the payment (`destination`), shown to the buyer.
+    /// The purpose of the payment (`destination`), shown to the buyer; at most 280
+    /// characters.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub destination: Option<String>,
-    /// A note for yourself (`comment`).
+    /// A note for yourself (`comment`); at most 280 characters.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
     /// Where Checkbox sends the fiscal receipt (`customerEmails`), if it is connected.
@@ -54,8 +56,8 @@ pub struct MerchantPaymInfo {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub basket_order: Vec<BasketItem>,
     /// Your own data about the order (`metadata`), returned in the statement
-    /// ([`StatementItem::metadata`](crate::merchant::StatementItem::metadata)).
-    /// The spec `v2412` allows at most 10 entries; the SDK does not check it.
+    /// ([`StatementItem::metadata`](crate::merchant::StatementItem::metadata)); at most
+    /// 10 entries (the spec `v2412`; the request is refused before sending otherwise).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
 }
@@ -92,15 +94,15 @@ impl MerchantPaymInfo {
     }
 
     /// Sets the purpose of the payment (`destination`). The spec `v2412` allows 280
-    /// characters; the SDK does not check it.
+    /// characters; a longer one is refused before sending.
     #[must_use]
     pub fn destination(mut self, destination: impl Into<String>) -> Self {
         self.destination = Some(destination.into());
         self
     }
 
-    /// Sets a note for yourself (`comment`). The spec `v2412` allows 280 characters;
-    /// the SDK does not check it.
+    /// Sets a note for yourself (`comment`). The spec `v2412` allows 280 characters; a
+    /// longer one is refused before sending.
     #[must_use]
     pub fn comment(mut self, comment: impl Into<String>) -> Self {
         self.comment = Some(comment.into());
@@ -134,6 +136,34 @@ impl MerchantPaymInfo {
     pub fn metadata(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.metadata.insert(key.into(), value.into());
         self
+    }
+}
+
+/// The longest `destination` and `comment` (`maxLength: 280`, in characters).
+const MAX_TEXT_CHARS: usize = 280;
+/// The most `metadata` entries (the spec v2412 says `maxItems: 10` of the object).
+const MAX_METADATA: usize = 10;
+
+impl MerchantPaymInfo {
+    /// The rules of the spec v2412 that shape the order data: the length of
+    /// `destination` and `comment`, the number of `metadata` entries, and each
+    /// discount's value (see [`Discount::check`]).
+    pub(crate) fn check(&self) -> Result<()> {
+        let too_long =
+            |text: Option<&String>| text.is_some_and(|text| text.chars().count() > MAX_TEXT_CHARS);
+        if too_long(self.destination.as_ref()) {
+            return Err(InvalidRequest::new("destination is longer than 280 characters").into());
+        }
+        if too_long(self.comment.as_ref()) {
+            return Err(InvalidRequest::new("comment is longer than 280 characters").into());
+        }
+        if self.metadata.len() > MAX_METADATA {
+            return Err(InvalidRequest::new("metadata has more than 10 entries").into());
+        }
+        self.discounts
+            .iter()
+            .chain(self.basket_order.iter().flat_map(|line| &line.discounts))
+            .try_for_each(Discount::check)
     }
 }
 
@@ -320,8 +350,9 @@ monobank_core::string_enum! {
 monobank_core::string_enum! {
     /// How the value of a discount counts (`discounts[].mode`).
     pub enum DiscountMode {
-        /// Percent of `sum × qty`, with at most 2 decimals: the bank cuts off any
-        /// further digits and rounds the resulting sum to a whole kopiyka.
+        /// Percent of `sum × qty`, with at most 2 decimals (the spec says the bank cuts
+        /// off further digits; the SDK refuses them, so no discount changes silently).
+        /// The bank rounds the resulting sum to a whole kopiyka.
         Percent = "PERCENT",
         /// A sum in kopiyky, a whole number (`300` is 3 UAH).
         Value = "VALUE",
@@ -337,7 +368,10 @@ pub struct Discount {
     pub kind: DiscountType,
     /// Percent or value (`mode`).
     pub mode: DiscountMode,
-    /// The number (`value`).
+    /// The number (`value`): at least 0.01 with at most two decimals, and a whole
+    /// number of kopiykas for [`DiscountMode::Value`] (the spec `v2412`; the request is
+    /// refused before sending otherwise). For [`DiscountMode::Percent`] the bank rounds
+    /// the discount it works out to whole kopiykas.
     pub value: Decimal,
     /// Tax rates of the fiscal receipt (`tax`): optional with Checkbox, required with
     /// Вчасно.Каса; the bank checks this, the SDK does not. The spec `v2412` gives no
@@ -363,6 +397,28 @@ impl Discount {
     pub fn tax(mut self, rate: i64) -> Self {
         self.tax.push(rate);
         self
+    }
+}
+
+impl Discount {
+    /// `value`: `minimum: 0.01` and `multipleOf: 0.01`, and for `VALUE` a whole number
+    /// of kopiykas. The spec says the bank drops digits past the second for a percent;
+    /// refusing keeps the bank from changing a discount silently. A mode the SDK does
+    /// not know gets the first two rules only.
+    pub(crate) fn check(&self) -> Result<()> {
+        let thousandths = self.value.thousandths();
+        if thousandths < 10 || !thousandths.is_multiple_of(10) {
+            return Err(InvalidRequest::new(
+                "a discount's value must be at least 0.01, with at most two decimals",
+            )
+            .into());
+        }
+        if self.mode.as_str() == DiscountMode::Value.as_str() && !thousandths.is_multiple_of(1000) {
+            return Err(
+                InvalidRequest::new("a VALUE discount is a whole number of kopiykas").into(),
+            );
+        }
+        Ok(())
     }
 }
 

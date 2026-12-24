@@ -819,6 +819,10 @@ async fn create_invoice_sends_positive_amounts_and_unknown_types() {
         .await;
         let mut request = InvoiceRequest::new(uah(minor));
         if let Some(kind) = kind.clone() {
+            // A verification needs a saved card (the spec v2412), whatever the variant.
+            if kind.as_str() == "verification" {
+                request = request.save_card(SaveCardData::without_wallet());
+            }
             request = request.payment_type(kind);
         }
         client
@@ -827,6 +831,253 @@ async fn create_invoice_sends_positive_amounts_and_unknown_types() {
             .unwrap_or_else(|e| panic!("{kind:?} {minor}: {e:?}"));
         assert_eq!(body(&only_request(&server).await)["amount"], minor);
     }
+}
+
+fn discount(mode: DiscountMode, value: &str) -> Discount {
+    Discount::new(DiscountType::Discount, mode, value.parse().unwrap())
+}
+
+fn order_with(info: MerchantPaymInfo) -> InvoiceRequest {
+    InvoiceRequest::new(uah(4200)).merchant_paym_info(info)
+}
+
+fn metadata_of(entries: usize) -> MerchantPaymInfo {
+    (0..entries).fold(MerchantPaymInfo::new(), |info, i| {
+        info.metadata(format!("key{i}"), "value")
+    })
+}
+
+/// The request rules of the portal's spec v2412 that shape a request: refused before
+/// anything is sent.
+#[tokio::test]
+async fn create_invoice_refuses_the_request_rules_of_the_spec() {
+    let (server, client) = setup().await;
+    let verification = || InvoiceRequest::new(uah(0)).payment_type(PaymentType::Verification);
+    let mut not_saved = SaveCardData::new(WalletId::new("w"));
+    not_saved.save_card = false;
+    let line = || BasketItem::new("Табуретка", Decimal::from(1), 4200, "d21da1c4");
+    let cases = [
+        // `verification` needs `saveCardData.saveCard: true`.
+        ("verification without saveCardData", verification()),
+        (
+            "verification with saveCard false",
+            verification().save_card(not_saved),
+        ),
+        (
+            "an unknown type spelled verification, without saveCardData",
+            InvoiceRequest::new(uah(0)).payment_type(PaymentType::Unknown("verification".into())),
+        ),
+        // `destination` and `comment`: `maxLength: 280`.
+        (
+            "destination of 281 characters",
+            order_with(MerchantPaymInfo::new().destination("я".repeat(281))),
+        ),
+        (
+            "comment of 281 characters",
+            order_with(MerchantPaymInfo::new().comment("я".repeat(281))),
+        ),
+        // `metadata`: at most 10 entries.
+        ("metadata of 11 entries", order_with(metadata_of(11))),
+        // A discount's `value`: `minimum: 0.01`, `multipleOf: 0.01`; VALUE in whole
+        // kopiykas.
+        (
+            "a percent of 0",
+            order_with(MerchantPaymInfo::new().discount(discount(DiscountMode::Percent, "0"))),
+        ),
+        (
+            "a percent of 0.005",
+            order_with(MerchantPaymInfo::new().discount(discount(DiscountMode::Percent, "0.005"))),
+        ),
+        (
+            "a percent with three decimals",
+            order_with(MerchantPaymInfo::new().discount(discount(DiscountMode::Percent, "10.505"))),
+        ),
+        (
+            "a value that is not whole kopiykas",
+            order_with(MerchantPaymInfo::new().discount(discount(DiscountMode::Value, "300.5"))),
+        ),
+        (
+            "a value of 0",
+            order_with(MerchantPaymInfo::new().discount(discount(DiscountMode::Value, "0"))),
+        ),
+        (
+            "a mode the SDK does not know, with three decimals",
+            order_with(
+                MerchantPaymInfo::new().discount(discount(DiscountMode::from("FIXED"), "1.005")),
+            ),
+        ),
+        (
+            "a basket line's discount of 0",
+            order_with(
+                MerchantPaymInfo::new()
+                    .basket_item(line().discount(discount(DiscountMode::Percent, "0"))),
+            ),
+        ),
+    ];
+    for (what, request) in cases {
+        let err = client.create_invoice(&request).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidRequest(_)), "{what}: {err:?}");
+    }
+    assert!(nothing_sent(&server).await);
+}
+
+/// The edges of the same rules are sent.
+#[tokio::test]
+async fn create_invoice_sends_the_edges_of_the_spec_rules() {
+    let line = || BasketItem::new("Табуретка", Decimal::from(1), 4200, "d21da1c4");
+    let cases = [
+        order_with(
+            MerchantPaymInfo::new()
+                .destination("я".repeat(280))
+                .comment("я".repeat(280)),
+        ),
+        order_with(metadata_of(10)),
+        order_with(MerchantPaymInfo::new().discount(discount(DiscountMode::Percent, "0.01"))),
+        order_with(MerchantPaymInfo::new().discount(discount(DiscountMode::Percent, "10.5"))),
+        order_with(MerchantPaymInfo::new().discount(discount(DiscountMode::Value, "1"))),
+        order_with(MerchantPaymInfo::new().discount(discount(DiscountMode::Value, "300"))),
+        order_with(MerchantPaymInfo::new().discount(discount(DiscountMode::from("FIXED"), "0.5"))),
+        order_with(
+            MerchantPaymInfo::new()
+                .basket_item(line().discount(discount(DiscountMode::Percent, "99.99"))),
+        ),
+        InvoiceRequest::new(uah(0))
+            .payment_type(PaymentType::Verification)
+            .save_card(SaveCardData::without_wallet()),
+    ];
+    for request in cases {
+        let (server, client) = setup().await;
+        mount(
+            &server,
+            "POST",
+            "/api/merchant/invoice/create",
+            200,
+            r#"{"invoiceId":"i","pageUrl":"https://pay.mbnk.biz/i"}"#,
+        )
+        .await;
+        client
+            .create_invoice(&request)
+            .await
+            .unwrap_or_else(|e| panic!("{request:?}: {e:?}"));
+        only_request(&server).await;
+    }
+}
+
+/// payment-direct: `redirectUrl` is required with `initiationKind=client`, and the order
+/// data has the same rules as an invoice's.
+#[tokio::test]
+async fn payment_direct_refuses_the_request_rules_of_the_spec() {
+    let (server, client) = setup().await;
+    let direct =
+        || DirectPaymentRequest::new(uah(4200), CardData::new("4242424242424242", "0642", "123"));
+    let cases = [
+        (
+            "client without redirectUrl",
+            direct().initiation_kind(InitiationKind::Client),
+        ),
+        (
+            "client with a blank redirectUrl",
+            direct()
+                .initiation_kind(InitiationKind::Client)
+                .redirect_url(" "),
+        ),
+        (
+            "an unknown kind spelled client, without redirectUrl",
+            direct().initiation_kind(InitiationKind::Unknown("client".into())),
+        ),
+        (
+            "destination of 281 characters",
+            direct().merchant_paym_info(MerchantPaymInfo::new().destination("я".repeat(281))),
+        ),
+        (
+            "metadata of 11 entries",
+            direct().merchant_paym_info(metadata_of(11)),
+        ),
+        (
+            "a discount of 0.001",
+            direct().merchant_paym_info(
+                MerchantPaymInfo::new().discount(discount(DiscountMode::Percent, "0.001")),
+            ),
+        ),
+    ];
+    for (what, request) in cases {
+        let err = client.payment_direct(&request).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidRequest(_)), "{what}: {err:?}");
+    }
+    assert!(nothing_sent(&server).await);
+
+    // `merchant`, or no kind, needs no redirectUrl.
+    for request in [direct().initiation_kind(InitiationKind::Merchant), direct()] {
+        let (server, client) = setup().await;
+        mount(
+            &server,
+            "POST",
+            "/api/merchant/invoice/payment-direct",
+            200,
+            PAYMENT,
+        )
+        .await;
+        client
+            .payment_direct(&request)
+            .await
+            .unwrap_or_else(|e| panic!("{request:?}: {e:?}"));
+        only_request(&server).await;
+    }
+}
+
+/// wallet payment: the order data has the same rules as an invoice's. `redirectUrl` is
+/// not required with `initiationKind=client` here: the spec says so of payment-direct
+/// only.
+#[tokio::test]
+async fn wallet_payment_refuses_the_order_rules_of_the_spec() {
+    let (server, client) = setup().await;
+    let wallet = |kind| {
+        WalletPaymentRequest::new(
+            WalletPaymentSource::Card(CardToken::new("67XZtXdR4NpKU3")),
+            uah(4200),
+            kind,
+        )
+    };
+    let cases = [
+        (
+            "comment of 281 characters",
+            wallet(InitiationKind::Merchant)
+                .merchant_paym_info(MerchantPaymInfo::new().comment("я".repeat(281))),
+        ),
+        (
+            "metadata of 11 entries",
+            wallet(InitiationKind::Merchant).merchant_paym_info(metadata_of(11)),
+        ),
+        (
+            "a VALUE discount of 300.5",
+            wallet(InitiationKind::Merchant).merchant_paym_info(
+                MerchantPaymInfo::new().discount(discount(DiscountMode::Value, "300.5")),
+            ),
+        ),
+    ];
+    for (what, request) in cases {
+        let err = client.wallet_payment(&request).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidRequest(_)), "{what}: {err:?}");
+    }
+    assert!(nothing_sent(&server).await);
+
+    let (server, client) = setup().await;
+    mount(
+        &server,
+        "POST",
+        "/api/merchant/wallet/payment",
+        200,
+        PAYMENT,
+    )
+    .await;
+    client
+        .wallet_payment(
+            &wallet(InitiationKind::Client)
+                .merchant_paym_info(metadata_of(10).destination("я".repeat(280))),
+        )
+        .await
+        .unwrap();
+    only_request(&server).await;
 }
 
 #[tokio::test]

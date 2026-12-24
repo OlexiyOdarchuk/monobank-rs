@@ -249,12 +249,17 @@ impl InvoiceRequest {
     /// Debit (the default), hold or card verification (`paymentType`). The amount must
     /// fit it: above 0 for debit and hold, 0 for verification; see
     /// [`Client::create_invoice`].
+    ///
+    /// [`PaymentType::Verification`] needs [`save_card`](Self::save_card) with
+    /// `saveCard: true`; the SDK refuses it otherwise. The spec v2412 also says a hold
+    /// works only in UAH (`ccy` 980); that one is left to the bank, which may extend it.
     pub fn payment_type(mut self, payment_type: PaymentType) -> Self {
         self.payment_type = Some(payment_type);
         self
     }
 
-    /// Puts the amount on an existing QR cash desk (`qrId`).
+    /// Puts the amount on an existing QR cash desk (`qrId`). The portal says QR cash
+    /// desks take `debit` only; the SDK leaves that to the bank, which may extend it.
     pub fn qr_id(mut self, qr: QrId) -> Self {
         self.qr_id = Some(qr);
         self
@@ -300,8 +305,9 @@ impl InvoiceRequest {
     }
 
     /// Asks for [`CreatedInvoice::app_url`] too (`withAppUrl`): a link that opens the
-    /// payment in the monobank app, for your own "pay with mono" button. Not for QR
-    /// payments or card verification.
+    /// payment in the monobank app, for your own "pay with mono" button. The spec v2412
+    /// says it is not supported for QR payments ([`qr_id`](Self::qr_id)) or card
+    /// verification; the SDK leaves that to the bank, which may extend it.
     pub fn with_app_url(mut self) -> Self {
         self.with_app_url = true;
         self
@@ -902,7 +908,7 @@ impl DirectPaymentRequest {
     }
 
     /// Where the buyer goes after 3-D Secure (`redirectUrl`); required with
-    /// [`InitiationKind::Client`].
+    /// [`InitiationKind::Client`] (the SDK refuses the payment without it).
     pub fn redirect_url(mut self, url: impl Into<String>) -> Self {
         self.redirect_url = Some(url.into());
         self
@@ -1493,6 +1499,21 @@ fn check_invoice_amount(payment_type: Option<&PaymentType>, amount: i64) -> Resu
     }
 }
 
+/// `verification` needs `saveCardData.saveCard: true` (the spec v2412). Compared by
+/// value, as [`check_invoice_amount`] does.
+fn check_verification_saves_the_card(
+    payment_type: Option<&PaymentType>,
+    save_card: Option<&SaveCardData>,
+) -> Result<()> {
+    let verification =
+        payment_type.is_some_and(|kind| kind.as_str() == PaymentType::Verification.as_str());
+    if verification && !save_card.is_some_and(|data| data.save_card) {
+        Err(InvalidRequest::new("a verification invoice needs saveCardData.saveCard: true").into())
+    } else {
+        Ok(())
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct FiscalChecks {
     #[serde(default, deserialize_with = "null_as_default")]
@@ -1536,9 +1557,13 @@ impl Client {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount does not
     ///   fit the payment type (0 or less for `debit`, also when no type is set, and
     ///   `hold`; anything but 0 for `verification`; less than 0 for a type the SDK does
-    ///   not know); the token cannot be sent; or the client is in test mode and the
-    ///   basket has a split receiver; nothing was sent. The amount checks match
-    ///   go-monobank-sdk: the bank refuses such amounts.
+    ///   not know); a verification without `saveCardData.saveCard: true`; order data
+    ///   against the spec v2412 (a `destination` or `comment` over 280 characters, more
+    ///   than 10 `metadata` entries, a discount `value` under 0.01 or with more than two
+    ///   decimals, or a `VALUE` discount that is not whole kopiykas); the token cannot be
+    ///   sent; or the client is in test mode and the basket has a split receiver; nothing
+    ///   was sent. The amount checks match go-monobank-sdk: the bank refuses such
+    ///   amounts.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the invoice may
     ///   exist.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -1564,6 +1589,13 @@ impl Client {
     #[doc(alias = "create")]
     pub async fn create_invoice(&self, request: &InvoiceRequest) -> Result<CreatedInvoice> {
         check_invoice_amount(request.payment_type.as_ref(), request.amount)?;
+        check_verification_saves_the_card(
+            request.payment_type.as_ref(),
+            request.save_card_data.as_ref(),
+        )?;
+        if let Some(info) = &request.merchant_paym_info {
+            info.check()?;
+        }
         self.guard_split_lines("create_invoice", request.merchant_paym_info.as_ref())?;
         let api = self.with_cms(ApiRequest::post(CREATE).json(request)?);
         self.send(api).await
@@ -1712,8 +1744,10 @@ impl Client {
     ///   `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount is 0 or
     ///   less, the payment type is `verification` (the bank takes `debit` and `hold`
-    ///   here), the token cannot be sent, or the client is in test mode and the basket
-    ///   has a split receiver; nothing was sent.
+    ///   here), [`InitiationKind::Client`] without a redirect URL, order data against
+    ///   the spec v2412 (as for [`create_invoice`](Self::create_invoice)), the token
+    ///   cannot be sent, or the client is in test mode and the basket has a split
+    ///   receiver; nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the card may have
     ///   been charged.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -1726,6 +1760,24 @@ impl Client {
         // Before the amount: a verification has none, and the type is what is wrong.
         require_no_verification(request.payment_type.as_ref())?;
         require_positive(request.amount.minor(), "the amount must be positive")?;
+        if let Some(info) = &request.merchant_paym_info {
+            info.check()?;
+        }
+        // Compared by value, so `Unknown("client")` is checked as `client`.
+        let by_client = request
+            .initiation_kind
+            .as_ref()
+            .is_some_and(|kind| kind.as_str() == InitiationKind::Client.as_str());
+        if by_client
+            && request
+                .redirect_url
+                .as_deref()
+                .is_none_or(|url| url.trim().is_empty())
+        {
+            return Err(
+                InvalidRequest::new("redirectUrl is required with initiationKind client").into(),
+            );
+        }
         let body = DirectPaymentBody {
             amount: request.amount.minor(),
             ccy: request.amount.currency(),
