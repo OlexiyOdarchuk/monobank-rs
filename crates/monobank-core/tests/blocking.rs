@@ -1008,3 +1008,121 @@ async fn a_retry_after_date_in_an_expected_answer_is_read() {
         );
     }
 }
+
+/// The application's part of the `User-Agent` (#361), from both clients: before the
+/// SDK's own, the default unchanged, and a broken value refused by `build` with nothing
+/// sent and without quoting it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_application_names_itself_in_the_user_agent() {
+    let sent_by = |head: &str| -> Vec<String> {
+        head.lines()
+            .filter(|line| line.starts_with("user-agent"))
+            .map(str::to_owned)
+            .collect()
+    };
+    for app in [None, Some("myshop/2.1")] {
+        let expected = match app {
+            None => format!("user-agent: {USER_AGENT}"),
+            Some(app) => format!("user-agent: {app} {USER_AGENT}"),
+        };
+        for front in ["async", "blocking"] {
+            let raw = raw_server("http", vec![ok_answer()]);
+            let call = || Call::<serde_json::Value>::json(ApiRequest::get("/bank/currency"));
+            if front == "async" {
+                let mut builder = Transport::builder("https://api.monobank.ua").base_url(&raw.url);
+                if let Some(app) = app {
+                    builder = builder.user_agent(app);
+                }
+                builder
+                    .build()
+                    .unwrap()
+                    .execute_call(call(), &NoAuth)
+                    .await
+                    .unwrap();
+            } else {
+                let mut builder =
+                    blocking::Transport::builder("https://api.monobank.ua").base_url(&raw.url);
+                if let Some(app) = app {
+                    builder = builder.user_agent(app);
+                }
+                let client = builder.build().unwrap();
+                off_runtime(move || client.execute_call(call(), &NoAuth))
+                    .await
+                    .unwrap();
+            }
+            let head = raw.heads.lock().unwrap()[0].clone();
+            assert_eq!(
+                sent_by(&head),
+                [expected.as_str()],
+                "{app:?} from the {front} client"
+            );
+        }
+    }
+
+    for app in [
+        "",
+        "  ",
+        "shop\r\nx-leak: secret-value",
+        "shop\u{7f}secret-value",
+        "shop\u{85}secret-value",
+        "shop\u{2028}secret-value",
+        "магазин secret-value",
+        "shop\tsecret-value",
+    ] {
+        let raw = raw_server("http", vec![ok_answer()]);
+        let errors = [
+            Transport::builder("https://api.monobank.ua")
+                .base_url(&raw.url)
+                .user_agent(app)
+                .build()
+                .unwrap_err(),
+            blocking::Transport::builder("https://api.monobank.ua")
+                .base_url(&raw.url)
+                .user_agent(app)
+                .build()
+                .unwrap_err(),
+        ];
+        for error in errors {
+            assert!(
+                matches!(error, Error::InvalidRequest(_)),
+                "{app:?}: {error:?}"
+            );
+            assert!(
+                !format!("{error} {error:?}").contains("secret-value"),
+                "{error:?}"
+            );
+        }
+        assert_eq!(raw.connections(), 0, "{app:?}: something was sent");
+    }
+
+    // A `User-Agent` a single request sets wins over the builder's.
+    for front in ["async", "blocking"] {
+        let raw = raw_server("http", vec![ok_answer()]);
+        let call = || {
+            Call::<serde_json::Value>::json(
+                ApiRequest::get("/bank/currency").header("user-agent", "own-agent/1"),
+            )
+        };
+        if front == "async" {
+            Transport::builder("https://api.monobank.ua")
+                .base_url(&raw.url)
+                .user_agent("myshop/2.1")
+                .build()
+                .unwrap()
+                .execute_call(call(), &NoAuth)
+                .await
+                .unwrap();
+        } else {
+            let client = blocking::Transport::builder("https://api.monobank.ua")
+                .base_url(&raw.url)
+                .user_agent("myshop/2.1")
+                .build()
+                .unwrap();
+            off_runtime(move || client.execute_call(call(), &NoAuth))
+                .await
+                .unwrap();
+        }
+        let head = raw.heads.lock().unwrap()[0].clone();
+        assert_eq!(sent_by(&head), ["user-agent: own-agent/1"], "{front}");
+    }
+}

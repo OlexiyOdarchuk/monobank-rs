@@ -17,14 +17,14 @@ use crate::error::{Error, Result};
 use crate::front::{
     CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, announced_too_large, answer,
     check_proxy_url, checked_base_url, judge, request_headers, request_span, request_url,
-    transport_failure, url_origin,
+    transport_failure, url_origin, user_agent_value,
 };
 use crate::limit::{BlockingRateLimiter, RateLimitContext};
 use crate::request::ApiRequest;
 use crate::retry::{Attempt, RetryPolicy, run_blocking};
 use crate::secret::Secret;
 use crate::transport_error::TransportError;
-use crate::wire::{Headers, Method, StatusCode};
+use crate::wire::{HeaderValue, Headers, Method, StatusCode};
 
 /// Sends requests for an API crate's blocking client: base URL, retries, rate limit,
 /// errors, tracing, as the async [`Transport`](crate::Transport) does, on the calling
@@ -45,6 +45,8 @@ struct Inner {
     base_url: std::result::Result<Url, Deferred>,
     retry: RetryPolicy,
     limiter: Option<Arc<dyn BlockingRateLimiter>>,
+    /// `monobank-rs/<version>`, after the application's part if it set one.
+    user_agent: HeaderValue,
 }
 
 impl fmt::Debug for Transport {
@@ -62,7 +64,11 @@ impl Transport {
     /// fails: a problem shows up on the first call.
     #[must_use]
     pub fn new(default_base_url: &'static str) -> Self {
-        TransportBuilder::new(default_base_url).into_transport(None, &[])
+        TransportBuilder::new(default_base_url).into_transport(
+            None,
+            &[],
+            HeaderValue::from_static(crate::front::USER_AGENT),
+        )
     }
 
     /// A builder whose base URL is `default_base_url` unless the user sets another.
@@ -122,7 +128,7 @@ impl Transport {
         let path = request.path()?;
         let query_string = request.query_string();
         let method = *request.method();
-        let headers = request_headers(request)?;
+        let headers = request_headers(request, &inner.user_agent)?;
         let replay_safe = request.is_replay_safe();
         if let Some(limiter) = &inner.limiter {
             limiter.acquire_blocking(RateLimitContext::new(
@@ -259,6 +265,8 @@ pub struct TransportBuilder {
     roots: Vec<Vec<u8>>,
     retry: RetryPolicy,
     limiter: Option<Arc<dyn BlockingRateLimiter>>,
+    /// The application's part of the `User-Agent`; checked by `build`.
+    user_agent: Option<String>,
 }
 
 impl fmt::Debug for TransportBuilder {
@@ -276,6 +284,9 @@ impl fmt::Debug for TransportBuilder {
             .field("root_certificates", &self.roots.len())
             .field("retry", &self.retry)
             .field("rate_limiter", &self.limiter.is_some())
+            // Whether an application name is set; not the name (and not "user": the
+            // origin test looks for a leaked URL user name by that word).
+            .field("app_name", &self.user_agent.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -295,7 +306,15 @@ impl TransportBuilder {
             roots: Vec::new(),
             retry: RetryPolicy::default(),
             limiter: None,
+            user_agent: None,
         }
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
+    /// [`build`](Self::build).
+    pub fn user_agent(mut self, app: impl Into<String>) -> Self {
+        self.user_agent = Some(app.into());
+        self
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
@@ -362,19 +381,25 @@ impl TransportBuilder {
     ///   parse, or no TLS feature is on to use it; if the proxy URL is not an `http` or
     ///   `https` URL (the message does not quote it: it may hold a password).
     pub fn build(mut self) -> Result<Transport> {
+        let user_agent = user_agent_value(self.user_agent.as_deref())?;
         let proxy = self.proxy.take().map(|url| parse_proxy(&url)).transpose()?;
         let mut roots = Vec::new();
         for pem in std::mem::take(&mut self.roots) {
             roots.extend(crate::tls::ureq_roots(&pem)?);
         }
-        let transport = self.into_transport(proxy, &roots);
+        let transport = self.into_transport(proxy, &roots, user_agent);
         if let Err(deferred) = &transport.inner.base_url {
             return Err(deferred.to_error());
         }
         Ok(transport)
     }
 
-    fn into_transport(self, proxy: Option<ureq::Proxy>, roots: &[Root]) -> Transport {
+    fn into_transport(
+        self,
+        proxy: Option<ureq::Proxy>,
+        roots: &[Root],
+        user_agent: HeaderValue,
+    ) -> Transport {
         let base_url = checked_base_url(
             self.base_url.as_deref(),
             self.default_base_url,
@@ -419,6 +444,7 @@ impl TransportBuilder {
                 base_url,
                 retry: self.retry,
                 limiter: self.limiter,
+                user_agent,
             }),
         }
     }

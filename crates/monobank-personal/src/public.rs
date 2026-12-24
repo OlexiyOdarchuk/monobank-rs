@@ -63,6 +63,8 @@ impl PublicClient {
     ///
     /// # fn run() -> monobank_personal::Result<()> {
     /// let client = PublicClient::builder()
+    ///     // Your application, before `monobank-rs/<version>` in the User-Agent.
+    ///     .user_agent("myshop/2.1")
     ///     .rate_limiter(IntervalLimiter::new(Duration::from_secs(60)))
     ///     .build()?;
     /// # let _ = client;

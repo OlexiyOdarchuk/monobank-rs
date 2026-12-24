@@ -80,6 +80,8 @@ impl Client {
     ///
     /// # fn run() -> monobank_personal::Result<()> {
     /// let client = Client::builder("token")
+    ///     // Your application, before `monobank-rs/<version>` in the User-Agent.
+    ///     .user_agent("myshop/2.1")
     ///     // With `per_key`, one statement call per minute for each account; the
     ///     // calls without a key (client info, webhook) share one more minute. Each
     ///     // payment route (create, status, cancel) is a key too, so it also gets one

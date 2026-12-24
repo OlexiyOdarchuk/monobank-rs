@@ -17,6 +17,34 @@ use crate::wire::{HeaderValue, Headers, StatusCode};
 /// The `User-Agent` of every request.
 pub const USER_AGENT: &str = concat!("monobank-rs/", env!("CARGO_PKG_VERSION"));
 
+/// The `User-Agent` of a client: [`USER_AGENT`], with the application's own part
+/// before it when one is set (`myshop/2.1 monobank-rs/<version>`, #361).
+///
+/// Spaces and tabs around the part are dropped. What is left must not be empty and may
+/// hold only visible ASCII and spaces (0x20 to 0x7E): no tab, line break or other
+/// control character, no C1 control, no U+2028 or U+2029, no other non-ASCII. That is
+/// stricter than a header value has to be, but a product name never needs more, and a
+/// proxy or log line can then not be confused by it. The error names the header, never
+/// the value.
+pub(crate) fn user_agent_value(app: Option<&str>) -> Result<HeaderValue> {
+    let Some(app) = app else {
+        return Ok(HeaderValue::from_static(USER_AGENT));
+    };
+    let app = app.trim_matches([' ', '\t']);
+    if app.is_empty() {
+        return Err(Error::invalid(
+            "the application part of the user-agent header is empty",
+        ));
+    }
+    if !app.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+        return Err(Error::invalid(
+            "the application part of the user-agent header may hold only visible ASCII \
+             and spaces",
+        ));
+    }
+    Ok(HeaderValue::from(format!("{app} {USER_AGENT}")))
+}
+
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -73,12 +101,13 @@ pub(crate) fn request_url(base: &Url, request: &ApiRequest) -> Result<Url> {
     Ok(join_url(base, &path, request.query_string().as_deref()))
 }
 
-/// The headers of `request` plus what every request carries (`Accept`, `User-Agent`),
-/// checked: a header a header cannot carry fails the call before the limiter is asked.
-pub(crate) fn request_headers(request: &ApiRequest) -> Result<Headers> {
+/// The headers of `request` plus what every request carries (`Accept`, the client's
+/// `User-Agent`), checked: a header a header cannot carry fails the call before the
+/// limiter is asked. A `User-Agent` the request sets itself wins.
+pub(crate) fn request_headers(request: &ApiRequest, user_agent: &HeaderValue) -> Result<Headers> {
     let mut headers = request.headers().into_owned();
     headers.entry_or_insert("accept", HeaderValue::from_static("application/json"));
-    headers.entry_or_insert("user-agent", HeaderValue::from_static(USER_AGENT));
+    headers.entry_or_insert("user-agent", user_agent.clone());
     headers.check()?;
     Ok(headers)
 }
@@ -268,8 +297,8 @@ pub(crate) fn answer<'a>(status: StatusCode, headers: &'a Headers, body: &'a [u8
 /// Adds the transport settings to the `Client` builder of an API crate.
 ///
 /// Write it inside `impl ClientBuilder { ... }`, naming the builder's
-/// [`TransportBuilder`] field. It adds `base_url`, `allow_insecure_base_url`, `retry`,
-/// `rate_limiter`, `timeout`, `connect_timeout`, `proxy` and `root_certificate`, and
+/// [`TransportBuilder`] field. It adds `user_agent`, `base_url`, `allow_insecure_base_url`,
+/// `retry`, `rate_limiter`, `timeout`, `connect_timeout`, `proxy` and `root_certificate`, and
 /// with the `reqwest-0_13` feature `configure_reqwest_0_13`, documented for users of
 /// that crate. None of them names a type of the HTTP library.
 ///
@@ -355,6 +384,23 @@ macro_rules! transport_builder_methods {
 #[macro_export]
 macro_rules! __transport_builder_methods {
     ($field:ident, $limiter:path, $roots:literal) => {
+        /// Names your application in the `User-Agent` of every request:
+        /// `myshop/2.1` makes it `myshop/2.1 monobank-rs/<version>` (by default it is
+        /// `monobank-rs/<version>` alone). Give a name and a version, as RFC 9110 writes
+        /// a product; it is sent to the bank with every request, so it must not hold a
+        /// secret or personal data. A comment in parentheses may follow
+        /// (`myshop/2.1 (+https://shop.example)`); keep the parentheses paired, as the
+        /// SDK does not check them. Spaces and tabs around the value are dropped.
+        ///
+        /// `build` refuses, with `Error::InvalidRequest` and without quoting it, an
+        /// empty value or one with anything but visible ASCII and spaces (0x20 to
+        /// 0x7E): a tab inside, a line break or other control character, or any
+        /// non-ASCII character. A `User-Agent` a single request sets still wins.
+        pub fn user_agent(mut self, app: impl ::std::convert::Into<::std::string::String>) -> Self {
+            self.$field = self.$field.user_agent(app);
+            self
+        }
+
         /// Sends requests to another address: a test server, a proxy, a mock.
         ///
         /// A path in the URL is kept as a prefix of every request path. `build` checks
@@ -480,6 +526,71 @@ mod tests {
     // `ResponseTooLarge` and not repeated; 429/500/502/503/504 of a request that may be
     // repeated are temporary (with the bank's `Retry-After` as the hint); any other
     // unexpected status, or one of a request that may not be repeated, is the answer.
+    fn user_agent(app: Option<&str>) -> Result<String> {
+        user_agent_value(app).map(|value| value.to_str().unwrap().to_owned())
+    }
+
+    #[test]
+    fn the_user_agent_is_the_sdks_alone_by_default() {
+        let expected = concat!("monobank-rs/", env!("CARGO_PKG_VERSION"));
+        assert_eq!(user_agent(None).unwrap(), expected);
+    }
+
+    #[test]
+    fn an_application_part_goes_before_the_sdks() {
+        let sdk = concat!("monobank-rs/", env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            user_agent(Some("myshop/2.1")).unwrap(),
+            format!("myshop/2.1 {sdk}")
+        );
+        // Products and comments as RFC 9110 writes them, kept as given.
+        assert_eq!(
+            user_agent(Some("myshop/2.1 (+https://shop.example)")).unwrap(),
+            format!("myshop/2.1 (+https://shop.example) {sdk}")
+        );
+        // Spaces around the part would make a double space or a leading one.
+        assert_eq!(
+            user_agent(Some("  myshop/2.1 \t")).unwrap(),
+            format!("myshop/2.1 {sdk}")
+        );
+    }
+
+    #[test]
+    fn an_empty_or_broken_application_part_is_refused_without_quoting_it() {
+        let cases = [
+            "",
+            "   ",
+            "\t",
+            "shop\r\nX-Injected: secret-value",
+            "shop\nsecret-value",
+            "shop\u{0}secret-value",
+            "shop\u{7f}secret-value",
+            "shop\u{1b}[31msecret-value",
+            // C1 controls, line and paragraph separators, any other non-ASCII, and a tab
+            // inside: only visible ASCII and spaces pass.
+            "shop\u{85}secret-value",
+            "shop\u{9b}31msecret-value",
+            "shop\u{2028}secret-value",
+            "shop\u{2029}secret-value",
+            "магазин/2.1 secret-value",
+            "shop\u{a0}secret-value",
+            "shop\tsecret-value",
+        ];
+        for app in cases {
+            let error = user_agent(Some(app)).unwrap_err();
+            assert!(
+                matches!(error, Error::InvalidRequest(_)),
+                "{app:?}: {error:?}"
+            );
+            let text = format!("{error} {error:?}");
+            assert!(!text.contains("secret-value"), "{app:?}: {text}");
+            assert!(
+                text.contains("user-agent") || text.contains("User-Agent"),
+                "{text}"
+            );
+        }
+    }
+
     #[test]
     fn an_expected_status_is_for_the_call() {
         let get = ApiRequest::get("/bank/currency");
