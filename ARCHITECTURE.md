@@ -1316,6 +1316,14 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   kept 60 s next to the token's accepted answer, cleared by a task when it ends.
   `adopt_existing` runs one at a time; its rollback after a definite refusal runs on
   the change task, so a caller that stops waiting does not stop it.
+  Pull (#169, `relay/mailbox.rs`, `api/pull.rs`; the wire agreed with go-monobank-sdk
+  on 2026-12-24): one mailbox per key, kept in the key map so a revocation or expiry
+  removes it; the event's `Arc<Forward>` is shared with the push queues, and the byte
+  cap counts each body once (by its `Arc`'s address). The mailbox's state machine
+  takes the time as input; a pull holds the key's place through a guard dropped with
+  the request, and waits on the mailbox's `Notify` until its deadline. Lock order:
+  the key map before the mailboxes (a pull reads the key's scope before it locks its
+  mailbox).
 - **corporate**: key from PEM, SEC1 (`EC PRIVATE KEY`) or PKCS#8 (`PRIVATE KEY`),
   secp256k1 only (a P-256 key is refused, go-monobank-sdk loads it silently); its
   `Debug` shows only the key id. `X-Key-Id` = hex(SHA-1(uncompressed public point));

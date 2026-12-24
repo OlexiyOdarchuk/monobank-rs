@@ -168,7 +168,7 @@
 //! |---|---|---|
 //! | `POST /personal/webhook` | any credential | `{"webHookUrl"}`, optional `"filter"` → `200`, no body; slots below |
 //! | `GET /personal/client-info` | any credential | `200`: the account gets the bank's answer with its slot's `webHookUrl`; a key or the admin `{"clientId","name","webHookUrl","permissions":"","accounts":[],"jars":[]}` |
-//! | `GET /relay/v1/info` | anyone | `200 {"protocol":"relay/1"}` |
+//! | `GET /relay/v1/info` | anyone | `200 {"protocol":"relay/1","features":["pull"]}` |
 //! | `GET /relay/v1/whoami` | any credential | `200 {"kind","id","name","scope","maxTargets","expiresAt"}` |
 //! | `GET /relay/v1/keys` | account, admin | `200 {"keys":[…]}`, no secrets |
 //! | `POST /relay/v1/keys` | account, admin | `{"name","scope","maxTargets","expiresAt"}`, all optional → `200 {"id","key"}`; the key is shown only here |
@@ -178,6 +178,7 @@
 //! | `POST /relay/v1/targets` | account, admin | `{"url","filter"}` → `200` with the target, outside the slot |
 //! | `PATCH /relay/v1/targets/<id>` | its owner, account, admin | `{"filter","paused"}`, both optional → `200` with the target |
 //! | `DELETE /relay/v1/targets/<id>` | its owner, account, admin | `204`, no body; its queued deliveries are dropped |
+//! | `GET /relay/v1/events/next?after=<cursor>&wait=<0..25>` | a relay key | `200` with the next event, or `204`; see "Pulling events" |
 //!
 //! A key is `{"id","name","scope","maxTargets","expiresAt","createdAt","lastUsedAt"}`.
 //! `whoami` of the admin is `kind`, `id` and `name` `"admin"` with `maxTargets` `null`;
@@ -239,6 +240,7 @@
 //! | 409 | `KEY_FULL` | The key's targets fill its slots |
 //! | 409 | `TOO_MANY_KEYS` | [`max_keys`](RelayApi::max_keys) are issued |
 //! | 409 | `TOO_MANY_TARGETS` | The relay holds [`max_targets`](RelayApi::max_targets) targets |
+//! | 409 | `PULL_IN_PROGRESS` | The key already has a pull waiting; `Retry-After: 1` |
 //! | 422 | `TARGET_CHECK_FAILED` | The target did not answer the `GET` with `200` within 5 s |
 //! | 422 | `TARGET_ADDRESS_FORBIDDEN` | The URL breaks the address rules above |
 //! | 429 | `RATE_LIMITED` | 10 failed credentials a minute from the address, or too many validation `GET`s (16 at once, one at a time and 10 a minute per owner); `Retry-After` |
@@ -260,6 +262,36 @@
 //! `relay_api` needs one of the rules of "Whose events" (a [`Source::Bank`],
 //! `relay_accounts`, `relay_any_account`), or the receiver does not build.
 //!
+//! # Pulling events
+//!
+//! A device behind NAT cannot receive webhooks: with its own relay key it pulls its
+//! events from `GET /relay/v1/events/next`, still signed by the bank, and checks them
+//! with the same code as a pushed webhook. `GET /relay/v1/info` names the feature:
+//! `"features":["pull"]`.
+//!
+//! - The key's mailbox is made on its first pull; it gets what push targets get, then
+//!   the key's scope. At most 1024 events per key, and
+//!   [`max_pull_bytes`](RelayApi::max_pull_bytes) (64 MiB) of bodies over all keys;
+//!   past either, the oldest go first. It is removed with its key, or after a day
+//!   with no pull. In memory only.
+//! - `200`: the bank's body, byte for byte, with the bank's `X-Sign` and `X-Key-Id`,
+//!   and `X-Mono-Relay-Cursor: <epoch>.<seq>`. `204` when nothing came within `wait`
+//!   seconds (default 0, at most 25), with the cursor for the next pull.
+//! - Delivery is at least once: an event stays until a pull sends a later cursor as
+//!   `after`. Store the cursor after the event is processed, and drop repeats by the
+//!   event's id, as for push. An epoch other than the one sent, a gap in `seq`, or a
+//!   `204` cursor above the `after` sent means events may be lost: catch up with one
+//!   statement call. A gap or such a `204` may also be events the key's scope no longer
+//!   lets through. Every drop, and every removed mailbox that still held events, is
+//!   logged as a `warn` with the key id and the count.
+//! - One pull per key at a time (`409 PULL_IN_PROGRESS`); a pull whose client goes
+//!   away frees its place. A waiting pull answers `403` at once when its key is
+//!   revoked, `403` at the end of its wait when the key expired meanwhile, and `503`
+//!   at [`Relay::shutdown`]; the events in the mailboxes are lost then.
+//! - The server must let a request take 26 s: a read or write timeout under that cuts
+//!   a pull that waits 25 s. `axum::serve` and hyper have none unless you add one;
+//!   actix-web's `client_request_timeout` covers only reading the request's head.
+//!
 //! # Registering with a relay
 //!
 //! A receiver whose [`Source`] is [`Source::Relay`] registers with the relay's API
@@ -272,6 +304,7 @@ mod address;
 mod api;
 mod deliver;
 mod filter;
+mod mailbox;
 mod raw;
 mod registry;
 #[cfg(test)]
@@ -1018,7 +1051,13 @@ impl Relay {
         };
         let raw = RawEvent::from_body(body);
         let targets = self.wanted(&raw, event);
-        if targets.is_empty() {
+        // The keys whose mailbox (a device that pulls) wants it.
+        let pulls = self
+            .api
+            .as_ref()
+            .map(|api| api.pull_keys(&raw))
+            .unwrap_or_default();
+        if targets.is_empty() && pulls.is_empty() {
             return Ok(());
         }
         // The receiver checked the signature, so `X-Sign` is there.
@@ -1076,6 +1115,9 @@ impl Relay {
         }
         for target in &targets {
             self.enqueue(target, &forward, &runtime);
+        }
+        if let Some(api) = &self.api {
+            api.push_pulled(&pulls, &forward);
         }
         drop(gate);
         record.confirm().await;
