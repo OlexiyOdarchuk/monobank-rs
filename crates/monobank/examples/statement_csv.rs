@@ -131,17 +131,19 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let client = Client::builder(token).build()?;
 
     let mut out = BufWriter::new(io::stdout().lock());
-    let rows = export(&client, wanted, days, &mut out).await?;
+    let rows = export(&client, wanted, days, Timestamp::now(), &mut out).await?;
     eprintln!("{rows} rows");
     Ok(())
 }
 
-/// Writes the header and the rows of `days` days back from now to `out`; returns how many
-/// rows. The file is flushed also when the export fails, so what was read is kept.
+/// Writes the header and the rows of the `days` days before `now` to `out`; returns how
+/// many rows. The file is flushed also when the export fails, so what was read is kept.
+/// `now` is where the period ends: an argument, so the tests give a fixed time (#343).
 async fn export(
     client: &Client,
     wanted: Option<&str>,
     days: u32,
+    now: Timestamp,
     out: &mut impl Write,
 ) -> Result<u64, Box<dyn Error>> {
     // The account's currency tells what the amounts of its rows are in. The message
@@ -157,7 +159,7 @@ async fn export(
             .ok_or("this token has no hryvnia account: give an account id")?,
     };
 
-    let from = Timestamp::now()
+    let from = now
         .checked_sub(Duration::from_secs(u64::from(days) * 24 * 3600))
         .map_err(|_| "that many days back is out of range")?;
     if days > WINDOW_DAYS {
@@ -174,7 +176,7 @@ async fn export(
     if !put(out, HEADER)? {
         return Ok(rows);
     }
-    let stream = client.statement_stream(&account.id, from, None);
+    let stream = client.statement_stream(&account.id, from, Some(now));
     let mut stream = std::pin::pin!(stream);
     let mut waited_since = Instant::now();
     loop {
@@ -326,12 +328,22 @@ mod tests {
         /// The three path segments of each statement request.
         pub(super) type Calls = Arc<Mutex<Vec<(String, String, String)>>>;
 
-        /// Where the rows are in time: an hour ago, inside any period asked for.
-        pub(super) fn when() -> i64 {
-            Timestamp::now().as_second() - 3600
+        /// The tests' time: they give it to the export, and the mock's rows are an hour
+        /// before it (inside any period asked for), so the results do not depend on the clock
+        /// (#343).
+        pub(super) const NOW: &str = "2023-11-14T22:13:20Z";
+
+        pub(super) struct Bank {
+            pub(super) client: Client,
+            pub(super) calls: Calls,
+            pub(super) now: Timestamp,
+            pub(super) when: Timestamp,
         }
 
-        pub(super) async fn start() -> (Client, Calls) {
+        pub(super) async fn start() -> Bank {
+            let now: Timestamp = NOW.parse().unwrap();
+            let when = now.checked_sub(Duration::from_secs(3600)).unwrap();
+            let seconds = when.as_second();
             let calls = Calls::default();
             let app = Router::new()
                 .route(
@@ -352,18 +364,18 @@ mod tests {
                 .route(
                     "/personal/statement/{account}/{from}/{to}",
                     get(
-                        |State(calls): State<Calls>,
+                        move |State(calls): State<Calls>,
                          Path((account, from, to)): Path<(String, String, String)>| async move {
                             calls.lock().unwrap().push((account, from, to));
                             json(&Value::Array(vec![
                                 serde_json::to_value(item_at(
-                                    when(),
+                                    seconds,
                                     "Покупка, \"Сільпо\"",
                                     -9_550,
                                     90_450,
                                 ))
                                 .unwrap(),
-                                serde_json::to_value(item_at(when(), "=1+1", 10_000, 100_000))
+                                serde_json::to_value(item_at(seconds, "=1+1", 10_000, 100_000))
                                     .unwrap(),
                             ]))
                         },
@@ -378,17 +390,26 @@ mod tests {
                 .statement_pacing(Duration::ZERO)
                 .build()
                 .unwrap();
-            (client, calls)
+            Bank {
+                client,
+                calls,
+                now,
+                when,
+            }
         }
     }
 
     #[tokio::test]
     async fn the_export_writes_a_header_and_a_row_per_transaction() {
-        let (client, calls) = bank::start().await;
+        let bank::Bank {
+            client,
+            calls,
+            now,
+            when: time,
+        } = bank::start().await;
         let mut out = Vec::new();
-        let rows = export(&client, None, 30, &mut out).await.unwrap();
+        let rows = export(&client, None, 30, now, &mut out).await.unwrap();
         assert_eq!(rows, 2);
-        let time = Timestamp::from_second(bank::when()).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             format!(
@@ -405,9 +426,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_named_account_is_exported_in_its_own_currency() {
-        let (client, calls) = bank::start().await;
+        let bank::Bank {
+            client, calls, now, ..
+        } = bank::start().await;
         let mut out = Vec::new();
-        export(&client, Some("usd1"), 7, &mut out).await.unwrap();
+        export(&client, Some("usd1"), 7, now, &mut out)
+            .await
+            .unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.lines().nth(1).unwrap().ends_with(",USD"), "{text}");
         assert_eq!(calls.lock().unwrap()[0].0, "usd1");
@@ -415,9 +440,11 @@ mod tests {
 
     #[tokio::test]
     async fn an_unknown_account_is_an_error_that_does_not_name_it() {
-        let (client, calls) = bank::start().await;
+        let bank::Bank {
+            client, calls, now, ..
+        } = bank::start().await;
         let mut out = Vec::new();
-        let error = export(&client, Some("secret-account-id"), 7, &mut out)
+        let error = export(&client, Some("secret-account-id"), 7, now, &mut out)
             .await
             .unwrap_err()
             .to_string();
@@ -428,10 +455,33 @@ mod tests {
 
     #[tokio::test]
     async fn a_period_of_more_than_31_days_is_asked_for_in_windows() {
-        let (client, calls) = bank::start().await;
+        let bank::Bank {
+            client, calls, now, ..
+        } = bank::start().await;
         let mut out = Vec::new();
-        export(&client, None, 70, &mut out).await.unwrap();
+        export(&client, None, 70, now, &mut out).await.unwrap();
         // 70 days are three windows (31, 31 and 8 days), newest first.
         assert_eq!(calls.lock().unwrap().len(), 3);
+    }
+
+    /// The period is in whole seconds, truncated: the end is never past `now` (#343).
+    #[tokio::test]
+    async fn the_period_ends_at_the_time_given_even_at_the_edge_of_a_second() {
+        let bank::Bank { client, calls, .. } = bank::start().await;
+        // 2023-11-14T22:13:20Z and the last nanosecond before the next second.
+        let now = Timestamp::new(1_700_000_000, 999_999_999).unwrap();
+        export(&client, None, 30, now, &mut Vec::new())
+            .await
+            .unwrap();
+        let calls = calls.lock().unwrap();
+        // 30 days are 2 592 000 s before it.
+        assert_eq!(
+            calls.as_slice(),
+            [(
+                "uah1".to_owned(),
+                "1697408000".to_owned(),
+                "1700000000".to_owned()
+            )]
+        );
     }
 }
