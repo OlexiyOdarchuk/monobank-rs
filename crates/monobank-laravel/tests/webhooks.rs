@@ -180,19 +180,14 @@ fn base_with(bank: &MockServer, own_acquiring_client: bool) -> ApplicationBuilde
                     Vec::<monobank::Secret>::new,
                 )))
             });
+            // The provider's personal receiver fetches the bank's key with this client.
             let personal = uri.clone();
             app.singleton(move |_: Container| {
-                let key_client = monobank::personal::PublicClient::builder()
-                    .base_url(personal.clone())
-                    .retry(RetryPolicy::none())
-                    .build();
                 ready(
-                    key_client
-                        .and_then(|client| {
-                            monobank::personal::webhook::Receiver::builder()
-                                .key_client(client)
-                                .build()
-                        })
+                    monobank::personal::PublicClient::builder()
+                        .base_url(personal.clone())
+                        .retry(RetryPolicy::none())
+                        .build()
                         .map_err(laravel::Error::from),
                 )
             });
@@ -1015,8 +1010,8 @@ async fn a_delivery_the_cache_cannot_claim_is_503() {
 }
 
 /// The provider's receivers claim in the shared store: a processed delivery leaves its
-/// lock and its done key in the database. The personal receiver is not covered: it takes
-/// the bank's key from the real bank only.
+/// lock and its done key in the database. The personal receiver takes the bank's key
+/// from the app's `PublicClient`, the fake bank (#186).
 #[laravel::test]
 async fn the_providers_receivers_claim_in_the_cache_store() {
     let bank = bank().await;
@@ -1025,6 +1020,7 @@ async fn the_providers_receivers_claim_in_the_cache_store() {
     let app = instance(&bank, &runs, &url).await;
     app.command("migrate").await.assert_successful();
 
+    signed_personal(&app).await.assert_status(200);
     signed_acquiring(&app).await.assert_status(200);
     installment_with(&app, INSTALLMENT_SIGNATURE)
         .await
@@ -1039,7 +1035,7 @@ async fn the_providers_receivers_claim_in_the_cache_store() {
                 "SELECT COUNT(*) FROM cache WHERE key LIKE '%monobank:webhook:done:%'"
             ),
         ] {
-            assert_eq!(count.scalar::<i64>().await.unwrap(), Some(2));
+            assert_eq!(count.scalar::<i64>().await.unwrap(), Some(3));
         }
     })
     .await;

@@ -767,7 +767,11 @@ access line and the OTel span; boot fails, naming the variable, when it is missi
 of that form. A handler the app mounts at its own path has the address the app chose.
 Installment's route has no secret segment (the store's secret signs the callback). The
 receivers are singletons whenever their feature is on, built from the client in the
-container, so an app's own client serves the routes too (installment's is
+container, so an app's own client serves the routes too; the personal receiver's is the
+key client, `monobank::personal::PublicClient`, which the provider registers with the
+`personal` feature (no token needed) and an app may replace (#186; maintainer,
+2026-12-24: a container service rather than a provider option or a newtype; handlers can
+inject it for rates and jars too) (installment's is
 `monobank::installment::webhook::Receiver`, exported by the package as
 `InstallmentReceiver`; to share a deduper, register one built with
 `Receiver::builder(client).deduper(..)` in `with_services`). Each handler gives the raw body to the API's receiver and, for a new

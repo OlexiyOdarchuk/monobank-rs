@@ -124,7 +124,7 @@
 //!
 //! | Feature | Gives |
 //! |---|---|
-//! | `personal` | `monobank::personal::Client`, the personal webhook route |
+//! | `personal` | `monobank::personal::Client`, `monobank::personal::PublicClient` (no token: rates, jars, the bank's webhook key), the personal webhook route |
 //! | `acquiring` | `monobank::acquiring::Client`, the acquiring webhook route |
 //! | `business` | `monobank::business::Client`, the corp-api payment webhook route |
 //! | `installment` | `monobank::installment::Client`, the installment callback route |

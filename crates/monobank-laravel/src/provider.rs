@@ -54,6 +54,7 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// | Feature | Singleton | When |
 /// |---|---|---|
 /// | `personal` | `monobank::personal::Client` | `MONOBANK_PERSONAL_TOKEN` is set |
+/// | `personal` | `monobank::personal::PublicClient` | always: it needs no token |
 /// | `acquiring` | `monobank::acquiring::Client` | `MONOBANK_ACQUIRING_TOKEN` is set |
 /// | `acquiring` | `monobank::acquiring::Client` built with `Mode::Test` | `MONOBANK_ACQUIRING_TEST_TOKEN` is set |
 /// | `business` | `monobank::business::Client` | `MONOBANK_BUSINESS_TOKEN` is set |
@@ -71,6 +72,12 @@ pub const BANK_ERROR_STATUS: u16 = 502;
 /// test one declares `monobank::acquiring::Mode::Test`, so the client
 /// refuses the calls that go wrong on a test token (split payments, receipts). The webhook
 /// receiver works with either: the bank's webhook key is the same for both.
+///
+/// `monobank::personal::PublicClient` serves the public endpoints (exchange rates, jars),
+/// so a handler can take it as `Inject<monobank::personal::PublicClient>`, and the personal
+/// webhook receiver fetches the bank's key with it. An app that registers its own (a
+/// proxy, another base URL) changes both: the key that checks the events then comes
+/// through that client, so point it only at the bank or a proxy you trust.
 ///
 /// A handler takes a client as `Inject<monobank::personal::Client>`. A client that is
 /// not registered fails the request that injects it with Laravel's 500, not the app's
@@ -295,10 +302,17 @@ async fn check_files(app: &Container, config: &MonobankConfig) -> laravel::Resul
 /// routes too. Each takes the deduper on the app's cache when instances share that.
 #[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
 fn register_receivers(app: &mut Registrar) {
-    // Needs no token: the bank's key comes from its public `/bank/sync`.
+    // Needs no token: the bank's key comes from its public `/bank/sync`. The client that
+    // fetches it is the container's (#186), so an app that registers its own
+    // `PublicClient` in `with_services` (a proxy, another base URL, a fake bank in a
+    // test) changes the key client of this receiver too: the later registration wins.
+    #[cfg(feature = "personal")]
+    app.singleton(|_: Container| async { Ok(monobank::personal::PublicClient::new()) });
     #[cfg(feature = "personal")]
     app.singleton(|app: Container| async move {
-        let mut receiver = monobank::personal::webhook::Receiver::builder();
+        let key_client = app.resolve::<monobank::personal::PublicClient>().await?;
+        let mut receiver = monobank::personal::webhook::Receiver::builder()
+            .key_client(monobank::personal::PublicClient::clone(&key_client));
         if let Some(deduper) = shared_deduper(&app).await? {
             receiver = receiver.deduper(deduper);
         }
