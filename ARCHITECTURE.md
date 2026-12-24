@@ -142,7 +142,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `subtle`, `uuid` | Constant-time comparison of Bearer token bytes, and parsing the signed UUID headers on business webhooks. `subtle` also compares the personal relay's key and admin-secret digests and the account's `clientId`: a hand-written loop can be turned back into an early exit by the optimizer. |
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests; in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
-| `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM. |
+| `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM; the business token endpoint writes its tokens in base64url. |
 | `url` | (core: with `tokio`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
@@ -1298,6 +1298,19 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   with an `unknown-value` report (reason `X-Bank-Event-Type: a value the SDK does not
   know (class other, length N)`, N at most 64, never the value); other malformed
   types are 401.
+  The token endpoint (#230, maintainer 2026-12-24: a port of go-monobank-sdk's
+  `NewTokenHandler`, named `webhook::TokenEndpoint` because "handler" here is the
+  user's event closure) computes tokens instead of storing them:
+  base64url(HMAC-SHA256(token secret, `monobank/business/token/1\n` + Unix minute +
+  `\n` + login)) without padding, `expires_in` 600; `active_tokens` gives 13 per pair
+  (the next minute, the current one and 11 before it), so a token lives 11 to 12
+  minutes and survives a clock a minute behind. The wire is Go's, byte for byte
+  (statuses, `{"error":"…"}` texts with Go's line feed, `Cache-Control: no-store`),
+  so both SDKs issue and accept the same tokens. Several pairs side by side for
+  rotation; token secrets of at least 32 bytes; credentials compared as SHA-256
+  digests over every pair and both fields; a repeated `client_id` or `client_secret`
+  is 400. `issue(headers, body)` is the framework-free core; `into_router` (axum)
+  adds 405, 413 and 408.
   Payment amounts retain their decimal digits and `currencyCode` is kept as sent.
   `version` is not read (the spec says to ignore unknown fields of later compatible
   versions). A signed body the SDK cannot read (a field of another JSON type, a

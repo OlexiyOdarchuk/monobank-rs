@@ -1,0 +1,647 @@
+//! The expected values come from go-monobank-sdk's `business/token_handler.go` and its
+//! tests on `main` (2026-12-24): the vectors there were computed with openssl, not
+//! with either SDK:
+//!
+//! ```text
+//! printf 'monobank/business/token/1\n%s\n%s' 29817394 monobusiness-client-id |
+//!     openssl dgst -sha256 -hmac test-token-secret-for-the-vectors -binary |
+//!     basenc --base64url | tr -d =
+//! ```
+
+use std::collections::HashSet;
+use std::sync::Mutex;
+
+use super::*;
+
+const LOGIN: &str = "monobusiness-client-id";
+const SECRET: &str = "test-token-secret-for-the-vectors"; // 33 bytes
+const OTHER: &str = "another-token-secret-for-a-rotation";
+
+/// The minute of Unix time 1789043696.
+const MINUTE: i64 = 29_817_394;
+const AT: i64 = 1_789_043_696;
+const VECTOR: &str = "kk9Cqz0JmR60ZWuYhyUQjIwG5iaaXbG_5OSl7ioiRvo";
+/// The same at the minute 29817395.
+const VECTOR_NEXT: &str = "xrujkqwtEf1xuOSP_3xFoxy8_sjSNJ7G3nVw5hqLCWU";
+/// The same as `VECTOR` with the login клієнт.
+const VECTOR_UKRAINIAN: &str = "vfA8sHURQd5hgDz1romMFBFjUrMQYOQ1kyvAq7NTrGo";
+
+fn at(second: i64) -> Timestamp {
+    Timestamp::from_second(second).unwrap()
+}
+
+fn pair(login: &str, secret: &str) -> TokenCredentials {
+    TokenCredentials::new(login, Secret::new(secret))
+}
+
+fn endpoint() -> TokenEndpoint {
+    TokenEndpoint::new(pair(LOGIN, SECRET)).unwrap()
+}
+
+fn json_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert("content-type", "application/json".parse().unwrap());
+    headers
+}
+
+fn request(id: &str, secret: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({"client_id": id, "client_secret": secret})).unwrap()
+}
+
+fn issue_at(endpoint: &TokenEndpoint, id: &str, secret: &str, now: Timestamp) -> String {
+    endpoint
+        .issue_at(&json_headers(), &request(id, secret), now)
+        .unwrap()
+        .access_token
+        .expose_secret()
+        .to_owned()
+}
+
+fn active(endpoint: &TokenEndpoint, now: Timestamp) -> Vec<String> {
+    endpoint
+        .active_tokens_at(now)
+        .iter()
+        .map(|t| t.expose_secret().to_owned())
+        .collect()
+}
+
+#[test]
+fn tokens_match_the_vectors() {
+    assert_eq!(access_token(LOGIN, SECRET, MINUTE), VECTOR);
+    assert_eq!(access_token(LOGIN, SECRET, MINUTE + 1), VECTOR_NEXT);
+    assert_eq!(access_token("клієнт", SECRET, MINUTE), VECTOR_UKRAINIAN);
+    assert_eq!(unix_minute(at(AT)), MINUTE);
+}
+
+#[test]
+fn minutes_are_rounded_down() {
+    let start = MINUTE * 60;
+    let nanos = |s: i64, n: i32| Timestamp::new(s, n).unwrap();
+    assert_eq!(unix_minute(nanos(start - 1, 999_999_999)), MINUTE - 1);
+    assert_eq!(unix_minute(at(start)), MINUTE);
+    assert_eq!(unix_minute(nanos(start + 59, 999_999_999)), MINUTE);
+    assert_eq!(unix_minute(at(start + 60)), MINUTE + 1);
+}
+
+#[test]
+fn every_input_counts() {
+    let mut seen = HashSet::new();
+    for login in ["a", "b", "1\na"] {
+        for secret in [SECRET, OTHER] {
+            for minute in 0..20 {
+                let token = access_token(login, secret, minute);
+                assert_eq!(URL_SAFE_NO_PAD.decode(&token).unwrap().len(), 32);
+                seen.insert(token);
+            }
+        }
+    }
+    assert_eq!(seen.len(), 3 * 2 * 20);
+}
+
+/// A token is in force for the whole `expires_in` and a minute more, and never
+/// 12 minutes after it was issued, wherever in a minute it was issued.
+#[test]
+fn a_token_lives_its_whole_lifetime() {
+    let endpoint = endpoint();
+    for base in [0, MINUTE * 60] {
+        for second in [0, 1, 30, 58, 59] {
+            let issued = base + second;
+            let token = access_token(LOGIN, SECRET, unix_minute(at(issued)));
+            let valid = |after: i64| active(&endpoint, at(issued + after)).contains(&token);
+            for after in 0..=i64::from(TOKEN_EXPIRES_IN) + 60 {
+                assert!(
+                    valid(after),
+                    "issued at second {second}: refused after {after} s"
+                );
+            }
+            // The last second is the end of the 12th minute.
+            let last = 12 * 60 - 1 - second;
+            for after in last - 2..=last + 120 {
+                assert_eq!(
+                    valid(after),
+                    after <= last,
+                    "second {second}, after {after}"
+                );
+            }
+        }
+    }
+}
+
+/// An instance whose clock is up to a minute behind accepts the token.
+#[test]
+fn a_clock_a_minute_behind_accepts_the_token() {
+    let endpoint = endpoint();
+    for second in 0..60 {
+        let issued = MINUTE * 60 + second;
+        let token = access_token(LOGIN, SECRET, unix_minute(at(issued)));
+        assert!(active(&endpoint, at(issued - 60)).contains(&token));
+        assert!(!active(&endpoint, at(issued - 120)).contains(&token));
+    }
+}
+
+#[test]
+fn every_pair_has_its_tokens() {
+    let both = TokenEndpoint::builder(pair(LOGIN, SECRET))
+        .add_credentials(pair(LOGIN, OTHER))
+        .build()
+        .unwrap();
+    let got = active(&both, at(AT));
+    assert_eq!(got.len(), 2 * 13);
+    assert!(got.contains(&VECTOR.to_owned()));
+    assert!(got.contains(&access_token(LOGIN, OTHER, MINUTE)));
+    assert_eq!(got.iter().collect::<HashSet<_>>().len(), 2 * 13);
+}
+
+#[test]
+fn requests_are_read_field_by_field() {
+    for (body, id, secret) in [
+        (r#"{"client_id":"a","client_secret":"b"}"#, "a", "b"),
+        (
+            " {\n\"client_secret\" : \"b\", \"client_id\":\"\\u0061\" }\r\n",
+            "a",
+            "b",
+        ),
+        // Unknown fields are ignored, repeated ones and other cases included.
+        (
+            r#"{"grant_type":1,"grant_type":[{}],"Client_ID":"x","client_id":"a","client_secret":"b"}"#,
+            "a",
+            "b",
+        ),
+        (
+            r#"{"client_id":" a ","client_secret":"\"\n"}"#,
+            " a ",
+            "\"\n",
+        ),
+    ] {
+        let got = read_request(body.as_bytes()).unwrap();
+        assert_eq!(got, (id.to_owned(), secret.to_owned()), "{body}");
+    }
+
+    let not_object = "the body is not a JSON object";
+    for (body, want) in [
+        ("", not_object),
+        ("PRIVATE", not_object),
+        (r#""PRIVATE""#, not_object),
+        ("null", not_object),
+        (r#"[{"client_id":"a"}]"#, not_object),
+        (r#"{"client_id":"PRIVATE"#, not_object),
+        (r#"{"client_id":"a","client_secret":"b"}{}"#, not_object),
+        (r#"{"client_id":"a","client_secret":"b",}"#, not_object),
+        ("client_id=PRIVATE&client_secret=PRIVATE", not_object),
+        ("{}", "client_id: missing"),
+        (r#"{"client_secret":"PRIVATE"}"#, "client_id: missing"),
+        (
+            r#"{"CLIENT_ID":"a","client_secret":"b"}"#,
+            "client_id: missing",
+        ),
+        (r#"{"client_id":"PRIVATE"}"#, "client_secret: missing"),
+        (
+            r#"{"client_id":"","client_secret":"b"}"#,
+            "client_id: empty",
+        ),
+        (
+            r#"{"client_id":"a","client_secret":""}"#,
+            "client_secret: empty",
+        ),
+        (
+            r#"{"client_id":null,"client_secret":"b"}"#,
+            "client_id: not a string",
+        ),
+        (
+            r#"{"client_id":"a","client_secret":7}"#,
+            "client_secret: not a string",
+        ),
+        (
+            r#"{"client_id":["a"],"client_secret":"b"}"#,
+            "client_id: not a string",
+        ),
+        (
+            r#"{"client_id":"a","client_id":"a","client_secret":"b"}"#,
+            "client_id: repeated",
+        ),
+        (
+            r#"{"client_id":"a","client_secret":"b","client_\u0073ecret":"b"}"#,
+            "client_secret: repeated",
+        ),
+        (
+            r#"{"client_id":"a","client_secret":"PRIVATE","client_secret":"b"}"#,
+            "client_secret: repeated",
+        ),
+        // The first field decides, as in go-monobank-sdk.
+        (
+            r#"{"client_secret":"","client_id":7}"#,
+            "client_id: not a string",
+        ),
+    ] {
+        let err = read_request(body.as_bytes()).unwrap_err();
+        assert_eq!(err.to_string(), want, "{body}");
+    }
+    // Half a surrogate pair, and a byte that is not UTF-8: serde_json refuses the
+    // whole body (go-monobank-sdk names the field; the answer is the same 400).
+    for body in [
+        &br#"{"client_id":"\ud800","client_secret":"b"}"#[..],
+        b"{\"client_id\":\"a\",\"client_secret\":\"b\xff\"}",
+    ] {
+        assert!(read_request(body).is_err());
+    }
+}
+
+#[test]
+fn credentials_match_as_a_pair() {
+    let pairs = pairs(&[pair("one", SECRET), pair("two", OTHER), pair("one", OTHER)]);
+    for (id, secret, want) in [
+        ("one", SECRET, Some(0)),
+        ("two", OTHER, Some(1)),
+        ("one", OTHER, Some(2)),
+        ("two", SECRET, None), // each half is known, the pair is not
+        ("one", &*format!("{SECRET}x"), None),
+        ("one", &SECRET[..32], None),
+        ("One", SECRET, None),
+        ("one ", SECRET, None),
+        (SECRET, "one", None),
+        ("", "", None),
+    ] {
+        assert_eq!(find_pair(&pairs, id, secret), want, "{id:?}");
+    }
+}
+
+#[test]
+fn build_refuses_bad_credentials() {
+    let good = "s".repeat(32);
+    for (credentials, more) in [
+        (pair("", &good), None),
+        (pair("PRIVATE", ""), None),
+        (pair("PRIVATE", &good), Some(pair("PRIVATE", ""))),
+        (
+            pair("PRIVATE", &good),
+            Some(pair("PRIVATE", &format!("PRIVATE{}", "s".repeat(24)))),
+        ),
+    ] {
+        let mut builder = TokenEndpoint::builder(credentials);
+        if let Some(more) = more {
+            builder = builder.add_credentials(more);
+        }
+        let err = builder.build().unwrap_err();
+        assert!(matches!(err, crate::Error::InvalidRequest(_)), "{err:?}");
+        assert!(!format!("{err} {err:?}").contains("PRIVATE"), "{err:?}");
+    }
+    // The length is in bytes: 16 two-byte letters are enough.
+    for secret in [good, "ї".repeat(16)] {
+        let endpoint = TokenEndpoint::new(pair("l", &secret)).unwrap();
+        let refused = endpoint.issue(&json_headers(), &request("l", "wrong"));
+        assert!(matches!(refused, Err(TokenError::Unauthorized)));
+    }
+}
+
+#[test]
+fn issues_the_token_of_the_minute() {
+    let issued = endpoint()
+        .issue_at(&json_headers(), &request(LOGIN, SECRET), at(AT))
+        .unwrap();
+    assert_eq!(issued.access_token.expose_secret(), VECTOR);
+    assert_eq!(issued.expires_in, 600);
+    assert_eq!(
+        String::from_utf8(issued.body()).unwrap(),
+        format!("{{\"access_token\":\"{VECTOR}\",\"expires_in\":600}}\n")
+    );
+    assert!(active(&endpoint(), at(AT)).contains(&VECTOR.to_owned()));
+    // Another instance with the same credentials, as after a restart.
+    assert_eq!(issue_at(&endpoint(), LOGIN, SECRET, at(AT)), VECTOR);
+}
+
+/// Each pair gets the token of its own secret, so removing a pair ends its tokens
+/// and no others.
+#[test]
+fn the_token_is_of_the_matched_pair() {
+    let both = TokenEndpoint::builder(pair(LOGIN, SECRET))
+        .add_credentials(pair(LOGIN, OTHER))
+        .build()
+        .unwrap();
+    let only_new = TokenEndpoint::new(pair(LOGIN, OTHER)).unwrap();
+    let now = at(AT);
+    let in_force = active(&only_new, now);
+    assert!(!in_force.contains(&issue_at(&both, LOGIN, SECRET, now)));
+    assert!(in_force.contains(&issue_at(&both, LOGIN, OTHER, now)));
+}
+
+fn reporting(seen: &Arc<Mutex<Vec<String>>>) -> TokenEndpoint {
+    let seen = Arc::clone(seen);
+    TokenEndpoint::builder(pair(LOGIN, SECRET))
+        .on_rejected(move |error| seen.lock().unwrap().push(error.to_string()))
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn refusals_have_a_fixed_answer_and_reach_the_hook() {
+    let good = request(LOGIN, SECRET);
+    let fits = [
+        good.clone(),
+        vec![b' '; MAX_TOKEN_REQUEST_BYTES - good.len()],
+    ]
+    .concat();
+    assert!(endpoint().issue(&json_headers(), &fits).is_ok());
+
+    let malformed = |body: &[u8]| {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let err = reporting(&seen).issue(&json_headers(), body).unwrap_err();
+        (err, seen.lock().unwrap().clone())
+    };
+    let doubled = [good.clone(), good.clone()].concat();
+    let renamed = String::from_utf8(good.clone())
+        .unwrap()
+        .replace("client_id", "clientId");
+    for body in [&b""[..], b"{}", &doubled, renamed.as_bytes()] {
+        let (err, seen) = malformed(body);
+        assert!(matches!(err, TokenError::Malformed(_)), "{err:?}");
+        assert_eq!(err.status(), 400);
+        assert_eq!(err.body(), b"{\"error\":\"malformed token request\"}\n");
+        assert_eq!(seen.len(), 1);
+    }
+
+    let (err, seen) = malformed(&[fits, vec![b' ']].concat());
+    assert!(matches!(
+        err,
+        TokenError::TooLarge {
+            limit: MAX_TOKEN_REQUEST_BYTES
+        }
+    ));
+    assert_eq!(err.status(), 413);
+    assert_eq!(err.body(), b"{\"error\":\"request body too large\"}\n");
+    assert_eq!(seen.len(), 1);
+
+    let mut answers = HashSet::new();
+    for (id, secret) in [("wrong", SECRET), (LOGIN, "wrong"), ("wrong", "wrong")] {
+        let (err, seen) = malformed(&request(id, secret));
+        assert!(matches!(err, TokenError::Unauthorized));
+        assert_eq!(err.status(), 401);
+        answers.insert((err.body(), seen));
+    }
+    // The answer does not tell which field is wrong.
+    assert_eq!(answers.len(), 1);
+    let (body, _) = answers.into_iter().next().unwrap();
+    assert_eq!(body, b"{\"error\":\"unknown client credentials\"}\n");
+
+    let broken = TokenError::IncompleteBody;
+    assert_eq!(broken.status(), 408);
+    assert_eq!(
+        broken.body(),
+        b"{\"error\":\"request body did not arrive whole\"}\n"
+    );
+}
+
+/// A `Content-Type` other than `application/json`, or none, refuses nothing.
+#[test]
+fn an_unusual_content_type_refuses_nothing() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let endpoint = reporting(&seen);
+    for value in [
+        None,
+        Some("PRIVATE/x"),
+        Some("application/json; charset=utf-8"),
+    ] {
+        let mut headers = HeaderMap::new();
+        if let Some(value) = value {
+            headers.insert("content-type", value.parse().unwrap());
+        }
+        assert!(
+            endpoint.issue(&headers, &request(LOGIN, SECRET)).is_ok(),
+            "{value:?}"
+        );
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_panicking_hook_changes_no_answer() {
+    let endpoint = TokenEndpoint::builder(pair(LOGIN, SECRET))
+        .on_rejected(|_| panic!("hook"))
+        .build()
+        .unwrap();
+    let refused = endpoint.issue(&json_headers(), &request(LOGIN, "wrong"));
+    assert!(matches!(refused, Err(TokenError::Unauthorized)));
+}
+
+#[test]
+fn nothing_shows_a_secret_or_a_token() {
+    let (login, secret) = ("PRIVATE-login", "PRIVATE-secret-0123456789-0123456789");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let endpoint = {
+        let seen = Arc::clone(&seen);
+        TokenEndpoint::builder(pair(login, secret))
+            .add_credentials(pair(login, secret))
+            .on_rejected(move |error| seen.lock().unwrap().push(format!("{error} {error:?}")))
+            .build()
+            .unwrap()
+    };
+    let issued = endpoint
+        .issue(&json_headers(), &request(login, secret))
+        .unwrap();
+    let token = issued.access_token.expose_secret().to_owned();
+    let clean = |where_: &str, out: &str| {
+        assert!(
+            !out.contains("PRIVATE") && !out.contains(&token),
+            "{where_}: {out}"
+        );
+    };
+    clean("credentials", &format!("{:?}", pair(login, secret)));
+    clean(
+        "builder",
+        &format!("{:?}", TokenEndpoint::builder(pair(login, secret))),
+    );
+    clean("endpoint", &format!("{endpoint:?}"));
+    clean("issued", &format!("{issued:?}"));
+
+    for body in [
+        "PRIVATE".to_owned(),
+        r#"{"client_id":"PRIVATE"}"#.to_owned(),
+        r#"{"client_id":"PRIVATE","client_secret":"PRIVATE"}"#.to_owned(),
+        format!(r#"{{"client_id":"{login}","client_secret":"PRIVATE"}}"#),
+        r#"{"PRIVATE":1}"#.to_owned(),
+        r#"{"client_id":["PRIVATE"],"client_secret":"PRIVATE"}"#.to_owned(),
+        "PRIVATE".repeat(10_000),
+    ] {
+        let err = endpoint
+            .issue(&json_headers(), body.as_bytes())
+            .unwrap_err();
+        clean("answer", &String::from_utf8(err.body()).unwrap());
+        clean("error", &format!("{err} {err:?}"));
+    }
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 7);
+    for report in seen.iter() {
+        clean("hook", report);
+    }
+}
+
+/// A token the endpoint issues opens the receiver; one past its time, or of a pair
+/// that was removed, does not.
+#[tokio::test]
+async fn the_receiver_takes_the_issued_tokens() {
+    use super::super::Receiver;
+    use std::fmt::Write as _;
+
+    const SIGNING: &str = "signing-secret";
+    const BODY: &str = r#"{"version":1,"payment":{"id":"pay","time":1789043696,"amount":1.00,"currencyCode":"UAH","reverse":false,"status":"PENDING"}}"#;
+    let deliver = |tokens: TokenEndpoint, token: String| async move {
+        let receiver = Receiver::new(Secret::new(SIGNING), move || tokens.active_tokens()).unwrap();
+        let time = Timestamp::now().as_second().to_string();
+        let (event, delivery) = (
+            "8e2dfb3c-b479-4623-a239-b0cc1b850d41",
+            "c886ec90-a348-42ad-8340-f8fa25807ec9",
+        );
+        let mut mac = Hmac::<Sha256>::new_from_slice(SIGNING.as_bytes()).unwrap();
+        mac.update(format!("{time}.{event}.{delivery}.payment.incoming.").as_bytes());
+        mac.update(BODY.as_bytes());
+        let signature = mac
+            .finalize()
+            .into_bytes()
+            .iter()
+            .fold(String::new(), |mut s, b| {
+                write!(s, "{b:02x}").unwrap();
+                s
+            });
+        let mut headers = json_headers();
+        for (name, value) in [
+            ("authorization", format!("Bearer {token}")),
+            ("x-bank-event-id", event.into()),
+            ("x-bank-delivery-id", delivery.into()),
+            ("x-bank-event-type", "payment.incoming".into()),
+            ("x-bank-timestamp", time),
+            ("x-bank-signature-version", "1".into()),
+            ("x-bank-signature", signature),
+        ] {
+            headers.insert(name, value.parse().unwrap());
+        }
+        match receiver.receive(&headers, BODY.as_bytes()).await {
+            Ok(_) => 200,
+            Err(error) => error.status().as_u16(),
+        }
+    };
+
+    let now = Timestamp::now().as_second();
+    let fresh = issue_at(&endpoint(), LOGIN, SECRET, at(now));
+    let edge = issue_at(&endpoint(), LOGIN, SECRET, at(now - 600));
+    let stale = issue_at(&endpoint(), LOGIN, SECRET, at(now - 13 * 60));
+    assert_eq!(deliver(endpoint(), fresh.clone()).await, 200);
+    assert_eq!(deliver(endpoint(), edge).await, 200);
+    assert_eq!(deliver(endpoint(), format!("{fresh}x")).await, 401);
+    assert_eq!(deliver(endpoint(), stale).await, 401);
+
+    // Replacing the secret: both pairs side by side take tokens of either.
+    let both = TokenEndpoint::builder(pair(LOGIN, OTHER))
+        .add_credentials(pair(LOGIN, SECRET))
+        .build()
+        .unwrap();
+    assert_eq!(deliver(both.clone(), fresh.clone()).await, 200);
+    let new = issue_at(&both, LOGIN, OTHER, at(now));
+    assert_eq!(deliver(both, new).await, 200);
+    let only_new = TokenEndpoint::new(pair(LOGIN, OTHER)).unwrap();
+    assert_eq!(deliver(only_new, fresh).await, 401);
+}
+
+#[cfg(feature = "axum")]
+mod router {
+    use axum::body::{Body, Bytes};
+    use http::Request;
+    use tower::ServiceExt as _;
+
+    use super::*;
+
+    async fn send(app: axum::Router, request: Request<Body>) -> (u16, HeaderMap, Vec<u8>) {
+        let answer = app.oneshot(request).await.unwrap();
+        let (parts, body) = answer.into_parts();
+        let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        (parts.status.as_u16(), parts.headers, body.to_vec())
+    }
+
+    fn post(body: impl Into<Body>) -> Request<Body> {
+        Request::post("/")
+            .header("content-type", "application/json")
+            .body(body.into())
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn issues_a_token() {
+        let (status, headers, body) =
+            send(endpoint().into_router(), post(request(LOGIN, SECRET))).await;
+        assert_eq!(status, 200);
+        assert_eq!(headers["content-type"], "application/json");
+        assert_eq!(headers["cache-control"], "no-store");
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["expires_in"], 600);
+        assert!(
+            active(&endpoint(), Timestamp::now())
+                .contains(&json["access_token"].as_str().unwrap().to_owned())
+        );
+        assert!(body.ends_with(b"}\n"));
+    }
+
+    #[tokio::test]
+    async fn other_methods_get_405_and_are_not_reported() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let app = reporting(&seen).into_router();
+        for method in ["GET", "HEAD", "PUT", "OPTIONS"] {
+            let request = Request::builder()
+                .method(method)
+                .uri("/")
+                .body(Body::from(request(LOGIN, SECRET)))
+                .unwrap();
+            let (status, headers, body) = send(app.clone(), request).await;
+            assert_eq!(status, 405, "{method}");
+            assert_eq!(headers["allow"], "POST", "{method}");
+            if method != "HEAD" {
+                assert_eq!(body, b"{\"error\":\"method not allowed\"}\n", "{method}");
+            }
+        }
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn refusals_are_answered_and_reported() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let app = reporting(&seen).into_router();
+        let good = request(LOGIN, SECRET);
+        let fits = [
+            good.clone(),
+            vec![b' '; MAX_TOKEN_REQUEST_BYTES - good.len()],
+        ]
+        .concat();
+        assert_eq!(send(app.clone(), post(fits.clone())).await.0, 200);
+
+        let broken = futures_util::stream::iter([
+            Ok(Bytes::from_static(b"{\"client_id\":")),
+            Err(std::io::Error::other("PRIVATE connection reset")),
+        ]);
+        for (request, status, text) in [
+            (
+                post([fits, vec![b' ']].concat()),
+                413,
+                "request body too large",
+            ),
+            (
+                post(Body::from_stream(broken)),
+                408,
+                "request body did not arrive whole",
+            ),
+            (post("{}"), 400, "malformed token request"),
+            (
+                post(request(LOGIN, "wrong")),
+                401,
+                "unknown client credentials",
+            ),
+        ] {
+            let (got, headers, body) = send(app.clone(), request).await;
+            assert_eq!(got, status, "{text}");
+            assert_eq!(headers["content-type"], "application/json", "{text}");
+            assert_eq!(body, format!("{{\"error\":\"{text}\"}}\n").into_bytes());
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 4);
+        assert!(
+            seen.iter().all(|report| !report.contains("PRIVATE")),
+            "{seen:?}"
+        );
+    }
+}

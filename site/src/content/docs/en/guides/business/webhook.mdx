@@ -13,16 +13,25 @@ Handle both events and make each action safe to repeat.
 
 ## Set up two HTTPS endpoints
 
-1. At `tokenUrl` accept a POST with `client_id` and `client_secret` (the registered
-   `login` and `tokenSecret`). Verify them and issue a random `access_token` with
-   an `expires_in` lifetime in seconds, for example 900. Keep each token valid for
-   its full lifetime, even after issuing another.
+1. At `tokenUrl` the bank posts `client_id` and `client_secret` (the registered
+   `login` and `tokenSecret`) and wants an `access_token`. `TokenEndpoint` answers
+   it: give it the same login and token secret (at least 32 bytes, random). It
+   computes the tokens instead of storing them, so several instances and a restart
+   need no shared store, and it issues the same tokens as go-monobank-sdk.
 2. At `hookUrl` accept payment POSTs. Enable the `business,axum` features of
-   `monobank`. Pass a separate `signingSecret`, a fast local lookup of the active
-   tokens and a function that writes the event to a durable queue to
-   `payment_route`. Both endpoints must work without redirects.
+   `monobank`. Give the receiver a separate `signingSecret`, the token endpoint's
+   `active_tokens` and a function that writes the event to a durable queue. Both
+   endpoints must work without redirects.
 
 <Example example="monobank/business_webhook#receiver" />
+
+A token lasts `expires_in`, 600 seconds, and the receiver accepts it a minute or two
+longer, also on a server whose clock is up to a minute behind. Keep the clocks
+synchronised: a delivery with a token out of force is answered 401 and not sent
+again. To replace the token secret, add the new pair beside the old one
+(`TokenEndpoint::builder(..).add_credentials(new)`), save the new settings, and drop
+the old pair 12 minutes later or more. Without axum, pass the headers and the body
+(at most 64 KiB) to `TokenEndpoint::issue` and answer with what it returns.
 
 Register `webhooks::WebhookSettings` with `Client::save_webhook` once both endpoints
 are running. The bank calls the token service immediately. Registering again
