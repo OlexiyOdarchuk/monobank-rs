@@ -40,9 +40,10 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// [`Error::Deduper`](monobank::Error::Deduper) when the store cannot be read or written:
 /// the receiver answers 503 and the bank delivers the webhook again. Each failure also
 /// logs one warning with the operation (`claim`, `confirm` or `release`), the store's
-/// name and the class of the error (its type and, for an I/O error, its kind, such as
-/// `ConnectionRefused`), never the error's text, which may name a host or hold a
-/// password. The error itself keeps its source, for a receiver's `on_rejected` hook.
+/// name and the class of the error (its type and, when an I/O error is anywhere in the
+/// chain, its kind, such as `ConnectionRefused`), never the error's text, which may name a
+/// host or hold a password. A receiver logs its own line beside it when confirming or
+/// releasing fails, saying what happens to a redelivery. The error itself keeps its source, for a receiver's `on_rejected` hook.
 ///
 /// # Panics
 ///
@@ -196,7 +197,7 @@ impl Operation {
 }
 
 /// What kind of failure a store's error is, for the log: the error's type and, when an I/O
-/// error caused it, that error's kind. Never its text, which may name a host or hold a
+/// error is anywhere in the chain, that error's kind. Never its text, which may name a host or hold a
 /// password.
 fn error_class(error: &laravel::Error) -> String {
     let kind = error
@@ -339,7 +340,7 @@ mod tests {
         let class = error_class(&laravel::Error::from(io(
             std::io::ErrorKind::ConnectionRefused,
         )));
-        assert!(class.contains("io"), "{class}");
+        assert!(class.contains("io::error::Error"), "{class}");
         assert!(class.contains("ConnectionRefused"), "{class}");
         assert!(!class.contains(SOURCE), "{class}");
     }

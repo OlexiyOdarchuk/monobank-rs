@@ -29,9 +29,15 @@ use support::{Capture, configure};
 const SOURCE: &str = "cache.internal:6379 password=hunter2 refused";
 /// The store's name in the app's cache config, which the line names.
 const STORE: &str = "shared-cache";
+/// A store of the same app whose locks work, see [`Down`].
+const LOCKS_ONLY: &str = "locks-only";
 
-/// A store whose every call fails, as one whose server is down.
-struct Down;
+/// A store whose every call fails, as one whose server is down. With `locks`, its locks
+/// still work and only reading and writing fail, so `claim` gets past the lock and fails
+/// on reading the done key.
+struct Down {
+    locks: bool,
+}
 
 fn down() -> laravel::Error {
     laravel::Error::from(std::io::Error::new(
@@ -66,11 +72,11 @@ impl Store for Down {
     }
 
     async fn acquire_lock(&self, _: &str, _: &str, _: Duration) -> laravel::Result<bool> {
-        Err(down())
+        if self.locks { Ok(true) } else { Err(down()) }
     }
 
     async fn release_lock(&self, _: &str, _: &str) -> laravel::Result<bool> {
-        Err(down())
+        if self.locks { Ok(true) } else { Err(down()) }
     }
 }
 
@@ -94,43 +100,59 @@ async fn a_failing_store_logs_the_operation_and_the_store_never_the_error() {
     let app = configure()
         .with_config(|config, _| {
             config.cache.add_store(STORE, StoreConfig::custom("down"));
+            config
+                .cache
+                .add_store(LOCKS_ONLY, StoreConfig::custom("locks-only"));
         })
         .with_services(|app| {
-            app.cache().extend("down", |_, _| async { Ok(Down) });
+            app.cache()
+                .extend("down", |_, _| async { Ok(Down { locks: false }) });
+            app.cache()
+                .extend("locks-only", |_, _| async { Ok(Down { locks: true }) });
         })
         .create();
     app.boot().await.unwrap();
     app.scope(async || {
         let deduper = CacheDeduper::new(laravel::cache::manager().store(STORE).unwrap());
+        let locks_only = CacheDeduper::new(laravel::cache::manager().store(LOCKS_ONLY).unwrap());
         let token = ClaimToken::new("owner");
-        for operation in ["claim", "confirm", "release"] {
+        // The claim that takes the lock and then cannot read the done key releases the
+        // lock and fails once: one warning, not one per step.
+        for (operation, store) in [
+            ("claim", STORE),
+            ("confirm", STORE),
+            ("release", STORE),
+            ("claim", LOCKS_ONLY),
+        ] {
+            let case = format!("{operation} on {store}");
             capture.lines.lock().unwrap().clear();
-            let result = match operation {
-                "claim" => deduper.claim("tx", DEFAULT_LEASE).await.map(drop),
-                "confirm" => deduper.confirm("tx").await,
+            let result = match (operation, store) {
+                ("claim", STORE) => deduper.claim("tx", DEFAULT_LEASE).await.map(drop),
+                ("claim", _) => locks_only.claim("tx", DEFAULT_LEASE).await.map(drop),
+                ("confirm", _) => deduper.confirm("tx").await,
                 _ => deduper.release("tx", &token).await,
             };
-            let error = result.expect_err(operation);
+            let error = result.expect_err(&case);
             assert!(
                 matches!(error, monobank::Error::Deduper(_)),
-                "{operation}: {error:?}"
+                "{case}: {error:?}"
             );
             // The error itself keeps its source, for an `on_rejected` hook of the app's own.
-            assert!(chain(&error).contains(SOURCE), "{operation}: {error:?}");
+            assert!(chain(&error).contains(SOURCE), "{case}: {error:?}");
 
             let lines = capture.lines.lock().unwrap().clone();
             let warnings = capture.warnings();
-            assert_eq!(warnings.len(), 1, "{operation}: {lines:?}");
+            assert_eq!(warnings.len(), 1, "{case}: {lines:?}");
             let line = &warnings[0];
             assert!(
                 line.contains(&format!("operation=\"{operation}\"")),
                 "{line}"
             );
-            assert!(line.contains(&format!("store=\"{STORE}\"")), "{line}");
+            assert!(line.contains(&format!("store=\"{store}\"")), "{line}");
             assert!(line.contains("ConnectionRefused"), "{line}");
             assert!(
                 !lines.iter().any(|line| line.contains(SOURCE)),
-                "{operation}: {lines:?}"
+                "{case}: {lines:?}"
             );
         }
     })

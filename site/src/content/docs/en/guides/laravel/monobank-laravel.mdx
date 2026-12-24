@@ -263,9 +263,10 @@ store needs the cache tables (`laravel::cache::tables!()` in a migration), and `
 the `redis` feature of `laravel-rust`. While the store cannot be reached, webhooks get 503 and
 the bank sends them again. But if the store is still down at the bank's third try (about
 11 minutes later), a personal API event is lost and the bank switches the webhook off.
-Each failure of the store logs one warning with the operation (`claim`, `confirm` or
+Each failure of the store logs a warning with the operation (`claim`, `confirm` or
 `release`), the store's name and the kind of error, such as `ConnectionRefused`, never the
-error's text, which may name a host or hold a password.
+error's text, which may name a host or hold a password. When confirming or releasing fails,
+it sits beside the SDK's own warning, which says what happens to a redelivery.
 
 `cache:clear` also forgets the processed events. A custom cache driver counts as a shared
 store too; one without locks answers every webhook 503. With a `failover` store both the

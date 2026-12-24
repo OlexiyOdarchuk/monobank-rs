@@ -737,11 +737,13 @@ The provider's webhook receivers take `CacheDeduper`, a `Deduper` on Laravel's c
 that store: the failover repository keeps locks there but lets values fall over to the next
 one, so done keys would not be where the claim is. The claim is
 a cache lock for the lease whose owner is the token, the done key is read under it and
-kept 24 h, key names are SHA-256 hashes, a store failure is 503. A failure also logs one
-`warn` (#228): the operation (`claim`, `confirm`, `release`), the store's name and the
-error's class (its Rust type and, when an I/O error caused it, its kind), never its text:
-the routes keep the source out of the Laravel log (#226) and the provider's receivers have
-no `on_rejected`, so this is what an operator sees. Otherwise they keep their
+kept 24 h, key names are SHA-256 hashes, a store failure is 503. A failure also logs a
+`warn` of the deduper's (#228): the operation (`claim`, `confirm`, `release`), the store's
+name and the error's class (its Rust type and, when an I/O error is anywhere in the chain,
+its kind), never its text. For confirm and release it sits beside core's own `warn`, which
+says what happens to a redelivery but not which store failed or why. The routes keep the
+source out of the Laravel log (#226) and the provider's receivers have no `on_rejected`, so
+these lines are what an operator sees. Otherwise they keep their
 `MemoryDeduper`. A claim cut off by a deploy or a kill runs out with its lease.
 The corp-api route (#91), `business_routes`, is `POST /webhooks/monobank/business` with no
 secret segment (each event carries a Bearer token and an HMAC). Its receiver needs the
