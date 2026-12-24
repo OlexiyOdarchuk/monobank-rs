@@ -24,7 +24,7 @@
 //! read on both sides and the stream ends with [`PageOverflow`] for the first such
 //! second.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::future::Future;
 
 use futures_util::Stream;
@@ -92,48 +92,95 @@ where
     F: FnMut(i64, i64) -> Fut,
     Fut: Future<Output = Result<Vec<StatementItem>>>,
 {
-    let pager = StatementPager {
+    let state = StatementStream {
         fetch,
         clock,
-        page_rows,
-        max_call,
         from,
         to,
+        page_rows,
+        max_call,
         started: false,
-        windows: Vec::new(),
-        seen: HashSet::new(),
-        seen_at: None,
+        walk: None,
         rows: Vec::new().into_iter(),
-        overflow: None,
-        includes_from: false,
-        includes_to: false,
-        order: Order::Unknown,
     };
-    futures_util::stream::unfold(pager, |mut pager| async move {
-        let row = pager.next_row().await?;
-        Some((row, pager))
+    futures_util::stream::unfold(state, |mut state| async move {
+        let row = state.next_row().await?;
+        Some((row, state))
     })
 }
 
-struct StatementPager<F> {
+/// The stream's loop around a [`Walk`]: it fetches the walk's calls and hands out
+/// their rows one at a time.
+struct StatementStream<F> {
     fetch: F,
-    /// "Now" in Unix seconds, read once by [`StatementPager::start`].
+    /// "Now" in Unix seconds, read once at the first poll.
     clock: fn() -> i64,
+    from: i64,
+    to: Option<i64>,
+    page_rows: usize,
+    max_call: i64,
+    started: bool,
+    /// `None` before the first poll and after an error.
+    walk: Option<Walk>,
+    rows: std::vec::IntoIter<StatementItem>,
+}
+
+impl<F, Fut> StatementStream<F>
+where
+    F: FnMut(i64, i64) -> Fut,
+    Fut: Future<Output = Result<Vec<StatementItem>>>,
+{
+    async fn next_row(&mut self) -> Option<Result<StatementItem>> {
+        loop {
+            if let Some(row) = self.rows.next() {
+                return Some(Ok(row));
+            }
+            if !self.started {
+                self.started = true;
+                let now = (self.clock)();
+                match Walk::new(self.from, self.to, now, self.page_rows, self.max_call) {
+                    Ok(walk) => self.walk = Some(walk),
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+            let walk = self.walk.as_mut()?;
+            let (from, to) = match walk.next_call()? {
+                Ok(bounds) => bounds,
+                Err(overflow) => return Some(Err(overflow)),
+            };
+            match (self.fetch)(from, to)
+                .await
+                .and_then(|answer| walk.take(answer))
+            {
+                Ok(rows) => self.rows = rows.into_iter(),
+                Err(e) => {
+                    self.walk = None;
+                    return Some(Err(e));
+                }
+            }
+        }
+    }
+}
+
+/// The statement walk without I/O, in Unix seconds: [`next_call`](Self::next_call)
+/// gives the bounds of the next call, [`take`](Self::take) reads its answer. The
+/// stream and the public pager run it.
+#[derive(Debug)]
+pub(crate) struct Walk {
     page_rows: usize,
     /// The longest span of one call.
     max_call: i64,
-    from: i64,
-    /// `None` until the first poll resolves "now".
-    to: Option<i64>,
-    started: bool,
     /// The windows still to read; the last one is read next.
     windows: Vec<Window>,
-    /// Ids yielded at the second `seen_at` where a full answer was cut: a window still
-    /// to read holds that second, so they may come again. Kept until no window does,
-    /// even when a later answer (from a bank whose rows changed) is cut elsewhere.
-    seen: HashSet<PaymentId>,
+    /// The call handed out by `next_call` and not answered yet: its window and the
+    /// bounds sent.
+    asked: Option<(Window, i64, i64)>,
+    /// Ids given out at the second `seen_at` where a full answer was cut: a window
+    /// still to read holds that second, so they may come again. Kept until no window
+    /// does, even when a later answer (from a bank whose rows changed) is cut
+    /// elsewhere.
+    seen: BTreeSet<PaymentId>,
     seen_at: Option<i64>,
-    rows: std::vec::IntoIter<StatementItem>,
     /// The first crowded second, reported after every other row.
     overflow: Option<PageOverflow>,
     /// Whether an answer had a row at the `{from}` or `{to}` it was asked for.
@@ -172,65 +219,100 @@ enum Order {
     Unknown,
 }
 
-impl<F, Fut> StatementPager<F>
-where
-    F: FnMut(i64, i64) -> Fut,
-    Fut: Future<Output = Result<Vec<StatementItem>>>,
-{
-    async fn next_row(&mut self) -> Option<Result<StatementItem>> {
-        loop {
-            if let Some(row) = self.rows.next() {
-                return Some(Ok(row));
-            }
-            if !self.started {
-                self.started = true;
-                if let Err(e) = self.start() {
-                    return Some(Err(e));
-                }
-            }
-            let Some(&window) = self.windows.last() else {
-                return self.overflow.take().map(|o| Err(Error::from(o)));
-            };
-            if let Err(e) = self.step(window).await {
-                self.windows.clear();
-                self.overflow = None;
-                return Some(Err(e));
-            }
-        }
-    }
-
-    fn start(&mut self) -> Result<()> {
-        if self.from < 0 {
+impl Walk {
+    /// A walk over `[from, to]` (`to = None` is `now`), cut at an hour after `now`,
+    /// asking for `page_rows` rows per call, calls at most `max_call` seconds apart
+    /// (2 or more).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`]: `from` is before 1970, after `to`, more than an hour
+    /// after `now` (after `now` with `to = None`), or the walk would end at the last
+    /// time there is.
+    pub(crate) fn new(
+        from: i64,
+        to: Option<i64>,
+        now: i64,
+        page_rows: usize,
+        max_call: i64,
+    ) -> Result<Self> {
+        if from < 0 {
             return Err(invalid("the statement must not start before 1970"));
         }
         // `to`, or now, at most an hour after now (#276): no row is later, and the
         // oldest-first walk would spend a call on every 31 days up to a far `to`.
-        let to = statement_walk_end(self.from, self.to, (self.clock)())?;
-        self.to = Some(to);
+        let to = statement_walk_end(from, to, now)?;
         // The second after `to` goes out too, and must be a time.
         if to >= Timestamp::MAX.as_second() {
             return Err(invalid(
                 "the statement range ends after the last time there is",
             ));
         }
-        self.windows.push(Window::new(self.from, to));
-        Ok(())
+        Ok(Self {
+            page_rows,
+            max_call,
+            windows: vec![Window::new(from, to)],
+            asked: None,
+            seen: BTreeSet::new(),
+            seen_at: None,
+            overflow: None,
+            includes_from: false,
+            includes_to: false,
+            order: Order::Unknown,
+        })
     }
 
-    /// Reads the last window once, or cuts it to a length one call takes.
-    async fn step(&mut self, window: Window) -> Result<()> {
+    /// The `{from}` and `{to}` of the next call; the same until its answer is taken.
+    /// `Some(Err(..))` once at the end when a second held a page of rows or more;
+    /// `None` when the walk is over.
+    pub(crate) fn next_call(&mut self) -> Option<Result<(i64, i64)>> {
         // Two seconds for the bounds' neighbours. Parts are read oldest first, so the
         // stream is in one order when the bank's is oldest first (the spec's).
         let longest = self.max_call - 2;
-        if window.to - window.from > longest {
-            self.windows.pop();
-            let last = window.from + longest;
-            self.windows.push(Window::new(last + 1, window.to));
-            self.windows.push(Window::new(window.from, last));
-            return Ok(());
+        loop {
+            let Some(&window) = self.windows.last() else {
+                self.asked = None;
+                return self.overflow.take().map(|o| Err(Error::from(o)));
+            };
+            if window.to - window.from > longest {
+                self.windows.pop();
+                let last = window.from + longest;
+                self.windows.push(Window::new(last + 1, window.to));
+                self.windows.push(Window::new(window.from, last));
+                continue;
+            }
+            let (lo, hi) = self.wire(window);
+            self.asked = Some((window, lo, hi));
+            return Some(Ok((lo, hi)));
         }
-        let (lo, hi) = self.wire(window);
-        let answer = (self.fetch)(lo, hi).await?;
+    }
+
+    /// The answer to the call [`next_call`](Self::next_call) gave: its rows not given
+    /// before, in the bank's order. Without a call waiting for it, the answer is
+    /// ignored.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Decode`]: the answer is not sorted by time or has a row outside the
+    /// bounds asked. The walk is then over.
+    pub(crate) fn take(&mut self, answer: Vec<StatementItem>) -> Result<Vec<StatementItem>> {
+        let Some((window, lo, hi)) = self.asked.take() else {
+            return Ok(Vec::new());
+        };
+        let rows = self.read(window, answer, (lo, hi));
+        if rows.is_err() {
+            self.windows.clear();
+            self.overflow = None;
+        }
+        rows
+    }
+
+    fn read(
+        &mut self,
+        window: Window,
+        answer: Vec<StatementItem>,
+        (lo, hi): (i64, i64),
+    ) -> Result<Vec<StatementItem>> {
         let order = check_answer(&answer, lo, hi)?;
         self.learn(&answer, window, lo, hi, order);
         let full = answer.len() >= self.page_rows;
@@ -240,9 +322,9 @@ where
             // of a neighbouring second, which showed the bank includes that bound and
             // so the exact bound goes out; or, for one second, it showed the bank's
             // order, which picks the other neighbour (`wire`). Ask again; nothing is
-            // yielded. Knowledge only grows, so this happens at most three times per
-            // stream.
-            return Ok(());
+            // given. Knowledge only grows, so this happens at most three times per
+            // walk.
+            return Ok(Vec::new());
         }
         if window.from == window.to {
             self.one_second(window, answer, full, order, (lo, hi))
@@ -296,27 +378,27 @@ where
     }
 
     /// A window of two seconds or more. A full answer here has no row outside it
-    /// (see `step`).
+    /// (see `read`).
     fn span(
         &mut self,
         window: Window,
         answer: Vec<StatementItem>,
         full: bool,
         order: Order,
-    ) -> Result<()> {
+    ) -> Result<Vec<StatementItem>> {
         let rows = inside(answer, window);
         if !full {
             // The bank had no more rows in the window than it sent.
-            self.emit(rows, None);
+            let rows = self.emit(rows, None);
             self.done();
-            return Ok(());
+            return Ok(rows);
         }
         // The last row is the newest of an oldest-first answer and the oldest of a
         // newest-first one: the second where the answer was cut. The window keeps it.
         let cut = rows.last().map_or(window.from, |row| row.time.as_second());
-        match order {
+        let rows = match order {
             Order::OldestFirst | Order::NewestFirst => {
-                self.emit(rows, Some(cut));
+                let rows = self.emit(rows, Some(cut));
                 if let Some(top) = self.windows.last_mut() {
                     if order == Order::OldestFirst {
                         top.from = cut;
@@ -324,11 +406,12 @@ where
                         top.to = cut;
                     }
                 }
+                rows
             }
             Order::Unknown => {
                 // A full answer within one second: it holds a page of rows or more.
                 // The rest of the window is read on both sides of it.
-                self.emit(rows, None);
+                let rows = self.emit(rows, None);
                 self.windows.pop();
                 self.crowded(cut)?;
                 let older = (window.from < cut).then(|| Window::new(window.from, cut - 1));
@@ -341,13 +424,14 @@ where
                 self.windows.extend(then);
                 self.windows.extend(first);
                 self.forget_read_ids();
+                rows
             }
-        }
-        Ok(())
+        };
+        Ok(rows)
     }
 
     /// A window of one second `s`, sent with a neighbour (`wire`). This relies on
-    /// `step` having asked again when the answer first showed the bank's order and
+    /// `read` having asked again when the answer first showed the bank's order and
     /// that order picks the other neighbour: so a full answer reaching here was sent
     /// with the neighbour `wire` picks for everything known now.
     fn one_second(
@@ -357,7 +441,7 @@ where
         full: bool,
         order: Order,
         (lo, hi): (i64, i64),
-    ) -> Result<()> {
+    ) -> Result<Vec<StatementItem>> {
         let s = window.from;
         let last = answer.last().map(|row| row.time.as_second());
         let complete = match last {
@@ -371,23 +455,23 @@ where
             Some(_) if self.puts_first(lo, hi, s) => true,
             Some(_) if self.order == Order::Unknown && !window.other_side && s > 0 => {
                 // One of the two neighbours comes after `s` in the bank's order: try
-                // the other one. Nothing is yielded.
+                // the other one. Nothing is given.
                 if let Some(top) = self.windows.last_mut() {
                     top.other_side = true;
                 }
-                return Ok(());
+                return Ok(Vec::new());
             }
             // Both neighbours hid it: neither comes after it, so it has no rows.
             Some(_) if window.other_side => true,
             // Second 0 can only go out with second 1, which hides it.
             Some(_) => false,
         };
-        self.emit(inside(answer, window), None);
+        let rows = self.emit(inside(answer, window), None);
         self.done();
         if !complete {
             self.crowded(s)?;
         }
-        Ok(())
+        Ok(rows)
     }
 
     /// Whether the bank's known order puts second `s` before the neighbour in `lo..=hi`.
@@ -399,10 +483,10 @@ where
         }
     }
 
-    /// Queues `rows` but those already yielded. `cut` is the second the next answer
+    /// `rows` but those already given. `cut` is the second the next answer
     /// asks again: its ids are remembered in place of the old ones, whose second the
     /// narrowed window no longer holds.
-    fn emit(&mut self, rows: Vec<StatementItem>, cut: Option<i64>) {
+    fn emit(&mut self, rows: Vec<StatementItem>, cut: Option<i64>) -> Vec<StatementItem> {
         let rows: Vec<StatementItem> = rows
             .into_iter()
             .filter(|row| !self.seen.contains(&row.id))
@@ -415,7 +499,7 @@ where
                 .collect();
             self.seen_at = Some(cut);
         }
-        self.rows = rows.into_iter();
+        rows
     }
 
     fn done(&mut self) {
@@ -507,7 +591,7 @@ where
         limit,
         offset: Some(0),
         rows: Vec::new().into_iter(),
-        yielded: HashSet::new(),
+        yielded: BTreeSet::new(),
     };
     futures_util::stream::unfold(pager, |mut pager| async move {
         loop {
@@ -542,7 +626,7 @@ struct ContactPager<F> {
     /// The offset of the next call; `None` once the list is read or failed.
     offset: Option<u32>,
     rows: std::vec::IntoIter<SalaryContact>,
-    yielded: HashSet<SalaryContactId>,
+    yielded: BTreeSet<SalaryContactId>,
 }
 
 #[cfg(test)]
@@ -1094,6 +1178,175 @@ mod tests {
         assert_eq!(calls.lock().unwrap()[..2], [(2, 10), (2, 9)]);
     }
 
+    /// Runs a [`Walk`] against `bank`: rows, the error, and the calls.
+    fn drive(bank: &Bank, mut walk: Walk) -> (Vec<StatementItem>, Option<Error>) {
+        let mut rows = Vec::new();
+        while let Some(next) = walk.next_call() {
+            let (from, to) = match next {
+                Ok(bounds) => bounds,
+                Err(e) => return (rows, Some(e)),
+            };
+            assert!(bank.calls.lock().unwrap().len() < 10_000, "runaway");
+            match walk.take(bank.answer(from, to)) {
+                Ok(new) => rows.extend(new),
+                Err(e) => return (rows, Some(e)),
+            }
+        }
+        (rows, None)
+    }
+
+    fn walk(from: i64, to: Option<i64>, page_rows: usize, max_call: i64) -> Walk {
+        Walk::new(from, to, NOW, page_rows, max_call).unwrap()
+    }
+
+    #[test]
+    fn the_walk_refuses_a_range_it_cannot_read() {
+        for (from, to) in [
+            // Before 1970.
+            (-1, Some(10)),
+            // Ends before it starts.
+            (101, Some(100)),
+            // No `to` is now.
+            (NOW + 1, None),
+            // More than an hour ahead.
+            (NOW + HOUR + 1, Some(NOW + DAY)),
+        ] {
+            let refused = Walk::new(from, to, NOW, 500, MAX_CALL_SECONDS);
+            assert!(
+                matches!(refused, Err(Error::InvalidRequest(_))),
+                "{from} {to:?}"
+            );
+        }
+        // The second after the end goes out too, and must be a time.
+        let last = Timestamp::MAX.as_second();
+        assert!(matches!(
+            Walk::new(last - 10, None, last, 500, MAX_CALL_SECONDS),
+            Err(Error::InvalidRequest(_))
+        ));
+    }
+
+    #[test]
+    fn the_first_call_asks_a_second_more_on_each_side() {
+        let mut w = walk(100, Some(200), 500, MAX_CALL_SECONDS);
+        assert_eq!(w.next_call().unwrap().unwrap(), (99, 201));
+        // Second 0 has no second before it.
+        let mut w = walk(0, Some(200), 500, MAX_CALL_SECONDS);
+        assert_eq!(w.next_call().unwrap().unwrap(), (0, 201));
+        // `to = None` is now; a far `to` is cut at an hour after now.
+        let mut w = walk(NOW - DAY, None, 500, MAX_CALL_SECONDS);
+        assert_eq!(w.next_call().unwrap().unwrap(), (NOW - DAY - 1, NOW + 1));
+        let mut w = walk(NOW - DAY, Some(NOW + 400 * DAY), 500, MAX_CALL_SECONDS);
+        assert_eq!(
+            w.next_call().unwrap().unwrap(),
+            (NOW - DAY - 1, NOW + HOUR + 1)
+        );
+    }
+
+    #[test]
+    fn the_same_call_comes_until_its_answer_is_taken() {
+        let mut w = walk(100, Some(200), 500, MAX_CALL_SECONDS);
+        let first = w.next_call().unwrap().unwrap();
+        assert_eq!(w.next_call().unwrap().unwrap(), first);
+        assert_eq!(w.next_call().unwrap().unwrap(), first);
+        // An empty answer reads the window: the walk is over.
+        assert!(w.take(Vec::new()).unwrap().is_empty());
+        assert!(w.next_call().is_none());
+        // An answer with no call waiting for it is ignored.
+        assert!(w.take(vec![row(1, 150)]).unwrap().is_empty());
+        assert!(w.next_call().is_none());
+    }
+
+    #[test]
+    fn a_long_period_goes_out_in_parts_oldest_first() {
+        let max_call = 10;
+        let mut w = walk(100, Some(130), 500, max_call);
+        let mut calls = Vec::new();
+        while let Some(next) = w.next_call() {
+            let (from, to) = next.unwrap();
+            assert!(from < to && to - from <= max_call, "{from} {to}");
+            calls.push((from, to));
+            assert!(w.take(Vec::new()).unwrap().is_empty());
+        }
+        // Every second of [100, 130] in some call, the parts in order.
+        assert_eq!(calls.first().map(|c| c.0), Some(99));
+        assert_eq!(calls.last().map(|c| c.1), Some(131));
+        assert!(calls.windows(2).all(|p| p[0].1 <= p[1].0 + 2), "{calls:?}");
+    }
+
+    #[test]
+    fn take_gives_the_rows_inside_in_the_banks_order() {
+        let mut w = walk(100, Some(200), 500, MAX_CALL_SECONDS);
+        let (from, to) = w.next_call().unwrap().unwrap();
+        // The neighbouring seconds' rows are dropped; the order is the bank's.
+        let answer = vec![row(1, from), row(2, 150), row(3, 120), row(4, to)];
+        let answer: Vec<StatementItem> = {
+            let mut a = answer;
+            a.sort_by_key(|r| std::cmp::Reverse(r.time));
+            a
+        };
+        let got = w.take(answer).unwrap();
+        assert_eq!(
+            got.iter().map(|r| r.id.to_string()).collect::<Vec<_>>(),
+            ["p2", "p3"]
+        );
+        assert!(w.next_call().is_none());
+    }
+
+    #[test]
+    fn a_row_in_a_neighbouring_second_makes_that_bound_exact() {
+        // A full answer (page of 2) with a row at `{to}`'s neighbour: the bank includes
+        // `{to}`, so the call goes again with the exact bound and nothing is given.
+        let mut w = walk(100, Some(200), 2, MAX_CALL_SECONDS);
+        assert_eq!(w.next_call().unwrap().unwrap(), (99, 201));
+        assert!(w.take(vec![row(1, 201), row(2, 200)]).unwrap().is_empty());
+        assert_eq!(w.next_call().unwrap().unwrap(), (99, 200));
+    }
+
+    #[test]
+    fn a_crowded_second_ends_the_walk_with_an_overflow_after_every_row() {
+        // A page of 3 rows in second 150, and one row on each side of it.
+        let mut rows: Vec<(i64, usize)> = vec![(120, 0), (180, 1)];
+        rows.extend((2..5).map(|id| (150, id)));
+        for oldest_first in [true, false] {
+            let b = bank(rows.clone(), oldest_first, 3);
+            let (got, error) = drive(&b, walk(100, Some(200), 3, MAX_CALL_SECONDS));
+            let got = ids(&got);
+            assert!(got.contains(&"p0".to_owned()) && got.contains(&"p1".to_owned()));
+            match error {
+                Some(Error::PageOverflow(o)) => assert_eq!(o.at().as_second(), 150),
+                other => panic!("{other:?}"),
+            }
+        }
+        // After the overflow, nothing more.
+        let b = bank(rows, true, 3);
+        let mut w = walk(100, Some(200), 3, MAX_CALL_SECONDS);
+        loop {
+            match w.next_call() {
+                Some(Ok((from, to))) => {
+                    w.take(b.answer(from, to)).unwrap();
+                }
+                Some(Err(_)) => break,
+                None => panic!("no overflow"),
+            }
+        }
+        assert!(w.next_call().is_none());
+    }
+
+    #[test]
+    fn an_answer_it_cannot_trust_ends_the_walk() {
+        for answer in [
+            // Not sorted by time.
+            vec![row(1, 150), row(2, 120), row(3, 160)],
+            // A row outside the call's bounds.
+            vec![row(1, 50)],
+        ] {
+            let mut w = walk(100, Some(200), 500, MAX_CALL_SECONDS);
+            w.next_call().unwrap().unwrap();
+            assert!(matches!(w.take(answer), Err(Error::Decode(_))));
+            assert!(w.next_call().is_none());
+        }
+    }
+
     proptest! {
         // `PROPTEST_CASES` sets the number of cases (256 by default).
         #![proptest_config(ProptestConfig::default())]
@@ -1130,6 +1383,24 @@ mod tests {
             b.shuffle = shuffle;
             let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
             let (got, error) = runtime.block_on(collect_in_parts(&b, from, to, max_call));
+            // The machine alone, against the same bank: the same rows in the same
+            // order, the same calls, the same error.
+            let machine_bank = Bank { calls: Arc::default(), ..b.clone() };
+            let (machine_rows, machine_error) = drive(
+                &machine_bank,
+                Walk::new(from, Some(to), NOW, limit, max_call).unwrap(),
+            );
+            let in_order = |rows: &[StatementItem]| -> Vec<String> {
+                rows.iter().map(|r| r.id.to_string()).collect()
+            };
+            prop_assert_eq!(in_order(&machine_rows), in_order(&got));
+            prop_assert_eq!(calls(&machine_bank), calls(&b));
+            let kind = |e: &Option<Error>| match e {
+                None => "none".to_owned(),
+                Some(Error::PageOverflow(o)) => format!("overflow {}", o.at()),
+                Some(other) => format!("{other}"),
+            };
+            prop_assert_eq!(kind(&machine_error), kind(&error));
             let got_ids = ids(&got);
             let mut unique = got_ids.clone();
             unique.dedup();
