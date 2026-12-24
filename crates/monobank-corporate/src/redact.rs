@@ -26,18 +26,32 @@ impl fmt::Debug for Initial<'_> {
 }
 
 /// A URL as its origin and `/***`: the path of a callback URL is often its only secret.
+/// A scheme with no origin of its own (`monobank://`) shows only the scheme, as
+/// `monobank://***`.
 pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match Url::parse(self.0) {
-            Ok(url) if url.has_host() => {
-                write!(f, "{}/***", url.origin().ascii_serialization())
+            Ok(url) => {
+                // Only http(s), ws(s) and ftp have a host:port origin; any other
+                // scheme's is opaque and would print as `null`.
+                let origin = url.origin();
+                if origin.is_tuple() {
+                    write!(f, "{}/***", origin.ascii_serialization())
+                } else {
+                    write!(f, "{}://***", url.scheme())
+                }
             }
-            _ if self.0.is_empty() => f.write_str("\"\""),
-            _ => f.write_str("***"),
+            Err(_) if self.0.is_empty() => f.write_str("\"\""),
+            Err(_) => f.write_str("***"),
         }
     }
+}
+
+/// `Some(***)` or `None`: shows whether an optional value is there, not what it is.
+pub(crate) fn redact_opt<T>(value: Option<&T>) -> Option<Redacted> {
+    value.map(|_| Redacted)
 }
 
 /// The size of a large value (a logo) instead of the value.
