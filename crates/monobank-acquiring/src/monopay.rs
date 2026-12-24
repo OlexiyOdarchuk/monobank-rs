@@ -7,12 +7,15 @@
 //! [`MonopaySigningKey`] signs the order on your server; the page passes the result to
 //! `window.MonoPay.init` with the `keyId` that [`Client::monopay_import_key`] returned.
 
+use std::fmt;
+
 use jiff::Timestamp;
 use monobank_core::{ApiRequest, Result, id_type};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{Client, require_id};
 use crate::common::instant;
+use crate::redact::redact_opt;
 
 mod sign;
 
@@ -37,7 +40,9 @@ id_type! {
 /// let key = MonopayKeyImport::new("LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0K...").name("shop-2026");
 /// # let _ = key;
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+///
+/// `Debug` shows only whether the key has a name: a name is free text.
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[must_use]
 pub struct MonopayKeyImport {
@@ -46,6 +51,16 @@ pub struct MonopayKeyImport {
     key_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     expires_at: Option<Timestamp>,
+}
+
+impl fmt::Debug for MonopayKeyImport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MonopayKeyImport")
+            .field("key_value", &self.key_value)
+            .field("key_name", &redact_opt(self.key_name.as_ref()))
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 impl MonopayKeyImport {
@@ -74,8 +89,9 @@ impl MonopayKeyImport {
     }
 }
 
-/// An imported key, from [`Client::monopay_keys`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// An imported key, from [`Client::monopay_keys`]. `Debug` shows only whether it has a
+/// name.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct MonopayKey {
@@ -102,6 +118,17 @@ impl MonopayKey {
     #[must_use]
     pub fn expires_at_timestamp(&self) -> Option<Timestamp> {
         instant(self.expires_at.as_deref())
+    }
+}
+
+impl fmt::Debug for MonopayKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MonopayKey")
+            .field("key_id", &self.key_id)
+            .field("key_value", &self.key_value)
+            .field("key_name", &redact_opt(self.key_name.as_ref()))
+            .field("expires_at", &self.expires_at)
+            .finish()
     }
 }
 

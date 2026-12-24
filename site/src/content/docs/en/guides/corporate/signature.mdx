@@ -1,0 +1,82 @@
+---
+title: "monoКЕП: ask a client to sign a document in the monobank app"
+description: "Ask a monobank client to sign documents with their qualified electronic signature through the providers API in Rust: the request, its state, cancelling, and the callback."
+sidebar:
+  order: 3
+  label: "Signing documents (monoКЕП)"
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** an agreement, an act or an application that a client signs with their
+qualified electronic signature, without a token or a key file on their side: they confirm
+in the monobank app. This is monoКЕП in the providers API (feature `corporate`), open to
+every registered company without extra permissions. The program is
+[`examples/corporate_signature.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/corporate_signature.rs):
+
+```sh
+export MONO_CORPORATE_KEY_FILE=private.pem
+cargo run -p monobank --example corporate_signature --features corporate -- \
+    sign "Supply agreement" <hash> https://example.com/agreement.pdf
+cargo run -p monobank --example corporate_signature --features corporate -- wait <request id>
+```
+
+The client is the company's, built from its key as on [the access
+page](/rust/en/guides/corporate/client-access/#the-companys-key). Nothing here moves money.
+
+## The document's hash
+
+The bank signs a hash, not the file. By default a `Document` sends `hashType` `Dstu256`:
+DSTU 7564:2014 (Kupyna-256) over the document's bytes, as 64 hex digits. The SDK does
+not compute it; use a library or a tool that implements Kupyna-256. `HashType::Gost`
+(GOST 34.311-95) is deprecated by the bank, which still assumes it when `hashType` is missing;
+the SDK sends it only when you pick it.
+
+## Ask for a signature
+
+<Example example="monobank/corporate_signature#create" />
+
+- A `SignatureRequest` holds 1 to 10 documents. Each has a name, its hash, its kind
+  (`DocumentType::Pdf`, `Docx`, `Json`, `Xml` and others) and optionally a `link` where the
+  client can read it.
+- `Client::create_signature` (`POST /personal/signature/create`) returns a `deeplink`:
+  show it as a QR code or open it on the client's phone. The client signs by hand; there
+  is no signing without them. The request lives 3 days.
+- `redirect_url` is where the app sends the client after signing; `callback_url` is where
+  the bank posts the state (below).
+- Do not ask for the same document again while a request for it is still open: the bank
+  says that can make signing fail in the app.
+
+## Wait for the signature
+
+<Example example="monobank/corporate_signature#wait" />
+
+`Client::signature_status` (`GET /personal/signature/status`) gives each document's
+state: `pending`, `signed`, `canceled` or `expired`. `SignatureStatus::is_finished` is
+true once no document waits, and `is_signed` once every document is signed. A signed
+document lists its signers: name, taxpayer number, certificate serial, date, and the
+signature as base64, which can be checked at
+[https://czo.gov.ua/verify](https://czo.gov.ua/verify). Names and taxpayer numbers are
+personal data: `Debug` masks them, and the example prints only counts.
+
+## Cancel
+
+<Example example="monobank/corporate_signature#cancel" />
+
+`Client::cancel_signature` (`DELETE /personal/signature/cancel`) makes the documents
+`canceled` and the deeplink stop working. It is sent once: after a failure, read the
+state.
+
+## The callback
+
+With `SignatureRequest::callback_url`, the bank POSTs the body of the status call there
+when the state changes. **It is not authenticated:** the spec lists no signature for it,
+and anyone who learns the URL can post a made-up state. `parse_callback` reads it into a
+`SignatureCallback`, which gives only the request's id; what the body says is behind
+`unverified_status`. Ask the bank before acting:
+
+<Example example="monobank/corporate_signature#callback" />
+
+The full list of types is in the
+[`corporate::signature` docs](https://docs.rs/monobank-corporate/latest/monobank_corporate/signature/)
+and the bank's [official documentation](https://api.monobank.ua/docs/corporate.html).

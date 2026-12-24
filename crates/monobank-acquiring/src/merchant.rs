@@ -17,7 +17,7 @@ use crate::common::{
 use crate::common::EmployeeId;
 use crate::invoice::InvoiceStatus;
 use crate::qr::ShortQrId;
-use crate::redact::{KeysOnly, Redacted, redact_opt};
+use crate::redact::{Initial, KeysOnly, Redacted, redact_opt};
 
 const DETAILS: &str = "/api/merchant/details";
 const PUBKEY: &str = "/api/merchant/pubkey";
@@ -32,7 +32,10 @@ id_type! {
 }
 
 /// The merchant a token belongs to, from [`Client::merchant_details`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Debug` shows the name as its first letter and hides the code: a merchant can be a
+/// sole trader (ФОП), whose name is a person's and whose code is their tax number.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "MerchantDetailsResponse")]
@@ -41,10 +44,19 @@ pub struct MerchantDetails {
     pub merchant_id: MerchantId,
     /// The merchant's name (`merchantName`).
     pub merchant_name: String,
-    /// The company's ЄДРПОУ code (`edrpou`). A company's code is public; a sole
-    /// trader's would be personal data, but a merchant of acquiring is a business.
+    /// The merchant's ЄДРПОУ code (`edrpou`), or a sole trader's tax number.
     #[serde(default)]
     pub edrpou: String,
+}
+
+impl fmt::Debug for MerchantDetails {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MerchantDetails")
+            .field("merchant_id", &self.merchant_id)
+            .field("merchant_name", &Initial(&self.merchant_name))
+            .field("edrpou", &Redacted)
+            .finish()
+    }
 }
 
 /// The bank's public key that signs acquiring webhooks (`X-Sign`), from

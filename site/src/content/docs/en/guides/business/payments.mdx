@@ -1,0 +1,136 @@
+---
+title: "monobank corp-api: payments from a company's account in Rust"
+description: "Prepare a payment from a company's monobank account with corp-api in Rust, wait for the signature, find the payment after a lost answer and see it in the statement."
+sidebar:
+  order: 2
+  label: "Payments"
+---
+
+import Example from '~/components/Example.astro';
+
+**Task:** pay a supplier or taxes from the account of a company or a sole proprietor,
+from your own back office. This is corp-api (feature `business`). It does not carry out
+the payment itself: it prepares a draft, and money moves only once someone with the
+right to sign signs it in the business cabinet or the app.
+
+The program of this guide is in the repository as
+[`examples/business_payment.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/business_payment.rs).
+Without arguments it only reads: the company's accounts and a week of balances. The
+`prepare` command prepares a **real** draft of 1 UAH, so it does not run without
+consent. The `find` command looks a payment up by your own id.
+
+```sh
+MONO_BUSINESS_TOKEN=... cargo run -p monobank --example business_payment --features business
+MONO_BUSINESS_TOKEN=... MONO_ALLOW_PAYMENT=yes-prepare-a-real-payment \
+    MONO_RECEIVER_IBAN=UA... MONO_RECEIVER_EDRPOU=... MONO_RECEIVER_NAME="..." \
+    cargo run -p monobank --example business_payment --features business -- prepare
+MONO_BUSINESS_TOKEN=... \
+    cargo run -p monobank --example business_payment --features business -- find <reference>
+```
+
+The company's token comes from the business cabinet,
+[https://web.monobank.ua/?modal=tokens](https://web.monobank.ua/?modal=tokens). Times and
+dates come from the [`jiff`](https://docs.rs/jiff) crate, re-exported by the SDK
+(`monobank::business::Timestamp`, `Date`). For spans such as `6.days()`, add `jiff`
+itself: `cargo add jiff`.
+
+## 1. Pick the account
+
+<Example example="monobank/business_payment#sender" />
+
+<Example example="monobank/business_payment#balances" />
+
+- `Client::accounts`, `GET /ext/v1/accounts`: every account of the company.
+- `Client::account`, `GET /ext/v1/accounts/{IBAN}`: one account by its IBAN. An IBAN
+  that is not the company's gives `Error::Api` 404.
+- `Client::account_balances`, `GET /ext/v1/accounts/{iban}/balances?dateFrom=…&dateTo=…`:
+  the balance at the end of each day, both dates included. `is_final` means every
+  operation of the day is done and the balance will not change. The spec states no
+  longest period; a `to` before `from` is refused by the SDK before sending.
+
+The bank writes balances as decimal numbers. The SDK keeps them as their exact text in
+`DecimalAmount`, and `balance_money()` and `balance_in(currency)` give `Money`, or an
+`AmountError` if the number does not fit the currency. The IBAN in the path never
+reaches an error's `Display` or `Debug`, or the logs: they carry the path template only.
+
+## 2. Prepare the payment
+
+<Example example="monobank/business_payment#prepare" />
+
+`Client::prepare_payment`, `POST /ext/v1/payment/prepare` with an `Idempotency-Key` header.
+
+- Hryvnias only, 0.01 to 100 000 000.00 UAH. Another currency or an amount outside that
+  gives `Error::InvalidRequest`, and nothing is sent.
+- `PaymentReceiver` takes the receiver's IBAN, EDRPOU code or tax number (`edrpou`) and name
+  (`name`; for a person's account, the full name).
+- Lengths the SDK checks before sending: the purpose (`destination`) 6 to 420
+  characters, `externalReference` 3 to 256, `payCode` exactly 3, `additionalInfo` 6 to
+  130 with no line break, the payer's name in `ultimateDebit` 3 to 240.
+- A budget payment: `pay_code`, `additional_info` and, when someone else really pays,
+  `ultimate_debit`. The purpose must then read
+  `{payCode} {additionalInfo} ЄДРПОУ {your company's ЄДРПОУ}`.
+
+### The key and repeats
+
+Make one `IdempotencyKey` per payment and store it with the `externalReference` before
+sending. The bank takes a repeat with the same key as the same payment, so the SDK
+repeats the call itself after a network error or a 5xx. If the call still returns
+`Error::Transport`, a 5xx, `Error::Decode` or `Error::ResponseTooLarge`, the bank may
+have the payment. Then either call again **with the same key**, or find the payment by
+its `externalReference` (step 4). A new key makes a second payment. So the example
+prints the reference and the key before sending, and `prepare <reference> <key>` sends
+the same payment again.
+
+## 3. Wait for the signature
+
+<Example example="monobank/business_payment#state" />
+
+`Client::payment_state`, `GET /ext/v1/payment/{id}/state`.
+
+| `PaymentState` | What it means |
+|---|---|
+| `Draft` (`DRAFT`) | The draft waits for a signature |
+| `Declined` (`DECLINED`) | Declined before it was carried out (cancelled before signing, or for another reason); it will not be carried out |
+| `InStatement` (`IN_STATEMENT`) | Being carried out; the statement shows how it ended |
+| `Unknown(..)` | A value the SDK does not know yet |
+
+Reads are repeated after a temporary failure. Instead of polling you can wait for an
+event of the [payment webhook](/rust/en/guides/business/webhook/).
+
+## 4. Find a payment by your own id
+
+<Example example="monobank/business_payment#find" />
+
+- `Client::payment_state_by_reference`, `GET /ext/v1/payment/state?externalReference=…`:
+  the payment's state by your `externalReference`, when the answer to
+  `prepare_payment` was lost.
+- `Client::statement_payment`, `GET /ext/v1/statement?externalReference=…` or `?id=…`:
+  the payment's statement row. A `PaymentLookup` is made from an `ExternalReference` or
+  a `PaymentId` (`.into()`), and the SDK sends one of the two parameters. 404 means the
+  operation is not in the statement yet.
+
+The row's `status` is an `OperationStatus`: `Done`, `Pending` or `Declined`; `None` if the
+bank left it out. `amount()` gives `Money` when the row's currency is known.
+
+## Errors
+
+| What you see | Why |
+|---|---|
+| `Error::InvalidRequest` | The amount, the currency, a text's length, or an empty IBAN or id; nothing was sent |
+| `Error::Api` 400 | The bank refused the payment; `ApiError::description` says why |
+| `Error::Api` 403 | A wrong token, or a token without the right to pay |
+| `Error::Api` 404 | Not the company's account; for `statement_payment`, not in the statement yet |
+| `Error::Api` 429 | The company's request limit is spent; the client's retries wait for `X-Rate-Limit-Retry-After-Seconds` |
+| A 5xx, `Error::Transport`, `Error::Decode` after `prepare_payment` | The bank may have the payment: the same key, or a lookup by `externalReference` |
+
+`Debug` of a payment hides the purpose and the receiver's code, shows the first letter of
+the name and only the country and the last 4 characters of an IBAN. So logging it with
+`{:?}` is safe.
+
+The bank's official pages:
+[prepare a payment](https://corp-api.monobank.ua/docs/#tag/payment-operations/operation/prepare-payment),
+[state by id](https://corp-api.monobank.ua/docs/#tag/payment-operations/operation/get-payment-state),
+[state by externalReference](https://corp-api.monobank.ua/docs/#tag/payment-operations/operation/get-payment-state-by-external-reference),
+[a payment in the statement](https://corp-api.monobank.ua/docs/#tag/statement-operations/operation/get-payment-from-statement),
+[balances over a period](https://corp-api.monobank.ua/docs/#tag/account-details/operation/get-account-balances).
+The types are in the module `monobank::business::payments`; every field is in the [crate docs](https://docs.rs/monobank/latest/monobank/business/payments/).

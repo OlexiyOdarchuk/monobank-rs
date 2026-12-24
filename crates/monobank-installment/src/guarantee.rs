@@ -18,7 +18,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
 use crate::Client;
-use crate::common::{OrderId, initial_opt, redact_opt, require_id};
+use crate::common::{Ends, OrderId, initial_opt, redact_opt, require_id};
 use crate::money::LetterAmount;
 use crate::order::read_only;
 
@@ -466,7 +466,7 @@ pub struct LetterInvoice {
 }
 
 /// Where the bank pays the store (`payment_destination`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "Payment")]
 pub struct PaymentDestination {
@@ -507,6 +507,23 @@ pub struct PaymentDestination {
     pub dest_acc_number: Option<String>,
 }
 
+impl fmt::Debug for PaymentDestination {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The payee can be a sole trader: their tax number, name and account are a
+        // person's.
+        f.debug_struct("PaymentDestination")
+            .field("dest_id", &redact_opt(self.dest_id.as_ref()))
+            .field("dest_name", &initial_opt(self.dest_name.as_ref()))
+            .field("dest_mfo", &self.dest_mfo)
+            .field("dest_bank_name", &self.dest_bank_name)
+            .field(
+                "dest_acc_number",
+                &self.dest_acc_number.as_deref().map(|acc| Ends::new(acc, 2)),
+            )
+            .finish()
+    }
+}
+
 monobank_core::string_enum! {
     /// The credit product (`product_types`).
     pub enum ProductType {
@@ -516,7 +533,7 @@ monobank_core::string_enum! {
 }
 
 /// The credit and the lending bank (`bank`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "Bank")]
 pub struct LetterBank {
@@ -581,8 +598,25 @@ pub struct LetterBank {
     pub credit_product: Option<String>,
 }
 
+impl fmt::Debug for LetterBank {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LetterBank")
+            .field("agreement", &self.agreement)
+            .field("agreement_date", &self.agreement_date)
+            .field("credit_amount", &self.credit_amount)
+            .field("customer_pay_amount", &self.customer_pay_amount)
+            .field("product_types", &self.product_types)
+            .field("bank_id", &self.bank_id)
+            .field("bank_name", &self.bank_name)
+            .field("bank_executive", &initial_opt(self.bank_executive.as_ref()))
+            .field("available_parts_count", &self.available_parts_count)
+            .field("credit_product", &self.credit_product)
+            .finish()
+    }
+}
+
 /// The letter's body (`expansion`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "Expansion")]
 pub struct LetterExpansion {
@@ -615,11 +649,26 @@ pub struct LetterExpansion {
     pub stamp: Option<String>,
 }
 
+impl fmt::Debug for LetterExpansion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LetterExpansion")
+            .field("customer", &self.customer)
+            .field("invoice", &self.invoice)
+            .field("payment_destination", &self.payment_destination)
+            .field("bank", &self.bank)
+            .field("sign", &redact_opt(self.sign.as_ref()))
+            .field("stamp", &redact_opt(self.stamp.as_ref()))
+            .finish()
+    }
+}
+
 /// A guarantee letter's data: what [`Client::guarantee_letter`] (and the older
 /// [`Client::guarantee_letter_v1`]) return.
 ///
-/// `Debug` hides the buyer's personal data. `Serialize` writes it all, the amounts as
-/// strings of the text the bank sent.
+/// `Debug` hides the buyer's personal data and the payee's code, name and account,
+/// shows the bank officer's name as its first letter and only whether the signature and
+/// the seal are there. `Serialize` writes it all, the amounts as strings of the text
+/// the bank sent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[doc(alias = "OrderDataHeaderV2")]

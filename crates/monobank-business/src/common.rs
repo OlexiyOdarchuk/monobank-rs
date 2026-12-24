@@ -48,9 +48,8 @@ impl fmt::Debug for Inn {
 
 id_type! {
     #[no_debug]
-    /// A full card number (`pan` of a new salary contact). `Debug` shows the first 6
-    /// and the last 4 digits, as a receipt does; `Display` and
-    /// [`as_str`](Self::as_str) give the number.
+    /// A full card number (`pan` of a new salary contact). `Debug` shows only the last
+    /// 4 digits; `Display` and [`as_str`](Self::as_str) give the number.
     #[doc(alias = "pan")]
     pub struct CardNumber;
 }
@@ -665,7 +664,7 @@ mod tests {
         assert!(debug.contains("UA***6001"), "{debug}");
         assert_eq!(
             format!("{:?}", CardNumber::new("4149499324892051")),
-            "CardNumber(\"414949******2051\")"
+            "CardNumber(***2051)"
         );
         assert_eq!(
             format!("{:?}", MaskedPan::new("4444****18")),

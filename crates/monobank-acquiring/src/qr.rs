@@ -4,12 +4,15 @@
 //! [`InvoiceRequest::qr_id`](crate::invoice::InvoiceRequest::qr_id); to take it off,
 //! [`Client::qr_reset_amount`].
 
+use std::fmt;
+
 use monobank_core::{ApiRequest, Result, id_type};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{Client, require_id};
 use crate::common::{InvoiceId, ListBody};
+use crate::redact::UrlOrigin;
 
 const DETAILS: &str = "/api/merchant/qr/details";
 const RESET_AMOUNT: &str = "/api/merchant/qr/reset-amount";
@@ -40,7 +43,9 @@ monobank_core::string_enum! {
 }
 
 /// A QR cash desk, from [`Client::qr_list`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Debug` shows the page as its origin.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "QrListItem")]
@@ -53,6 +58,17 @@ pub struct QrCashDesk {
     pub amount_type: QrAmountType,
     /// The payment page of the cash desk (`pageUrl`).
     pub page_url: String,
+}
+
+impl fmt::Debug for QrCashDesk {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QrCashDesk")
+            .field("qr_id", &self.qr_id)
+            .field("short_qr_id", &self.short_qr_id)
+            .field("amount_type", &self.amount_type)
+            .field("page_url", &UrlOrigin(&self.page_url))
+            .finish()
+    }
 }
 
 /// A cash desk and the amount on it, from [`Client::qr_details`].

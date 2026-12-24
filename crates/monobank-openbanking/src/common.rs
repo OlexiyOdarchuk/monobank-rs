@@ -601,26 +601,35 @@ impl fmt::Debug for Ends<'_> {
     }
 }
 
-/// A URL as its origin and `/***` (an app scheme as `scheme://***`); empty stays empty,
-/// an unparsable one is `***`.
+/// A URL as its origin and `/***` (an app scheme as `scheme://***`; one without `//`,
+/// such as `myapp:done`, as `***`); empty as `""`, an unparsable one as `***`.
 pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.0.is_empty() {
-            return Ok(());
-        }
         match Url::parse(self.0) {
-            // http(s) and the other special schemes: scheme, host and port.
+            // http(s), ws(s) and ftp: scheme, host and port.
             Ok(url) if url.origin().is_tuple() => {
                 write!(f, "{}/***", url.origin().ascii_serialization())
             }
-            // An app's own scheme has an opaque origin (`null`), and its "host" or path
-            // can carry anything: the scheme only.
-            Ok(url) => write!(f, "{}://***", url.scheme()),
-            Err(_) => f.write_str("***"),
+            // An app's own scheme (`myapp://`) has an opaque origin (`null`), and its
+            // "host" or path can carry anything: the scheme only. Without `//` after
+            // the colon the "scheme" may be a user name of a mistyped URL
+            // (`ivan:secret@host`), so nothing is shown.
+            Ok(url) if has_authority(self.0, url.scheme()) => {
+                write!(f, "{}://***", url.scheme())
+            }
+            _ if self.0.is_empty() => f.write_str("\"\""),
+            _ => f.write_str("***"),
         }
     }
+}
+
+/// Whether `text` is `scheme://...`: the parser lowercases the scheme, and ASCII case
+/// does not change its length.
+fn has_authority(text: &str, scheme: &str) -> bool {
+    text.get(scheme.len()..)
+        .is_some_and(|rest| rest.starts_with("://"))
 }
 
 /// A date of a statement row (`2024-01-01`), read leniently: anything that is not a
@@ -662,6 +671,29 @@ where
 mod tests {
     use super::*;
 
+    /// The same cases in every API crate: the origin of an http(s) URL, the scheme of
+    /// an app URL with `//`, nothing of anything else.
+    #[test]
+    fn url_origin_cases() {
+        for (url, shown) in [
+            (
+                "https://e.example:8443/s3cret?order=1042#x",
+                "https://e.example:8443/***",
+            ),
+            ("http://ivan:secret@e.example/p", "http://e.example/***"),
+            ("", "\"\""),
+            ("not a url", "***"),
+            ("mailto:ivan@e.example", "***"),
+            ("myapp://x", "myapp://***"),
+            ("MyApp://pay/1042?code=77", "myapp://***"),
+            ("myapp:done", "***"),
+            // A mistyped URL: its "scheme" is a user name.
+            ("ivan:secret@host.example", "***"),
+        ] {
+            assert_eq!(format!("{:?}", UrlOrigin(url)), shown, "{url}");
+        }
+    }
+
     #[test]
     fn ibans_fit_the_spec_pattern_as_a_whole() {
         let longest = format!("UA41{}", "a".repeat(30));
@@ -691,17 +723,18 @@ mod tests {
     }
 
     /// The redirect URI and links in `Debug` and logs: an http(s) origin, an app
-    /// scheme's name only (its "host" can carry anything), nothing of what is unparsable.
+    /// scheme's name only when `//` follows it (its "host" can carry anything), nothing
+    /// of what is unparsable or has no `//`.
     #[test]
     fn urls_show_only_their_origin_or_scheme() {
         for (url, shown) in [
             ("myapp://callback?code=x", "myapp://***"),
-            ("com.example.app:/oauth2redirect", "com.example.app://***"),
+            ("com.example.app:/oauth2redirect", "***"),
             ("https://e.com/p?q", "https://e.com/***"),
             ("https://e.com:8443/p", "https://e.com:8443/***"),
             ("http://user:secret@e.com/p", "http://e.com/***"),
-            ("myapp:done", "myapp://***"),
-            ("", ""),
+            ("myapp:done", "***"),
+            ("", "\"\""),
             ("not a url", "***"),
         ] {
             assert_eq!(format!("{:?}", UrlOrigin(url)), shown, "{url}");

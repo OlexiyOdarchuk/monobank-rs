@@ -23,7 +23,7 @@ use http::StatusCode;
 use monobank_core::{ApiRequest, NoAuth, Result, RetryClass, Transport, TransportBuilder};
 use serde::{Deserialize, Serialize};
 
-use crate::common::{Ends, Initial, Redacted, max_chars, require};
+use crate::common::{Initial, Redacted, max_chars, redact_opt, require};
 
 /// The desk's host, `/ext` included: the third server of the spec.
 pub const CERTIFICATE_DESK_URL: &str = "https://ob-ext.mono.st4g3.com/ext";
@@ -87,12 +87,13 @@ pub struct CertificateRequest {
 impl fmt::Debug for CertificateRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CertificateRequest")
-            .field("organization", &self.organization)
+            // The applicant can be a sole trader: the name and code are then a person's.
+            .field("organization", &Initial(&self.organization))
             .field("contact_person", &Initial(&self.contact_person))
-            .field("phone", &Ends::new(&self.phone, 0))
+            .field("phone", &Redacted)
             .field("email", &Redacted)
             .field("description_len", &self.description.chars().count())
-            .field("edrpou", &self.edrpou)
+            .field("edrpou", &Redacted)
             .field("csr_len", &self.csr.len())
             .finish()
     }
@@ -190,7 +191,7 @@ pub(crate) struct CreatedBody {
 
 /// An application as the desk has it: what [`CertificateDesk::certificate_status`]
 /// returns.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CertificateStatus {
     /// Where it is (`status`).
@@ -207,6 +208,17 @@ pub struct CertificateStatus {
         skip_serializing_if = "Option::is_none"
     )]
     pub reject_reason: Option<String>,
+}
+
+impl fmt::Debug for CertificateStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CertificateStatus")
+            .field("status", &self.status)
+            // A certificate names its holder; it is long and not for a log anyway.
+            .field("certificate", &redact_opt(self.certificate.as_ref()))
+            .field("reject_reason", &self.reject_reason)
+            .finish()
+    }
 }
 
 impl CertificateStatus {

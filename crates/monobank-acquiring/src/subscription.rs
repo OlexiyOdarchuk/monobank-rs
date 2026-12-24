@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::client::{Client, require_id, require_positive};
 use crate::common::{CardToken, WalletId, instant};
 use crate::invoice::WalletStatus;
-use crate::redact::origin_opt;
+use crate::redact::{UrlOrigin, origin_opt};
 
 const CREATE: &str = "/api/merchant/subscription/create";
 const STATUS: &str = "/api/merchant/subscription/status";
@@ -206,8 +206,9 @@ impl SubscriptionRequest {
     }
 }
 
-/// A new subscription, from [`Client::create_subscription`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A new subscription, from [`Client::create_subscription`]. `Debug` shows the page as
+/// its origin.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct CreatedSubscription {
@@ -215,6 +216,15 @@ pub struct CreatedSubscription {
     pub subscription_id: SubscriptionId,
     /// The page where the buyer pays the first charge (`pageUrl`).
     pub page_url: String,
+}
+
+impl fmt::Debug for CreatedSubscription {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreatedSubscription")
+            .field("subscription_id", &self.subscription_id)
+            .field("page_url", &UrlOrigin(&self.page_url))
+            .finish()
+    }
 }
 
 monobank_core::string_enum! {
