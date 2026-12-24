@@ -67,7 +67,10 @@ While `save_webhook` replaces `signingSecret`, give the receiver both secrets
 pass. Every refusal is logged with its variant and status only; `on_rejected` gets
 it for metrics and alerts.
 Without axum or actix-web, limit the body before buffering it and pass the headers and untouched
-body to `handle`. For manual control, call `receive` and, for a new delivery,
+body to `handle`. Report a body your server refused while reading it to the receiver:
+`refuse_too_large()` for one over the limit (413), `refuse_incomplete_body()` for one
+that broke off (408). Each logs the refusal, hands it to `on_rejected` and returns
+the answer. For manual control, call `receive` and, for a new delivery,
 `confirm` after storage or `release` on failure.
 
 The handler gets a `WebhookEvent`: `Payment` with the payment, or `Unparsed` when

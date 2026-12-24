@@ -58,6 +58,9 @@ tower = { workspace = true }
 # The installment guide's example dates an order in Kyiv, as the bank counts days; the
 # facade's examples take it the same way, so it is already in the tree.
 jiff = { workspace = true, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+# The test of `body_timeout` serves the app on a port (the server enforces the timeout)
+# and sends a body that stalls.
+tokio = { workspace = true, features = ["net", "io-util", "time", "rt"] }
 # The business webhook tests sign deliveries as the bank does.
 hmac = { workspace = true }
 sha2 = { workspace = true }

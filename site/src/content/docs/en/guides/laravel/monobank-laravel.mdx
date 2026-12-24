@@ -30,6 +30,13 @@ This page covers the package as a whole. Working code for each API is on its own
 - [Your own clients](/rust/en/guides/laravel/own-services/): a proxy, a rate limiter, a longer
   memory of webhooks.
 
+On its own, Laravel finds listeners (`#[listener]`) and config sections (`#[derive(Section)]`)
+only in the app's crate, the one named `app`. Another crate opts in with
+`events.discover(env!("CARGO_CRATE_NAME"))` in `with_events` for listeners and
+`config.discover(env!("CARGO_CRATE_NAME"), env)` in `with_config` for sections. The examples
+on these pages are built as separate binaries, so move their code into your app instead of
+running the example.
+
 ## Install
 
 ```toml
@@ -294,9 +301,9 @@ returns as soon as its job is on the queue, so the bank gets its 200 at once:
 | Status | When |
 |---|---|
 | 200 | a new event the listeners handled, or a repeat of one already handled; on the personal route also a signed body the SDK cannot parse, which the listeners get as `WebhookEvent::Unparsed` |
-| 400 | a signed body that is not the API's event (acquiring, installment), a multipart body, or (every route but corp-api) one that did not arrive whole |
+| 400 | a signed body that is not the API's event (acquiring, installment), or a multipart body |
 | 401 | no signature, or not the bank's |
-| 408 | the body took longer than the server's `body_timeout`, or (corp-api route) did not arrive whole |
+| 408 | the body did not arrive whole, or took longer than the server's `body_timeout` |
 | 413 | the body is over 1 MiB |
 | 503 | the bank's key could not be fetched, the cache store could not be reached, or another delivery of the event is being handled |
 | 500 | a listener returned an error or panicked |

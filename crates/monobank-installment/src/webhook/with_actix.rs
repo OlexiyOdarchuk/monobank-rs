@@ -8,7 +8,6 @@ use monobank_core::webhook::__actix::{
 };
 
 use super::Receiver;
-use super::WebhookError;
 use crate::order::OrderStateInfo;
 
 impl Receiver {
@@ -21,7 +20,8 @@ impl Receiver {
     /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused with 413
     /// while they are read (by their `Content-Length` before any of it), whatever the
     /// app's `PayloadConfig`. A handler error answers 500 and the state is released, so
-    /// the bank delivers it again; other failures answer [`WebhookError::status`] with
+    /// the bank delivers it again; other failures answer
+    /// [`WebhookError::status`](crate::webhook::WebhookError::status) with
     /// a short fixed text (503 for a delivery of a state another one is processing).
     ///
     /// Each POST runs in a task of its own (`tokio::spawn`, on the worker's runtime), so
@@ -88,11 +88,12 @@ impl Receiver {
                     Ok(body) => body,
                     // Refused before `handle` sees it, so reported here.
                     Err(BodyError::TooLarge) => {
-                        let error = WebhookError::TooLarge { limit };
-                        receiver.rejected(&error);
-                        return error.error_response();
+                        return receiver.refuse_too_large().error_response();
                     }
-                    Err(BodyError::Broken(error)) => return error.error_response(),
+                    // actix-web's own answer would be 400.
+                    Err(BodyError::Broken(_)) => {
+                        return receiver.refuse_incomplete_body().error_response();
+                    }
                 };
                 match receiver.deliver(headers, body, handler).await {
                     Ok(()) => accepted(),
