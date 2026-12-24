@@ -1039,7 +1039,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   a relay included. `ClientInfo::is_adult` is present with grant `A` and redacted in
   `Debug`.
   Client payments require separate activation for the token. Creation, status
-  and cancellation are POSTs with no automatic replay once sent. The callback
+  and cancellation are POSTs; creation and cancellation are not replayed once sent,
+  status is retried as a read (#262). An empty `PaymentId` is refused before
+  sending, as go-monobank-sdk's `ErrEmptyID`. The callback
   URL follows webhook URL rules. Its payload is a payment status, distinct from
   statement events. Confirm it with `payment_status` before acting.
   Webhook signatures: the personal spec (`v250818`) documents no signature on webhook

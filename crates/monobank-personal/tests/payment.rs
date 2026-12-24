@@ -1,6 +1,6 @@
 //! The payment endpoints against a local server with the spec's per-field examples.
 
-use monobank_personal::{Client, Currency, Error, Iban, Money, Secret, payment::*};
+use monobank_personal::{Client, Currency, Error, Iban, Money, RetryPolicy, Secret, payment::*};
 use serde_json::json;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -202,18 +202,16 @@ async fn status_and_cancel_decode_the_same_shape() {
     }
 }
 
+// Creating and cancelling change the payment, and a 503 can come after the bank did
+// the work, so neither is sent twice.
 #[tokio::test]
-async fn no_post_is_retried_with_the_default_policy() {
+async fn create_and_cancel_are_not_retried_with_the_default_policy() {
     let server = MockServer::start().await;
     let client = Client::builder("token")
         .base_url(server.uri())
         .build()
         .unwrap();
-    for route in [
-        "/personal/payment/create",
-        "/personal/payment/status",
-        "/personal/payment/cancel",
-    ] {
+    for route in ["/personal/payment/create", "/personal/payment/cancel"] {
         endpoint(route)
             .respond_with(ResponseTemplate::new(503))
             .expect(1)
@@ -226,13 +224,61 @@ async fn no_post_is_retried_with_the_default_policy() {
         Err(Error::Api(_))
     ));
     assert!(matches!(
-        client.payment_status(&id).await,
-        Err(Error::Api(_))
-    ));
-    assert!(matches!(
         client.cancel_payment(&id).await,
         Err(Error::Api(_))
     ));
+}
+
+// `POST /personal/payment/status` only reads, so a temporary failure is asked again,
+// as `GET`s are.
+#[tokio::test]
+async fn payment_status_is_retried_as_a_read() {
+    let server = MockServer::start().await;
+    let client = Client::builder("token")
+        .base_url(server.uri())
+        .retry(
+            RetryPolicy::default()
+                .base_delay(std::time::Duration::from_millis(1))
+                .max_attempts(2),
+        )
+        .build()
+        .unwrap();
+    endpoint("/personal/payment/status")
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    endpoint("/personal/payment/status")
+        .and(body_json(json!({"paymentId": ID})))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"paymentId": ID, "status": "success"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let payment = client.payment_status(&PaymentId::new(ID)).await.unwrap();
+    assert_eq!(payment.status, PaymentState::Success);
+}
+
+// go-monobank-sdk refuses an empty id with `ErrEmptyID`; the bank would only answer 400.
+#[tokio::test]
+async fn an_empty_payment_id_is_refused_before_io() {
+    let server = MockServer::start().await;
+    let client = Client::builder("token")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+    let empty = PaymentId::new("");
+    assert!(matches!(
+        client.payment_status(&empty).await,
+        Err(Error::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        client.cancel_payment(&empty).await,
+        Err(Error::InvalidRequest(_))
+    ));
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
