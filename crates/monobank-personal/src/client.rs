@@ -79,9 +79,13 @@ impl Client {
     ///
     /// # fn run() -> monobank_personal::Result<()> {
     /// let client = Client::builder("token")
-    ///     // With `per_key`, one statement call per minute for each account, and one
-    ///     // call per minute for each payment route (create, status, cancel); the
-    ///     // calls without a key (client info, webhook) share one more minute.
+    ///     // With `per_key`, one statement call per minute for each account; the
+    ///     // calls without a key (client info, webhook) share one more minute. Each
+    ///     // payment route (create, status, cancel) is a key too, so it also gets one
+    ///     // call a minute, although the spec states no rate for payments: to poll a
+    ///     // payment's status more often, poll from a client with a shorter interval
+    ///     // or no limiter, or use a `RateLimiter` of your own that spaces that route
+    ///     // less.
     ///     // `IntervalLimiter::new` keeps one minute for every call of the client.
     ///     .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
     ///     .build()?;
@@ -176,7 +180,8 @@ impl Client {
     ///
     /// The limiter key is the route, `/personal/payment/create`: with
     /// [`IntervalLimiter::per_key`](crate::IntervalLimiter::per_key) a payment never
-    /// waits behind [`client_info`](Self::client_info), the webhook or a statement.
+    /// waits behind [`client_info`](Self::client_info), the webhook or a statement. The
+    /// spec states no rate for the payment calls; the interval is the limiter's.
     ///
     /// # Errors
     ///
@@ -224,10 +229,16 @@ impl Client {
     ///
     /// `POST /personal/payment/status`.
     /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Platezhi-kliyenta/paths/~1personal~1payment~1status/post).
-    /// Retried after a temporary failure: it only reads, although it is a `POST`. No
-    /// documented rate. The limiter key is the route, `/personal/payment/status`, so with
+    /// Retried after a temporary failure: it only reads, although it is a `POST`. The
+    /// spec states no rate for the payment calls. The limiter key is the route,
+    /// `/personal/payment/status`, so with
     /// [`IntervalLimiter::per_key`](crate::IntervalLimiter::per_key) polling a payment
     /// waits neither behind [`client_info`](Self::client_info) nor behind the create.
+    /// It does wait behind the previous poll: `per_key(60 s)` spaces status polls a
+    /// minute apart, which is the limiter's choice, not the bank's. To poll more often
+    /// inside the 3-minute confirmation window, poll from a client with a shorter
+    /// interval or no limiter, or give it a [`RateLimiter`](crate::RateLimiter) of your
+    /// own that spaces this route less (its context has the route and the key).
     ///
     /// # Errors
     ///
@@ -257,8 +268,8 @@ impl Client {
     ///
     /// `POST /personal/payment/cancel`.
     /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Platezhi-kliyenta/paths/~1personal~1payment~1cancel/post).
-    /// No automatic replay once sent. No documented rate. The limiter key is the
-    /// route, `/personal/payment/cancel`, so with
+    /// No automatic replay once sent. The spec states no rate for the payment calls.
+    /// The limiter key is the route, `/personal/payment/cancel`, so with
     /// [`IntervalLimiter::per_key`](crate::IntervalLimiter::per_key) a cancel waits
     /// neither behind [`client_info`](Self::client_info) nor behind the create.
     ///
