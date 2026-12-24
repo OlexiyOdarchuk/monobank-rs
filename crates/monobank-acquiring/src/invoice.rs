@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use jiff::Timestamp;
-use monobank_core::{ApiRequest, Result, RetryClass, Secret};
+use monobank_core::{ApiRequest, InvalidRequest, Result, RetryClass, Secret};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
@@ -246,7 +246,9 @@ impl InvoiceRequest {
         self
     }
 
-    /// Debit (the default), hold or card verification (`paymentType`).
+    /// Debit (the default), hold or card verification (`paymentType`). The amount must
+    /// fit it: above 0 for debit and hold, 0 for verification; see
+    /// [`Client::create_invoice`].
     pub fn payment_type(mut self, payment_type: PaymentType) -> Self {
         self.payment_type = Some(payment_type);
         self
@@ -1472,6 +1474,24 @@ impl std::fmt::Debug for FiscalCheck {
     }
 }
 
+/// The amount against the payment type, before an invoice is sent: the bank refuses
+/// 0 or less for `debit` (the default) and `hold`, and anything but 0 for
+/// `verification` (matches go-monobank-sdk). A type the SDK does not know is only
+/// kept from a negative amount: the bank may add types.
+fn check_invoice_amount(payment_type: Option<&PaymentType>, amount: i64) -> Result<()> {
+    // Compared by value, so `Unknown("hold")` is checked as `hold`.
+    match payment_type.map_or(PaymentType::Debit.as_str(), PaymentType::as_str) {
+        "debit" | "hold" => {
+            require_positive(amount, "a debit or hold invoice needs an amount above 0")
+        }
+        "verification" if amount != 0 => {
+            Err(InvalidRequest::new("a verification invoice needs an amount of 0").into())
+        }
+        _ if amount < 0 => Err(InvalidRequest::new("an invoice amount cannot be negative").into()),
+        _ => Ok(()),
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct FiscalChecks {
     #[serde(default, deserialize_with = "null_as_default")]
@@ -1512,9 +1532,12 @@ impl Client {
     ///   (the token is wrong); 404 `NOT_FOUND` (a QR cash desk or submerchant was not
     ///   found); 429 `TMR`; 500 `INTERNAL_ERROR`. [`error_code`](crate::error_code) has
     ///   the codes.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token cannot be
-    ///   sent, or the client is in test mode and the basket has a split receiver;
-    ///   nothing was sent.
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the amount does not
+    ///   fit the payment type (0 or less for `debit`, also when no type is set, and
+    ///   `hold`; anything but 0 for `verification`; less than 0 for a type the SDK does
+    ///   not know); the token cannot be sent; or the client is in test mode and the
+    ///   basket has a split receiver; nothing was sent. The amount checks match
+    ///   go-monobank-sdk: the bank refuses such amounts.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the invoice may
     ///   exist.
     /// - [`Error::Decode`](crate::Error::Decode),
@@ -1539,6 +1562,7 @@ impl Client {
     #[doc(alias = "/api/merchant/invoice/create")]
     #[doc(alias = "create")]
     pub async fn create_invoice(&self, request: &InvoiceRequest) -> Result<CreatedInvoice> {
+        check_invoice_amount(request.payment_type.as_ref(), request.amount)?;
         self.guard_split_lines("create_invoice", request.merchant_paym_info.as_ref())?;
         let api = self.with_cms(ApiRequest::post(CREATE).json(request)?);
         self.send(api).await
