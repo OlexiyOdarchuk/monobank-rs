@@ -3,7 +3,7 @@
 //!
 //! ```sh
 //! export MONO_CORPORATE_KEY_FILE=private.pem
-//! # A PDF's ДСТУ 7564:2014 Купина-256 hash, 64 hex digits:
+//! # A PDF's DSTU 7564:2014 (Kupyna-256) hash, 64 hex digits:
 //! cargo run -p monobank --example corporate_signature --features corporate -- \
 //!     sign "Supply agreement" <hash> https://example.com/agreement.pdf
 //! cargo run -p monobank --example corporate_signature --features corporate -- wait <request id>
@@ -11,7 +11,7 @@
 //! ```
 //!
 //! The SDK does not compute the hash: use a library or a tool that implements
-//! ДСТУ 7564:2014 Купина-256 over the document's bytes. Nothing here moves money. The
+//! DSTU 7564:2014 (Kupyna-256) over the document's bytes. Nothing here moves money. The
 //! signers' names and taxpayer numbers are never printed.
 
 use std::time::Duration;
@@ -28,7 +28,7 @@ async fn sign(
     hash: &str,
     link: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // `hashType` Dstu256 (Купина-256) is the default; up to 10 documents per request.
+    // `hashType` Dstu256 (Kupyna-256) is the default; up to 10 documents per request.
     let request = SignatureRequest::new([Document::new(name, hash, DocumentType::Pdf).link(link)])
         // Where the app sends the client after signing.
         .redirect_url("https://example.com/signed");

@@ -39,7 +39,7 @@ async fn create(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
         Psu::new(var("MONO_OPENBANKING_PSU_IP")?.parse()?),
         // From: the customer's account.
         AccountReference::new(Iban::new(var("MONO_OPENBANKING_IBAN")?)),
-        // To: the payee's account, name and ЄДРПОУ.
+        // To: the payee's account, name and EDRPOU code.
         AccountReference::new(Iban::new(var("MONO_OPENBANKING_CREDITOR_IBAN")?)),
         Creditor::new(
             var("MONO_OPENBANKING_CREDITOR_NAME")?,

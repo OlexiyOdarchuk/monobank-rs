@@ -116,8 +116,8 @@ with `MONO_CORPORATE_REVOKE=yes-revoke-the-access`.
 - One webhook serves all clients who gave access: serve `webhook::Receiver` first, then
   call `Client::set_webhook`. `Client::delete_webhook` stops the events. The company's
   own calls (application, settings, name, webhook) are on
-  [The company](/rust/en/guides/corporate/provider/); signing documents on
-  [monoКЕП](/rust/en/guides/corporate/signature/).
+  [The company](/rust/en/guides/corporate/provider/); signing documents on the
+  [monoKEP page](/rust/en/guides/corporate/signature/).
 - The spec documents no rate limit for this API, only HTTP 429 for too many requests from
   one IP. Give the client a rate limiter if you call it often.
 - Reads are repeated after a temporary failure; calls that change something are sent once.

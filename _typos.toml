@@ -28,6 +28,7 @@ Ot = "Ot"
 OT = "OT"
 # monoКЕП: the `hashType` the corporate API sends for the GOST 34.311 hash.
 Gost = "Gost"
+GOST = "GOST"
 # The old font family of the hub page, which its test checks is gone.
 Fixel = "Fixel"
 # The splitter reads the plural of PNG as "PN" and "Gs".

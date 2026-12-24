@@ -1,6 +1,6 @@
 ---
 title: "monoКЕП: ask a client to sign a document in the monobank app"
-description: "Ask a monobank client to sign documents with their qualified electronic signature (monoКЕП) through the providers API in Rust: the request, its state, cancelling, and the callback."
+description: "Ask a monobank client to sign documents with their qualified electronic signature through the providers API in Rust: the request, its state, cancelling, and the callback."
 sidebar:
   order: 3
   label: "Signing documents (monoКЕП)"
@@ -27,9 +27,9 @@ page](/rust/en/guides/corporate/client-access/#the-companys-key). Nothing here m
 ## The document's hash
 
 The bank signs a hash, not the file. By default a `Document` sends `hashType` `Dstu256`:
-ДСТУ 7564:2014 Купина-256 over the document's bytes, as 64 hex digits. The SDK does not
-compute it; use a library or a tool that implements Купина-256. `HashType::Gost` (ГОСТ
-34.311-95) is deprecated by the bank, which still assumes it when `hashType` is missing;
+DSTU 7564:2014 (Kupyna-256) over the document's bytes, as 64 hex digits. The SDK does
+not compute it; use a library or a tool that implements Kupyna-256. `HashType::Gost`
+(GOST 34.311-95) is deprecated by the bank, which still assumes it when `hashType` is missing;
 the SDK sends it only when you pick it.
 
 ## Ask for a signature
