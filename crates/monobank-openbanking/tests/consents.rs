@@ -229,6 +229,29 @@ async fn create_consent_errors() {
             1,
         ),
         request().redirect_uri("https://example.com/\nX-Evil: 1"),
+        // `TPP-Redirect-URI` is `format: uri`.
+        request().redirect_uri("not a uri"),
+        // The spec's currency: three capital letters.
+        CreateConsentRequest::new(
+            psu(),
+            AccountAccess::new().card(AccountRights::new(
+                account().currency("ГРН"),
+                [AccessRight::Balances],
+            )),
+            Recurrence::Recurring,
+            date(2024, 12, 31),
+            1,
+        ),
+        CreateConsentRequest::new(
+            psu(),
+            AccountAccess::new().card(AccountRights::new(
+                account().currency("UA"),
+                [AccessRight::Balances],
+            )),
+            Recurrence::Recurring,
+            date(2024, 12, 31),
+            1,
+        ),
     ] {
         assert!(
             matches!(

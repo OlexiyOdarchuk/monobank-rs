@@ -168,8 +168,9 @@ impl AccountReference {
         }
     }
 
-    /// Its currency, alpha-3 (`"UAH"`). The bank answers `CURRENCY_MISMATCH` when it is
-    /// not the account's.
+    /// Its currency, alpha-3 (`"UAH"`; the spec's form is three capital letters, and a
+    /// request with another is refused before sending). The bank answers
+    /// `CURRENCY_MISMATCH` when it is not the account's.
     #[must_use]
     pub fn currency(mut self, currency: impl Into<CurrencyCode>) -> Self {
         self.currency = Some(currency.into());
@@ -177,7 +178,18 @@ impl AccountReference {
     }
 
     pub(crate) fn check(&self, what: &'static str) -> Result<()> {
-        require(self.iban.as_ref().map_or("", Iban::as_str), what)
+        require(self.iban.as_ref().map_or("", Iban::as_str), what)?;
+        // The spec's `currencyCode`: `[A-Z]{3}`.
+        if let Some(currency) = &self.currency {
+            let code = currency.as_str();
+            if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_uppercase()) {
+                return Err(InvalidRequest::new(
+                    "an account's currency is not three capital letters (ISO 4217 alpha-3)",
+                )
+                .into());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -358,9 +370,9 @@ impl CreateConsentRequest {
         }
     }
 
-    /// Where the bank returns the customer after they confirm (`TPP-Redirect-URI`).
-    /// Optional in the spec, but a confirmation by redirect without it leaves the
-    /// customer in the bank's page.
+    /// Where the bank returns the customer after they confirm (`TPP-Redirect-URI`, an
+    /// absolute URI). Optional in the spec, but a confirmation by redirect without it
+    /// leaves the customer in the bank's page.
     pub fn redirect_uri(mut self, uri: impl Into<String>) -> Self {
         self.redirect_uri = Some(uri.into());
         self
@@ -390,6 +402,10 @@ pub(crate) fn with_redirect(request: ApiRequest, uri: Option<&str>) -> Result<Ap
     match uri {
         Some(uri) => {
             require(uri, "the redirect URI is empty")?;
+            // The spec's `format: uri`: absolute, with a scheme.
+            if url::Url::parse(uri).is_err() {
+                return Err(InvalidRequest::new("the redirect URI is not an absolute URI").into());
+            }
             request.try_header(TPP_REDIRECT_URI, uri)
         }
         None => Ok(request),
@@ -525,7 +541,8 @@ impl Client {
     ///   account's), 401 (the certificate is not accepted), 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent:
     ///   `frequencyPerDay` of 0, no account, an account without an IBAN or without
-    ///   rights, a header value that cannot be sent.
+    ///   rights, an account currency that is not three capital letters, a redirect URI
+    ///   that is not an absolute URI, a header value that cannot be sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the consent may
     ///   exist. A certificate the bank refuses usually ends here too, as the bank drops
     ///   the connection in the handshake.

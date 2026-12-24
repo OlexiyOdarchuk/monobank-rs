@@ -156,12 +156,19 @@ impl Amount {
     ///
     /// # Errors
     ///
-    /// [`InvalidRequest`] for a currency the SDK has no alpha-3 code for.
+    /// [`InvalidRequest`] for a currency the SDK has no alpha-3 code for, or an amount
+    /// the spec's pattern (`-?[0-9]{1,14}(\.[0-9]{1,3})?`) does not allow: more than 14
+    /// digits before the dot, or a currency with more than 3 decimals (the Unidad de
+    /// Fomento, `CLF`, has 4).
     pub fn from_money(money: Money) -> std::result::Result<Self, InvalidRequest> {
-        Ok(Self {
-            currency: CurrencyCode::try_from(money.currency())?,
-            amount: major_units(money),
-        })
+        let currency = CurrencyCode::try_from(money.currency())?;
+        let amount = major_units(money);
+        if !fits_amount_pattern(&amount) {
+            return Err(InvalidRequest::new(
+                "the amount has more than 14 digits before the dot or more than 3 after it",
+            ));
+        }
+        Ok(Self { currency, amount })
     }
 
     /// The exact amount, or `None` if the currency is unknown to the SDK or the text
@@ -171,6 +178,18 @@ impl Amount {
     pub fn money(&self) -> Option<Money> {
         let currency = self.currency.currency()?;
         Money::parse_major(&self.amount, currency).ok()
+    }
+}
+
+/// Whether `text` matches the spec's amount pattern, `-?[0-9]{1,14}(\.[0-9]{1,3})?`.
+fn fits_amount_pattern(text: &str) -> bool {
+    let digits = |part: &str, max: usize| {
+        (1..=max).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit())
+    };
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    match unsigned.split_once('.') {
+        Some((whole, fraction)) => digits(whole, 14) && digits(fraction, 3),
+        None => digits(unsigned, 14),
     }
 }
 
@@ -638,6 +657,34 @@ mod tests {
         let unknown: Amount = serde_json::from_str(r#"{"currency":"XYZ","amount":"1"}"#).unwrap();
         assert_eq!(unknown.money(), None);
         assert!(Amount::from_money(Money::new(1, Currency::new(1))).is_err());
+    }
+
+    #[test]
+    fn amounts_keep_to_the_pattern_of_the_spec() {
+        // `-?[0-9]{1,14}(\.[0-9]{1,3})?`: at most 14 integer digits, at most 3 decimals.
+        let written = |minor: i64, currency: Currency| {
+            Amount::from_money(Money::new(minor, currency)).map(|amount| amount.amount)
+        };
+        assert_eq!(
+            written(9_999_999_999_999_999, Currency::UAH).unwrap(),
+            "99999999999999.99"
+        );
+        assert_eq!(
+            written(-9_999_999_999_999_999, Currency::UAH).unwrap(),
+            "-99999999999999.99"
+        );
+        assert!(written(10_000_000_000_000_000, Currency::UAH).is_err());
+        assert!(written(-10_000_000_000_000_000, Currency::UAH).is_err());
+        assert!(written(i64::MAX, Currency::UAH).is_err());
+        assert_eq!(
+            written(99_999_999_999_999, Currency::JPY).unwrap(),
+            "99999999999999"
+        );
+        assert!(written(100_000_000_000_000, Currency::JPY).is_err());
+        assert_eq!(written(1_005, Currency::KWD).unwrap(), "1.005");
+        // Four decimals, even when they end in zeros.
+        assert!(written(12_345, Currency::CLF).is_err());
+        assert!(written(10_000, Currency::CLF).is_err());
     }
 
     #[test]

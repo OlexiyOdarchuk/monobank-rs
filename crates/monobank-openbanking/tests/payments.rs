@@ -162,6 +162,27 @@ async fn create_payment_refuses_bad_input_before_sending() {
             creditor(),
             Money::new(1, Currency::UAH),
         ),
+        // The spec's amount: at most 3 decimals and 14 integer digits.
+        with_amount(Money::new(12_345, Currency::CLF)),
+        with_amount(Money::new(10_000_000_000_000_000, Currency::UAH)),
+        // The spec's currency: three capital letters.
+        CreatePaymentRequest::new(
+            psu(),
+            account(DEBTOR).currency("uah"),
+            account(CREDITOR),
+            creditor(),
+            Money::new(1, Currency::UAH),
+        ),
+        CreatePaymentRequest::new(
+            psu(),
+            account(DEBTOR),
+            account(CREDITOR).currency("UAHX"),
+            creditor(),
+            Money::new(1, Currency::UAH),
+        ),
+        // `TPP-Redirect-URI` is `format: uri`.
+        with_amount(Money::new(1, Currency::UAH)).redirect_uri("payment/done"),
+        with_amount(Money::new(1, Currency::UAH)).redirect_uri("https://"),
     ] {
         let result = client
             .create_payment(PaymentProduct::CreditTransfers, &bad)
@@ -404,6 +425,21 @@ async fn start_payment_authorisation_with_and_without_preference() {
     );
     assert_eq!(header(&sent[1], "tpp-sca-approach-preference"), None);
     assert_no_psu(&sent[0]);
+
+    // The spec allows only REDIRECT and DECOUPLED.
+    let (server, client) = setup().await;
+    let refused = client
+        .start_payment_authorisation(
+            PaymentProduct::CreditTransfers,
+            &payment(),
+            Some(ScaApproach::from("EMBEDDED")),
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(Error::InvalidRequest(_))),
+        "{refused:?}"
+    );
+    assert!(nothing_sent(&server).await);
 
     let (server, client) = setup_with(|b| b.retry(RetryPolicy::default())).await;
     mount(&server, "POST", &route, 502, "", &[]).await;
