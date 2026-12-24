@@ -62,6 +62,7 @@ One variable per credential, only for the APIs you use:
 | API | Variables | Client |
 |---|---|---|
 | personal | `MONOBANK_PERSONAL_TOKEN` | `monobank::personal::Client` |
+| exchange rates (and the bank's key) | none | `monobank::personal::PublicClient`, always with the `personal` feature |
 | acquiring | `MONOBANK_ACQUIRING_TOKEN` | `monobank::acquiring::Client` |
 | acquiring, test token | `MONOBANK_ACQUIRING_TEST_TOKEN` | `monobank::acquiring::Client` in `Mode::Test` |
 | corp-api | `MONOBANK_BUSINESS_TOKEN` | `monobank::business::Client` |
@@ -75,6 +76,12 @@ One variable per credential, only for the APIs you use:
 - A client exists only when all its variables are set. A handler that asks for a missing one
   gets Laravel's 500. To use your own client, register it with `app.singleton` in
   `with_services`.
+- The personal webhook route fetches the bank's key with `monobank::personal::PublicClient`,
+  so your own (a proxy, another base URL), registered in `with_services` or in a provider
+  added after this one, serves the route too. Point it only at the bank or a proxy you
+  trust: the key that checks the events comes through it. A rate limiter on this client
+  also delays the webhook key: give rates their own client if you limit them. Jars are
+  `monobank::personal::jar::JarClient`, which the package does not register.
 - The corporate key and the Open Banking certificate are files: the variable holds a path,
   absolute or relative to the app's base path (the directory it starts from, or
   `APP_BASE_PATH`), and the app reads the file when it starts. `MONOBANK_CORPORATE_KEY_FILE` is the company's private key as PEM (not encrypted;

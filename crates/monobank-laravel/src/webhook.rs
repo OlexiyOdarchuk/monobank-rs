@@ -153,9 +153,11 @@
 //! The app does not start when a route is mounted (at any path, more than one, or with
 //! parameters) but its receiver cannot be built or its event has no listener: the
 //! bank's deliveries would be confirmed and lost. The receivers are registered whenever
-//! their feature is on; acquiring's and installment's take the client from the
-//! container, so an app's own client in `with_services` serves the routes too. When
-//! there is no client either, the error names the variables.
+//! their feature is on and take their client from the container, so an app's own client
+//! in `with_services` serves the routes too: acquiring's and installment's API client,
+//! and the personal receiver's `monobank::personal::PublicClient`, which fetches the
+//! bank's key (a proxy, another base URL). When there is no client either, the error
+//! names the variables.
 //!
 //! # Redeliveries
 //!
