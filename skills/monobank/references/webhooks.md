@@ -66,7 +66,14 @@ Rules, whichever framework you use:
   `ReceiverBuilder::relay_api` with a `RelayApi` (admin secret, `account_token_check`,
   `state_file`, `trusted_proxies`), then `Relay::issue_key` with a `KeyRequest` (scope,
   `max_targets`, `expires_at`) and serve `/relay/v1` with `Relay::serve` or, with the `axum`
-  feature, `Receiver::relay_api_router`. The relay does not take targets over HTTP yet. With the `axum` feature, `ReceiverBuilder::on_rejected` sees every error
+  feature, `Receiver::relay_api_router`. `relay_api` needs `source(Source::Bank(..))`,
+  `relay_accounts` or `relay_any_account`. Programs register targets with the bank's own
+  `POST /personal/webhook` (and read them with `GET /personal/client-info`) on the relay's
+  host, or over `/relay/v1/targets`; `RelayApi::allow_private_targets`, `max_targets`,
+  `failure_ttl` tune them, `Relay::targets` lists them as `TargetStatus` (`id`, `owner`:
+  `TargetOwner`). `Relay::adopt_existing(&client)` puts the relay in front of the
+  current webhook (on `AdoptError::is_unknown`, call it again);
+  `Relay::bank_webhook_points_here` checks the bank still points at the relay. With the `axum` feature, `ReceiverBuilder::on_rejected` sees every error
   `into_router` answers, the 413 for a body over the limit and a panic outside the handler
   included.
 - Only some accounts in the handler (personal and corporate receivers):

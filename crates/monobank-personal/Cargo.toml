@@ -39,8 +39,9 @@ base64 = { workspace = true }
 k256 = { workspace = true }
 futures-util = { workspace = true }
 # `rt` and `sync`: the relay's delivery tasks (`webhook::relay`), the one place the SDK
-# runs work in the background.
-tokio = { workspace = true, features = ["time", "rt", "sync"] }
+# runs work in the background; `net`: the relay resolves the hosts of targets registered
+# over HTTP itself, to check every address before it connects.
+tokio = { workspace = true, features = ["time", "rt", "sync", "net"] }
 http = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }

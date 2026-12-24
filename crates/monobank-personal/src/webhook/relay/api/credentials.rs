@@ -40,6 +40,9 @@ pub(super) const BANK_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long an answer about a token is kept, by the token's SHA-256.
 pub(super) const ACCEPTED_FOR: Duration = Duration::from_secs(10 * 60);
 pub(super) const REFUSED_FOR: Duration = Duration::from_secs(60);
+/// How long the bank's client-info of an accepted token is kept, for the account's
+/// `GET /personal/client-info`: personal data, so shorter than the answer.
+pub(super) const PROFILE_FOR: Duration = Duration::from_secs(60);
 /// The longest the relay waits before asking the bank about a token again after an
 /// answer the bank could not give, whatever `Retry-After` it sent.
 pub(super) const MAX_BANK_WAIT: Duration = Duration::from_secs(5 * 60);
@@ -57,13 +60,36 @@ pub(super) enum Credential {
     /// A relay key, as it was when it was checked.
     Key(Box<KeyInfo>),
     Admin,
-    Account,
+    /// The account's token, with the bank's client-info when it was asked for and is
+    /// there.
+    Account(Option<Profile>),
 }
 
 impl Credential {
     /// Whether it may manage keys: the account and the admin.
     pub(super) fn manages(&self) -> bool {
-        matches!(self, Self::Admin | Self::Account)
+        matches!(self, Self::Admin | Self::Account(_))
+    }
+}
+
+/// The bank's client-info of the account, as the bank sent it. `Debug` hides it: it is
+/// personal data.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Profile(Arc<[u8]>);
+
+impl Profile {
+    pub(super) fn new(body: Vec<u8>) -> Self {
+        Self(body.into())
+    }
+
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Profile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Profile(***)")
     }
 }
 
@@ -458,11 +484,16 @@ impl KnownTokens {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 #[cfg_attr(test, derive(PartialEq))]
 struct Cached {
     outcome: Outcome,
     until: Instant,
+    /// The bank's client-info of an accepted token, until `profile_until`.
+    profile: Option<(Profile, Instant)>,
+    /// When the bank may be asked again for the profile of a token still accepted,
+    /// after an answer it could not give.
+    profile_after: Option<Instant>,
 }
 
 /// What the account check remembers between requests.
@@ -481,16 +512,54 @@ pub(super) struct CheckState {
 impl CheckState {
     /// The answer kept about a token, and for [`Outcome::Unavailable`] how long until
     /// the bank may be asked again.
+    #[cfg(test)]
     pub(super) fn cached(&mut self, digest: &Digest, now: Instant) -> Option<(Outcome, Duration)> {
-        let cached = *self.cache.get(digest)?;
+        self.cached_with(digest, now, false)
+            .map(|(outcome, wait, _)| (outcome, wait))
+    }
+
+    /// [`cached`](Self::cached), with the profile of an accepted token. With `profile`,
+    /// an accepted token whose profile is gone is asked about again (`None`), or waits
+    /// as long as the bank said after it could not give one.
+    pub(super) fn cached_with(
+        &mut self,
+        digest: &Digest,
+        now: Instant,
+        profile: bool,
+    ) -> Option<(Outcome, Duration, Option<Profile>)> {
+        let cached = self.cache.get(digest)?.clone();
         if now >= cached.until {
             self.cache.remove(digest);
             return None;
         }
-        Some(match cached.outcome {
-            Outcome::Unavailable => (cached.outcome, cached.until.saturating_duration_since(now)),
-            outcome => (outcome, Duration::ZERO),
-        })
+        let kept = cached
+            .profile
+            .filter(|(_, until)| now < *until)
+            .map(|(profile, _)| profile);
+        match cached.outcome {
+            Outcome::Unavailable => Some((
+                cached.outcome,
+                cached.until.saturating_duration_since(now),
+                None,
+            )),
+            Outcome::Accepted if profile && kept.is_none() => {
+                let wait = cached
+                    .profile_after
+                    .map_or(Duration::ZERO, |after| after.saturating_duration_since(now));
+                (!wait.is_zero()).then_some((Outcome::Unavailable, wait, None))
+            }
+            outcome => Some((outcome, Duration::ZERO, kept)),
+        }
+    }
+
+    /// Forgets the profile kept with `digest` until `until`, unless a later answer took
+    /// its place: it is personal data, cleared also when nobody asks again.
+    pub(super) fn clear_profile(&mut self, digest: &Digest, until: Instant) {
+        if let Some(cached) = self.cache.get_mut(digest)
+            && cached.profile.as_ref().is_some_and(|(_, at)| *at == until)
+        {
+            cached.profile = None;
+        }
     }
 
     /// How long the relay-wide pause after an edge block has left, if one is on.
@@ -534,7 +603,30 @@ impl CheckState {
 
     /// Keeps an answer about a token. One the bank could not give is kept for `wait`
     /// only, and changes nothing in what is known about the token.
+    #[cfg(test)]
     pub(super) fn store(&mut self, digest: Digest, outcome: Outcome, wait: Duration, now: Instant) {
+        self.store_with(digest, outcome, wait, now, None);
+    }
+
+    /// [`store`](Self::store) with the bank's client-info of an accepted token, kept for
+    /// [`PROFILE_FOR`]. An answer the bank could not give leaves one accepted before as
+    /// it is, and holds back asking for its profile for `wait`.
+    pub(super) fn store_with(
+        &mut self,
+        digest: Digest,
+        outcome: Outcome,
+        wait: Duration,
+        now: Instant,
+        profile: Option<Profile>,
+    ) {
+        if outcome == Outcome::Unavailable
+            && let Some(old) = self.cache.get_mut(&digest)
+            && old.outcome == Outcome::Accepted
+            && now < old.until
+        {
+            old.profile_after = Some(now + wait);
+            return;
+        }
         if self.cache.len() >= MAX_CHECK_CACHE {
             self.cache.retain(|_, cached| now < cached.until);
         }
@@ -556,11 +648,16 @@ impl CheckState {
             }
             Outcome::Unavailable => wait,
         };
+        let profile = profile
+            .filter(|_| outcome == Outcome::Accepted)
+            .map(|profile| (profile, now + PROFILE_FOR));
         self.cache.insert(
             digest,
             Cached {
                 outcome,
                 until: now + keep,
+                profile,
+                profile_after: None,
             },
         );
     }
@@ -742,36 +839,37 @@ impl AccountCheck {
         self: &Arc<Self>,
         token: &HeaderValue,
         attempt: &mut Option<Attempt>,
-    ) -> (Outcome, Duration) {
+        profile: bool,
+    ) -> (Outcome, Duration, Option<Profile>) {
         let digest = sha256(token.as_bytes());
-        if let Some(answer) = self.paused_or_cached(&digest) {
+        if let Some(answer) = self.paused_or_cached(&digest, profile) {
             return answer;
         }
         let turn = self.locks.turn(digest).await;
-        if let Some(answer) = self.paused_or_cached(&digest) {
+        if let Some(answer) = self.paused_or_cached(&digest, profile) {
             return answer;
         }
         let Some(want) = self.account_id().await else {
             // The owner's read may have met a pause that began meanwhile.
             let left = lock(&self.state).paused(self.now()).unwrap_or_default();
-            return (Outcome::Unavailable, BANK_CHECK_INTERVAL.max(left));
+            return (Outcome::Unavailable, BANK_CHECK_INTERVAL.max(left), None);
         };
         let wait = lock(&self.state).reserve(&digest, self.now());
         if !wait.is_zero() {
-            return (Outcome::Unavailable, wait);
+            return (Outcome::Unavailable, wait, None);
         }
         let call = Arc::clone(self).call(token.clone(), want, digest, turn, attempt.take());
         // No fallback that runs the call in this future: a dropped request would cancel
         // it again. Without a runtime the bank cannot be asked at all (`ask` needs one).
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return (Outcome::Unavailable, BANK_CHECK_INTERVAL);
+            return (Outcome::Unavailable, BANK_CHECK_INTERVAL, None);
         };
         // The request's span goes with the call, for the warnings it logs.
         runtime
             .spawn(call.instrument(tracing::Span::current()))
             .await
             // A task that panicked has kept nothing; the next check asks again.
-            .unwrap_or((Outcome::Unavailable, BANK_CHECK_INTERVAL))
+            .unwrap_or((Outcome::Unavailable, BANK_CHECK_INTERVAL, None))
     }
 
     /// Asks the bank and keeps its answer, holding the token's turn until it is kept,
@@ -783,8 +881,8 @@ impl AccountCheck {
         digest: Digest,
         turn: TokenTurn,
         attempt: Option<Attempt>,
-    ) -> (Outcome, Duration) {
-        let (outcome, mut wait) = self.ask(&token, &want).await;
+    ) -> (Outcome, Duration, Option<Profile>) {
+        let (outcome, mut wait, profile) = self.ask(&token, &want).await;
         if let Some(attempt) = attempt {
             attempt.finish(outcome == Outcome::Refused);
         }
@@ -795,26 +893,41 @@ impl AccountCheck {
                 // A block met by this call, or by another meanwhile, may hold longer.
                 wait = wait.max(state.paused(now).unwrap_or_default());
             }
-            state.store(digest, outcome, wait, now);
+            state.store_with(digest, outcome, wait, now, profile.clone());
         }
         drop(turn);
-        (outcome, wait)
+        if profile.is_some()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            // Cleared also when nobody asks again: it is personal data.
+            let check = Arc::clone(&self);
+            let until = now + PROFILE_FOR;
+            runtime.spawn(async move {
+                tokio::time::sleep(PROFILE_FOR).await;
+                lock(&check.state).clear_profile(&digest, until);
+            });
+        }
+        (outcome, wait, profile)
     }
 
     /// The kept answer, if any: it needs no bank call, so it holds during an
     /// edge-block pause too. Otherwise, during a pause, 503 for the time left, before
     /// anything (the owner's `clientId` included) is read from the bank. A 503 waits
     /// for the longer of the token's own hold and the pause.
-    fn paused_or_cached(&self, digest: &Digest) -> Option<(Outcome, Duration)> {
+    fn paused_or_cached(
+        &self,
+        digest: &Digest,
+        profile: bool,
+    ) -> Option<(Outcome, Duration, Option<Profile>)> {
         let now = self.now();
         let mut state = lock(&self.state);
         let paused = state.paused(now);
-        match (state.cached(digest, now), paused) {
-            (Some((Outcome::Unavailable, hold)), Some(left)) => {
-                Some((Outcome::Unavailable, hold.max(left)))
+        match (state.cached_with(digest, now, profile), paused) {
+            (Some((Outcome::Unavailable, hold, _)), Some(left)) => {
+                Some((Outcome::Unavailable, hold.max(left), None))
             }
             (Some(cached), _) => Some(cached),
-            (None, paused) => paused.map(|left| (Outcome::Unavailable, left)),
+            (None, paused) => paused.map(|left| (Outcome::Unavailable, left, None)),
         }
     }
 
@@ -845,21 +958,25 @@ impl AccountCheck {
 
     /// Calls the bank's client-info with `token` and accepts it when the answer's
     /// `clientId` is `want`.
-    async fn ask(&self, token: &HeaderValue, want: &str) -> (Outcome, Duration) {
+    async fn ask(&self, token: &HeaderValue, want: &str) -> (Outcome, Duration, Option<Profile>) {
         let request = ApiRequest::get("/personal/client-info").retry(RetryClass::Never);
         let auth = RawToken(token.clone());
         let answer =
             tokio::time::timeout(self.timeout, self.transport.execute_bytes(request, &auth)).await;
         match answer {
             Ok(Ok(response)) => match client_id_of(&response.body) {
-                Some(id) if ids_equal(&id, want) => (Outcome::Accepted, Duration::ZERO),
-                Some(_) => (Outcome::Refused, Duration::ZERO),
+                Some(id) if ids_equal(&id, want) => (
+                    Outcome::Accepted,
+                    Duration::ZERO,
+                    Some(Profile::new(response.body.to_vec())),
+                ),
+                Some(_) => (Outcome::Refused, Duration::ZERO, None),
                 None => {
                     tracing::warn!(
                         "monobank relay: the bank's client-info answer has no clientId; \
                          account tokens cannot be checked now"
                     );
-                    (Outcome::Unavailable, BANK_CHECK_INTERVAL)
+                    (Outcome::Unavailable, BANK_CHECK_INTERVAL, None)
                 }
             },
             Ok(Err(Error::Api(error))) => {
@@ -877,14 +994,14 @@ impl AccountCheck {
                         "monobank relay: the bank could not check an account token"
                     );
                 }
-                (outcome, wait)
+                (outcome, wait, None)
             }
             // Not logged as it is: the error may hold the request.
             Ok(Err(_)) | Err(_) => {
                 tracing::warn!(
                     "monobank relay: the bank could not be reached to check an account token"
                 );
-                (Outcome::Unavailable, BANK_CHECK_INTERVAL)
+                (Outcome::Unavailable, BANK_CHECK_INTERVAL, None)
             }
         }
     }

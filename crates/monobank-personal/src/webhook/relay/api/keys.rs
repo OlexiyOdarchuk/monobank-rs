@@ -17,7 +17,9 @@ use sha2::{Digest as _, Sha256};
 use tokio::runtime::Handle;
 
 use super::super::filter::{Filter, FilterError};
-use super::state::{self, StateKey, WriteError, Writer};
+use super::super::{Registration, TargetOwner};
+use super::state::{self, StateKey, StoredTarget, WriteError, Writer};
+use super::targets::TargetRules;
 
 /// A relay key is `mrk_` + id + `_` + secret: the id is 10 characters of `[a-z2-7]`,
 /// the secret 43 characters of `[A-Za-z0-9_-]` (32 random bytes, unpadded base64url),
@@ -321,11 +323,15 @@ pub enum KeyError {
     /// random number generator failed. The error says what failed, never the path.
     #[error("the relay's key change could not be saved")]
     State(#[source] io::Error),
+    /// [`Relay::shutdown`](super::super::Relay::shutdown) has been called: the state file
+    /// may be the next process's by now, so nothing is changed.
+    #[error("the relay is shutting down")]
+    ShuttingDown,
 }
 
 impl KeyError {
     /// The protocol's `errCode` for this error: `NOT_FOUND`, `TOO_MANY_KEYS`,
-    /// `BAD_REQUEST`, `BAD_FILTER`, or `INTERNAL_ERROR` (also for
+    /// `BAD_REQUEST`, `BAD_FILTER`, `SHUTTING_DOWN`, or `INTERNAL_ERROR` (also for
     /// [`NoApi`](Self::NoApi), which the HTTP API never meets).
     #[must_use]
     pub fn code(&self) -> &'static str {
@@ -334,6 +340,7 @@ impl KeyError {
             Self::TooManyKeys => "TOO_MANY_KEYS",
             Self::Invalid(_) => "BAD_REQUEST",
             Self::Scope(_) => FilterError::CODE,
+            Self::ShuttingDown => "SHUTTING_DOWN",
             Self::NoApi | Self::State(_) => "INTERNAL_ERROR",
         }
     }
@@ -517,30 +524,70 @@ pub(super) struct KeyMap {
     pub(super) keys: HashMap<KeyId, StoredKey>,
     /// Keys no longer in `keys` whose removal is not in the state file yet.
     pub(super) revoked: HashMap<KeyId, StoredKey>,
+    /// Every target, the static ones first. Replaced only while the change lock is held.
+    pub(super) targets: Vec<Registration>,
 }
 
 impl KeyMap {
-    /// Forgets the keys that have expired: an expired key is as good as revoked, so it
-    /// cannot be changed back to life and does not count toward the limit. Called with
-    /// the change lock held, so a key whose expiry is being changed is not dropped.
-    fn drop_expired(&mut self, now: i64) {
-        self.keys.retain(|_, key| !key.expired(now));
+    /// Forgets the keys that have expired, and their targets: an expired key is as good
+    /// as revoked, so it cannot be changed back to life and does not count toward the
+    /// limit. Called with the change lock held, so a key whose expiry is being changed is
+    /// not dropped.
+    pub(super) fn drop_expired(&mut self, now: i64) {
+        let mut gone = Vec::new();
+        self.keys.retain(|id, key| {
+            let expired = key.expired(now);
+            if expired {
+                gone.push(id.clone());
+            }
+            !expired
+        });
+        for id in gone {
+            self.forget_targets(&id);
+        }
+    }
+
+    /// Removes the targets of a key that is gone, and drops what they queued.
+    pub(super) fn forget_targets(&mut self, id: &KeyId) {
+        self.targets.retain(|registration| {
+            let of_key = registration.owner.key() == Some(id);
+            if of_key {
+                registration.target.close(true);
+            }
+            !of_key
+        });
+    }
+
+    /// Whether the owner of `registration` still has access: its key is held and has
+    /// not expired. Owners that are not keys always have.
+    pub(super) fn live(&self, registration: &Registration, now: i64) -> bool {
+        match &registration.owner {
+            TargetOwner::Key(id) => self.keys.get(id).is_some_and(|key| !key.expired(now)),
+            _ => true,
+        }
     }
 }
 
-/// The keys of a relay.
-pub(super) struct KeyStore {
-    /// Held for memory only, never while the state file is written.
+/// The keys and targets of a relay.
+pub(crate) struct KeyStore {
+    /// Held for memory only, never while the state file is written. A target's own lock
+    /// is taken after it.
     map: RwLock<KeyMap>,
     /// Held for the whole of a change, the write of the state file included, so changes
     /// are made one at a time: none can build on one that then fails, and the file gets
     /// them in order. Taken before `map`, never while `map` is held. Key checks do not
     /// take it, so a slow disk holds up other changes only.
     changing: Arc<tokio::sync::Mutex<()>>,
-    file: Option<PathBuf>,
+    pub(super) file: Option<PathBuf>,
     writer: Writer,
     max_keys: usize,
     clock: Clock,
+    pub(super) rules: TargetRules,
+    /// Set by `Relay::shutdown`: changes somebody asks for are refused from then on.
+    stopping: std::sync::atomic::AtomicBool,
+    /// Set once `Relay::shutdown` has waited for the change in progress: nothing is
+    /// written from then on, the relay's own changes included.
+    closed: std::sync::atomic::AtomicBool,
 }
 
 impl fmt::Debug for KeyStore {
@@ -558,18 +605,46 @@ impl KeyStore {
         file: Option<PathBuf>,
         max_keys: usize,
         clock: Clock,
+        rules: TargetRules,
     ) -> Self {
         Self {
             map: RwLock::new(KeyMap {
                 keys,
                 revoked: HashMap::new(),
+                targets: Vec::new(),
             }),
             changing: Arc::new(tokio::sync::Mutex::new(())),
             file,
             writer: state::atomic_writer(),
             max_keys,
             clock,
+            rules,
+            stopping: std::sync::atomic::AtomicBool::new(false),
+            closed: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Refuses the changes somebody asks for from now on: `Relay::shutdown` has been
+    /// called.
+    pub(super) fn stop_changes(&self) {
+        // SeqCst: a plain flag, read by each change once it holds the change lock.
+        self.stopping.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Waits for the change in progress, then refuses every change: the state file is
+    /// not written again.
+    pub(super) async fn close(&self) {
+        let _guard = self.changing.lock().await;
+        // SeqCst: read by each change once it holds the change lock, which orders it.
+        self.closed.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     #[cfg(test)]
@@ -577,17 +652,17 @@ impl KeyStore {
         self.writer = writer;
     }
 
-    pub(super) fn now(&self) -> i64 {
+    pub(crate) fn now(&self) -> i64 {
         (self.clock)()
     }
 
-    fn read(&self) -> RwLockReadGuard<'_, KeyMap> {
+    pub(super) fn read(&self) -> RwLockReadGuard<'_, KeyMap> {
         // Nothing panics while the lock is held; if something ever did, the map is
         // still whole: every change of it is one insert or remove.
         self.map.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn write(&self) -> RwLockWriteGuard<'_, KeyMap> {
+    pub(super) fn write(&self) -> RwLockWriteGuard<'_, KeyMap> {
         self.map.write().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -635,6 +710,9 @@ impl KeyStore {
         created_at: i64,
         warnings: &mut Vec<io::Error>,
     ) -> Result<IssuedKey, KeyError> {
+        if self.stopping() {
+            return Err(KeyError::ShuttingDown);
+        }
         let mut map = self.write();
         map.drop_expired(self.now());
         if map.keys.len() >= self.max_keys {
@@ -654,7 +732,7 @@ impl KeyStore {
             last_used: AtomicI64::new(0),
         };
         let info = stored.info(&id);
-        self.save(Some((&id, &stored)), warnings)?;
+        self.save(Some((&id, &stored)), None, warnings)?;
         self.write().keys.insert(id, stored);
         Ok(IssuedKey {
             info,
@@ -678,16 +756,19 @@ impl KeyStore {
         fields: KeyFields,
         warnings: &mut Vec<io::Error>,
     ) -> Result<KeyInfo, KeyError> {
+        if self.stopping() {
+            return Err(KeyError::ShuttingDown);
+        }
         let mut map = self.write();
         map.drop_expired(self.now());
         let mut changed = map.keys.get(id).ok_or(KeyError::NotFound)?.copy();
         drop(map);
         fields.apply(&mut changed.meta);
-        self.save(Some((id, &changed)), warnings)?;
+        self.save(Some((id, &changed)), None, warnings)?;
         let mut map = self.write();
         // Also when the key was revoked meanwhile: if that cannot be saved, the key
         // comes back as the file has it.
-        let KeyMap { keys, revoked } = &mut *map;
+        let KeyMap { keys, revoked, .. } = &mut *map;
         match keys.get_mut(id).or_else(|| revoked.get_mut(id)) {
             Some(key) => {
                 key.meta = changed.meta;
@@ -718,7 +799,16 @@ impl KeyStore {
             // Otherwise another change's write saved the removal already.
             let unsaved = map.revoked.contains_key(&id);
             drop(map);
-            if unsaved && let Err(error) = store.save(None, warnings) {
+            let saved = if !unsaved {
+                Ok(())
+            } else if store.stopping() {
+                // The state file may be the next process's: the key works again, as the
+                // file still has it.
+                Err(KeyError::ShuttingDown)
+            } else {
+                store.save(None, None, warnings)
+            };
+            if let Err(error) = saved {
                 let mut map = store.write();
                 if let Some(key) = map.revoked.remove(&id) {
                     map.keys.insert(id, key);
@@ -738,10 +828,11 @@ impl KeyStore {
     /// tokio runtime. It runs in a task of its own, so a caller that stops waiting does
     /// not stop it between the write of the file and the change in memory. Warnings (a
     /// directory that could not be synced) are logged once the lock is free.
-    async fn change<T, F>(self: &Arc<Self>, change: F) -> Result<T, KeyError>
+    pub(super) async fn change<T, E, F>(self: &Arc<Self>, change: F) -> Result<T, E>
     where
         T: Send + 'static,
-        F: FnOnce(&Self, &mut Vec<io::Error>) -> Result<T, KeyError> + Send + 'static,
+        E: From<KeyError> + Send + 'static,
+        F: FnOnce(&Self, &mut Vec<io::Error>) -> Result<T, E> + Send + 'static,
     {
         let store = Arc::clone(self);
         let run = async move {
@@ -755,7 +846,7 @@ impl KeyStore {
                         (result, warnings)
                     })
                     .await
-                    .unwrap_or_else(|_| (Err(panicked()), Vec::new())),
+                    .unwrap_or_else(|_| (Err(panicked().into()), Vec::new())),
                 Err(_) => {
                     let result = change(&store, &mut warnings);
                     drop(guard);
@@ -773,7 +864,10 @@ impl KeyStore {
             result
         };
         match Handle::try_current() {
-            Ok(runtime) => runtime.spawn(run).await.unwrap_or_else(|_| Err(panicked())),
+            Ok(runtime) => runtime
+                .spawn(run)
+                .await
+                .unwrap_or_else(|_| Err(panicked().into())),
             // Without a runtime there is nothing to hand the change to, so a caller that
             // stops waiting stops it: a revocation dropped before it got the lock stays
             // in effect in memory but not in the file, until the next change saves it
@@ -782,14 +876,19 @@ impl KeyStore {
         }
     }
 
-    /// Writes the keys the relay holds to the state file, with `changed` in place of the
-    /// key with its id or as a new one; the caller puts it in memory only once it is
-    /// saved. An error means the file is as it was. The change lock is held.
-    fn save(
+    /// Writes the keys the relay holds, and `targets` (the current ones when `None`), to
+    /// the state file, with `changed` in place of the key with its id or as a new one;
+    /// the caller puts a changed key or list of targets in memory only once it is saved.
+    /// An error means the file is as it was. The change lock is held.
+    pub(super) fn save(
         &self,
         changed: Option<(&KeyId, &StoredKey)>,
+        targets: Option<&[Registration]>,
         warnings: &mut Vec<io::Error>,
     ) -> Result<(), KeyError> {
+        if self.closed() {
+            return Err(KeyError::ShuttingDown);
+        }
         let changed_id = changed.map(|(id, _)| id);
         let map = self.read();
         let mut keys: Vec<StateKey> = map
@@ -806,12 +905,24 @@ impl KeyStore {
             .filter(|id| Some(*id) != changed_id)
             .cloned()
             .collect();
+        // The targets of the keys written above, and those without a key; a static one
+        // is never saved.
+        let stored: Vec<StoredTarget> = targets
+            .unwrap_or(&map.targets)
+            .iter()
+            .filter(|registration| match &registration.owner {
+                TargetOwner::Static => false,
+                TargetOwner::Key(id) => map.keys.contains_key(id) || Some(id) == changed_id,
+                _ => true,
+            })
+            .map(StoredTarget::of)
+            .collect();
         drop(map);
         if let Some((id, key)) = changed {
             keys.push(key.stored(id));
         }
         if let Some(path) = &self.file {
-            let data = state::encode(keys).map_err(KeyError::State)?;
+            let data = state::encode(keys, stored).map_err(KeyError::State)?;
             match (self.writer)(path, &data) {
                 Ok(()) => {}
                 Err(WriteError::Unsynced(error)) => warnings.push(error),
@@ -821,6 +932,7 @@ impl KeyStore {
         let mut map = self.write();
         for id in revoked {
             map.revoked.remove(&id);
+            map.forget_targets(&id);
         }
         Ok(())
     }
