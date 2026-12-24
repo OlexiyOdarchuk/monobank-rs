@@ -168,7 +168,9 @@ routing.routes(monobank_laravel::webhook::business_token_routes);
   `save_webhook` з новою парою, а стару приберіть щонайменше за 12 хвилин.
 - Token secret коротший за 32 байти чи пара без однієї половини зупиняють старт.
 - Власний `monobank::business::webhook::TokenEndpoint` у `with_services` (хук `on_rejected`,
-  більше пар) замінює пакетний для обох маршрутів.
+  більше пар) замінює пакетний для обох маршрутів. Хук не бачить тіла понад 64 КіБ, тіла, що
+  обірвалося, чи іншого методу: на них першими відповідають Laravel або маршрут
+  ([#322](https://github.com/OlexiyOdarchuk/monobank-rs/issues/322)).
 
 Якщо token endpoint у вас свій, зареєструйте натомість список чинних токенів:
 

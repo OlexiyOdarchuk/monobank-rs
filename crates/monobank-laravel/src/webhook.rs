@@ -105,6 +105,13 @@
 //! package endpoint's tokens, so mount the token route only when the receiver uses them.
 //! The credentials are `Secret`s; no log line holds them or a token.
 //!
+//! The route answers as `TokenEndpoint::into_router` does: a refusal is the endpoint's
+//! status with `{"error":"…"}` (400, 401, 408, 413). Two come from Laravel before the
+//! endpoint sees the request, with Laravel's error page: 413 for a `Content-Length` over
+//! 64 KiB, and 405 with `Allow: POST` for another method. An `on_rejected` hook gets
+//! neither, nor a 413 or 408 that comes from reading the body
+//! ([#322](https://github.com/OlexiyOdarchuk/monobank-rs/issues/322)).
+//!
 //! # Where the address is recorded
 //!
 //! laravel-rust 0.5 records the request's path, the secret included, in:
@@ -772,12 +779,15 @@ pub fn business_token_routes(route: &mut Router) {
 /// credentials, as the provider decided at boot.
 #[cfg(feature = "business")]
 pub(crate) async fn business_token_if_configured(
-    unset: laravel::container::Inject<crate::business::TokenEndpointUnset>,
     delivery: RawDelivery,
 ) -> laravel::Result<laravel::axum::response::Response> {
     use laravel::axum::response::IntoResponse as _;
 
-    if unset.get() {
+    // Resolved here, not injected: with the route off there is no endpoint to inject.
+    if laravel::resolve::<crate::business::TokenEndpointUnset>()
+        .await?
+        .get()
+    {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
     let endpoint = laravel::resolve::<monobank::business::webhook::TokenEndpoint>().await?;
@@ -785,16 +795,21 @@ pub(crate) async fn business_token_if_configured(
 }
 
 /// `POST` of the corp-api token endpoint: `TokenEndpoint::issue` with the request's
-/// headers and body. A token is answered 200 with `Cache-Control: no-store`; a refusal
-/// with the endpoint's status and its fixed `{"error":"…"}` (400 not a token request,
-/// 401 unknown credentials, 408 a body that did not arrive whole). Laravel answers a
-/// body over 64 KiB with 413 before the endpoint sees it, so the endpoint's
-/// `on_rejected` hook gets neither that nor the 408.
+/// headers and body, answered as `TokenEndpoint::into_router` answers. A token is 200
+/// with `Cache-Control: no-store`; a refusal has the endpoint's status and its fixed
+/// `{"error":"…"}`: 400 not a token request (a multipart form too), 401 unknown
+/// credentials, 408 a body that did not arrive whole or took longer than the `server`
+/// config's `body_timeout`, 413 a body over 64 KiB.
+///
+/// Laravel answers two requests before this handler sees them, with its own error
+/// page (JSON when the request asks for it): 413 for a body whose `Content-Length` is
+/// over the limit, and 405 with `Allow: POST` for another method. The endpoint's
+/// `on_rejected` hook gets only what the endpoint refuses itself, not a 413 or 408
+/// that comes from reading the body (#322).
 ///
 /// # Errors
 ///
-/// A body over the limit (413), a multipart body (400), or a body that took longer than
-/// the `server` config's `body_timeout` (408).
+/// None of its own: every refusal is an answer.
 #[cfg(feature = "business")]
 pub async fn business_token(
     endpoint: laravel::container::Inject<monobank::business::webhook::TokenEndpoint>,
@@ -804,23 +819,48 @@ pub async fn business_token(
     use laravel::http::header::{CACHE_CONTROL, CONTENT_TYPE};
     use monobank::business::webhook::TokenError;
 
-    const JSON: &str = "application/json";
-    let refusal =
-        |error: &TokenError| (error.status(), [(CONTENT_TYPE, JSON)], error.body()).into_response();
-    // Laravel would say 400, the answer for a body that is not a token request.
-    if delivery.broke_off() {
-        return Ok(refusal(&TokenError::IncompleteBody));
-    }
-    let (headers, body) = delivery.read()?;
+    let RawDelivery { headers, body } = delivery;
+    let body = match body {
+        Ok(body) => body,
+        // Not read, and no token request either: the endpoint refuses an empty body
+        // as malformed, as it would the form's bytes.
+        Err(Unread::Multipart) => Bytes::new(),
+        // A chunked body that went over the limit.
+        Err(Unread::Failed(error)) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return Ok(token_too_large());
+        }
+        // Broke off (Laravel's 400) or too slow (its 408): `into_router` says 408 for
+        // both, and the bank asks again.
+        Err(Unread::Failed(_)) => return Ok(TokenError::IncompleteBody.into_response()),
+    };
     Ok(match endpoint.issue(&headers, &body) {
         Ok(issued) => (
             StatusCode::OK,
-            [(CONTENT_TYPE, JSON), (CACHE_CONTROL, "no-store")],
+            [
+                (CONTENT_TYPE, "application/json"),
+                (CACHE_CONTROL, "no-store"),
+            ],
             issued.body(),
         )
             .into_response(),
-        Err(error) => refusal(&error),
+        Err(error) => error.into_response(),
     })
+}
+
+/// `TokenError::TooLarge`'s answer. The variant cannot be built outside
+/// monobank-business (#322), so its status and body are written here; a test holds
+/// them to the endpoint's.
+#[cfg(feature = "business")]
+fn token_too_large() -> laravel::axum::response::Response {
+    use laravel::axum::response::IntoResponse as _;
+    use laravel::http::header::CONTENT_TYPE;
+
+    (
+        StatusCode::PAYLOAD_TOO_LARGE,
+        [(CONTENT_TYPE, "application/json")],
+        "{\"error\":\"request body too large\"}\n",
+    )
+        .into_response()
 }
 
 /// Runs the listeners in a task of their own, so a panic in one comes back as an

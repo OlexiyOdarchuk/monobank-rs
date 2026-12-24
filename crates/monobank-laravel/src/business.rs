@@ -139,6 +139,8 @@ pub(crate) struct TokenEndpointUnset(AtomicBool);
 
 impl TokenEndpointUnset {
     pub(crate) fn set(&self) {
+        // Relaxed: the flag publishes no other data; the boot check reads it after the
+        // factory that set it has returned.
         self.0.store(true, Ordering::Relaxed);
     }
 

@@ -185,9 +185,6 @@ pub(crate) const BUSINESS_WEBHOOK_PREVIOUS_LOGIN: &str = "MONOBANK_BUSINESS_WEBH
 pub(crate) const BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET: &str =
     "MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET";
 
-/// The shortest token secret, in bytes: it is the key of the tokens, and
-/// `monobank::business::webhook::TokenEndpoint` refuses a shorter one.
-pub(crate) const MIN_TOKEN_SECRET_BYTES: usize = 32;
 pub(crate) const CORPORATE_KEY_FILE: &str = "MONOBANK_CORPORATE_KEY_FILE";
 pub(crate) const OPENBANKING_CERT_FILE: &str = "MONOBANK_OPENBANKING_CERT_FILE";
 pub(crate) const OPENBANKING_KEY_FILE: &str = "MONOBANK_OPENBANKING_KEY_FILE";
@@ -403,7 +400,8 @@ impl MonobankConfig {
     }
 
     /// The token endpoint's pairs: each whole, the previous one only beside the current
-    /// one, and every secret long enough to be the key of the tokens.
+    /// one, and then what the endpoint itself checks (see
+    /// [`check_token_endpoint`](Self::check_token_endpoint)).
     fn check_token_credentials(&self) -> Result<(), String> {
         let pairs = [
             (
@@ -433,14 +431,6 @@ impl MonobankConfig {
                          needs both"
                     ));
                 }
-                (Some(_), Some(secret))
-                    if secret.expose_secret().len() < MIN_TOKEN_SECRET_BYTES =>
-                {
-                    return Err(format!(
-                        "{secret_name} must be at least {MIN_TOKEN_SECRET_BYTES} bytes: the \
-                         tokens are computed with it. Make one with `openssl rand -base64 32`"
-                    ));
-                }
                 _ => {}
             }
         }
@@ -450,7 +440,60 @@ impl MonobankConfig {
                  the previous pair is, which serves only beside the current one"
             ));
         }
+        #[cfg(feature = "business")]
+        self.check_token_endpoint()?;
         Ok(())
+    }
+
+    /// Builds the token endpoint from the pairs, so its rules (such as the shortest
+    /// secret) live in `monobank-business` alone, and names the variable it refused.
+    /// The endpoint names a pair by its place, 0 for the current one and 1 for the
+    /// previous one, and never quotes a value.
+    #[cfg(feature = "business")]
+    fn check_token_endpoint(&self) -> Result<(), String> {
+        use monobank::business::webhook::TokenEndpoint;
+
+        let mut pairs = self.token_pairs().into_iter();
+        let Some(current) = pairs.next() else {
+            return Ok(());
+        };
+        let builder = pairs.fold(TokenEndpoint::builder(current), |builder, pair| {
+            builder.add_credentials(pair)
+        });
+        let Err(error) = builder.build() else {
+            return Ok(());
+        };
+        let message = match &error {
+            monobank::Error::InvalidRequest(invalid) => invalid.message(),
+            _ => "",
+        };
+        let place = message
+            .strip_prefix("token endpoint credentials ")
+            .and_then(|rest| rest.split_once(": the "));
+        let names = |index: &str| match index {
+            "0" => Some((BUSINESS_WEBHOOK_LOGIN, BUSINESS_WEBHOOK_TOKEN_SECRET)),
+            "1" => Some((
+                BUSINESS_WEBHOOK_PREVIOUS_LOGIN,
+                BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET,
+            )),
+            _ => None,
+        };
+        Err(
+            match place.and_then(|(index, problem)| Some((names(index)?, problem))) {
+                Some(((login, _), problem)) if problem.starts_with("login") => {
+                    format!("{login} is refused by the token endpoint: the {problem}")
+                }
+                Some(((_, secret), problem)) => format!(
+                    "{secret} is refused by the token endpoint: the {problem}. The tokens are \
+                     computed with it; make one with `openssl rand -base64 32`"
+                ),
+                // A message in another form: the endpoint's own words, which name no value.
+                None => format!(
+                    "{BUSINESS_WEBHOOK_LOGIN} and the other token endpoint variables are \
+                     refused: {message}"
+                ),
+            },
+        )
     }
 
     /// The token endpoint's credentials, the current pair first; empty when it is not
@@ -1093,9 +1136,11 @@ mod tests {
         ])
         .check()
         .unwrap_err();
+        // The rule and its words are monobank-business's; the package names the variable.
         assert!(
             error.starts_with(&format!(
-                "{BUSINESS_WEBHOOK_TOKEN_SECRET} must be at least 32 bytes"
+                "{BUSINESS_WEBHOOK_TOKEN_SECRET} is refused by the token endpoint: the token \
+                 secret is shorter than 32 bytes"
             )),
             "{error}"
         );
@@ -1111,7 +1156,8 @@ mod tests {
         .unwrap_err();
         assert!(
             error.starts_with(&format!(
-                "{BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET} must be at least 32 bytes"
+                "{BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET} is refused by the token endpoint: \
+                 the token secret is shorter than 32 bytes"
             )),
             "{error}"
         );

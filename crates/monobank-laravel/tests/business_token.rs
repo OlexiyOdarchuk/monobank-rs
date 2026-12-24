@@ -412,3 +412,168 @@ async fn no_credential_or_token_reaches_the_log() {
         );
     }
 }
+
+/// A token request through the app's router, so the body can be a stream: status,
+/// headers and body of the answer.
+async fn raw(
+    app: Application,
+    method: &str,
+    content_type: &str,
+    chunks: Vec<std::io::Result<laravel::axum::body::Bytes>>,
+) -> (u16, laravel::http::HeaderMap, serde_json::Value) {
+    use laravel::axum::body::{Body, to_bytes};
+    use tower::ServiceExt as _;
+
+    let request = laravel::axum::http::Request::builder()
+        .method(method)
+        .uri(BUSINESS_TOKEN_PATH)
+        .header("sec-fetch-site", "cross-site")
+        .header("content-type", content_type)
+        .header("accept", "application/json")
+        .body(Body::from_stream(futures_util::stream::iter(chunks)))
+        .unwrap();
+    let response = app.into_router().oneshot(request).await.unwrap();
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let json = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+    (status, headers, json)
+}
+
+fn token_body() -> laravel::axum::body::Bytes {
+    serde_json::json!({ "client_id": LOGIN, "client_secret": TOKEN_SECRET })
+        .to_string()
+        .into()
+}
+
+/// The bank asks again after a 408, as `TokenEndpoint::into_router` answers it.
+#[laravel::test]
+async fn a_token_request_that_breaks_off_is_408() {
+    let app = configured(&Arc::default()).create();
+    app.boot().await.unwrap();
+    let body = token_body();
+    let broken = vec![
+        Ok(body.slice(..10)),
+        Err(std::io::Error::other("connection reset")),
+    ];
+    let (status, _, json) = raw(app, "POST", "application/json", broken).await;
+    assert_eq!(status, 408);
+    assert_eq!(
+        json,
+        serde_json::json!({ "error": "request body did not arrive whole" })
+    );
+
+    // The control: the whole body, in two chunks, gets a token.
+    let app = configured(&Arc::default()).create();
+    app.boot().await.unwrap();
+    let whole = vec![Ok(body.slice(..10)), Ok(body.slice(10..))];
+    let (status, _, json) = raw(app, "POST", "application/json", whole).await;
+    assert_eq!(status, 200);
+    assert!(json["access_token"].is_string(), "{json}");
+}
+
+/// Without a `Content-Length` Laravel finds the excess only while reading; the answer is
+/// the endpoint's own 413.
+#[laravel::test]
+async fn a_chunked_body_over_64_kib_is_the_endpoints_413() {
+    use monobank::business::webhook::MAX_TOKEN_REQUEST_BYTES;
+
+    let app = configured(&Arc::default()).create();
+    app.boot().await.unwrap();
+    let chunk = laravel::axum::body::Bytes::from(vec![b' '; 16 * 1024]);
+    let chunks = (0..5).map(|_| Ok(chunk.clone())).collect();
+    let (status, headers, json) = raw(app, "POST", "application/json", chunks).await;
+
+    let endpoint =
+        TokenEndpoint::new(TokenCredentials::new(LOGIN, Secret::from(TOKEN_SECRET))).unwrap();
+    let refusal = endpoint
+        .issue(
+            &laravel::http::HeaderMap::new(),
+            &vec![b' '; MAX_TOKEN_REQUEST_BYTES + 1],
+        )
+        .unwrap_err();
+    assert_eq!(status, refusal.status().as_u16());
+    assert_eq!(headers["content-type"], "application/json");
+    let expected: serde_json::Value = serde_json::from_slice(&refusal.body()).unwrap();
+    assert_eq!(json, expected);
+}
+
+#[laravel::test]
+async fn a_multipart_token_request_is_400_as_json() {
+    let app = configured(&Arc::default()).create();
+    app.boot().await.unwrap();
+    let form = "--x\r\ncontent-disposition: form-data; name=\"client_id\"\r\n\r\nshop\r\n--x--\r\n";
+    let (status, headers, json) = raw(
+        app,
+        "POST",
+        "multipart/form-data; boundary=x",
+        vec![Ok(form.into())],
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(headers["content-type"], "application/json");
+    assert_eq!(
+        json,
+        serde_json::json!({ "error": "malformed token request" })
+    );
+}
+
+/// Laravel's method routing answers another method before the endpoint does.
+#[laravel::test]
+async fn another_method_is_405_with_allow_post() {
+    let app = configured(&Arc::default()).create();
+    app.boot().await.unwrap();
+    let (status, headers, _) = raw(app, "GET", "application/json", Vec::new()).await;
+    assert_eq!(status, 405);
+    assert_eq!(headers["allow"], "POST");
+}
+
+/// `webhooks` serves the token route from the app's own endpoint, with no credentials
+/// in the environment.
+#[laravel::test]
+async fn webhooks_serves_the_apps_own_token_endpoint() {
+    let runs = Arc::default();
+    let builder = bare()
+        .with_env(SIGNING_VARIABLE, SIGNING_SECRET)
+        .with_services(|app| {
+            app.singleton(|_: Container| {
+                ready(
+                    TokenEndpoint::new(TokenCredentials::new(
+                        OLD_LOGIN,
+                        Secret::from(OLD_TOKEN_SECRET),
+                    ))
+                    .map_err(laravel::Error::from),
+                )
+            });
+        });
+    let app = with_listener(with_webhooks(builder), &runs).create();
+    app.boot().await.unwrap();
+
+    let response = ask_token(&app, OLD_LOGIN, OLD_TOKEN_SECRET).await;
+    response.assert_status(200);
+    deliver(&app, &token_of(&response)).await.assert_status(200);
+    assert_eq!(*runs.lock().unwrap(), 1);
+}
+
+/// The app's own `BusinessWebhookTokens` replaces the tokens only: the token route still
+/// serves the package's endpoint, and the receiver takes the app's tokens, not its.
+#[laravel::test]
+async fn the_apps_own_tokens_replace_only_the_tokens() {
+    const OWN_TOKEN: &str = "synthetic-own-token";
+    let runs = Arc::default();
+    let builder = configured(&runs).with_services(|app| {
+        app.singleton(|_: Container| {
+            ready(Ok(monobank_laravel::BusinessWebhookTokens::new(|| {
+                Some(Secret::from(OWN_TOKEN))
+            })))
+        });
+    });
+    let app = builder.create();
+    app.boot().await.unwrap();
+
+    let response = ask_token(&app, LOGIN, TOKEN_SECRET).await;
+    response.assert_status(200);
+    deliver(&app, &token_of(&response)).await.assert_status(401);
+    deliver(&app, OWN_TOKEN).await.assert_status(200);
+    assert_eq!(*runs.lock().unwrap(), 1);
+}

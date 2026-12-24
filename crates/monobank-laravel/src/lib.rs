@@ -93,8 +93,11 @@
 //! ```
 //!
 //! The corp-api route (feature `business`) needs `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET`
-//! and the access tokens of the app's own token endpoint, registered as
-//! `BusinessWebhookTokens`; without either, [`webhooks`] leaves that route off.
+//! and the access tokens the bank got from a token endpoint: the package's own, from
+//! `MONOBANK_BUSINESS_WEBHOOK_LOGIN` and `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET`
+//! (`POST /webhooks/monobank/business/token`), or the app's, registered as
+//! `BusinessWebhookTokens`. Without the secret and the tokens, [`webhooks`] leaves that
+//! route off; see [`webhook`](crate::webhook#the-token-endpoint).
 //!
 //! Each new, signed delivery becomes an event: `PersonalWebhook`, `AcquiringWebhook`,
 //! `InstallmentCallback` or `BusinessWebhook`. The app handles them in a

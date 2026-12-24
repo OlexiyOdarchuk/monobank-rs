@@ -165,7 +165,9 @@ restart.
   call `save_webhook` with the new pair, and remove the old one 12 minutes later or more.
 - A token secret shorter than 32 bytes, or a pair with one half missing, stops the start.
 - Your own `monobank::business::webhook::TokenEndpoint` in `with_services` (an
-  `on_rejected` hook, more pairs) replaces the package's for both routes.
+  `on_rejected` hook, more pairs) replaces the package's for both routes. The hook does not
+  see a body over 64 KiB, one that broke off, or another method: Laravel or the route
+  answers those first ([#322](https://github.com/OlexiyOdarchuk/monobank-rs/issues/322)).
 
 With a token endpoint of your own, register the list of valid tokens instead:
 

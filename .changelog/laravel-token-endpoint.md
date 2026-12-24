@@ -5,4 +5,6 @@
   serves it at `POST /webhooks/monobank/business/token` (`webhooks` mounts it too, off
   without the credentials), and the business receiver accepts its tokens, with no code of
   the app's own. A half-set pair or a token secret under 32 bytes stops the start. An app's
-  own `TokenEndpoint` or `BusinessWebhookTokens` replaces the provider's.
+  own `TokenEndpoint` or `BusinessWebhookTokens` replaces the provider's. The route
+  answers as `TokenEndpoint::into_router` does; the `business` feature now turns on
+  `monobank/axum`.
