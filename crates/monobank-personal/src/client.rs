@@ -176,7 +176,12 @@ impl Client {
     /// # Errors
     ///
     /// [`Error::InvalidRequest`] for an invalid token header, amount below 1 UAH,
-    /// other currency, invalid field lengths or malformed callback URL. The callback
+    /// other currency, invalid field lengths or malformed callback URL, or a receiver
+    /// in another format than the spec states (nothing is sent; the message never
+    /// quotes the value): an iban of `UA` and 27 digits, a code of 1 to 20 digits, a
+    /// card of 13 to 19 digits with a valid Luhn check digit, a phone `0XXXXXXXXX` or
+    /// `380XXXXXXXXX`. Only ASCII digits count, and the value is checked as given: no
+    /// spaces, dashes or `+`. The callback
     /// follows [`Self::set_webhook`] URL rules ([`Error::InsecureUrl`] for remote HTTP).
     /// [`Error::Api`] covers invalid fields, a duplicate external id within 24 hours,
     /// exceeded limits, another payment awaiting confirmation or push delivery
@@ -613,6 +618,7 @@ fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
     if !(3..=420).contains(&payment.purpose.chars().count()) {
         return Err(invalid("purpose must have 3 to 420 characters"));
     }
+    crate::payee_check::check_payee(&payment.payee).map_err(invalid)?;
     let callback_url = payment.callback_url.as_ref().map(Secret::expose_secret);
     if let Some(url) = callback_url {
         if url.chars().count() > 2000 {

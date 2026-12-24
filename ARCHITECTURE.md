@@ -1044,6 +1044,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   sending, as go-monobank-sdk's `ErrEmptyID`. The callback
   URL follows webhook URL rules. Its payload is a payment status, distinct from
   statement events. Confirm it with `payment_status` before acting.
+  `create_payment` checks the receiver formats of `ClientPaymentReceiver` before
+  sending (#263; `payee_check.rs`, pure): iban `UA` + 27 digits, code 1 to 20 digits,
+  card 13 to 19 digits with Luhn, phone `0XXXXXXXXX` or `380XXXXXXXXX`, ASCII digits
+  only, the value as given. The spec's own example card (`4441111111111111`) fails
+  its Luhn rule.
   Webhook signatures: the personal spec (`v250818`) documents no signature on webhook
   events, but a live check (2026-12-16, issue #7) showed every event signed: `X-Key-Id`
   equals `/bank/sync`'s `serverKeyId`, and `X-Sign` is base64 of a raw 64-byte `r||s`
