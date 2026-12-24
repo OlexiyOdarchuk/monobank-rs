@@ -1,16 +1,20 @@
-//! The SDK in an axum app: a client in the app's state, the personal webhook, and the
-//! webhook relay's HTTP API on the same host. `web_actix` is the same app on actix-web.
+//! The SDK in an axum app: a client in the app's state, the personal webhook, the
+//! webhook relay's HTTP API and the corp-api (business) token endpoint, on one host.
+//! `web_actix` is the same app on actix-web.
 //!
 //! ```sh
 //! export MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
 //! export MONOBANK_PUBLIC_URL=https://relay.example   # the https address in front of port 8080
 //! export MONO_RELAY_ADMIN_SECRET=...                 # at least 32 characters
-//! cargo run -p monobank --features axum --example web_axum
+//! # optional, the business token endpoint: the login and token secret of your WebhookSettings
+//! export MONOBANK_BUSINESS_WEBHOOK_LOGIN=... MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET=...
+//! cargo run -p monobank --features personal,business,axum --example web_axum
 //! ```
 //!
 //! It serves http on 127.0.0.1:8080: put an https proxy or a tunnel in front of it.
 //! `GET /usd` answers the bank's dollar rate; the webhook is at
-//! `/webhooks/monobank/personal/<secret>`; every other path is the relay's API.
+//! `/webhooks/monobank/personal/<secret>`; the business token endpoint, when set, at
+//! `/webhooks/monobank/business/token`; every other path is the relay's API.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -20,10 +24,11 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
-use monobank::Currency;
+use monobank::business::webhook::{TokenCredentials, TokenEndpoint};
 use monobank::personal::webhook::relay::RelayApi;
 use monobank::personal::webhook::{Receiver, WebhookEvent};
 use monobank::personal::{PublicClient, Rates};
+use monobank::{Currency, Secret};
 
 // region: state
 /// What the handlers share. A client is cheap to clone, and its clones share one
@@ -83,6 +88,32 @@ fn var(name: &str) -> std::io::Result<String> {
     std::env::var(name).map_err(|_| std::io::Error::other(format!("set {name}")))
 }
 
+/// Where the bank asks for the business webhooks' access token.
+const TOKEN_PATH: &str = "/webhooks/monobank/business/token";
+
+/// The business token endpoint, when its credentials are set: the bank asks it for the
+/// access token it then sends with the corp-api payment webhooks. The same login and
+/// token secret as in the `WebhookSettings` you save; the secret is at least 32 bytes.
+///
+/// This is half of the business webhook flow: the events themselves go to `hookUrl`,
+/// to a `monobank::business::webhook::Receiver` built with this endpoint's
+/// `active_tokens`. The `business_webhook` and `webhooks_actix` examples mount both.
+fn business_tokens() -> std::io::Result<Option<TokenEndpoint>> {
+    let Ok(login) = std::env::var("MONOBANK_BUSINESS_WEBHOOK_LOGIN") else {
+        if std::env::var_os("MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET").is_some() {
+            eprintln!(
+                "MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET is set without \
+                 MONOBANK_BUSINESS_WEBHOOK_LOGIN: the token endpoint is not mounted"
+            );
+        }
+        return Ok(None);
+    };
+    let secret = Secret::new(var("MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET")?);
+    TokenEndpoint::new(TokenCredentials::new(login, secret))
+        .map(Some)
+        .map_err(std::io::Error::other)
+}
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let path = format!(
@@ -95,19 +126,24 @@ async fn main() -> std::io::Result<()> {
         .relay_api(RelayApi::new(ingress).admin_secret(var("MONO_RELAY_ADMIN_SECRET")?.into()))
         .build()
         .map_err(std::io::Error::other)?;
+    let tokens = business_tokens()?;
     let bank = Bank {
         public: PublicClient::new(),
         rates: Arc::default(),
     };
 
     // region: routes
-    let app = Router::new()
+    let mut app = Router::new()
         .route("/usd", get(usd))
         .with_state(bank)
         // The bank's POSTs, checked and handled once per event.
-        .nest(&path, receiver.clone().into_router(on_event))
-        // Every path no route above takes: the relay's API (keys, targets, pull).
-        .fallback_service(receiver.relay_api_router());
+        .nest(&path, receiver.clone().into_router(on_event));
+    // The business token endpoint, if it is set: POST only, body checked.
+    if let Some(tokens) = tokens {
+        app = app.nest(TOKEN_PATH, tokens.into_router());
+    }
+    // Every path no route above takes: the relay's API (keys, targets, pull).
+    let app = app.fallback_service(receiver.relay_api_router());
     // endregion
 
     // region: serve

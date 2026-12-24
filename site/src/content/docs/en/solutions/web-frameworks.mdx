@@ -17,6 +17,7 @@ and
 
 ```sh
 cargo add monobank --features axum        # or: --features actix-web
+# with the business token endpoint: --features business,axum (or business,actix-web)
 ```
 
 ## A client in the app's state
@@ -45,7 +46,7 @@ table says.
 |---|---|---|
 | A webhook receiver (personal, acquiring, installment, business) | `receiver.into_router(handler)`, under `Router::nest(path, …)` | `receiver.into_actix_resource(path, handler)`, in `App::service` |
 | The personal relay's HTTP API | `receiver.relay_api_router()`, as `Router::fallback_service` | `receiver.relay_api_actix_service()`, in `App::default_service` |
-| The business token endpoint | `TokenEndpoint::into_router()` | none yet: read the body up to `MAX_TOKEN_REQUEST_BYTES`, call `issue(&headers, &body)` and answer `IssuedToken::body` or `TokenError::status` with `TokenError::body`; for a body over the limit `refuse_too_large()`, for one that broke off `refuse_incomplete_body()` |
+| The business token endpoint | `tokens.into_router()`, under `Router::nest(path, …)` | `tokens.into_actix_resource(path)`, in `App::service` |
 
 A server that reads the body itself, not through a ready handler, answers a body over the
 limit with `receiver.refuse_too_large()` (`413`) and one that broke off or came too slowly
@@ -62,7 +63,14 @@ cloned into the factory; they share everything inside (the deduper, the key cach
 relay). The ready handlers match their path exactly, with no trailing slash: set the
 webhook's URL without one. Give the personal and acquiring paths a secret segment, such
 as `/webhooks/monobank/personal/<secret>` (see [the personal
-webhook](/rust/en/guides/personal/client-info/#a-receiver-on-actix-web)).
+webhook](/rust/en/guides/personal/client-info/#a-receiver-on-actix-web)). The examples
+mount the business token endpoint only when its login and token secret are set (the same
+as in the `WebhookSettings` you save), at `/webhooks/monobank/business/token`; it takes
+only `POST` and checks the body, as [the business
+webhook guide](/rust/en/guides/business/webhook/) says. That is half of the business
+flow: the events go to `hookUrl`, to a `business::webhook::Receiver` built with the
+endpoint's `active_tokens`, which these examples do not mount; the `business_webhook`
+and `webhooks_actix` examples do.
 
 The relay's API answers every path no other route takes, so mount it last and at the root
 of a host: go-monobank-sdk up to v2.3.0 drops the path of a base URL. It reads the client's address from

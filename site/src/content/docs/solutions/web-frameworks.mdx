@@ -18,6 +18,7 @@ import Example from '~/components/Example.astro';
 
 ```sh
 cargo add monobank --features axum        # або: --features actix-web
+# з точкою видачі токенів business: --features business,axum (або business,actix-web)
 ```
 
 ## Клієнт у стані застосунку
@@ -45,7 +46,7 @@ cargo add monobank --features axum        # або: --features actix-web
 |---|---|---|
 | Приймач вебхуків (personal, acquiring, installment, business) | `receiver.into_router(handler)`, під `Router::nest(path, …)` | `receiver.into_actix_resource(path, handler)`, в `App::service` |
 | HTTP API ретранслятора personal | `receiver.relay_api_router()`, як `Router::fallback_service` | `receiver.relay_api_actix_service()`, в `App::default_service` |
-| Точка видачі токенів business | `TokenEndpoint::into_router()` | поки немає: прочитайте тіло до `MAX_TOKEN_REQUEST_BYTES`, викличте `issue(&headers, &body)` і відповідайте `IssuedToken::body` або `TokenError::status` з `TokenError::body`; для тіла понад межу — `refuse_too_large()`, для обірваного — `refuse_incomplete_body()` |
+| Точка видачі токенів business | `tokens.into_router()`, під `Router::nest(path, …)` | `tokens.into_actix_resource(path)`, в `App::service` |
 
 Сервер, який читає тіло сам, а не через готовий обробник, відповідає на тіло понад межу
 `receiver.refuse_too_large()` (`413`), а на обірване чи надто повільне —
@@ -62,7 +63,14 @@ actix-web будує застосунок один раз на кожен роб
 ретранслятор). Готові обробники збігаються зі своїм шляхом точно, без кінцевої скісної
 риски: задавайте адресу вебхука без неї. Шляхам personal і acquiring дайте секретний
 сегмент, наприклад `/webhooks/monobank/personal/<secret>` (див. [вебхук
-personal](/rust/guides/personal/client-info/#приймач-на-actix-web)).
+personal](/rust/guides/personal/client-info/#приймач-на-actix-web)). Точку видачі
+токенів business приклади монтують, лише коли задано її логін і секрет токенів (ті самі,
+що у збережених `WebhookSettings`), за адресою `/webhooks/monobank/business/token`; вона
+приймає лише `POST` і перевіряє тіло, як описано в [гайді з вебхуків
+business](/rust/guides/business/webhook/). Це половина потоку business: самі події йдуть
+на `hookUrl`, до `business::webhook::Receiver`, створеного з `active_tokens` цієї точки,
+і ці приклади його не монтують; це роблять приклади `business_webhook` і
+`webhooks_actix`.
 
 API ретранслятора відповідає на кожен шлях, якого не взяв інший маршрут, тож додавайте його
 останнім і в корінь хоста: go-monobank-sdk до v2.3.0 включно відкидає шлях базової адреси. Адресу клієнта
