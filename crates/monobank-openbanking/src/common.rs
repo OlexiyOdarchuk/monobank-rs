@@ -385,9 +385,9 @@ pub struct ClientMessage {
     )]
     pub category: Option<String>,
     /// The machine-readable reason, such as `"BAD_REQUEST"` or
-    /// [`CURRENCY_MISMATCH`] (`code`). A number is kept as the text it was written
-    /// with (`1001`), the way [`ApiError::code`] reads it; empty if the message has no
-    /// code, or one of another type.
+    /// [`CURRENCY_MISMATCH`] (`code`). A number becomes its decimal text (`1001`),
+    /// the way [`ApiError::code`] reads it; empty if the message has no code, or one of
+    /// another type.
     #[serde(default, deserialize_with = "lenient_code")]
     pub code: String,
     /// The text, for people (`text`). `None` if the message has none, or one that is
@@ -411,7 +411,7 @@ where
     }
 }
 
-/// A string, or a number as the text it was written with; empty for anything else.
+/// A string, or a number as its decimal text (`1001`); empty for anything else.
 fn lenient_code<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
 where
     D: Deserializer<'de>,
@@ -718,6 +718,17 @@ mod tests {
         assert_eq!(messages[0].text.as_deref(), Some("no category"));
         assert_eq!(messages[1].category.as_deref(), Some("ERROR"));
         assert_eq!(messages[1].code, CURRENCY_MISMATCH);
+    }
+
+    #[test]
+    fn a_message_without_a_code_is_kept_with_an_empty_one() {
+        let messages = client_messages(&api_error_with(
+            r#"{"apiClientMessages":[{"category":"ERROR","text":"no code"}]}"#,
+        ));
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].code, "");
+        assert_eq!(messages[0].category.as_deref(), Some("ERROR"));
+        assert_eq!(messages[0].text.as_deref(), Some("no code"));
     }
 
     #[test]
