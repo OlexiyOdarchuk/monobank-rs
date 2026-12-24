@@ -1303,6 +1303,13 @@ async fn refusals_while_the_body_is_read_reach_the_receivers_hooks() {
                 .with_routing(|routing, _| {
                     routing.routes(monobank_laravel::webhooks);
                 })
+                .with_events(|events, _| {
+                    #[cfg(feature = "business")]
+                    events.listen(async |_: Event<monobank_laravel::BusinessWebhook>| {});
+                    events.listen(async |_: Event<PersonalWebhook>| {});
+                    events.listen(async |_: Event<AcquiringWebhook>| {});
+                    events.listen(async |_: Event<InstallmentCallback>| {});
+                })
                 .create();
             app.boot().await.unwrap();
             let request = Request::post(&path)

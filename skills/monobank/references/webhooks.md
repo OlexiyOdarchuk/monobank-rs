@@ -105,9 +105,13 @@ Rules, whichever framework you use:
   `crates/monobank/examples/relay_pull.rs`. A server that serves the relay's API lets a
   request run more than 26 s (`axum::serve` has no timeout; actix-web's client request
   timeout covers only reading the request's head).
-  With the `axum` or `actix-web` feature, `ReceiverBuilder::on_rejected` sees every
-  error `into_router` or `into_actix_resource` answers, the 413 for a body over the
-  limit and a panic outside the handler included.
+  `ReceiverBuilder::on_rejected` sees every error `into_router` or
+  `into_actix_resource` answers, the 413 for a body over the limit, the 408 for one that
+  broke off and a panic outside the handler included.
+- A host that reads the body itself (every receiver: personal, acquiring, installment,
+  business; and `TokenEndpoint`) reports what it refused before `handle` with
+  `receiver.refuse_too_large()` (413) or `receiver.refuse_incomplete_body()` (408): each
+  logs it, calls `on_rejected` and returns the error to answer with.
 - Only some accounts in the handler (personal and corporate receivers):
   `ReceiverBuilder::accounts` with the ids of the accounts and jars from client-info
   (`AccountId::from(jar_id)` for a jar). An event of any other account is answered 200, never

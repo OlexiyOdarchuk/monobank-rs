@@ -828,7 +828,8 @@ mod with_axum {
         /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused with
         /// 413 while they are read. A handler error answers 500 and the state is
         /// released, so the bank delivers it again; other failures answer
-        /// [`WebhookError::status`] with a short fixed text (503 for a delivery of a
+        /// [`WebhookError::status`](crate::webhook::WebhookError::status) with a short
+        /// fixed text (503 for a delivery of a
         /// state another one is processing). Other methods get 405.
         /// `nest("/webhooks/monobank/installment", ..)` answers that path but not the
         /// path with a trailing slash, so give `result_callback` without one.

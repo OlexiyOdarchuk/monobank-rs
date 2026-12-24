@@ -1513,7 +1513,8 @@ mod with_axum {
         /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused
         /// with 413 while they are read. A handler error answers 500 and the event is
         /// released, so the bank delivers it again; other failures answer
-        /// [`WebhookError::status`] with a short fixed text (503 for a delivery of an
+        /// [`WebhookError::status`](crate::webhook::WebhookError::status) with a short
+        /// fixed text (503 for a delivery of an
         /// event another one is processing). Other methods get 405.
         ///
         /// Each POST runs in a task of its own (`tokio::spawn`), so the handler finishes

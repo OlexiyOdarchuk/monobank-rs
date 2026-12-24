@@ -21,7 +21,8 @@ impl Receiver {
     /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused with 413
     /// while they are read (by their `Content-Length` before any of it), whatever the
     /// app's `PayloadConfig`. A handler error answers 500 and the state is released, so
-    /// the bank delivers it again; other failures answer [`WebhookError::status`] with
+    /// the bank delivers it again; other failures answer
+    /// [`WebhookError::status`](crate::webhook::WebhookError::status) with
     /// a short fixed text (503 for a delivery of a state another one is processing). A
     /// state older than [`max_age`](super::ReceiverBuilder::max_age) answers 200
     /// without running the handler.
