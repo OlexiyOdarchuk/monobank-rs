@@ -24,7 +24,7 @@ std = [
     "base64/std",
     "p256/std",
     "sec1/std",
-    "url/std",
+    "dep:url",
     "dep:http",
 ]
 # The async client on tokio and reqwest (`Client`), `poll_invoice` and the webhook
@@ -55,7 +55,9 @@ p256 = { workspace = true }
 # Reads the monopay key's SEC1 structure, to say why a key is refused.
 sec1 = { workspace = true }
 sha2 = { workspace = true }
-url = { workspace = true }
+# Only for `Debug` of your URLs (their origin, the rest hidden). Not without `std`: its
+# `Origin` counter needs atomic read-modify-write, which riscv32imc lacks.
+url = { workspace = true, optional = true, features = ["std"] }
 http = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["time"], optional = true }
 tracing = { workspace = true, optional = true }

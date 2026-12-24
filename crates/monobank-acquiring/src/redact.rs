@@ -2,8 +2,6 @@
 
 use core::fmt;
 
-use url::Url;
-
 use crate::prelude::*;
 
 /// Stands in for a value with personal data (a name, a tax number) in `Debug`, so
@@ -36,31 +34,36 @@ pub(crate) fn redact_opt<T>(value: Option<&T>) -> Option<Redacted> {
 /// A URL as its origin and `/***`: the path or query of a webhook or redirect URL is
 /// often its only secret, and may carry an order number or a phone. A scheme with no
 /// origin of its own (`myshop://`) shows only the scheme, as `myshop://***`; without
-/// `//` (`mailto:`) nothing is shown, `***`.
+/// `//` (`mailto:`) nothing is shown, `***`. Without `std` (no URL parser), `***`.
 pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match Url::parse(self.0) {
+        #[cfg(feature = "std")]
+        if let Ok(url) = url::Url::parse(self.0) {
             // http(s), ws(s) and ftp: scheme, host and port.
-            Ok(url) if url.origin().is_tuple() => {
-                write!(f, "{}/***", url.origin().ascii_serialization())
+            if url.origin().is_tuple() {
+                return write!(f, "{}/***", url.origin().ascii_serialization());
             }
             // An app's own scheme (`myapp://`) has an opaque origin (`null`), and its
             // "host" or path can carry anything: the scheme only. Without `//` after
             // the colon the "scheme" may be a user name of a mistyped URL
             // (`ivan:secret@host`), so nothing is shown.
-            Ok(url) if has_authority(self.0, url.scheme()) => {
-                write!(f, "{}://***", url.scheme())
+            if has_authority(self.0, url.scheme()) {
+                return write!(f, "{}://***", url.scheme());
             }
-            _ if self.0.is_empty() => f.write_str("\"\""),
-            _ => f.write_str("***"),
+        }
+        if self.0.is_empty() {
+            f.write_str("\"\"")
+        } else {
+            f.write_str("***")
         }
     }
 }
 
 /// Whether `text` is `scheme://...`: the parser lowercases the scheme, and ASCII case
 /// does not change its length.
+#[cfg(feature = "std")]
 fn has_authority(text: &str, scheme: &str) -> bool {
     text.get(scheme.len()..)
         .is_some_and(|rest| rest.starts_with("://"))
