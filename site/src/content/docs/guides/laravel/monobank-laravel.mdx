@@ -234,8 +234,9 @@ MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET=...
   назви й типи JSON (див.
   [Відповіді, яких SDK не описує](/rust/solutions/errors-and-retries/#відповіді-яких-sdk-не-описує)).
 
-- `PersonalWebhook` не можна поставити в чергу; `AcquiringWebhook` і `InstallmentCallback` можна.
-  Завдання в черзі зберігає подію з особистими даними в сховищі черги й у `failed_jobs`:
+- `PersonalWebhook`, `AcquiringWebhook` і `InstallmentCallback` можна віддати слухачу в черзі
+  (`#[listener(queued)]`), `BusinessWebhook` не можна. Особиста подія, яку SDK не зміг
+  прочитати, їде як base64 свого тіла й виходить тією самою подією `Unparsed`. Завдання в черзі зберігає подію з особистими даними в сховищі черги й у `failed_jobs`:
   захищайте їх так само, як базу даних.
 - Перш ніж діяти за вебхуком еквайрингу, звірте його `invoiceId`, суму, валюту й `reference`
   з рахунком, який створив ваш застосунок. Банк може доставити стани одного рахунку не по
