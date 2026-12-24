@@ -488,3 +488,83 @@ async fn malformed_receivers_are_rejected_before_io() {
     }
     assert!(server.received_requests().await.unwrap().is_empty());
 }
+
+#[derive(Default)]
+struct RecordingLimiter(std::sync::Mutex<Vec<(String, Option<String>)>>);
+
+impl monobank_personal::RateLimiter for RecordingLimiter {
+    fn acquire<'a>(
+        &'a self,
+        call: monobank_personal::RateLimitContext<'a>,
+    ) -> monobank_personal::BoxFuture<'a, monobank_personal::Result<()>> {
+        if let Ok(mut calls) = self.0.lock() {
+            calls.push((call.route().to_owned(), call.key().map(str::to_owned)));
+        }
+        Box::pin(async { Ok(()) })
+    }
+}
+
+// Each payment call has its own key, its route: with `IntervalLimiter::per_key` it never
+// shares the keyless interval of `client_info` and `set_webhook`, and a status poll or a
+// cancel does not wait behind the create. A route has slashes, which no account or jar
+// id (the statement keys) has, so the keys cannot meet.
+#[tokio::test]
+async fn each_payment_call_has_its_route_as_the_limiter_key() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    let limiter = std::sync::Arc::new(RecordingLimiter::default());
+    let client = Client::builder("token")
+        .base_url(server.uri())
+        .rate_limiter(std::sync::Arc::clone(&limiter))
+        .build()
+        .unwrap();
+    let id = PaymentId::new(ID);
+    let _ = client.create_payment(&order()).await;
+    let _ = client.payment_status(&id).await;
+    let _ = client.cancel_payment(&id).await;
+    let calls = limiter.0.lock().unwrap().clone();
+    let route = |r: &str| (r.to_owned(), Some(r.to_owned()));
+    assert_eq!(
+        calls,
+        [
+            route("/personal/payment/create"),
+            route("/personal/payment/status"),
+            route("/personal/payment/cancel"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn with_per_key_a_payment_call_does_not_wait_behind_client_info() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/personal/client-info"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"clientId": "c"})))
+        .mount(&server)
+        .await;
+    endpoint("/personal/payment/status")
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"paymentId": ID, "status": "success"})),
+        )
+        .mount(&server)
+        .await;
+    let client = Client::builder("token")
+        .base_url(server.uri())
+        .rate_limiter(monobank_personal::IntervalLimiter::per_key(
+            std::time::Duration::from_secs(60),
+        ))
+        .build()
+        .unwrap();
+    let _ = client.client_info().await;
+    let status = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        client.payment_status(&PaymentId::new(ID)),
+    )
+    .await
+    .expect("the status call waited behind client_info")
+    .unwrap();
+    assert_eq!(status.status, PaymentState::Success);
+}

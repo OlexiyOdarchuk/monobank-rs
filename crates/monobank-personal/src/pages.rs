@@ -17,6 +17,8 @@ use std::time::Duration;
 use futures_util::Stream;
 use jiff::Timestamp;
 use monobank_core::{Call, Error, InvalidRequest, PageOverflow, Result};
+// Shared with `monobank-business`, whose stream cuts a future `to` the same way.
+use monobank_core::statement_walk_end as walk_end;
 use tokio::time::Instant;
 
 use crate::calls;
@@ -47,36 +49,10 @@ pub fn check_window(from: i64, to: Option<i64>, now: i64) -> Result<()> {
     Err(Error::InvalidRequest(InvalidRequest::new(message)))
 }
 
-/// Where a statement walk starts (Unix seconds): `to`, or `now` for `to = None`, at
-/// most an hour after `now`. The walk starts at that end, and the bank refuses a window
-/// that starts in the future (corporate spec, `from-in-future`); the hour covers a client
-/// clock that is behind.
-///
-/// # Errors
-///
-/// [`Error::InvalidRequest`]: `from` is after that end.
-pub(crate) fn walk_end(from: i64, to: Option<i64>, now: i64) -> Result<i64> {
-    let end = to
-        .unwrap_or(now)
-        .min(now.saturating_add(FUTURE_MARGIN_SECONDS));
-    if from <= end {
-        return Ok(end);
-    }
-    let message = match to {
-        Some(to) if to < from => "the statement range ends before it starts",
-        Some(_) => "the statement range starts more than an hour in the future",
-        None => "the statement range starts in the future (no `to` means now)",
-    };
-    Err(Error::InvalidRequest(InvalidRequest::new(message)))
-}
-
 /// The longest window the stream asks for: 31 days, an hour under the spec's maximum.
 /// The stream was written before monobank's support said on 2026-12-23 that the
 /// maximum is exact; the hour costs a few more calls on long periods, nothing else.
 const WINDOW_SECONDS: i64 = 31 * 24 * 60 * 60;
-
-/// How far after "now" the walk may start ([`walk_end`]).
-const FUTURE_MARGIN_SECONDS: i64 = 60 * 60;
 
 /// The personal spec caps an answer at 500 rows. A full answer may have left older
 /// rows out. In practice the bank keeps the newest.

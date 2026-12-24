@@ -189,6 +189,11 @@ fn create_payment_posts_the_order_and_is_not_retried() {
     );
     assert!(matches!(call.request().retry_class(), RetryClass::Never));
     assert_eq!(content_type(&call).as_deref(), Some("application/json"));
+    // Each payment route is a limiter key of its own.
+    assert_eq!(
+        call.request().limiter_key_str(),
+        Some("/personal/payment/create")
+    );
     let created = finish(call, CREATED_EXAMPLE).unwrap();
     assert_eq!(created.payment_id.as_str(), "2026121500012345");
     let too_small = PaymentRequest::new(
@@ -225,6 +230,7 @@ fn payment_status_and_cancel_post_the_id() {
         assert_eq!(call.request().path_and_query().unwrap(), route);
         assert_eq!(body_json(&call), json!({"paymentId": "2026121500012345"}));
         assert_eq!(content_type(&call).as_deref(), Some("application/json"));
+        assert_eq!(call.request().limiter_key_str(), Some(route));
         assert_eq!(
             matches!(call.request().retry_class(), RetryClass::Safe),
             safe,
