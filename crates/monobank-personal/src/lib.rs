@@ -145,6 +145,8 @@
 //! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the
 //!   reqwest 0.13 client the SDK builds. Without it no reqwest type is part of this
 //!   crate's API.
+//! - `k256-0_14`: [`PublicKey`] converts to and from `k256::PublicKey` (k256 0.14).
+//!   Without it no k256 type is part of this crate's API.
 
 mod client;
 mod client_info;
@@ -153,6 +155,7 @@ mod jar_link;
 mod pages;
 pub mod payment;
 mod public;
+mod public_key;
 mod rates;
 mod redact;
 mod server_key;
@@ -165,6 +168,7 @@ pub use client_info::{
     ManagedClient, MaskedPan, SendId, Tin,
 };
 pub use public::{PublicClient, PublicClientBuilder};
+pub use public_key::{InvalidPublicKey, PublicKey};
 pub use rates::{ConvertError, Rate, Rates};
 pub use server_key::{ServerKey, ServerKeyId};
 pub use statement::{StatementItem, StatementItemId};
@@ -180,6 +184,7 @@ pub use monobank_types::{Category, Currency, Mcc, Money};
 #[doc(hidden)]
 pub mod __private {
     pub use crate::pages::{check_window, statement_rows};
+    pub use crate::public_key::glue::from_k256;
 }
 
 #[cfg(test)]

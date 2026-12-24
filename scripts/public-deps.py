@@ -7,8 +7,8 @@ crates that may appear and why; everything else (reqwest above all, which is 0.x
 stay inside. Hidden items (`#[doc(hidden)]`) are not public API and are not read.
 
 For each crate it builds rustdoc's JSON (nightly: the format is unstable) with every
-feature except the versioned `reqwest-*` ones, which exist to expose a reqwest client on
-purpose, and reads every path the public items name: types in signatures, trait bounds,
+feature except the versioned `reqwest-*` and `k256-*` ones, which exist to expose a
+reqwest client or a k256 key on purpose, and reads every path the public items name: types in signatures, trait bounds,
 trait impls, re-exports. A crate not in ALLOWED fails the check.
 
 Usage:  public-deps.py [--toolchain nightly-YYYY-MM-DD] [--list]
@@ -34,11 +34,11 @@ ALLOWED = {
     "futures_core",  # Stream of the paginators: futures-core 0.3, see ARCHITECTURE.md
     "axum",          # Router, only with the axum feature
     "axum_core",     # IntoResponse (axum re-exports it), only with the axum feature
-    # 0.x and public today: `PublicKey` of the personal webhook key and of the
-    # corporate signing key. Listed so the check guards everything else; whether to
-    # hide it before 1.0 is open (ARCHITECTURE.md, "Public dependencies").
-    "k256",
 }
+
+# Versioned features that expose a 0.x crate on purpose (`reqwest-0_13`, `k256-0_14`):
+# the user asks for that crate's version by name. The check runs without them.
+VERSIONED_FEATURES = ("reqwest-", "k256-")
 
 # Crates one of our crates may name on top of ALLOWED. monobank-laravel is a package for
 # laravel-rust (`laravel`): its traits and types are its API, and its version follows
@@ -62,7 +62,7 @@ def published_crates(meta):
         if package.get("publish") == []:
             continue
         yield package["name"], sorted(
-            f for f in package["features"] if not f.startswith("reqwest-"))
+            f for f in package["features"] if not f.startswith(VERSIONED_FEATURES))
 
 
 def rustdoc_json(toolchain, crate, features, target):

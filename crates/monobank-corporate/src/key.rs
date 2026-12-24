@@ -176,10 +176,12 @@ impl CorporateKey {
             .to_vec()
     }
 
-    /// The public key, to check signatures with.
+    /// The public key, to check signatures with: its SEC1 bytes through
+    /// [`PublicKey::to_sec1_bytes`](monobank_personal::PublicKey::to_sec1_bytes), or a
+    /// `k256::PublicKey` with the `k256-0_14` feature.
     #[must_use]
-    pub fn public_key(&self) -> PublicKey {
-        PublicKey::from(self.signing.verifying_key())
+    pub fn public_key(&self) -> monobank_personal::PublicKey {
+        monobank_personal::__private::from_k256(PublicKey::from(self.signing.verifying_key()))
     }
 
     /// `base64(DER(ECDSA-secp256k1(SHA-256(message))))`, as `X-Sign` carries it.
@@ -613,7 +615,8 @@ MIGEAgEAMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQgtGZOPGv4JCXHvfyd5uwDagXX3MNh1qHYNRD8
         let sign = key.sign(b"1797499417/personal/corp/settings");
         let der = STANDARD.decode(sign).unwrap();
         let signature = Signature::from_der(&der).unwrap();
-        VerifyingKey::from(&key.public_key())
+        VerifyingKey::from_sec1_bytes(&key.public_key().to_sec1_bytes())
+            .unwrap()
             .verify(b"1797499417/personal/corp/settings", &signature)
             .unwrap();
     }

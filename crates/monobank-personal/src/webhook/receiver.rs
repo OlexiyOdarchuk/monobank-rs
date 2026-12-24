@@ -788,7 +788,10 @@ impl Receiver {
         let x_sign = XSign::parse(x_sign)?;
         let key_id = header(headers, "x-key-id")?;
         let key = self.key(key_id).await?;
-        if let Err(error) = x_sign.verify(&VerifyingKey::from(&key.key().key.public_key), body) {
+        if let Err(error) = x_sign.verify(
+            &VerifyingKey::from(key.key().key.public_key.as_k256()),
+            body,
+        ) {
             // Only the bank's current key is accepted (maintainer, 2026-12-16). A key
             // whose fetch started after this delivery arrived is the bank's key of that
             // moment, so a webhook naming another is 401, whether forged or signed with
