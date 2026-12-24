@@ -19,9 +19,9 @@ use crate::blocking;
 use crate::client::Client;
 use crate::common::empty;
 use crate::common::instant;
-use crate::redact::redact_opt;
 use crate::common::require_id;
 use crate::prelude::*;
+use crate::redact::redact_opt;
 
 mod sign;
 

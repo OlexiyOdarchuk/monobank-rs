@@ -338,8 +338,8 @@ pub struct CreatedInvoice {
     pub app_url: Option<String>,
 }
 
-impl std::fmt::Debug for CreatedInvoice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for CreatedInvoice {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("CreatedInvoice")
             .field("invoice_id", &self.invoice_id)
             .field("page_url", &UrlOrigin(&self.page_url))
