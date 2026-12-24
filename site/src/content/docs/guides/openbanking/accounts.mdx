@@ -1,0 +1,83 @@
+---
+title: "Open Banking monobank: згода клієнта й залишки рахунку"
+description: "Як на Rust прочитати залишки рахунку клієнта monobank через Open Banking (PSD2, взаємний TLS): сертифікат QWAC, згода, посилання SCA і денний бюджет викликів."
+sidebar:
+  order: 1
+  label: "Згода й залишки"
+counterpart: guides/openbanking/accounts
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** ліцензований надавач (TPP) за PSD2, що читає рахунок клієнта з його згоди. Це
+Open Banking (feature `openbanking`) за моделлю Berlin Group NextGenPSD2.
+
+Програма цього посібника просить клієнта про згоду на читання одного рахунку, а коли він
+погодиться, друкує залишки. Вона є в репозиторії як
+[`examples/openbanking_accounts.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/openbanking_accounts.rs).
+Вона лише читає й не ініціює платежів.
+
+```sh
+MONO_OPENBANKING_CERT_FILE=qwac.pem MONO_OPENBANKING_KEY_FILE=qwac.key \
+MONO_OPENBANKING_IBAN=UA... MONO_OPENBANKING_PSU_IP=203.0.113.7 \
+  cargo run -p monobank --example openbanking_accounts --features openbanking
+# коли клієнт погодився:
+MONO_OPENBANKING_CONSENT_ID=<id> ...ті самі змінні... \
+  cargo run -p monobank --example openbanking_accounts --features openbanking
+```
+
+Використовується stage, якщо не задано `MONO_OPENBANKING_ENVIRONMENT=production`. Дати
+беруться з [`jiff`](https://docs.rs/jiff): додайте його поруч із `monobank`.
+
+## Сертифікат клієнта замість токена
+
+Банк упізнає вас за кваліфікованим сертифікатом автентифікації вебсайту (QWAC), який ваш
+клієнт показує під час TLS-рукостискання (взаємний TLS).
+
+- **Продакшн:** сертифікат видає кваліфікований надавач довірчих послуг.
+- **Stage:** тестовий сертифікат видає служба сертифікатів банку. Створіть ключ ECDSA і
+  CSR, подайте заявку через `CertificateDesk::request_certificate`, тоді опитуйте
+  `CertificateDesk::certificate_status` з тим самим CSR, доки оператор її не схвалить.
+  Тестовий рахунок stage — `UA973220010000026204373247216` (UAH).
+
+<Example example="monobank/openbanking_accounts#client" />
+
+`identity` бере PEM: ланцюжок сертифікатів і приватний ключ. Кожному середовищу потрібен
+свій сертифікат. Відсутній, прострочений чи відхилений сертифікат зазвичай обриває
+рукостискання, тож виклик завершується `Error::Transport`, а не HTTP-статусом.
+
+## Попросіть згоду
+
+<Example example="monobank/openbanking_accounts#consent" />
+
+- `Psu` — це клієнт: його власна IP-адреса (специфікація вимагає її для запиту, який
+  почав він) і його рахунок.
+- Згода просить `Balances` одного рахунку, багаторазово, на 90 днів від сьогодні за
+  київським часом. Валюта рахунку береться з `MONO_OPENBANKING_CURRENCY` (`UAH`, якщо не
+  задано): на іншу банк відповідає `CURRENCY_MISMATCH`.
+- Останній аргумент, `4`, — це `frequencyPerDay`: ваш бюджет викликів рахунку на день за
+  цією згодою. Специфікація не каже, як банк його контролює. Виклики рахунку передають
+  ідентифікатор згоди обмежувачу запитів клієнта як ключ, тож
+  `IntervalLimiter::per_key(Duration::from_secs(86_400 / 4))` тримає кожну згоду в межах 4
+  викликів на день.
+- `start_consent_authorisation` повертає посилання SCA: надішліть туди клієнта, щоб він
+  підтвердив у банку. Якщо додати до запиту `.redirect_uri(url)`, банк поверне його до вас.
+- Збережіть `consent_id`: його беруть виклики рахунку.
+
+## Прочитайте залишки
+
+<Example example="monobank/openbanking_accounts#accounts" />
+
+Читайте лише тоді, коли `consent_status` дорівнює `Valid`. `accounts_with_balances`
+повертає кожен рахунок із залишками; `transactions_stream` читає виписку за період.
+
+## Повтори й платежі
+
+Читання (`GET`) повторюються після тимчасового збою. Те, що створює чи видаляє, ні: в API
+немає ключа ідемпотентності, тож повтор платежу після втраченої відповіді може створити
+другий. Після `Error::Transport` на такому виклику прочитайте статус, перш ніж надсилати
+знову.
+
+Платежі, які клієнт підтверджує в банку (`create_payment` та інші), відкликання згоди й
+повний перелік викликів є в [документації крейту](https://docs.rs/monobank-openbanking) та
+в [офіційній документації](https://ob.mono.bank/) банку.

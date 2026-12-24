@@ -32,14 +32,15 @@ cargo add monobank --features acquiring   # the same and acquiring
 | `personal` (default) | `monobank::personal` | Public endpoints without a token (rates, the bank's key, jars) and the personal API with a token (accounts, statements, setting the webhook). |
 | `acquiring` | `monobank::acquiring` | Acquiring: invoices, holds, refunds, receipts, saved cards, subscriptions and more. |
 | `corporate`, `business`, `installment` | `monobank::corporate`, `monobank::business`, `monobank::installment` | The providers API, corp-api for legal entities, Покупка частинами. |
-| `openbanking` (planned) | `monobank::openbanking` | Open Banking. Not ready yet. |
+| `openbanking` | `monobank::openbanking` | Open Banking (PSD2, mutual TLS). |
 | `rustls` (default), `native-tls` | | The TLS library of the HTTP client. |
 | `axum` | | A ready webhook router for axum. |
+| `actix-web` | | A ready webhook resource for actix-web 4. |
 
 What every API shares is at the root of the crate: `monobank::{Error, Result, Money,
 Currency, Mcc, Secret, RetryPolicy, IntervalLimiter, ...}`, and the whole money module as
 `monobank::types`. Every module also re-exports what its own calls need, so
-`use monobank::personal::...` is enough for a program that uses one API. Rust 1.88 or newer
+`use monobank::personal::...` is enough for a program that uses one API. Rust 1.89 or newer
 is required.
 
 The guides on this site cover the public endpoints and the personal API so far. For the

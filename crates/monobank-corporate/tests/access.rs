@@ -285,9 +285,21 @@ async fn client_info_decodes_the_spec_example() {
     assert_eq!(info.jars.len(), 1);
     assert_eq!(info.managed_clients[0].accounts.len(), 1);
     let debug = format!("{info:?}");
-    for hidden in ["Мазепа", "UA733220010000026201234567890", "1234567890\""] {
+    for hidden in [
+        "Мазепа",
+        "UA733220010000026201234567890",
+        "1234567890\"",
+        // The jar's own texts, as the personal `Jar` hides them.
+        "тепловізор",
+        "перемогти",
+    ] {
         assert!(!debug.contains(hidden), "{hidden}: {debug}");
     }
+    // Whether the client is an adult is hidden, as personal `ClientInfo` hides it.
+    assert!(debug.contains("is_adult: ***"), "{debug}");
+    let mut minor = info.clone();
+    minor.is_adult = Some(false);
+    assert_eq!(format!("{minor:?}"), debug);
     let body = assert_call(
         &only_request(&server).await,
         "GET",

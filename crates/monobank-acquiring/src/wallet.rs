@@ -256,8 +256,9 @@ impl Client {
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`, `TOKEN_NOT_FOUND`,
-    ///   `EXTERNAL_ERROR` (Google Pay could not be decrypted); 403 `FORBIDDEN`; 429
-    ///   `TMR`; 500 `INTERNAL_ERROR`.
+    ///   `INVALID_MERCHANT_PAYM_INFO` (the order data is wrong), `EXTERNAL_ERROR`
+    ///   (Google Pay could not be decrypted); 403 `FORBIDDEN`; 429 `TMR`; 500
+    ///   `INTERNAL_ERROR`.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the token is blank,
     ///   the amount is 0 or less, the payment type is `verification` (the bank takes
     ///   `debit` and `hold` here), or the client is in test mode and the basket has a

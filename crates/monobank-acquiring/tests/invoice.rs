@@ -80,7 +80,7 @@ async fn create_invoice_sends_every_field_and_the_cms_headers() {
         "POST",
         "/api/merchant/invoice/create",
         200,
-        r#"{"invoiceId":"p2_9ZgpZVsl3","pageUrl":"https://pay.mbnk.biz/p2_9ZgpZVsl3"}"#,
+        r#"{"invoiceId":"p2_9ZgpZVsl3","pageUrl":"https://pay.mbnk.biz/p2_9ZgpZVsl3","appUrl":"monobank://pay/p2_9ZgpZVsl3"}"#,
     )
     .await;
 
@@ -172,7 +172,10 @@ async fn create_invoice_sends_every_field_and_the_cms_headers() {
     );
     assert_eq!(created.invoice_id, InvoiceId::new("p2_9ZgpZVsl3"));
     assert_eq!(created.page_url, "https://pay.mbnk.biz/p2_9ZgpZVsl3");
-    assert_eq!(created.app_url, None);
+    assert_eq!(
+        created.app_url.as_deref(),
+        Some("monobank://pay/p2_9ZgpZVsl3")
+    );
 }
 
 #[tokio::test]

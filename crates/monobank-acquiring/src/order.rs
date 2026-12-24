@@ -55,8 +55,7 @@ pub struct MerchantPaymInfo {
     pub basket_order: Vec<BasketItem>,
     /// Your own data about the order (`metadata`), returned in the statement
     /// ([`StatementItem::metadata`](crate::merchant::StatementItem::metadata)).
-    /// Not documented by the portal or the `ReDoc` spec `v2410`; go-monobank-sdk sends
-    /// it. The bank may ignore it.
+    /// The spec `v2412` allows at most 10 entries; the SDK does not check it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
 }
@@ -92,14 +91,16 @@ impl MerchantPaymInfo {
         self
     }
 
-    /// Sets the purpose of the payment (`destination`).
+    /// Sets the purpose of the payment (`destination`). The spec `v2412` allows 280
+    /// characters; the SDK does not check it.
     #[must_use]
     pub fn destination(mut self, destination: impl Into<String>) -> Self {
         self.destination = Some(destination.into());
         self
     }
 
-    /// Sets a note for yourself (`comment`).
+    /// Sets a note for yourself (`comment`). The spec `v2412` allows 280 characters;
+    /// the SDK does not check it.
     #[must_use]
     pub fn comment(mut self, comment: impl Into<String>) -> Self {
         self.comment = Some(comment.into());
@@ -127,8 +128,8 @@ impl MerchantPaymInfo {
         self
     }
 
-    /// Adds a key and value of your own data (`metadata`; not documented by the
-    /// portal, see [`metadata`](Self::metadata)).
+    /// Adds a key and value of your own data (`metadata`; at most 10, see the
+    /// [`metadata`](Self#structfield.metadata) field).
     #[must_use]
     pub fn metadata(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.metadata.insert(key.into(), value.into());
@@ -319,9 +320,10 @@ monobank_core::string_enum! {
 monobank_core::string_enum! {
     /// How the value of a discount counts (`discounts[].mode`).
     pub enum DiscountMode {
-        /// Percent of `sum × qty`.
+        /// Percent of `sum × qty`, with at most 2 decimals: the bank cuts off any
+        /// further digits and rounds the resulting sum to a whole kopiyka.
         Percent = "PERCENT",
-        /// A value as is. The docs do not say in what unit (hryvnias or kopiyky).
+        /// A sum in kopiyky, a whole number (`300` is 3 UAH).
         Value = "VALUE",
     }
 }

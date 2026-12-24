@@ -21,8 +21,8 @@ use monobank_core::{Error, InvalidRequest, Result, SignatureError};
 
 use super::event::{StatementEvent, WebhookEvent, parse};
 use super::relay::{
-    Accounts, DEFAULT_MAX_EVENT_AGE, Filter, OwnerAccounts, RawEvent, Registration, Relay,
-    RelayApi, Rule, Sender, Source, Target, TargetUrl, event_time,
+    Accounts, DEFAULT_MAX_EVENT_AGE, Filter, OwnerAccounts, RawEvent, Relay, RelayApi, Rule,
+    Sender, Source, SourceClient, Target, TargetUrl, event_time,
 };
 use super::unparsed::UnparsedEvent;
 use super::verify::XSign;
@@ -203,11 +203,11 @@ struct Inner {
     relay: Relay,
     /// Events older than this are ignored; `None`: no age check.
     max_event_age: Option<Duration>,
-    source: Option<Registration>,
+    source: Option<SourceClient>,
     /// The accounts whose events reach the handler; `None`: every account.
     accounts: Option<HashSet<AccountId>>,
     on_other_account: Option<OtherAccountHook>,
-    #[cfg(feature = "axum")]
+    #[cfg(any(feature = "axum", feature = "actix-web"))]
     on_rejected: Option<RejectedHook>,
 }
 
@@ -215,7 +215,7 @@ struct Inner {
 type OtherAccountHook = Arc<dyn Fn(&WebhookEvent) + Send + Sync>;
 
 /// What [`ReceiverBuilder::on_rejected`] keeps.
-#[cfg(feature = "axum")]
+#[cfg(any(feature = "axum", feature = "actix-web"))]
 type RejectedHook = Arc<dyn Fn(&WebhookError) + Send + Sync>;
 
 impl Default for Receiver {
@@ -288,12 +288,12 @@ impl Receiver {
             relay_api: None,
             accounts: None,
             on_other_account: None,
-            #[cfg(feature = "axum")]
+            #[cfg(any(feature = "axum", feature = "actix-web"))]
             on_rejected: None,
         }
     }
 
-    fn from_builder(builder: ReceiverBuilder, relay: Relay, source: Option<Registration>) -> Self {
+    fn from_builder(builder: ReceiverBuilder, relay: Relay, source: Option<SourceClient>) -> Self {
         // The age check guards relayed events against replays: on with relay targets
         // or a relay as the source, or when set explicitly.
         let max_event_age = builder.max_event_age.or_else(|| {
@@ -330,7 +330,7 @@ impl Receiver {
                 source,
                 accounts: builder.accounts.map(|ids| ids.into_iter().collect()),
                 on_other_account: builder.on_other_account,
-                #[cfg(feature = "axum")]
+                #[cfg(any(feature = "axum", feature = "actix-web"))]
                 on_rejected: builder.on_rejected,
             }),
         }
@@ -612,7 +612,7 @@ impl Receiver {
             .await
     }
 
-    fn registration(&self) -> Result<&Registration> {
+    fn registration(&self) -> Result<&SourceClient> {
         self.inner.source.as_ref().ok_or_else(|| {
             invalid("the receiver has no source to register with: set one with `source`")
         })
@@ -920,7 +920,7 @@ pub struct ReceiverBuilder {
     /// `None`: every account; `Some`, even empty: the ones listed (checked by `build`).
     accounts: Option<Vec<AccountId>>,
     on_other_account: Option<OtherAccountHook>,
-    #[cfg(feature = "axum")]
+    #[cfg(any(feature = "axum", feature = "actix-web"))]
     on_rejected: Option<RejectedHook>,
 }
 
@@ -987,7 +987,8 @@ impl ReceiverBuilder {
     /// [`DEFAULT_MAX_BODY_BYTES`] (1 MiB); an event is a few kilobytes.
     ///
     /// Set the same limit in your framework, so a larger body is refused while it is
-    /// read rather than after; `Receiver::into_router` (feature `axum`) does.
+    /// read rather than after; `Receiver::into_router` (feature `axum`) and
+    /// `Receiver::into_actix_resource` (feature `actix-web`) do.
     pub fn max_body_bytes(mut self, max: usize) -> Self {
         self.max_body = max;
         self
@@ -1099,21 +1100,22 @@ impl ReceiverBuilder {
         self
     }
 
-    /// Calls `hook` with every error [`Receiver::into_router`] answers a POST with (a
-    /// bad signature or body, no key, the deduper, your handler, shutting down), for
-    /// metrics or alerts. The router also logs each one (`debug` for what a stranger
-    /// can cause, `warn` otherwise), naming the kind only, never the body, URL or ids.
-    /// The error's `Display` carries none of them either.
+    /// Calls `hook` with every error the ready router or resource (`into_router`,
+    /// feature `axum`; `into_actix_resource`, feature `actix-web`) answers a POST with
+    /// (a bad signature or body, no key, the deduper, your handler, shutting down), for
+    /// metrics or alerts. They also log each one (`debug` for what a stranger can
+    /// cause, `warn` otherwise), naming the kind only, never the body, URL or ids. The
+    /// error's `Display` carries none of them either.
     ///
     /// Called once per rejected request, also for a body over
-    /// [`max_body_bytes`](Self::max_body_bytes) that the router refuses while it reads
-    /// it ([`WebhookError::TooLarge`], 413) and for a panic outside your handler, in a
+    /// [`max_body_bytes`](Self::max_body_bytes) refused while it is read
+    /// ([`WebhookError::TooLarge`], 413) and for a panic outside your handler, in a
     /// deduper for one ([`WebhookError::Handler`], 500). Other failures to read the
-    /// body, such as a client that disconnects halfway, are answered as axum answers
-    /// them and not reported. The hook runs in the request's task: keep it quick. A
-    /// panic in it is caught and logged, and the answer stays as it was (401 stays
-    /// 401, not 500).
-    #[cfg(feature = "axum")]
+    /// body, such as a client that disconnects halfway, are answered as the framework
+    /// answers them and not reported. The hook runs in the request's task: keep it
+    /// quick. A panic in it is caught and logged, and the answer stays as it was (401
+    /// stays 401, not 500).
+    #[cfg(any(feature = "axum", feature = "actix-web"))]
     pub fn on_rejected<F>(mut self, hook: F) -> Self
     where
         F: Fn(&WebhookError) + Send + Sync + 'static,
@@ -1248,7 +1250,10 @@ impl ReceiverBuilder {
     /// Switches on the relay's HTTP API ([`RelayApi`]): relay keys over HTTP, served by
     /// [`Relay::serve`](super::relay::Relay::serve). With a [`Source::Bank`] client,
     /// the API's account-token check reads the owner's `clientId` with it (sharing the
-    /// account rule's reads of client-info). See "HTTP API" in [`relay`](super::relay).
+    /// account rule's reads of client-info). Needs one of the rules of whose events the
+    /// relay passes on (a [`Source::Bank`], [`relay_accounts`](Self::relay_accounts),
+    /// [`relay_any_account`](Self::relay_any_account)): targets registered over HTTP get
+    /// only those. See "HTTP API" in [`relay`](super::relay).
     pub fn relay_api(mut self, api: RelayApi) -> Self {
         self.relay_api = Some(api);
         self
@@ -1269,7 +1274,8 @@ impl ReceiverBuilder {
     /// - a relay target's URL is not valid (see [`relay_to`](Self::relay_to)), or its
     ///   filter breaks the protocol's rules (a value out of range, a list with no values,
     ///   `minAmount` above `maxAmount`);
-    /// - relay targets with no way to tell whose events to relay: none of a
+    /// - relay targets, or a [`relay_api`](Self::relay_api) to register them with, with
+    ///   no way to tell whose events to relay: none of a
     ///   [`Source::Bank`], [`relay_accounts`](Self::relay_accounts) and
     ///   [`relay_any_account`](Self::relay_any_account);
     /// - a [`Source::Relay`] whose `api_url` is not a valid base URL;
@@ -1327,26 +1333,28 @@ impl ReceiverBuilder {
             Some(Source::Bank(client)) => Some(Arc::new(OwnerAccounts::new(client.clone()))),
             _ => None,
         };
-        let api = self
-            .relay_api
-            .take()
-            .map(|api| api.build(owner.clone()))
-            .transpose()?;
         let accounts = if self.relay_any_account {
             Accounts::Any
         } else {
-            if !targets.is_empty() && owner.is_none() && self.relay_accounts.is_empty() {
+            if (!targets.is_empty() || self.relay_api.is_some())
+                && owner.is_none()
+                && self.relay_accounts.is_empty()
+            {
                 return Err(invalid(
-                    "relay targets need the accounts whose events they get: a \
-                     Source::Bank client (the owner's accounts and jars), relay_accounts, or \
-                     relay_any_account",
+                    "relay targets, and a relay API to register them with, need the \
+                     accounts whose events they get: a Source::Bank client (the owner's \
+                     accounts and jars), relay_accounts, or relay_any_account",
                 ));
             }
-            Accounts::listed(&self.relay_accounts, owner)
+            Accounts::listed(&self.relay_accounts, owner.clone())
         };
-        let relay = Relay::new(targets, sender, record)
-            .with_accounts(accounts)
-            .with_api(api);
+        let relay = Relay::new(targets, sender, record);
+        let api = self
+            .relay_api
+            .take()
+            .map(|api| api.build(owner, relay.statics()))
+            .transpose()?;
+        let relay = relay.with_accounts(accounts).with_api(api);
         let source = self
             .source
             .take()
@@ -1392,6 +1400,11 @@ pub(crate) struct Delivered {
     data: StatementEvent,
 }
 
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+mod serving;
+#[cfg(feature = "actix-web")]
+mod with_actix;
+
 #[cfg(feature = "axum")]
 mod with_axum {
     use axum::Router;
@@ -1401,51 +1414,10 @@ mod with_axum {
     use axum::response::IntoResponse as _;
     use axum::routing::get;
     use http::{HeaderMap, StatusCode};
-    use tracing::Level;
 
     use super::Receiver;
+    use super::serving::{API_BODY_CAP, deliver, read_capped, rejected};
     use crate::webhook::{WebhookError, WebhookEvent};
-
-    type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
-
-    /// What the relay API's router reads of a body: one byte past the API's limit, so
-    /// the API sees that it is too large.
-    const API_BODY_CAP: usize = (64 << 10) + 1;
-
-    /// The body, read up to `cap` bytes; a body that breaks off is what came of it.
-    async fn read_capped(body: axum::body::Body, cap: usize) -> Vec<u8> {
-        use futures_util::StreamExt as _;
-        let mut stream = body.into_data_stream();
-        let mut out = Vec::new();
-        while out.len() < cap {
-            match stream.next().await {
-                Some(Ok(chunk)) => {
-                    let room = cap - out.len();
-                    out.extend_from_slice(chunk.get(..room.min(chunk.len())).unwrap_or_default());
-                }
-                _ => break,
-            }
-        }
-        out
-    }
-
-    /// Logs a POST the router answers with an error (the variant and status only,
-    /// never the body, URL or ids) and gives it to the `on_rejected` hook.
-    fn rejected(receiver: &Receiver, error: &WebhookError) {
-        let (variant, status) = (error.log_name(), error.status().as_u16());
-        if error.log_level() == Level::WARN {
-            tracing::warn!(variant, status, "monobank webhook rejected");
-        } else {
-            tracing::debug!(variant, status, "monobank webhook rejected");
-        }
-        if !error.notify(receiver.inner.on_rejected.as_deref()) {
-            tracing::warn!(
-                variant,
-                status,
-                "monobank webhook: the on_rejected hook panicked; the answer is unchanged"
-            );
-        }
-    }
 
     impl Receiver {
         /// A ready [`axum::Router`] for the webhook URL: GET answers 200 (the bank's
@@ -1516,36 +1488,9 @@ mod with_axum {
                         }
                         Err(rejection) => return rejection.into_response(),
                     };
-                    let reporter = receiver.clone();
-                    // A task of its own: axum dropping the request does not stop it.
-                    let task = tokio::spawn(async move {
-                        // The handler runs in a task of its own too, from the call that
-                        // makes its future: a panic there or while it runs comes back
-                        // as a `JoinError`, a handler error, so `handle` releases the
-                        // claim by its token, as for any failure.
-                        let handler = move |event| async move {
-                            match tokio::spawn(async move { handler(event).await }).await {
-                                Ok(result) => result.map_err(Into::into),
-                                Err(join_error) => Err(BoxError::from(join_error)),
-                            }
-                        };
-                        let result = receiver.handle(&headers, &body, handler).await;
-                        if let Err(error) = &result {
-                            rejected(&receiver, error);
-                        }
-                        result
-                    });
-                    match task.await {
-                        Ok(result) => result.map_or_else(WebhookError::into_response, |()| {
-                            StatusCode::OK.into_response()
-                        }),
-                        // Only a panic outside the handler gets here (the handler's own
-                        // comes back above); the claim then runs out with its lease.
-                        Err(join_error) => {
-                            let error = WebhookError::handler(join_error);
-                            rejected(&reporter, &error);
-                            error.into_response()
-                        }
+                    match deliver(receiver, headers, body, handler).await {
+                        Ok(()) => StatusCode::OK.into_response(),
+                        Err(error) => error.into_response(),
                     }
                 }
             };
@@ -1609,7 +1554,7 @@ mod with_axum {
                         .uri
                         .path_and_query()
                         .map_or_else(|| parts.uri.path().to_owned(), |pq| pq.as_str().to_owned());
-                    let body = read_capped(body, API_BODY_CAP).await;
+                    let body = read_capped(body.into_data_stream(), API_BODY_CAP).await;
                     let answer = receiver
                         .relay()
                         .serve(parts.method, &target, &parts.headers, &body, peer)

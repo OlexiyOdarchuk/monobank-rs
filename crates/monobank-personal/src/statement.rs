@@ -62,7 +62,8 @@ pub struct StatementItem {
     /// The amount in minor units of the operation's currency (`operationAmount`). See
     /// [`operation_amount()`](Self::operation_amount).
     pub operation_amount: i64,
-    /// The currency of the operation (`currencyCode`; checked live 2026-12-16, the spec
+    /// The currency of the operation, that of `operationAmount` (`currencyCode`;
+    /// corporate spec v261113, and checked live 2026-12-16; the personal spec `v250818`
     /// says account currency).
     pub currency_code: Currency,
     /// The commission in minor units (`commissionRate`).
@@ -79,17 +80,21 @@ pub struct StatementItem {
     /// The receipt number for check.gov.ua (`receiptId`), if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt_id: Option<String>,
-    /// The sole proprietor's receipt number for money in (`invoiceId`), if any.
+    /// `invoiceId`, only for money credited to a sole proprietor's (ФОП) account. The
+    /// corporate spec v261113 calls it the id of an acquiring invoice; the personal
+    /// spec `v250818` calls it the sole proprietor's receipt number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invoice_id: Option<String>,
-    /// The counterparty's EDRPOU code (`counterEdrpou`); only on sole proprietor
-    /// accounts.
+    /// The counterparty's EDRPOU code (`counterEdrpou`). May be absent; usually
+    /// present for sole proprietor (ФОП) accounts (corporate spec v261113).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counter_edrpou: Option<String>,
-    /// The counterparty's IBAN (`counterIban`); only on sole proprietor accounts.
+    /// The counterparty's IBAN (`counterIban`). May be absent; usually present for
+    /// sole proprietor (ФОП) accounts (corporate spec v261113).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counter_iban: Option<Iban>,
-    /// The counterparty's name (`counterName`), if the bank knows it.
+    /// The counterparty's name (`counterName`). May be absent; usually present for
+    /// sole proprietor (ФОП) accounts (corporate spec v261113).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counter_name: Option<String>,
 }

@@ -1,0 +1,73 @@
+---
+title: "corp-api monobank: рахунки й виписка компанії"
+description: "Як на Rust прочитати рахунки компанії в monobank, точні залишки й виписку за будь-який період через corp-api: токен, сторінки по 500, гроші без float."
+sidebar:
+  order: 1
+  label: "Рахунки й виписка"
+counterpart: guides/business/statement
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** власні рахунки компанії чи ФОП у скрипті або бекофісі: залишки й виписка для
+звірки. Це corp-api (feature `business`).
+
+Програма цього посібника друкує рахунки компанії з залишками, а тоді виписку першого
+рахунку за останні 30 днів. Вона є в репозиторії як
+[`examples/business_statement.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/business_statement.rs).
+Вона лише читає й не створює платежів.
+
+```sh
+MONO_BUSINESS_TOKEN=... cargo run -p monobank --example business_statement --features business
+```
+
+Дати беруться з [`jiff`](https://docs.rs/jiff), крейту часу, яким користується API SDK.
+Додайте його поруч із `monobank`: `cargo add jiff`.
+
+## Токен
+
+Токен компанії видає бізнес-кабінет, [https://web.monobank.ua/?modal=tokens](https://web.monobank.ua/?modal=tokens), для обраної
+компанії. Це не особистий токен і не токен еквайрингу. Тримайте його поза кодом, як тут, у
+змінній середовища.
+
+## Рахунки й залишки
+
+<Example example="monobank/business_statement#accounts" />
+
+Банк пише залишок десятковим числом (`1234.56`). SDK зберігає його точний текст як
+`DecimalAmount`, ніколи не float; `to_money()` перетворює його на `Money`, коли треба
+рахувати.
+
+## Виписка за будь-який період
+
+<Example example="monobank/business_statement#statement" />
+
+`statement_stream` питає банк сторінками по 500 операцій і не пропускає жодної: після
+повної сторінки він питає знову від секунди, де сторінку обрізано, і відкидає операції,
+які вже віддав. Для однієї сторінки з власними фільтрами є `Client::statement` зі
+`StatementQuery`.
+
+- Рядки зберігають сирий `amount` у мінімальних одиницях, а `amount()` дає `Money`. Він
+  `None`, коли код валюти рядка відсутній або нечитабельний.
+- Помилка є останнім елементом потоку; рядки перед нею правильні.
+- `Error::PageOverflow`: 500 чи більше операцій в одній секунді не розрізнити за часом.
+  Потік читає решту періоду й завершується цією помилкою; `at` називає секунду.
+
+## Ліміти й повтори
+
+Банк обмежує запити для кожної компанії й на зайві відповідає HTTP 429 та
+`X-Rate-Limit-Retry-After-Seconds`; повтори клієнта чекають стільки, скільки там сказано.
+Власного темпу потік не має: його виклики йдуть через обмежувач запитів клієнта, якщо ви
+його задали.
+
+Читання повторюються після тимчасового збою. Три виклики, що щось створюють і мають
+`idempotency-key` у специфікації (`prepare_payment`, `create_salary_registry`,
+`submit_salary_registry_batch`), вимагають `IdempotencyKey`: після помилки викликайте знову
+з тим самим ключем.
+
+## Що ще тут є
+
+Платежі, зарплатні контакти й реєстри, розрахункові листи і
+[вебхук платежів](/rust/guides/business/webhook/). Повний перелік є в
+[документації крейту](https://docs.rs/monobank-business) та в
+[офіційній документації](https://corp-api.monobank.ua/docs/) банку.

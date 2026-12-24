@@ -50,6 +50,9 @@ use crate::salary::SalaryRegistryId;
 use crate::statement::{OperationStatus, StatementUltimateDebit};
 use crate::{DecimalAmount, ExternalReference, Iban, PaymentId, Secret};
 
+#[cfg(feature = "actix-web")]
+mod with_actix;
+
 #[cfg(test)]
 mod tests;
 mod token;
@@ -518,8 +521,9 @@ impl ReceiverBuilder {
     }
 
     /// Calls `hook` with every failure of [`handle`](Receiver::handle),
-    /// [`receive`](Receiver::receive) and `into_router` (feature `axum`; a body over
-    /// the limit or one that did not arrive whole, refused while axum reads it, and a
+    /// [`receive`](Receiver::receive), `into_router` (feature `axum`) and
+    /// `into_actix_resource` (feature `actix-web`; a body over the limit or one that did
+    /// not arrive whole, refused while it is read, and a
     /// panic outside your handler included), before it is answered: to count them in
     /// your metrics or to alert on them. Unset by default; the failures are logged
     /// either way (see [`Receiver`]).
@@ -804,6 +808,34 @@ impl Receiver {
         })
     }
 
+    /// Runs [`handle`](Self::handle) on a delivery whose body was read, detached from
+    /// the request (see `run_detached`): for the axum router and the actix-web
+    /// resource. `handle` reports its own failures; a panic outside the handler is
+    /// reported here, and its claim runs out with the lease.
+    #[cfg(any(feature = "axum", feature = "actix-web"))]
+    async fn deliver<B, F, Fut, E>(
+        self,
+        headers: HeaderMap,
+        body: B,
+        handler: F,
+    ) -> Result<(), WebhookError>
+    where
+        B: AsRef<[u8]> + Send + 'static,
+        F: FnOnce(WebhookEvent) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), E>> + Send + 'static,
+        E: Into<BoxError> + Send + 'static,
+    {
+        let reporter = self.clone();
+        let outcome = monobank_core::webhook::run_detached(handler, move |handler| async move {
+            self.handle(&headers, body.as_ref(), handler).await
+        })
+        .await;
+        outcome.unwrap_or_else(|error| {
+            reporter.rejected(&error);
+            Err(error)
+        })
+    }
+
     /// Mount at the registered hook URL: POST runs [`handle`](Self::handle) with
     /// `handler`; other methods get 405. Bodies over
     /// [`max_body_bytes`](ReceiverBuilder::max_body_bytes) are refused with 413 while
@@ -848,29 +880,9 @@ impl Receiver {
                         return error.into_response();
                     }
                 };
-                let reporter = receiver.clone();
-                // The outer task owns the claim even when the client disconnects.
-                // The inner task turns handler panics into ordinary failures, so
-                // `handle` releases the claim by its token.
-                let task = tokio::spawn(async move {
-                    let handler = move |event| async move {
-                        match tokio::spawn(async move { handler(event).await }).await {
-                            Ok(result) => result.map_err(Into::into),
-                            Err(join_error) => Err(BoxError::from(join_error)),
-                        }
-                    };
-                    receiver.handle(&headers, &body, handler).await
-                });
-                match task.await {
-                    // `handle` has reported its own failures.
-                    Ok(result) => result.map_or_else(WebhookError::into_response, |()| {
-                        StatusCode::OK.into_response()
-                    }),
-                    Err(join_error) => {
-                        let error = WebhookError::handler(join_error);
-                        reporter.rejected(&error);
-                        error.into_response()
-                    }
+                match receiver.deliver(headers, body, handler).await {
+                    Ok(()) => StatusCode::OK.into_response(),
+                    Err(error) => error.into_response(),
                 }
             }
         };

@@ -1,6 +1,13 @@
 //! The relay's HTTP API through the public API: `Relay::serve`, the key methods, the
-//! state file, and (with `axum`) the router.
-#![allow(clippy::unwrap_used, reason = "test fixtures and assertions")]
+//! state file, and (with `axum` and `actix-web`) the ready routers.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "helpers and the shared tests run on each framework are outside #[test] \
+              functions: clippy.toml allows these only inside them"
+)]
 
 use std::time::Duration;
 
@@ -16,7 +23,28 @@ const ADMIN: &str = "synthetic-admin-secret-0123456789abcdef";
 const INGRESS: &str = "https://relay.example/mono/hook";
 
 fn build(api: RelayApi) -> Receiver {
-    Receiver::builder().relay_api(api).build().unwrap()
+    Receiver::builder()
+        .relay_any_account()
+        .relay_api(api)
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn the_api_needs_a_rule_of_whose_events_targets_get() {
+    let built = Receiver::builder()
+        .relay_api(RelayApi::new(INGRESS))
+        .build();
+    assert!(
+        built.is_err(),
+        "no bank source, relay_accounts or relay_any_account"
+    );
+    for builder in [
+        Receiver::builder().relay_any_account(),
+        Receiver::builder().relay_accounts(["acc-1"]),
+    ] {
+        assert!(builder.relay_api(RelayApi::new(INGRESS)).build().is_ok());
+    }
 }
 
 fn headers(token: &str) -> HeaderMap {
@@ -119,6 +147,7 @@ async fn after_shutdown_the_api_answers_503_but_bank_paths_stay_404() {
 fn build_refuses_a_short_admin_secret_or_one_shaped_like_a_key() {
     for secret in ["x".repeat(31), format!("mrk_abcdefgh23_{}", "_".repeat(43))] {
         let built = Receiver::builder()
+            .relay_any_account()
             .relay_api(RelayApi::new(INGRESS).admin_secret(Secret::new(secret)))
             .build();
         assert!(built.is_err());
@@ -154,21 +183,62 @@ async fn the_state_file_survives_a_restart() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[cfg(feature = "axum")]
-#[tokio::test]
-async fn the_axum_router_serves_the_api_with_the_client_address() {
+/// The framework a router test serves the API with: each runs on both (the list at
+/// the end), so the axum router and the actix-web route answer the same.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Framework {
+    #[cfg(feature = "axum")]
+    Axum,
+    #[cfg(feature = "actix-web")]
+    Actix,
+}
+
+/// Serves the receiver's relay API on a local port with `framework`; returns the
+/// address.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+async fn serve_api(framework: Framework, r: Receiver) -> std::net::SocketAddr {
+    match framework {
+        #[cfg(feature = "axum")]
+        Framework::Axum => {
+            let app = r.relay_api_router();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .await
+                .unwrap();
+            });
+            addr
+        }
+        #[cfg(feature = "actix-web")]
+        Framework::Actix => {
+            let (sent, addr) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                actix_web::rt::System::new().block_on(async move {
+                    let server = actix_web::HttpServer::new(move || {
+                        actix_web::App::new().default_service(r.relay_api_actix_service())
+                    })
+                    .workers(1)
+                    .disable_signals()
+                    .bind(("127.0.0.1", 0))
+                    .unwrap();
+                    sent.send(server.addrs()[0]).unwrap();
+                    server.run().await.unwrap();
+                });
+            });
+            addr.await.unwrap()
+        }
+    }
+}
+
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+async fn the_router_serves_the_api_with_the_client_address(framework: Framework) {
     let r = build(RelayApi::new(INGRESS).admin_secret(Secret::new(ADMIN)));
-    let app = r.relay_api_router();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .await
-        .unwrap();
-    });
+    let addr = serve_api(framework, r).await;
     let http = reqwest::Client::new();
     let info = http
         .get(format!("http://{addr}/relay/v1/info?x=1"))
@@ -220,10 +290,10 @@ async fn the_axum_router_serves_the_api_with_the_client_address() {
 /// is not part of a field value), and HTTP/2 passes the value on as sent. A value that
 /// cannot be a monobank token is refused without asking the bank (maintainer,
 /// 2026-12-23), so over HTTP/2 such a value gets 403. The rule is shared with
-/// go-monobank-sdk, which behaves the same.
-#[cfg(feature = "axum")]
-#[tokio::test]
-async fn a_space_around_the_token_over_http_1_and_http_2() {
+/// go-monobank-sdk, which behaves the same. actix-web's HTTP/1.1 parser drops it too;
+/// the SDK builds actix-web without HTTP/2, so only axum is asked over HTTP/2.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+async fn a_space_around_the_token_over_http_1_and_http_2(framework: Framework) {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -243,17 +313,7 @@ async fn a_space_around_the_token_over_http_1_and_http_2() {
             .account_token_check(check)
             .account_client_id(monobank_personal::ClientId::from("c1")),
     );
-    let app = r.relay_api_router();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .await
-        .unwrap();
-    });
+    let addr = serve_api(framework, r).await;
     let sent_to_bank = || async {
         bank.received_requests()
             .await
@@ -276,6 +336,10 @@ async fn a_space_around_the_token_over_http_1_and_http_2() {
     assert_eq!(answer.status(), 200);
     assert_eq!(sent_to_bank().await, ["t1"]);
 
+    #[cfg(feature = "actix-web")]
+    if framework == Framework::Actix {
+        return;
+    }
     let h2 = reqwest::Client::builder()
         .http2_prior_knowledge()
         .build()
@@ -287,3 +351,132 @@ async fn a_space_around_the_token_over_http_1_and_http_2() {
     }
     assert_eq!(sent_to_bank().await, ["t1"]);
 }
+
+/// Targets from code are listed over HTTP with owner `"static"`, and the account and
+/// the admin may pause, filter and delete them until the next start; a key sees and
+/// changes none (owner's decision, 2026-12-24; go-monobank-sdk `TestStaticTargetsOverHTTP`).
+#[tokio::test]
+async fn static_targets_over_http() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let bank = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/personal/client-info"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"clientId":"c1","name":"N"}"#))
+        .mount(&bank)
+        .await;
+    let check = monobank_personal::Client::builder("check-client-token")
+        .base_url(bank.uri())
+        .retry(monobank_personal::RetryPolicy::none())
+        .build()
+        .unwrap();
+    let build_it = || {
+        Receiver::builder()
+            .relay_any_account()
+            .relay_to("http://localhost/a", Filter::default())
+            .relay_to("http://localhost/a", Filter::default())
+            .relay_api(
+                RelayApi::new(INGRESS)
+                    .admin_secret(Secret::new(ADMIN))
+                    .account_token_check(check.clone())
+                    .account_client_id(monobank_personal::ClientId::from("c1")),
+            )
+            .build()
+            .unwrap()
+    };
+    let r = build_it();
+    let (status, list) = call(&r, Method::GET, "/relay/v1/targets", ADMIN, "").await;
+    assert_eq!(status, 200);
+    let targets = list["targets"].as_array().unwrap().clone();
+    assert_eq!(targets.len(), 2);
+    assert_ne!(targets[0]["id"], targets[1]["id"]);
+    assert!(targets.iter().all(|t| t["owner"] == "static"));
+    let (status, as_account) =
+        call(&r, Method::GET, "/relay/v1/targets", "account-token", "").await;
+    assert_eq!(
+        (status, &as_account),
+        (200, &list),
+        "the account sees them too"
+    );
+
+    let key = r
+        .relay()
+        .issue_key(KeyRequest::new("bot").max_targets(1))
+        .await
+        .unwrap();
+    let key = key.key.expose_secret().to_owned();
+    let (status, mine) = call(&r, Method::GET, "/relay/v1/targets", &key, "").await;
+    assert_eq!((status, mine), (200, json!({"targets": []})));
+    let first = format!("/relay/v1/targets/{}", targets[0]["id"].as_str().unwrap());
+    let second = format!("/relay/v1/targets/{}", targets[1]["id"].as_str().unwrap());
+    for (method, body) in [(Method::PATCH, r#"{"paused":true}"#), (Method::DELETE, "")] {
+        let (status, _) = call(&r, method.clone(), &first, &key, body).await;
+        assert_eq!(status, 404, "{method}: not a target of the key");
+    }
+
+    let (status, paused) = call(
+        &r,
+        Method::PATCH,
+        &first,
+        "account-token",
+        r#"{"paused":true}"#,
+    )
+    .await;
+    assert_eq!((status, &paused["paused"]), (200, &json!(true)));
+    let filter = r#"{"filter":{"direction":"credit"}}"#;
+    let (status, _) = call(&r, Method::PATCH, &second, ADMIN, filter).await;
+    assert_eq!(status, 200);
+    assert_eq!(call(&r, Method::DELETE, &second, ADMIN, "").await.0, 204);
+    let (_, list) = call(&r, Method::GET, "/relay/v1/targets", ADMIN, "").await;
+    assert_eq!(list["targets"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        call(&r, Method::DELETE, &first, "account-token", "")
+            .await
+            .0,
+        204
+    );
+    assert!(r.relay().targets().is_empty());
+
+    let again = build_it();
+    let ids: Vec<Value> = again
+        .relay()
+        .targets()
+        .iter()
+        .map(|t| json!(t.id.as_str()))
+        .collect();
+    assert_eq!(
+        ids,
+        [targets[0]["id"].clone(), targets[1]["id"].clone()],
+        "back after a restart, with their ids"
+    );
+}
+
+/// Runs each router test above once with every framework that is on.
+macro_rules! on_each_framework {
+    ($($name:ident),* $(,)?) => {
+        #[cfg(feature = "axum")]
+        mod on_axum {
+            $(
+                #[tokio::test]
+                async fn $name() {
+                    super::$name(super::Framework::Axum).await;
+                }
+            )*
+        }
+        #[cfg(feature = "actix-web")]
+        mod on_actix {
+            $(
+                #[tokio::test]
+                async fn $name() {
+                    super::$name(super::Framework::Actix).await;
+                }
+            )*
+        }
+    };
+}
+
+on_each_framework!(
+    the_router_serves_the_api_with_the_client_address,
+    a_space_around_the_token_over_http_1_and_http_2,
+);

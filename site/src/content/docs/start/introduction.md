@@ -31,14 +31,15 @@ cargo add monobank --features acquiring   # те саме й еквайринг
 | `personal` (типово) | `monobank::personal` | Публічні запити без токена (курси, ключ банку, банки) і персональний API з токеном (рахунки, виписки, вебхук). |
 | `acquiring` | `monobank::acquiring` | Еквайринг: рахунки на оплату, холди, повернення, квитанції, збережені картки, підписки тощо. |
 | `corporate`, `business`, `installment` | `monobank::corporate`, `monobank::business`, `monobank::installment` | API для провайдерів, corp-api для юросіб, «Покупка частинами». |
-| `openbanking` (заплановано) | `monobank::openbanking` | Open Banking. Ще не готовий. |
+| `openbanking` | `monobank::openbanking` | Open Banking (PSD2, взаємний TLS). |
 | `rustls` (типово), `native-tls` | | TLS-бібліотека HTTP-клієнта. |
 | `axum` | | Готовий обробник вебхуків для axum. |
+| `actix-web` | | Готовий обробник вебхуків для actix-web 4. |
 
 Спільне для всіх API лежить у корені крейта: `monobank::{Error, Result, Money, Currency,
 Mcc, Secret, RetryPolicy, IntervalLimiter, ...}`, а весь модуль про гроші доступний як
 `monobank::types`. Кожен модуль ще й реекспортує все, що потрібно його викликам, тож
-програмі з одним API вистачить `use monobank::personal::...`. Потрібен Rust 1.88 або новіший.
+програмі з одним API вистачить `use monobank::personal::...`. Потрібен Rust 1.89 або новіший.
 
 Посібники на цьому сайті поки що охоплюють публічні запити й персональний API. Для інших
 API почніть із довідника на [docs.rs](https://docs.rs/monobank); посібники до них

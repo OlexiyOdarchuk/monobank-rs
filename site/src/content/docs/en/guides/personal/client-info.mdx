@@ -46,7 +46,7 @@ starts and share it.
 | `permissions` | One letter per permission of the token, such as `"psfj"`. The spec does not list the letters. |
 | `web_hook_url` | The address the bank sends your transactions to, if one is set. |
 | `managed_clients` | Clients who gave you, as their accountant, access to their sole-proprietor accounts. |
-| `is_adult` | With grant `A`, whether the client is at least 18. Without it the value is `None`. |
+| `is_adult` | With grant `A`, whether the client is at least 18; `false` means under 18 or a date of birth the bank does not know (corporate spec v261113). Without the grant the value is `None`. |
 | `name`, `client_id` | Who you are. Personal data. |
 
 Amounts are fields of minor units (`account.balance` is an `i64`), and every amount has a
@@ -121,7 +121,9 @@ your accounts and jars to `url`. The rules of the bank, as the SDK documents the
 Never act on a webhook you did not verify: the bank signs every event, and anyone can post
 to your URL. `monobank::personal::webhook::Receiver` does the checking for you: it verifies
 the signature, limits the body, filters redelivered events and hands your code a
-`WebhookEvent` (with the `axum` feature, `Receiver::into_router` is a ready `axum::Router`).
+`WebhookEvent` (with the `axum` feature, `Receiver::into_router` is a ready `axum::Router`;
+with the `actix-web` feature, `Receiver::into_actix_resource` is a ready `actix_web::Resource`,
+[below](#a-receiver-on-actix-web)).
 The bank signs the events of every customer with one key, so a signed event can be about
 an account that is not yours. An app that handles only some accounts names them with
 `ReceiverBuilder::accounts`: events of other accounts are answered `200` and do not reach
@@ -143,6 +145,22 @@ A complete receiver is in the guide [Payments into a jar](/rust/en/guides/person
 For another framework or API, `monobank::webhook` has the pieces a receiver is built from:
 `KeyCache` for the bank's key, `Deduper` (with `MemoryDeduper`), `check_body_size`,
 `handle_with` and `WebhookError`, which knows the status to answer with.
+
+### A receiver on actix-web
+
+With the `actix-web` feature (`cargo add monobank --features actix-web`), the receiver gives
+a ready `actix_web::Resource` at an address with a secret segment: GET answers `200` (the
+bank's check of the address), POST checks the event and runs the handler, other methods get
+`405`. The answers, the body limit and `on_rejected` are those of the axum router. The
+handler:
+
+<Example example="monobank/webhooks_actix#personal" />
+
+actix-web builds the app once per worker thread, so clone the receiver into the
+`HttpServer::new` factory. Each POST runs in a tokio task of its own, so the handler runs to
+the end even when the bank stops waiting. A server with every receiver of the SDK:
+
+<Example example="monobank/webhooks_actix#server" />
 
 ## Events the SDK cannot read
 
