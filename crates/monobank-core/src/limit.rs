@@ -194,12 +194,13 @@ impl fmt::Debug for RateLimitContext<'_> {
 /// Keeps a minimum interval between requests: all of them, or each key separately.
 ///
 /// Most monobank limits are "one call per N seconds" per token: the personal API
-/// allows `/personal/client-info` and each statement request once per 60 seconds. An
+/// allows `/personal/client-info` and a statement request once each per 60 seconds. An
 /// `IntervalLimiter` makes the client wait instead of getting HTTP 429.
 ///
 /// - [`new`](Self::new): one interval for every request of the client.
 /// - [`per_key`](Self::per_key): a separate interval for each key the API crate passes
 ///   (see its docs for what it uses as the key); requests without a key share one more.
+///   A key may not name the token, so give clients with different tokens a limiter each.
 ///
 /// Waiting requests go out in the order they asked. Keys that have been quiet for a
 /// whole interval are forgotten when the limiter is next used, so the memory stays
@@ -219,10 +220,10 @@ impl fmt::Debug for RateLimitContext<'_> {
 /// // One request per minute, whatever it is.
 /// let strict = IntervalLimiter::new(Duration::from_secs(60));
 ///
-/// // One request per minute for each key (for example each account's statement).
-/// let per_account = IntervalLimiter::per_key(Duration::from_secs(60));
-/// # let _ = (strict, per_account);
-/// // monobank::personal::Client::builder(token).rate_limiter(per_account).build()?;
+/// // One request per minute for each key (all personal statements have one key).
+/// let per_key = IntervalLimiter::per_key(Duration::from_secs(60));
+/// # let _ = (strict, per_key);
+/// // monobank::personal::Client::builder(token).rate_limiter(per_key).build()?;
 /// ```
 #[cfg(feature = "std")]
 pub struct IntervalLimiter {

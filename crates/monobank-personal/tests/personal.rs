@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use monobank_personal::{
-    AccountId, AccountType, CashbackType, Client, ClientInfo, Currency, Error, Iban, JarId, Mcc,
-    Money, RateLimitContext, RateLimiter, RetryPolicy, StatementItem, Timestamp,
+    AccountId, AccountType, CashbackType, Client, ClientInfo, Currency, Error, Iban,
+    IntervalLimiter, JarId, Mcc, Money, RateLimitContext, RateLimiter, RetryPolicy, StatementItem,
+    Timestamp,
 };
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -557,7 +558,7 @@ impl RateLimiter for RecordingLimiter {
 }
 
 #[tokio::test]
-async fn the_statement_limiter_key_is_the_account_and_client_info_has_none() {
+async fn every_statement_has_one_limiter_key_and_client_info_has_none() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/personal/client-info"))
@@ -576,13 +577,13 @@ async fn the_statement_limiter_key_is_the_account_and_client_info_has_none() {
         .build()
         .unwrap();
     client.client_info().await.unwrap();
-    let account = AccountId::new("acc1");
     client
-        .statement(&account, at(0), Some(at(10)))
+        .statement(&AccountId::new("acc1"), at(0), Some(at(10)))
         .await
         .unwrap();
+    let yesterday = at(Timestamp::now().as_second() - 86_400);
     client
-        .statement(&account, at(Timestamp::now().as_second() - 86_400), None)
+        .statement(&AccountId::new("acc2"), yesterday, None)
         .await
         .unwrap();
     let calls = limiter.0.lock().unwrap().clone();
@@ -592,13 +593,114 @@ async fn the_statement_limiter_key_is_the_account_and_client_info_has_none() {
             ("/personal/client-info".to_owned(), None),
             (
                 "/personal/statement/{account}/{from}/{to}".to_owned(),
-                Some("acc1".to_owned())
+                Some("/personal/statement".to_owned())
             ),
             (
                 "/personal/statement/{account}/{from}".to_owned(),
-                Some("acc1".to_owned())
+                Some("/personal/statement".to_owned())
             ),
         ]
+    );
+}
+
+/// `IntervalLimiter::per_key` of 60 s that notes when it let each call go, then refuses
+/// it: nothing is sent, so on the paused clock only the limiter moves the time.
+struct MinutePerKey {
+    inner: IntervalLimiter,
+    start: tokio::time::Instant,
+    passed: std::sync::Mutex<Vec<(String, u64)>>,
+}
+
+impl MinutePerKey {
+    fn client() -> (Client, std::sync::Arc<Self>) {
+        let limiter = std::sync::Arc::new(Self {
+            inner: IntervalLimiter::per_key(Duration::from_secs(60)),
+            start: tokio::time::Instant::now(),
+            passed: std::sync::Mutex::default(),
+        });
+        let client = Client::builder(TOKEN)
+            .rate_limiter(std::sync::Arc::clone(&limiter))
+            .build()
+            .unwrap();
+        (client, limiter)
+    }
+
+    /// The route and the second of each call, in the order they were let go.
+    fn passed(&self) -> Vec<(String, u64)> {
+        self.passed.lock().unwrap().clone()
+    }
+}
+
+impl RateLimiter for MinutePerKey {
+    fn acquire<'a>(
+        &'a self,
+        call: RateLimitContext<'a>,
+    ) -> monobank_personal::BoxFuture<'a, monobank_personal::Result<()>> {
+        Box::pin(async move {
+            let route = call.route().to_owned();
+            self.inner.acquire(call).await?;
+            let second = self.start.elapsed().as_secs();
+            self.passed.lock().unwrap().push((route, second));
+            Err(Error::RateLimiter("not sent: a test".into()))
+        })
+    }
+}
+
+const WITH_TO: &str = "/personal/statement/{account}/{from}/{to}";
+const WITHOUT_TO: &str = "/personal/statement/{account}/{from}";
+
+// The bank counts statements per token (monobank's support, 2026-12-23).
+#[tokio::test(start_paused = true)]
+async fn with_per_key_statements_of_two_accounts_are_a_minute_apart() {
+    let (client, limiter) = MinutePerKey::client();
+    let (first, second) = (AccountId::new("acc1"), AccountId::new("acc2"));
+    let yesterday = at(Timestamp::now().as_second() - 86_400);
+    let _ = client.statement(&first, at(0), Some(at(10))).await;
+    let _ = client.statement(&second, at(0), Some(at(10))).await;
+    let _ = client.statement(&first, yesterday, None).await;
+    assert_eq!(
+        limiter.passed(),
+        [
+            (WITH_TO.to_owned(), 0),
+            (WITH_TO.to_owned(), 60),
+            (WITHOUT_TO.to_owned(), 120),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn with_per_key_client_info_does_not_wait_for_a_statement() {
+    let (client, limiter) = MinutePerKey::client();
+    let _ = client
+        .statement(&AccountId::new("acc1"), at(0), Some(at(10)))
+        .await;
+    let _ = client.client_info().await;
+    assert_eq!(
+        limiter.passed(),
+        [
+            (WITH_TO.to_owned(), 0),
+            ("/personal/client-info".to_owned(), 0),
+        ]
+    );
+}
+
+// The key of every later window of a stream is checked in `pages.rs`.
+#[tokio::test(start_paused = true)]
+async fn with_per_key_two_streams_of_one_client_share_the_interval() {
+    let (client, limiter) = MinutePerKey::client();
+    let (first, second) = (AccountId::new("acc1"), AccountId::new("acc2"));
+    futures_util::future::join(
+        client
+            .statement_stream(&first, at(0), Some(at(10)))
+            .collect::<Vec<_>>(),
+        client
+            .statement_stream(&second, at(0), Some(at(10)))
+            .collect::<Vec<_>>(),
+    )
+    .await;
+    assert_eq!(
+        limiter.passed(),
+        [(WITH_TO.to_owned(), 0), (WITH_TO.to_owned(), 60)]
     );
 }
 

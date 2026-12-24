@@ -80,7 +80,7 @@ impl Client {
     ///
     /// # fn run() -> monobank_personal::Result<()> {
     /// let client = Client::builder("token")
-    ///     // With `per_key`, one statement call per minute for each account; the
+    ///     // With `per_key`, one statement call per minute, whatever the account; the
     ///     // calls without a key (client info, webhook) share one more minute. Each
     ///     // payment route (create, status, cancel) is a key too, so it also gets one
     ///     // call a minute, although the spec states no rate for payments: to poll a
@@ -144,11 +144,11 @@ impl Client {
     /// check on 2026-12-24 found it not enforced, neither per token nor per account: a
     /// token with 4 accounts made eight calls for one account within 1.1 s, and calls
     /// for the others, with no 429 and no rate-limit header (one observation, not a
-    /// guarantee). The account id is the limiter key, so
-    /// [`IntervalLimiter::per_key`](crate::IntervalLimiter::per_key) of 60 s gives each
-    /// account its own interval; [`IntervalLimiter::new`](crate::IntervalLimiter::new)
-    /// of 60 s keeps to one call per token (with one client or one shared limiter per
-    /// token), shared with [`client_info`](Self::client_info). Retried after a
+    /// guarantee). The limiter key is `/personal/statement` for every account, so
+    /// [`IntervalLimiter::per_key`](crate::IntervalLimiter::per_key) of 60 s spaces
+    /// all the client's statements 60 s apart, and [`client_info`](Self::client_info)
+    /// does not wait for them. Clients with different tokens need a limiter each:
+    /// sharing one, their statements would wait for each other. Retried after a
     /// temporary failure (it only reads).
     ///
     /// # Errors

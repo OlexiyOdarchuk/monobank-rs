@@ -45,10 +45,11 @@ The stream is a `futures::Stream`. To read it with `try_next()` add `futures-uti
 <Example example="monobank/statements#client" />
 
 `Client::builder(token).rate_limiter(IntervalLimiter::per_key(60 s))` makes the client wait
-its turn instead of failing with 429. The statement call's limiter key is the account id,
-so each account has its own minute. To stay within the documented limit even if the bank
-enforces it per token, use `IntervalLimiter::new(60 s)`: one call a minute for the whole
-client, which also puts `client_info` in the same slot.
+its turn instead of failing with 429. All statements have one limiter key, whatever the
+account, so the client makes one statement call a minute, the way the bank counts: per
+token. `client_info` has its own minute and does not wait for statements. Do not give one
+`per_key` limiter to clients with different tokens: their statements would wait for each
+other.
 
 <Example example="monobank/statements#account" />
 
