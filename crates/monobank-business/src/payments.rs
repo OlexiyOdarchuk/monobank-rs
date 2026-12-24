@@ -3,7 +3,7 @@
 use std::fmt;
 use std::ops::RangeInclusive;
 
-use monobank_core::{ApiRequest, IdempotencyKey, Result};
+use monobank_core::{ApiRequest, IdempotencyKey, Result, endpoints};
 use monobank_types::{Currency, Money};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize, Serializer};
@@ -319,7 +319,11 @@ pub struct PaymentStatus {
     pub state: PaymentState,
 }
 
-impl Client {
+endpoints! {
+    /// The pure forms of the payments endpoints, gathered in [`calls`](crate::calls).
+    pub(crate) mod payments_calls;
+    impl Client via send;
+
     /// Prepares a payment from the company's account. The bank keeps it as a draft
     /// until someone with the right signs it in the business cabinet or the app; only
     /// then is it carried out.
@@ -384,11 +388,11 @@ impl Client {
     /// ```
     #[doc(alias = "/ext/v1/payment/prepare")]
     #[doc(alias = "prepare-payment")]
-    pub async fn prepare_payment(
+    pub fn prepare_payment(
         &self,
         payment: &PaymentRequest,
         key: &IdempotencyKey,
-    ) -> Result<PreparedPayment> {
+    ) -> PreparedPayment {
         if payment.amount.currency() != Currency::UAH {
             return Err(invalid(
                 "corp-api pays in hryvnias only (currency 980): use Currency::UAH",
@@ -427,7 +431,7 @@ impl Client {
         let request = ApiRequest::post(PREPARE)
             .json(payment)?
             .idempotency_key(key.clone());
-        self.send(request).await
+        request
     }
 
     /// The state of a prepared payment, by the bank's id.
@@ -447,10 +451,9 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/ext/v1/payment/{id}/state")]
     #[doc(alias = "get-payment-state")]
-    pub async fn payment_state(&self, id: &PaymentId) -> Result<PaymentStatus> {
+    pub fn payment_state(&self, id: &PaymentId) -> PaymentStatus {
         require_text(id.as_str(), "the payment id is empty")?;
-        self.send(ApiRequest::get(STATE).param("id", id.as_str()))
-            .await
+        ApiRequest::get(STATE).param("id", id.as_str())
     }
 
     /// The state of a prepared payment, by your id: when the answer to
@@ -467,15 +470,12 @@ impl Client {
     /// As [`payment_state`](Self::payment_state).
     #[doc(alias = "/ext/v1/payment/state")]
     #[doc(alias = "get-payment-state-by-external-reference")]
-    pub async fn payment_state_by_reference(
+    pub fn payment_state_by_reference(
         &self,
         reference: &ExternalReference,
-    ) -> Result<PaymentStatus> {
+    ) -> PaymentStatus {
         require_text(reference.as_str(), "the external reference is empty")?;
-        self.send(
-            ApiRequest::get(STATE_BY_REFERENCE).query("externalReference", reference.as_str()),
-        )
-        .await
+        ApiRequest::get(STATE_BY_REFERENCE).query("externalReference", reference.as_str())
     }
 }
 

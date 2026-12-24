@@ -8,10 +8,10 @@ use http::StatusCode;
 use http::header::{ACCEPT, HeaderValue};
 use jiff::Timestamp;
 use jiff::civil::Date;
-use monobank_core::{ApiRequest, Error, Result, id_type};
+use monobank_core::{ApiRequest, Call, Error, Result, endpoints, id_type};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::client::Client;
+use crate::client::{Client, empty};
 use crate::common::{invalid, lenient_time, require_text};
 use crate::redact::Redacted;
 
@@ -430,7 +430,11 @@ pub(crate) struct Wrapped<T> {
     result: T,
 }
 
-impl Client {
+endpoints! {
+    /// The pure forms of the payslips endpoints, gathered in [`calls`](crate::calls).
+    pub(crate) mod payslips_calls;
+    impl Client via send;
+
     /// Uploads a month's payslips, all at once or in parts of up to 1000 employees.
     ///
     /// `POST /ext/v1/payslips/batch`.
@@ -483,10 +487,10 @@ impl Client {
     /// ```
     #[doc(alias = "/ext/v1/payslips/batch")]
     #[doc(alias = "batchUploadPayslips")]
-    pub async fn upload_payslips(&self, batch: &PayslipBatch) -> Result<PayslipUpload> {
+    pub fn upload_payslips(&self, batch: &PayslipBatch) -> PayslipUpload {
         batch.check()?;
         let request = ApiRequest::post(BATCH).json(batch)?;
-        Ok(self.send::<Wrapped<PayslipUpload>>(request).await?.result)
+        Call::json(request).map(|wrapped: Wrapped<PayslipUpload>| wrapped.result)
     }
 
     /// Deletes the payslips of some employees from a month's import. Employees not in
@@ -511,11 +515,11 @@ impl Client {
     /// - [`Error::Transport`], [`Error::ResponseTooLarge`].
     #[doc(alias = "/ext/v1/payslips/batch")]
     #[doc(alias = "batchDeletePayslips")]
-    pub async fn delete_payslips(
+    pub fn delete_payslips(
         &self,
         period: Period,
         identifications: &[Identification],
-    ) -> Result<()> {
+    ) -> () {
         if identifications.is_empty() {
             return Err(invalid("no employees to delete payslips of"));
         }
@@ -533,7 +537,7 @@ impl Client {
                 identifications,
             })?
             .expect(DELETED);
-        self.send_empty(request).await
+        empty(request)
     }
 
     /// The status and counts of a month's payslips, without the payslips.
@@ -551,9 +555,9 @@ impl Client {
     /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
     #[doc(alias = "/ext/v1/payslip-imports/status")]
     #[doc(alias = "getImportStatus")]
-    pub async fn payslip_import_status(&self, period: Period) -> Result<PayslipImport> {
+    pub fn payslip_import_status(&self, period: Period) -> PayslipImport {
         let request = ApiRequest::get(IMPORT_STATUS).query("period", period.to_string());
-        Ok(self.send::<Wrapped<PayslipImport>>(request).await?.result)
+        Call::json(request).map(|wrapped: Wrapped<PayslipImport>| wrapped.result)
     }
 
     /// Deletes a month's import with every payslip in it. It cannot be undone.
@@ -573,11 +577,11 @@ impl Client {
     /// - [`Error::Transport`], [`Error::ResponseTooLarge`].
     #[doc(alias = "/ext/v1/payslip-imports")]
     #[doc(alias = "deleteImport")]
-    pub async fn delete_payslip_import(&self, period: Period) -> Result<()> {
+    pub fn delete_payslip_import(&self, period: Period) -> () {
         let request = ApiRequest::delete(IMPORT)
             .query("period", period.to_string())
             .expect(DELETED);
-        self.send_empty(request).await
+        empty(request)
     }
 
     /// Makes a month's payslips visible to the employees in the mobile app; the import
@@ -598,9 +602,9 @@ impl Client {
     ///   payslips may have been sent.
     #[doc(alias = "/ext/v1/payslip-imports/send")]
     #[doc(alias = "sendToMobile")]
-    pub async fn send_payslips(&self, period: Period) -> Result<PayslipsSent> {
+    pub fn send_payslips(&self, period: Period) -> PayslipsSent {
         let request = ApiRequest::post(SEND).query("period", period.to_string());
-        Ok(self.send::<Wrapped<PayslipsSent>>(request).await?.result)
+        Call::json(request).map(|wrapped: Wrapped<PayslipsSent>| wrapped.result)
     }
 
     /// One employee's payslip for a month, as a PDF document.
@@ -635,11 +639,11 @@ impl Client {
     /// ```
     #[doc(alias = "/ext/v1/payslips/pdf")]
     #[doc(alias = "generatePayslipPdfByIdentification")]
-    pub async fn payslip_pdf(
+    pub fn payslip_pdf(
         &self,
         identification: &Identification,
         period: Period,
-    ) -> Result<Vec<u8>> {
+    ) -> Vec<u8> {
         require_text(
             identification.as_str(),
             "the employee's identification is empty",
@@ -648,7 +652,7 @@ impl Client {
             .query("identification", identification.as_str())
             .query("period", period.to_string())
             .header(ACCEPT, HeaderValue::from_static("application/pdf"));
-        self.send_bytes(request).await
+        Call::bytes(request)
     }
 }
 

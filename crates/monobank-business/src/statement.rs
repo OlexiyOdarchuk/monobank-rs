@@ -5,7 +5,7 @@ use std::fmt;
 use futures_util::Stream;
 use jiff::Timestamp;
 use monobank_core::serde_helpers::{unix_seconds, unix_seconds_option};
-use monobank_core::{ApiRequest, Result};
+use monobank_core::{ApiRequest, Result, endpoints};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
@@ -245,7 +245,11 @@ impl From<ExternalReference> for PaymentLookup {
     }
 }
 
-impl Client {
+endpoints! {
+    /// The pure forms of the statement endpoints, gathered in [`calls`](crate::calls).
+    pub(crate) mod statement_calls;
+    impl Client via send;
+
     /// The operations of an account in a period, as one call returns them.
     ///
     /// `GET /ext/v1/statement/{account}/{from}/{to}?limit=..&direction=..`, or
@@ -294,11 +298,11 @@ impl Client {
     /// ```
     #[doc(alias = "/ext/v1/statement/{account}/{from}/{to}")]
     #[doc(alias = "get-statement")]
-    pub async fn statement(
+    pub fn statement(
         &self,
         account: &Iban,
         query: &StatementQuery,
-    ) -> Result<Vec<StatementItem>> {
+    ) -> Vec<StatementItem> {
         require_text(account.as_str(), "the account's IBAN is empty")?;
         let from = query.from.as_second();
         if from < 0 {
@@ -329,9 +333,61 @@ impl Client {
                 query.direction.as_ref().map(StatementDirection::as_str),
             )
             .query_opt("limit", query.limit.map(|limit| limit.to_string()));
-        self.send(request).await
+        request
     }
 
+    /// One operation of the statement, by the bank's id or by yours: to check that a
+    /// payment you prepared has reached the statement, and how it ended.
+    ///
+    /// `GET /ext/v1/statement?id=...` or `GET /ext/v1/statement?externalReference=...`.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/statement-operations/operation/get-payment-from-statement).
+    ///
+    /// The spec marks both query parameters required but says each is needed only
+    /// without the other; one is sent. Retried after a temporary failure (it only
+    /// reads).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the id is empty;
+    ///   nothing was sent.
+    /// - [`Error::Api`](crate::Error::Api): 404 when no such operation is in the
+    ///   statement (yet); 400, 403, 406 as the spec lists them.
+    /// - [`Error::Transport`](crate::Error::Transport),
+    ///   [`Error::Decode`](crate::Error::Decode),
+    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use monobank_business::{Client, ExternalReference};
+    ///
+    /// # async fn run() -> monobank_business::Result<()> {
+    /// let client = Client::new("token");
+    /// let row = client
+    ///     .statement_payment(&ExternalReference::new("invoice-2025-0042").into())
+    ///     .await?;
+    /// println!("{:?} {:?}", row.status, row.amount());
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/ext/v1/statement")]
+    #[doc(alias = "get-payment-from-statement")]
+    pub fn statement_payment(&self, lookup: &PaymentLookup) -> StatementItem {
+        let request = match lookup {
+            PaymentLookup::Id(id) => {
+                require_text(id.as_str(), "the payment id is empty")?;
+                ApiRequest::get(STATEMENT_ITEM).query("id", id.as_str())
+            }
+            PaymentLookup::ExternalReference(reference) => {
+                require_text(reference.as_str(), "the external reference is empty")?;
+                ApiRequest::get(STATEMENT_ITEM).query("externalReference", reference.as_str())
+            }
+        };
+        request
+    }
+}
+
+impl Client {
     /// Every operation of an account from `from` to `to`, one at a time.
     ///
     /// Calls `GET /ext/v1/statement/{account}/{from}/{to}?limit=500` (see
@@ -440,55 +496,5 @@ impl Client {
                 }
             },
         )
-    }
-
-    /// One operation of the statement, by the bank's id or by yours: to check that a
-    /// payment you prepared has reached the statement, and how it ended.
-    ///
-    /// `GET /ext/v1/statement?id=...` or `GET /ext/v1/statement?externalReference=...`.
-    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/statement-operations/operation/get-payment-from-statement).
-    ///
-    /// The spec marks both query parameters required but says each is needed only
-    /// without the other; one is sent. Retried after a temporary failure (it only
-    /// reads).
-    ///
-    /// # Errors
-    ///
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): the id is empty;
-    ///   nothing was sent.
-    /// - [`Error::Api`](crate::Error::Api): 404 when no such operation is in the
-    ///   statement (yet); 400, 403, 406 as the spec lists them.
-    /// - [`Error::Transport`](crate::Error::Transport),
-    ///   [`Error::Decode`](crate::Error::Decode),
-    ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use monobank_business::{Client, ExternalReference};
-    ///
-    /// # async fn run() -> monobank_business::Result<()> {
-    /// let client = Client::new("token");
-    /// let row = client
-    ///     .statement_payment(&ExternalReference::new("invoice-2025-0042").into())
-    ///     .await?;
-    /// println!("{:?} {:?}", row.status, row.amount());
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[doc(alias = "/ext/v1/statement")]
-    #[doc(alias = "get-payment-from-statement")]
-    pub async fn statement_payment(&self, lookup: &PaymentLookup) -> Result<StatementItem> {
-        let request = match lookup {
-            PaymentLookup::Id(id) => {
-                require_text(id.as_str(), "the payment id is empty")?;
-                ApiRequest::get(STATEMENT_ITEM).query("id", id.as_str())
-            }
-            PaymentLookup::ExternalReference(reference) => {
-                require_text(reference.as_str(), "the external reference is empty")?;
-                ApiRequest::get(STATEMENT_ITEM).query("externalReference", reference.as_str())
-            }
-        };
-        self.send(request).await
     }
 }

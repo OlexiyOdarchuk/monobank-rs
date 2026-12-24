@@ -6,11 +6,11 @@ use std::fmt;
 use futures_util::Stream;
 use jiff::Timestamp;
 use jiff::civil::Date;
-use monobank_core::{ApiRequest, IdempotencyKey, Result, RetryClass, id_type};
+use monobank_core::{ApiRequest, IdempotencyKey, Result, RetryClass, endpoints, id_type};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::client::{Client, require_uuid_key};
+use crate::client::{Client, empty, require_uuid_key};
 use crate::common::{
     CardNumber, DocumentType, Iban, Inn, MaskedPan, Page, PersonId, invalid, is_uuid, lenient_time,
     require_text,
@@ -849,7 +849,11 @@ pub struct RecipientSearchResult {
     pub recipients: Vec<RegistryRecipient>,
 }
 
-impl Client {
+endpoints! {
+    /// The pure forms of the salary endpoints, gathered in [`calls`](crate::calls).
+    pub(crate) mod salary_calls;
+    impl Client via send;
+
     /// A page of the company's salary contacts.
     ///
     /// `GET /ext/v1/salary-contacts?limit=..&offset=..`.
@@ -869,52 +873,12 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/ext/v1/salary-contacts")]
     #[doc(alias = "get-salary-contacts")]
-    pub async fn salary_contacts(&self, page: Page) -> Result<SalaryContactPage> {
+    pub fn salary_contacts(&self, page: Page) -> SalaryContactPage {
         page.check()?;
         let request = ApiRequest::get(CONTACTS)
             .query("limit", page.limit.to_string())
             .query("offset", page.offset.to_string());
-        self.send(request).await
-    }
-
-    /// Every salary contact, 500 per call, one at a time.
-    ///
-    /// Calls `GET /ext/v1/salary-contacts?limit=500&offset=..` (see
-    /// [`salary_contacts`](Self::salary_contacts)).
-    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/get-salary-contacts).
-    ///
-    /// The offset grows until the bank says there are no more (`hasMore: false`; without `hasMore`, a page that is
-    /// not full) or sends an empty page. The list is read by offset: a contact added or
-    /// deleted while the stream runs can shift the rest, so one may be skipped; one
-    /// that comes twice is yielded once. Nothing is fetched until the stream is polled;
-    /// dropping it stops it.
-    ///
-    /// # Errors
-    ///
-    /// An error of any call is the stream's last item; the errors are those of
-    /// [`salary_contacts`](Self::salary_contacts).
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use futures_util::TryStreamExt;
-    ///
-    /// # async fn run() -> monobank_business::Result<()> {
-    /// let client = monobank_business::Client::new("token");
-    /// let contacts: Vec<_> = client.salary_contacts_stream().try_collect().await?;
-    /// println!("{} contacts", contacts.len());
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[doc(alias = "/ext/v1/salary-contacts")]
-    pub fn salary_contacts_stream(
-        &self,
-    ) -> impl Stream<Item = Result<SalaryContact>> + Send + 'static {
-        let client = self.clone();
-        pages::contact_rows(Page::MAX_LIMIT, move |page| {
-            let client = client.clone();
-            async move { client.salary_contacts(page).await }
-        })
+        request
     }
 
     /// A page of the salary contacts that match `query`: a tax number, a document's
@@ -935,11 +899,11 @@ impl Client {
     /// - As [`salary_contacts`](Self::salary_contacts).
     #[doc(alias = "/ext/v1/salary-contacts/search")]
     #[doc(alias = "search-salary-contacts")]
-    pub async fn search_salary_contacts(
+    pub fn search_salary_contacts(
         &self,
         query: &str,
         page: Page,
-    ) -> Result<SalaryContactPage> {
+    ) -> SalaryContactPage {
         // `minLength` counts characters as they are: no trimming.
         if (1..3).contains(&query.chars().count()) {
             return Err(invalid(
@@ -951,32 +915,7 @@ impl Client {
             .query_opt("query", (!query.is_empty()).then_some(query))
             .query("limit", page.limit.to_string())
             .query("offset", page.offset.to_string());
-        self.send(request).await
-    }
-
-    /// Every salary contact that matches `query`, 500 per call, one at a time.
-    ///
-    /// Calls `GET /ext/v1/salary-contacts/search?query=..&limit=500&offset=..` (see
-    /// [`search_salary_contacts`](Self::search_salary_contacts)), paging as
-    /// [`salary_contacts_stream`](Self::salary_contacts_stream) does.
-    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/search-salary-contacts).
-    ///
-    /// # Errors
-    ///
-    /// An error of any call is the stream's last item; the errors are those of
-    /// [`search_salary_contacts`](Self::search_salary_contacts).
-    #[doc(alias = "/ext/v1/salary-contacts/search")]
-    pub fn search_salary_contacts_stream(
-        &self,
-        query: &str,
-    ) -> impl Stream<Item = Result<SalaryContact>> + Send + 'static {
-        let client = self.clone();
-        let query = query.to_owned();
-        pages::contact_rows(Page::MAX_LIMIT, move |page| {
-            let client = client.clone();
-            let query = query.clone();
-            async move { client.search_salary_contacts(&query, page).await }
-        })
+        request
     }
 
     /// One salary contact by id.
@@ -994,10 +933,9 @@ impl Client {
     ///   [`salary_contacts`](Self::salary_contacts).
     #[doc(alias = "/ext/v1/salary-contacts/{id}")]
     #[doc(alias = "get-salary-contact-by-id")]
-    pub async fn salary_contact(&self, id: &SalaryContactId) -> Result<SalaryContact> {
+    pub fn salary_contact(&self, id: &SalaryContactId) -> SalaryContact {
         require_uuid(id.as_str(), "a salary contact id is a UUID")?;
-        self.send(ApiRequest::get(CONTACT).param("id", id.as_str()))
-            .await
+        ApiRequest::get(CONTACT).param("id", id.as_str())
     }
 
     /// Adds a salary contact.
@@ -1022,10 +960,9 @@ impl Client {
     ///   have been added.
     #[doc(alias = "/ext/v1/salary-contacts")]
     #[doc(alias = "create-salary-contact")]
-    pub async fn create_salary_contact(&self, contact: &NewSalaryContact) -> Result<()> {
+    pub fn create_salary_contact(&self, contact: &NewSalaryContact) -> () {
         contact.person.check()?;
-        self.send_empty(ApiRequest::post(CONTACTS).json(contact)?)
-            .await
+        empty(ApiRequest::post(CONTACTS).json(contact)?)
     }
 
     /// Deletes a salary contact.
@@ -1047,10 +984,9 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/ext/v1/salary-contacts/{id}")]
     #[doc(alias = "delete-salary-contact-by-id")]
-    pub async fn delete_salary_contact(&self, id: &SalaryContactId) -> Result<()> {
+    pub fn delete_salary_contact(&self, id: &SalaryContactId) -> () {
         require_uuid(id.as_str(), "a salary contact id is a UUID")?;
-        self.send_empty(ApiRequest::delete(CONTACT).param("id", id.as_str()))
-            .await
+        empty(ApiRequest::delete(CONTACT).param("id", id.as_str()))
     }
 
     /// Deletes several salary contacts in one call.
@@ -1067,7 +1003,7 @@ impl Client {
     /// - As [`delete_salary_contact`](Self::delete_salary_contact).
     #[doc(alias = "/ext/v1/salary-contacts/batch")]
     #[doc(alias = "delete-salary-contacts-batch")]
-    pub async fn delete_salary_contacts(&self, ids: &[SalaryContactId]) -> Result<()> {
+    pub fn delete_salary_contacts(&self, ids: &[SalaryContactId]) -> () {
         if ids.is_empty() {
             return Err(invalid("no salary contact ids to delete"));
         }
@@ -1078,8 +1014,7 @@ impl Client {
         struct Body<'a> {
             ids: &'a [SalaryContactId],
         }
-        self.send_empty(ApiRequest::delete(CONTACTS_BATCH).json(&Body { ids })?)
-            .await
+        empty(ApiRequest::delete(CONTACTS_BATCH).json(&Body { ids })?)
     }
 
     /// Creates a salary registry in one call.
@@ -1149,11 +1084,11 @@ impl Client {
     /// ```
     #[doc(alias = "/ext/v1/payments/salary/registries")]
     #[doc(alias = "create-salary-registries")]
-    pub async fn create_salary_registry(
+    pub fn create_salary_registry(
         &self,
         registry: &SalaryRegistryRequest,
         key: &IdempotencyKey,
-    ) -> Result<SalaryRegistryCreated> {
+    ) -> SalaryRegistryCreated {
         require_uuid_key(key)?;
         require_text(registry.sender_iban.as_str(), "the sender's IBAN is empty")?;
         // `required` in the spec only means the key is present; refusing a blank
@@ -1187,7 +1122,7 @@ impl Client {
         let request = ApiRequest::post(REGISTRIES)
             .json(registry)?
             .idempotency_key(key.clone());
-        self.send(request).await
+        request
     }
 
     /// The types of salary registry the company may create.
@@ -1207,8 +1142,8 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/ext/v1/payments/salary/registries/types")]
     #[doc(alias = "get-salary-registries-types")]
-    pub async fn salary_registry_types(&self) -> Result<Vec<SalaryRegistryType>> {
-        self.send(ApiRequest::get(REGISTRY_TYPES)).await
+    pub fn salary_registry_types(&self) -> Vec<SalaryRegistryType> {
+        ApiRequest::get(REGISTRY_TYPES)
     }
 
     /// The status of a salary registry.
@@ -1230,13 +1165,12 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/ext/v1/payments/salary/registries/{id}/status")]
     #[doc(alias = "get-salary-registries-status")]
-    pub async fn salary_registry_status(
+    pub fn salary_registry_status(
         &self,
         id: &SalaryRegistryId,
-    ) -> Result<SalaryRegistryStatus> {
+    ) -> SalaryRegistryStatus {
         require_uuid(id.as_str(), "a salary registry id is a UUID")?;
-        self.send(ApiRequest::get(REGISTRY_STATUS).param("id", id.as_str()))
-            .await
+        ApiRequest::get(REGISTRY_STATUS).param("id", id.as_str())
     }
 
     /// Uploads a batch of up to 1000 people into a salary registry.
@@ -1276,11 +1210,11 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): see above.
     #[doc(alias = "/ext/v2/payments/salary/registries")]
     #[doc(alias = "submit-salary-registry-batch")]
-    pub async fn submit_salary_registry_batch(
+    pub fn submit_salary_registry_batch(
         &self,
         batch: &SalaryRegistryBatch,
         key: &IdempotencyKey,
-    ) -> Result<SalaryRegistryBatchAccepted> {
+    ) -> SalaryRegistryBatchAccepted {
         require_uuid_key(key)?;
         require_text(
             batch.registry_reference.as_str(),
@@ -1303,7 +1237,7 @@ impl Client {
         let request = ApiRequest::post(BATCH)
             .json(batch)?
             .idempotency_key(key.clone());
-        self.send(request).await
+        request
     }
 
     /// Finalizes a registry uploaded in batches. If every batch is processed, it
@@ -1327,7 +1261,7 @@ impl Client {
     ///   have been finalized.
     #[doc(alias = "/ext/v2/payments/salary/registries/finalize")]
     #[doc(alias = "finalize-salary-registry-batch")]
-    pub async fn finalize_salary_registry(&self, reference: &RegistryReference) -> Result<()> {
+    pub fn finalize_salary_registry(&self, reference: &RegistryReference) -> () {
         require_text(reference.as_str(), "the registry reference is empty")?;
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
@@ -1337,7 +1271,7 @@ impl Client {
         let request = ApiRequest::post(FINALIZE).json(&Body {
             registry_reference: reference,
         })?;
-        self.send_empty(request).await
+        empty(request)
     }
 
     /// Finds a person in a registry the bank has taken for processing, with the
@@ -1395,10 +1329,10 @@ impl Client {
     /// ```
     #[doc(alias = "/ext/v2/payments/salary/registries/recipients/search")]
     #[doc(alias = "search-salary-registry-recipients")]
-    pub async fn search_salary_registry_recipients(
+    pub fn search_salary_registry_recipients(
         &self,
         search: &RecipientSearch,
-    ) -> Result<RecipientSearchResult> {
+    ) -> RecipientSearchResult {
         match &search.registry {
             RegistryLookup::Id(id) => require_uuid(id.as_str(), "a salary registry id is a UUID")?,
             RegistryLookup::Reference(reference) => {
@@ -1410,7 +1344,74 @@ impl Client {
         let request = ApiRequest::post(RECIPIENTS_SEARCH)
             .json(search)?
             .retry(RetryClass::Safe);
-        self.send(request).await
+        request
+    }
+}
+
+impl Client {
+    /// Every salary contact, 500 per call, one at a time.
+    ///
+    /// Calls `GET /ext/v1/salary-contacts?limit=500&offset=..` (see
+    /// [`salary_contacts`](Self::salary_contacts)).
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/get-salary-contacts).
+    ///
+    /// The offset grows until the bank says there are no more (`hasMore: false`; without `hasMore`, a page that is
+    /// not full) or sends an empty page. The list is read by offset: a contact added or
+    /// deleted while the stream runs can shift the rest, so one may be skipped; one
+    /// that comes twice is yielded once. Nothing is fetched until the stream is polled;
+    /// dropping it stops it.
+    ///
+    /// # Errors
+    ///
+    /// An error of any call is the stream's last item; the errors are those of
+    /// [`salary_contacts`](Self::salary_contacts).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use futures_util::TryStreamExt;
+    ///
+    /// # async fn run() -> monobank_business::Result<()> {
+    /// let client = monobank_business::Client::new("token");
+    /// let contacts: Vec<_> = client.salary_contacts_stream().try_collect().await?;
+    /// println!("{} contacts", contacts.len());
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[doc(alias = "/ext/v1/salary-contacts")]
+    pub fn salary_contacts_stream(
+        &self,
+    ) -> impl Stream<Item = Result<SalaryContact>> + Send + 'static {
+        let client = self.clone();
+        pages::contact_rows(Page::MAX_LIMIT, move |page| {
+            let client = client.clone();
+            async move { client.salary_contacts(page).await }
+        })
+    }
+
+    /// Every salary contact that matches `query`, 500 per call, one at a time.
+    ///
+    /// Calls `GET /ext/v1/salary-contacts/search?query=..&limit=500&offset=..` (see
+    /// [`search_salary_contacts`](Self::search_salary_contacts)), paging as
+    /// [`salary_contacts_stream`](Self::salary_contacts_stream) does.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/salary-contacts/operation/search-salary-contacts).
+    ///
+    /// # Errors
+    ///
+    /// An error of any call is the stream's last item; the errors are those of
+    /// [`search_salary_contacts`](Self::search_salary_contacts).
+    #[doc(alias = "/ext/v1/salary-contacts/search")]
+    pub fn search_salary_contacts_stream(
+        &self,
+        query: &str,
+    ) -> impl Stream<Item = Result<SalaryContact>> + Send + 'static {
+        let client = self.clone();
+        let query = query.to_owned();
+        pages::contact_rows(Page::MAX_LIMIT, move |page| {
+            let client = client.clone();
+            let query = query.clone();
+            async move { client.search_salary_contacts(&query, page).await }
+        })
     }
 }
 

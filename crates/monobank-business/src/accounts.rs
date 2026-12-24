@@ -1,7 +1,7 @@
 //! The company's accounts and their balances.
 
 use jiff::civil::Date;
-use monobank_core::{ApiRequest, Result};
+use monobank_core::{ApiRequest, endpoints};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
@@ -73,7 +73,11 @@ impl DailyBalance {
     }
 }
 
-impl Client {
+endpoints! {
+    /// The pure forms of the accounts endpoints, gathered in [`calls`](crate::calls).
+    pub(crate) mod accounts_calls;
+    impl Client via send;
+
     /// Every account of the company, one row per account (a company may hold several in
     /// one currency).
     ///
@@ -106,8 +110,8 @@ impl Client {
     /// ```
     #[doc(alias = "/ext/v1/accounts")]
     #[doc(alias = "get-all-accounts")]
-    pub async fn accounts(&self) -> Result<Vec<Account>> {
-        self.send(ApiRequest::get(ACCOUNTS)).await
+    pub fn accounts(&self) -> Vec<Account> {
+        ApiRequest::get(ACCOUNTS)
     }
 
     /// One account by its IBAN.
@@ -127,10 +131,9 @@ impl Client {
     /// - As [`accounts`](Self::accounts).
     #[doc(alias = "/ext/v1/accounts/{IBAN}")]
     #[doc(alias = "get-account")]
-    pub async fn account(&self, iban: &Iban) -> Result<Account> {
+    pub fn account(&self, iban: &Iban) -> Account {
         require_text(iban.as_str(), "the IBAN is empty")?;
-        self.send(ApiRequest::get(ACCOUNT).param("IBAN", iban.as_str()))
-            .await
+        ApiRequest::get(ACCOUNT).param("IBAN", iban.as_str())
     }
 
     /// The account's balance at the end of each day from `from` to `to`, both
@@ -169,12 +172,12 @@ impl Client {
     /// ```
     #[doc(alias = "/ext/v1/accounts/{iban}/balances")]
     #[doc(alias = "get-account-balances")]
-    pub async fn account_balances(
+    pub fn account_balances(
         &self,
         iban: &Iban,
         from: Date,
         to: Date,
-    ) -> Result<Vec<DailyBalance>> {
+    ) -> Vec<DailyBalance> {
         require_text(iban.as_str(), "the IBAN is empty")?;
         if to < from {
             return Err(invalid("the balance period ends before it starts"));
@@ -183,6 +186,6 @@ impl Client {
             .param("iban", iban.as_str())
             .query("dateFrom", from.to_string())
             .query("dateTo", to.to_string());
-        self.send(request).await
+        request
     }
 }

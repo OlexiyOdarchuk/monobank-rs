@@ -5,12 +5,12 @@
 
 use std::fmt;
 
-use monobank_core::{ApiRequest, Error, Result, Secret};
+use monobank_core::{ApiRequest, Error, Result, Secret, endpoints};
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 use url::Url;
 
-use crate::client::Client;
+use crate::client::{Client, empty};
 use crate::common::{invalid, require_text};
 use crate::redact::UrlOrigin;
 
@@ -133,7 +133,11 @@ impl Serialize for WebhookSettings {
     }
 }
 
-impl Client {
+endpoints! {
+    /// The pure forms of the webhooks endpoints, gathered in [`calls`](crate::calls).
+    pub(crate) mod webhooks_calls;
+    impl Client via send;
+
     /// Creates or replaces the company's payment webhook.
     ///
     /// `POST /ext/v1/webhooks`.
@@ -189,10 +193,10 @@ impl Client {
     /// ```
     #[doc(alias = "/ext/v1/webhooks")]
     #[doc(alias = "save-webhook")]
-    pub async fn save_webhook(&self, settings: &WebhookSettings) -> Result<()> {
+    pub fn save_webhook(&self, settings: &WebhookSettings) -> () {
         settings.check()?;
         let request = ApiRequest::post(WEBHOOKS).json(settings)?;
-        self.send_empty(request).await
+        empty(request)
     }
 }
 
