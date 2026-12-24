@@ -55,8 +55,7 @@ pub struct MerchantPaymInfo {
     pub basket_order: Vec<BasketItem>,
     /// Your own data about the order (`metadata`), returned in the statement
     /// ([`StatementItem::metadata`](crate::merchant::StatementItem::metadata)).
-    /// The spec `v2412` allows at most 10 entries; the bank checks this, the SDK does
-    /// not.
+    /// The spec `v2412` allows at most 10 entries; the SDK does not check it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
 }
@@ -93,7 +92,7 @@ impl MerchantPaymInfo {
     }
 
     /// Sets the purpose of the payment (`destination`). The spec `v2412` allows 280
-    /// characters; the bank checks this, the SDK does not.
+    /// characters; the SDK does not check it.
     #[must_use]
     pub fn destination(mut self, destination: impl Into<String>) -> Self {
         self.destination = Some(destination.into());
@@ -101,7 +100,7 @@ impl MerchantPaymInfo {
     }
 
     /// Sets a note for yourself (`comment`). The spec `v2412` allows 280 characters;
-    /// the bank checks this, the SDK does not.
+    /// the SDK does not check it.
     #[must_use]
     pub fn comment(mut self, comment: impl Into<String>) -> Self {
         self.comment = Some(comment.into());
