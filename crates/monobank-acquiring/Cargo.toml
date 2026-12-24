@@ -27,7 +27,9 @@ monobank-core = { workspace = true, features = ["tokio"] }
 monobank-types = { workspace = true, features = ["serde", "std"] }
 serde = { workspace = true, features = ["std"] }
 jiff = { workspace = true, features = ["std", "serde"] }
-serde_json = { workspace = true, features = ["std"] }
+# `float_roundtrip`: a number in a statement's `metadata` reads to the same `f64` from the
+# bank's text and from the text the SDK writes, so a cached statement is equal.
+serde_json = { workspace = true, features = ["std", "float_roundtrip"] }
 base64 = { workspace = true }
 p256 = { workspace = true }
 # Reads the monopay key's SEC1 structure, to say why a key is refused.

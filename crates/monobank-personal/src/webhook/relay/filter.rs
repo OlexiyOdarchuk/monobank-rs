@@ -751,19 +751,34 @@ impl FilterError {
 }
 
 /// The text of an unknown field, the same in filter and body errors and in
-/// go-monobank-sdk (#421): `unknown field "<name>"`, the name cut to 64 characters, then
-/// escaped as a JSON string, so a quote, a backtick or a control character cannot make
-/// the text ambiguous. The name is the sender's own text: kept short.
+/// go-monobank-sdk (#421, #498): `unknown field "<name>"`, the name cut to 64 characters,
+/// then escaped as a JSON string, so a quote, a backtick or a control character cannot
+/// make the text ambiguous. The name is the sender's own text: kept short.
 pub(crate) fn unknown_field_text(name: &str) -> String {
+    use std::fmt::Write as _;
+
     let cut: String = name.chars().take(64).collect();
     // A `String` always serializes; the fallback is never used.
     let quoted = serde_json::to_string(&cut).unwrap_or_else(|_| "\"\"".to_owned());
-    // serde_json leaves U+2028 and U+2029 raw (valid JSON); Go's encoder escapes them,
-    // and so does this, so a log viewer that ends lines at them shows one line.
-    let quoted = quoted
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029");
-    format!("unknown field {quoted}")
+    // serde_json escapes C0 controls only. U+2028 and U+2029, DEL and the C1 controls
+    // are escaped here as well, in the form `\u007f` to `\u009f`, as go-monobank-sdk
+    // does since its #498, so a log viewer or terminal that acts on them shows one plain
+    // line. All are valid JSON
+    // either way, so the text still reads back as the name.
+    let mut text = String::with_capacity(quoted.len() + 14);
+    text.push_str("unknown field ");
+    for c in quoted.chars() {
+        if c == '\u{7f}'
+            || ('\u{80}'..='\u{9f}').contains(&c)
+            || matches!(c, '\u{2028}' | '\u{2029}')
+        {
+            // Writing to a `String` cannot fail.
+            let _ = write!(text, "\\u{:04x}", u32::from(c));
+        } else {
+            text.push(c);
+        }
+    }
+    text
 }
 
 impl fmt::Display for FilterError {
