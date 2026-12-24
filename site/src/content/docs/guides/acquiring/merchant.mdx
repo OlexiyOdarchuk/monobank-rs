@@ -1,0 +1,75 @@
+---
+title: "Мерчант і термінали в еквайрингу monobank на Rust"
+description: "Прочитати мерчанта за токеном еквайрингу monobank на Rust: його дані, ключ банку для вебхуків, термінали субмерчантів, термінали в смартфонах (T2P) і статус оплати T2P."
+sidebar:
+  order: 12
+  label: "Мерчант і термінали"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** побачити, кому належить токен і чим він може користуватися: сам мерчант,
+ключ, яким підписано його вебхуки, термінали субмерчантів і термінали в смартфонах (tap
+to phone, T2P). Усі виклики тут лише читають.
+
+Програма лежить у репозиторії як
+[`examples/acquiring_merchant.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_merchant.rs).
+Вона приймає токен магазину або тестовий токен, але не обидва:
+
+```sh
+MONO_ACQUIRING_TOKEN=... cargo run -p monobank --features acquiring --example acquiring_merchant
+```
+
+<Example example="monobank/acquiring_merchant#client" />
+
+## 1. Мерчант
+
+<Example example="monobank/acquiring_merchant#details" />
+
+`merchant_details` дає `merchant_id`, `merchant_name` і `edrpou`: найдешевший спосіб
+перевірити, що токен працює. Відрізнити тестовий токен від робочого він не може.
+
+## 2. Ключ вебхуків
+
+<Example example="monobank/acquiring_merchant#pubkey" />
+
+`pubkey` дає відкритий ключ банку, яким підписано вебхуки (`X-Sign`): base64 документа PEM
+із ключем ECDSA P-256. Він змінюється рідко. `Receiver` вебхуків отримує його сам, зберігає
+й отримує знову, коли підпис не сходиться, тож цей виклик потрібен лише, щоб перевіряти
+підписи самому через `webhook::verify`.
+
+## 3. Термінали
+
+<Example example="monobank/acquiring_merchant#terminals" />
+
+- `submerchants` перелічує термінали субмерчантів, для тих небагатьох мерчантів, яким
+  сказали вказувати його в рахунку (`InvoiceRequest::submerchant`). `Debug` ховає ім'я
+  власника, податковий номер та IBAN.
+- `t2p_terminals` перелічує термінали мерчанта в смартфонах: `code`, `name` та
+  ідентифікатор термінала.
+
+## 4. Оплата T2P
+
+Банк надсилає оплату T2P на вашу адресу `callbackSuccess` чи `callbackFail`. Якщо цей
+запит не прийшов, прочитайте оплату за вашим ідентифікатором:
+
+<Example example="monobank/acquiring_merchant#t2p" />
+
+- Знаходить оплати за останні 90 днів. Банк просить не частіше одного запиту на 5 секунд
+  для однієї оплати; обмежувач частоти клієнта з ключем на виклик отримує ідентифікатор
+  оплати як ключ.
+- Поля картки (`masked_pan`, `card_mask`, `approval_code`, `rrn`, `response_code`,
+  `country_card`) з'являються через 10–30 секунд після `success`, коли банк сформує запис
+  виписки. Для невдалої оплати більшості полів може не бути, а `error_message` каже чому.
+- `ccy` тут — літерний код (`"UAH"`), на відміну від решти еквайрингу; його читають
+  `amount()` і `currency()`.
+
+## Посилання
+
+- Rustdoc: [`merchant`](https://docs.rs/monobank/latest/monobank/acquiring/merchant/index.html),
+  [`t2p`](https://docs.rs/monobank/latest/monobank/acquiring/t2p/index.html).
+- Банк: [details](https://monobank.ua/api-docs/acquiring/methods/ia/get--api--merchant--details),
+  [pubkey](https://monobank.ua/api-docs/acquiring/dev/webhooks/get--api--merchant--pubkey),
+  [submerchant/list](https://monobank.ua/api-docs/acquiring/integrations/marketplace-and-agents/get--api--merchant--submerchant--list),
+  [t2p terminal list](https://monobank.ua/api-docs/acquiring/integrations/t2p-android/get--api--merchant--t2p--terminal--list),
+  [статус оплати T2P](https://monobank.ua/api-docs/acquiring/integrations/t2p-android/get--api--merchant--t2p--terminal--payment--external--status).

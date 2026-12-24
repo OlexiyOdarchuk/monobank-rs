@@ -1,0 +1,86 @@
+---
+title: "Холди в еквайрингу monobank на Rust: заблокувати кошти, списати чи розблокувати"
+description: "Холд на Rust: заблокувати суму на картці покупця, списати всю чи частину через finalize_invoice, коли замовлення відвантажено, або розблокувати через cancel_invoice."
+sidebar:
+  order: 4
+  label: "Холди"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** заблокувати кошти, коли замовлення оформлено, і списати їх лише тоді, коли
+його відвантажено: усі, частину (якогось товару не було) або нічого.
+
+**Правила банку для холду** (invoice/create, invoice/cancel):
+
+- лише в гривнях (`ccy` 980);
+- діє 9 днів; холд, не фіналізований до того часу, скасовується, і банк надсилає вебхук
+  `processing`, а за ним `expired`;
+- до фіналізації `cancel_invoice` розблоковує кошти (reverse); після неї
+  `cancel_invoice` — це повернення (refund). Для карток інших банків розблокування може
+  відобразитися із затримкою; це залежить від банку картки.
+
+Програма лежить у репозиторії як
+[`examples/acquiring_hold.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_hold.rs).
+На тестовому токені вона створює холд на замовлення з трьох рядків і чекає оплати;
+аргументи — рядки, які не вдалося відвантажити:
+
+```sh
+MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --example acquiring_hold -- lamp-1
+```
+
+## 1. Створіть рахунок із холдом
+
+<Example example="monobank/acquiring_hold#create" />
+
+`PaymentType::Hold` — єдина відмінність від звичайного рахунку. Сума має бути більшою за
+0, як і для `debit`.
+
+## 2. Дочекайтеся блокування
+
+Оплачений рахунок із холдом лишається в `hold`, доки ви його не фіналізуєте чи не
+розблокуєте, тож очікування зупиняється там:
+
+<Example example="monobank/acquiring_hold#wait" />
+
+У магазині те саме скаже вебхук зі статусом `hold`; опитування тут лише для прикладу.
+
+## 3. Спишіть або розблокуйте
+
+<Example example="monobank/acquiring_hold#settle" />
+
+<Example example="monobank/acquiring_hold#capture" />
+
+- `FinalizeRequest::new(invoice, amount)` списує `amount` копійок; решта
+  розблоковується. Сума має бути більшою за 0: щоб не взяти нічого, розблокуйте холд.
+- Із підключеним ПРРО списання меншої суми, ніж оплата, потребує товарів для чека:
+  `FinalizeRequest::item(FiscalItem::new(...))`.
+- Обидва виклики надсилаються один раз. Після `Error::Transport` спершу прочитайте
+  рахунок: списання чи розблокування могли прийняти.
+
+## 4. Перевірте, що зроблено
+
+Відповіді кажуть лише, що запит прийнято:
+
+<Example example="monobank/acquiring_hold#after" />
+
+Приклад друкує статус, яким закінчився рахунок. Банк не документує, який статус дає
+розблокування; читайте статус, а не припускайте.
+
+## Що може піти не так
+
+- `Error::InvalidRequest` до надсилання: списання 0 чи менше, порожній ідентифікатор
+  рахунку.
+- `Error::Api` із 400 (неправильне поле) чи 404 `NOT_FOUND` (рахунку нема). Відповідь на
+  списання холду, який уже фіналізовано, розблоковано чи скасовано після 9 днів, банк не
+  документує.
+- Повторне скасування вже розблокованої суми повертає помилку (invoice/cancel).
+
+## Посилання
+
+- Rustdoc: [`Client::finalize_invoice`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.finalize_invoice),
+  [`Client::cancel_invoice`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.cancel_invoice),
+  [`PaymentType`](https://docs.rs/monobank/latest/monobank/acquiring/enum.PaymentType.html).
+- Банк: [invoice/create](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--create),
+  [invoice/finalize](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--finalize),
+  [invoice/cancel](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--cancel).

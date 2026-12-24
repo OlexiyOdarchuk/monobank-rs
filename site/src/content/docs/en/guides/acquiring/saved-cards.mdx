@@ -1,0 +1,105 @@
+---
+title: "Saved cards with monobank acquiring in Rust: tokenize, charge, delete"
+description: "Save a buyer's card in Rust with saveCardData (with or without a charge), list the wallet, charge the card with wallet_payment, handle 3-D Secure and delete the card."
+sidebar:
+  order: 6
+  label: "Saved cards"
+---
+
+import Example from '~/components/Example.astro';
+
+**Task:** let a buyer pay once with a card and later charge the same card without
+asking for it again: a repeat purchase in one tap, or a charge your shop starts itself.
+
+**What you need:** tokenization turned on for the merchant. It is off by default:
+monobank's support turns it on. For regular charges at a fixed interval the bank also
+has [subscriptions](/rust/en/guides/acquiring/subscriptions/), which charge by
+themselves.
+
+The program is
+[`examples/acquiring_wallet.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_wallet.rs).
+On a test token it takes no money:
+
+```sh
+export MONO_ACQUIRING_TEST_TOKEN=...
+cargo run -p monobank --features acquiring --example acquiring_wallet -- save buyer-1042
+cargo run -p monobank --features acquiring --example acquiring_wallet -- charge buyer-1042 4200
+```
+
+## 1. Save the card
+
+A card is saved by an invoice (or a payment) with `SaveCardData`. The wallet id
+(`walletId`) is yours to make up, one per buyer. To save a card without taking money,
+make a verification invoice: `PaymentType::Verification` with an amount of 0.
+
+<Example example="monobank/acquiring_wallet#save" />
+
+A usual paid invoice saves the card the same way: add `.save_card(...)` to it.
+`SaveCardData::without_wallet()` saves it without naming a wallet.
+
+## 2. Keep the bank's wallet id
+
+The invoice's `wallet_data` (in its status and in webhooks) says how saving went. The
+bank also sends a webhook when that status changes.
+
+- `new`: still in progress, and the wallet id is temporary;
+- `created`: saved, and the `wallet_id` here is final. Keep **this** one and use it from
+  now on: if the card was saved before, even under another wallet, the bank answers with
+  the wallet of its first token and ignores yours;
+- `failed`: not saved.
+
+<Example example="monobank/acquiring_wallet#keep" />
+
+<Example example="monobank/acquiring_wallet#saved" />
+
+An invoice created with `saveCardData` that ends unpaid gets an `expired` webhook (up to
+30 seconds late).
+
+## 3. List the wallet
+
+<Example example="monobank/acquiring_wallet#list" />
+
+`card_token` charges the card together with your merchant token: treat it as a secret.
+`Debug` prints `***` for it and hides the card mask. `WalletCard` can be serialized to
+store it, and then the token is written in clear, on purpose.
+
+## 4. Charge the card
+
+<Example example="monobank/acquiring_wallet#charge" />
+
+- `InitiationKind::Merchant`: your shop starts the charge without the buyer, as for a
+  regular payment. `InitiationKind::Client`: the buyer pays with the saved card on the
+  spot; give `redirect_url`, as the payment may need 3-D Secure.
+- `payment_type(PaymentType::Hold)` makes it a hold. Verification is refused here.
+- `wallet_payment` is sent once: a repeat could charge twice. After `Error::Transport`,
+  read the invoice before trying again.
+- No `expired` webhook is promised for these payments: follow them with
+  [`poll_invoice`](/rust/en/guides/acquiring/wait-for-status/) if no webhook comes.
+
+<Example example="monobank/acquiring_wallet#charged" />
+
+## 5. Delete the card
+
+<Example example="monobank/acquiring_wallet#delete" />
+
+`delete_card` is sent once. After `Error::Transport`, list the wallet to see whether the
+card is gone.
+
+## Card data, Apple Pay and Google Pay
+
+- `WalletPaymentSource` also takes an Apple Pay or Google Pay token
+  (`ApplePay`, `GooglePay`): the same `wallet_payment` charges it.
+- `payment_direct` pays with the card number, expiry and CVV that your own page took
+  (`CardData`), with `save_card` to save it. It is for merchants certified to handle card
+  data (PCI DSS); give `redirect_url` for 3-D Secure.
+
+## Links
+
+- Rustdoc: [`wallet`](https://docs.rs/monobank/latest/monobank/acquiring/wallet/index.html),
+  [`SaveCardData`](https://docs.rs/monobank/latest/monobank/acquiring/struct.SaveCardData.html),
+  [`Client::payment_direct`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.payment_direct).
+- The bank: [invoice/create with saveCardData](https://monobank.ua/api-docs/acquiring/extras/tokens/post--api--merchant--invoice--create),
+  [wallet](https://monobank.ua/api-docs/acquiring/extras/tokens/get--api--merchant--wallet),
+  [wallet/payment](https://monobank.ua/api-docs/acquiring/extras/tokens/post--api--merchant--wallet--payment),
+  [wallet/card](https://monobank.ua/api-docs/acquiring/extras/tokens/delete--api--merchant--wallet--card),
+  [payment-direct](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--payment-direct).

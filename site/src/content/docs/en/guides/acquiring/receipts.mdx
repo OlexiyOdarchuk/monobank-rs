@@ -1,0 +1,80 @@
+---
+title: "Receipts and fiscal checks with monobank acquiring in Rust"
+description: "Get the receipt of a paid monobank invoice as a PDF in Rust, have the bank e-mail it to the buyer, and read the fiscal checks of a connected cash register (ПРРО)."
+sidebar:
+  order: 10
+  label: "Receipts"
+---
+
+import Example from '~/components/Example.astro';
+
+**Task:** give the buyer a receipt of a paid invoice: as a PDF file you store or show,
+or e-mailed by the bank. With a connected cash register (ПРРО), also see the fiscal
+checks it made.
+
+**What you need:** the shop's token. The bank's docs say the receipt method does not work
+with a test token, and a client in `Mode::Test` refuses `receipt` and `send_receipt`
+before sending (see [Testing](/rust/en/guides/acquiring/testing/#receipts) for how to test
+them anyway). `fiscal_checks` is not refused.
+
+The program is
+[`examples/acquiring_receipt.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_receipt.rs):
+
+```sh
+export MONO_ACQUIRING_TOKEN=...
+cargo run -p monobank --features acquiring --example acquiring_receipt -- pdf p2_9ZgpZVsl3 receipt.pdf
+cargo run -p monobank --features acquiring --example acquiring_receipt -- checks p2_9ZgpZVsl3
+```
+
+## 1. The receipt as a PDF
+
+`receipt` returns the PDF, base64-encoded, in `file`:
+
+<Example example="monobank/acquiring_receipt#pdf" />
+
+The example decodes it with a few lines of its own instead of a dependency:
+
+<Example example="monobank/acquiring_receipt#decode" />
+
+`Debug` of a `Receipt` shows the size of the PDF, not the PDF: it lists what the buyer
+bought. `receipt` only reads and is retried after a temporary failure.
+
+## 2. E-mail it to the buyer
+
+<Example example="monobank/acquiring_receipt#send" />
+
+`send_receipt` is a `GET`, but the SDK sends it once: if the bank sent the mail and the
+answer was lost, a repeat would mail the buyer again. The address goes in the query
+string, which the SDK never writes to logs or errors. A blank address is refused before
+sending. The addresses for the fiscal receipt of a cash register go in the order data
+instead (`MerchantPaymInfo::customer_email`, `customerEmails`).
+
+## 3. Fiscal checks
+
+With a cash register connected in the web cabinet, the order data (`merchantPaymInfo`)
+is required in every invoice, and the register makes a check for the
+sale and one for each refund:
+
+<Example example="monobank/acquiring_receipt#checks" />
+
+- `kind`: `sale` or `return`. `status`: `new`, `process`, `done` or `failed` (then
+  `status_description` says why).
+- `tax_url` links the check at the tax service; `file`, when present, is the check as a
+  base64 PDF.
+- `fiscalization_source`: the register service that made it, `checkbox`, `monopay` or
+  `vchasnokasa`.
+- For a split invoice the list holds the checks of every receiver with a connected
+  register, in the order they were made; `split_receiver_id` names the receiver.
+
+## What can go wrong
+
+- `Error::InvalidRequest` on `receipt` or `send_receipt`: the client is in test mode.
+- `Error::Api` with 404 `NOT_FOUND`: no such invoice.
+
+## Links
+
+- Rustdoc: [`Client::receipt`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.receipt),
+  [`Client::send_receipt`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.send_receipt),
+  [`Client::fiscal_checks`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.fiscal_checks).
+- The bank: [invoice/receipt](https://monobank.ua/api-docs/acquiring/methods/ia/get--api--merchant--invoice--receipt),
+  [fiscal checks](https://monobank.ua/api-docs/acquiring/extras/prro/get--api--merchant--invoice--fiscal-checks).

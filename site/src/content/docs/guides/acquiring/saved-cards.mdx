@@ -1,0 +1,104 @@
+---
+title: "Збережені картки в еквайрингу monobank на Rust: токенізація, списання, видалення"
+description: "Зберегти картку покупця на Rust через saveCardData (зі списанням чи без), переглянути гаманець, списати з картки через wallet_payment, обробити 3-D Secure і видалити картку."
+sidebar:
+  order: 6
+  label: "Збережені картки"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** покупець один раз платить карткою, а пізніше ви списуєте з тієї самої картки,
+не питаючи її знову: повторна покупка в один дотик або списання, яке починає сам магазин.
+
+**Що потрібно:** увімкнена для мерчанта токенізація. Типово вона вимкнена: її вмикає
+підтримка monobank. Для регулярних списань із фіксованим інтервалом у банку є ще
+[підписки](/rust/guides/acquiring/subscriptions/), які списують самі.
+
+Програма лежить у репозиторії як
+[`examples/acquiring_wallet.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_wallet.rs).
+На тестовому токені вона грошей не бере:
+
+```sh
+export MONO_ACQUIRING_TEST_TOKEN=...
+cargo run -p monobank --features acquiring --example acquiring_wallet -- save buyer-1042
+cargo run -p monobank --features acquiring --example acquiring_wallet -- charge buyer-1042 4200
+```
+
+## 1. Збережіть картку
+
+Картку зберігає рахунок (чи оплата) із `SaveCardData`. Ідентифікатор гаманця
+(`walletId`) вигадуєте ви, один на покупця. Щоб зберегти картку без списання, створіть
+рахунок верифікації: `PaymentType::Verification` із сумою 0.
+
+<Example example="monobank/acquiring_wallet#save" />
+
+Звичайний оплачуваний рахунок зберігає картку так само: додайте до нього
+`.save_card(...)`. `SaveCardData::without_wallet()` зберігає її без гаманця.
+
+## 2. Збережіть гаманець, який дав банк
+
+`wallet_data` рахунку (у статусі й у вебхуках) каже, як іде збереження. Коли цей статус
+змінюється, банк теж надсилає вебхук.
+
+- `new`: ще триває, ідентифікатор гаманця тимчасовий;
+- `created`: збережено, і `wallet_id` тут остаточний. Зберігайте **саме його** й далі
+  користуйтеся ним: якщо картку вже зберігали, навіть під іншим гаманцем, банк повертає
+  гаманець її першого токена, а ваш ігнорує;
+- `failed`: не збережено.
+
+<Example example="monobank/acquiring_wallet#keep" />
+
+<Example example="monobank/acquiring_wallet#saved" />
+
+Рахунок, створений із `saveCardData`, що лишився неоплаченим, отримує вебхук `expired`
+(із затримкою до 30 секунд).
+
+## 3. Перегляньте гаманець
+
+<Example example="monobank/acquiring_wallet#list" />
+
+`card_token` разом із вашим токеном мерчанта списує з картки: тримайте його як секрет.
+`Debug` друкує для нього `***` і ховає маску картки. `WalletCard` можна серіалізувати,
+щоб зберегти, і тоді токен пишеться відкрито, навмисно.
+
+## 4. Спишіть із картки
+
+<Example example="monobank/acquiring_wallet#charge" />
+
+- `InitiationKind::Merchant`: списання починає ваш магазин без покупця, як регулярний
+  платіж. `InitiationKind::Client`: покупець платить збереженою карткою на місці; дайте
+  `redirect_url`, бо може знадобитися 3-D Secure.
+- `payment_type(PaymentType::Hold)` робить холд. Верифікацію тут SDK відхиляє.
+- `wallet_payment` надсилається один раз: повтор міг би списати двічі. Після
+  `Error::Transport` спершу прочитайте рахунок.
+- Вебхука `expired` для таких оплат не обіцяно: якщо вебхук не прийшов, стежте через
+  [`poll_invoice`](/rust/guides/acquiring/wait-for-status/).
+
+<Example example="monobank/acquiring_wallet#charged" />
+
+## 5. Видаліть картку
+
+<Example example="monobank/acquiring_wallet#delete" />
+
+`delete_card` надсилається один раз. Після `Error::Transport` перегляньте гаманець, щоб
+побачити, чи картки вже нема.
+
+## Дані картки, Apple Pay і Google Pay
+
+- `WalletPaymentSource` приймає й токен Apple Pay чи Google Pay (`ApplePay`,
+  `GooglePay`): той самий `wallet_payment` списує з нього.
+- `payment_direct` платить номером, строком дії й CVV, які взяла ваша власна сторінка
+  (`CardData`); із `save_card` картку буде збережено. Це для мерчантів, сертифікованих
+  працювати з даними карток (PCI DSS); дайте `redirect_url` для 3-D Secure.
+
+## Посилання
+
+- Rustdoc: [`wallet`](https://docs.rs/monobank/latest/monobank/acquiring/wallet/index.html),
+  [`SaveCardData`](https://docs.rs/monobank/latest/monobank/acquiring/struct.SaveCardData.html),
+  [`Client::payment_direct`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.payment_direct).
+- Банк: [invoice/create із saveCardData](https://monobank.ua/api-docs/acquiring/extras/tokens/post--api--merchant--invoice--create),
+  [wallet](https://monobank.ua/api-docs/acquiring/extras/tokens/get--api--merchant--wallet),
+  [wallet/payment](https://monobank.ua/api-docs/acquiring/extras/tokens/post--api--merchant--wallet--payment),
+  [wallet/card](https://monobank.ua/api-docs/acquiring/extras/tokens/delete--api--merchant--wallet--card),
+  [payment-direct](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--payment-direct).
