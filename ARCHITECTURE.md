@@ -463,9 +463,11 @@ path (filled in, no query; only through `path()`, as ids can identify a person),
 truncated to 4 KiB. `Display` shows `description` and `code` with control characters,
 line and paragraph separators, every Unicode `Default_Ignorable_Code_Point`
 (bidirectional and zero-width marks, the soft hyphen, variation selectors, tag
-characters...) and the backslash escaped (`\n`, `\u{202e}`, `\\`), so the
-bank's text stays one log line and an escape cannot be faked; the accessors return it as
-sent. Open Banking's spec (`2026.11.10`) sends `apiClientMessages`
+characters...), the interlinear annotation characters (U+FFF9 to U+FFFB) and the backslash
+escaped (`\n`, `\u{202e}`, `\\`), so the bank's text stays one log line and an escape
+cannot be faked; the accessors return it as sent. Both are kept to 512 characters: a longer
+description ends with `…` (not counted), a code is cut with no mark (#362; the set, the
+form and the mark are go-monobank-sdk's too). Open Banking's spec (`2026.11.10`) sends `apiClientMessages`
 (`category`, `code`, `text`), not the Berlin Group `tppMessages`; both are read (first
 message). Helpers: `is_unauthorized()`, `is_forbidden()`, `is_not_found()`,
 `is_rate_limited()` (429, or code `TMR`), `is_vpn_blocked()` (400 with `VPN_BLOCKED`;

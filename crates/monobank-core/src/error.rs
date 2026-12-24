@@ -24,8 +24,13 @@ pub(crate) const MAX_ERROR_BODY: usize = 4 * 1024;
 pub(crate) const MAX_ERROR_READ: usize = 64 * 1024;
 
 /// The longest `description` or `code` kept, in characters: they go into `Display`,
-/// which ends up in logs.
+/// which ends up in logs. A longer description is cut and ends with `…`, which this
+/// limit does not count; a code is cut with no mark.
 const MAX_MESSAGE_CHARS: usize = 512;
+
+/// What ends a description that was cut, so a reader can tell it is not whole. The
+/// same mark as go-monobank-sdk's.
+const CUT_MARK: char = '…';
 
 /// `core::result::Result` with this crate's [`Error`].
 pub type Result<T> = core::result::Result<T, Error>;
@@ -618,6 +623,10 @@ impl ApiError {
 
     /// The bank's message (`errorDescription`, `errText`, `message`, or the first Open
     /// Banking message text). Meant for the end user; often in Ukrainian.
+    ///
+    /// At most 512 characters of it are kept; a longer one is cut there and ends with
+    /// `…` (U+2026), which the limit does not count. As sent otherwise: `Display`
+    /// escapes its control and invisible characters, this accessor does not.
     #[must_use]
     pub fn description(&self) -> Option<&str> {
         self.0.description.as_deref()
@@ -625,14 +634,19 @@ impl ApiError {
 
     /// The bank's machine-readable code (`errorCode`, `errCode`, or the first Open
     /// Banking message code), such as `"BAD_REQUEST"` or `"1001"`. Each API crate
-    /// documents the codes of its calls.
+    /// documents the codes of its calls. At most 512 characters, cut with no mark.
+    ///
+    /// A code sent as a JSON number is written as `serde_json` prints it: `5` → `"5"`,
+    /// `5.0` → `"5.0"`, `-7` → `"-7"`, but an exponent such as `1e3` → `"1000.0"`, where
+    /// go-monobank-sdk keeps the raw `1e3`. No bank is known to send that form.
     #[must_use]
     pub fn code(&self) -> Option<&str> {
         self.0.code.as_deref()
     }
 
     /// The `Trace-Id` header of the answer (Покупка частинами sends it): give it to the
-    /// bank's support to find the request.
+    /// bank's support to find the request. Only a value of visible ASCII, spaces and tabs
+    /// is kept. Not part of `Display`; `Debug` shows it with a tab escaped, as `\t`.
     #[must_use]
     pub fn trace_id(&self) -> Option<&str> {
         self.0.trace_id.as_deref()
@@ -740,13 +754,17 @@ impl fmt::Display for ApiError {
 /// line and paragraph separators, and every Unicode `Default_Ignorable_Code_Point`
 /// (characters that are not drawn but reorder or hide text: bidirectional marks,
 /// zero-width and invisible operators, the soft hyphen, variation selectors, tag
-/// characters, Hangul fillers) are written as escapes, `\n` or `\u{202e}`. A backslash is written
-/// `\\`, so a `\n` the bank sent as two characters differs from an escaped line break.
+/// characters, Hangul fillers) and the interlinear annotation characters (U+FFF9 to
+/// U+FFFB, which hide or reorder the text between them) are written as escapes, `\n` or
+/// `\u{202e}`. A backslash is written `\\`, so a `\n` the bank sent as two characters
+/// differs from an escaped line break. The set and the form are go-monobank-sdk's too.
 struct Escaped<'a>(&'a str);
 
 impl Escaped<'_> {
     fn is_hidden(c: char) -> bool {
-        c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || Self::is_default_ignorable(c)
+        c.is_control()
+            || matches!(c, '\u{2028}' | '\u{2029}' | '\u{fff9}'..='\u{fffb}')
+            || Self::is_default_ignorable(c)
     }
 
     /// Unicode's `Default_Ignorable_Code_Point` (DerivedCoreProperties.txt, stable
@@ -842,7 +860,8 @@ impl ParsedBody {
             description: text("errorDescription")
                 .or_else(|| text("errText"))
                 .or_else(|| text("message"))
-                .or_else(|| message_field("text").and_then(non_empty_string)),
+                .or_else(|| message_field("text").and_then(non_empty_string))
+                .map(|text| marked_cut(&text)),
             code: code("errorCode")
                 .or_else(|| code("errCode"))
                 .or_else(|| message_field("code").and_then(code_text)),
@@ -850,11 +869,23 @@ impl ParsedBody {
     }
 }
 
+/// The string, whole: [`ParsedBody::parse`] cuts the description and the code each its
+/// own way. The body is at most [`MAX_ERROR_READ`] long, so this copy is bounded too.
 fn non_empty_string(value: &serde_json::Value) -> Option<String> {
-    value
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(|s| cut_chars(s, MAX_MESSAGE_CHARS).to_owned())
+    value.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+/// The first [`MAX_MESSAGE_CHARS`] characters of a description, and [`CUT_MARK`] when
+/// there were more.
+fn marked_cut(text: &str) -> String {
+    let kept = cut_chars(text, MAX_MESSAGE_CHARS);
+    if kept.len() == text.len() {
+        return kept.to_owned();
+    }
+    let mut marked = String::with_capacity(kept.len() + CUT_MARK.len_utf8());
+    marked.push_str(kept);
+    marked.push(CUT_MARK);
+    marked
 }
 
 /// The first `max` characters of `s`.
@@ -870,7 +901,7 @@ fn cut_chars(s: &str, max: usize) -> &str {
 fn code_text(value: &serde_json::Value) -> Option<String> {
     match value {
         serde_json::Value::Number(n) => Some(n.to_string()),
-        other => non_empty_string(other),
+        other => non_empty_string(other).map(|code| cut_chars(&code, MAX_MESSAGE_CHARS).to_owned()),
     }
 }
 
@@ -1081,6 +1112,11 @@ mod tests {
             '\u{fe0f}',
             '\u{ffa0}',
             '\u{fff0}',
+            // Interlinear annotation anchor, separator and terminator: not
+            // Default_Ignorable, but they hide or reorder the text between them.
+            '\u{fff9}',
+            '\u{fffa}',
+            '\u{fffb}',
             '\u{1bca0}',
             '\u{1d173}',
             '\u{e0001}',
@@ -1096,7 +1132,10 @@ mod tests {
             let escaped = format!("a{}b", c.escape_default());
             assert!(shown.ends_with(&escaped), "{shown}");
         }
-        // Visible text around them is left alone.
+        // Visible text around them is left alone, the object replacement character
+        // right after the annotation characters included.
+        let e = api_error(400, &[], r#"{"errorDescription":"Ліміт — 5 € \ufffc"}"#);
+        assert!(e.to_string().ends_with(": Ліміт — 5 € \u{fffc}"), "{e}");
         let e = api_error(400, &[], r#"{"errorDescription":"Ліміт — 5 €"}"#);
         assert!(e.to_string().ends_with(": Ліміт — 5 €"), "{e}");
         // A backslash and `n` sent as two characters, then a real line break: told apart.
@@ -1146,6 +1185,59 @@ mod tests {
         );
         assert_eq!(e.description(), Some("Котик перегриз кабель"));
         assert_eq!(e.trace_id(), Some("abc123"));
+    }
+
+    #[test]
+    fn installment_text_and_trace_id_are_escaped_where_shown() {
+        // A header value can hold no control character but a tab; the body any.
+        let e = api_error(
+            500,
+            &[("trace-id", "abc\tdef")],
+            "{\"message\":\"a\\u001bb\u{3164}c \\\"q\\\"\"}",
+        );
+        assert_eq!(e.description(), Some("a\u{1b}b\u{3164}c \"q\""));
+        assert_eq!(e.trace_id(), Some("abc\tdef"));
+        let shown = e.to_string();
+        assert!(shown.ends_with(r#": a\u{1b}b\u{3164}c "q""#), "{shown}");
+        let debug = format!("{e:?}");
+        for hidden in ['\u{1b}', '\u{3164}', '\t'] {
+            assert!(!debug.contains(hidden), "{hidden:?} in {debug}");
+        }
+        assert!(
+            debug.contains(r#"description: Some("a\u{1b}b\u{3164}c \"q\"")"#),
+            "{debug}"
+        );
+        assert!(debug.contains(r#"trace_id: Some("abc\tdef")"#), "{debug}");
+        assert!(debug.contains("code: None"), "{debug}");
+    }
+
+    #[test]
+    fn a_cut_description_ends_with_an_ellipsis() {
+        let error_with = |text: &str| {
+            let body = serde_json::json!({ "errorDescription": text, "errorCode": text });
+            api_error(400, &[], &body.to_string())
+        };
+        // 512 characters are whole: no mark.
+        let whole = "й".repeat(MAX_MESSAGE_CHARS);
+        let e = error_with(&whole);
+        assert_eq!(e.description(), Some(whole.as_str()));
+        assert!(!e.to_string().contains('…'), "{e}");
+        // 513: the first 512 kept, then the mark, which the limit does not count.
+        let e = error_with(&format!("{whole}ж"));
+        assert_eq!(e.description(), Some(format!("{whole}…").as_str()));
+        assert!(e.to_string().ends_with(&format!("{whole}…")), "{e}");
+        // The code is an identifier, not a message: cut with no mark (as Go does).
+        assert_eq!(e.code(), Some(whole.as_str()));
+        // A hidden character in the kept part is still escaped before the mark.
+        let e = error_with(&format!(
+            "{}\u{202e}{whole}",
+            "й".repeat(MAX_MESSAGE_CHARS - 1)
+        ));
+        assert!(e.to_string().ends_with(r"\u{202e}…"), "{e}");
+        // Open Banking's first message text is a description too.
+        let body = serde_json::json!({ "apiClientMessages": [{ "text": format!("{whole}ж") }] });
+        let e = api_error(400, &[], &body.to_string());
+        assert_eq!(e.description(), Some(format!("{whole}…").as_str()));
     }
 
     #[test]
@@ -1303,7 +1395,11 @@ mod tests {
             "й".repeat(600)
         );
         let e = api_error(400, &[], &body);
-        assert_eq!(e.description().unwrap().chars().count(), MAX_MESSAGE_CHARS);
+        // The kept characters and the mark (#362).
+        assert_eq!(
+            e.description().unwrap().chars().count(),
+            MAX_MESSAGE_CHARS + 1
+        );
         assert_eq!(e.code().unwrap().len(), MAX_MESSAGE_CHARS);
         assert!(e.to_string().len() < 3 * MAX_MESSAGE_CHARS + 100);
         assert_eq!(cut_chars("abc", 2), "ab");
