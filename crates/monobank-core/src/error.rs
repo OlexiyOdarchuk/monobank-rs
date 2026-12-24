@@ -762,17 +762,21 @@ impl fmt::Display for ApiError {
 /// differs from an escaped line break. The set and the form are go-monobank-sdk's too.
 struct Escaped<'a>(&'a str);
 
-impl Escaped<'_> {
-    fn is_hidden(c: char) -> bool {
-        c.is_control()
-            || matches!(c, '\u{2028}' | '\u{2029}' | '\u{fff9}'..='\u{fffb}')
-            || Self::is_default_ignorable(c)
-    }
+/// Whether a character of text from the network is written as an escape wherever the
+/// SDK shows such text: the set of [`Escaped`] (the bank's error text) and of the relay's
+/// quoted field names, each in its own form. One function, so the two cannot drift.
+#[doc(hidden)]
+#[must_use]
+pub fn is_hidden_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{2028}' | '\u{2029}' | '\u{fff9}'..='\u{fffb}')
+        || is_default_ignorable(c)
+}
 
-    /// Unicode's `Default_Ignorable_Code_Point` (DerivedCoreProperties.txt, stable
-    /// since Unicode 6; the whole plane-14 block is reserved for it).
-    fn is_default_ignorable(c: char) -> bool {
-        matches!(
+/// Unicode's `Default_Ignorable_Code_Point` (DerivedCoreProperties.txt, stable since
+/// Unicode 6; the whole plane-14 block is reserved for it).
+fn is_default_ignorable(c: char) -> bool {
+    matches!(
             c,
             '\u{00ad}'
                 | '\u{034f}'
@@ -791,15 +795,14 @@ impl Escaped<'_> {
                 | '\u{1bca0}'..='\u{1bca3}'
                 | '\u{1d173}'..='\u{1d17a}'
                 | '\u{e0000}'..='\u{e0fff}'
-        )
-    }
+    )
 }
 
 impl fmt::Display for Escaped<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use fmt::Write as _;
         for c in self.0.chars() {
-            if c == '\\' || Self::is_hidden(c) {
+            if c == '\\' || is_hidden_char(c) {
                 write!(f, "{}", c.escape_default())?;
             } else {
                 f.write_char(c)?;
