@@ -257,7 +257,10 @@ monobank_core::endpoints! {
     /// - [`Error::Api`]: the bank refused: 401 or 403 for denied access, 429 when called
     ///   too often.
     /// - [`Error::InvalidRequest`]: `url` is not an absolute `https` URL as above
-    ///   (nothing is sent); the token is empty or not a valid header.
+    ///   (nothing is sent); the token is empty or not a valid header. Without the
+    ///   `std` feature the URL is checked as text, more strictly: the host must be
+    ///   lower-case ASCII (no punycode `xn--` label), an IP address in its usual form,
+    ///   and the URL must have no spaces or backslashes.
     /// - [`Error::InsecureUrl`]: `url` is plain `http` to another machine (nothing is
     ///   sent).
     /// - [`Error::Transport`]: no answer. The webhook may or may not be set: read
@@ -475,7 +478,10 @@ mod with_tokio {
     use crate::pages;
     use crate::public::API_BASE_URL;
     use crate::statement::StatementItem;
+    // Names the docs link to; the code needs them only through paths.
     use crate::webhook::relay::Filter;
+    #[cfg(doc)]
+    use crate::{ClientInfo, Error};
 
     /// A client of the personal API, for the person whose token it holds: their accounts,
     /// jars, statements, payments and webhook.

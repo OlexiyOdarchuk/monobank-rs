@@ -167,6 +167,11 @@
 // docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(not(feature = "std"), no_std)]
+// Without `tokio` there are no async clients (`Client`, `PublicClient`, `JarClient`),
+// and the docs name them and their methods as the main way in. Those links go nowhere
+// only in such a build; the docs with every feature (docs.rs, CI's doc job with
+// `--all-features`) check them all. The same as acquiring.
+#![cfg_attr(not(feature = "tokio"), allow(rustdoc::broken_intra_doc_links))]
 
 extern crate alloc;
 

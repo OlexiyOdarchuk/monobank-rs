@@ -509,6 +509,9 @@ mod with_tokio {
 
     use super::{SEND_BASE_URL, SHORT_ID_ROUTE};
     use crate::public::API_BASE_URL;
+    // Names the docs link to; the code needs them only through paths.
+    #[cfg(doc)]
+    use crate::Error;
 
     /// A client for public jars. No token is needed.
     ///

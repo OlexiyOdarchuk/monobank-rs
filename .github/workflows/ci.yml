@@ -57,12 +57,16 @@ jobs:
       - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking --locked -- -D warnings
       - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking,rustls --locked -- -D warnings
       - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking,native-tls --locked -- -D warnings
-      # The workspace runs build monobank-acquiring with tokio (the facade turns it on);
-      # these build it without: no features, `std` alone, the blocking client alone.
+      # The workspace runs build monobank-acquiring and monobank-personal with tokio (the
+      # facade turns it on); these build them without: no features, `std` alone, the
+      # blocking clients alone.
       # `--lib`: the dev-dependencies (core's `__report-names`) would turn tokio back on.
       - run: cargo clippy -p monobank-acquiring --lib --no-default-features --locked -- -D warnings
       - run: cargo clippy -p monobank-acquiring --lib --no-default-features --features std --locked -- -D warnings
       - run: cargo clippy -p monobank-acquiring --lib --no-default-features --features blocking,rustls --locked -- -D warnings
+      - run: cargo clippy -p monobank-personal --lib --no-default-features --locked -- -D warnings
+      - run: cargo clippy -p monobank-personal --lib --no-default-features --features std --locked -- -D warnings
+      - run: cargo clippy -p monobank-personal --lib --no-default-features --features blocking,rustls --locked -- -D warnings
 
   test:
     # An HTTP SDK has little OS-specific code, but TLS backends and paths differ.
@@ -237,7 +241,7 @@ jobs:
       # dependencies). A crate joins by its name in the list.
       - name: no_std build on riscv32imc
         run: |
-          for crate in monobank-acquiring; do
+          for crate in monobank-acquiring monobank-personal; do
             cargo build -p "$crate" --no-default-features --target riscv32imc-unknown-none-elf --locked
           done
         env:

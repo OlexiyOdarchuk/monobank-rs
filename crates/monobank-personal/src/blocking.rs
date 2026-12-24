@@ -4,7 +4,7 @@
 //!
 //! Each method is the async client's method of the same name, without `.await`: the
 //! same checks before sending, the same request, retries, rate limiting and errors.
-//! Both kinds of client run the pure calls of [`calls`](crate::calls), so they cannot
+//! Both kinds of client run the pure calls of [`calls`], so they cannot
 //! drift apart. A statement over any period is [`Client::statement_iter`], an
 //! `Iterator` where the async client has a `Stream`.
 //!
@@ -74,7 +74,7 @@ impl fmt::Debug for Client {
 impl Client {
     /// A client with the defaults: `https://api.monobank.ua`, a connect timeout of 10 s
     /// and 60 s for each attempt, [`RetryPolicy::default`](crate::RetryPolicy::default),
-    /// no rate limiter, [`DEFAULT_STATEMENT_PACING`](crate::DEFAULT_STATEMENT_PACING).
+    /// no rate limiter, [`DEFAULT_STATEMENT_PACING`].
     ///
     /// An empty token, or one an HTTP header cannot carry, is reported by the first
     /// call as [`Error::InvalidRequest`](crate::Error::InvalidRequest).
@@ -113,7 +113,7 @@ impl Client {
         }
     }
 
-    /// Runs a call of this client: the blocking front-end of [`calls`](crate::calls).
+    /// Runs a call of this client: the blocking front-end of [`calls`].
     pub(crate) fn send<T>(&self, call: Call<T>) -> Result<T> {
         self.transport.execute_call(call, &self.auth)
     }
@@ -238,7 +238,7 @@ impl ClientBuilder {
     monobank_core::transport_builder_methods!(blocking transport);
 
     /// How long [`Client::statement_iter`] sleeps between its own calls (default
-    /// [`DEFAULT_STATEMENT_PACING`](crate::DEFAULT_STATEMENT_PACING), 60 s: the bank's
+    /// [`DEFAULT_STATEMENT_PACING`], 60 s: the bank's
     /// limit). `Duration::ZERO` turns the wait off, for a test server or when the rate
     /// limiter already spaces the calls.
     pub fn statement_pacing(mut self, pacing: Duration) -> Self {
@@ -300,7 +300,7 @@ impl PublicClient {
         }
     }
 
-    /// Runs a call of this client: the blocking front-end of [`calls`](crate::calls).
+    /// Runs a call of this client: the blocking front-end of [`calls`].
     pub(crate) fn send<T>(&self, call: Call<T>) -> Result<T> {
         self.transport.execute_call(call, &NoAuth)
     }
