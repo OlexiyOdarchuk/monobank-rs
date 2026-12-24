@@ -143,6 +143,7 @@
 //!   reqwest 0.13 client the SDK builds. Without it no reqwest type is part of this
 //!   crate's API.
 
+pub mod calls;
 mod client;
 mod client_info;
 pub mod jar;
