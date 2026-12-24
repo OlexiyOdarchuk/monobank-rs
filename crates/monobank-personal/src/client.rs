@@ -331,17 +331,26 @@ impl Client {
         self.set_webhook_filtered(url, None).await
     }
 
-    /// Turns the webhook off: the bank stops sending events, and
-    /// [`ClientInfo::web_hook_url`] no longer shows the old address (whether it is then
-    /// absent or empty has not been checked against the bank).
+    /// Turns the webhook off: the bank stops sending events.
     ///
     /// `POST /personal/webhook` with `{"webHookUrl":""}`.
     /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Kliyentski-personalni-dani/paths/~1personal~1webhook/post)
     /// (`SetWebHook`: "порожній рядок вимикає вебхук").
+    ///
+    /// A token has one webhook, so this turns delivery off for every program that uses
+    /// the token, including a relay registered with the bank, whose targets (set up
+    /// with [`webhook::Receiver::register`](crate::webhook::Receiver::register)) then
+    /// get nothing either.
+    ///
+    /// The spec says an empty `webHookUrl` turns the webhook off; what
+    /// [`ClientInfo::web_hook_url`] shows afterwards has not been checked against the
+    /// bank (see the caveat on [`set_webhook`](Self::set_webhook) about a 200 that saved
+    /// nothing).
+    ///
     /// [`set_webhook`](Self::set_webhook) refuses an empty URL, because it checks that
     /// the URL is `https`; this call sends the empty one on purpose and checks nothing,
-    /// as there is no URL. The bank's `GET` check of the address is for setting one.
-    /// Not retried. The same call as `monobank-corporate`'s `delete_webhook`.
+    /// as there is no URL. The spec describes the bank's `GET` check only for setting a
+    /// URL. Not retried. The same call as `monobank-corporate`'s `delete_webhook`.
     ///
     /// # Errors
     ///
@@ -349,7 +358,7 @@ impl Client {
     /// - [`Error::InvalidRequest`]: the token is empty or not a valid header (nothing
     ///   is sent).
     /// - [`Error::Transport`], [`Error::ResponseTooLarge`]: the webhook may or may not
-    ///   be off: read [`ClientInfo::web_hook_url`] to know.
+    ///   be off: read [`ClientInfo::web_hook_url`] to check.
     ///
     /// # Examples
     ///

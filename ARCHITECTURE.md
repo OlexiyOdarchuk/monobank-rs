@@ -1030,8 +1030,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (the base-URL rule with a query allowed: absolute, a host, no user info or fragment,
   plain `http` only to loopback), because every transaction travels to it, so it
   refuses an empty URL; `delete_webhook` sends the empty `webHookUrl` the spec
-  documents for turning the webhook off (#158; the same name as corporate's). `ClientInfo::is_adult` is present with grant `A` and
-  redacted in `Debug`.
+  documents for turning the webhook off (#158; the same name as corporate's). A
+  token has one webhook, so that turns delivery off for every program on the token,
+  a relay included. `ClientInfo::is_adult` is present with grant `A` and redacted in
+  `Debug`.
   Client payments require separate activation for the token. Creation, status
   and cancellation are POSTs with no automatic replay once sent. The callback
   URL follows webhook URL rules. Its payload is a payment status, distinct from

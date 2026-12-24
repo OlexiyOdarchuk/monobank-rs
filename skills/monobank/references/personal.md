@@ -260,5 +260,8 @@ sent (answering `GET` 200 is harmless). Then a `POST` per transaction must be an
 A 200 from `set_webhook` means the address is saved (monobank's support said on 2026-12-23), but developers have
 seen otherwise: compare `client_info().web_hook_url` afterwards. The call is not retried. Serve the URL at a path with a secret segment
 (`/webhooks/monobank/personal/<secret>`, the secret from `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`),
-not in the query. Verifying the events you receive, and `ReceiverBuilder::accounts`: see
+not in the query. `delete_webhook()` turns the webhook off (an empty `webHookUrl`, as the spec
+says); a token has one webhook, so this stops delivery for every program on the token, a relay
+and its targets included. What `client_info().web_hook_url` shows afterwards is unverified.
+Verifying the events you receive, and `ReceiverBuilder::accounts`: see
 `webhooks.md`.
