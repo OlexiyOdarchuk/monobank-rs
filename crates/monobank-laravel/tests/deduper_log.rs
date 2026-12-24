@@ -21,7 +21,6 @@ use std::time::Duration;
 
 use laravel::cache::Store;
 use laravel::config::cache::StoreConfig;
-use laravel::testing::prelude::*;
 use monobank::webhook::{ClaimToken, DEFAULT_LEASE, Deduper as _};
 use monobank_laravel::CacheDeduper;
 use support::{Capture, configure};
