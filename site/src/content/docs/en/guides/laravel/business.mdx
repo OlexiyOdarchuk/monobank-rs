@@ -1,0 +1,71 @@
+---
+title: "corp-api webhooks in Laravel for Rust: token endpoint and payments"
+description: "Take a company's corp-api payment webhooks in a Laravel for Rust app: the package's token endpoint, saving the webhook settings, and a listener that credits incoming payments once."
+sidebar:
+  order: 5
+  label: "corp-api webhooks"
+---
+
+import Example from '~/components/Example.astro';
+
+**The task:** an app on [Laravel for Rust](https://laravel.com/rust/docs) learns of each payment
+to and from a company's monobank accounts as it happens, through corp-api's payment webhook.
+The package serves both endpoints the bank needs. How the webhook works without a framework is
+in [Receive corp-api payment webhooks](/rust/en/guides/business/webhook/); the package is in
+[monobank in Laravel for Rust](/rust/en/guides/laravel/monobank-laravel/).
+
+## What you need
+
+```toml
+[dependencies]
+monobank-laravel = { version = "0.5", features = ["business"] }
+```
+
+```sh
+# The company's corp-api token.
+MONOBANK_BUSINESS_TOKEN=...
+# The webhook's three secrets, your choice; save_webhook gives them to the bank.
+MONOBANK_BUSINESS_WEBHOOK_LOGIN=shop-webhooks
+# 32 bytes or more: openssl rand -base64 32
+MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET=...
+# Another one, different from the token secret: openssl rand -base64 32
+MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET=...
+# The bank calls this origin, so it has to be https and reachable.
+APP_URL=https://app.example
+```
+
+A token secret shorter than 32 bytes, or a login without its secret, stops the start.
+
+## The app
+
+The token route (`POST /webhooks/monobank/business/token`), the events route
+(`POST /webhooks/monobank/business`) and an admin action that saves the settings:
+
+<Example example="monobank-laravel/business_app#app" />
+
+## Save the settings
+
+`save_webhook` gives the bank both addresses and the secrets from the package's config
+section. While it runs, the bank asks the token route for a token with the login and token
+secret, and saves the settings only when it gets one:
+
+<Example example="monobank-laravel/business_app#save" />
+
+The token route issues tokens computed from the credentials and the minute, and the events
+route accepts them, so every instance with the same variables works, also after a restart.
+To replace the token secret, see
+[The corp-api webhook](/rust/en/guides/laravel/monobank-laravel/#the-corp-api-webhook).
+
+## Credit the payments
+
+Each verified event becomes a `BusinessWebhook`. Money arrived when the event is incoming,
+done, and not a reversal:
+
+<Example example="monobank-laravel/business_app#listener" />
+
+- The same payment can come again: credit it once, by its id.
+- `BusinessWebhook` cannot go to the queue: a listener with slow work queues a job of its own
+  and returns.
+- An event the SDK could not read arrives as `WebhookEvent::Unparsed`: store it.
+- The bank delivers an event again after a 408, a 429 or a 5xx, and never after a 400, 401 or
+  413.

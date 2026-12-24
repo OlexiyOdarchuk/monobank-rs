@@ -103,3 +103,34 @@ app.singleton(|app: Container| async move {
         .build()?)
 });
 ```
+
+## corp-api: save the webhook settings
+
+<!-- example: monobank-laravel/business_app#save -->
+```rust
+/// Gives the bank both addresses with the webhook's secrets. The bank asks the token route
+/// for a token while this call runs, and saves the settings only when it gets one, so the
+/// app must already serve both routes at `APP_URL`.
+pub async fn save_webhook(mono: Inject<monobank::business::Client>) -> laravel::Result<String> {
+    let config = laravel::config();
+    let monobank = config.get::<MonobankConfig>().or_abort(500)?;
+    let login = monobank.business_webhook_login.as_ref().or_abort(500)?;
+    let token_secret = monobank
+        .business_webhook_token_secret
+        .clone()
+        .or_abort(500)?;
+    let signing_secret = monobank
+        .business_webhook_signing_secret
+        .clone()
+        .or_abort(500)?;
+    let settings = WebhookSettings::new(
+        login.expose_secret(),
+        token_secret,
+        signing_secret,
+        laravel::url::to(webhook::BUSINESS_TOKEN_PATH),
+        laravel::url::to(webhook::BUSINESS_PATH),
+    );
+    mono.save_webhook(&settings).await?;
+    Ok("saved".to_owned())
+}
+```
