@@ -53,7 +53,9 @@ the call fails with `Error::Transport`, not with an HTTP status.
 
 - `Psu` is the customer: their own IP address (the spec requires it for a request they
   started) and their account.
-- The consent asks for `Balances` of one account, recurring, for 90 days.
+- The consent asks for `Balances` of one account, recurring, for 90 days counted from
+  today in Kyiv. The account's currency comes from `MONO_OPENBANKING_CURRENCY` (`UAH` when
+  unset): the bank answers `CURRENCY_MISMATCH` to another.
 - The last argument, `4`, is `frequencyPerDay`: your budget of account calls a day under
   this consent. The spec does not say how the bank enforces it. The account calls pass the
   consent id to the client's rate limiter as its key, so

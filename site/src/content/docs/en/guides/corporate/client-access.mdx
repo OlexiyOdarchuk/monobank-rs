@@ -1,6 +1,6 @@
 ---
 title: "monobank providers API: read a client's accounts with their consent"
-description: "Ask a monobank client for access with the providers API in Rust, wait for their consent, then read their name, accounts and statements, with signed requests."
+description: "Ask a monobank client for access with the providers API in Rust, wait for their consent, then read their accounts and statements, with signed requests."
 sidebar:
   order: 1
   label: "Access to a client"
@@ -14,8 +14,9 @@ of monobank clients who agreed to it. This is the providers API (feature `corpor
 It needs registration with the bank. To read only your own accounts, use a personal token
 instead: see [Your accounts and balance](/rust/en/guides/personal/client-info/).
 
-The program of this guide asks a client for access, and once they agree it prints their
-name, accounts and last week's transactions. It is in the repository as
+The program of this guide asks a client for access, and once they agree it prints the kind
+and currency of each account they shared and the amounts of last week's transactions,
+nothing that identifies the client. It is in the repository as
 [`examples/corporate_access.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/corporate_access.rs).
 It only reads; nothing in it moves money.
 
@@ -69,8 +70,8 @@ same key work again. This is not in the official docs.
 
 `access_status` returns `AuthStatus::Pending` until the client confirms, and
 `AuthStatus::Granted` after. The bank sends no notice when a client declines or revokes the
-access: the next call fails with HTTP 401, and `AccessDenied::of(&error)` says which case it
-is:
+access: the next call fails with HTTP 401 (404 for `NotFound`), and
+`AccessDenied::of(&error)` says which case it is:
 
 | `AccessDenied` | What happened |
 |---|---|
@@ -84,10 +85,15 @@ is:
 
 <Example example="monobank/corporate_access#read" />
 
-`client_info` returns the name and the accounts the client shared. `statement_stream` takes
-any period: it splits it into calls of at most 31 days and 500 rows, so you never write
-that loop. The amounts are in minor units (kopecks) with the currency's code; `Money::new`
-puts them together.
+`client_info` returns the accounts the client shared (and their name, which a log should
+not hold). `statement_stream` takes any period: it splits it into calls of at most 31 days
+and 500 rows, so you never write that loop.
+
+A row's `amount` is in the **account's** currency, while its `currency_code` is the
+**operation's**: a payment of 10 USD from a hryvnia card has `amount` in kopecks and
+`currency_code` USD. So `row.amount_in(account.currency_code)` gives the amount as it left
+the account, and `row.operation_amount()` the amount in the operation's currency. Never
+pair `amount` with `currency_code`.
 
 ## Before production
 
