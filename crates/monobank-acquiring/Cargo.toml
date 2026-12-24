@@ -49,5 +49,9 @@ proptest = { workspace = true }
 # A real server for the router's tests.
 axum = { workspace = true, features = ["tokio", "http1"] }
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [lints]
 workspace = true

@@ -71,6 +71,9 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
+// docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 extern crate alloc;
 
 mod auth;

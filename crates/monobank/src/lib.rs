@@ -96,6 +96,9 @@
 //!
 //! Unofficial: this SDK is not made or endorsed by monobank.
 
+// docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 /// Money, currencies and MCC codes, shared by every API.
 pub use monobank_types as types;
 
