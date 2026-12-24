@@ -12,6 +12,7 @@ use monobank_core::{ApiRequest, Result, id_type};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{Client, require_id};
+use crate::common::instant;
 
 mod sign;
 
@@ -86,10 +87,21 @@ pub struct MonopayKey {
     /// Your name for it (`keyName`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_name: Option<String>,
-    /// When it stops working (`expiresAt`), as the text the bank sends (the portal's
-    /// example is `2026-02-02T15:04:05+03:00`).
+    /// When it stops working (`expiresAt`), as the text the bank sends (the spec
+    /// `v2412` calls it `date-time`; its example is `2026-02-02T15:04:05+03:00`). Read
+    /// it with [`expires_at_timestamp`](Self::expires_at_timestamp).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
+}
+
+impl MonopayKey {
+    /// [`expires_at`](Self::expires_at) as an instant, if it is an RFC 3339 date-time
+    /// with an offset (the offset is applied: `15:04:05+03:00` is `12:04:05Z`); `None`
+    /// for anything else (a plain date included).
+    #[must_use]
+    pub fn expires_at_timestamp(&self) -> Option<Timestamp> {
+        instant(self.expires_at.as_deref())
+    }
 }
 
 #[derive(Deserialize)]

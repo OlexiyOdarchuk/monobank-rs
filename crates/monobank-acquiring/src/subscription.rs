@@ -10,7 +10,7 @@ use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{Client, require_id, require_positive};
-use crate::common::{CardToken, WalletId};
+use crate::common::{CardToken, WalletId, instant};
 use crate::invoice::WalletStatus;
 use crate::redact::origin_opt;
 
@@ -262,9 +262,11 @@ pub struct SubscriptionWalletData {
 
 /// A subscription, from [`Client::subscription_status`].
 ///
-/// The dates stay text: the docs call them RFC 3339 date-times, and go-monobank-sdk's
-/// samples have plain dates (`2026-01-01`), so the SDK does not guess a format that
-/// would fail on the other. The bank gives no "paid until" date: read
+/// The dates stay text, as the bank sends them: the spec `v2412` calls them
+/// `date-time` with RFC 3339 examples (`2024-06-01T14:15:22Z`), go-monobank-sdk's
+/// samples have plain dates (`2026-01-01`), and nobody has seen the bank's real values.
+/// The `*_timestamp()` helpers ([`start_date_timestamp`](Self::start_date_timestamp)
+/// and the others) read RFC 3339 and give `None` for anything else. The bank gives no "paid until" date: read
 /// [`next_charge_date`](Self::next_charge_date) right after a paid charge.
 ///
 /// `Debug` hides the card token; `Serialize` writes it in clear, on purpose, so you can
@@ -307,6 +309,27 @@ pub struct Subscription {
 }
 
 impl Subscription {
+    /// [`start_date`](Self::start_date) as an instant, if it is an RFC 3339 date-time with an
+    /// offset; `None` for anything else (a plain date included).
+    #[must_use]
+    pub fn start_date_timestamp(&self) -> Option<Timestamp> {
+        instant(self.start_date.as_deref())
+    }
+
+    /// [`end_date`](Self::end_date) as an instant, if it is an RFC 3339 date-time with an
+    /// offset; `None` for anything else (a plain date included).
+    #[must_use]
+    pub fn end_date_timestamp(&self) -> Option<Timestamp> {
+        instant(self.end_date.as_deref())
+    }
+
+    /// [`next_charge_date`](Self::next_charge_date) as an instant, if it is an RFC 3339 date-time with an
+    /// offset; `None` for anything else (a plain date included).
+    #[must_use]
+    pub fn next_charge_date_timestamp(&self) -> Option<Timestamp> {
+        instant(self.next_charge_date.as_deref())
+    }
+
     /// The amount of a charge as [`Money`].
     #[must_use]
     pub fn amount(&self) -> Money {
@@ -432,12 +455,21 @@ pub struct SubscriptionPayment {
     pub ccy: Currency,
     /// Where it is (`status`).
     pub status: SubscriptionPaymentStatus,
-    /// When it was charged (`chargedAt`), as text (see [`Subscription`]).
+    /// When it was charged (`chargedAt`), as text (see [`Subscription`]); read it with
+    /// [`charged_at_timestamp`](Self::charged_at_timestamp).
     #[serde(default)]
     pub charged_at: String,
 }
 
 impl SubscriptionPayment {
+    /// [`charged_at`](Self::charged_at) as an instant, if it is an RFC 3339 date-time
+    /// with an offset; `None` for anything else (a plain date or an empty value
+    /// included).
+    #[must_use]
+    pub fn charged_at_timestamp(&self) -> Option<Timestamp> {
+        instant(Some(&self.charged_at))
+    }
+
     /// The amount as [`Money`].
     #[must_use]
     pub fn amount(&self) -> Money {
@@ -504,7 +536,8 @@ impl SubscriptionListQuery {
 }
 
 /// A subscription in a list (`list[]`). The list has no currency per row: read
-/// [`Client::subscription_status`] for it.
+/// [`Client::subscription_status`] for it. The dates stay text (see [`Subscription`]);
+/// the `*_timestamp()` helpers read them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -529,6 +562,36 @@ pub struct SubscriptionListItem {
     pub end_date: Option<String>,
     /// Whether it still charges (`status`).
     pub status: SubscriptionStatus,
+}
+
+impl SubscriptionListItem {
+    /// [`start_date`](Self::start_date) as an instant, if it is an RFC 3339 date-time with an
+    /// offset; `None` for anything else (a plain date included).
+    #[must_use]
+    pub fn start_date_timestamp(&self) -> Option<Timestamp> {
+        instant(self.start_date.as_deref())
+    }
+
+    /// [`created`](Self::created) as an instant, if it is an RFC 3339 date-time with an
+    /// offset; `None` for anything else (a plain date included).
+    #[must_use]
+    pub fn created_timestamp(&self) -> Option<Timestamp> {
+        instant(self.created.as_deref())
+    }
+
+    /// [`next_charge_date`](Self::next_charge_date) as an instant, if it is an RFC 3339 date-time with an
+    /// offset; `None` for anything else (a plain date included).
+    #[must_use]
+    pub fn next_charge_date_timestamp(&self) -> Option<Timestamp> {
+        instant(self.next_charge_date.as_deref())
+    }
+
+    /// [`end_date`](Self::end_date) as an instant, if it is an RFC 3339 date-time with an
+    /// offset; `None` for anything else (a plain date included).
+    #[must_use]
+    pub fn end_date_timestamp(&self) -> Option<Timestamp> {
+        instant(self.end_date.as_deref())
+    }
 }
 
 /// A page of subscriptions, from [`Client::subscriptions`].

@@ -2,10 +2,12 @@
 //! [`Client::cancel_invoice`] cannot refund it; these calls find it by its RRN.
 
 use http::header::{ACCEPT_LANGUAGE, HeaderValue};
+use jiff::Timestamp;
 use monobank_core::{ApiRequest, Result, id_type};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{Client, require_id, require_positive};
+use crate::common::instant;
 
 const CANCEL: &str = "/api/merchant/pos-transaction-cancel";
 const CANCEL_STATUS: &str = "/api/merchant/pos-transaction-cancel/status";
@@ -101,8 +103,10 @@ monobank_core::string_enum! {
 }
 
 /// A POS refund, from [`Client::pos_cancel_status`]. Every field is optional in the
-/// docs; the times are kept as the text the bank sends (the portal's examples are like
-/// `2026-10-01T10:30:00Z`).
+/// docs. The times are kept as the text the bank sends: the spec `v2412` calls them
+/// `date-time` and its examples are RFC 3339 (`2026-10-01T10:30:00Z`), but nobody has
+/// seen the bank's real values. [`create_time_timestamp`](Self::create_time_timestamp)
+/// and [`modify_time_timestamp`](Self::modify_time_timestamp) read them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -128,6 +132,22 @@ pub struct PosRefund {
     /// Where it is (`status`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<PosRefundStatus>,
+}
+
+impl PosRefund {
+    /// [`create_time`](Self::create_time) as an instant, if it is an RFC 3339
+    /// date-time with an offset; `None` for anything else (a plain date included).
+    #[must_use]
+    pub fn create_time_timestamp(&self) -> Option<Timestamp> {
+        instant(self.create_time.as_deref())
+    }
+
+    /// [`modify_time`](Self::modify_time) as an instant, if it is an RFC 3339
+    /// date-time with an offset; `None` for anything else (a plain date included).
+    #[must_use]
+    pub fn modify_time_timestamp(&self) -> Option<Timestamp> {
+        instant(self.modify_time.as_deref())
+    }
 }
 
 impl Client {

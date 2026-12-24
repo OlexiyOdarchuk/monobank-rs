@@ -4,6 +4,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use jiff::Timestamp;
 use monobank_core::{Secret, id_type};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -375,6 +376,14 @@ impl SaveCardData {
             wallet_id: None,
         }
     }
+}
+
+/// Reads a date field the SDK keeps as text: an RFC 3339 date-time with an offset
+/// (`2024-06-01T14:15:22Z`, `2026-02-02T15:04:05+03:00`) gives its instant; a plain
+/// date, a time without an offset, an empty or a missing value give `None`, as there
+/// is no instant in them without guessing a time zone.
+pub(crate) fn instant(text: Option<&str>) -> Option<Timestamp> {
+    text?.parse().ok()
 }
 
 /// Writes a secret into a request body, the one place it leaves its wrapper.
