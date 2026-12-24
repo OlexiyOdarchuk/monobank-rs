@@ -50,7 +50,9 @@ monobank-openbanking = { workspace = true, optional = true }
 [dev-dependencies]
 monobank-testkit.workspace = true
 http.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util"] }
+# `signal`: the `web_axum` example stops on Ctrl+C (signal-hook-registry is in the tree
+# through actix-web).
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util", "signal"] }
 futures-util = { workspace = true }
 # The jar payment example: a random order code, and the webhook server (with `axum`).
 getrandom = { workspace = true }
@@ -63,6 +65,10 @@ axum = { workspace = true, features = ["tokio", "http1"] }
 jiff = { workspace = true, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 # The actix-web example serves the webhooks with it (with `actix-web`).
 actix-web = { workspace = true }
+# The HTTP client of the `relay_pull` example, which pulls events from a relay. Already
+# in the tree through monobank-core; its TLS comes from the SDK's `rustls` or
+# `native-tls` feature.
+reqwest = { workspace = true }
 
 # The examples are the code of the guides on the documentation site (site/): the site
 # reads its `// region:` blocks, and CI compiles them. A build without the feature an
@@ -110,6 +116,12 @@ name = "webhook_relay"
 required-features = ["personal"]
 
 [[example]]
+name = "relay_pull"
+required-features = ["personal"]
+# Its cursor rules have tests: `cargo test` runs them.
+test = true
+
+[[example]]
 name = "acquiring_axum"
 required-features = ["acquiring", "axum"]
 # Its checks of the webhook and the settings have tests: `cargo test` runs them.
@@ -131,6 +143,14 @@ required-features = ["business", "axum"]
 [[example]]
 name = "webhooks_actix"
 required-features = ["personal", "acquiring", "installment", "business", "actix-web"]
+
+[[example]]
+name = "web_axum"
+required-features = ["personal", "axum"]
+
+[[example]]
+name = "web_actix"
+required-features = ["personal", "actix-web"]
 
 [[example]]
 name = "offline"

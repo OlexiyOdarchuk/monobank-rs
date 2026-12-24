@@ -77,8 +77,8 @@ async fn on_post(receiver: Receiver, headers: HeaderMap, body: Vec<u8>) -> u16 {
 
 // region: api
 /// A relay that issues keys to other programs: each key has a scope, the most its
-/// program may ever receive, and no access to the bank token. The relay does not take
-/// registrations over HTTP yet, so its targets are still set in code.
+/// program may ever receive, and no access to the bank token. With its key, a program
+/// registers its own webhook or targets over HTTP, or pulls its events.
 async fn relay_with_api(admin_secret: String) -> Result<(), Box<dyn std::error::Error>> {
     let receiver = Receiver::builder()
         .relay_any_account()
