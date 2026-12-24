@@ -117,8 +117,9 @@
 //!
 //! The certificate's key is held as a [`Secret`] and then by the TLS library; `Debug`
 //! of the client and its builder shows the certificate's SHA-256 fingerprint, never
-//! the key. IBANs, the customer's address, names, the payee's tax or passport number
-//! and payment purposes are masked in `Debug`. Logs never carry a body.
+//! the key. IBANs, the customer's address, names, the payee's tax or passport number,
+//! payment purposes and a certificate applicant's contacts and ЄДРПОУ code are masked
+//! in `Debug`, and a URL shows as its origin. Logs never carry a body.
 //!
 //! # Features
 //!
@@ -167,5 +168,7 @@ pub use monobank_types::{Currency, Mcc, Money};
 pub use jiff::Timestamp;
 pub use jiff::civil::Date;
 
+#[cfg(test)]
+mod redact_tests;
 #[cfg(test)]
 mod report_names_tests;

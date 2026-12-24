@@ -8,7 +8,7 @@ use monobank_core::{InvalidRequest, Result};
 use serde::Serialize;
 
 use crate::common::{Decimal, Email, SplitReceiverId};
-use crate::redact::{KeysOnly, redact_opt};
+use crate::redact::{KeysOnly, Redacted, redact_opt};
 
 /// The order behind a payment (`merchantPaymInfo`): your reference, the purpose, the
 /// basket. Required when the merchant has a software cash register (ПРРО: Checkbox or
@@ -173,7 +173,8 @@ impl MerchantPaymInfo {
 /// does not compute `total` or check it against the invoice: give it with
 /// [`total`](Self::total) if you know it.
 ///
-/// `Debug` hides the free text of `header` and `footer`.
+/// `Debug` hides the name (a name of goods can be a buyer's: an engraving, a ticket) and
+/// the free text of `header` and `footer`, and shows only whether there is an icon.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -226,11 +227,11 @@ pub struct BasketItem {
 impl fmt::Debug for BasketItem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BasketItem")
-            .field("name", &self.name)
+            .field("name", &Redacted)
             .field("qty", &self.qty)
             .field("sum", &self.sum)
             .field("total", &self.total)
-            .field("icon", &self.icon)
+            .field("icon", &redact_opt(self.icon.as_ref()))
             .field("unit", &self.unit)
             .field("code", &self.code)
             .field("barcode", &self.barcode)
@@ -426,7 +427,7 @@ impl Discount {
 /// (`items[]` of [`CancelRequest`](crate::invoice::CancelRequest) and
 /// [`FinalizeRequest`](crate::invoice::FinalizeRequest)).
 ///
-/// `Debug` hides the free text of `header` and `footer`.
+/// `Debug` hides the name and the free text of `header` and `footer`.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -467,7 +468,7 @@ pub struct FiscalItem {
 impl fmt::Debug for FiscalItem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FiscalItem")
-            .field("name", &self.name)
+            .field("name", &Redacted)
             .field("qty", &self.qty)
             .field("sum", &self.sum)
             .field("code", &self.code)

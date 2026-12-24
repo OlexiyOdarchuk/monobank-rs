@@ -71,12 +71,13 @@
 //!
 //! # Private data
 //!
-//! IBANs, tax numbers, documents, people's names, card numbers, salaries and payment
-//! purposes are personal data: `Debug` hides them (an IBAN shows its country and last
-//! four characters). The token and the webhook secrets are [`Secret`]s. An error's
-//! `Display` and `Debug` never show a body, a query string or a value from the URL's
-//! path, so logging an error is safe: an IBAN in `/ext/v1/accounts/{iban}` or a tax
-//! number in a search stays out. [`ApiError::path`] does return the path with its
+//! IBANs, tax numbers, documents, people's names, card numbers, salaries, payment
+//! purposes and registry names are personal data: `Debug` hides them (an IBAN shows
+//! its country and last four characters, a card number its last four digits). The
+//! token and the webhook secrets are [`Secret`]s. An error's `Display` and `Debug`
+//! never show a body, a query string or a value from the URL's path, so logging an
+//! error is safe: an IBAN in `/ext/v1/accounts/{iban}` or a tax number in a search
+//! stays out. [`ApiError::path`] does return the path with its
 //! values, for debugging: do not log it.
 //!
 //! # Errors
@@ -129,5 +130,7 @@ pub use monobank_types::{Currency, Money};
 pub use jiff::Timestamp;
 pub use jiff::civil::Date;
 
+#[cfg(test)]
+mod redact_tests;
 #[cfg(test)]
 mod report_names_tests;

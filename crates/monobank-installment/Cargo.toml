@@ -37,6 +37,8 @@ base64 = { workspace = true }
 hmac = { workspace = true }
 sha2 = { workspace = true }
 tracing = { workspace = true }
+# The origin of a callback URL in `Debug`.
+url = { workspace = true }
 # Only for the router's spawned tasks (feature `axum`).
 tokio = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
