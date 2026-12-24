@@ -158,7 +158,7 @@
 //! With [`relay_api`](super::ReceiverBuilder::relay_api), the relay also answers the
 //! `/relay/v1` endpoints of protocol `relay/1` and the bank-compatible
 //! `/personal/webhook` and `/personal/client-info` ([`Relay::serve`], or with the `axum`
-//! feature [`Receiver::relay_api_router`](super::Receiver::relay_api_router)), issues
+//! feature [`Receiver::relay_api_router`]), issues
 //! keys in code ([`Relay::issue_key`]) and takes over the account's webhook
 //! ([`Relay::adopt_existing`]). Bodies are JSON; times are unix
 //! seconds, `null` when unset. Every answer carries `X-Mono-Relay: 1`
@@ -298,6 +298,21 @@
 //! instead of with the bank ([`Receiver::register`](super::Receiver::register)): the
 //! same `POST /personal/webhook`, with its relay key in `X-Token`. The relay checks the
 //! URL with a GET before it saves it.
+//!
+// Without `axum` the method is not in this build: the link goes to the docs built with
+// every feature, so the text reads the same.
+#![cfg_attr(
+    feature = "axum",
+    doc = "[`Receiver::relay_api_router`]: super::Receiver::relay_api_router"
+)]
+#![cfg_attr(
+    not(feature = "axum"),
+    doc = concat!(
+        "[`Receiver::relay_api_router`]: https://docs.rs/monobank-personal/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_personal/webhook/struct.Receiver.html#method.relay_api_router"
+    )
+)]
 
 mod accounts;
 mod address;

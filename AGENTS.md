@@ -172,6 +172,14 @@ python3 scripts/facade-features.py                    # doc tests and docs under
 python3 scripts/facade-features.py monobank-laravel   # the same for crates/monobank-laravel/
 ```
 
+If you changed the docs of another crate, build them also with no features and with the
+defaults, as CI does: a link to an item that exists only with a feature breaks there.
+
+```sh
+RUSTDOCFLAGS="-D warnings" cargo doc -p <crate> --no-default-features --no-deps --locked
+RUSTDOCFLAGS="-D warnings" cargo doc -p <crate> --no-deps --locked
+```
+
 If you changed any text (docs, comments, names, the site), also spell-check it, as CI does
 (`cargo install typos-cli --locked`, or a binary from
 <https://github.com/crate-ci/typos/releases>):

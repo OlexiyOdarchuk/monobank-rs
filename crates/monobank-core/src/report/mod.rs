@@ -3,6 +3,8 @@
 //! behaviour" (`.github/ISSUE_TEMPLATE/undocumented.yml`) with its fields filled in.
 //! Nothing is sent: the issue is created only if someone submits that form.
 //!
+//! Only the async client (`tokio` feature) makes reports; the blocking client does not.
+//!
 //! The SDK's crates make the description (`Undocumented`, internal); it must never hold
 //! a value from a request or an answer (ids, amounts, names, IBANs), because the issue
 //! is public. Apps get the [`Report`], such as from the personal webhook's
