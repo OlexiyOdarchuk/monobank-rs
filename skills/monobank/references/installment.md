@@ -63,6 +63,43 @@ println!("The order is still not waiting for the store; try again later.");
 
 ## Reject, return
 
+Both sandbox steps below start from an order that waits for the store:
+
+<!-- example: monobank/installment_lifecycle#waiting -->
+```rust
+/// Creates a sandbox order and waits until it asks for the store's confirmation.
+async fn waiting_order(
+    client: &Client,
+    phone: &Phone,
+    price: Money,
+    suffix: &str,
+) -> Result<OrderId, Box<dyn std::error::Error>> {
+    let now = jiff::Timestamp::now();
+    let today = now
+        .to_zoned_datetime(jiff::tz::TimeZone::get("Europe/Kyiv")?)
+        .date();
+    let store_order = StoreOrderId::new(format!("example-{}-{suffix}", now.as_second()));
+    let created = client
+        .create_order(&CreateOrderRequest::new(
+            store_order.clone(),
+            phone.clone(),
+            price,
+            OrderInvoice::new(store_order.as_str(), today, SalesChannel::Internet),
+            [3, 6, 10],
+            [Product::new("Телевізор", 1, price)],
+        ))
+        .await?;
+    for _ in 0..10 {
+        let state = client.order_state(&created.order_id).await?;
+        if state.is_waiting_for_store_confirm() {
+            return Ok(created.order_id);
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    Err("the order is still not waiting for the store".into())
+}
+```
+
 <!-- example: monobank/installment_lifecycle#reject -->
 ```rust
 // An order you cannot fill, while it waits for your confirmation.
@@ -142,24 +179,32 @@ println!("order {}: ask the buyer to scan the code", cart.id);
 
 <!-- example: monobank/installment_qr_cart#poll -->
 ```rust
-/// Polls until the order's state is final or the cart's 15 minutes are over. `true`: the
-/// sale is made.
+/// Polls until the order's state is final, or the buyer's time is over. `true`: the sale
+/// is made.
 async fn wait_for_buyer(client: &Client, order: &OrderId) -> Result<bool, Error> {
-    for _ in 0..190 {
+    let started = Instant::now();
+    // When the order was first seen: it exists only once the code is scanned.
+    let mut scanned = None::<Instant>;
+    loop {
         match client.order_state(order).await {
-            Ok(state) => match next_step(&state) {
-                Next::HandOver => return Ok(true),
-                Next::Stop => return Ok(false),
-                Next::Wait => {}
-            },
+            Ok(state) => {
+                scanned.get_or_insert_with(Instant::now);
+                match next_step(&state) {
+                    Next::HandOver => return Ok(true),
+                    Next::Stop => return Ok(false),
+                    Next::Wait => {}
+                }
+            }
             // Expected until the buyer scans the code.
             Err(Error::Api(error)) if not_scanned(error.status().as_u16(), error.description()) => {
             }
             Err(error) => return Err(error),
         }
+        if !keep_waiting(started.elapsed(), scanned.map(|at| at.elapsed())) {
+            return Ok(false);
+        }
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
-    Ok(false)
 }
 ```
 

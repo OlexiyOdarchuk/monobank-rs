@@ -60,7 +60,10 @@ stage on 2026-12-24 it was a 400, "Order [...] not found".
 <Example example="monobank/installment_qr_cart#not_scanned" />
 
 A `FAIL/CONFIRM_TIME_EXPIRED` callback comes if nobody scanned in time. Scanned but not
-accepted: no callback at all, so poll.
+accepted: no callback at all, so poll `order_state` until a final state: after the scan the
+buyer has 15 minutes.
+
+<Example example="monobank/installment_qr_cart#keep_waiting" />
 
 ## 4. Cancel
 

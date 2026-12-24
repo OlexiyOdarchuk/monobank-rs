@@ -66,7 +66,7 @@ cargo run -p monobank --features installment --example installment_lifecycle -- 
 <Example example="monobank/installment_lifecycle#return" />
 
 - Сума щонайменше 1 грн і не більша за залишок боргу; часткових повернень може бути кілька.
-- `RefundMethod::ToCard` — банк повертає на картку, `RefundMethod::Cash` — магазин віддає готівкою.
+- `RefundMethod::ToCard`: банк повертає на картку. `RefundMethod::Cash`: магазин віддає готівкою.
 - Виклик **не повторюється**: повтор міг би повернути гроші двічі. Після помилки без відповіді
   спершу прочитайте `reverse_list` з `order_data`.
 
@@ -83,7 +83,7 @@ cargo run -p monobank --features installment --example installment_lifecycle -- 
 
 Приймач перевіряє підпис `signature` і запускає обробник один раз на стан. Типово це пам'ять
 процесу на 10 000 станів: кільком екземплярам потрібне спільне сховище (`deduper`). Підпис
-охоплює лише тіло, тож колбек — привід запитати `order_state`, а не доказ. Режим потребує фічі
+охоплює лише тіло, тож колбек є приводом запитати `order_state`, а не доказом. Режим потребує фічі
 `axum`: `--features installment,axum`, аргумент `callback`, порт 8080.
 
 ## Що може піти не так
@@ -91,7 +91,7 @@ cargo run -p monobank --features installment --example installment_lifecycle -- 
 | Що видно | Причина |
 |---|---|
 | `Error::InvalidRequest` | Порожній ідентифікатор або сума менша за 1 грн; нічого не надіслано |
-| `Error::Api` 400 | Невірне поле чи сума повернення більша за борг; `check_paid` не для `SUCCESS` |
+| `Error::Api` 400 | Невірне поле чи сума повернення більша за борг; `check_paid` для замовлення не в стані `SUCCESS` |
 | `Error::Api` 401 | Невірний підпис або ідентифікатор магазину |
 | `Error::Api` 404 | Такого замовлення немає |
 

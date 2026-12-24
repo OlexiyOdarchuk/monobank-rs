@@ -15,7 +15,7 @@
 //! `MONO_ALLOW_INSTALLMENT=yes-change-real-orders`.
 
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use monobank::installment::order::Product;
 use monobank::installment::qr::QrCartRequest;
@@ -78,6 +78,8 @@ enum Next {
 fn next_step(state: &OrderStateInfo) -> Next {
     match (&state.state, &state.order_sub_state) {
         (OrderState::Success, Some(OrderSubState::Active)) => Next::HandOver,
+        // Any other `SUCCESS` (`DONE`, `RETURNED`, a sub-state added later) is not a new
+        // sale to hand over.
         (OrderState::Success | OrderState::Fail, _) => Next::Stop,
         _ => Next::Wait,
     }
@@ -127,8 +129,11 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     // region: cancel
     // Frees the code for the next cart. If the buyer has scanned it already, the
     // purchase goes on: such a sale you did not hand over needs a return.
-    client.cancel_qr_cart(&qr).await?;
-    println!("the cart is cancelled");
+    // A failed cancel is only reported, so it does not hide why the wait ended.
+    match client.cancel_qr_cart(&qr).await {
+        Ok(()) => println!("the cart is cancelled"),
+        Err(error) => eprintln!("the cart is not cancelled: {error}"),
+    }
     // endregion
     sold?;
     Ok(ExitCode::FAILURE)
@@ -146,25 +151,43 @@ fn not_scanned(status: u16, description: Option<&str>) -> bool {
 }
 // endregion
 
+// region: keep_waiting
+/// Whether to poll on. A cart lives 15 minutes; a buyer who has scanned it gets 15
+/// minutes from then to accept, and no callback if they do not (the bank's docs). One
+/// minute more for each, so the bank's own end is seen.
+fn keep_waiting(since_start: Duration, since_scan: Option<Duration>) -> bool {
+    const LIMIT: Duration = Duration::from_secs(16 * 60);
+    since_scan.unwrap_or(since_start) < LIMIT
+}
+// endregion
+
 // region: poll
-/// Polls until the order's state is final or the cart's 15 minutes are over. `true`: the
-/// sale is made.
+/// Polls until the order's state is final, or the buyer's time is over. `true`: the sale
+/// is made.
 async fn wait_for_buyer(client: &Client, order: &OrderId) -> Result<bool, Error> {
-    for _ in 0..190 {
+    let started = Instant::now();
+    // When the order was first seen: it exists only once the code is scanned.
+    let mut scanned = None::<Instant>;
+    loop {
         match client.order_state(order).await {
-            Ok(state) => match next_step(&state) {
-                Next::HandOver => return Ok(true),
-                Next::Stop => return Ok(false),
-                Next::Wait => {}
-            },
+            Ok(state) => {
+                scanned.get_or_insert_with(Instant::now);
+                match next_step(&state) {
+                    Next::HandOver => return Ok(true),
+                    Next::Stop => return Ok(false),
+                    Next::Wait => {}
+                }
+            }
             // Expected until the buyer scans the code.
             Err(Error::Api(error)) if not_scanned(error.status().as_u16(), error.description()) => {
             }
             Err(error) => return Err(error),
         }
+        if !keep_waiting(started.elapsed(), scanned.map(|at| at.elapsed())) {
+            return Ok(false);
+        }
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
-    Ok(false)
 }
 // endregion
 
@@ -188,8 +211,6 @@ mod tests {
         .unwrap()
     }
 
-    /// The cart confirms itself: goods are handed over on `SUCCESS/ACTIVE` only. `DONE`
-    /// and `RETURNED` are later lives of a sale already made.
     #[test]
     fn a_real_store_needs_the_exact_consent_before_the_secret_is_read() {
         for consent in [None, Some("yes"), Some("yes-change-real-orders ")] {
@@ -204,6 +225,21 @@ mod tests {
             );
         }
         assert_eq!(real_store(|_| None), Ok(None));
+        let agreed = |secret: bool| {
+            real_store(move |name| match name {
+                CONSENT_VAR => Some(CONSENT.to_owned()),
+                "MONO_INSTALLMENT_SECRET" if !secret => None,
+                other => Some(other.to_owned()),
+            })
+        };
+        assert_eq!(
+            agreed(true),
+            Ok(Some((
+                "MONO_INSTALLMENT_STORE_ID".to_owned(),
+                "MONO_INSTALLMENT_SECRET".to_owned()
+            )))
+        );
+        assert!(agreed(false).is_err());
     }
 
     #[test]
@@ -223,6 +259,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_scan_gives_the_buyer_15_minutes_more() {
+        let minutes = |m: u64| Duration::from_secs(m * 60);
+        // Not scanned: the cart's own life.
+        assert!(keep_waiting(minutes(0), None));
+        assert!(keep_waiting(minutes(15), None));
+        assert!(!keep_waiting(minutes(16), None));
+        // Scanned at minute 10: counted from the scan, not from the cart.
+        assert!(keep_waiting(minutes(20), Some(minutes(10))));
+        assert!(keep_waiting(minutes(25), Some(minutes(15))));
+        assert!(!keep_waiting(minutes(26), Some(minutes(16))));
+    }
+
+    /// The cart confirms itself: goods are handed over on `SUCCESS/ACTIVE` only. `DONE`
+    /// and `RETURNED` are later lives of a sale already made.
     #[test]
     fn goods_are_handed_over_on_success_active_only() {
         assert_eq!(next_step(&state("SUCCESS", "ACTIVE")), Next::HandOver);

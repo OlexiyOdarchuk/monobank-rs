@@ -167,6 +167,7 @@ async fn sandbox() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+// region: waiting
 /// Creates a sandbox order and waits until it asks for the store's confirmation.
 async fn waiting_order(
     client: &Client,
@@ -198,6 +199,7 @@ async fn waiting_order(
     }
     Err("the order is still not waiting for the store".into())
 }
+// endregion
 
 // region: callback
 /// Serves `result_callback`. The receiver checks the signature and runs the handler once

@@ -29,6 +29,12 @@ MONO_INSTALLMENT_STORE_ID=... MONO_INSTALLMENT_SECRET=... MONO_INSTALLMENT_ORDER
   cargo run -p monobank --example installment_order --features installment
 ```
 
+:::caution[Пісочниця зараз відхиляє створення]
+2026-12-24 пісочниця відповідала на `create_order` помилкою 400 «Не вказано обов'язковий
+параметр type», тож програма зупиняється на створенні замовлення:
+[issue #341](https://github.com/OlexiyOdarchuk/monobank-rs/issues/341).
+:::
+
 ## Три середовища
 
 | `Environment` | Для чого |

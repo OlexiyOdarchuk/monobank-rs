@@ -40,7 +40,7 @@ cargo run -p monobank --features installment --example installment_qr_cart -- \
 <Example example="monobank/installment_qr_cart#uuid" />
 
 - За одним кодом один кошик. Кошик живе 15 хвилин.
-- `id` кошика — це `OrderId` замовлення. Виклик не повторюється: після `Error::Transport`
+- `id` кошика є `OrderId` замовлення. Виклик не повторюється: після `Error::Transport`
   опитуйте стан або скасуйте кошик.
 
 ## 3. Чекайте покупця
@@ -60,7 +60,10 @@ cargo run -p monobank --features installment --example installment_qr_cart -- \
 <Example example="monobank/installment_qr_cart#not_scanned" />
 
 Колбек `FAIL/CONFIRM_TIME_EXPIRED` приходить, якщо код не відсканували вчасно. Якщо відсканували,
-але не прийняли, колбека немає зовсім, тож опитуйте.
+але не прийняли, колбека немає зовсім, тож опитуйте `order_state` до фінального стану: після
+сканування покупець має 15 хвилин.
+
+<Example example="monobank/installment_qr_cart#keep_waiting" />
 
 ## 4. Скасуйте
 

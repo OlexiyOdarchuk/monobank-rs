@@ -13,7 +13,7 @@ import Example from '~/components/Example.astro';
 
 Програма лежить у репозиторії як
 [`examples/installment_guarantee.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/installment_guarantee.rs). Без змінних вона читає з
-пісочниці, з `MONO_INSTALLMENT_STORE_ID` і `MONO_INSTALLMENT_SECRET` — з вашого магазину:
+пісочниці, з `MONO_INSTALLMENT_STORE_ID` і `MONO_INSTALLMENT_SECRET` читає з вашого магазину:
 
 ```sh
 cargo run -p monobank --features installment --example installment_guarantee -- letter <id>
@@ -31,8 +31,8 @@ SDK приймає відповідь лише як PDF, до 50 МіБ, тож 
 
 <Example example="monobank/installment_guarantee#data" />
 
-`signed_string` складає рядок, який підписано; підпис — `expansion.sign` (ДСТУ 4145). Саму
-перевірку SDK не робить. `Debug` ховає дані покупця, але код, що читає поля, — ні.
+`signed_string` складає рядок, який підписано; підпис лежить в `expansion.sign` (ДСТУ 4145). Саму
+перевірку SDK не робить. `Debug` ховає дані покупця, але не захищає їх від коду, що читає поля.
 
 ## Денний звіт
 
@@ -40,7 +40,7 @@ SDK приймає відповідь лише як PDF, до 50 МіБ, тож 
 
 <Example example="monobank/installment_guarantee#totals" />
 
-Суми — `Money`, тож копійки не губляться. Рядок без суми нічого не додає. Відповідь читається до
+Суми мають тип `Money`, тож копійки не губляться. Рядок без суми нічого не додає. Відповідь читається до
 8 МіБ (близько 25 000 операцій).
 
 ## Що може піти не так
