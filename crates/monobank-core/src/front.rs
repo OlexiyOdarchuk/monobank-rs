@@ -20,9 +20,12 @@ pub const USER_AGENT: &str = concat!("monobank-rs/", env!("CARGO_PKG_VERSION"));
 /// The `User-Agent` of a client: [`USER_AGENT`], with the application's own part
 /// before it when one is set (`myshop/2.1 monobank-rs/<version>`, #361).
 ///
-/// The part is checked as any header value is (no line break, no control character)
-/// and must not be empty once the spaces around it are dropped. The error names the
-/// header, never the value.
+/// Spaces and tabs around the part are dropped. What is left must not be empty and may
+/// hold only visible ASCII and spaces (0x20 to 0x7E): no tab, line break or other
+/// control character, no C1 control, no U+2028 or U+2029, no other non-ASCII. That is
+/// stricter than a header value has to be, but a product name never needs more, and a
+/// proxy or log line can then not be confused by it. The error names the header, never
+/// the value.
 pub(crate) fn user_agent_value(app: Option<&str>) -> Result<HeaderValue> {
     let Some(app) = app else {
         return Ok(HeaderValue::from_static(USER_AGENT));
@@ -33,12 +36,12 @@ pub(crate) fn user_agent_value(app: Option<&str>) -> Result<HeaderValue> {
             "the application part of the user-agent header is empty",
         ));
     }
-    let mut check = Headers::new();
-    check.insert(
-        "user-agent",
-        HeaderValue::from(format!("{app} {USER_AGENT}")),
-    );
-    check.check()?;
+    if !app.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+        return Err(Error::invalid(
+            "the application part of the user-agent header may hold only visible ASCII \
+             and spaces",
+        ));
+    }
     Ok(HeaderValue::from(format!("{app} {USER_AGENT}")))
 }
 
@@ -385,11 +388,14 @@ macro_rules! __transport_builder_methods {
         /// `myshop/2.1` makes it `myshop/2.1 monobank-rs/<version>` (by default it is
         /// `monobank-rs/<version>` alone). Give a name and a version, as RFC 9110 writes
         /// a product; it is sent to the bank with every request, so it must not hold a
-        /// secret or personal data. Spaces around it are dropped.
+        /// secret or personal data. A comment in parentheses may follow
+        /// (`myshop/2.1 (+https://shop.example)`); keep the parentheses paired, as the
+        /// SDK does not check them. Spaces and tabs around the value are dropped.
         ///
-        /// `build` refuses an empty value, or one with a character a header cannot
-        /// carry (a line break, a control character), with `Error::InvalidRequest`,
-        /// without quoting it. A `User-Agent` a single request sets still wins.
+        /// `build` refuses, with `Error::InvalidRequest` and without quoting it, an
+        /// empty value or one with anything but visible ASCII and spaces (0x20 to
+        /// 0x7E): a tab inside, a line break or other control character, or any
+        /// non-ASCII character. A `User-Agent` a single request sets still wins.
         pub fn user_agent(mut self, app: impl ::std::convert::Into<::std::string::String>) -> Self {
             self.$field = self.$field.user_agent(app);
             self
@@ -560,6 +566,15 @@ mod tests {
             "shop\u{0}secret-value",
             "shop\u{7f}secret-value",
             "shop\u{1b}[31msecret-value",
+            // C1 controls, line and paragraph separators, any other non-ASCII, and a tab
+            // inside: only visible ASCII and spaces pass.
+            "shop\u{85}secret-value",
+            "shop\u{9b}31msecret-value",
+            "shop\u{2028}secret-value",
+            "shop\u{2029}secret-value",
+            "магазин/2.1 secret-value",
+            "shop\u{a0}secret-value",
+            "shop\tsecret-value",
         ];
         for app in cases {
             let error = user_agent(Some(app)).unwrap_err();
