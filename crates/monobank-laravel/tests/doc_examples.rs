@@ -2,6 +2,12 @@
 //! of this crate's `examples/*_by_hand.rs`, which CI compiles. This test keeps the two the
 //! same text, so the docs never show code that does not build (#227).
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "helpers outside #[test] functions: clippy.toml allows them only inside"
+)]
+
 use std::fs;
 use std::path::Path;
 
