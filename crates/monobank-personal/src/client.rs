@@ -352,12 +352,14 @@ endpoints! {
     ///
     /// The call is never repeated automatically. After a timeout, a 5xx or an answer
     /// that cannot be decoded, the payment may exist. Repeating it with the same
-    /// `externalId` is safe, because the bank checks that id for 24 hours; the second
-    /// answer may then be a 400 for the duplicate, so confirm the outcome through
-    /// [`Self::payment_status`].
+    /// `externalId` is safe, because the bank refuses that id again for 24 hours (a 400,
+    /// `duplicate externalId`). The first answer's `paymentId` is then unknown, and the
+    /// spec has no lookup by `externalId`, so [`Self::payment_status`] cannot be asked:
+    /// learn the outcome from the final status, which carries `externalId`, at the
+    /// callback URL (or at the token's webhook), or from the owner's app.
     ///
     /// Without [`callback_url`](PaymentRequest::callback_url) the bank sends the final
-    /// status to the token's webhook, where [`webhook::Receiver`](crate::webhook::Receiver)
+    /// status to the token's webhook, if one is set, where [`webhook::Receiver`](crate::webhook::Receiver)
     /// hands it over as [`WebhookEvent::Unparsed`](crate::webhook::WebhookEvent::Unparsed)
     /// (or answers 401 if it comes unsigned). How the bank signs these callbacks is
     /// unknown until a live check, so give a callback URL of its own.
