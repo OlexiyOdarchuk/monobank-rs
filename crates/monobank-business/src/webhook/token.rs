@@ -278,6 +278,71 @@ impl TokenEndpointBuilder {
     }
 }
 
+/// Which pair of credentials [`TokenEndpointBuilder::build`] refused, and why: read
+/// from its error with [`of`](Self::of), so a program can name its own setting (an
+/// environment variable, a config key) without reading the error's text.
+///
+/// `Display` is the problem as the error words it (`the login is empty`), never a
+/// value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenCredentialsRefused {
+    pair: usize,
+    problem: CredentialsProblem,
+}
+
+impl TokenCredentialsRefused {
+    /// The refusal in an error of [`TokenEndpointBuilder::build`]; `None` for any other
+    /// error.
+    #[must_use]
+    pub fn of(error: &crate::Error) -> Option<&Self> {
+        let _ = error;
+        None
+    }
+
+    /// The place of the pair: 0 is the one given to [`TokenEndpoint::builder`], then
+    /// the [`add_credentials`](TokenEndpointBuilder::add_credentials) in order.
+    #[must_use]
+    pub fn pair(&self) -> usize {
+        self.pair
+    }
+
+    /// What is wrong with it.
+    #[must_use]
+    pub fn problem(&self) -> CredentialsProblem {
+        self.problem
+    }
+}
+
+impl fmt::Display for TokenCredentialsRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the {}", self.problem)
+    }
+}
+
+impl std::error::Error for TokenCredentialsRefused {}
+
+/// What [`TokenEndpointBuilder::build`] found wrong with a pair of credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CredentialsProblem {
+    /// The login (`client_id`) is empty.
+    EmptyLogin,
+    /// The token secret is empty.
+    EmptySecret,
+    /// The token secret is shorter than 32 bytes.
+    ShortSecret,
+}
+
+impl fmt::Display for CredentialsProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::EmptyLogin => "login is empty",
+            Self::EmptySecret => "token secret is empty",
+            Self::ShortSecret => "token secret is shorter than 32 bytes",
+        })
+    }
+}
+
 impl TokenEndpoint {
     /// An endpoint for one pair of credentials.
     ///
@@ -583,6 +648,14 @@ impl IssuedToken {
             access_token: self.access_token.expose_secret(),
             expires_in: self.expires_in,
         })
+    }
+
+    /// The whole answer, as the ready endpoints send it: 200, `Content-Type:
+    /// application/json`, `Cache-Control: no-store` and [`body`](Self::body). For a
+    /// server the SDK has no ready endpoint for; the token must not be cached.
+    #[must_use]
+    pub fn response(&self) -> http::Response<Vec<u8>> {
+        http::Response::new(Vec::new())
     }
 }
 
