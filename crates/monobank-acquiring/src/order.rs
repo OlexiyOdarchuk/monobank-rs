@@ -1,13 +1,14 @@
 //! What an order is made of: the order data of a payment (`merchantPaymInfo`), its
 //! basket, discounts, and the goods of a refund or a hold capture for a fiscal receipt.
 
-use std::collections::BTreeMap;
-use std::fmt;
+use alloc::collections::BTreeMap;
+use core::fmt;
 
 use monobank_core::{InvalidRequest, Result};
 use serde::Serialize;
 
 use crate::common::{Decimal, Email, SplitReceiverId};
+use crate::prelude::*;
 use crate::redact::{KeysOnly, Redacted, redact_opt};
 
 /// The order behind a payment (`merchantPaymInfo`): your reference, the purpose, the

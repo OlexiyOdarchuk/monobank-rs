@@ -164,6 +164,19 @@ impl Live {
     async fn send<T>(&self, call: Call<T>) -> Result<T> {
         self.transport.execute_call(call, &NoAuth).await
     }
+
+    fn guard_kind(&self, kind: &str) -> Result<()> {
+        refuse_closed(kind)
+    }
+}
+
+/// What a client refuses before the arguments: here, the kinds `""` and `closed`.
+fn refuse_closed(kind: &str) -> Result<()> {
+    if kind.is_empty() || kind == "closed" {
+        Err(InvalidRequest::new("refused by the client").into())
+    } else {
+        Ok(())
+    }
 }
 
 /// The blocking front-end of the SDK, as an API crate's blocking client holds it.
@@ -174,6 +187,10 @@ pub struct LiveBlocking {
 impl LiveBlocking {
     fn send<T>(&self, call: Call<T>) -> Result<T> {
         self.transport.execute_call(call, &NoAuth)
+    }
+
+    fn guard_kind(&self, kind: &str) -> Result<()> {
+        refuse_closed(kind)
     }
 }
 
@@ -201,6 +218,14 @@ mod live {
             ApiRequest::post("/api/merchant/invoice/create/{kind}")
                 .param("kind", kind)
                 .idempotency_key(key)
+        }
+
+        /// The same, refused by the clients for some kinds before its own check.
+        #[guard(guard_kind(kind))]
+        #[doc(alias = "/api/merchant/invoice/create/{kind}")]
+        pub fn create_guarded(&self, kind: &str) -> Invoice {
+            require(kind, "the kind is empty")?;
+            ApiRequest::post("/api/merchant/invoice/create/{kind}").param("kind", kind)
         }
 
         /// The same, marked safe to repeat by the endpoint itself.
@@ -361,4 +386,56 @@ async fn the_blocking_form_gives_the_same_result() {
     assert_eq!(made.unwrap(), sent);
     // `?` in the body reaches the blocking caller too, before anything is sent.
     assert!(matches!(refused, Err(Error::InvalidRequest(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guard_comes_before_the_body_in_each_client_form() {
+    let message = |result: Result<Invoice>| match result {
+        Err(Error::InvalidRequest(e)) => e.message().to_owned(),
+        other => panic!("{other:?}"),
+    };
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/merchant/invoice/create/open"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(INVOICE))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let live = live_on(&server);
+    // Both checks fail: the guard's error comes first.
+    assert_eq!(
+        message(live.create_guarded("").await),
+        "refused by the client"
+    );
+    assert_eq!(
+        message(live.create_guarded("closed").await),
+        "refused by the client"
+    );
+    assert_eq!(
+        live.create_guarded("open").await.unwrap().id,
+        "p2_9ZgpZVsl3"
+    );
+    // The pure form has no client, so no guard: the body's own check.
+    let pure = live::calls::create_guarded("").map(|_| ()).unwrap_err();
+    assert!(matches!(pure, Error::InvalidRequest(ref e) if e.message() == "the kind is empty"));
+    assert!(live::calls::create_guarded("closed").is_ok());
+
+    let blocking = LiveBlocking {
+        transport: monobank_core::blocking::Transport::builder("https://api.monobank.ua")
+            .base_url(server.uri())
+            .build()
+            .unwrap(),
+    };
+    let (empty, closed, open) = tokio::task::spawn_blocking(move || {
+        (
+            blocking.create_guarded(""),
+            blocking.create_guarded("closed"),
+            blocking.create_guarded("open"),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(message(empty), "refused by the client");
+    assert_eq!(message(closed), "refused by the client");
+    assert_eq!(open.unwrap().id, "p2_9ZgpZVsl3");
 }

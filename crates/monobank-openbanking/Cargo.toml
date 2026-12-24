@@ -25,10 +25,10 @@ serde = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }
 jiff = { workspace = true, features = ["std", "serde"] }
 http = { workspace = true }
-url = { workspace = true }
+url = { workspace = true, features = ["std"] }
 futures-util = { workspace = true }
 # The certificate's SHA-256 fingerprint for `Debug`, and the test desk's base64 CSR.
-base64 = { workspace = true }
+base64 = { workspace = true, features = ["std", "simd-unsafe"] }
 sha2 = { workspace = true }
 
 [dev-dependencies]

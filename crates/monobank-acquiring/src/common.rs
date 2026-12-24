@@ -1,12 +1,14 @@
 //! Types more than one group of endpoints uses: card and wallet identifiers, personal
 //! data that `Debug` hides, decimal numbers, payment options.
 
-use std::fmt;
-use std::str::FromStr;
+use core::fmt;
+use core::str::FromStr;
 
 use jiff::Timestamp;
-use monobank_core::{Secret, id_type};
+use monobank_core::{ApiRequest, Call, InvalidRequest, Secret, id_type};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::prelude::*;
 
 id_type! {
     /// The id of an invoice (`invoiceId`), handed out by
@@ -248,7 +250,7 @@ impl fmt::Display for ParseDecimalError {
     }
 }
 
-impl std::error::Error for ParseDecimalError {}
+impl core::error::Error for ParseDecimalError {}
 
 impl FromStr for Decimal {
     type Err = ParseDecimalError;
@@ -447,9 +449,56 @@ pub(crate) struct ListBody<T> {
     pub(crate) list: Vec<T>,
 }
 
+/// Refuses an id that is empty or blank before anything is sent: in a query string the
+/// transport would send it as is, and the bank would answer a vague 400.
+pub(crate) fn require_id(value: &str, what: &'static str) -> monobank_core::Result<()> {
+    if value.trim().is_empty() {
+        Err(InvalidRequest::new(what).into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Refuses an amount that is not positive: the bank's endpoints that take one move that
+/// much money, and zero or less is a bug of the caller, not a request.
+pub(crate) fn require_positive(amount: i64, what: &'static str) -> monobank_core::Result<()> {
+    if amount > 0 {
+        Ok(())
+    } else {
+        Err(InvalidRequest::new(what).into())
+    }
+}
+
+/// Refuses `verification` where the spec's `paymentType` is `debit` or `hold` only:
+/// the calls that pay with card data or a saved card.
+pub(crate) fn require_no_verification(
+    payment_type: Option<&PaymentType>,
+) -> monobank_core::Result<()> {
+    if payment_type.is_some_and(|kind| kind.as_str() == PaymentType::Verification.as_str()) {
+        Err(InvalidRequest::new("paymentType here is debit or hold, not verification").into())
+    } else {
+        Ok(())
+    }
+}
+
+/// A call whose answer the spec documents as empty: whatever body a success has is not
+/// read.
+pub(crate) fn empty(request: ApiRequest) -> Call<()> {
+    Call::new(request, |_| Ok(()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks() {
+        assert!(require_id("a", "x").is_ok());
+        assert!(require_id(" ", "x").is_err());
+        assert!(require_positive(1, "x").is_ok());
+        assert!(require_positive(0, "x").is_err());
+        assert!(require_positive(-1, "x").is_err());
+    }
 
     #[test]
     fn decimal_parses_and_prints() {

@@ -1,12 +1,13 @@
 //! A basket checked before it is sent: every line complete, its total right, and the
 //! lines adding up to the invoice's amount.
 
-use std::fmt;
+use core::fmt;
 
 use monobank_core::{Error, InvalidRequest};
 use monobank_types::Money;
 
 use crate::order::{BasketItem, Discount, MerchantPaymInfo};
+use crate::prelude::*;
 
 /// Builds the goods of an order (`basketOrder`) and checks them against the invoice's
 /// amount before anything is sent.
@@ -43,7 +44,7 @@ use crate::order::{BasketItem, Discount, MerchantPaymInfo};
 /// assert_eq!(info.basket_order[1].total, Some(28_50));
 /// let request = InvoiceRequest::new(amount).merchant_paym_info(info);
 /// # let _ = request;
-/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// # Ok::<(), Box<dyn core::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[must_use]
@@ -221,7 +222,7 @@ impl fmt::Display for BasketError {
     }
 }
 
-impl std::error::Error for BasketError {}
+impl core::error::Error for BasketError {}
 
 impl From<BasketError> for Error {
     fn from(error: BasketError) -> Self {
