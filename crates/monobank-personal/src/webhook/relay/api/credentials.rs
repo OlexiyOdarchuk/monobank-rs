@@ -13,6 +13,7 @@ use monobank_core::{
     ApiRequest, Authorizer, Error, RetryClass, SignableRequest, TokenAuth, Transport,
 };
 use tokio::time::Instant;
+use tracing::Instrument as _;
 
 use super::super::accounts::OwnerAccounts;
 use super::keys::{Digest, KeyInfo, sha256};
@@ -337,6 +338,12 @@ impl FailureLimiter {
     #[cfg(test)]
     pub(super) fn holds(&self, client: &str) -> bool {
         self.clients.contains_key(client)
+    }
+
+    /// How many failures of `client` are counted now.
+    #[cfg(test)]
+    pub(super) fn failures_of(&self, client: &str) -> usize {
+        self.clients.get(client).map_or(0, |f| f.times.len())
     }
 }
 
@@ -754,14 +761,17 @@ impl AccountCheck {
             return (Outcome::Unavailable, wait);
         }
         let call = Arc::clone(self).call(token.clone(), want, digest, turn, attempt.take());
-        match tokio::runtime::Handle::try_current() {
+        // No fallback that runs the call in this future: a dropped request would cancel
+        // it again. Without a runtime the bank cannot be asked at all (`ask` needs one).
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return (Outcome::Unavailable, BANK_CHECK_INTERVAL);
+        };
+        // The request's span goes with the call, for the warnings it logs.
+        runtime
+            .spawn(call.instrument(tracing::Span::current()))
+            .await
             // A task that panicked has kept nothing; the next check asks again.
-            Ok(runtime) => runtime
-                .spawn(call)
-                .await
-                .unwrap_or((Outcome::Unavailable, BANK_CHECK_INTERVAL)),
-            Err(_) => call.await,
-        }
+            .unwrap_or((Outcome::Unavailable, BANK_CHECK_INTERVAL))
     }
 
     /// Asks the bank and keeps its answer, holding the token's turn until it is kept,

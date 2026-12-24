@@ -2566,7 +2566,7 @@ async fn leave_during_the_call(api: &Api, server: &MockServer, credential: &str)
     }
 }
 
-/// Waits, at most 10 s, until no check is in progress.
+/// Waits until no check is in progress; panics after 10 s.
 async fn checks_done(api: &Api) {
     let check = api.check.as_ref().unwrap();
     for _ in 0..1000 {
@@ -2575,6 +2575,7 @@ async fn checks_done(api: &Api) {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    panic!("a check was still in progress after 10 s");
 }
 
 fn retry_after(answer: &Answer) -> Option<&str> {
@@ -2785,10 +2786,15 @@ async fn a_check_waiting_behind_a_client_gone_gets_its_answer() {
             () = bank_reached(&server, "t") => {}
         }
         let mut second = Box::pin(whoami_as(&api, "t"));
-        tokio::select! {
-            _ = &mut second => panic!("{name}: the second check did not wait for the first"),
-            () = tokio::time::sleep(Duration::from_millis(50)) => {}
-        }
+        // Polled once by hand: it reaches the token's turn, held by the first, and waits.
+        let waiting = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(second.as_mut().poll(cx).is_pending())
+        })
+        .await;
+        assert!(
+            waiting,
+            "{name}: the second check did not wait for the first"
+        );
         // The first client goes away.
         drop(first);
         let answer = second.await;
@@ -2824,7 +2830,11 @@ async fn only_a_refusal_of_a_client_gone_counts_as_a_failed_credential() {
         answers(&server, "t", bank.set_delay(SLOW)).await;
         leave_during_the_call(&api, &server, "t").await;
         checks_done(&api).await;
-        assert_eq!(api.failures.lock().unwrap().holds(PEER), failed, "{name}");
+        assert_eq!(
+            api.failures.lock().unwrap().failures_of(PEER),
+            usize::from(failed),
+            "{name}: counted once, or not at all"
+        );
     }
 }
 
