@@ -40,6 +40,9 @@ monobank = { path = "crates/monobank", version = "0.0", default-features = false
 # `native-tls` features, and a backend listed here could not be turned off by them.
 reqwest = { version = "0.13", default-features = false, features = ["json", "http2"] }
 tokio = { version = "1", default-features = false }
+# The blocking front-end (`monobank-core`'s `blocking` feature). No default features, for
+# the same reason as reqwest: the TLS backend is the crate's choice; and no gzip.
+ureq = { version = "3.6", default-features = false }
 # No default features: `monobank-types` builds `no_std` + `alloc`, and a crate cannot turn
 # off what is set here. A crate that needs `std` turns it on.
 serde = { version = "1", default-features = false, features = ["derive"] }

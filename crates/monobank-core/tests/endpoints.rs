@@ -166,12 +166,24 @@ impl Live {
     }
 }
 
+/// The blocking front-end of the SDK, as an API crate's blocking client holds it.
+pub struct LiveBlocking {
+    transport: monobank_core::blocking::Transport,
+}
+
+impl LiveBlocking {
+    fn send<T>(&self, call: Call<T>) -> Result<T> {
+        self.transport.execute_call(call, &NoAuth)
+    }
+}
+
 mod live {
     use super::*;
 
     endpoints! {
         pub(crate) mod calls;
         impl Live via send;
+        impl LiveBlocking via send;
 
         /// Creates an invoice. `POST /api/merchant/invoice/create/{kind}`.
         #[doc(alias = "/api/merchant/invoice/create/{kind}")]
@@ -322,4 +334,32 @@ async fn the_retry_class_of_an_endpoint_reaches_the_transport() {
     let invoice = live_on(&server).create_safe("safe").await.unwrap();
     assert_eq!(invoice.id, "p2_9ZgpZVsl3");
     assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_blocking_form_gives_the_same_result() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/merchant/invoice/create/a%20b"))
+        .and(query_param("v", "2"))
+        .and(body_json(serde_json::json!({"amount": 4200})))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(INVOICE))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let sent = live_on(&server).create("a b", 4200).await.unwrap();
+    let blocking = LiveBlocking {
+        transport: monobank_core::blocking::Transport::builder("https://api.monobank.ua")
+            .base_url(server.uri())
+            .build()
+            .unwrap(),
+    };
+    let (made, refused) = tokio::task::spawn_blocking(move || {
+        (blocking.create("a b", 4200), blocking.create("", 1))
+    })
+    .await
+    .unwrap();
+    assert_eq!(made.unwrap(), sent);
+    // `?` in the body reaches the blocking caller too, before anything is sent.
+    assert!(matches!(refused, Err(Error::InvalidRequest(_))));
 }

@@ -344,8 +344,64 @@ impl<T: DeserializeOwned + 'static> From<ApiRequest> for Call<T> {
 /// docs, alias and attributes, so a search for the wire path finds both, also in a
 /// build without the async client; the pure form adds a "Sending" section that says it
 /// sends nothing.
+///
+/// A second `impl` line after the first names the blocking client and its runner
+/// (`impl blocking::Client via send;`: `fn send<T>(&self, call: Call<T>) -> Result<T>`,
+/// usually the blocking transport's `execute_call`).
+/// The macro then also writes `fn name(&self, args) -> Result<T>` on it, with the
+/// endpoint's docs, alias and attributes and a "Blocking" section, built only with the
+/// calling crate's `blocking` feature (`#[cfg(feature = "blocking")]` is the macro's;
+/// the line takes no attributes of its own).
 #[macro_export]
 macro_rules! endpoints {
+    // With a blocking client: the forms above, then the blocking one.
+    (
+        $(#[$mod_meta:meta])*
+        $mod_vis:vis mod $calls:ident;
+        $(#[$impl_meta:meta])*
+        impl $client:ident via $exec:ident;
+        impl $($blocking:ident)::+ via $blocking_exec:ident;
+        $(
+            $(#[doc = $doc:literal])*
+            #[doc(alias = $alias:literal)]
+            $(#[$meta:meta])*
+            $vis:vis fn $name:ident(&self $(, $arg:ident : $ty:ty)* $(,)?) -> $ret:ty $body:block
+        )*
+    ) => {
+        $crate::endpoints! {
+            $(#[$mod_meta])*
+            $mod_vis mod $calls;
+            $(#[$impl_meta])*
+            impl $client via $exec;
+            $(
+                $(#[doc = $doc])*
+                #[doc(alias = $alias)]
+                $(#[$meta])*
+                $vis fn $name(&self $(, $arg: $ty)*) -> $ret $body
+            )*
+        }
+
+        // The calling crate's feature: every API crate has `blocking`.
+        #[cfg(feature = "blocking")]
+        impl $($blocking)::+ {
+            $(
+                $(#[doc = $doc])*
+                #[doc = ""]
+                #[doc = "# Blocking"]
+                #[doc = ""]
+                #[doc = concat!(
+                    "The blocking form of `", stringify!($client), "::", stringify!($name),
+                    "`: the same call, made on the calling thread, which waits for the ",
+                    "answer (and for the retries and the rate limiter)."
+                )]
+                #[doc(alias = $alias)]
+                $(#[$meta])*
+                $vis fn $name(&self $(, $arg: $ty)*) -> $crate::Result<$ret> {
+                    self.$blocking_exec($calls::$name($($arg),*)?)
+                }
+            )*
+        }
+    };
     (
         $(#[$mod_meta:meta])*
         $mod_vis:vis mod $calls:ident;

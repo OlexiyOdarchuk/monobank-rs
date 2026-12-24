@@ -1,0 +1,406 @@
+//! The blocking front-end: runs [`Call`]s on the calling thread, over ureq 3.
+//!
+//! The decisions are the async front-end's ([`crate::front`], [`crate::retry`],
+//! [`IntervalLimiter`](crate::IntervalLimiter)); only the I/O differs: ureq instead of
+//! reqwest, `std::thread::sleep` instead of tokio's timers. No tokio, no reqwest.
+
+use std::fmt;
+use std::io::Read;
+use std::sync::Arc;
+use std::time::Duration;
+
+use url::Url;
+
+use crate::auth::{Authorizer, SignableRequest};
+use crate::call::Call;
+use crate::error::{Error, Result};
+use crate::front::{
+    CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, announced_too_large, answer,
+    check_proxy_url, checked_base_url, judge, request_headers, request_span, request_url,
+    transport_failure, url_origin,
+};
+use crate::limit::{BlockingRateLimiter, RateLimitContext};
+use crate::request::ApiRequest;
+use crate::retry::{Attempt, RetryPolicy, run_blocking};
+use crate::secret::Secret;
+use crate::transport_error::TransportError;
+use crate::wire::{Headers, StatusCode};
+
+/// Sends requests for an API crate's blocking client: base URL, retries, rate limit,
+/// errors, tracing, as the async [`Transport`](crate::Transport) does, on the calling
+/// thread.
+///
+/// Cheap to clone (an `Arc` inside); clones share the connection pool and the rate
+/// limiter. Making one never fails and does no I/O.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct Transport {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    agent: ureq::Agent,
+    /// A default base URL that does not parse is a bug of the API crate; `new` cannot
+    /// fail, so it is reported by every call instead.
+    base_url: std::result::Result<Url, Deferred>,
+    retry: RetryPolicy,
+    limiter: Option<Arc<dyn BlockingRateLimiter>>,
+}
+
+impl fmt::Debug for Transport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("blocking::Transport")
+            .field("base_url", &self.base_url().map(Url::as_str))
+            .field("retry", &self.inner.retry)
+            .field("rate_limiter", &self.inner.limiter.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Transport {
+    /// A transport with the defaults and `default_base_url`, for `Client::new`. Never
+    /// fails: a problem shows up on the first call.
+    #[must_use]
+    pub fn new(default_base_url: &'static str) -> Self {
+        TransportBuilder::new(default_base_url).into_transport(None, Vec::new())
+    }
+
+    /// A builder whose base URL is `default_base_url` unless the user sets another.
+    pub fn builder(default_base_url: &'static str) -> TransportBuilder {
+        TransportBuilder::new(default_base_url)
+    }
+
+    /// The base URL requests go to (`None` if the default one is invalid).
+    #[must_use]
+    pub fn base_url(&self) -> Option<&Url> {
+        self.inner.base_url.as_ref().ok()
+    }
+
+    /// Runs `call` on this thread: waits for the rate limiter once, makes up to the
+    /// retry policy's attempts if the request may be repeated (calling `auth` before
+    /// each), and reads the answer with the call's own step. The blocking front-end of
+    /// the `calls` layer.
+    ///
+    /// The body is read only up to a limit: 8 MiB for an expected status unless the
+    /// request sets [`max_body`](ApiRequest::max_body), 64 KiB for any other.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`] if the route or a header is invalid, or `auth`
+    ///   refuses; nothing is sent.
+    /// - [`Error::RateLimiter`] if the rate limiter fails; nothing is sent.
+    /// - [`Error::Transport`] if the last attempt got no answer.
+    /// - [`Error::Api`] if the last answer had a status the request does not expect.
+    /// - [`Error::ResponseTooLarge`] if the body of an expected answer is past the
+    ///   limit. Not repeated.
+    /// - What the call's step returns for the body ([`Error::Decode`] for JSON of
+    ///   another shape).
+    pub fn execute_call<T>(&self, call: Call<T>, auth: &dyn Authorizer) -> Result<T> {
+        let span = request_span(call.request());
+        let _entered = span.enter();
+        let (status, headers, body) = self.send_attempts(call.request(), auth, &span)?;
+        call.parse(&answer(status, &headers, &body))
+    }
+
+    /// Sends the attempts; returns the expected answer.
+    fn send_attempts(
+        &self,
+        request: &ApiRequest,
+        auth: &dyn Authorizer,
+        span: &tracing::Span,
+    ) -> Result<(StatusCode, Headers, Vec<u8>)> {
+        let inner = &*self.inner;
+        let base_url = inner.base_url.as_ref().map_err(Deferred::to_error)?;
+        let url = request_url(base_url, request)?;
+        let uri = http::Uri::try_from(url.as_str())
+            .map_err(|_| Error::invalid("the request URL is not valid"))?;
+        let path = request.path()?;
+        let query_string = request.query_string();
+        let method = *request.method();
+        let headers = request_headers(request)?;
+        let replay_safe = request.is_replay_safe();
+        if let Some(limiter) = &inner.limiter {
+            limiter.acquire_blocking(RateLimitContext::new(
+                &method,
+                request.route(),
+                request.limiter_key_str(),
+            ))?;
+        }
+        let body = request.body_bytes().unwrap_or_default();
+
+        run_blocking(&inner.retry, |attempt| {
+            span.record("attempt", attempt);
+            let mut attempt_headers = headers.clone();
+            if let Err(e) = auth.authorize(&mut SignableRequest::new(
+                &method,
+                &path,
+                query_string.as_deref(),
+                body,
+                &mut attempt_headers,
+            )) {
+                return Attempt::Done(Err(e));
+            }
+            let mut builder = http::Request::builder()
+                .method(http::Method::from(method))
+                .uri(uri.clone());
+            match (builder.headers_mut(), http::HeaderMap::try_from(&attempt_headers)) {
+                (Some(slot), Ok(map)) => *slot = map,
+                (_, Err(e)) => return Attempt::Done(Err(e)),
+                (None, Ok(_)) => {
+                    return Attempt::Done(Err(Error::invalid("the request could not be built")));
+                }
+            }
+            let sent = if request.body_bytes().is_some() {
+                builder.body(body).map(|r| inner.agent.run(r))
+            } else {
+                builder.body(()).map(|r| inner.agent.run(r))
+            };
+            let response = match sent {
+                Ok(Ok(response)) => response,
+                Ok(Err(e)) => return transport_failure(TransportError::from_ureq(e), replay_safe),
+                Err(_) => {
+                    return Attempt::Done(Err(Error::invalid("the request could not be built")));
+                }
+            };
+            let status = StatusCode::from(response.status());
+            let response_headers = Headers::from(response.headers());
+            let (_, mut response_body) = response.into_parts();
+            if announced_too_large(request, status, response_body.content_length()) {
+                span.record("status", status.as_u16());
+                return Attempt::Done(Err(request.too_large(status)));
+            }
+            let read = match read_capped(response_body.as_reader(), request.read_limit(status)) {
+                Ok(read) => read,
+                // The answer began: the host has the request, so it is not repeated.
+                Err(e) => {
+                    return Attempt::Done(Err(Error::Transport(TransportError::from_ureq_body(e))));
+                }
+            };
+            span.record("status", status.as_u16());
+            match judge(
+                request,
+                status,
+                &response_headers,
+                &read.body,
+                read.exceeded,
+                Some(jiff::Timestamp::now()),
+            ) {
+                Verdict::Expected => Attempt::Done(Ok((status, response_headers, read.body))),
+                Verdict::TooLarge(error) => Attempt::Done(Err(error)),
+                Verdict::Retry {
+                    error,
+                    status,
+                    hint,
+                } => Attempt::Retry {
+                    error,
+                    status: Some(status),
+                    hint,
+                },
+                // Reports of undocumented behaviour are the async front-end's (they
+                // need its HTTP client); the error is the same.
+                Verdict::Failed { error, .. } => Attempt::Done(Err(Error::Api(error))),
+            }
+        })
+    }
+}
+
+/// What came of reading a body up to a limit.
+struct CappedBody {
+    /// All of the body, or its first `limit` bytes if `exceeded`.
+    body: Vec<u8>,
+    /// The body had more than `limit` bytes; the rest was not read.
+    exceeded: bool,
+}
+
+/// Reads at most `limit` bytes and one more, to know whether there was more. The rest
+/// is not read: ureq then closes the connection instead of reusing it.
+fn read_capped(reader: impl Read, limit: usize) -> std::io::Result<CappedBody> {
+    let mut body = Vec::new();
+    let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+    reader.take(cap).read_to_end(&mut body)?;
+    let exceeded = body.len() > limit;
+    body.truncate(limit);
+    Ok(CappedBody { body, exceeded })
+}
+
+/// The settings of a blocking [`Transport`], shared by the blocking `Client::builder`
+/// of every API crate (see
+/// [`transport_builder_methods!`](crate::transport_builder_methods), `blocking` form).
+#[doc(hidden)]
+#[derive(Clone)]
+#[must_use]
+pub struct TransportBuilder {
+    default_base_url: &'static str,
+    /// As the user gave it: checked by `build`, so setting it cannot fail.
+    base_url: Option<String>,
+    allow_insecure: bool,
+    connect_timeout: Option<Duration>,
+    timeout: Option<Duration>,
+    /// May hold the proxy's password; checked by `build`.
+    proxy: Option<Secret>,
+    /// PEM, as the user gave it; parsed by `build`.
+    roots: Vec<Vec<u8>>,
+    retry: RetryPolicy,
+    limiter: Option<Arc<dyn BlockingRateLimiter>>,
+}
+
+impl fmt::Debug for TransportBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("blocking::TransportBuilder")
+            .field("default_base_url", &self.default_base_url)
+            // Only the origin: the text is not checked yet and may hold a password or
+            // a query string.
+            .field("base_url", &self.base_url.as_deref().map(url_origin))
+            .field("allow_insecure", &self.allow_insecure)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("timeout", &self.timeout)
+            // The proxy URL may hold a password.
+            .field("proxy", &self.proxy.is_some())
+            .field("root_certificates", &self.roots.len())
+            .field("retry", &self.retry)
+            .field("rate_limiter", &self.limiter.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TransportBuilder {
+    /// Defaults: `default_base_url`, a 10 s connect timeout, a 60 s timeout per
+    /// attempt, no redirects, the proxy of the environment, [`RetryPolicy::default`],
+    /// no rate limiter.
+    pub fn new(default_base_url: &'static str) -> Self {
+        Self {
+            default_base_url,
+            base_url: None,
+            allow_insecure: false,
+            connect_timeout: None,
+            timeout: None,
+            proxy: None,
+            roots: Vec::new(),
+            retry: RetryPolicy::default(),
+            limiter: None,
+        }
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
+    /// [`build`](Self::build).
+    pub fn base_url(mut self, url: impl Into<String>) -> Self {
+        self.base_url = Some(url.into());
+        self
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods).
+    pub fn allow_insecure_base_url(mut self, allow: bool) -> Self {
+        self.allow_insecure = allow;
+        self
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods).
+    pub fn retry(mut self, policy: RetryPolicy) -> Self {
+        self.retry = policy;
+        self
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods).
+    pub fn rate_limiter(mut self, limiter: impl BlockingRateLimiter + 'static) -> Self {
+        self.limiter = Some(Arc::new(limiter));
+        self
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods).
+    pub fn connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = Some(timeout);
+        self
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods).
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
+    /// [`build`](Self::build).
+    pub fn proxy(mut self, url: impl Into<String>) -> Self {
+        self.proxy = Some(Secret::new(url));
+        self
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
+    /// [`build`](Self::build). The blocking client trusts these roots **instead of** the
+    /// system's: ureq cannot add a root to the platform's verifier.
+    pub fn root_certificate(mut self, pem: impl AsRef<[u8]>) -> Self {
+        self.roots.push(pem.as_ref().to_vec());
+        self
+    }
+
+    /// Checks the settings the user gave and makes the transport.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`] if the base URL is not an absolute `http` or `https`
+    ///   URL, or has a user name, password, query or fragment.
+    /// - [`Error::InsecureUrl`] for a plain `http` base URL of a host that is not
+    ///   loopback, unless [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+    /// - [`Error::InvalidRequest`] if a root certificate has no PEM block or does not
+    ///   parse, or no TLS feature is on to use it; if the proxy URL is not an `http` or
+    ///   `https` URL (the message does not quote it: it may hold a password).
+    pub fn build(mut self) -> Result<Transport> {
+        let proxy = self.proxy.take().map(|url| parse_proxy(&url)).transpose()?;
+        let mut roots = Vec::new();
+        for pem in std::mem::take(&mut self.roots) {
+            roots.extend(crate::tls::ureq_roots(&pem)?);
+        }
+        let transport = self.into_transport(proxy, roots);
+        if let Err(deferred) = &transport.inner.base_url {
+            return Err(deferred.to_error());
+        }
+        Ok(transport)
+    }
+
+    fn into_transport(
+        self,
+        proxy: Option<ureq::Proxy>,
+        roots: Roots,
+    ) -> Transport {
+        let base_url = checked_base_url(
+            self.base_url.as_deref(),
+            self.default_base_url,
+            self.allow_insecure,
+        );
+        let mut config = ureq::Agent::config_builder()
+            // Statuses are the SDK's to judge, as with the async client.
+            .http_status_as_error(false)
+            // A redirect would carry the credential headers to wherever it points. The
+            // APIs do not redirect; a 3xx comes back as an error instead.
+            .max_redirects(0)
+            .timeout_connect(Some(self.connect_timeout.unwrap_or(CONNECT_TIMEOUT)))
+            .timeout_global(Some(self.timeout.unwrap_or(REQUEST_TIMEOUT)));
+        config = crate::tls::ureq_tls(config, roots);
+        // Without one, ureq reads the proxy of the environment (`ALL_PROXY`,
+        // `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`), as the async client does.
+        if let Some(proxy) = proxy {
+            config = config.proxy(Some(proxy));
+        }
+        Transport {
+            inner: Arc::new(Inner {
+                agent: config.build().new_agent(),
+                base_url,
+                retry: self.retry,
+                limiter: self.limiter,
+            }),
+        }
+    }
+}
+
+/// The roots the user gave, as the TLS backend of this build takes them.
+#[cfg(any(feature = "rustls", feature = "native-tls"))]
+type Roots = Vec<ureq::tls::Certificate<'static>>;
+#[cfg(not(any(feature = "rustls", feature = "native-tls")))]
+type Roots = Vec<core::convert::Infallible>;
+
+/// A proxy for all requests: `http://` or `https://`, user name and password allowed.
+/// The messages never quote the URL, which may hold the password.
+fn parse_proxy(url: &Secret) -> Result<ureq::Proxy> {
+    let parsed = check_proxy_url(url.expose_secret())?;
+    ureq::Proxy::new(parsed.as_str()).map_err(|_| Error::invalid("the proxy URL is not valid"))
+}

@@ -1,0 +1,8 @@
+- `monobank-core`: a blocking front-end on ureq 3, the `blocking` feature (#163), with no
+  tokio and no reqwest. It runs calls on the calling thread with the async client's
+  rules: base URLs, retries (one shared retry loop), body limits, `TransportError`s.
+  `BlockingRateLimiter` is its rate-limit trait; `IntervalLimiter` implements it next to
+  `RateLimiter`, so one limiter in an `Arc` paces an async and a blocking client.
+  `endpoints!` takes a second line, `impl blocking::Client via send;`, and writes the
+  blocking form of each endpoint; `transport_builder_methods!(blocking field)` writes a
+  blocking client's builder methods.

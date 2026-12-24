@@ -24,8 +24,8 @@ tokio = ["std", "dep:tokio", "dep:reqwest", "dep:bytes", "dep:url", "dep:tracing
 # the more explicit choice), except by a client with a client certificate, which uses
 # rustls. With neither, only plain-http loopback URLs work (tests). They pick the TLS of
 # a front-end and do not turn one on.
-rustls = ["reqwest?/rustls", "dep:zeroize"]
-native-tls = ["reqwest?/native-tls"]
+rustls = ["reqwest?/rustls", "ureq?/rustls", "ureq?/platform-verifier", "dep:zeroize"]
+native-tls = ["reqwest?/native-tls", "ureq?/native-tls-no-default"]
 # `WebhookError` implements `axum::response::IntoResponse`.
 axum = ["tokio", "dep:axum"]
 # Sends reports of undocumented API behaviour to the SDK's report server (names and JSON
@@ -38,6 +38,9 @@ __report-names = ["tokio"]
 # `configure_reqwest_0_13` on the client builders: adjust the reqwest 0.13 client.
 # Without it no reqwest type is public; a later reqwest gets a feature of its own.
 reqwest-0_13 = ["tokio"]
+# The blocking front-end on ureq 3: `blocking::Transport`, the `BlockingRateLimiter`
+# trait. No tokio, no reqwest.
+blocking = ["std", "dep:ureq", "dep:url", "dep:tracing"]
 
 [dependencies]
 serde = { workspace = true, features = ["alloc"] }
@@ -47,6 +50,7 @@ thiserror = { workspace = true }
 getrandom = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
+ureq = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["time", "sync"], optional = true }
 # The signature of a report of undocumented behaviour.
 sha2 = { workspace = true, optional = true }
@@ -60,8 +64,9 @@ zeroize = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 
 [dev-dependencies]
-# The tests pass their own reqwest client and adjust the SDK's (tests/transport.rs).
-monobank-core = { path = ".", default-features = false, features = ["reqwest-0_13"] }
+# The tests pass their own reqwest client and adjust the SDK's (tests/transport.rs), and
+# run the blocking front-end next to the async one (tests/blocking.rs).
+monobank-core = { path = ".", default-features = false, features = ["reqwest-0_13", "blocking"] }
 http = { workspace = true }
 url = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util", "net"] }

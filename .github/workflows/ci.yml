@@ -216,6 +216,14 @@ jobs:
           if grep -E '^(rustls|aws-lc-sys) ' tree.txt; then
             exit 1
           fi
+      - name: Check that the blocking client pulls no tokio and no reqwest
+        run: |
+          for tls in rustls native-tls; do
+            cargo tree -p monobank-core --no-default-features --features "blocking,$tls" --edges normal,build --locked --prefix none > tree.txt
+            if grep -E '^(tokio|reqwest|hyper) ' tree.txt; then
+              exit 1
+            fi
+          done
       # Keep this last and in its own checkout. Removing dev dependencies changes Cargo.lock.
       - run: cargo install cargo-hack --version '=0.6.48' --locked
       - run: cargo hack check -p monobank --each-feature --no-dev-deps

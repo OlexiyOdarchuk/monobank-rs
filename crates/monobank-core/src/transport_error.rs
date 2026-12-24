@@ -133,6 +133,119 @@ impl TransportError {
         }
     }
 
+    /// From ureq (the blocking front-end), for a failure before the answer's status
+    /// arrived. ureq's errors that can hold a URL (`BadUri`, `RequireHttpsOnly`) or a
+    /// proxy's text are not kept as the source.
+    #[cfg(feature = "blocking")]
+    pub(crate) fn from_ureq(error: ureq::Error) -> Self {
+        use ureq::Error as E;
+        use ureq::Timeout as T;
+        let connect_kind = |e: &std::io::Error| {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::HostUnreachable
+                    | std::io::ErrorKind::NetworkUnreachable
+                    | std::io::ErrorKind::AddrNotAvailable
+            )
+        };
+        // Retried (by the policy's rules): no answer arrived and a new attempt may get
+        // one. Not retried: what fails the same way again (a setting, a bad URL, a
+        // header the host refuses to read) and what the SDK turns off (redirects,
+        // statuses as errors).
+        let (kind, keep) = match &error {
+            E::Timeout(t) => (
+                Kind {
+                    timeout: true,
+                    connect: matches!(t, T::Resolve | T::Connect),
+                    request: true,
+                    retryable: true,
+                    ..Kind::default()
+                },
+                true,
+            ),
+            E::HostNotFound | E::ConnectionFailed => (
+                Kind {
+                    connect: true,
+                    request: true,
+                    retryable: true,
+                    ..Kind::default()
+                },
+                true,
+            ),
+            // The TLS handshake is part of connecting (see `is_connect`).
+            E::Tls(_) => (Self::connect_kind(), true),
+            #[cfg(feature = "rustls")]
+            E::Rustls(_) => (Self::connect_kind(), true),
+            #[cfg(feature = "native-tls")]
+            E::NativeTls(_) => (Self::connect_kind(), true),
+            E::ConnectProxyFailed(_) => (Self::connect_kind(), false),
+            E::Io(e) if connect_kind(e) => (Self::connect_kind(), true),
+            E::Io(_) | E::Protocol(_) => (
+                Kind {
+                    request: true,
+                    retryable: true,
+                    ..Kind::default()
+                },
+                true,
+            ),
+            E::TooManyRedirects | E::RedirectFailed => (
+                Kind {
+                    redirected: true,
+                    ..Kind::default()
+                },
+                true,
+            ),
+            E::BadUri(_) | E::RequireHttpsOnly(_) => (
+                Kind {
+                    setup: true,
+                    ..Kind::default()
+                },
+                false,
+            ),
+            E::Http(_) | E::InvalidProxyUrl | E::TlsRequired => (
+                Kind {
+                    setup: true,
+                    ..Kind::default()
+                },
+                true,
+            ),
+            _ => (
+                Kind {
+                    request: true,
+                    ..Kind::default()
+                },
+                true,
+            ),
+        };
+        let source: Option<Source> = if keep { Some(Box::new(error)) } else { None };
+        Self { kind, source }
+    }
+
+    #[cfg(feature = "blocking")]
+    fn connect_kind() -> Kind {
+        Kind {
+            connect: true,
+            request: true,
+            retryable: true,
+            ..Kind::default()
+        }
+    }
+
+    /// From reading the answer's body in the blocking front-end. Never repeated: the
+    /// request reached the host.
+    #[cfg(feature = "blocking")]
+    pub(crate) fn from_ureq_body(error: std::io::Error) -> Self {
+        Self {
+            kind: Kind {
+                timeout: error.kind() == std::io::ErrorKind::TimedOut,
+                body: true,
+                ..Kind::default()
+            },
+            source: Some(Box::new(error)),
+        }
+    }
+
     /// The answer came from another URL than the request (the HTTP client followed a
     /// redirect). Not read and not repeated: the request reached a host.
     #[cfg(feature = "tokio")]
@@ -140,6 +253,20 @@ impl TransportError {
         Self {
             kind: Kind {
                 redirected: true,
+                ..Kind::default()
+            },
+            source: None,
+        }
+    }
+
+    /// A timeout after sending, as the front-ends' tests need one.
+    #[cfg(test)]
+    pub(crate) fn timeout_for_tests() -> Self {
+        Self {
+            kind: Kind {
+                timeout: true,
+                request: true,
+                retryable: true,
                 ..Kind::default()
             },
             source: None,

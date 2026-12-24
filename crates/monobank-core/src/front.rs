@@ -1,0 +1,611 @@
+//! What the SDK's front-ends with an operating system (async on tokio, blocking on ureq)
+//! share: base URLs, the headers every request gets, and what an answer means for the
+//! call. One copy, so the front-ends cannot drift apart; each only does its own I/O.
+
+use std::borrow::Cow;
+use std::time::Duration;
+
+use url::{Host, Url};
+
+use crate::call::Answer;
+use crate::error::{ApiError, Error, Result};
+use crate::request::ApiRequest;
+use crate::retry::Attempt;
+use crate::transport_error::TransportError;
+use crate::wire::{HeaderValue, Headers, StatusCode};
+
+/// The `User-Agent` of every request.
+pub const USER_AGENT: &str = concat!("monobank-rs/", env!("CARGO_PKG_VERSION"));
+
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A configuration error kept for the first call. `Error` is not `Clone`.
+#[derive(Clone)]
+pub(crate) enum Deferred {
+    Invalid(Cow<'static, str>),
+    Insecure(String),
+}
+
+impl Deferred {
+    pub(crate) fn from_error(error: Error) -> Self {
+        match error {
+            Error::InsecureUrl(origin) => Self::Insecure(origin),
+            Error::InvalidRequest(e) => Self::Invalid(Cow::Owned(e.message().to_owned())),
+            _ => Self::Invalid(Cow::Borrowed("the base URL is invalid")),
+        }
+    }
+
+    pub(crate) fn to_error(&self) -> Error {
+        match self {
+            Self::Invalid(message) => Error::invalid(message.clone()),
+            Self::Insecure(origin) => Error::InsecureUrl(origin.clone()),
+        }
+    }
+}
+
+/// The base URL a transport sends to, checked: `default` unless the user gave one.
+pub(crate) fn checked_base_url(
+    user: Option<&str>,
+    default: &'static str,
+    allow_insecure: bool,
+) -> std::result::Result<Url, Deferred> {
+    parse_base_url(user.unwrap_or(default))
+        // Checked here, not when the URL is set, so the order of the builder calls does
+        // not matter.
+        .and_then(|url| ensure_secure_url(&url, allow_insecure).map(|()| url))
+        .map_err(Deferred::from_error)
+}
+
+/// The URL of a request: the base URL's path, then the API path, then the query.
+pub(crate) fn join_url(base: &Url, path: &str, query: Option<&str>) -> Url {
+    let mut url = base.clone();
+    let prefix = base.path().trim_end_matches('/');
+    url.set_path(&format!("{prefix}{path}"));
+    // Form-encoded already: only ASCII letters, digits, `*-._+%=&`, which the URL keeps.
+    url.set_query(query);
+    url
+}
+
+/// The URL `request` goes to from `base`.
+pub(crate) fn request_url(base: &Url, request: &ApiRequest) -> Result<Url> {
+    let path = request.path()?;
+    Ok(join_url(base, &path, request.query_string().as_deref()))
+}
+
+/// The headers of `request` plus what every request carries (`Accept`, `User-Agent`),
+/// checked: a header a header cannot carry fails the call before the limiter is asked.
+pub(crate) fn request_headers(request: &ApiRequest) -> Result<Headers> {
+    let mut headers = request.headers().into_owned();
+    headers.entry_or_insert("accept", HeaderValue::from_static("application/json"));
+    headers.entry_or_insert("user-agent", HeaderValue::from_static(USER_AGENT));
+    headers.check()?;
+    Ok(headers)
+}
+
+/// The span of one call. Only the template of the path: the filled path holds ids, the
+/// query holds more, and the body and headers hold personal data and credentials.
+pub(crate) fn request_span(request: &ApiRequest) -> tracing::Span {
+    tracing::info_span!(
+        "monobank.request",
+        method = %request.method(),
+        path = request.route(),
+        status = tracing::field::Empty,
+        attempt = tracing::field::Empty,
+    )
+}
+
+/// Whether the length the host announces for an answer already puts its body past the
+/// limit, so nothing needs reading. Only for an expected status: an error body is read
+/// up to its own small limit and cut there. A host can lie (or send no length), so the
+/// read counts too.
+pub(crate) fn announced_too_large(
+    request: &ApiRequest,
+    status: StatusCode,
+    content_length: Option<u64>,
+) -> bool {
+    request.expects(status)
+        && content_length
+            .is_some_and(|len| len > u64::try_from(request.read_limit(status)).unwrap_or(u64::MAX))
+}
+
+/// What an answer means for the call, once its body was read up to
+/// [`ApiRequest::read_limit`].
+#[derive(Debug)]
+pub(crate) enum Verdict {
+    /// An expected status with the whole body: the call's step reads it.
+    Expected,
+    /// An expected status whose body went past the limit: not repeated.
+    TooLarge(Error),
+    /// A temporary failure: repeated if the policy has attempts left.
+    Retry {
+        error: Error,
+        status: StatusCode,
+        hint: Option<Duration>,
+    },
+    /// The final answer with a status the request does not expect. `whole` is false for
+    /// a body cut at the limit, which is not looked at (for a message or a report).
+    Failed { error: ApiError, whole: bool },
+}
+
+/// Judges an answer with `status`, `headers` and `body` (at most the read limit;
+/// `exceeded` if there was more). `now` reads a `Retry-After` given as a date.
+pub(crate) fn judge(
+    request: &ApiRequest,
+    status: StatusCode,
+    headers: &Headers,
+    body: &[u8],
+    exceeded: bool,
+    now: Option<jiff::Timestamp>,
+) -> Verdict {
+    if request.expects(status) {
+        return if exceeded {
+            Verdict::TooLarge(request.too_large(status))
+        } else {
+            Verdict::Expected
+        };
+    }
+    // An error body cut at the limit is not parsed for a message (`ApiError` skips any
+    // that reaches it: a short object followed by blanks would still parse); the status
+    // classifies it, as it does any other.
+    let error = request.error(&answer(status, headers, body), now);
+    if request.should_retry(&error) {
+        let hint = error.retry_after();
+        Verdict::Retry {
+            error: Error::Api(error),
+            status,
+            hint,
+        }
+    } else {
+        Verdict::Failed {
+            error,
+            whole: !exceeded,
+        }
+    }
+}
+
+/// A transport failure: repeated if the failure is temporary and the request allows it.
+pub(crate) fn transport_failure<T>(error: TransportError, replay_safe: bool) -> Attempt<T> {
+    let retryable = error.is_retryable(replay_safe);
+    let error = Error::Transport(error);
+    if retryable {
+        Attempt::Retry {
+            error,
+            status: None,
+            hint: None,
+        }
+    } else {
+        Attempt::Done(Err(error))
+    }
+}
+
+/// The scheme, host and port of `url`, or `<invalid>`: what a `Debug` of a base URL
+/// that is not checked yet may show.
+pub(crate) fn url_origin(url: &str) -> String {
+    Url::parse(url).map_or_else(
+        |_| "<invalid>".to_owned(),
+        |u| u.origin().ascii_serialization(),
+    )
+}
+
+/// A proxy URL: `http://` or `https://` with a host, user name and password allowed.
+/// The messages never quote it: it may hold the password.
+pub(crate) fn check_proxy_url(url: &str) -> Result<Url> {
+    let parsed =
+        Url::parse(url).map_err(|_| Error::invalid("the proxy URL is not a valid absolute URL"))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
+        return Err(Error::invalid(
+            "the proxy URL must be http:// or https:// with a host",
+        ));
+    }
+    Ok(parsed)
+}
+
+/// Parses a base URL: absolute, `http` or `https`, with a host, and nothing that would
+/// be sent along by accident (credentials, query, fragment).
+pub(crate) fn parse_base_url(url: &str) -> Result<Url> {
+    let parsed =
+        Url::parse(url).map_err(|_| Error::invalid("the base URL is not a valid absolute URL"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(Error::invalid(
+            "the base URL must use https (or http for loopback)",
+        ));
+    }
+    if parsed.host().is_none() {
+        return Err(Error::invalid("the base URL has no host"));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(Error::invalid(
+            "the base URL must not contain a user name or password",
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(Error::invalid(
+            "the base URL must not have a query or fragment",
+        ));
+    }
+    Ok(parsed)
+}
+
+/// Refuses plain `http` unless the host is this machine (`localhost`, `127.0.0.0/8`,
+/// `::1`) or `allow_insecure` is set. Also for URLs the bank calls back (corporate
+/// callback URL).
+///
+/// # Errors
+///
+/// [`Error::InsecureUrl`] for plain `http` to another host; [`Error::InvalidRequest`]
+/// for a scheme other than `http` and `https`.
+#[doc(hidden)]
+pub fn ensure_secure_url(url: &Url, allow_insecure: bool) -> Result<()> {
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" if allow_insecure || is_loopback(url) => Ok(()),
+        "http" => Err(Error::InsecureUrl(url.origin().ascii_serialization())),
+        _ => Err(Error::invalid("the URL must use https")),
+    }
+}
+
+fn is_loopback(url: &Url) -> bool {
+    match url.host() {
+        // The URL parser lowercases domains.
+        Some(Host::Domain(domain)) => domain == "localhost",
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+/// The answer as the call's step and [`ApiRequest::error`] read it.
+pub(crate) fn answer<'a>(status: StatusCode, headers: &'a Headers, body: &'a [u8]) -> Answer<'a> {
+    Answer::new(status, headers, body)
+}
+
+/// Adds the transport settings to the `Client` builder of an API crate.
+///
+/// Write it inside `impl ClientBuilder { ... }`, naming the builder's
+/// [`TransportBuilder`] field. It adds `base_url`, `allow_insecure_base_url`, `retry`,
+/// `rate_limiter`, `timeout`, `connect_timeout`, `proxy` and `root_certificate`, and
+/// with the `reqwest-0_13` feature `configure_reqwest_0_13`, documented for users of
+/// that crate. None of them names a type of the HTTP library.
+///
+/// The pattern of every API crate: `Client::new` never fails (the HTTP client is built
+/// on the first call), `builder()...build()` checks what the user configured.
+///
+/// `transport_builder_methods!(blocking transport)` writes the same methods for the
+/// builder of a blocking client, around a `blocking::TransportBuilder`:
+/// `rate_limiter` takes a `BlockingRateLimiter`, `root_certificate` trusts the roots
+/// instead of the system's (ureq cannot add one to the platform's verifier), and there
+/// is no `configure_reqwest_0_13`.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use monobank_core::{Result, Secret, TokenAuth, Transport, TransportBuilder};
+///
+/// const BASE_URL: &str = "https://api.monobank.ua";
+///
+/// #[derive(Clone)]
+/// pub struct Client {
+///     transport: Transport,
+///     auth: TokenAuth,
+/// }
+///
+/// impl Client {
+///     pub fn new(token: impl Into<Secret>) -> Self {
+///         Self { transport: Transport::new(BASE_URL), auth: TokenAuth::new(token.into()) }
+///     }
+///
+///     pub fn builder(token: impl Into<Secret>) -> ClientBuilder {
+///         ClientBuilder { transport: Transport::builder(BASE_URL), token: token.into() }
+///     }
+/// }
+///
+/// pub struct ClientBuilder {
+///     transport: TransportBuilder,
+///     token: Secret,
+/// }
+///
+/// impl ClientBuilder {
+///     monobank_core::transport_builder_methods!(transport);
+///
+///     pub fn build(self) -> Result<Client> {
+///         Ok(Client { transport: self.transport.build()?, auth: TokenAuth::new(self.token) })
+///     }
+/// }
+///
+/// # fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+/// let client = Client::new("token");
+/// let local = Client::builder("token").base_url("http://127.0.0.1:9000").build()?;
+/// let proxied = Client::builder("token")
+///     .proxy("http://proxy.internal:3128")
+///     .timeout(Duration::from_secs(20))
+///     .build()?;
+/// # let _ = (client, local, proxied);
+/// # Ok(())
+/// # }
+/// ```
+#[doc(hidden)]
+#[macro_export]
+macro_rules! transport_builder_methods {
+    (blocking $field:ident) => {
+        $crate::__transport_builder_methods!(
+            $field,
+            $crate::BlockingRateLimiter,
+            "instead of the system's roots (the blocking client cannot add a root to the \
+             platform's verifier, so with one set only the roots given here are trusted)"
+        );
+    };
+    ($field:ident) => {
+        $crate::__transport_builder_methods!(
+            $field,
+            $crate::RateLimiter,
+            "besides the system's roots"
+        );
+        $crate::__reqwest_0_13_builder_method!($field);
+    };
+}
+
+/// The methods of [`transport_builder_methods!`], for either kind of builder.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __transport_builder_methods {
+    ($field:ident, $limiter:path, $roots:literal) => {
+        /// Sends requests to another address: a test server, a proxy, a mock.
+        ///
+        /// A path in the URL is kept as a prefix of every request path. `build` checks
+        /// the URL: it must be an absolute `http` or `https` URL without a user name,
+        /// password, query or fragment (`Error::InvalidRequest` otherwise), and plain
+        /// `http://` is accepted only for this machine (`localhost`, `127.0.0.0/8`,
+        /// `::1`), unless [`allow_insecure_base_url`](Self::allow_insecure_base_url) is
+        /// set (`Error::InsecureUrl` otherwise), so credentials do not travel
+        /// unencrypted by mistake.
+        pub fn base_url(mut self, url: impl ::std::convert::Into<::std::string::String>) -> Self {
+            self.$field = self.$field.base_url(url);
+            self
+        }
+
+        /// Allows a plain `http://` base URL of another host (a debugging proxy, a
+        /// staging setup behind a VPN). Credentials then travel unencrypted.
+        pub fn allow_insecure_base_url(mut self, allow: bool) -> Self {
+            self.$field = self.$field.allow_insecure_base_url(allow);
+            self
+        }
+
+        /// When failed requests are repeated (default: `RetryPolicy::default()`, three
+        /// attempts for requests that are safe to repeat). See `RetryPolicy`.
+        pub fn retry(mut self, policy: $crate::RetryPolicy) -> Self {
+            self.$field = self.$field.retry(policy);
+            self
+        }
+
+        /// Paces requests on the client side (default: none), for example
+        /// `IntervalLimiter::per_key(Duration::from_secs(60))`. Asked once per call, not
+        /// per retry. Pass an `Arc` of a limiter to share it between clients.
+        pub fn rate_limiter(mut self, limiter: impl $limiter + 'static) -> Self {
+            self.$field = self.$field.rate_limiter(limiter);
+            self
+        }
+
+        /// The longest one attempt of a request may take, from connecting to the last
+        /// byte of the answer (default: 60 s). A repeated request gets the time again.
+        /// Past it the attempt fails with `Error::Transport`, whose `is_timeout()` is
+        /// true.
+        pub fn timeout(mut self, timeout: ::std::time::Duration) -> Self {
+            self.$field = self.$field.timeout(timeout);
+            self
+        }
+
+        /// The longest connecting to the host may take, TLS handshake included
+        /// (default: 10 s).
+        pub fn connect_timeout(mut self, timeout: ::std::time::Duration) -> Self {
+            self.$field = self.$field.connect_timeout(timeout);
+            self
+        }
+
+        /// Sends every request through this proxy: `http://host:port` or
+        /// `https://host:port`, with `user:password@` if it needs them (sent as basic
+        /// authentication). HTTPS to the bank is tunnelled through it, so the proxy does
+        /// not see the requests.
+        ///
+        /// Without it the proxy of the environment is used (`HTTPS_PROXY`, `HTTP_PROXY`,
+        /// `ALL_PROXY`, `NO_PROXY`), as most HTTP tools do. `build` checks the URL and
+        /// refuses one that is not `http` or `https` with `Error::InvalidRequest`,
+        /// without quoting it (it may hold a password); `Debug` of the builder does not
+        /// show it either.
+        pub fn proxy(mut self, url: impl ::std::convert::Into<::std::string::String>) -> Self {
+            self.$field = self.$field.proxy(url);
+            self
+        }
+
+        #[doc = concat!(
+            "Trusts the CA certificates of `pem` (one or more ",
+            "`-----BEGIN CERTIFICATE-----` blocks) for the server's certificate, ",
+            $roots,
+            ": for a test host or a TLS-inspecting proxy with a private CA. The bank's ",
+            "hosts need none. Several calls add several roots."
+        )]
+        ///
+        /// A TLS-inspecting proxy decrypts the traffic: it sees the token, every request
+        /// and every answer. Trust its CA only for a proxy you control and trust with
+        /// your credentials.
+        ///
+        /// `build` refuses a certificate that does not parse, and any root when no TLS
+        /// feature (`rustls`, `native-tls`) is on, with `Error::InvalidRequest`.
+        pub fn root_certificate(mut self, pem: impl ::std::convert::AsRef<[u8]>) -> Self {
+            self.$field = self.$field.root_certificate(pem);
+            self
+        }
+    };
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::IdempotencyKey;
+
+    /// 2026-01-01T00:00:00Z.
+    fn now() -> Option<jiff::Timestamp> {
+        jiff::Timestamp::from_second(1_767_225_600).ok()
+    }
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> Headers {
+        let mut h = Headers::new();
+        for (name, value) in pairs {
+            h.insert(*name, *value);
+        }
+        h
+    }
+
+    const ERROR_BODY: &[u8] = br#"{"errCode":"X","errText":"no"}"#;
+
+    // The rules, from RetryPolicy's docs and ARCHITECTURE.md ("Retries and rate
+    // limits"): an expected status is read by the call; past the limit it is
+    // `ResponseTooLarge` and not repeated; 429/500/502/503/504 of a request that may be
+    // repeated are temporary (with the bank's `Retry-After` as the hint); any other
+    // unexpected status, or one of a request that may not be repeated, is the answer.
+    #[test]
+    fn an_expected_status_is_for_the_call() {
+        let get = ApiRequest::get("/bank/currency");
+        let none = Headers::new();
+        assert!(matches!(
+            judge(&get, StatusCode::OK, &none, b"[]", false, now()),
+            Verdict::Expected
+        ));
+        assert!(matches!(
+            judge(&get, StatusCode::OK, &none, b"[", true, now()),
+            Verdict::TooLarge(Error::ResponseTooLarge(_))
+        ));
+        let created = ApiRequest::post("/x").expect(&[StatusCode::CREATED]);
+        assert!(matches!(
+            judge(&created, StatusCode::CREATED, &none, b"", false, now()),
+            Verdict::Expected
+        ));
+        // 200 is not expected by this request: an error, not a success.
+        assert!(matches!(
+            judge(&created, StatusCode::OK, &none, b"{}", false, now()),
+            Verdict::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn temporary_statuses_of_a_repeatable_request_are_retried() {
+        let get = ApiRequest::get("/bank/currency");
+        for status in [429u16, 500, 502, 503, 504] {
+            let status = StatusCode::from_u16(status).unwrap();
+            match judge(&get, status, &Headers::new(), ERROR_BODY, false, now()) {
+                Verdict::Retry {
+                    error,
+                    status: s,
+                    hint,
+                } => {
+                    assert_eq!(s, status);
+                    assert_eq!(hint, None);
+                    assert_eq!(error.api_error().map(ApiError::status), Some(status));
+                }
+                other => panic!("{status}: {other:?}"),
+            }
+        }
+        let hinted = headers(&[("retry-after", "7")]);
+        match judge(&get, StatusCode::TOO_MANY_REQUESTS, &hinted, b"", false, now()) {
+            Verdict::Retry { hint, .. } => assert_eq!(hint, Some(Duration::from_secs(7))),
+            other => panic!("{other:?}"),
+        }
+        // A date 100 s after `now`.
+        let dated = headers(&[("retry-after", "Thu, 01 Jan 2026 00:01:40 GMT")]);
+        match judge(&get, StatusCode::SERVICE_UNAVAILABLE, &dated, b"", false, now()) {
+            Verdict::Retry { hint, .. } => assert_eq!(hint, Some(Duration::from_secs(100))),
+            other => panic!("{other:?}"),
+        }
+        // A key makes a POST repeatable.
+        let keyed = ApiRequest::post("/x").idempotency_key(IdempotencyKey::from_random_bytes([1; 16]));
+        assert!(matches!(
+            judge(&keyed, StatusCode::BAD_GATEWAY, &Headers::new(), b"", false, now()),
+            Verdict::Retry { .. }
+        ));
+    }
+
+    #[test]
+    fn other_answers_are_final() {
+        let get = ApiRequest::get("/bank/currency");
+        let post = ApiRequest::post("/api/merchant/invoice/create");
+        let none = Headers::new();
+        for (request, status) in [
+            (&get, StatusCode::BAD_REQUEST),
+            (&get, StatusCode::NOT_FOUND),
+            (&get, StatusCode::UNAUTHORIZED),
+            // A plain POST may have done its work before the 503.
+            (&post, StatusCode::SERVICE_UNAVAILABLE),
+            (&post, StatusCode::TOO_MANY_REQUESTS),
+        ] {
+            match judge(request, status, &none, ERROR_BODY, false, now()) {
+                Verdict::Failed { error, whole } => {
+                    assert_eq!(error.status(), status);
+                    assert_eq!(error.code(), Some("X"));
+                    assert!(whole);
+                }
+                other => panic!("{status}: {other:?}"),
+            }
+        }
+        // A body cut at the limit (64 KiB for an error) is not read for a message, even
+        // when what was read is JSON followed by blanks.
+        let mut cut = ERROR_BODY.to_vec();
+        cut.resize(get.read_limit(StatusCode::BAD_REQUEST), b' ');
+        match judge(&get, StatusCode::BAD_REQUEST, &none, &cut, true, now()) {
+            Verdict::Failed { error, whole } => {
+                assert_eq!(error.code(), None);
+                assert!(!whole);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_announced_length_past_the_limit_is_too_large() {
+        let get = ApiRequest::get("/x").max_body(10);
+        assert!(!announced_too_large(&get, StatusCode::OK, Some(10)));
+        assert!(announced_too_large(&get, StatusCode::OK, Some(11)));
+        assert!(!announced_too_large(&get, StatusCode::OK, None));
+        // An error body is read up to its own limit and cut, whatever its length.
+        assert!(!announced_too_large(&get, StatusCode::BAD_REQUEST, Some(u64::MAX)));
+    }
+
+    #[test]
+    fn a_transport_failure_is_retried_only_when_it_may_be() {
+        let timeout = || TransportError::timeout_for_tests();
+        assert!(matches!(
+            transport_failure::<()>(timeout(), true),
+            Attempt::Retry { status: None, hint: None, .. }
+        ));
+        assert!(matches!(
+            transport_failure::<()>(timeout(), false),
+            Attempt::Done(Err(Error::Transport(_)))
+        ));
+    }
+
+    #[test]
+    fn keeps_a_base_path_prefix() {
+        let request = ApiRequest::get("/bank/currency")
+            .query("a", "1 2")
+            .query("b", "&");
+        let base = Url::parse("http://127.0.0.1:9000/proxy/").unwrap();
+        let url = join_url(
+            &base,
+            &request.path().unwrap(),
+            request.query_string().as_deref(),
+        );
+        assert_eq!(
+            url.as_str(),
+            "http://127.0.0.1:9000/proxy/bank/currency?a=1+2&b=%26"
+        );
+        let base = Url::parse("https://api.monobank.ua").unwrap();
+        let path = ApiRequest::get("/x/{id}")
+            .param("id", "aZ09-._~!$&'()*+,;=:@ /?#")
+            .path()
+            .unwrap();
+        let url = join_url(&base, &path, None);
+        // The URL keeps the path as the SDK encoded it.
+        assert_eq!(url.path(), path);
+        assert_eq!(url.query(), None);
+    }
+}

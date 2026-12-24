@@ -231,6 +231,29 @@ sync trait `BlockingRateLimiter`; `IntervalLimiter` implements both traits (its
 `reserve` is already sync), so one limiter can pace an async and a blocking client. With
 the `tokio` feature off, it uses `std::time::Instant`.
 
+Built in #163 (core). What the code showed:
+
+- Retries go through `RetryPolicy::next_delay` (the pure decision #162 made of `delay`),
+  inside one crate-private stepper shared with the async loop; what an answer means
+  (`front::judge`) is shared too. A test runs the same scenarios through both loops,
+  and another through both transports against one mock server.
+- `IntervalLimiter`'s blocking side is `BlockingRateLimiter::acquire_blocking`: the same
+  `reserve`, then `std::thread::sleep` until the slot, so a limiter in an `Arc` paces
+  both clients from one queue.
+- The `endpoints!` line is `impl blocking::Client via send;` after the async one. The
+  macro writes `#[cfg(feature = "blocking")]` itself: macro_rules cannot tell the
+  attributes of that line from an endpoint's docs. The blocking form gets the
+  endpoint's docs and alias (not only a "Blocking form of ..." line linking back): the
+  async method may not be built, as #221 decided for the pure form.
+- ureq's TLS: core's `rustls` maps to ureq's `rustls` plus `platform-verifier` (the
+  system's roots, as reqwest's rustls backend), `native-tls` to
+  `native-tls-no-default`. A root certificate replaces the system's roots in the
+  blocking client (ureq has no way to add one to the platform verifier).
+- Left for later: a client certificate in the blocking client (ureq 3.6 panics in the
+  handshake on a key that does not match its certificate; Open Banking's blocking
+  client checks the pair first or waits), and reports of undocumented behaviour from
+  the blocking client (they need the async client).
+
 Scope in 1.0: every API call and the personal statement stream (as an `Iterator`).
 Blocking webhook receivers: 1.x; `verify` and `parse` are already public pure functions,
 and the guide shows them in a sync handler.
