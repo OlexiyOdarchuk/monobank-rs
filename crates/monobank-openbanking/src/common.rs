@@ -91,8 +91,30 @@ id_type! {
     /// An IBAN (`iban`, `PSU-ID`, `PSU-Corporate-ID`): an account of a person or a
     /// company, personal data. `Debug` prints the country and the last four characters
     /// (`Iban(UA***6036)`); `Display` and [`as_str`](Self::as_str) give the number.
+    ///
+    /// A request is refused before sending unless the IBAN fits the spec's pattern
+    /// `[A-Z]{2}[0-9]{2}[a-zA-Z0-9]{1,30}`: no spaces, the country in capitals.
     #[doc(alias = "iban")]
     pub struct Iban;
+}
+
+impl Iban {
+    /// The spec's `IBAN` pattern, `[A-Z]{2,2}[0-9]{2,2}[a-zA-Z0-9]{1,30}`, read as
+    /// the whole value: the spec's patterns are not anchored, but a pattern that matched
+    /// anywhere inside would allow anything around it.
+    pub(crate) fn fits_pattern(&self) -> bool {
+        let bytes = self.0.as_bytes();
+        (5..=34).contains(&bytes.len())
+            && bytes
+                .get(..2)
+                .is_some_and(|country| country.iter().all(u8::is_ascii_uppercase))
+            && bytes
+                .get(2..4)
+                .is_some_and(|check| check.iter().all(u8::is_ascii_digit))
+            && bytes
+                .get(4..)
+                .is_some_and(|rest| rest.iter().all(u8::is_ascii_alphanumeric))
+    }
 }
 
 impl fmt::Debug for Iban {
@@ -331,6 +353,10 @@ impl Psu {
     /// The spec types the header as an IPv4 address (`format: ipv4`): an IPv6 address
     /// is refused when the request is sent ([`Error::InvalidRequest`](crate::Error::InvalidRequest)),
     /// except an IPv4-mapped one (`::ffff:203.0.113.7`), which is sent as IPv4.
+    /// Pass the customer's real IPv4 address; never substitute your server's. A
+    /// customer seen only over IPv6 (common on mobile networks) cannot create a consent
+    /// or a payment until the bank answers whether it takes IPv6; that question is
+    /// open, and until it is answered the SDK follows the spec.
     pub fn new(ip_address: IpAddr) -> Self {
         Self {
             ip_address,
@@ -367,12 +393,24 @@ impl Psu {
         match &self.id {
             Some(PsuId::Person(iban)) => {
                 require(iban.as_str(), "the PSU IBAN is empty")?;
+                if !iban.fits_pattern() {
+                    return Err(InvalidRequest::new(
+                        "the PSU IBAN does not fit the spec's pattern",
+                    )
+                    .into());
+                }
                 request
                     .try_header("PSU-ID", iban.as_str())?
                     .try_header("PSU-ID-Type", "IBAN")
             }
             Some(PsuId::Corporate(iban)) => {
                 require(iban.as_str(), "the PSU corporate IBAN is empty")?;
+                if !iban.fits_pattern() {
+                    return Err(InvalidRequest::new(
+                        "the PSU corporate IBAN does not fit the spec's pattern",
+                    )
+                    .into());
+                }
                 request
                     .try_header("PSU-Corporate-ID", iban.as_str())?
                     .try_header("PSU-Corporate-ID-Type", "IBAN")
@@ -448,12 +486,12 @@ where
 pub const CURRENCY_MISMATCH: &str = "CURRENCY_MISMATCH";
 
 /// All the messages of an Open Banking error answer (`apiClientMessages`; the Berlin
-/// Group's `tppMessages` too), in order. [`ApiError::code`] and
-/// [`ApiError::description`] already hold the first one's code and text.
+/// Group's `tppMessages` when `apiClientMessages` has no message), in order.
 ///
 /// Each message is read on its own: an entry that is not an object is skipped, and a
 /// field of an unexpected type is left empty while the rest of its message stays (see
-/// [`ClientMessage`]). Empty if the body is not such an answer (an HTML page of a proxy,
+/// [`ClientMessage`]). [`ApiError::code`] and [`ApiError::description`] hold the code
+/// and text of the first message of this list. Empty if the body is not such an answer (an HTML page of a proxy,
 /// say), or was longer than the 4 KiB an [`ApiError`] keeps.
 ///
 /// ```no_run
@@ -563,16 +601,24 @@ impl fmt::Debug for Ends<'_> {
     }
 }
 
-/// A URL as its origin and `/***`.
+/// A URL as its origin and `/***` (an app scheme as `scheme://***`); empty stays empty,
+/// an unparsable one is `***`.
 pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            return Ok(());
+        }
         match Url::parse(self.0) {
-            Ok(url) if url.has_host() => {
+            // http(s) and the other special schemes: scheme, host and port.
+            Ok(url) if url.origin().is_tuple() => {
                 write!(f, "{}/***", url.origin().ascii_serialization())
             }
-            _ => f.write_str("***"),
+            // An app's own scheme has an opaque origin (`null`), and its "host" or path
+            // can carry anything: the scheme only.
+            Ok(url) => write!(f, "{}://***", url.scheme()),
+            Err(_) => f.write_str("***"),
         }
     }
 }
@@ -615,6 +661,52 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ibans_fit_the_spec_pattern_as_a_whole() {
+        let longest = format!("UA41{}", "a".repeat(30));
+        for good in [
+            "UA413220010000026206347644036",
+            "GB82WEST12345698765432",
+            "UA411",
+            longest.as_str(),
+        ] {
+            assert!(Iban::new(good).fits_pattern(), "{good}");
+        }
+        let too_long = format!("UA41{}", "1".repeat(31));
+        for bad in [
+            "",
+            "UA41",
+            "ua413220010000026206347644036",
+            "U1413220010000026206347644036",
+            "UA4A3220010000026206347644036",
+            "UA41 3220 0100 0002 6206 3476 4403 6",
+            "UA41-3220",
+            "UA41322001000002620634764403Ї",
+            "ЇA413220010000026206347644036",
+            too_long.as_str(),
+        ] {
+            assert!(!Iban::new(bad).fits_pattern(), "{bad}");
+        }
+    }
+
+    /// The redirect URI and links in `Debug` and logs: an http(s) origin, an app
+    /// scheme's name only (its "host" can carry anything), nothing of what is unparsable.
+    #[test]
+    fn urls_show_only_their_origin_or_scheme() {
+        for (url, shown) in [
+            ("myapp://callback?code=x", "myapp://***"),
+            ("com.example.app:/oauth2redirect", "com.example.app://***"),
+            ("https://e.com/p?q", "https://e.com/***"),
+            ("https://e.com:8443/p", "https://e.com:8443/***"),
+            ("http://user:secret@e.com/p", "http://e.com/***"),
+            ("myapp:done", "myapp://***"),
+            ("", ""),
+            ("not a url", "***"),
+        ] {
+            assert_eq!(format!("{:?}", UrlOrigin(url)), shown, "{url}");
+        }
+    }
 
     #[test]
     fn request_ids_are_uuids() {
@@ -822,6 +914,50 @@ mod tests {
             client_messages(&api_error_with(r#"{"apiClientMessages":{"code":"X"}}"#)).is_empty()
         );
         assert!(client_messages(&api_error_with(r#"[{"code":"X"}]"#)).is_empty());
+    }
+
+    /// `ApiError::code`/`description` (core) and `client_messages()[0]` name the same
+    /// message: the first entry that is an object, of `apiClientMessages`, else of
+    /// `tppMessages`.
+    #[test]
+    fn the_error_and_the_messages_start_with_the_same_message() {
+        for (body, code, text) in [
+            (
+                r#"{"apiClientMessages":[1,{"category":"ERROR","code":"X","text":"t"}]}"#,
+                "X",
+                "t",
+            ),
+            (
+                r#"{"apiClientMessages":[1,{"code":"X","text":"t"}],"tppMessages":[{"code":"Y","text":"u"}]}"#,
+                "X",
+                "t",
+            ),
+            (
+                r#"{"apiClientMessages":[1,"a",null],"tppMessages":[false,{"code":"Y","text":"u"}]}"#,
+                "Y",
+                "u",
+            ),
+            (
+                r#"{"apiClientMessages":[],"tppMessages":[{"code":7,"text":"u"}]}"#,
+                "7",
+                "u",
+            ),
+        ] {
+            let error = api_error_with(body);
+            let messages = client_messages(&error);
+            assert_eq!(error.code(), Some(code), "{body}");
+            assert_eq!(error.description(), Some(text), "{body}");
+            assert_eq!(
+                messages.first().map(|m| m.code.as_str()),
+                Some(code),
+                "{body}"
+            );
+            assert_eq!(
+                messages.first().and_then(|m| m.text.as_deref()),
+                Some(text),
+                "{body}"
+            );
+        }
     }
 
     #[test]
