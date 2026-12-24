@@ -34,7 +34,9 @@ pub(crate) fn redact_opt<T>(value: Option<&T>) -> Option<Redacted> {
 /// A URL as its origin and `/***`: the path or query of a webhook or redirect URL is
 /// often its only secret, and may carry an order number or a phone. A scheme with no
 /// origin of its own (`myshop://`) shows only the scheme, as `myshop://***`; without
-/// `//` (`mailto:`) nothing is shown, `***`. Without `std` (no URL parser), `***`.
+/// `//` (`mailto:`) nothing is shown, `***`. Without `std` there is no URL parser: a
+/// plain http(s), ws(s) or ftp origin is still shown, and one the parser would rewrite
+/// (an IP address in another form, IPv6, IDNA) shows only its scheme.
 pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for UrlOrigin<'_> {
@@ -53,12 +55,109 @@ impl fmt::Debug for UrlOrigin<'_> {
                 return write!(f, "{}://***", url.scheme());
             }
         }
+        #[cfg(not(feature = "std"))]
+        return without_parser(self.0, f);
+        #[cfg(feature = "std")]
         if self.0.is_empty() {
             f.write_str("\"\"")
         } else {
             f.write_str("***")
         }
     }
+}
+
+/// The rule of [`UrlOrigin`] without a URL parser, for `no_std`. It shows an origin only
+/// where the text already is the parser's form of it (lower case aside), so it never
+/// shows more than the parser would; anything else with `scheme://` shows the scheme.
+#[cfg(any(not(feature = "std"), test))]
+fn without_parser(text: &str, f: &mut impl fmt::Write) -> fmt::Result {
+    if text.is_empty() {
+        return f.write_str("\"\"");
+    }
+    let Some((scheme, rest)) = text.split_once(':') else {
+        return f.write_str("***");
+    };
+    let mut chars = scheme.chars();
+    let is_scheme = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    let Some(after) = rest.strip_prefix("//").filter(|_| is_scheme) else {
+        return f.write_str("***");
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    // The schemes whose origin is scheme, host and port, with their default ports.
+    let default_port = match scheme.as_str() {
+        "http" | "ws" => 80,
+        "https" | "wss" => 443,
+        "ftp" => 21,
+        _ => return write!(f, "{scheme}://***"),
+    };
+    match plain_origin(after, default_port) {
+        Some((host, Some(port))) => write!(f, "{scheme}://{host}:{port}/***"),
+        Some((host, None)) => write!(f, "{scheme}://{host}/***"),
+        None => write!(f, "{scheme}://***"),
+    }
+}
+
+/// The host (lower case) and the port (none if the default) of the authority at the
+/// start of `after`, if the parser would show them as they are written.
+#[cfg(any(not(feature = "std"), test))]
+fn plain_origin(after: &str, default_port: u16) -> Option<(String, Option<u16>)> {
+    // For these schemes the parser reads `\` as `/`.
+    let end = after.find(['/', '?', '#', '\\']).unwrap_or(after.len());
+    let authority = after.get(..end)?;
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, rest)| rest);
+    let (host, port) = match host_port.split_once(':') {
+        Some((host, port)) => (host, port),
+        None => (host_port, ""),
+    };
+    if !plain_host(host) {
+        return None;
+    }
+    let port = if port.is_empty() {
+        None
+    } else {
+        let value = port.bytes().try_fold(0u16, |n, b| {
+            let digit = b.checked_sub(b'0').filter(|d| *d <= 9)?;
+            n.checked_mul(10)?.checked_add(u16::from(digit))
+        })?;
+        (value != default_port).then_some(value)
+    };
+    Some((host.to_ascii_lowercase(), port))
+}
+
+/// A host name of ASCII letters, digits and hyphens, or a dotted IPv4 address in its
+/// one canonical form: what the parser leaves as it is (lower case aside). It rewrites
+/// IPv6, IDNA, percent-escapes and the other forms of IPv4 (`127.1`, `0x7f.0.0.1`).
+#[cfg(any(not(feature = "std"), test))]
+fn plain_host(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    let names = labels.iter().all(|label| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !label
+                .get(..4)
+                .is_some_and(|p| p.eq_ignore_ascii_case("xn--"))
+    });
+    if !names {
+        return false;
+    }
+    // A last label that is a number makes the whole host an IPv4 address to the parser.
+    let numeric = |label: &str| label.bytes().all(|b| b.is_ascii_digit());
+    let last = labels.last().copied().unwrap_or_default();
+    let hex = last.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("0x"));
+    if !numeric(last) && !hex {
+        return true;
+    }
+    labels.len() == 4
+        && labels.iter().all(|label| {
+            numeric(label)
+                && (*label == "0" || !label.starts_with('0'))
+                && label.parse::<u8>().is_ok()
+        })
 }
 
 /// Whether `text` is `scheme://...`: the parser lowercases the scheme, and ASCII case
@@ -135,6 +234,118 @@ mod tests {
             ("ivan:secret@host.example", "***"),
         ] {
             assert_eq!(format!("{:?}", UrlOrigin(url)), shown, "{url}");
+        }
+    }
+
+    fn light(text: &str) -> String {
+        let mut out = String::new();
+        without_parser(text, &mut out).unwrap();
+        out
+    }
+
+    /// The shared cases hold without the parser too.
+    #[test]
+    fn url_origin_cases_without_the_parser() {
+        for (url, shown) in [
+            (
+                "https://e.example:8443/s3cret?order=1042#x",
+                "https://e.example:8443/***",
+            ),
+            ("http://ivan:secret@e.example/p", "http://e.example/***"),
+            ("", "\"\""),
+            ("not a url", "***"),
+            ("mailto:ivan@e.example", "***"),
+            ("myapp://x", "myapp://***"),
+            ("MyApp://pay/1042?code=77", "myapp://***"),
+            ("myapp:done", "***"),
+            ("ivan:secret@host.example", "***"),
+        ] {
+            assert_eq!(light(url), shown, "{url}");
+        }
+    }
+
+    #[test]
+    fn without_the_parser_an_origin_is_shown_only_in_the_parsers_form() {
+        for (url, shown) in [
+            // Case, default ports, ports with leading zeros, the end of the authority.
+            ("HTTPS://Shop.Example/x", "https://shop.example/***"),
+            ("https://e.example:443/x", "https://e.example/***"),
+            ("http://e.example:80", "http://e.example/***"),
+            ("http://e.example:0080/", "http://e.example/***"),
+            ("https://e.example:08443/", "https://e.example:8443/***"),
+            ("https://e.example:/", "https://e.example/***"),
+            ("https://e.example?order=1", "https://e.example/***"),
+            ("https://e.example#f", "https://e.example/***"),
+            ("https://e.example\\path", "https://e.example/***"),
+            ("https://a@b@e.example/", "https://e.example/***"),
+            ("ws://e.example/", "ws://e.example/***"),
+            ("wss://e.example:443/", "wss://e.example/***"),
+            ("ftp://e.example:21/", "ftp://e.example/***"),
+            ("https://127.0.0.1:8080/x", "https://127.0.0.1:8080/***"),
+            ("https://my-shop.example/", "https://my-shop.example/***"),
+            // Forms the parser would rewrite or refuse: the scheme only.
+            ("https://e.example:99999/", "https://***"),
+            ("https://e.example:8a/", "https://***"),
+            ("https://[::1]/x", "https://***"),
+            ("https://127.1/x", "https://***"),
+            ("https://0x7f.0.0.1/", "https://***"),
+            ("https://010.0.0.1/", "https://***"),
+            ("https://256.0.0.1/", "https://***"),
+            ("https://e.123/", "https://***"),
+            ("https://exa mple.example/", "https://***"),
+            ("https://xn--e1afmkfd.example/", "https://***"),
+            ("https://магазин.example/", "https://***"),
+            ("https://user@/x", "https://***"),
+            ("https:///x", "https://***"),
+            ("https://e.example./", "https://***"),
+            ("https://e..example/", "https://***"),
+            ("https://e_shop.example/", "https://***"),
+            // No origin of their own, or no `//`.
+            ("file:///etc/passwd", "file://***"),
+            ("https:/e.example", "***"),
+            ("1http://e.example", "***"),
+            ("a@b://e.example", "***"),
+            ("://e.example", "***"),
+        ] {
+            assert_eq!(light(url), shown, "{url}");
+        }
+    }
+
+    /// Never more than the parser: the same text, or the scheme only, or nothing.
+    #[cfg(feature = "std")]
+    fn agrees_with_the_parser(text: &str) -> Result<(), String> {
+        let parsed = format!("{:?}", UrlOrigin(text));
+        let light = light(text);
+        let scheme_only = light.strip_suffix("://***").is_some_and(|scheme| {
+            text.get(..scheme.len() + 3)
+                .is_some_and(|start| start.eq_ignore_ascii_case(&format!("{scheme}://")))
+        });
+        if light == parsed || light == "***" || scheme_only {
+            Ok(())
+        } else {
+            Err(format!("{text:?}: parser {parsed}, without it {light}"))
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn without_the_parser_never_more_than_the_parser() {
+        use proptest::prelude::*;
+        let config = ProptestConfig::with_cases(4096);
+        let urlish = "(HTTPS?|https?|wss?|ftp|file|myapp|x)(://|:/|:)([a-zA-Z0-9@:._\\-]{0,6}\\.){0,3}[a-zA-Z0-9@:\\[\\]._-]{0,12}(:[0-9]{0,6})?([/?#\\\\][a-z0-9]{0,4})?";
+        proptest!(config, |(text in urlish)| {
+            prop_assert!(agrees_with_the_parser(&text).is_ok(), "{}", agrees_with_the_parser(&text).unwrap_err());
+        });
+        proptest!(ProptestConfig::with_cases(2048), |(text in "\\PC{0,40}")| {
+            prop_assert!(agrees_with_the_parser(&text).is_ok(), "{}", agrees_with_the_parser(&text).unwrap_err());
+        });
+        // Where both should show the origin, they agree exactly.
+        for text in [
+            "https://e.example:8443/x",
+            "http://127.0.0.1:80/",
+            "HTTP://A.B/c",
+        ] {
+            assert_eq!(light(text), format!("{:?}", UrlOrigin(text)), "{text}");
         }
     }
 
