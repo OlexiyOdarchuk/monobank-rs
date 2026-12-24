@@ -252,8 +252,8 @@ impl Client {
     /// without `/{to}` when the query has no end (the bank then reads up to now).
     /// [Official docs](https://corp-api.monobank.ua/docs/#tag/statement-operations/operation/get-statement).
     ///
-    /// The period is at least two whole seconds: `to` must be after `from` once both
-    /// are cut to whole seconds, as they go on the wire. go-monobank-sdk saw the bank
+    /// `to` must be at least one second after `from` once both are cut to whole
+    /// seconds, as they go on the wire. go-monobank-sdk saw the bank
     /// refuse `from == to` with 400 (not confirmed here), so the SDK refuses it before
     /// sending, as go-monobank-sdk does. [`statement_stream`](Self::statement_stream)
     /// never sends it either.
