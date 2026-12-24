@@ -34,9 +34,10 @@ id_type! {
 /// `openssl ecparam -name prime256v1 -genkey -noout` writes) or PKCS#8 (`-----BEGIN
 /// PRIVATE KEY-----`, also version 1 without the outer public key, as Python `ecdsa`
 /// writes it). A public key stored in the hybrid form is refused
-/// ([`MonopayKeyError::HybridPublicKey`]). The key never leaves the process: `Debug` shows nothing of it,
-/// there is no `Display`, and its memory is cleared when it is dropped. Signing is
-/// deterministic (RFC 6979): the same order gives the same signature.
+/// ([`MonopayKeyError::HybridPublicKey`]). The key never leaves the process: `Debug`
+/// shows nothing of it, there is no `Display`, and its memory is cleared when it is
+/// dropped. Signing is deterministic (RFC 6979): the same order gives the same
+/// signature.
 ///
 /// The signature follows the algorithm the docs publish and gives the same bytes as
 /// go-monobank-sdk's `SignMonoPayOrder`; it has not yet been checked against the live

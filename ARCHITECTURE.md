@@ -1266,10 +1266,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   stored public point in the hybrid form (0x06/0x07, `openssl ec -conv_form hybrid`)
   is refused with its own error, `HybridPublicKey`, that says to export the key again;
   go-monobank-sdk reads it. The form is deprecated, and reading it would be more
-  parsing for a value that only has to match the private key. `X-Key-Id` = hex(SHA-1(uncompressed public point));
-  `X-Sign` = base64(DER ECDSA(SHA-256(`X-Time` + `X-Request-Id` or `X-Permissions` +
-  path))), the path as sent, never the query; pinned with vectors signed and verified
-  by go-monobank-sdk. Signatures are deterministic (RFC 6979). Which form of the path
+  parsing for a value that only has to match the private key.
+  `X-Key-Id` = hex(SHA-1(uncompressed public point)); `X-Sign` =
+  base64(DER ECDSA(SHA-256(`X-Time` + `X-Request-Id` or `X-Permissions` + path))),
+  the path as sent, never the query; pinned with vectors signed and verified by
+  go-monobank-sdk. Signatures are deterministic (RFC 6979). Which form of the path
   the bank checks (as sent or decoded, as go-monobank-sdk signs) is not known, so path
   parameters keep every RFC 3986 `pchar` as it is (`monobank-core`'s
   `encode_segment`): the two forms differ only for ids with `/ ? # %`, a space,

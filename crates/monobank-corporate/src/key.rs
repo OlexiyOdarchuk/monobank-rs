@@ -766,6 +766,65 @@ d95vJgSyGuwz91o=
         ));
     }
 
+    /// [`ECDSA_V1`] as PKCS#8 of `version`, with `extra` DER appended after the private
+    /// key, the SEQUENCE length fixed.
+    fn pkcs8_with(version: u8, extra: &[u8]) -> String {
+        let (_, der) = k256::pkcs8::der::pem::decode_vec(ECDSA_V1.as_bytes()).unwrap();
+        assert_eq!(&der[..2], &[0x30, 0x81]);
+        let mut body = der[3..].to_vec();
+        body[2] = version;
+        body.extend_from_slice(extra);
+        let len = u16::try_from(body.len()).unwrap();
+        let mut out = match u8::try_from(len) {
+            Ok(short) => vec![0x30, 0x81, short],
+            Err(_) => [&[0x30, 0x82][..], &len.to_be_bytes()].concat(),
+        };
+        out.extend_from_slice(&body);
+        pem_of("PRIVATE KEY", &out)
+    }
+
+    /// `[1]` IMPLICIT BIT STRING of `point`, no unused bits.
+    fn outer(point: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x81, u8::try_from(point.len() + 1).unwrap(), 0];
+        out.extend_from_slice(point);
+        out
+    }
+
+    #[test]
+    fn odd_pkcs8_structures_stay_malformed() {
+        let own = CorporateKey::from_pem(ECDSA_V1).unwrap().public_point();
+        let other = CorporateKey::from_pem(SEC1).unwrap().public_point();
+        // The forms these build on load: v2 without and with its own `[1]`.
+        for pem in [pkcs8_with(1, &[]), pkcs8_with(1, &outer(&own))] {
+            let key = CorporateKey::from_pem(&pem).unwrap();
+            assert_eq!(key.key_id().as_str(), ECDSA_KEY_ID);
+        }
+        let trailing = [0x04, 0x01, 0x00];
+        let mut constructed = outer(&own);
+        constructed[0] = 0xa1;
+        let mut unused_bit = outer(&own);
+        unused_bit[2] = 1;
+        let mut long_length = vec![0x81, 0x81];
+        long_length.extend_from_slice(&outer(&own)[1..]);
+        let after_two = [&[0xa2, 0x00][..], &outer(&other)].concat();
+        let two = [outer(&own), outer(&own)].concat();
+        for (name, extra) in [
+            ("v2 without [1], then an OCTET STRING", trailing.to_vec()),
+            (
+                "v2 with its [1], then an OCTET STRING",
+                [outer(&own), trailing.to_vec()].concat(),
+            ),
+            ("[1] constructed", constructed),
+            ("[1] with an unused bit", unused_bit),
+            ("[1] with a length not in its shortest form", long_length),
+            ("another key's [1] after a [2]", after_two),
+            ("two [1]", two),
+        ] {
+            let err = CorporateKey::from_pem(&pkcs8_with(1, &extra)).unwrap_err();
+            assert!(matches!(err, KeyError::Malformed), "{name}: {err:?}");
+        }
+    }
+
     #[test]
     fn a_hybrid_public_point_is_named_in_the_refusal() {
         for (name, pem) in [
