@@ -4,6 +4,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use jiff::Timestamp;
 use monobank_core::{Secret, id_type};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -375,6 +376,17 @@ impl SaveCardData {
             wallet_id: None,
         }
     }
+}
+
+/// Reads a date field the SDK keeps as text: a date-time with a UTC offset gives its
+/// instant. That is RFC 3339 (`2024-06-01T14:15:22Z`, `2026-02-02T15:04:05+03:00`) or
+/// the wider ISO 8601 forms jiff reads (a space for `T`, no seconds, `+0300` or `+03`,
+/// `,5` fractions, a `[Europe/Kyiv]` annotation), as the `Timestamp` fields of the
+/// crate decode; a leap second reads as `:59`. A plain date, a time without an offset,
+/// an empty or a missing value give `None`: there is no instant in them without
+/// guessing a time zone.
+pub(crate) fn instant(text: Option<&str>) -> Option<Timestamp> {
+    text?.parse().ok()
 }
 
 /// Writes a secret into a request body, the one place it leaves its wrapper.
