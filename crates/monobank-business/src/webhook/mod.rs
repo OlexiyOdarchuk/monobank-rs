@@ -400,7 +400,7 @@ type TokenSource = Arc<dyn Fn() -> Result<Vec<Secret>, BoxError> + Send + Sync +
 ///
 /// | Check | Fails with | Status |
 /// |---|---|---|
-/// | (`into_router`, while it reads the body) The body arrived whole | [`WebhookError::IncompleteBody`] | 408 |
+/// | (`into_router`, `into_actix_resource` or [`Receiver::refuse_incomplete_body`], while the body is read) The body arrived whole | [`WebhookError::IncompleteBody`] | 408 |
 /// | The body is at most [`max_body_bytes`](ReceiverBuilder::max_body_bytes) | [`WebhookError::TooLarge`] | 413 |
 /// | One `Authorization: Bearer <token>` header | [`WebhookError::Signature`] | 401 |
 /// | `active_tokens` gave a token that is not blank | [`WebhookError::TokensUnavailable`] | 503 |
@@ -676,6 +676,62 @@ impl Receiver {
         result.inspect_err(|error| self.rejected(error))
     }
 
+    /// Reports a body over [`max_body_bytes`](ReceiverBuilder::max_body_bytes) that your
+    /// server refused while reading it, before `handle` or `receive` could see it, and
+    /// returns what to answer with: [`WebhookError::TooLarge`] with this receiver's
+    /// limit, 413.
+    ///
+    /// For a host that reads the body itself (the Laravel routes, a framework of your
+    /// own): the refusal is logged and goes to
+    /// [`on_rejected`](ReceiverBuilder::on_rejected), as the failures of `handle` do (a
+    /// panicking hook changes nothing). Call it only when your server stopped reading at
+    /// the limit: `handle` refuses a longer body itself. `into_router` (feature `axum`)
+    /// and `into_actix_resource` (feature `actix-web`) call this themselves.
+    ///
+    /// ```
+    /// use monobank_business::{Secret, webhook::Receiver};
+    ///
+    /// let receiver = Receiver::new(Secret::new("signing secret"), || Some(Secret::new("token")))?;
+    /// // Your server stopped reading the body at the receiver's limit:
+    /// let refusal = receiver.refuse_too_large();
+    /// assert_eq!(refusal.status(), 413);
+    /// # Ok::<_, monobank_business::Error>(())
+    /// ```
+    #[must_use = "the error is the answer to send"]
+    pub fn refuse_too_large(&self) -> WebhookError {
+        let error = WebhookError::TooLarge {
+            limit: self.inner.max_body,
+        };
+        self.rejected(&error);
+        error
+    }
+
+    /// Reports a body that did not arrive whole (the connection broke or stalled while
+    /// your server read it) and returns what to answer with:
+    /// [`WebhookError::IncompleteBody`], 408. corp-api delivers the event again after a
+    /// 408, and never after a 400.
+    ///
+    /// For a host that reads the body itself, as
+    /// [`refuse_too_large`](Self::refuse_too_large): logged and given to
+    /// [`on_rejected`](ReceiverBuilder::on_rejected). `into_router` (feature `axum`) and
+    /// `into_actix_resource` (feature `actix-web`) call this themselves.
+    ///
+    /// ```
+    /// use monobank_business::{Secret, webhook::Receiver};
+    ///
+    /// let receiver = Receiver::new(Secret::new("signing secret"), || Some(Secret::new("token")))?;
+    /// // The connection broke while your server read the body:
+    /// let refusal = receiver.refuse_incomplete_body();
+    /// assert_eq!(refusal.status(), 408);
+    /// # Ok::<_, monobank_business::Error>(())
+    /// ```
+    #[must_use = "the error is the answer to send"]
+    pub fn refuse_incomplete_body(&self) -> WebhookError {
+        let error = WebhookError::IncompleteBody;
+        self.rejected(&error);
+        error
+    }
+
     /// Logs a failure by its variant and status, and gives it to the `on_rejected`
     /// hook. Never the error's text: a handler's, a deduper's or a token store's error
     /// may quote data.
@@ -870,15 +926,10 @@ impl Receiver {
                 let body = match body {
                     Ok(body) => body,
                     // Refused before `handle` sees it, so reported here.
-                    Err(rejection) => {
-                        let error = if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                            WebhookError::TooLarge { limit }
-                        } else {
-                            WebhookError::IncompleteBody
-                        };
-                        receiver.rejected(&error);
-                        return error.into_response();
+                    Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                        return receiver.refuse_too_large().into_response();
                     }
+                    Err(_) => return receiver.refuse_incomplete_body().into_response(),
                 };
                 match receiver.deliver(headers, body, handler).await {
                     Ok(()) => StatusCode::OK.into_response(),

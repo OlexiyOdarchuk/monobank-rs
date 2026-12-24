@@ -192,7 +192,7 @@ mod tests {
         assert_eq!(
             WebhookError::IncompleteBody.status_code().as_u16(),
             408,
-            "the business answer to a body that broke off"
+            "the answer to a body that broke off"
         );
     }
 }

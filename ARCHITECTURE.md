@@ -636,8 +636,9 @@ Framework-agnostic pieces in `monobank-core::webhook`, used by personal and acqu
   the receiver was not told to handle; the deduper records neither) and `WebhookError` with
   `status()`: signature 401, invalid body 400, too large 413, key unavailable or
   deduper failed 503, handler failed 500; for the business receiver (#177) no access
-  token 503, a signed time outside the window 503, an unknown signature version 503
-  and a body that did not arrive whole 408. `log_level()` is `debug` for what anyone
+  token 503, a signed time outside the window 503 and an unknown signature version 503;
+  for every receiver's ready router and resource, and its `refuse_incomplete_body`, a
+  body that did not arrive whole 408 (#334). `log_level()` is `debug` for what anyone
   can cause, `error` for an unknown signature version, `warn` for the rest. `InvalidBody` never quotes the body in `Display`/`Debug`.
   `KeyUnavailable::new()` lets a receiver answer 503 itself: for a webhook that names a
   key it could not fetch yet, or when it stopped waiting for the fetch.
@@ -695,6 +696,22 @@ tasks, and the claim stays until its lease runs out. The tests of each axum rout
 unchanged against the actix-web resource on a real server (business: in process, as its
 axum tests). Each receiver keeps a private `deliver` the two share, so only the reading of
 the request differs between them.
+
+What a router, a resource or a host refuses while it reads the body, before `handle` sees
+it, goes through two public methods that every receiver has (#334), the shape #328 gave
+`TokenEndpoint`: `refuse_too_large()` (413, `TooLarge` with the receiver's `max_body`) and
+`refuse_incomplete_body()` (408, `IncompleteBody`). Each logs the refusal, gives it to
+`on_rejected` (a panicking hook caught) and returns the error to answer with. The routers,
+the resources and the Laravel routes (which read the body themselves) call them. A body
+that breaks off is 408 on every receiver: personal, acquiring and installment answered the
+framework's own 400 and reported nothing, where business already had 408. Decided by
+recommendation while the owner was away (2026-12-24); the owner may reverse it. Why: one
+behaviour on every receiver, the refusal is reported, and a 400 gains nothing, since the
+banks deliver again after an answer that is not 200 (personal: the spec asks for exactly
+200 and retries after 60 and 600 s, written for no answer and taken to hold for any
+other; acquiring: the docs, up to 3 more attempts after no 200; installment: the docs do
+not say). The personal receiver's `on_rejected` no longer needs the `axum` or `actix-web`
+feature, so a host without them can report.
 
 Installment's receiver (`monobank_installment::webhook::Receiver`, #103; moved there from
 `monobank-laravel`'s `InstallmentReceiver`, which now re-exports it) has the same shape
@@ -841,7 +858,11 @@ name and the error's class (its Rust type and, when an I/O error is anywhere in 
 its kind), never its text. For confirm and release it sits beside core's own `warn`, which
 says what happens to a redelivery but not which store failed or why. The routes keep the
 source out of the Laravel log (#226) and the provider's receivers have no `on_rejected`, so
-these lines are what an operator sees. Otherwise they keep their
+these lines are what an operator sees. A body the route stops reading (over the limit with
+no `Content-Length` to refuse it by, cut off, or slower than `body_timeout`) is refused
+through the receiver's `refuse_too_large` or `refuse_incomplete_body` (#334): 413 or 408,
+logged, and seen by the `on_rejected` of a receiver the app registers. Laravel refuses a
+`Content-Length` over the limit before the handler runs, so that 413 is Laravel's alone. Otherwise they keep their
 `MemoryDeduper`. A claim cut off by a deploy or a kill runs out with its lease.
 The corp-api route (#91), `business_routes`, is `POST /webhooks/monobank/business` with no
 secret segment (each event carries a Bearer token and an HMAC). Its receiver needs the
@@ -1227,8 +1248,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   receiver only borrows the headers and body, so after verification they are still the
   bank's exact bytes, `X-Sign` and `X-Key-Id`, for a relay to forward. The
   `axum` feature adds `into_router(handler)`: GET 200, POST `handle`, body limit set on
-  the router. Every POST it answers with an error (axum's 413 for a body over the limit
-  and a panic outside the handler included, as in acquiring; #156) is logged with its
+  the router. Every POST it answers with an error (axum's 413 for a body over the limit,
+  the 408 for one that breaks off (#334) and a panic outside the handler included, as in
+  acquiring; #156) is logged with its
   kind only, at `WebhookError::log_level` (`debug` for a bad signature, a body over the
   limit, no key, in progress and shutting down; `warn` for a signed body it cannot read,
   the deduper and the handler), and passed once to the optional
@@ -1663,7 +1685,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `into_router(handler)`: GET 200, POST `handle` in `tokio::spawn`, with the handler
   in a task of its own, as personal: a panicking handler answers 500 and its claim is
   released by token; body limit on the router. Every failure of `handle`, `receive`
-  and the router (the router's own 413 included) is a `tracing` event with the variant
+  and the router (the router's own 413 and 408 included) is a `tracing` event with the variant
   and status only: `debug` for 401, 413 and the 503s of the key and of a claim in
   progress (anyone can cause them), `warn` for 400, a failed deduper and a failed
   handler; then it goes to the optional `on_rejected(|&WebhookError| ..)` hook of the
@@ -1758,7 +1780,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (as acquiring's); the rest of core's webhook module stays at `monobank::webhook`. The
   `axum` feature adds `into_router(handler)`: GET 200 (the docs describe no such
   request; it is for checking the URL), POST `handle` in `tokio::spawn`, the body limit
-  set on the router, a handler panic answered 500 with the claim released, every failure
+  set on the router (a body that breaks off 408), a handler panic answered 500 with the
+  claim released, every failure
   logged by variant and status only (`debug` for 401, 413 and in progress, `warn` for the
   rest) and passed once to `on_rejected` (a panic in the hook is caught). `create_order` takes 201
   or 200 (a repeat of a `store_order_id`); the PDF answer must be a PDF.
