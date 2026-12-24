@@ -154,6 +154,133 @@ required-features = ["installment"]
 name = "openbanking_accounts"
 required-features = ["openbanking"]
 
+# The examples of the pages planned in plans/docs-pass.md; each stays a stub until its
+# page is written. `test = true`, so that tests added to one run with `cargo test`.
+[[example]]
+name = "acquiring_poll"
+required-features = ["acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_hold"
+required-features = ["acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_refund"
+required-features = ["acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_wallet"
+required-features = ["acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_subscription"
+required-features = ["acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_qr"
+required-features = ["acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_receipt"
+required-features = ["acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_reconcile"
+required-features = ["acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_merchant"
+required-features = ["acquiring"]
+test = true
+
+[[example]]
+name = "acquiring_monopay"
+required-features = ["acquiring"]
+test = true
+
+[[example]]
+name = "personal_webhook"
+required-features = ["personal", "axum"]
+test = true
+
+[[example]]
+name = "statement_by_mcc"
+required-features = ["personal"]
+test = true
+
+[[example]]
+name = "personal_payment"
+required-features = ["personal"]
+test = true
+
+[[example]]
+name = "business_payment"
+required-features = ["business"]
+test = true
+
+[[example]]
+name = "business_salary"
+required-features = ["business"]
+test = true
+
+[[example]]
+name = "business_payslips"
+required-features = ["business"]
+test = true
+
+[[example]]
+name = "corporate_provider"
+required-features = ["corporate"]
+test = true
+
+[[example]]
+name = "corporate_signature"
+required-features = ["corporate"]
+test = true
+
+[[example]]
+name = "installment_lifecycle"
+required-features = ["installment"]
+test = true
+
+[[example]]
+name = "installment_qr_cart"
+required-features = ["installment"]
+test = true
+
+[[example]]
+name = "installment_guarantee"
+required-features = ["installment"]
+test = true
+
+[[example]]
+name = "openbanking_payment"
+required-features = ["openbanking"]
+test = true
+
+[[example]]
+name = "webhook_dedup"
+required-features = ["personal"]
+test = true
+
+[[example]]
+name = "security"
+required-features = ["personal"]
+test = true
+
+[[example]]
+name = "http_client"
+required-features = ["personal"]
+test = true
+
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
