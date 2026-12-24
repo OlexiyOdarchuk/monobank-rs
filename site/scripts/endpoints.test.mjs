@@ -107,3 +107,25 @@ test('source links point at the given commit, main by default', () => {
   const [built] = scan(example, 'monobank-business', 'client.rs', '0123abc');
   assert.ok(built.source.startsWith(`${base}/0123abc/crates/monobank-business/src/client.rs#L`));
 });
+
+test('reads the methods of an endpoints! list, whose owner follows `impl X via send;`', () => {
+  const source = `
+impl Other {
+    pub fn helper(&self) {}
+}
+
+endpoints! {
+    /// The pure forms.
+    pub(crate) mod client_calls;
+    impl Client via send;
+
+    /// \`GET /listed\`.
+    #[doc(alias = "/listed")]
+    pub fn listed(&self) -> Thing {
+        ApiRequest::get("/listed")
+    }
+}
+`;
+  const entries = scan(source, 'monobank-personal', 'client.rs');
+  assert.deepEqual(entries.map(e => [e.method, e.path, e.item]), [['GET', '/listed', 'Client::listed']]);
+});

@@ -52,11 +52,10 @@
 
 use std::fmt;
 
-use http::StatusCode;
 use monobank_core::Method;
 use monobank_core::{
-    ApiError, ApiRequest, DecodeError, Error, InvalidRequest, NoAuth, Result, RetryClass,
-    Transport, TransportBuilder,
+    Answer, ApiError, ApiRequest, Call, DecodeError, Error, InvalidRequest, NoAuth, Result,
+    RetryClass, Transport, TransportBuilder, endpoints,
 };
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
@@ -158,8 +157,8 @@ monobank_core::string_enum! {
 
 /// A jar, as [`JarClient::by_long_id`] returns it.
 ///
-/// `Debug` hides the owner's name and avatar. `Serialize` writes the SDK's JSON form,
-/// which `Deserialize` reads back.
+/// `Debug` hides the owner's name and avatar, the title and the description.
+/// `Serialize` writes the SDK's JSON form, which `Deserialize` reads back.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -210,8 +209,11 @@ impl fmt::Debug for Jar {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Jar")
             .field("jar_id", &self.jar_id)
-            .field("title", &self.title)
-            .field("description", &self.description)
+            // The owner's own text, hidden as a statement row's description is.
+            .field("title", &Redacted)
+            // Unlike the private jar's always-`***`, this shows whether there is a
+            // description: that is useful when debugging and says nothing about the owner.
+            .field("description", &self.description.as_ref().map(|_| Redacted))
             .field("owner_name", &Redacted)
             .field("owner_icon", &self.owner_icon.as_ref().map(|_| Redacted))
             .field("amount", &self.amount)
@@ -226,8 +228,9 @@ impl fmt::Debug for Jar {
 ///
 /// The fields come from another endpoint than [`Jar`] and have other names. Most are
 /// optional: the short id of a share link may also belong to something that is not a
-/// jar. `Debug` hides the owner's name. `Serialize` writes the SDK's JSON form (the
-/// long id as `extJarId`, the currency as a number), which `Deserialize` reads back.
+/// jar. `Debug` hides the owner's name, the jar's picture, the title and the
+/// description. `Serialize` writes the SDK's JSON form (the long id as `extJarId`, the
+/// currency as a number), which `Deserialize` reads back.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", from = "JarPageWire")]
 #[non_exhaustive]
@@ -283,9 +286,12 @@ impl JarPage {
 impl fmt::Debug for JarPage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JarPage")
-            .field("name", &self.name)
-            .field("description", &self.description)
-            .field("avatar", &self.avatar)
+            // The owner's own text, hidden as a statement row's description is.
+            .field("name", &Redacted)
+            // Whether there is one, unlike the private jar's always-`***`: see `Jar`.
+            .field("description", &self.description.as_ref().map(|_| Redacted))
+            // The owner's uploaded picture, often their photo: a stable link to them.
+            .field("avatar", &self.avatar.as_ref().map(|_| Redacted))
             .field("owner_name", &self.owner_name.as_ref().map(|_| Redacted))
             .field("jar_amount", &self.jar_amount)
             .field("jar_goal", &self.jar_goal)
@@ -447,6 +453,23 @@ impl JarClient {
         }
     }
 
+    /// Runs a call of this client: [`by_short_id`](Self::by_short_id)'s on
+    /// `send.monobank.ua`, the others on `api.monobank.ua`.
+    async fn send<T>(&self, call: Call<T>) -> Result<T> {
+        let transport = if call.request().route() == SHORT_ID_ROUTE {
+            &self.send
+        } else {
+            &self.api
+        };
+        transport.execute_call(call, &NoAuth).await
+    }
+}
+
+endpoints! {
+    /// The pure forms of [`JarClient`]'s endpoints, gathered in [`calls`](crate::calls).
+    pub(crate) mod jar_calls;
+    impl JarClient via send;
+
     /// A jar by its long id: name, owner, balance, goal.
     ///
     /// `GET https://api.monobank.ua/bank/jar/{longJarId}`, no token. **Unofficial:**
@@ -469,12 +492,11 @@ impl JarClient {
     ///   proxy or a wrong base URL, not the bank).
     #[doc(alias = "/bank/jar/{longJarId}")]
     #[doc(alias = "/bank/jar")]
-    pub async fn by_long_id(&self, id: &LongJarId) -> Result<Jar> {
-        let request = ApiRequest::get(LONG_ID_ROUTE)
+    pub fn by_long_id(&self, id: &LongJarId) -> Jar {
+        ApiRequest::get(LONG_ID_ROUTE)
             .param("longJarId", id.as_str())
             // `IntervalLimiter::per_key` then paces each jar on its own.
-            .limiter_key(id.as_str());
-        Ok(self.api.execute(request, &NoAuth).await?.body)
+            .limiter_key(id.as_str())
     }
 
     /// What the share-link page of a jar shows, by the short id of the link; its
@@ -502,46 +524,50 @@ impl JarClient {
     ///   proxy or a wrong base URL, not the bank).
     #[doc(alias = "/api/handler")]
     #[doc(alias = "send.monobank.ua")]
-    pub async fn by_short_id(&self, id: &ShortJarId) -> Result<JarPage> {
+    pub fn by_short_id(&self, id: &ShortJarId) -> JarPage {
         if id.as_str().is_empty() {
             return Err(InvalidRequest::new("the short jar id is empty").into());
         }
-        let request = ApiRequest::post(SHORT_ID_ROUTE)
-            .json(&ShortIdRequest {
-                c: "hello",
-                client_id: id.as_str(),
-                pc: "random",
-            })?
-            // A lookup: sending it twice changes nothing.
-            .retry(RetryClass::Safe)
-            // `IntervalLimiter::per_key` then paces each jar on its own.
-            .limiter_key(id.as_str());
-        let response = self.send.execute_bytes(request, &NoAuth).await?;
-        if ErrorProbe::is_error(&response.body) {
-            return Err(ApiError::from_response(
-                Method::POST,
-                SHORT_ID_ROUTE,
-                SHORT_ID_ROUTE,
-                response.status,
-                &response.headers,
-                &response.body,
-            )
-            .into());
-        }
-        decode(SHORT_ID_ROUTE, response.status, &response.body)
+        short_id_call(id)?
     }
 }
 
-/// Decodes a `POST` answer the way the transport does, for a call that had to look at
-/// the body first.
-fn decode<T: serde::de::DeserializeOwned>(
-    route: &'static str,
-    status: StatusCode,
-    body: &[u8],
-) -> Result<T> {
-    serde_json::from_slice(body).map_err(|source| {
-        Error::Decode(DecodeError::new(Method::POST, route, status, source, body))
-    })
+/// `POST https://send.monobank.ua/api/handler`, which answers some errors with HTTP 200
+/// and `{"errCode", "errText"}`: those become [`Error::Api`].
+fn short_id_call(id: &ShortJarId) -> Result<Call<JarPage>> {
+    let request = ApiRequest::post(SHORT_ID_ROUTE)
+        .json(&ShortIdRequest {
+            c: "hello",
+            client_id: id.as_str(),
+            pc: "random",
+        })?
+        // A lookup: sending it twice changes nothing.
+        .retry(RetryClass::Safe)
+        // `IntervalLimiter::per_key` then paces each jar on its own.
+        .limiter_key(id.as_str());
+    // `new_at`: the error comes with a 200, so `finish` does not read it, and a
+    // `Retry-After` date in it needs the time.
+    Ok(Call::new_at(request, |answer: &Answer<'_>, now| {
+        if ErrorProbe::is_error(answer.body()) {
+            return Err(ApiError::from_answer(
+                Method::POST,
+                SHORT_ID_ROUTE,
+                SHORT_ID_ROUTE,
+                answer,
+                now,
+            )
+            .into());
+        }
+        serde_json::from_slice(answer.body()).map_err(|source| {
+            Error::Decode(DecodeError::new(
+                Method::POST,
+                SHORT_ID_ROUTE,
+                answer.status(),
+                source,
+                answer.body(),
+            ))
+        })
+    }))
 }
 
 /// Changes the defaults of a [`JarClient`]; made by [`JarClient::builder`].
@@ -679,6 +705,62 @@ mod tests {
         assert_eq!(page(r#"{"extJarId":"ext","longJarId":"old"}"#), long("ext"));
         assert_eq!(page(r#"{"extJarId":"","longJarId":"old"}"#), long("old"));
         assert_eq!(page(r#"{"name":"x"}"#), None);
+    }
+
+    // The title and the description are the owner's own text, and fundraising texts
+    // often carry a card, a phone or a name (#323): `Debug` hides both, as the private
+    // `client_info::Jar` does, and says only whether there is a description. Ids and
+    // amounts stay, so a log line still finds the jar.
+    #[test]
+    fn debug_hides_the_owner_s_texts_and_keeps_ids_and_amounts() {
+        let title = "Збір для Івана Петренка";
+        let text = "Картка 4441111111111112, тел. +380501234567";
+        let jar: Jar = serde_json::from_value(serde_json::json!({
+            "jarId": "5BZHrPrJwr", "title": title, "description": text,
+            "amount": 150, "goal": 700, "currency": 980
+        }))
+        .unwrap();
+        let page: JarPage = serde_json::from_value(serde_json::json!({
+            "name": title, "description": text, "jarAmount": 150, "jarGoal": 700,
+            "avatar": "https://example.com/avatars/owner-photo.jpg",
+            "currency": "980", "extJarId": "ext-1", "isTrusted": true
+        }))
+        .unwrap();
+        for debug in [
+            format!("{jar:?}"),
+            format!("{jar:#?}"),
+            format!("{page:?}"),
+            format!("{page:#?}"),
+        ] {
+            for hidden in [
+                "4441111111111112",
+                "380501234567",
+                "Івана",
+                "Збір",
+                "Картка",
+                "owner-photo",
+            ] {
+                assert!(!debug.contains(hidden), "{hidden} in {debug}");
+            }
+            assert!(debug.contains("150") && debug.contains("700"), "{debug}");
+        }
+        let debug = format!("{jar:?}");
+        assert!(
+            debug.contains("5BZHrPrJwr") && debug.contains("title: ***"),
+            "{debug}"
+        );
+        assert!(debug.contains("description: Some(***)"), "{debug}");
+        let debug = format!("{page:?}");
+        assert!(
+            debug.contains("ext-1") && debug.contains("name: ***"),
+            "{debug}"
+        );
+        assert!(debug.contains("avatar: Some(***)"), "{debug}");
+        let bare: Jar = serde_json::from_value(serde_json::json!({
+            "jarId": "a", "title": "t", "amount": 1, "currency": 980
+        }))
+        .unwrap();
+        assert!(format!("{bare:?}").contains("description: None"));
     }
 
     #[test]

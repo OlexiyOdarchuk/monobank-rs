@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
-use super::super::filter::{Filter, FilterError};
+use super::super::filter::{Filter, FilterError, unknown_field_text};
 use super::keys::{KeyFields, MAX_KEY_TARGETS};
 
 /// The largest body the API reads. Bodies are a name and a filter; the bound also keeps
@@ -104,12 +104,9 @@ fn members(body: &[u8]) -> Result<(Vec<Member>, Vec<Range<usize>>), BodyError> {
     Ok((members, invalid))
 }
 
-/// The name of an unknown field as the error text quotes it: the sender's own text, cut
-/// to 64 characters and escaped as a JSON string.
+/// An unknown field of a body, named as filter errors name theirs.
 fn unknown_field(name: &str) -> BodyError {
-    let cut: String = name.chars().take(64).collect();
-    let quoted = serde_json::to_string(&cut).unwrap_or_else(|_| "\"\"".to_owned());
-    BodyError::Request(Cow::Owned(format!("unknown field {quoted}")))
+    BodyError::Request(Cow::Owned(unknown_field_text(name)))
 }
 
 /// Reads the body of `POST /relay/v1/keys` and `PATCH /relay/v1/keys/<id>`.

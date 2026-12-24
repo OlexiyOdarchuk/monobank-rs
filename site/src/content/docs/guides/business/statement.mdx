@@ -22,7 +22,8 @@ MONO_BUSINESS_TOKEN=... cargo run -p monobank --example business_statement --fea
 ```
 
 Дати беруться з [`jiff`](https://docs.rs/jiff), крейту часу, яким користується API SDK.
-Додайте його поруч із `monobank`: `cargo add jiff`.
+`monobank::business` реекспортує типи, які приймає (`Timestamp`, `Date`); для проміжків
+на кшталт `30.days()` додайте сам `jiff` поруч із `monobank`: `cargo add jiff`.
 
 ## Токен
 

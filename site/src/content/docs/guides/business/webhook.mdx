@@ -31,7 +31,9 @@ import Example from '~/components/Example.astro';
 замінити секрет токена, додайте нову пару поруч зі старою
 (`TokenEndpoint::builder(..).add_credentials(new)`), збережіть нові налаштування й
 приберіть стару пару щонайменше через 12 хвилин. Без axum передайте заголовки й тіло
-(не більше 64 КіБ) у `TokenEndpoint::issue` і відповідайте тим, що він поверне.
+(не більше 64 КіБ) у `TokenEndpoint::issue` і відповідайте тим, що він поверне. Довше
+тіло чи обірване до `issue` не доходить: відповідайте тим, що повернуть
+`refuse_too_large` чи `refuse_incomplete_body`, і відмову побачить `on_rejected`.
 
 На actix-web (фіча `actix-web` замість `axum`) той самий приймач дає
 `Receiver::into_actix_resource(path, handler)`: `actix_web::Resource`, що відповідає лише
