@@ -17,7 +17,7 @@ Go SDK has a site too: <https://monobank.ishawyha.dev/go/en/>.
 Async calls need a Tokio runtime. Building the default `rustls` TLS backend requires
 a C compiler for `aws-lc-sys`.
 
-## Coverage (planned for 0.1.0)
+## Coverage
 
 | API | Crate | Feature of `monobank` |
 |---|---|---|
@@ -38,6 +38,116 @@ For apps on [Laravel for Rust](https://laravel.com/rust/docs) there is the
 [`monobank-laravel`](crates/monobank-laravel) package: one service provider gives the clients
 from `.env`, the bank's webhooks as events, and startup checks. Read the
 [guide](https://monobank.ishawyha.dev/rust/en/guides/laravel/monobank-laravel/).
+
+## Quick start
+
+```toml
+[dependencies]
+monobank = "1"   # personal; e.g. features = ["acquiring"] for more
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+Each API below is a feature of `monobank` (the table above). The snippets go inside an
+`async fn` that returns `Result<(), Box<dyn std::error::Error>>`, like the first one. The full
+programs are in [`crates/monobank/examples`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples): credentials from environment variables, and
+read-only unless the file says otherwise.
+
+### Exchange rates, no token (`personal`)
+
+```rust
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let rates = monobank::personal::PublicClient::new().rates().await?;
+    println!("{} currency pairs", rates.len());
+    Ok(())
+}
+```
+
+### Your accounts (`personal`)
+
+With a personal token from <https://api.monobank.ua>. The bank allows one `client_info` call a
+minute.
+
+```rust
+let client = monobank::personal::Client::new(std::env::var("MONO_TOKEN")?);
+let info = client.client_info().await?;
+println!("{} accounts", info.accounts.len());
+```
+
+### Card payments (`acquiring`)
+
+With a merchant token. A test token takes no real money: see
+[testing acquiring](https://monobank.ishawyha.dev/rust/en/guides/acquiring/testing/).
+
+```rust
+use monobank::acquiring::invoice::InvoiceRequest;
+use monobank::{Currency, Money};
+
+let client = monobank::acquiring::Client::new(std::env::var("MONO_ACQUIRING_TOKEN")?);
+let invoice = client
+    .create_invoice(&InvoiceRequest::new(Money::new(42_00, Currency::UAH)))
+    .await?;
+println!("pay at {}", invoice.page_url);
+```
+
+### A client's data with their consent (`corporate`)
+
+With the company's key, registered with monobank. Full program:
+[`corporate_access`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/corporate_access.rs).
+
+```rust
+use monobank::corporate::{AccessRequest, Client, CorporateKey, Permission};
+
+let client = Client::new(CorporateKey::from_pem_file("private.pem")?);
+let access = client
+    .request_access(&AccessRequest::new().permissions([Permission::PersonalAccounts]))
+    .await?;
+println!("ask the client to open {}", access.accept_url);
+```
+
+### A company's accounts (`business`)
+
+With a corp-api token. Full program: [`business_statement`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/business_statement.rs).
+
+```rust
+let client = monobank::business::Client::new(std::env::var("MONO_BUSINESS_TOKEN")?);
+for account in client.accounts().await? {
+    println!("{} {}", account.balance, account.currency);
+}
+```
+
+### Покупка частинами (`installment`)
+
+In the bank's sandbox, which needs no credentials. Full program:
+[`installment_order`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/installment_order.rs).
+
+```rust
+use monobank::installment::{Client, Environment, OrderId};
+
+// The sandbox's public test store.
+let client = Client::builder("test_store_with_confirm", "secret_98765432--123-123")
+    .environment(Environment::Sandbox)
+    .build()?;
+let state = client
+    .order_state(&OrderId::new("fa4a8249-336e-4e6d-9b85-79bc8be62377"))
+    .await?;
+println!("{}", state.state);
+```
+
+### Open Banking (`openbanking`)
+
+With a qualified certificate (QWAC); the stage has a desk that issues test ones. Full program:
+[`openbanking_accounts`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/openbanking_accounts.rs).
+
+```rust
+use monobank::openbanking::{Client, ConsentId, Environment};
+
+let client = Client::builder(Environment::Stage)
+    .identity(std::fs::read_to_string("qwac.pem")?, std::fs::read_to_string("qwac.key")?)
+    .build()?;
+let status = client.consent_status(&ConsentId::new("consent id")).await?;
+println!("{status}");
+```
 
 ## Why another SDK
 
