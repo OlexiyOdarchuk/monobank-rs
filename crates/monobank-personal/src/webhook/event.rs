@@ -99,17 +99,85 @@ impl DedupKey for WebhookEvent {
     }
 }
 
+/// The bank's envelope for the types it sends, `{"type": ..., "data": ...}`, with an
+/// [`Unknown`](WebhookEvent::Unknown) event's `data` written as it was sent; and the SDK's
+/// own `{"unparsed": "<base64 of the body>"}` for an [`Unparsed`](WebhookEvent::Unparsed)
+/// one, whose body may not be JSON at all (maintainer, 2026-12-24, #102). So an event
+/// can go through a queue: `Deserialize` reads the envelope as [`parse`] does and
+/// rebuilds an unparsed event with [`UnparsedEvent::from_body`].
+///
+/// The form is JSON: use it with `serde_json` (`to_string`, `to_value` and back). The
+/// [dedup key](DedupKey) belongs to the delivery and is made before the event is
+/// handed on: after a trip through `serde_json::Value`, which does not keep the
+/// spacing of `data`, an unknown event's key may differ, while the event is still equal
+/// to the one sent ([`UnknownEvent`] compares its type and data).
 impl Serialize for WebhookEvent {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let _ = serializer;
-        Err(serde::ser::Error::custom("not yet"))
+        use serde::ser::SerializeStruct as _;
+        match self {
+            Self::StatementItem(event) => {
+                let mut out = serializer.serialize_struct("WebhookEvent", 2)?;
+                out.serialize_field("type", STATEMENT_ITEM)?;
+                out.serialize_field("data", event)?;
+                out.end()
+            }
+            Self::Unknown(event) => {
+                let mut out = serializer
+                    .serialize_struct("WebhookEvent", 1 + usize::from(event.raw.is_some()))?;
+                out.serialize_field("type", &event.event_type)?;
+                match &event.raw {
+                    Some(raw) => out.serialize_field("data", raw)?,
+                    None => out.skip_field("data")?,
+                }
+                out.end()
+            }
+            Self::Unparsed(event) => {
+                use base64::Engine as _;
+                let mut out = serializer.serialize_struct("WebhookEvent", 1)?;
+                // Not marked as seen: handing the event to a queue is not looking at it,
+                // so a receiver whose handler never reads it still logs its report.
+                let body = base64::engine::general_purpose::STANDARD.encode(event.unseen_body());
+                out.serialize_field(UNPARSED, &body)?;
+                out.end()
+            }
+        }
     }
 }
 
+/// The key of the SDK's form of an unparsed event.
+const UNPARSED: &str = "unparsed";
+
 impl<'de> Deserialize<'de> for WebhookEvent {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let _ = deserializer;
-        Err(serde::de::Error::custom("not yet"))
+        use serde::de::Error as _;
+
+        #[derive(Deserialize)]
+        struct Form<'a> {
+            #[serde(rename = "type", borrow, default)]
+            event_type: Option<&'a RawValue>,
+            #[serde(borrow, default)]
+            unparsed: Option<Cow<'a, str>>,
+        }
+
+        // The whole text first, so `parse` reads the envelope exactly as it reads the
+        // bank's body, and an unknown event keeps its `data` as written.
+        let raw = Box::<RawValue>::deserialize(deserializer)?;
+        let form: Form<'_> = serde_json::from_str(raw.get())
+            .map_err(|_| D::Error::custom("not a webhook event: expected a JSON object"))?;
+        match (form.event_type, form.unparsed) {
+            (None, Some(body)) => {
+                use base64::Engine as _;
+                let body = base64::engine::general_purpose::STANDARD
+                    .decode(body.as_bytes())
+                    .map_err(|_| D::Error::custom("the unparsed event's body is not base64"))?;
+                Ok(Self::Unparsed(UnparsedEvent::from_body(&body)))
+            }
+            (Some(_), Some(_)) => Err(D::Error::custom(
+                "not a webhook event: both `type` and `unparsed`",
+            )),
+            // `InvalidBody` never quotes the body.
+            _ => parse(raw.get().as_bytes()).map_err(D::Error::custom),
+        }
     }
 }
 
@@ -131,11 +199,15 @@ pub struct StatementEvent {
 
 /// An event of a `type` the SDK does not know yet.
 ///
-/// `Debug` shows the type only: `data` may hold personal data.
-#[derive(Clone, PartialEq)]
+/// `Debug` shows the type only: `data` may hold personal data. Two events are equal
+/// when their type and data are; the dedup key is not compared, as it depends on how
+/// the data was written (see [`WebhookEvent`]'s `Serialize`).
+#[derive(Clone)]
 pub struct UnknownEvent {
     event_type: String,
     data: serde_json::Value,
+    /// `data` as sent, written back by `Serialize`; `None` without data.
+    raw: Option<Box<RawValue>>,
     /// `unknown|<type>|<hex SHA-256 of the raw data>`, made while the raw data is at
     /// hand; `None` without data.
     dedup_key: Option<String>,
@@ -152,6 +224,12 @@ impl UnknownEvent {
     #[must_use]
     pub fn data(&self) -> &serde_json::Value {
         &self.data
+    }
+}
+
+impl PartialEq for UnknownEvent {
+    fn eq(&self, other: &Self) -> bool {
+        self.event_type == other.event_type && self.data == other.data
     }
 }
 
@@ -228,6 +306,7 @@ pub fn parse(body: &[u8]) -> Result<WebhookEvent, InvalidBody> {
         Ok(WebhookEvent::Unknown(UnknownEvent {
             event_type: head.event_type.into_owned(),
             data,
+            raw: raw.data.map(RawValue::to_owned),
             dedup_key,
         }))
     }
@@ -357,7 +436,10 @@ mod tests {
                 "unknown with spaced data",
                 parse(br#"{"type":"CardBlocked","data":{"card": "x"}}"#).unwrap(),
             ),
-            ("unknown without data", parse(br#"{"type":"Ping"}"#).unwrap()),
+            (
+                "unknown without data",
+                parse(br#"{"type":"Ping"}"#).unwrap(),
+            ),
             (
                 "unparsed JSON",
                 WebhookEvent::Unparsed(UnparsedEvent::from_body(
@@ -372,7 +454,10 @@ mod tests {
                 "unparsed, not UTF-8",
                 WebhookEvent::Unparsed(UnparsedEvent::from_body(&[0xff, 0x00, 0xfe, b'{'])),
             ),
-            ("unparsed, empty", WebhookEvent::Unparsed(UnparsedEvent::from_body(b""))),
+            (
+                "unparsed, empty",
+                WebhookEvent::Unparsed(UnparsedEvent::from_body(b"")),
+            ),
         ]
     }
 

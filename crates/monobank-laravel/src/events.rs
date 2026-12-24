@@ -15,7 +15,7 @@
     feature = "business"
 ))]
 use laravel::event::Event;
-#[cfg(any(feature = "acquiring", feature = "installment"))]
+#[cfg(any(feature = "personal", feature = "acquiring", feature = "installment"))]
 use laravel::queue::Queueable;
 
 /// A verified event of the personal API's webhook, from
@@ -41,11 +41,12 @@ use laravel::queue::Queueable;
 /// }
 /// ```
 ///
-/// Not [`Queueable`](laravel::queue::Queueable): the SDK's `WebhookEvent` has no
-/// serde form yet. A listener that has slow work queues a job of its own with the
-/// fields it needs.
+/// [`Queueable`](laravel::queue::Queueable): a queued listener
+/// (`#[listener(queued)]`) gets the event through the queue, in the serde form of
+/// [`WebhookEvent`](monobank::personal::webhook::WebhookEvent) (the bank's envelope; an
+/// unparsed body as base64). Its dedup key was used before the event was queued.
 #[cfg(feature = "personal")]
-#[derive(Debug, Clone, Event)]
+#[derive(Debug, Clone, Event, Queueable)]
 #[non_exhaustive]
 pub struct PersonalWebhook {
     /// The event as the bank sent it.
