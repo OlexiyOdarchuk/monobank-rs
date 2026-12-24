@@ -44,13 +44,34 @@ pub fn check_window(from: i64, to: Option<i64>, now: i64) -> Result<()> {
     Err(Error::InvalidRequest(InvalidRequest::new(message)))
 }
 
+/// Where a statement walk starts (Unix seconds): `to`, or `now` for `to = None`, at
+/// most an hour after `now`. The walk starts at that end, and the bank refuses a window
+/// that starts in the future (corporate spec, `from-in-future`); the hour covers a client
+/// clock that is behind.
+///
+/// # Errors
+///
+/// [`Error::InvalidRequest`]: `from` is after that end.
+pub(crate) fn walk_end(from: i64, to: Option<i64>, now: i64) -> Result<i64> {
+    let end = to
+        .unwrap_or(now)
+        .min(now.saturating_add(FUTURE_MARGIN_SECONDS));
+    if from <= end {
+        return Ok(end);
+    }
+    let message = match to {
+        Some(to) if to < from => "the statement range ends before it starts",
+        Some(_) => "the statement range starts more than an hour in the future",
+        None => "the statement range starts in the future (no `to` means now)",
+    };
+    Err(Error::InvalidRequest(InvalidRequest::new(message)))
+}
+
 /// The longest window the stream asks for: 31 days, an hour under the spec's maximum,
 /// which nobody has confirmed the bank accepts.
 const WINDOW_SECONDS: i64 = 31 * 24 * 60 * 60;
 
-/// How far after "now" the walk may start. The walk starts at `to`, and the bank
-/// refuses a window that starts in the future (corporate spec, `from-in-future`), so a
-/// `to` further ahead is cut to this; the margin covers a client clock that is behind.
+/// How far after "now" the walk may start ([`walk_end`]).
 const FUTURE_MARGIN_SECONDS: i64 = 60 * 60;
 
 /// The personal spec caps an answer at 500 rows. A full answer may have left older
@@ -164,18 +185,10 @@ where
     async fn read_more(&mut self) -> Result<bool> {
         let range_to = match self.range_to {
             Some(range_to) => range_to,
-            None => {
-                let now = (self.clock)();
-                let latest = now.saturating_add(FUTURE_MARGIN_SECONDS);
-                *self.range_to.insert(self.to.unwrap_or(now).min(latest))
-            }
+            None => *self
+                .range_to
+                .insert(walk_end(self.from, self.to, (self.clock)())?),
         };
-        if self.window.is_none() && range_to < self.from {
-            return Err(Error::InvalidRequest(InvalidRequest::new(
-                "the statement range ends before it starts (or starts more than an hour \
-                 in the future)",
-            )));
-        }
         let Some((from, upto)) = self.next_bounds(range_to) else {
             return Ok(false);
         };
@@ -353,7 +366,7 @@ mod tests {
                 assert!(from < to, "the bank refuses from >= to: {from}..{to}");
                 assert!(to - from <= WINDOW_SECONDS, "window longer than 31 days");
                 bank.calls.lock().unwrap().push((from, to));
-                if bank.now.is_some_and(|now| from > now) {
+                if bank.now.is_some_and(|now| from >= now) {
                     return std::future::ready(Err(from_in_the_future()));
                 }
                 let mut answer: Vec<StatementItem> = bank
@@ -511,7 +524,6 @@ mod tests {
 
     #[test]
     fn a_window_may_last_exactly_the_maximum_and_no_longer() {
-        const NOW: i64 = 1_800_000_000;
         for (from, to) in [(100, Some(100 + 2_682_000)), (NOW - 2_682_000, None)] {
             assert!(check_window(from, to, NOW).is_ok(), "{from} {to:?}");
         }
@@ -526,7 +538,6 @@ mod tests {
 
     #[test]
     fn a_window_must_end_after_it_starts() {
-        const NOW: i64 = 1_800_000_000;
         // `from == now`: the bank wants `from` before the current time.
         for (from, to) in [
             (NOW, None),
@@ -556,6 +567,32 @@ mod tests {
             .await;
         assert!(matches!(got.as_slice(), [Err(Error::InvalidRequest(_))]));
         assert!(bank.calls().is_empty());
+    }
+
+    #[test]
+    fn the_walk_ends_at_to_or_now_at_most_an_hour_ahead() {
+        for (from, to, end) in [
+            (NOW - DAY, Some(NOW - HOUR), NOW - HOUR),
+            (NOW - DAY, None, NOW),
+            (NOW, None, NOW),
+            (NOW - DAY, Some(NOW + HOUR), NOW + HOUR),
+            (NOW - DAY, Some(NOW + HOUR + 1), NOW + HOUR),
+            (NOW - DAY, Some(NOW + 40 * DAY), NOW + HOUR),
+            (NOW + HOUR, Some(NOW + 40 * DAY), NOW + HOUR),
+            (100, Some(100), 100),
+        ] {
+            assert_eq!(walk_end(from, to, NOW).unwrap(), end, "{from} {to:?}");
+        }
+        for (from, to, says) in [
+            (101, Some(100), "ends before it starts"),
+            (NOW + 1, None, "starts in the future"),
+            (NOW + HOUR + 1, Some(NOW + 40 * DAY), "more than an hour"),
+        ] {
+            let Err(Error::InvalidRequest(e)) = walk_end(from, to, NOW) else {
+                panic!("{from} {to:?}");
+            };
+            assert!(e.message().contains(says), "{from} {to:?}: {}", e.message());
+        }
     }
 
     /// #233: the walk starts at `to`, and a window that starts in the future is
