@@ -1,6 +1,6 @@
 ---
 title: "monobank Rust SDK: what is in it"
-description: "What monobank-rs does: one crate with a feature per monobank API, money as integers, retries that never repeat a payment, a rate limiter, a Go twin."
+description: "What monobank-rs does: one crate with a feature per monobank API, guides for each API and a Laravel for Rust package, money as integers, retries that never repeat a payment and a rate limiter."
 sidebar:
   order: 1
   label: "Introduction"
@@ -31,11 +31,14 @@ cargo add monobank --features acquiring   # the same and acquiring
 |---|---|---|
 | `personal` (default) | `monobank::personal` | Public endpoints without a token (rates, the bank's key, jars) and the personal API with a token (accounts, statements, setting the webhook). |
 | `acquiring` | `monobank::acquiring` | Acquiring: invoices, holds, refunds, receipts, saved cards, subscriptions and more. |
-| `corporate`, `business`, `installment` | `monobank::corporate`, `monobank::business`, `monobank::installment` | The providers API, corp-api for legal entities, Покупка частинами. |
+| `corporate`, `business`, `installment` | `monobank::corporate`, `monobank::business`, `monobank::installment` | The providers API, corp-api for legal entities, installments (Покупка частинами). |
 | `openbanking` | `monobank::openbanking` | Open Banking (PSD2, mutual TLS). |
 | `rustls` (default), `native-tls` | | The TLS library of the HTTP client. |
 | `axum` | | A ready webhook router for axum. |
 | `actix-web` | | A ready webhook resource for actix-web 4. |
+| `reqwest-0_13` | | `configure_reqwest_0_13` on every client builder: adjust the reqwest 0.13 client the SDK builds. |
+| `k256-0_14` | | Converts the `PublicKey` of `personal` and `corporate` to and from `k256::PublicKey` (k256 0.14). |
+| `autoreport` | | Sends reports of undocumented API behaviour (names and JSON types only) to the SDK's issue tracker. Without it the SDK only logs them with a link. |
 
 What every API shares is at the root of the crate: `monobank::{Error, Result, Money,
 Currency, Mcc, Secret, RetryPolicy, IntervalLimiter, ...}`, and the whole money module as
@@ -43,11 +46,34 @@ Currency, Mcc, Secret, RetryPolicy, IntervalLimiter, ...}`, and the whole money 
 `use monobank::personal::...` is enough for a program that uses one API. Rust 1.89 or newer
 is required.
 
-The guides on this site cover the public endpoints and the personal API so far. For the
-other APIs, start from the reference on [docs.rs](https://docs.rs/monobank); their guides
-will follow here.
+For an app on [Laravel for Rust](https://laravel.com/rust/docs) there is a separate crate,
+`monobank-laravel`: it builds the clients from `MONOBANK_*` variables and hands webhooks to
+listeners as events. It needs Rust 1.99 or newer; see
+[monobank in Laravel for Rust](/rust/en/guides/laravel/monobank-laravel/).
 
 Not sure which of the bank's APIs you need? See [Choosing an API](/rust/en/start/choosing-an-api/).
+
+## Guides
+
+Each guide solves one task, and its code comes from an example that CI builds.
+
+| API | Guides |
+|---|---|
+| Personal API and public endpoints | [Exchange rates](/rust/en/guides/personal/rates/), [accounts and balance](/rust/en/guides/personal/client-info/), [statements for any period](/rust/en/guides/personal/statements/), [a month by category](/rust/en/guides/personal/month-by-mcc/), [the transaction webhook](/rust/en/guides/personal/webhooks/), [one webhook for several programs](/rust/en/guides/personal/webhook-relay/), [payments from a card](/rust/en/guides/personal/payments/), [jars](/rust/en/guides/personal/jars/), [payments into a jar](/rust/en/guides/personal/jar-payments/) |
+| Acquiring | [Testing](/rust/en/guides/acquiring/testing/) |
+| Business (corp-api) | [Accounts and statement](/rust/en/guides/business/statement/), [payments](/rust/en/guides/business/payments/), [payroll](/rust/en/guides/business/salary/), [payslips](/rust/en/guides/business/payslips/), [the payment webhook](/rust/en/guides/business/webhook/) |
+| Providers API | [The company](/rust/en/guides/corporate/provider/), [client access](/rust/en/guides/corporate/client-access/), [document signing (monoКЕП)](/rust/en/guides/corporate/signature/) |
+| Installments | [The order](/rust/en/guides/installment/order/), [after creation](/rust/en/guides/installment/lifecycle/), [a QR code at the till](/rust/en/guides/installment/qr-cart/), [guarantee letters and the report](/rust/en/guides/installment/guarantee/) |
+| Open Banking | [Consent and balances](/rust/en/guides/openbanking/accounts/), [a payment](/rust/en/guides/openbanking/payment/) |
+| Laravel for Rust | [monobank in Laravel for Rust](/rust/en/guides/laravel/monobank-laravel/), [balance and transactions](/rust/en/guides/laravel/personal/), [card payments](/rust/en/guides/laravel/acquiring/), [corp-api webhooks](/rust/en/guides/laravel/business/), [installments](/rust/en/guides/laravel/installment/), [providers and Open Banking](/rust/en/guides/laravel/corporate-and-openbanking/), [your own clients](/rust/en/guides/laravel/own-services/) |
+
+What matters for every API in production is in the "In production" section:
+[errors and retries](/rust/en/solutions/errors-and-retries/),
+[rate limits](/rust/en/solutions/rate-limits/),
+[money and currencies](/rust/en/solutions/money-and-currencies/),
+[the SDK in a web app](/rust/en/solutions/web-frameworks/). [Local tests](/rust/en/start/testkit/)
+shows how to test your code without the bank, and the [endpoint map](/rust/en/endpoints/)
+lists every call of every API with a link to the bank's documentation.
 
 ## What the SDK does for you
 

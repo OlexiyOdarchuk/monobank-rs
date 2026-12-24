@@ -1,6 +1,6 @@
 ---
 name: monobank
-description: "Write correct Rust code for the monobank (Ukraine) APIs with the unofficial monobank-rs SDK: exchange rates, public jars, personal accounts and statements, acquiring payments, webhooks, errors, rate limits and money. Use when code has `use monobank::` or a monobank_* crate, calls api.monobank.ua or the acquiring API, handles a monobank webhook or X-Token, or uses the monobank-laravel package in a Laravel for Rust app."
+description: "Write correct Rust code for the monobank (Ukraine) APIs with the unofficial monobank-rs SDK: exchange rates, public jars, personal accounts, statements and payments, acquiring, corp-api for companies (payments, payroll, payslips), the providers API and monoКЕП signing, installments (Покупка частинами), Open Banking, webhooks, errors, rate limits and money. Use when code has `use monobank::` or a monobank_* crate, calls api.monobank.ua or the acquiring, corp-api, installment or Open Banking API, handles a monobank webhook or X-Token, or uses the monobank-laravel package in a Laravel for Rust app."
 ---
 
 # monobank-rs
@@ -29,15 +29,18 @@ plus `monobank::types` and `monobank::webhook` (the parts of a webhook receiver)
 | A public jar's balance and goal (no token) | `personal` | `monobank::personal::jar::JarClient::by_long_id` |
 | Payments into a jar, confirmed by an order code (owner's token) | `personal` | `monobank::personal::jar::ShortJarId::pay_link`, `webhook::Receiver` |
 | My accounts, balances, statements (personal token) | `personal` | `Client::client_info`, `Client::statement_stream` |
+| Ask the token's owner to pay from their card | `personal` | `Client::create_payment`, `Client::payment_status` |
 | Take card payments (merchant token) | `acquiring` | `monobank::acquiring::Client::create_invoice`, `Client::invoice_status`; no reference file here, read the module docs: `cargo doc -p monobank --features acquiring --open` |
+| A company's accounts, payments, payroll, payslips (corp-api token) | `business` | `monobank::business::Client::accounts`, `Client::prepare_payment`, `Client::submit_salary_registry_batch` |
+| Other clients' data with their consent, monoКЕП signing (company key) | `corporate` | `monobank::corporate::Client::request_access`, `Client::client_info` |
+| Installments, Покупка частинами (store id and secret) | `installment` | `monobank::installment::Client::create_order`, `Client::confirm_order` |
+| Open Banking, PSD2 over mutual TLS (QWAC) | `openbanking` | `monobank::openbanking::Client::create_consent`, `Client::create_payment` |
 | Money, currencies, merchant categories | always | `monobank::{Money, Currency, Mcc}`, `monobank::types` |
 | Errors, retries, limiter, secrets | always | `monobank::{Error, RetryPolicy, IntervalLimiter, Secret}` |
 
-This skill covers what the table lists. For the `corporate`, `business`, `installment` and
-`openbanking` features read the docs of their module (`cargo doc -p monobank --all-features`) first
-and use only names you find there: never invent an API for them. Each has one compiled program in
-`crates/monobank/examples/`: `corporate_access`, `business_statement`, `installment_order` (sandbox
-only), `openbanking_accounts`.
+The reference files under "Read next" go deeper. For a name that is not in them, read the docs of
+the module (`cargo doc -p monobank --all-features`) and use only names you find: never invent an
+API.
 
 In a Laravel for Rust app (`laravel-rust` 0.5) do not wire the clients by hand: add the
 `monobank-laravel` crate (`cargo add monobank-laravel --features personal`, one feature per
@@ -90,13 +93,29 @@ with one of the two the app does not start. Guide: <https://monobank.ishawyha.de
 
 - Every name you use exists: `cargo doc -p monobank --all-features --open`, or grep the source. If a
   method is not in the references, check the source before using it.
-- Code you show compiles: copy from `crates/monobank/examples/` (`rates`, `jar_progress`, `jar_payments`,
-  `client_info`, `statements`, `errors`, `money`), do not rewrite from memory.
-- A live example needs `MONO_TOKEN` in the environment and prints no personal data.
+- Code you show compiles: copy from `crates/monobank/examples/` (the guides' code; each reference
+  names its examples) or `crates/monobank-laravel/examples/`, do not rewrite from memory.
+- A live example reads its token from the environment (`MONO_TOKEN` for the personal API) and
+  prints no personal data. One that moves money or changes data at the bank asks for an opt-in
+  variable with an exact value first; keep that in code you write.
 
 ## Read next
 
-- `references/personal.md`: public endpoints, jars, client info, statements, webhook setup.
-- `references/errors-and-limits.md`: error handling, retries, limiter, the bank's limits.
-- `references/money.md`: `Money`, `Currency`, `Mcc`.
-- `references/webhooks.md`: rules for webhooks and the parts that exist.
+- [references/personal.md](references/personal.md): public endpoints (rates, the bank's key),
+  jars and payments into them, client info, statements, webhook setup.
+- [references/business.md](references/business.md): corp-api for companies: accounts, balances,
+  statements, payments to sign in the app, salary contacts and registries in batches, payslips.
+- [references/corporate.md](references/corporate.md): the providers API: the company's
+  application and settings, access to a client's accounts and statements, monoКЕП signing,
+  the provider webhook.
+- [references/installment.md](references/installment.md): Покупка частинами: orders, confirm,
+  reject, return, the callback, a cart behind a QR code, guarantee letters, the daily report.
+- [references/openbanking.md](references/openbanking.md): Open Banking: the test certificate,
+  consents, accounts, balances, transactions, payments the customer confirms.
+- [references/laravel.md](references/laravel.md): the `monobank-laravel` package: clients from
+  `MONOBANK_*`, webhook routes and events, card payments, installment callbacks, corp-api webhooks.
+- [references/errors-and-limits.md](references/errors-and-limits.md): the `Error` type, what the
+  SDK retries, the bank's limits, the limiter.
+- [references/webhooks.md](references/webhooks.md): rules for every webhook, signature checks,
+  deduplication, the receivers and handlers that exist.
+- [references/money.md](references/money.md): `Money`, `Currency`, `Mcc`.

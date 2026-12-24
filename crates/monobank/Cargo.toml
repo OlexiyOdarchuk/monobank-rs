@@ -175,8 +175,9 @@ required-features = ["installment"]
 name = "openbanking_accounts"
 required-features = ["openbanking"]
 
-# The examples of the pages planned in plans/docs-pass.md; each stays a stub until its
-# page is written. `test = true`, so that tests added to one run with `cargo test`.
+# The examples behind the guide and Solutions pages (plans/docs-pass.md): each page shows
+# regions of its example, so the code on the site is code CI compiles. `test = true`, so
+# that the tests in each run with `cargo test`.
 [[example]]
 name = "acquiring_poll"
 required-features = ["acquiring"]

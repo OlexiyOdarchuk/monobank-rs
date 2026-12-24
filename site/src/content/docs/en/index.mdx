@@ -1,10 +1,10 @@
 ---
 title: "monobank-rs: Rust SDK for the monobank API"
-description: "An unofficial async Rust SDK for the monobank API: rates, accounts, statements, jars, webhooks and acquiring. One command to install, guides with code."
+description: "An unofficial async Rust SDK for every public monobank API: personal, acquiring, corp-api, providers, installments and Open Banking. Guides with code."
 template: splash
 hero:
   title: monobank-rs
-  tagline: "An unofficial async Rust SDK for the monobank APIs: rates, accounts, statements, jars, webhooks and acquiring. Money as integers, the bank's limits handled, tokens kept out of logs."
+  tagline: "An unofficial async Rust SDK for every public monobank API: personal, acquiring, corp-api, providers, installments and Open Banking. Money as integers, the bank's limits handled, tokens kept out of logs."
   image:
     light: ../../../assets/brand/rust-courier-bare-light.svg
     dark: ../../../assets/brand/rust-courier-bare-dark.svg
@@ -40,14 +40,17 @@ Exchange rates need no token, so your first call works right away. Then follow t
   <LinkCard title="Show the dollar rate and convert a price" href="/rust/en/guides/personal/rates/" description="No token. A 5-minute cache and exact conversion without floats." />
   <LinkCard title="Read your accounts and balance" href="/rust/en/guides/personal/client-info/" description="A personal token, finding the right account, a webhook for new transactions." />
   <LinkCard title="Download a year of statements" href="/rust/en/guides/personal/statements/" description="The SDK works around the 31-day, 500-row and 60-second limits." />
+  <LinkCard title="Get new transactions without polling" href="/rust/en/guides/personal/webhooks/" description="A webhook with the bank's signature checked, redeliveries and deduplication." />
   <LinkCard title="Show how much a jar has raised" href="/rust/en/guides/personal/jars/" description="From the jar's link, no token." />
   <LinkCard title="Sell tickets for a charity event" href="/rust/en/guides/personal/jar-payments/" description="A jar link with the price and a code, confirmed by webhook or statement." />
+  <LinkCard title="Take card payments" href="/rust/en/guides/acquiring/testing/" description="Acquiring: invoices, refunds, holds, receipts. Start with the test token." />
   <LinkCard title="Read a company's accounts and statement" href="/rust/en/guides/business/statement/" description="corp-api: exact balances and a statement for any period." />
-  <LinkCard title="Sell in installments" href="/rust/en/guides/installment/order/" description="Покупка частинами: an order in the sandbox, confirmation, when to hand over the goods." />
-  <LinkCard title="Read clients' accounts with their consent" href="/rust/en/guides/corporate/client-access/" description="The providers API: a signing key, the client's consent, their accounts and statements." />
-  <LinkCard title="Open Banking as a licensed third party" href="/rust/en/guides/openbanking/accounts/" description="PSD2 over mutual TLS: a QWAC, the customer's consent, account balances." />
-  <LinkCard title="Acquiring and choosing an API" href="/rust/en/start/choosing-an-api/" description="Which of the bank's APIs does what, and what each needs from the bank." />
+  <LinkCard title="Pay from a company account and run payroll" href="/rust/en/guides/business/payments/" description="corp-api: payments signed in the app, salary registries, payslips." />
+  <LinkCard title="Sell in installments" href="/rust/en/guides/installment/order/" description="An order in the sandbox, confirmation, a QR code at the till, returns." />
+  <LinkCard title="Read clients' accounts with their consent" href="/rust/en/guides/corporate/client-access/" description="The providers API: a signing key, the client's consent, their accounts and statements, document signing." />
+  <LinkCard title="Open Banking as a licensed third party" href="/rust/en/guides/openbanking/accounts/" description="PSD2 over mutual TLS: the customer's consent, account balances, a payment they confirm." />
   <LinkCard title="Add monobank to a Laravel for Rust app" href="/rust/en/guides/laravel/monobank-laravel/" description="One service provider: clients from .env, webhooks as events and startup checks." />
+  <LinkCard title="Which API do I need" href="/rust/en/start/choosing-an-api/" description="What each of the bank's APIs does, and what each needs from the bank." />
 </CardGrid>
 
 ## What the SDK takes care of
@@ -57,9 +60,17 @@ Exchange rates need no token, so your first call works right away. Then follow t
     A rate limiter makes calls wait their turn instead of meeting `429`, and retries never
     repeat a payment. [Rate limits](/rust/en/solutions/rate-limits/).
   </Card>
+  <Card title="Errors" icon="warning">
+    One error type for every API, with methods that say what to do next.
+    [Errors and retries](/rust/en/solutions/errors-and-retries/).
+  </Card>
   <Card title="Money and secrets" icon="padlock">
     `Money` keeps minor units with their currency, no floats. Tokens, IBANs and card numbers
     stay out of logs. [Money and currencies](/rust/en/solutions/money-and-currencies/).
+  </Card>
+  <Card title="Webhooks in a web app" icon="rocket">
+    Ready receivers for axum and actix-web check the signature and refuse bodies that are too large.
+    [In a web app](/rust/en/solutions/web-frameworks/).
   </Card>
   <Card title="For AI assistants" icon="open-book">
     An Agent Skill and `llms.txt`, so your assistant does not make up methods.
