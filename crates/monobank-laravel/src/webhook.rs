@@ -129,6 +129,10 @@
 //! on a receiver of your own to see it. A listener's error is your app's own and is
 //! reported with its text.
 //!
+//! A failing cache store also gets a warning of its own from the deduper: the operation
+//! (`claim`, `confirm` or `release`), the store's name and the class of the error, such
+//! as `std::io::error::Error (ConnectionRefused)`, never its text.
+//!
 //! The SDK writes a warning of its own when it fetches the bank's key and fails, with the
 //! error of the request: the call, the status and the bank's description, without the
 //! query string.
