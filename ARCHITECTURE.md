@@ -422,7 +422,7 @@ while the owner was away, 2026-12-24):
   country and last four (`UA***6001`); a card number or card mask as its last four
   (`***1111`; some crates hide a bank's mask entirely).
 - A URL as its origin, `https://host:port/***`; a scheme with no origin (`myshop://`,
-  `mailto:`) as `scheme://***`; an empty one stays `""`, an unparsable one is `***`. The
+  `mailto:`) as `scheme://***`; an empty one stays empty, an unparsable one is `***`. The
   bank's own links (payment pages, deeplinks) too: the id they carry is shown on its
   own.
 - Visible: ids the bank or the SDK makes (invoice, order, payment ids, references),
