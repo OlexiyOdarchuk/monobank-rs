@@ -445,6 +445,13 @@ async fn a_panic_in_the_handler_stays_out_of_the_log() {
         "{reported:?}"
     );
     let lines = capture.lines.lock().unwrap().clone();
+    // The report itself was captured, so an empty capture cannot pass.
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("monobank webhook failed: Handler")),
+        "{lines:?}"
+    );
     assert!(
         !lines.iter().any(|line| line.contains(PANIC_MARKER)),
         "{lines:?}"

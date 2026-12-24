@@ -107,7 +107,8 @@
 //!   (`WebhookError::log_name`): Laravel reports it with its whole cause chain, and the
 //!   source of a failed deduper may name a host or a store. A panic in your handler
 //!   comes out of `laravel::task::spawn` as a `JoinError` with the panic's message: turn
-//!   it into `WebhookError::handler` and map it the same way. Log your handler's own
+//!   it into `WebhookError::handler` and map it the same way. The message then stays out
+//!   of the Laravel log; Rust's panic hook still prints it to stderr, as for any panic. Log your handler's own
 //!   errors inside it.
 //! - **Take the body as `Bytes`** and the headers as `HeaderMap`, not Laravel's
 //!   `Request`: `Request` parses a JSON body by its `Content-Type` and answers 400 when
@@ -172,8 +173,8 @@
 //!             .await
 //!     })
 //!     .await
-//!     // A panic in the handler is `WebhookError::Handler` too, and its message stays out
-//!     // of the log like any other source.
+//!     // A panic in the handler is `WebhookError::Handler` too: its message stays out of
+//!     // the Laravel log (Rust's panic hook still prints it to stderr, as for any panic).
 //!     .unwrap_or_else(|panic| Err(WebhookError::handler(panic)))
 //!     .map_err(|error| {
 //!         if error.status().is_client_error() {

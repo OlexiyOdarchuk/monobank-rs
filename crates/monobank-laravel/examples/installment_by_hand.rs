@@ -9,11 +9,7 @@
 //!
 //! It is not run in CI: it would start a web server and the store's credentials (`MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET`).
 
-#![allow(
-    missing_docs,
-    clippy::panic,
-    reason = "an example, not an API: it stops at boot when the secret is not set"
-)]
+#![allow(missing_docs, reason = "an example, not an API")]
 
 use std::process::ExitCode;
 
@@ -57,8 +53,8 @@ async fn monobank(
             .await
     })
     .await
-    // A panic in the handler is `WebhookError::Handler` too, and its message stays out
-    // of the log like any other source.
+    // A panic in the handler is `WebhookError::Handler` too: its message stays out of
+    // the Laravel log (Rust's panic hook still prints it to stderr, as for any panic).
     .unwrap_or_else(|panic| Err(WebhookError::handler(panic)))
     .map_err(|error| {
         if error.status().is_client_error() {

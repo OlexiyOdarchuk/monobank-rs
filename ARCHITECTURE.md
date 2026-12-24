@@ -700,7 +700,8 @@ Rules that make this so:
   key fetch or deduper may name a host or a store (#227; `monobank-laravel`'s routes do the
   same, #226). A panic in the handler comes out of `laravel::task::spawn` as a `JoinError`
   carrying the panic's message, so the examples turn it into `WebhookError::handler` and
-  map it the same way. The examples are compiled as `monobank-laravel`'s
+  map it the same way: the message stays out of the Laravel log, while Rust's panic hook
+  still prints it to stderr, as for any panic. The examples are compiled as `monobank-laravel`'s
   `examples/*_by_hand.rs`, and `tests/doc_examples.rs` checks that the API crates' docs show
   the same text.
 - Errors implement `std::error::Error + Send + Sync + 'static`, so they pass through

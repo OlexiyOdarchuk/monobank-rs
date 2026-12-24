@@ -346,7 +346,8 @@ things differ from an axum handler:
   (`error.log_name()`), because Laravel logs an error with its whole cause chain, and the
   source of a failed key fetch or deduper may name a host or a store. A panic in the handler
   comes out of the task with its message, so it is turned into `WebhookError::handler` and
-  mapped the same way.
+  mapped the same way. The message stays out of the Laravel log; Rust's panic hook still
+  prints it to stderr, as for any panic.
 - The receiver runs in `laravel::task::spawn`, not `tokio::spawn`.
 - The route goes outside the `web` group, or the CSRF check answers the bank 403.
 

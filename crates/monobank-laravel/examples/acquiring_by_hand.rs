@@ -12,6 +12,7 @@
 #![allow(
     missing_docs,
     clippy::panic,
+    clippy::missing_panics_doc,
     reason = "an example, not an API: it stops at boot when the secret is not set"
 )]
 
@@ -34,7 +35,10 @@ pub fn routes(route: &mut Router) {
     // The secret segment from config (step 1 in `monobank::acquiring::webhook`). Stop at
     // boot without it: an empty segment would leave the webhook at a path anyone can
     // guess.
-    let Ok(secret) = std::env::var("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET") else {
+    let Some(secret) = std::env::var("MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET")
+        .ok()
+        .filter(|s| !s.is_empty())
+    else {
         panic!("set MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET (32+ characters of A-Z a-z 0-9 - _)");
     };
     // The receiver's own limit, applied before the body is read.
@@ -62,8 +66,8 @@ async fn monobank(
             .await
     })
     .await
-    // A panic in the handler is `WebhookError::Handler` too, and its message stays out
-    // of the log like any other source.
+    // A panic in the handler is `WebhookError::Handler` too: its message stays out of
+    // the Laravel log (Rust's panic hook still prints it to stderr, as for any panic).
     .unwrap_or_else(|panic| Err(WebhookError::handler(panic)))
     .map_err(|error| {
         if error.status().is_client_error() {

@@ -172,7 +172,9 @@
 //!   (`WebhookError::log_name`): Laravel reports it with its whole cause chain, and the
 //!   source of a failed key fetch or deduper may name a host or a store. A panic in
 //!   your handler comes out of `laravel::task::spawn` as a `JoinError` with the panic's
-//!   message: turn it into `WebhookError::handler` and map it the same way. Log your
+//!   message: turn it into `WebhookError::handler` and map it the same way. The message
+//!   then stays out of the Laravel log; Rust's panic hook still prints it to stderr, as
+//!   for any panic. Log your
 //!   handler's own errors inside it.
 //! - **Take the body as `Bytes`** and the headers as `HeaderMap`, not Laravel's
 //!   `Request`: `Request` parses a JSON body by its `Content-Type` and answers 400 when
@@ -212,7 +214,10 @@
 //!     // The secret segment from config ("The URL" in `monobank::personal::webhook`). Stop
 //!     // at boot without it: an empty segment would leave the webhook at a path anyone can
 //!     // guess.
-//!     let Ok(secret) = std::env::var("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET") else {
+//!     let Some(secret) = std::env::var("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET")
+//!         .ok()
+//!         .filter(|s| !s.is_empty())
+//!     else {
 //!         panic!("set MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET (32+ characters of A-Z a-z 0-9 - _)");
 //!     };
 //!     let path = format!("/webhooks/monobank/personal/{secret}");
@@ -242,8 +247,8 @@
 //!             .await
 //!     })
 //!     .await
-//!     // A panic in the handler is `WebhookError::Handler` too, and its message stays out
-//!     // of the log like any other source.
+//!     // A panic in the handler is `WebhookError::Handler` too: its message stays out of
+//!     // the Laravel log (Rust's panic hook still prints it to stderr, as for any panic).
 //!     .unwrap_or_else(|panic| Err(WebhookError::handler(panic)))
 //!     .map_err(|error| {
 //!         if error.status().is_client_error() {
