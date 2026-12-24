@@ -750,20 +750,20 @@ impl FilterError {
     }
 }
 
-/// The text of an unknown field, the same in filter and body errors and, but for DEL and
-/// the C1 controls, in go-monobank-sdk (#421): `unknown field "<name>"`, the name cut to
-/// 64 characters, then escaped as a JSON string, so a quote, a backtick or a control
-/// character cannot make the text ambiguous. The name is the sender's own text: kept
-/// short.
+/// The text of an unknown field, the same in filter and body errors and in
+/// go-monobank-sdk (#421, #498): `unknown field "<name>"`, the name cut to 64 characters,
+/// then escaped as a JSON string, so a quote, a backtick or a control character cannot
+/// make the text ambiguous. The name is the sender's own text: kept short.
 pub(crate) fn unknown_field_text(name: &str) -> String {
     use std::fmt::Write as _;
 
     let cut: String = name.chars().take(64).collect();
     // A `String` always serializes; the fallback is never used.
     let quoted = serde_json::to_string(&cut).unwrap_or_else(|_| "\"\"".to_owned());
-    // serde_json escapes C0 controls only. U+2028 and U+2029 (escaped by Go's encoder
-    // too) and DEL and the C1 controls (left raw by Go) are escaped here as well, so a
-    // log viewer or terminal that acts on them shows one plain line. All are valid JSON
+    // serde_json escapes C0 controls only. U+2028 and U+2029, DEL and the C1 controls
+    // are escaped here as well, in the form `\u007f` to `\u009f`, as go-monobank-sdk
+    // does since its #498, so a log viewer or terminal that acts on them shows one plain
+    // line. All are valid JSON
     // either way, so the text still reads back as the name.
     let mut text = String::with_capacity(quoted.len() + 14);
     text.push_str("unknown field ");

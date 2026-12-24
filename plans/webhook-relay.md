@@ -833,9 +833,9 @@ receiver.relay().shutdown(Duration::from_secs(10)).await;
      same in `BAD_REQUEST` and `BAD_FILTER`, and the part `unknown field "<name>"` is
      go-monobank-sdk's (#421): the name cut to 64 characters, then escaped as a JSON
      string, U+2028 and U+2029 included as Go's encoder does (so `{"a\"b\u0001":1}` gives
-     `unknown field "a\"b\u0001"`) (#288). Rust also escapes DEL and the C1 controls
-     (U+0080 to U+009F), which Go leaves raw, so a terminal or log viewer cannot act on
-     them (#340 review, 2026-12-24); the text differs from Go's only for such names. Go's `errText` puts `relay: bad request body: `
+     `unknown field "a\"b\u0001"`) (#288). DEL and the C1 controls (U+0080 to U+009F)
+     are escaped too, as `\u007f` to `\u009f`, so a terminal or log viewer cannot act on
+     them (#340 review, 2026-12-24); Go does the same since go-monobank-sdk #498. Go's `errText` puts `relay: bad request body: `
      or `relay: bad filter: ` before it and Rust's does not; clients go by `errCode`.
    - Done in #180: targets over `/relay/v1/targets` with the address rules, the
      bank-compatible endpoints, `adopt_existing`, with the wire of go-monobank-sdk
