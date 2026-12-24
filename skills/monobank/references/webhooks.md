@@ -51,13 +51,10 @@ Rules, whichever framework you use:
   `Receiver::into_router` is a ready `axum::Router`, with the `actix-web` feature
   `Receiver::into_actix_resource(path, handler)` a ready `actix_web::Resource` with the same
   answers (set the URL without a trailing slash; clone the receiver into the `HttpServer::new`
-  factory). The acquiring, installment and business receivers have both too; the
-  business `TokenEndpoint` has only `into_router` so far, so on actix-web read the body
-  up to `MAX_TOKEN_REQUEST_BYTES`, call `TokenEndpoint::issue` and answer
-  `IssuedToken::body` or `TokenError::status` with `TokenError::body`
-  (`TokenEndpoint::refuse_too_large` and `refuse_incomplete_body` for a body not read
-  whole). A whole app on either framework (a client in the state, the
-  receiver, the relay's API, the relay stopped before the server on Ctrl+C):
+  factory). The acquiring, installment and business receivers have both too, and so does
+  the business `TokenEndpoint` (`into_router`, `into_actix_resource(path)`). A whole app on
+  either framework (a client in the state, the receiver, the relay's API, the business
+  token endpoint, the relay stopped before the server on Ctrl+C):
   `crates/monobank/examples/web_axum.rs` and `web_actix.rs`. Run
   the receiver in a task of its own, as its docs say. Read `cargo doc -p monobank --all-features`
   for the exact signatures. Other APIs (acquiring) and other frameworks: look for a `webhook`

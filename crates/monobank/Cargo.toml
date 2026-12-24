@@ -146,11 +146,11 @@ required-features = ["personal", "acquiring", "installment", "business", "actix-
 
 [[example]]
 name = "web_axum"
-required-features = ["personal", "axum"]
+required-features = ["personal", "business", "axum"]
 
 [[example]]
 name = "web_actix"
-required-features = ["personal", "actix-web"]
+required-features = ["personal", "business", "actix-web"]
 
 [[example]]
 name = "offline"
