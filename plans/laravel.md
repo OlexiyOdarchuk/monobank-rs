@@ -133,8 +133,8 @@ pub async fn paid(event: Event<monobank_laravel::AcquiringWebhook>) -> laravel::
   previous pair while the secret is replaced); its `active_tokens()` are the default
   `BusinessWebhookTokens`. The endpoint's own `build` checks the credentials at the start.
   Answers as `TokenEndpoint::into_router`, except the 413 for a `Content-Length` over
-  64 KiB and the 405, which Laravel gives first; `on_rejected` does not see a 413 or 408
-  from reading the body (#322).
+  64 KiB and the 405, which Laravel gives first; a 413 or 408 from reading the body goes
+  through `refuse_too_large` and `refuse_incomplete_body`, so `on_rejected` sees it (#322).
 - **Deduper** (#89; in 1.0, maintainer, 2026-12-23). `CacheDeduper` on Laravel's cache:
   the claim is an atomic lock held for the receiver's lease, its owner the claim's token;
   the lock first, then the done key is read under it (a claimant that was refused reads it

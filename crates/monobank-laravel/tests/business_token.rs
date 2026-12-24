@@ -577,3 +577,54 @@ async fn the_apps_own_tokens_replace_only_the_tokens() {
     deliver(&app, OWN_TOKEN).await.assert_status(200);
     assert_eq!(*runs.lock().unwrap(), 1);
 }
+
+/// What the route refuses while reading the body reaches the endpoint's `on_rejected`
+/// hook too (#322): a chunked body over the limit, and one that broke off.
+#[laravel::test]
+async fn refusals_while_reading_reach_on_rejected() {
+    let seen: Arc<Mutex<Vec<u16>>> = Arc::default();
+    let app = |seen: &Arc<Mutex<Vec<u16>>>| {
+        let seen = Arc::clone(seen);
+        bare()
+            .with_services(move |app| {
+                let seen = Arc::clone(&seen);
+                app.singleton(move |_: Container| {
+                    let seen = Arc::clone(&seen);
+                    ready(
+                        TokenEndpoint::builder(TokenCredentials::new(
+                            LOGIN,
+                            Secret::from(TOKEN_SECRET),
+                        ))
+                        .on_rejected(move |error| {
+                            seen.lock().unwrap().push(error.status().as_u16());
+                        })
+                        .build()
+                        .map_err(laravel::Error::from),
+                    )
+                });
+            })
+            .with_routing(|routing, _| {
+                routing.routes(monobank_laravel::webhook::business_token_routes);
+            })
+            .create()
+    };
+
+    let over = app(&seen);
+    over.boot().await.unwrap();
+    let chunk = laravel::axum::body::Bytes::from(vec![b' '; 16 * 1024]);
+    let chunks = (0..5).map(|_| Ok(chunk.clone())).collect();
+    let (status, _, _) = raw(over, "POST", "application/json", chunks).await;
+    assert_eq!(status, 413);
+
+    let broken = app(&seen);
+    broken.boot().await.unwrap();
+    let body = token_body();
+    let chunks = vec![
+        Ok(body.slice(..10)),
+        Err(std::io::Error::other("connection reset")),
+    ];
+    let (status, _, _) = raw(broken, "POST", "application/json", chunks).await;
+    assert_eq!(status, 408);
+
+    assert_eq!(*seen.lock().unwrap(), [413, 408]);
+}

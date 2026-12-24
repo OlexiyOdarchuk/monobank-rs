@@ -6,5 +6,6 @@
   without the credentials), and the business receiver accepts its tokens, with no code of
   the app's own. A half-set pair or a token secret under 32 bytes stops the start. An app's
   own `TokenEndpoint` or `BusinessWebhookTokens` replaces the provider's. The route
-  answers as `TokenEndpoint::into_router` does; the `business` feature now turns on
-  `monobank/axum`.
+  answers as `TokenEndpoint::into_router` does, and the 413 and 408 it finds while
+  reading the body reach the endpoint's `on_rejected` hook (#322); the `business` feature
+  now turns on `monobank/axum`.
