@@ -91,8 +91,30 @@ id_type! {
     /// An IBAN (`iban`, `PSU-ID`, `PSU-Corporate-ID`): an account of a person or a
     /// company, personal data. `Debug` prints the country and the last four characters
     /// (`Iban(UA***6036)`); `Display` and [`as_str`](Self::as_str) give the number.
+    ///
+    /// A request is refused before sending unless the IBAN fits the spec's pattern
+    /// `[A-Z]{2}[0-9]{2}[a-zA-Z0-9]{1,30}`: no spaces, the country in capitals.
     #[doc(alias = "iban")]
     pub struct Iban;
+}
+
+impl Iban {
+    /// The spec's `IBAN` pattern, `[A-Z]{2,2}[0-9]{2,2}[a-zA-Z0-9]{1,30}`, read as
+    /// the whole value: the spec's patterns are not anchored, but a pattern that matched
+    /// anywhere inside would allow anything around it.
+    pub(crate) fn fits_pattern(&self) -> bool {
+        let bytes = self.0.as_bytes();
+        (5..=34).contains(&bytes.len())
+            && bytes
+                .get(..2)
+                .is_some_and(|country| country.iter().all(u8::is_ascii_uppercase))
+            && bytes
+                .get(2..4)
+                .is_some_and(|check| check.iter().all(u8::is_ascii_digit))
+            && bytes
+                .get(4..)
+                .is_some_and(|rest| rest.iter().all(u8::is_ascii_alphanumeric))
+    }
 }
 
 impl fmt::Debug for Iban {
@@ -331,6 +353,10 @@ impl Psu {
     /// The spec types the header as an IPv4 address (`format: ipv4`): an IPv6 address
     /// is refused when the request is sent ([`Error::InvalidRequest`](crate::Error::InvalidRequest)),
     /// except an IPv4-mapped one (`::ffff:203.0.113.7`), which is sent as IPv4.
+    /// Pass the customer's real IPv4 address; never substitute your server's. A
+    /// customer seen only over IPv6 (common on mobile networks) cannot create a consent
+    /// or a payment until the bank answers whether it takes IPv6; that question is
+    /// open, and until it is answered the SDK follows the spec.
     pub fn new(ip_address: IpAddr) -> Self {
         Self {
             ip_address,
@@ -367,12 +393,24 @@ impl Psu {
         match &self.id {
             Some(PsuId::Person(iban)) => {
                 require(iban.as_str(), "the PSU IBAN is empty")?;
+                if !iban.fits_pattern() {
+                    return Err(InvalidRequest::new(
+                        "the PSU IBAN does not fit the spec's pattern",
+                    )
+                    .into());
+                }
                 request
                     .try_header("PSU-ID", iban.as_str())?
                     .try_header("PSU-ID-Type", "IBAN")
             }
             Some(PsuId::Corporate(iban)) => {
                 require(iban.as_str(), "the PSU corporate IBAN is empty")?;
+                if !iban.fits_pattern() {
+                    return Err(InvalidRequest::new(
+                        "the PSU corporate IBAN does not fit the spec's pattern",
+                    )
+                    .into());
+                }
                 request
                     .try_header("PSU-Corporate-ID", iban.as_str())?
                     .try_header("PSU-Corporate-ID-Type", "IBAN")
@@ -615,6 +653,34 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ibans_fit_the_spec_pattern_as_a_whole() {
+        let longest = format!("UA41{}", "a".repeat(30));
+        for good in [
+            "UA413220010000026206347644036",
+            "GB82WEST12345698765432",
+            "UA411",
+            longest.as_str(),
+        ] {
+            assert!(Iban::new(good).fits_pattern(), "{good}");
+        }
+        let too_long = format!("UA41{}", "1".repeat(31));
+        for bad in [
+            "",
+            "UA41",
+            "ua413220010000026206347644036",
+            "U1413220010000026206347644036",
+            "UA4A3220010000026206347644036",
+            "UA41 3220 0100 0002 6206 3476 4403 6",
+            "UA41-3220",
+            "UA41322001000002620634764403Ї",
+            "ЇA413220010000026206347644036",
+            too_long.as_str(),
+        ] {
+            assert!(!Iban::new(bad).fits_pattern(), "{bad}");
+        }
+    }
 
     #[test]
     fn request_ids_are_uuids() {

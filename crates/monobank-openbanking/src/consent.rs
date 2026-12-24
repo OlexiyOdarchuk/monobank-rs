@@ -101,7 +101,8 @@ monobank_core::string_enum! {
 }
 
 monobank_core::string_enum! {
-    /// What may be read on an account (`accessRightsCodes`).
+    /// What may be read on an account (`accessRightsCodes`). A new consent with
+    /// [`Unknown`](Self::Unknown) is refused before sending: the spec lists only these.
     #[doc(alias = "accessRightsCodes")]
     #[doc(alias = "rights")]
     pub enum AccessRight {
@@ -179,6 +180,12 @@ impl AccountReference {
 
     pub(crate) fn check(&self, what: &'static str) -> Result<()> {
         require(self.iban.as_ref().map_or("", Iban::as_str), what)?;
+        if self.iban.as_ref().is_some_and(|iban| !iban.fits_pattern()) {
+            return Err(InvalidRequest::new(
+                "an account's IBAN does not fit the spec's pattern ([A-Z]{2}[0-9]{2}[a-zA-Z0-9]{1,30})",
+            )
+            .into());
+        }
         // The spec's `currencyCode`: `[A-Z]{3}`.
         if let Some(currency) = &self.currency {
             let code = currency.as_str();
@@ -373,6 +380,14 @@ impl CreateConsentRequest {
     /// Where the bank returns the customer after they confirm (`TPP-Redirect-URI`, an
     /// absolute URI). Optional in the spec, but a confirmation by redirect without it
     /// leaves the customer in the bank's page.
+    ///
+    /// Sent as given, so the text is checked when the request is sent: ASCII only
+    /// (percent-encode the path and use punycode for the host), no `\`, and every
+    /// `%` starts an escape of two hex digits; `http` and `https` need `//` and a host
+    /// without `%` (`https://example.com/done`); other schemes, such as app redirects
+    /// (`myapp:done`, `com.example.app:/oauth2redirect`), may have none. Any scheme is
+    /// taken, `javascript:`, `file:` and `data:` too: the spec asks only for an
+    /// absolute URI, and the address is your app's own.
     pub fn redirect_uri(mut self, uri: impl Into<String>) -> Self {
         self.redirect_uri = Some(uri.into());
         self
@@ -392,6 +407,17 @@ impl CreateConsentRequest {
             if rights.rights.is_empty() {
                 return Err(InvalidRequest::new("an account of the consent has no rights").into());
             }
+            // `accessRightsCodes` is a closed enum in the spec.
+            if rights
+                .rights
+                .iter()
+                .any(|right| matches!(right, AccessRight::Unknown(_)))
+            {
+                return Err(InvalidRequest::new(
+                    "an account of the consent has a right the spec does not list",
+                )
+                .into());
+            }
         }
         Ok(())
     }
@@ -402,20 +428,78 @@ pub(crate) fn with_redirect(request: ApiRequest, uri: Option<&str>) -> Result<Ap
     match uri {
         Some(uri) => {
             require(uri, "the redirect URI is empty")?;
-            // The spec's `format: uri`: absolute, with a scheme. The parser drops
-            // spaces around the URL and tabs and newlines inside it, but the text is
-            // sent as given, so those are refused first.
-            if uri
-                .bytes()
-                .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
-                || url::Url::parse(uri).is_err()
-            {
-                return Err(InvalidRequest::new("the redirect URI is not an absolute URI").into());
+            if let Some(problem) = redirect_uri_problem(uri) {
+                return Err(InvalidRequest::new(problem).into());
             }
             request.try_header(TPP_REDIRECT_URI, uri)
         }
         None => Ok(request),
     }
+}
+
+/// What is wrong with a `TPP-Redirect-URI` (`format: uri`), if anything.
+///
+/// The WHATWG parser forgives a lot: it drops spaces around the URL and tabs and
+/// newlines inside it, reads `https:///done` and `https:example.com` as having a host,
+/// and keeps a bad `%` escape. The text is sent as given, not as parsed, so the text
+/// itself is checked. `http` and `https` need `//` and a host without `%`; other
+/// schemes, such as the app redirects of RFC 8252 (`myapp:done`,
+/// `com.example.app:/oauth2redirect`), may have no host. Every scheme is refused a
+/// byte past ASCII, a `\` and a `%` that does not start an escape of two hex digits.
+fn redirect_uri_problem(uri: &str) -> Option<&'static str> {
+    if !uri.is_ascii() {
+        return Some(
+            "the redirect URI has a character past ASCII: percent-encode the path and use punycode for the host",
+        );
+    }
+    if uri
+        .bytes()
+        .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return Some("the redirect URI is not an absolute URI");
+    }
+    // The parser reads `\` as `/` in `http(s)` (`https://e.com\@evil.com/` goes to
+    // `e.com`), while the bank gets the text; RFC 3986 has no `\` at all.
+    if uri.contains('\\') {
+        return Some("the redirect URI has a backslash");
+    }
+    let Ok(url) = url::Url::parse(uri) else {
+        return Some("the redirect URI is not an absolute URI");
+    };
+    let bytes = uri.as_bytes();
+    let whole_escapes = bytes
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == b'%')
+        .all(|(i, _)| {
+            bytes
+                .get(i + 1..i + 3)
+                .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+        });
+    if !whole_escapes {
+        return Some("the redirect URI has a % that is not followed by two hex digits");
+    }
+    if matches!(url.scheme(), "http" | "https") {
+        // The parser accepted it, so the text starts with the scheme and a colon.
+        let after_scheme = uri.split_once(':').map_or("", |(_, rest)| rest);
+        let host = after_scheme.strip_prefix("//").map(|rest| {
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            if host_port.starts_with('[') {
+                host_port
+            } else {
+                host_port.split(':').next().unwrap_or_default()
+            }
+        });
+        if host.is_none_or(str::is_empty) {
+            return Some("an http(s) redirect URI needs // and a host after the scheme");
+        }
+        // The parser decodes `e%2Ecom` to `e.com`; the bank gets the text.
+        if host.is_some_and(|host| host.contains('%')) {
+            return Some("the host of the redirect URI has a % escape");
+        }
+    }
+    None
 }
 
 /// The links of a new consent (`_links`).
@@ -547,8 +631,11 @@ impl Client {
     ///   account's), 401 (the certificate is not accepted), 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent:
     ///   `frequencyPerDay` of 0, no account, an account without an IBAN or without
-    ///   rights, an account currency that is not three capital letters, a redirect URI
-    ///   that is not an absolute URI, a header value that cannot be sent.
+    ///   rights, a right the spec does not list ([`AccessRight::Unknown`]), an IBAN
+    ///   (of an account or the PSU) that does not fit the spec's pattern, an account
+    ///   currency that is not three capital letters, a redirect URI that is not an
+    ///   absolute URI (see
+    ///   [`CreateConsentRequest::redirect_uri`]), a header value that cannot be sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the consent may
     ///   exist. A certificate the bank refuses usually ends here too, as the bank drops
     ///   the connection in the handshake.
@@ -714,4 +801,72 @@ pub(crate) fn authorisation(
         header_text(&response.headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
     started.location = header_text(&response.headers, "location").map(|href| Href { href });
     Ok(started)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redirect_uri_problem;
+
+    #[test]
+    fn redirect_uris_are_checked_as_sent() {
+        for good in [
+            "https://example.com/redirect",
+            "https://example.com/done?next=%2Fhome%20page#top",
+            "HTTPS://Example.com:8443/done",
+            "http://user@127.0.0.1:8080/done",
+            "https://[2001:db8::1]/done",
+            "https://example.com",
+            "https://example.com?x=1",
+            "myapp:done",
+            "com.example.app:/oauth2redirect",
+            "myapp://",
+            "myapp:%41",
+            "https://example.com/%E2%82",
+            // The spec asks only for an absolute URI, and the address is the app's own.
+            "javascript:alert(1)",
+            "file:///tmp/done",
+            "data:text/plain,done",
+        ] {
+            assert_eq!(redirect_uri_problem(good), None, "{good}");
+        }
+        for bad in [
+            "not a uri",
+            "payment/done",
+            "https://",
+            " https://example.com/redirect",
+            "https://example.com/re\tdirect",
+            "https:///done",
+            "https:example.com/done",
+            "https:/example.com/done",
+            "HTTP:example.com",
+            "https://:443/done",
+            "https://user@/done",
+            "https:\\\\example.com/done",
+            "https://example.com/%zz",
+            "https://example.com/done%",
+            "https://example.com/done%4",
+            "myapp:done%g1",
+            // The parser turns `\` into `/` in `http(s)`, but the text is sent as given.
+            "https:\\e.com",
+            "https://e.com\\@evil.com/",
+            "myapp:done\\x",
+            // A `%` in the host.
+            "https://e%2Ecom/",
+            "https://user@e%2Ecom:443/",
+        ] {
+            assert!(redirect_uri_problem(bad).is_some(), "{bad}");
+        }
+        // Bytes past ASCII are refused before the header builder, with a hint.
+        for bad in [
+            "https://example.com/café",
+            "https://bücher.example/done",
+            "myapp:готово",
+        ] {
+            let problem = redirect_uri_problem(bad).unwrap_or_default();
+            assert!(
+                problem.contains("percent-encode the path and use punycode for the host"),
+                "{bad}: {problem}"
+            );
+        }
+    }
 }
