@@ -1319,7 +1319,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (unknown field, `null`, wrong type, out of range, an amount above `i64::MAX`,
   unknown category, a list with no values, `mcc` range with `from > to`, `minAmount >
   maxAmount`, a key repeated in any object: `FilterError`, `BAD_FILTER`, whose message
-  names the field and never a value). Text is read through a `Deserialize` that
+  names the field and never a value; an unknown name is quoted as a JSON string, cut to 64
+  characters, with the bank-error text's hidden set (`is_hidden_char` in core) written as
+  `\uXXXX`, #368). Text is read through a `Deserialize` that
   builds the `serde_json::Value` and refuses a repeated key (serde_json keeps the
   last); there is no public way in from a `serde_json::Value`, which has already lost
   them (#56's HTTP API deserializes `Filter` directly). Filters built in code are
