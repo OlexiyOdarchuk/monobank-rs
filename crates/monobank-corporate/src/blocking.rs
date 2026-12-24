@@ -426,7 +426,7 @@ impl ClientBuilder {
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
     pub fn build(self) -> Result<Client> {
         let transport = self.transport.build()?;
-        crate::check::base_url_path(transport.base_url().map(|url| url.path()))?;
+        crate::check::base_url_path(transport.base_url().map(url::Url::path))?;
         Ok(Client::from_parts(
             transport,
             self.key,

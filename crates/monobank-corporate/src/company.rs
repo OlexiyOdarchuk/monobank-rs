@@ -21,7 +21,7 @@ pub const MAX_REGISTRATION_LOGO_BYTES: usize = 200 * 1024;
 pub const MAX_UPDATE_LOGO_BYTES: usize = 100 * 1024;
 
 /// An application to use the API (`RegistrationKeyRequest`), for
-/// [`Client::register`](crate::Client::register). The key's public half is added by
+/// [`Client::register`](crate::LinkClient::register). The key's public half is added by
 /// the client.
 ///
 /// Applying in the cabinet at <https://api.monobank.ua/> is easier (the spec); this is
@@ -153,7 +153,7 @@ monobank_core::string_enum! {
         /// Cancelled by the applicant.
         Canceled = "Canceled",
         /// Not saved (an application with this key exists already); only in the answer
-        /// of [`Client::register`](crate::Client::register), which returns it as an
+        /// of [`Client::register`](crate::LinkClient::register), which returns it as an
         /// error.
         Failed = "FAILED",
     }
@@ -209,7 +209,7 @@ fn empty_key_id<'de, D: Deserializer<'de>>(
 }
 
 /// The company as the bank keeps it (`SettingsResponse`), from
-/// [`Client::settings`](crate::Client::settings).
+/// [`Client::settings`](crate::LinkClient::settings).
 ///
 /// `Debug` hides the description, contact person, phone and e-mail, the webhook's path,
 /// and shows the logo's size.
@@ -300,8 +300,8 @@ impl fmt::Debug for Settings {
 }
 
 /// The company after a change (`ProviderInfo`): the answer of
-/// [`Client::update`](crate::Client::update), [`Client::rename`](crate::Client::rename)
-/// and [`Client::cancel_rename`](crate::Client::cancel_rename).
+/// [`Client::update`](crate::LinkClient::update), [`Client::rename`](crate::LinkClient::rename)
+/// and [`Client::cancel_rename`](crate::LinkClient::cancel_rename).
 ///
 /// `Debug` hides the description, contact person, phone and e-mail.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -464,7 +464,7 @@ pub struct RenameRequest {
 }
 
 /// Changes to the company's details (`UpdateCompanyRequest`), for
-/// [`Client::update`](crate::Client::update). Only what is set is sent.
+/// [`Client::update`](crate::LinkClient::update). Only what is set is sent.
 ///
 /// ```
 /// use monobank_corporate::{CompanyUpdate, Permissions};
@@ -475,7 +475,7 @@ pub struct RenameRequest {
 /// # let _ = update;
 /// ```
 ///
-/// What is checked before sending, as [`Client::update`](crate::Client::update) does:
+/// What is checked before sending, as [`Client::update`](crate::LinkClient::update) does:
 ///
 /// - the logo is a PNG or JPEG of at most [`MAX_UPDATE_LOGO_BYTES`] (the spec);
 /// - at least one field is set. This is the SDK's own decision: the spec makes every
@@ -597,7 +597,7 @@ pub(crate) struct UpdateBody<'a> {
 }
 
 /// A revoked access (`GrantRevokeResponse`), from
-/// [`Client::revoke_grant`](crate::Client::revoke_grant).
+/// [`Client::revoke_grant`](crate::LinkClient::revoke_grant).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]

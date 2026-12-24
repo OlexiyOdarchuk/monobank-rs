@@ -41,7 +41,7 @@ impl fmt::Debug for RequestId {
     }
 }
 
-/// What [`Client::request_access`](crate::Client::request_access) asks the client
+/// What [`Client::request_access`](crate::LinkClient::request_access) asks the client
 /// for (`POST /personal/auth/request`).
 ///
 /// [`AccessRequest::new`] asks for every permission the company has (no
@@ -109,7 +109,7 @@ impl AccessRequest {
     ///
     /// The spec says nothing of a signature on this call, so anyone who learns the URL
     /// can call it: take it as a hint and confirm with
-    /// [`Client::access_status`](crate::Client::access_status).
+    /// [`Client::access_status`](crate::LinkClient::access_status).
     #[doc(alias = "X-Callback")]
     pub fn callback(mut self, url: impl Into<String>) -> Self {
         self.callback = Some(url.into());
@@ -218,7 +218,7 @@ impl fmt::Debug for AccessRequestCreated {
 }
 
 /// Where an access request stands, from
-/// [`Client::access_status`](crate::Client::access_status).
+/// [`Client::access_status`](crate::LinkClient::access_status).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AuthStatus {

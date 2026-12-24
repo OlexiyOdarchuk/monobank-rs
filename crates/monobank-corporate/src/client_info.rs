@@ -13,7 +13,7 @@ use crate::permission::Permissions;
 use crate::prelude::*;
 use crate::redact::Initial;
 
-/// The client of an access, as [`Client::client_info`](crate::Client::client_info)
+/// The client of an access, as [`Client::client_info`](crate::LinkClient::client_info)
 /// returns it (`UserInfo`).
 ///
 /// Not the personal API's `ClientInfo`: here what is present depends on the

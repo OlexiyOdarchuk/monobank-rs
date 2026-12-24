@@ -1,6 +1,7 @@
 //! The company's webhook receiver (personal's, re-exported) with `accounts`: a company
 //! that serves some of its clients hands its handler only their accounts.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows them only inside"

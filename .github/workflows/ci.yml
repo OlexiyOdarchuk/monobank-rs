@@ -57,6 +57,10 @@ jobs:
       - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking --locked -- -D warnings
       - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking,rustls --locked -- -D warnings
       - run: cargo clippy -p monobank-core --lib --no-default-features --features blocking,native-tls --locked -- -D warnings
+      # Corporate's own code with `std` alone and with the blocking client, without tokio
+      # (its `monobank-personal` dependency still pulls tokio until personal is split).
+      - run: cargo clippy -p monobank-corporate --lib --no-default-features --features std --locked -- -D warnings
+      - run: cargo clippy -p monobank-corporate --lib --no-default-features --features blocking,rustls --locked -- -D warnings
 
   test:
     # An HTTP SDK has little OS-specific code, but TLS backends and paths differ.

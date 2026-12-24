@@ -672,6 +672,7 @@ MIGEAgEAMBAGByqGSM49AgEGBSuBBAAKBG0wawIBAQQgtGZOPGv4JCXHvfyd5uwDagXX3MNh1qHYNRD8
     }
 
     #[test]
+    #[cfg(feature = "std")]
     fn a_missing_file_is_an_io_error() {
         let err = CorporateKey::from_pem_file("/nonexistent/monobank/key.pem").unwrap_err();
         assert!(matches!(err, KeyError::Io(_)));

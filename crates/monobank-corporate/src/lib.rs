@@ -164,6 +164,7 @@
 //!   crate's API.
 //! - `k256-0_14`: [`PublicKey`] (of [`CorporateKey::public_key`]) converts to and from
 //!   `k256::PublicKey` (k256 0.14). Without it no k256 type is part of this crate's API.
+//!
 
 // docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
 // Links to items some builds leave out: to the item where it is built, else to docs.rs.
@@ -243,7 +244,9 @@
     )
 )]
 #![cfg_attr(docsrs, feature(doc_cfg))]
-#![cfg_attr(not(feature = "std"), no_std)]
+// Tests use the standard library in every build; the library itself is `no_std`
+// without `std`.
+#![cfg_attr(not(any(feature = "std", test)), no_std)]
 
 extern crate alloc;
 

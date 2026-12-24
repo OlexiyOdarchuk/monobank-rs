@@ -4,6 +4,7 @@
 //! it. A test passes without calling the bank when they are not set. Only reads; nothing
 //! personal is printed.
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     reason = "helpers outside #[test] functions: clippy.toml allows unwrap only inside them"

@@ -1480,6 +1480,27 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   2026-12-14 that it carries no `X-Key-Id`/`X-Sign`, as now reflected in the spec,
   so it is unauthenticated and the docs say to confirm with
   `GET /personal/signature/status`. Five new endpoints of `v261113`.
+  Calls layer (#167): every endpoint is written once in `endpoints!`, giving
+  `calls::x`, `Client::x` and `blocking::Client::x`. The three registration calls and
+  `statement` are written by hand, since their pure forms take the key
+  (`calls::register(&registration, &key)`) or the clock (`now`). Signing is pure:
+  `calls::signature_headers(key, request, time)` gives `X-Key-Id`, `X-Time` and
+  `X-Sign` for a front-end of its own, and both clients' authorizer calls the same
+  function with the system clock. Whether `X-Key-Id` goes out is read from the path
+  (the three registration paths), so one authorizer serves every call. Signatures
+  through `calls` equal the old ones byte for byte at the same time and key
+  (`tests/calls.rs`). `access_status` expects 200 and 401, and its parse step
+  (`Call::new_at`) tells the documented pending 401 from the others, which stay
+  errors. The statement walk is personal's machine (`__private::StatementWalk`)
+  inside `calls::StatementPager`, with `X-Request-Id` on every call. The async stream
+  still runs personal's async loop; the blocking one is an iterator over the pager,
+  paced by `statement_pacing` with `std::thread::sleep`. Features: `std` and `tokio`
+  (default), `blocking`. Without a front-end, URLs are checked on the text
+  (`check::url_text`). It is stricter than the parser: spaces are refused, `//` is
+  required, and a test shows it accepts nothing the parser refuses. Without `std`,
+  `Debug` hides a whole URL, and `url` is optional because it does not build for
+  riscv32imc. The `no_std` build waits on personal's own split (the rest of #164):
+  corporate uses its models.
 - **business**: all 27 calls of spec `1.0.2`. Idempotency (maintainer, 2026-12-17): an
   `IdempotencyKey` is required only on the three operations whose spec declares
   `idempotency-key`: `POST /ext/v1/payment/prepare` (any 3 to 256 characters),

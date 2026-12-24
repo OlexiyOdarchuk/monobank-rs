@@ -2,11 +2,11 @@
 //! in the monobank app.
 //!
 //! 1. Hash each document with ДСТУ 7564 Купина-256 (the [`HashType`] a [`Document`]
-//!    sends unless you pick another) and make a [`SignatureRequest`]; [`Client::create_signature`](crate::Client::create_signature)
+//!    sends unless you pick another) and make a [`SignatureRequest`]; [`Client::create_signature`](crate::LinkClient::create_signature)
 //!    (`POST /personal/signature/create`) returns a deeplink for the client.
 //! 2. The client opens it and signs in the app, by hand (there is no signing without
 //!    them). The request lives 3 days.
-//! 3. [`Client::signature_status`](crate::Client::signature_status)
+//! 3. [`Client::signature_status`](crate::LinkClient::signature_status)
 //!    (`GET /personal/signature/status`) gives each document's state and, once signed,
 //!    the signers with their signatures (base64; they can be checked at
 //!    <https://czo.gov.ua/verify>).
@@ -26,7 +26,7 @@
 //! `X-Sign` for this callback. Monobank staff confirmed on 2026-12-14 that the
 //! signatures are in the body. Anyone who learns the URL can post a made-up
 //! status. Take a callback as a hint: ask
-//! [`Client::signature_status`](crate::Client::signature_status) before acting on it,
+//! [`Client::signature_status`](crate::LinkClient::signature_status) before acting on it,
 //! and check the signers' signatures themselves if they matter.
 
 use core::fmt;
@@ -110,7 +110,7 @@ monobank_core::string_enum! {
         /// Signed.
         Signed = "signed",
         /// Cancelled (by the client, or with
-        /// [`Client::cancel_signature`](crate::Client::cancel_signature)).
+        /// [`Client::cancel_signature`](crate::LinkClient::cancel_signature)).
         Canceled = "canceled",
         /// The request's 3 days ran out.
         Expired = "expired",
@@ -187,7 +187,7 @@ impl Document {
 }
 
 /// A request to sign 1 to 10 documents (`KepSignRequest`), for
-/// [`Client::create_signature`](crate::Client::create_signature).
+/// [`Client::create_signature`](crate::LinkClient::create_signature).
 ///
 /// ```
 /// use monobank_corporate::signature::{Document, DocumentType, SignatureRequest};
@@ -290,7 +290,7 @@ impl fmt::Debug for SignatureCreated {
 }
 
 /// A signing request's documents and their state (`KepSignStatus`): the answer of
-/// [`Client::signature_status`](crate::Client::signature_status). The callback's body
+/// [`Client::signature_status`](crate::LinkClient::signature_status). The callback's body
 /// has the same shape, but comes as a [`SignatureCallback`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -421,7 +421,7 @@ impl fmt::Debug for Signer {
 /// A monoКЕП callback as it came: anyone who knows the URL can send one.
 ///
 /// It gives the [`request_id`](Self::request_id) to ask
-/// [`Client::signature_status`](crate::Client::signature_status) with; act on that
+/// [`Client::signature_status`](crate::LinkClient::signature_status) with; act on that
 /// answer. What the callback says about the documents is behind
 /// [`unverified_status`](Self::unverified_status), for logging or a quick hint. `Debug`
 /// masks it as [`SignatureStatus`] does.
@@ -439,7 +439,7 @@ impl SignatureCallback {
     }
 
     /// The body as sent, not checked: it may be made up. Do not act on it; ask
-    /// [`Client::signature_status`](crate::Client::signature_status).
+    /// [`Client::signature_status`](crate::LinkClient::signature_status).
     #[must_use]
     pub fn unverified_status(&self) -> &SignatureStatus {
         &self.status
@@ -547,7 +547,7 @@ pub(crate) mod tests {
         assert!(SignatureRequest::new([doc()]).check().is_ok());
         assert!(SignatureRequest::new([]).check().is_err());
         assert!(
-            SignatureRequest::new(std::iter::repeat_n(doc(), 11))
+            SignatureRequest::new(core::iter::repeat_n(doc(), 11))
                 .check()
                 .is_err()
         );
