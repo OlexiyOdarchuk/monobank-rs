@@ -124,6 +124,64 @@ export const tick = () => `<circle r="22" ${ln({ 'stroke-width': 5 })}/><path d=
 /** No: a cross in a ring. */
 export const cross = () => `<circle r="22" ${ln({ 'stroke-width': 5 })}/><path d="M-8-8 8 8M8-8-8 8" ${bare({ 'stroke-width': 6 })}/>`;
 
+/** A phone, the buyer's. */
+export const phone = () =>
+  `<rect x="-36" y="-62" width="72" height="124" rx="14" ${ln()}/><path d="M-10-48h20" ${bare({ 'stroke-width': 5 })}/>`;
+
+/** A sheet of paper with lines: the invoice. */
+export const doc = () =>
+  `<path d="M-24-32h32l16 16v48h-48Z" ${ln({ 'stroke-width': 5 })}/><path d="M-12-6h24M-12 8h24M-12 22h14" ${bare({ 'stroke-width': 4 })}/>`;
+
+/** A sheet whose line forks in two: a payment split between receivers. */
+export const split = () =>
+  `<path d="M-24-32h32l16 16v48h-48Z" ${ln({ 'stroke-width': 5 })}/><path d="M0 22V8L-10-4M0 8l10-12" ${bare({ 'stroke-width': 4 })}/>` +
+  `<circle cx="-10" cy="-8" r="5" fill="var(--ink-lines)"/><circle cx="10" cy="-8" r="5" fill="var(--ink-lines)"/>`;
+
+/** A receipt: a slip with a torn edge. */
+export const receipt = () =>
+  `<path d="M-22-32h44v58l-7.3 6-7.3-6-7.3 6-7.4-6-7.3 6-7.4-6Z" ${ln({ 'stroke-width': 5 })}/><path d="M-11-16h22M-11-3h22M-11 10h12" ${bare({ 'stroke-width': 4 })}/>`;
+
+/** The payment page: a small screen with a card field and a button. */
+export const page = () =>
+  `<rect x="-26" y="-32" width="52" height="64" rx="8" ${ln({ 'stroke-width': 5 })}/><rect x="-15" y="-18" width="30" height="18" rx="4" fill="var(--card-chip)"/><path d="M-15 16h30" ${bare({ 'stroke-width': 6 })}/>`;
+
+/** Asking again: a circular arrow (the invoice's status). */
+export const ask = () =>
+  `<circle r="24" ${ln({ 'stroke-width': 5 })}/><path d="M11-7A12 12 0 1 0 12 4" ${bare({ 'stroke-width': 5 })}/><path d="M13-15v9h-9" ${bare({ 'stroke-width': 5 })}/>`;
+
+/** Money going back: an arrow that turns back (the refund). */
+export const refund = () =>
+  `<circle r="24" ${ln({ 'stroke-width': 5 })}/><path d="M-9-6h12a9 9 0 0 1 0 18h-8" ${bare({ 'stroke-width': 5 })}/><path d="M-4-13-11-6-4 1" ${bare({ 'stroke-width': 5 })}/>`;
+
+/** A coin. */
+export const coin = () =>
+  `<circle r="22" fill="var(--card-chip)" stroke="var(--ink-lines)" stroke-width="5"/><circle r="11" fill="none" stroke="var(--ink-lines)" stroke-width="3" stroke-opacity=".5"/>`;
+
+/** A flask: test mode. */
+export const flask = () =>
+  `<path d="M-10-26v18l-20 30a6 6 0 0 0 5 9h50a6 6 0 0 0 5-9L10-8v-18M-15-26h30" ${ln({ 'stroke-width': 5 })}/><path d="M-21 12h42" ${bare({ 'stroke-width': 4, stroke: 'var(--faint)' })}/>`;
+
+/** A door with a keyhole: the route whose path holds a secret. */
+export const door = () =>
+  `<path d="M-34 56V-30a34 34 0 0 1 68 0v86" ${ln()}/><circle cx="0" cy="6" r="7" fill="var(--ink-lines)"/><path d="M0 8v16" ${bare({ 'stroke-width': 7 })}/>`;
+
+/** The queue: three places side by side, jobs wait in them. */
+export const queue = () =>
+  `<rect x="-78" y="-40" width="156" height="80" rx="14" ${ln()}/>` +
+  [-46, 0, 46].map((x) => `<rect x="${x - 18}" y="-24" width="36" height="48" rx="6" ${bare({ stroke: 'var(--faint)', 'stroke-width': 4 })}/>`).join('');
+
+/** A job in the queue. */
+export const job = () => `<rect x="-18" y="-24" width="36" height="48" rx="6" fill="var(--ink-lines)"/><rect x="-10" y="-14" width="11" height="9" rx="2" fill="var(--card-chip)"/>`;
+
+/** A gear: a worker that does the job. */
+export const gear = () => {
+  const teeth = Array.from({ length: 8 }, (_, i) => `<rect x="-7" y="-34" width="14" height="16" rx="3" transform="rotate(${i * 45})" fill="var(--ink-lines)"/>`).join('');
+  return `${teeth}<circle r="24" ${ln({ 'stroke-width': 6 })}/><circle r="8" fill="var(--ink-lines)"/>`;
+};
+
+/** An arrowhead pointing right, or left with `way` -1. */
+export const head = (way = 1) => `<path d="M${-8 * way} -9 ${4 * way} 0 ${-8 * way} 9" ${bare({ 'stroke-width': 5 })}/>`;
+
 /** A clock face: the line beside it is time. */
 export const clock = () => `<circle r="24" ${ln({ 'stroke-width': 5 })}/><path d="M0-13V0l9 6" ${bare({ 'stroke-width': 5 })}/>`;
 

@@ -8,6 +8,7 @@ counterpart: guides/acquiring/testing
 ---
 
 import Example from '~/components/Example.astro';
+import Animation from '~/components/Animation.astro';
 
 {/* The errors of the SDK link to #split-payments and #receipts: keep the headings of these two sections as they are. */}
 
@@ -65,6 +66,15 @@ MONO_ACQUIRING_TEST_TOKEN=... cargo test -p monobank-acquiring --all-features \
   `Error::InvalidRequest`. Its text says what was refused and why, how to test it anyway,
   and links the matching section of this page. Match on the variant, not on the text.
 
+<Animation
+  name="test-mode"
+  alt="Animation: Ferris the crab and the gopher send three requests through a wall marked with a flask, the sign of the test mode. The invoice goes through the wall to the bank, where a tick appears. The split request and the receipt request stop at the wall with a cross and never reach the bank."
+>
+  A `Mode::Test` client sends an invoice as usual, but refuses the split and the receipt
+  calls itself, before sending: the bank never sees them. Developers report that a split
+  can switch split mode on for the token for good, and receipts do not work on a test token.
+</Animation>
+
 ### What `Mode::Test` cannot do
 
 The SDK cannot tell a test token from a production one. `/api/merchant/details` returns
@@ -116,6 +126,14 @@ the invoice in the [split example](#split-payments), serve a temporary P-256 key
 <Example example="monobank/offline#acquiring" />
 
 ### With a tunnel: the whole flow in one program
+
+<Animation
+  name="acquiring"
+  alt="Animation as a sequence diagram with three lines: your shop (Ferris the crab and the gopher), the bank and the buyer's phone. In turn: an invoice goes from the shop to the bank, the payment page comes back to the shop, the shop sends the buyer to the page, a card goes from the phone to the bank, a signed webhook goes from the bank to the shop, the shop asks for the status and gets a tick, the shop asks for a refund, and a coin goes from the bank to the phone."
+>
+  The whole flow from top to bottom: the invoice, the payment page the shop sends the buyer
+  to, the card payment, the webhook, the check with `invoice_status`, and the refund.
+</Animation>
 
 [`examples/acquiring_axum.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_axum.rs)
 makes a test invoice of 1 UAH, receives its webhook on an axum server, checks it and prints
