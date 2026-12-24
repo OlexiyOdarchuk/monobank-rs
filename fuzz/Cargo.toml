@@ -18,7 +18,8 @@ libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
 # Our crates without TLS: the targets do no I/O.
 monobank-core = { path = "../crates/monobank-core", default-features = false, features = ["std", "tokio"] }
-monobank-personal = { path = "../crates/monobank-personal", default-features = false }
+# `tokio`: the relay's parsers (`webhook::relay`, `__fuzz`) exist only with it.
+monobank-personal = { path = "../crates/monobank-personal", default-features = false, features = ["tokio"] }
 monobank-acquiring = { path = "../crates/monobank-acquiring", default-features = false }
 monobank-installment = { path = "../crates/monobank-installment", default-features = false }
 monobank-corporate = { path = "../crates/monobank-corporate", default-features = false }

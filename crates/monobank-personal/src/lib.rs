@@ -236,7 +236,7 @@ pub use monobank_core::{
 pub use monobank_types::{Category, Currency, Mcc, Money};
 
 /// Hooks for the fuzz targets (`fuzz/`, plans/fuzz.md), in no build but cargo-fuzz's.
-#[cfg(fuzzing)]
+#[cfg(all(fuzzing, feature = "tokio"))]
 #[doc(hidden)]
 pub mod __fuzz {
     /// See the relay's `fuzz_read_bodies`.
