@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use url::{Origin, Url};
+use url::Url;
 
 /// Stands in for a value with personal data (a name, a tax number) in `Debug`, so
 /// `tracing::debug!(?row)` does not write it to a log.
@@ -39,12 +39,16 @@ pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match Url::parse(self.0) {
-            // Only http(s), ws(s) and ftp have a host:port origin; for any other scheme
-            // `origin()` is opaque and would print as `null`.
-            Ok(url) => match url.origin() {
-                origin @ Origin::Tuple(..) => write!(f, "{}/***", origin.ascii_serialization()),
-                Origin::Opaque(_) => write!(f, "{}://***", url.scheme()),
-            },
+            Ok(url) => {
+                // Only http(s), ws(s) and ftp have a host:port origin; any other
+                // scheme's is opaque and would print as `null`.
+                let origin = url.origin();
+                if origin.is_tuple() {
+                    write!(f, "{}/***", origin.ascii_serialization())
+                } else {
+                    write!(f, "{}://***", url.scheme())
+                }
+            }
             Err(_) if self.0.is_empty() => f.write_str("\"\""),
             Err(_) => f.write_str("***"),
         }
