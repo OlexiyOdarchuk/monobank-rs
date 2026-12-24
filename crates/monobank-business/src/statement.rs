@@ -330,8 +330,11 @@ impl Client {
     /// Every operation of an account from `from` to `to`, one at a time.
     ///
     /// Calls `GET /ext/v1/statement/{account}/{from}/{to}?limit=500` (see
-    /// [`statement`](Self::statement)) as often as needed. The endpoint has no cursor,
-    /// so the stream narrows the period past the operations it has:
+    /// [`statement`](Self::statement)) as often as needed.
+    /// [Official docs](https://corp-api.monobank.ua/docs/#tag/statement-operations/operation/get-statement).
+    ///
+    /// The endpoint has no cursor, so the stream narrows the period past the
+    /// operations it has:
     ///
     /// - A period longer than 31 days is read in parts of 31 days, the oldest part
     ///   first (the spec gives no limit for this endpoint; the personal API's is 31
