@@ -254,16 +254,16 @@ let client = monobank::personal::Client::builder(token)
 
 Every request carries `User-Agent: monobank-rs/<version>`, so the bank can tell calls
 from this SDK. `user_agent(app)` (async and blocking builders, #361) puts the
-application's part before it. go-monobank-sdk's `WithUserAgent(ua)` replaces the whole
-header (the caller adds `monobank.UserAgent()` by hand, and an empty value keeps the
-default); here the SDK's part always stays, so the bank sees which version sent a call,
-and `build` refuses an empty part or one a header cannot carry with
-`Error::InvalidRequest`, without quoting it, and it is never logged. A `User-Agent` a single request sets still wins.
-There is no OS or compiler part (`(<os>; rustc ...)`): the bank needs the SDK's name and
-version, and the compiler's would need a build script (decided by recommendation,
-2026-12-24; go-monobank-sdk keeps its `(<os>; <go version>)`). Reports of undocumented
-behaviour keep the SDK's own `User-Agent`: they go to the SDK's maintainers, not to the
-bank.
+application's part before it; the SDK's part always stays, so the bank sees which version
+sent a call. `build` refuses an empty part or one a header cannot carry with
+`Error::InvalidRequest`, without quoting it, and it is never logged. A `User-Agent` a
+single request sets still wins. go-monobank-sdk's `WithUserAgentPrefix(app)` follows the
+same rules. Two differences remain: Go also appends `(<os>; <go version>)`, and Go keeps
+`WithUserAgent(ua)` as an explicit replacement of the whole header. Rust has neither. The
+bank needs the SDK's name and version; the compiler's would need a build script, and a
+full replacement would drop the SDK's part (decided by recommendation, 2026-12-24).
+Reports of undocumented behaviour keep the SDK's own `User-Agent`: they go to the SDK's
+maintainers, not to the bank.
 
 `Client::new` never fails, never panics and does no I/O (maintainer, 2026-12-16): the
 SDK's HTTP client is built on the first request, once, and shared by all clones; if that
