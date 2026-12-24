@@ -139,7 +139,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `p256` | P-256: acquiring webhook verification, and signing the orders of the monopay button (`MonopaySigningKey`; no p256 type is public). |
 | `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate, and the digests the personal relay keeps of its keys, its admin secret and the account tokens it checked; in monobank-core, the signature of a report of undocumented behaviour), installment and business HMAC with constant-time compare, and the dedup key of business webhook bodies the SDK cannot read. In `monobank-laravel`, SHA-256 names the cache entries of `CacheDeduper`, so ids in a webhook's key do not reach the cache or its logs. |
 | `subtle`, `uuid` | Constant-time comparison of Bearer token bytes, and parsing the signed UUID headers on business webhooks. `subtle` also compares the personal relay's key and admin-secret digests and the account's `clientId`: a hand-written loop can be turned back into an early exit by the optimizer. |
-| `tower` (dev) | Exercise the business webhook router with in-process HTTP requests; in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
+| `tower` (dev) | Exercise the business webhook router with in-process HTTP requests, and the personal one where a test runs on tokio's paused clock (real sockets would let that clock jump); in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM; the business token endpoint writes its tokens in base64url. |
 | `url` | (core: with `tokio`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
@@ -1048,10 +1048,12 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (first letter), the webhook URL's path, the TIN, and a statement row's description,
   comment, receipt number and counterparty. `set_webhook` requires an `https` URL
   (the base-URL rule with a query allowed: absolute, a host, no user info or fragment,
-  plain `http` only to loopback), because every transaction travels to it; removing
-  the webhook with an empty string is documented by the bank but the setter
-  still rejects empty URLs. `ClientInfo::is_adult` is present with grant `A` and
-  redacted in `Debug`.
+  plain `http` only to loopback), because every transaction travels to it, so it
+  refuses an empty URL; `delete_webhook` sends the empty `webHookUrl` the spec
+  documents for turning the webhook off (#158; the same name as corporate's). A
+  token has one webhook, so that turns delivery off for every program on the token,
+  a relay included. `ClientInfo::is_adult` is present with grant `A` and redacted in
+  `Debug`.
   Client payments require separate activation for the token. Creation, status
   and cancellation are POSTs with no automatic replay once sent. The callback
   URL follows webhook URL rules. Its payload is a payment status, distinct from

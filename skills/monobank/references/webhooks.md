@@ -38,7 +38,9 @@ Rules, whichever framework you use:
 
 ## What the SDK gives you
 
-- `Client::set_webhook` (personal): registers your `https` URL; see `personal.md`.
+- `Client::set_webhook` (personal): registers your `https` URL; `Client::delete_webhook` turns the
+  webhook off (an empty `webHookUrl`) for every program on the token, a relay included; see
+  `personal.md`.
 - `monobank::webhook` has the pieces a receiver is built from, for every API: `KeyCache` (the
   bank's key, refreshed when it rotates), `Deduper` with `MemoryDeduper` and `DedupKey` (redelivered
   events), `check_body_size` with `DEFAULT_MAX_BODY_BYTES`, `handle_with` (runs your handler and

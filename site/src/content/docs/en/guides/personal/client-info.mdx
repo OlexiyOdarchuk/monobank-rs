@@ -109,7 +109,11 @@ your accounts and jars to `url`. The rules of the bank, as the SDK documents the
   webhook off. Asked about delivery attempts, monobank's support answered "after three
   attempts" on 2026-12-23. Call `set_webhook` again to turn it back on.
 - Events of a managed client's accounts are not sent.
-- The bank accepts an empty `webHookUrl` for removal. The SDK setter rejects empty URLs.
+- `Client::delete_webhook()` turns the webhook off: it sends an empty `webHookUrl`, as the
+  spec describes. `set_webhook` refuses an empty URL. A token has one webhook, so this
+  turns delivery off for every program on the token, including a relay registered with
+  the bank and all its targets. What `client_info().web_hook_url` shows afterwards has
+  not been checked against the bank.
 - A token has one webhook address: a new call replaces the old one.
 - The call is not retried. If it fails with `Error::Transport` the webhook may or may not
   be set: read `ClientInfo::web_hook_url` to know.
