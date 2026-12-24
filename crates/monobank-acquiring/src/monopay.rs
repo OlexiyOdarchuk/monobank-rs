@@ -7,15 +7,21 @@
 //! [`MonopaySigningKey`] signs the order on your server; the page passes the result to
 //! `window.MonoPay.init` with the `keyId` that [`Client::monopay_import_key`] returned.
 
-use std::fmt;
+use core::fmt;
 
 use jiff::Timestamp;
-use monobank_core::{ApiRequest, Result, id_type};
+use monobank_core::{ApiRequest, Call, id_type};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{Client, require_id};
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+use crate::common::empty;
 use crate::common::instant;
 use crate::redact::redact_opt;
+use crate::common::require_id;
+use crate::prelude::*;
 
 mod sign;
 
@@ -149,7 +155,11 @@ struct KeyIdBody<'a> {
     key_id: &'a MonopayKeyId,
 }
 
-impl Client {
+monobank_core::endpoints! {
+    pub(crate) mod calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
     /// Imports a public key for the monopay button and returns its id.
     ///
     /// `POST /api/merchant/monopay/pubkey-import`.
@@ -167,14 +177,10 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/monopay/pubkey-import")]
-    pub async fn monopay_import_key(&self, key: &MonopayKeyImport) -> Result<MonopayKeyId> {
+    pub fn monopay_import_key(&self, key: &MonopayKeyImport) -> MonopayKeyId {
         require_id(&key.key_value, "the key is empty")?;
         let api = ApiRequest::post(IMPORT).json(key)?;
-        Ok(self
-            .send::<ResultBody<ImportResult>>(api)
-            .await?
-            .result
-            .key_id)
+        Call::json(api).map(|body: ResultBody<ImportResult>| body.result.key_id)
     }
 
     /// Deletes an imported key.
@@ -193,10 +199,10 @@ impl Client {
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/monopay/pubkey-delete")]
-    pub async fn monopay_delete_key(&self, key: &MonopayKeyId) -> Result<()> {
+    pub fn monopay_delete_key(&self, key: &MonopayKeyId) -> () {
         require_id(key.as_str(), "the key id is empty")?;
         let api = ApiRequest::post(DELETE).json(&KeyIdBody { key_id: key })?;
-        self.send_empty(api).await
+        empty(api)
     }
 
     /// The imported keys.
@@ -216,8 +222,8 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/monopay/pubkey-list")]
-    pub async fn monopay_keys(&self) -> Result<Vec<MonopayKey>> {
-        let body: ResultBody<Option<Vec<MonopayKey>>> = self.send(ApiRequest::get(LIST)).await?;
-        Ok(body.result.unwrap_or_default())
+    pub fn monopay_keys(&self) -> Vec<MonopayKey> {
+        Call::json(ApiRequest::get(LIST))
+            .map(|body: ResultBody<Option<Vec<MonopayKey>>>| body.result.unwrap_or_default())
     }
 }

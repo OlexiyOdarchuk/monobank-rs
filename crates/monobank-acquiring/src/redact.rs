@@ -1,8 +1,10 @@
 //! `Debug` output without personal data, card data or the paths of your URLs.
 
-use std::fmt;
+use core::fmt;
 
 use url::Url;
+
+use crate::prelude::*;
 
 /// Stands in for a value with personal data (a name, a tax number) in `Debug`, so
 /// `tracing::debug!(?row)` does not write it to a log.

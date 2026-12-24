@@ -40,7 +40,7 @@ getrandom = { workspace = true }
 subtle = { workspace = true }
 jiff = { workspace = true, features = ["std", "serde"] }
 thiserror = { workspace = true, features = ["std"] }
-base64 = { workspace = true }
+base64 = { workspace = true, features = ["std", "simd-unsafe"] }
 k256 = { workspace = true }
 futures-util = { workspace = true }
 # `rt` and `sync`: the relay's delivery tasks (`webhook::relay`), the one place the SDK
@@ -49,7 +49,7 @@ futures-util = { workspace = true }
 tokio = { workspace = true, features = ["time", "rt", "sync", "net"] }
 http = { workspace = true }
 tracing = { workspace = true }
-url = { workspace = true }
+url = { workspace = true, features = ["std"] }
 axum = { workspace = true, optional = true }
 actix-web = { workspace = true, optional = true }
 

@@ -4,14 +4,20 @@
 //! [`InvoiceRequest::qr_id`](crate::invoice::InvoiceRequest::qr_id); to take it off,
 //! [`Client::qr_reset_amount`].
 
-use std::fmt;
+use core::fmt;
 
-use monobank_core::{ApiRequest, Result, id_type};
+use monobank_core::{ApiRequest, Call, id_type};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{Client, require_id};
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+use crate::common::empty;
+use crate::common::require_id;
 use crate::common::{InvoiceId, ListBody};
+use crate::prelude::*;
 use crate::redact::UrlOrigin;
 
 const DETAILS: &str = "/api/merchant/qr/details";
@@ -104,7 +110,11 @@ struct QrIdBody<'a> {
     qr_id: &'a QrId,
 }
 
-impl Client {
+monobank_core::endpoints! {
+    pub(crate) mod calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
     /// The merchant's QR cash desks.
     ///
     /// `GET /api/merchant/qr/list`.
@@ -122,11 +132,8 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/qr/list")]
-    pub async fn qr_list(&self) -> Result<Vec<QrCashDesk>> {
-        Ok(self
-            .send::<ListBody<QrCashDesk>>(ApiRequest::get(LIST))
-            .await?
-            .list)
+    pub fn qr_list(&self) -> Vec<QrCashDesk> {
+        Call::json(ApiRequest::get(LIST)).map(|body: ListBody<QrCashDesk>| body.list)
     }
 
     /// A cash desk and the amount on it; only for activated cash desks.
@@ -146,10 +153,9 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/qr/details")]
-    pub async fn qr_details(&self, qr: &QrId) -> Result<QrDetails> {
+    pub fn qr_details(&self, qr: &QrId) -> QrDetails {
         require_id(qr.as_str(), "the QR cash desk id is empty")?;
-        self.send(ApiRequest::get(DETAILS).query("qrId", qr.as_str()))
-            .await
+        ApiRequest::get(DETAILS).query("qrId", qr.as_str())
     }
 
     /// Takes the amount off a cash desk: its invoice can no longer be paid.
@@ -162,12 +168,12 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// As [`qr_details`](Self::qr_details); also 400 `ORDER_IN_PROGRESS`: the amount
+    /// As [`qr_details`](Client::qr_details); also 400 `ORDER_IN_PROGRESS`: the amount
     /// on the cash desk is already being paid.
     #[doc(alias = "/api/merchant/qr/reset-amount")]
-    pub async fn qr_reset_amount(&self, qr: &QrId) -> Result<()> {
+    pub fn qr_reset_amount(&self, qr: &QrId) -> () {
         require_id(qr.as_str(), "the QR cash desk id is empty")?;
         let api = ApiRequest::post(RESET_AMOUNT).json(&QrIdBody { qr_id: qr })?;
-        self.send_empty(api).await
+        empty(api)
     }
 }

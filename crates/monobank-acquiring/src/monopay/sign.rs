@@ -1,6 +1,7 @@
 //! Signing the order of the monopay button on the merchant's server.
 
-use std::fmt;
+use core::fmt;
+#[cfg(feature = "std")]
 use std::path::Path;
 
 use base64::Engine as _;
@@ -14,6 +15,8 @@ use p256::pkcs8::der::Decode as _;
 use p256::pkcs8::{AssociatedOid as _, ObjectIdentifier, PrivateKeyInfoRef};
 use p256::{NistP256, PublicKey, SecretKey};
 use serde::Serialize;
+
+use crate::prelude::*;
 
 id_type! {
     /// Your unique id of one button request (`requestId`).
@@ -46,7 +49,7 @@ id_type! {
 /// ```
 /// use monobank_acquiring::monopay::MonopaySigningKey;
 ///
-/// # fn run() -> Result<(), Box<dyn std::error::Error>> {
+/// # fn run() -> Result<(), Box<dyn core::error::Error>> {
 /// // The published test key of RFC 6979 (A.2.5); never sign real orders with it.
 /// let key = MonopaySigningKey::from_pem(
 ///     "-----BEGIN EC PRIVATE KEY-----
@@ -100,7 +103,7 @@ impl MonopaySigningKey {
     /// [`MonopayKeyError`], saying which check failed; it never contains key material.
     #[doc(alias = "private.pem")]
     #[doc(alias = "ParseMonoPayPrivateKey")]
-    pub fn from_pem(pem: &str) -> std::result::Result<Self, MonopayKeyError> {
+    pub fn from_pem(pem: &str) -> core::result::Result<Self, MonopayKeyError> {
         let mut encrypted = false;
         for block in pem_blocks(pem) {
             match block.label {
@@ -138,7 +141,8 @@ impl MonopaySigningKey {
     ///
     /// [`MonopayKeyError::Io`] if the file cannot be read; otherwise as
     /// [`from_pem`](Self::from_pem).
-    pub fn from_pem_file(path: impl AsRef<Path>) -> std::result::Result<Self, MonopayKeyError> {
+    #[cfg(feature = "std")]
+    pub fn from_pem_file(path: impl AsRef<Path>) -> core::result::Result<Self, MonopayKeyError> {
         let text = Zeroizing::new(std::fs::read_to_string(path).map_err(MonopayKeyError::Io)?);
         Self::from_pem(&text)
     }
@@ -224,7 +228,7 @@ fn check_payload(payload: &str) -> Result<()> {
 /// reallocation, and it is cleared when dropped, also on an error.
 fn decode_pem(
     block: &str,
-) -> std::result::Result<Zeroizing<Vec<u8>>, p256::pkcs8::der::pem::Error> {
+) -> core::result::Result<Zeroizing<Vec<u8>>, p256::pkcs8::der::pem::Error> {
     let mut decoder = p256::pkcs8::der::pem::Decoder::new_detect_wrap(block.as_bytes())?;
     let mut der = Zeroizing::new(Vec::with_capacity(decoder.remaining_len()));
     decoder.decode_to_end(&mut der)?;
@@ -253,7 +257,7 @@ fn pem_blocks(text: &str) -> impl Iterator<Item = PemBlock<'_>> {
     const BEGIN: &str = "-----BEGIN ";
     const DASHES: &str = "-----";
     let mut rest = text;
-    std::iter::from_fn(move || {
+    core::iter::from_fn(move || {
         loop {
             let start = rest.find(BEGIN)?;
             let from_begin = rest.get(start..)?;
@@ -289,7 +293,10 @@ enum CurveFrom {
 }
 
 /// A SEC1 `ECPrivateKey` on P-256, with its public key checked when stored.
-fn from_sec1(der: &[u8], curve_from: CurveFrom) -> std::result::Result<SecretKey, MonopayKeyError> {
+fn from_sec1(
+    der: &[u8],
+    curve_from: CurveFrom,
+) -> core::result::Result<SecretKey, MonopayKeyError> {
     let key = sec1::EcPrivateKey::from_der(der).map_err(|_| MonopayKeyError::Malformed)?;
     match key.parameters.and_then(sec1::EcParameters::named_curve) {
         Some(curve) if curve != NistP256::OID => return Err(MonopayKeyError::WrongCurve),
@@ -310,7 +317,7 @@ fn from_sec1(der: &[u8], curve_from: CurveFrom) -> std::result::Result<SecretKey
 }
 
 /// A PKCS#8 `PrivateKeyInfo` of an EC key on P-256, holding a SEC1 key.
-fn from_pkcs8(der: &[u8]) -> std::result::Result<SecretKey, MonopayKeyError> {
+fn from_pkcs8(der: &[u8]) -> core::result::Result<SecretKey, MonopayKeyError> {
     match PrivateKeyInfoRef::from_der(der) {
         Ok(info) => from_info(&info),
         // Python `ecdsa` writes version 1 (v2) without the outer public key, which RFC
@@ -326,7 +333,7 @@ fn from_pkcs8(der: &[u8]) -> std::result::Result<SecretKey, MonopayKeyError> {
 }
 
 /// The checks of [`from_pkcs8`] on a parsed `PrivateKeyInfo`.
-fn from_info(info: &PrivateKeyInfoRef<'_>) -> std::result::Result<SecretKey, MonopayKeyError> {
+fn from_info(info: &PrivateKeyInfoRef<'_>) -> core::result::Result<SecretKey, MonopayKeyError> {
     if info.algorithm.oid != ALGORITHM_OID {
         // Not an elliptic-curve key at all (RSA, Ed25519).
         return Err(MonopayKeyError::WrongCurve);
@@ -375,7 +382,7 @@ fn v2_as_v1(der: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
 /// [`MonopayKeyError::HybridPublicKey`] for a public point in the hybrid form (0x06 or 0x07,
 /// then both coordinates), which the `sec1` parser does not know and would call
 /// malformed.
-fn refuse_hybrid(point: &[u8]) -> std::result::Result<(), MonopayKeyError> {
+fn refuse_hybrid(point: &[u8]) -> core::result::Result<(), MonopayKeyError> {
     match point.first() {
         Some(0x06 | 0x07) => Err(MonopayKeyError::HybridPublicKey),
         _ => Ok(()),
@@ -435,7 +442,8 @@ pub enum MonopayKeyError {
     /// is deprecated and not read here; export the key again in the uncompressed or
     /// compressed form. go-monobank-sdk reads it.
     HybridPublicKey,
-    /// The key file could not be read.
+    /// The key file could not be read (`std` feature).
+    #[cfg(feature = "std")]
     Io(std::io::Error),
 }
 
@@ -454,14 +462,16 @@ impl fmt::Display for MonopayKeyError {
                 "the public key in the file is in the hybrid form; re-export it \
                  (`openssl ec -conv_form uncompressed` or compressed)"
             }
+            #[cfg(feature = "std")]
             Self::Io(_) => "the monopay key file could not be read",
         })
     }
 }
 
-impl std::error::Error for MonopayKeyError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl core::error::Error for MonopayKeyError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
+            #[cfg(feature = "std")]
             Self::Io(err) => Some(err),
             _ => None,
         }

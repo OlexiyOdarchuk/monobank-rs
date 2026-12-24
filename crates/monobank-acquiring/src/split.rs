@@ -1,17 +1,22 @@
 //! Split payments: one invoice paid out to several receivers, line by line of the
 //! basket ([`BasketItem::split_receiver`](crate::order::BasketItem::split_receiver)).
 
-use std::fmt;
+use core::fmt;
 
-use monobank_core::{ApiRequest, Result};
+use monobank_core::{ApiRequest, Call};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{Client, require_id};
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+use crate::common::require_id;
 use crate::common::{Iban, ListBody, SplitReceiverId};
+use crate::prelude::*;
 use crate::redact::redact_opt;
 
-const LIST: &str = "/api/merchant/split-receiver/list";
-const BY_ID: &str = "/api/merchant/split-receiver/get-by-id";
+pub(crate) const LIST: &str = "/api/merchant/split-receiver/list";
+pub(crate) const BY_ID: &str = "/api/merchant/split-receiver/get-by-id";
 
 /// A split receiver, from [`Client::split_receivers`].
 ///
@@ -88,7 +93,11 @@ impl fmt::Debug for SplitReceiverDetails {
     }
 }
 
-impl Client {
+monobank_core::endpoints! {
+    pub(crate) mod calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
     /// The receivers of split payments.
     ///
     /// `GET /api/merchant/split-receiver/list`.
@@ -112,12 +121,8 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/split-receiver/list")]
-    pub async fn split_receivers(&self) -> Result<Vec<SplitReceiver>> {
-        self.guard_split("split_receivers")?;
-        Ok(self
-            .send::<ListBody<SplitReceiver>>(ApiRequest::get(LIST))
-            .await?
-            .list)
+    pub fn split_receivers(&self) -> Vec<SplitReceiver> {
+        Call::json(ApiRequest::get(LIST)).map(|body: ListBody<SplitReceiver>| body.list)
     }
 
     /// A split receiver in any status.
@@ -143,10 +148,8 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/split-receiver/get-by-id")]
-    pub async fn split_receiver(&self, receiver: &SplitReceiverId) -> Result<SplitReceiverDetails> {
-        self.guard_split("split_receiver")?;
+    pub fn split_receiver(&self, receiver: &SplitReceiverId) -> SplitReceiverDetails {
         require_id(receiver.as_str(), "the split receiver id is empty")?;
-        let api = ApiRequest::get(BY_ID).query("splitReceiverId", receiver.as_str());
-        self.send(api).await
+        ApiRequest::get(BY_ID).query("splitReceiverId", receiver.as_str())
     }
 }
