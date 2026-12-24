@@ -683,9 +683,10 @@ Rules that make this so:
   `app.singleton(async |app| Ok(monobank::acquiring::Client::new(&config.token)))`
   and `Inject<monobank::acquiring::Client>` in a handler.
 - Receivers take `(&http::HeaderMap, &[u8])`: what every framework gives (Laravel for
-  Rust: `request.headers()` and `request.content().or_abort(400)?`, the body as sent:
-  `content()` is an `Option`, `None` for a multipart body). No receiver needs a framework
-  type.
+  Rust: the handler's `HeaderMap` and `Bytes` arguments, the body as sent whatever its
+  `Content-Type`; Laravel's `Request` parses a JSON body and answers 400 when it is not
+  JSON, before the receiver could take a signed body it cannot read, #227). No receiver
+  needs a framework type.
 - With the `axum` feature, `WebhookError` implements `axum::response::IntoResponse`, so
   an axum handler returns it as is; the ready axum `Router` is an extra for plain axum
   apps. Laravel for Rust does not take it: its `IntoResponse` is its own trait
@@ -693,8 +694,11 @@ Rules that make this so:
   WebhookError>` is not a valid handler return type there. A Laravel handler returns
   `laravel::Result<StatusCode>` and maps the error: a 4xx to
   `laravel::abort_with(error.status(), "invalid request")` (Laravel shows a client error's
-  message to the sender and does not report it), a 5xx to
-  `laravel::Error::new(error.status(), error)`, which is reported as a failure.
+  message to the sender and does not report it), a 5xx to `laravel::Error::new(error.status(),
+  ..)` with the variant's name only (`WebhookError::log_name`), which is reported as a
+  failure without its source: Laravel logs the whole cause chain, and the source of a failed
+  key fetch or deduper may name a host or a store (#227; `monobank-laravel`'s routes do the
+  same, #226).
 - Errors implement `std::error::Error + Send + Sync + 'static`, so they pass through
   `anyhow`, `thiserror` wrappers and frameworks' own error types.
 - No tokio runtime is started by the SDK and nothing runs in the background, so it

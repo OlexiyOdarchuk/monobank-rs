@@ -338,11 +338,20 @@ MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET=...
 модулів [`monobank::personal::webhook`](https://docs.rs/monobank/latest/monobank/personal/webhook/index.html),
 [`monobank::acquiring::webhook`](https://docs.rs/monobank/latest/monobank/acquiring/webhook/index.html)
 і `monobank::installment::webhook` показує обробник для Laravel for Rust, написаний вручну.
-Від обробника axum він відрізняється чотирма речами: обробник повертає `laravel::Result<StatusCode>`
-(`IntoResponse` у Laravel власний, тож 4xx-помилку `WebhookError` перетворюють на
-`laravel::abort_with` з фіксованим текстом, а 5xx на `laravel::Error::new(error.status(), error)`); `request.content()` це `Option`; приймач
-виконується в `laravel::task::spawn`, а не в `tokio::spawn`; а маршрут стоїть поза групою `web`,
-інакше перевірка CSRF відповість банку 403.
+Від обробника axum він відрізняється чотирма речами:
+
+- Обробник бере тіло як `Bytes`, а заголовки як `HeaderMap`, а не `Request` з Laravel: той
+  розбирає JSON-тіло і відповідає 400, якщо це не JSON, ще до того, як тіло побачить приймач.
+- Він повертає `laravel::Result<StatusCode>`, бо `IntoResponse` у Laravel власний.
+  4xx-помилку `WebhookError` перетворюють на `laravel::abort_with` з фіксованим текстом.
+  5xx перетворюють на `laravel::Error::new(error.status(), ..)` лише з назвою варіанта
+  (`error.log_name()`): Laravel пише в журнал помилку з усім ланцюжком причин, а причина
+  збою отримання ключа чи дедуплікатора може назвати хост або сховище.
+- Приймач виконується в `laravel::task::spawn`, а не в `tokio::spawn`.
+- Маршрут стоїть поза групою `web`, інакше перевірка CSRF відповість банку 403.
+
+Маршрути пакета роблять те саме і ще більше: обмежують розмір тіла, перевіряють секрет у
+шляху і налаштування під час запуску.
 
 Пакет лежить у [репозиторії](https://github.com/OlexiyOdarchuk/monobank-rs/tree/main/crates/monobank-laravel),
 а `ARCHITECTURE.md` пояснює, як SDK вкладається у фреймворки.

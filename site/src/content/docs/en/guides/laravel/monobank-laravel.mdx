@@ -335,11 +335,21 @@ An app that keeps its own configuration can use the receivers directly. The modu
 [`monobank::personal::webhook`](https://docs.rs/monobank/latest/monobank/personal/webhook/index.html),
 [`monobank::acquiring::webhook`](https://docs.rs/monobank/latest/monobank/acquiring/webhook/index.html)
 and `monobank::installment::webhook` show a Laravel for Rust handler written by hand. Four
-things differ from an axum handler: the handler returns `laravel::Result<StatusCode>` (Laravel's
-`IntoResponse` is its own, so a 4xx `WebhookError` becomes `laravel::abort_with` with a fixed
-text and a 5xx `laravel::Error::new(error.status(), error)`); `request.content()` is an `Option`; the receiver runs in `laravel::task::spawn`, not
-`tokio::spawn`; and the route goes outside the `web` group, or the CSRF check answers the
-bank 403.
+things differ from an axum handler:
+
+- The handler takes the body as `Bytes` and the headers as `HeaderMap`, not Laravel's
+  `Request`, which parses a JSON body and answers 400 when it is not JSON, before the
+  receiver sees it.
+- It returns `laravel::Result<StatusCode>`: Laravel's `IntoResponse` is its own. A 4xx
+  `WebhookError` becomes `laravel::abort_with` with a fixed text. A 5xx becomes
+  `laravel::Error::new(error.status(), ..)` with the variant's name only
+  (`error.log_name()`), because Laravel logs an error with its whole cause chain, and the
+  source of a failed key fetch or deduper may name a host or a store.
+- The receiver runs in `laravel::task::spawn`, not `tokio::spawn`.
+- The route goes outside the `web` group, or the CSRF check answers the bank 403.
+
+The package's routes do the same, and more: a body limit, the path secret, the startup
+checks.
 
 The package is in the [repository](https://github.com/OlexiyOdarchuk/monobank-rs/tree/main/crates/monobank-laravel),
 and `ARCHITECTURE.md` explains how the SDK fits into frameworks.

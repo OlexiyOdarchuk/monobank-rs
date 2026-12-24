@@ -4,13 +4,16 @@
 //!
 //! - returns `laravel::Result<StatusCode>`: Laravel has its own `IntoResponse`, which
 //!   does not cover `Result<_, WebhookError>`;
-//! - reads the body with `request.content().or_abort(400)?`: `content()` is an `Option`,
-//!   `None` for a multipart body;
+//! - takes the body as sent, as `Bytes`, whatever its `Content-Type`: Laravel's `Request`
+//!   parses a JSON body and answers 400 when it is not JSON, before the receiver could take
+//!   a signed body it cannot read as `Unparsed`;
 //! - runs the receiver in `laravel::task::spawn`, which keeps the app's context (a
 //!   plain `tokio::spawn` loses it);
 //! - maps `WebhookError`: a 4xx to `laravel::abort_with` with a fixed text (an expected
-//!   outcome that Laravel does not report), a 5xx to `laravel::Error::new`, which is
-//!   reported.
+//!   outcome that Laravel does not report), a 5xx to `laravel::Error::new` with the
+//!   variant's name only, which is reported without the source (Laravel logs the whole
+//!   cause chain, and the source of a failed key fetch or deduper may name a host or a
+//!   store).
 //!
 //! The routes are mounted in the three places that work (a route file without a group,
 //! the `api` group, and the `web` group with CSRF turned off for the route), and in
@@ -24,9 +27,12 @@
 )]
 
 use std::convert::Infallible;
+use std::fmt;
 
+use laravel::axum::body::Bytes;
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::StatusCode;
+use laravel::http::header::HeaderMap;
 use laravel::http::middleware::PreventRequestForgery;
 use laravel::prelude::*;
 use laravel::testing::TestResponse;
@@ -35,24 +41,35 @@ use monobank::webhook::WebhookError;
 
 // ---- the handlers, the same pattern as in the receivers' docs ------------------------
 
+/// A 5xx as Laravel reports it: the variant's name, without the source, which may name
+/// a host or a store.
+#[derive(Debug)]
+struct WebhookFailed(&'static str);
+
+impl fmt::Display for WebhookFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "monobank webhook failed: {}", self.0)
+    }
+}
+
+impl std::error::Error for WebhookFailed {}
+
 /// Laravel shows a client error's message to the sender, so a 4xx gets a fixed text, as
-/// the package's routes do; a 5xx keeps the error, which Laravel reports.
+/// the package's routes do; a 5xx is reported, without its source.
 fn refusal(error: WebhookError) -> laravel::Error {
     if error.status().is_client_error() {
         laravel::abort_with(error.status(), "invalid request")
     } else {
-        laravel::Error::new(error.status(), error)
+        laravel::Error::new(error.status(), WebhookFailed(error.log_name()))
     }
 }
 
 async fn personal(
     receiver: Inject<monobank::personal::webhook::Receiver>,
-    request: Request,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> laravel::Result<StatusCode> {
     let receiver = monobank::personal::webhook::Receiver::clone(&receiver);
-    let headers = request.headers().clone();
-    // `None` only for a multipart body, which the bank never sends.
-    let body = request.content().or_abort(400)?.clone();
     // A task of its own: it finishes even if the bank hangs up and the request is
     // dropped. `laravel::task::spawn` keeps the app's context.
     laravel::task::spawn(async move {
@@ -72,11 +89,10 @@ async fn personal(
 
 async fn acquiring(
     receiver: Inject<monobank::acquiring::webhook::Receiver>,
-    request: Request,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> laravel::Result<StatusCode> {
     let receiver = monobank::acquiring::webhook::Receiver::clone(&receiver);
-    let headers = request.headers().clone();
-    let body = request.content().or_abort(400)?.clone();
     laravel::task::spawn(async move {
         receiver
             .handle(&headers, &body, |_invoice| async move {
@@ -92,11 +108,10 @@ async fn acquiring(
 
 async fn installment(
     receiver: Inject<monobank::installment::webhook::Receiver>,
-    request: Request,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> laravel::Result<StatusCode> {
     let receiver = monobank::installment::webhook::Receiver::clone(&receiver);
-    let headers = request.headers().clone();
-    let body = request.content().or_abort(400)?.clone();
     laravel::task::spawn(async move {
         receiver
             .handle(&headers, &body, |_state| async move {
@@ -277,13 +292,17 @@ async fn a_5xx_is_reported() {
         .body(BODY)
         .await;
     response.assert_status(503);
-    response.assert_reported::<WebhookError>();
+    response.assert_reported::<WebhookFailed>();
+    // The variant alone: the source (why the key could not be fetched) is not reported.
+    response.assert_error_where::<WebhookFailed>(|error| error.0 == "KeyUnavailable");
+    let reported = response.error().unwrap();
+    assert_eq!(reported.chain().count(), 1, "{:?}", reported.chain().map(ToString::to_string).collect::<Vec<_>>());
 }
 
-/// Laravel gives no raw body for a multipart request, so `or_abort(400)` refuses it
-/// before the receiver sees it.
+/// The body is read as sent, whatever its `Content-Type`: a multipart body reaches the
+/// receiver as bytes, and without the bank's signature it is 401.
 #[laravel::test]
-async fn a_multipart_body_is_400() {
+async fn a_multipart_body_is_only_bytes() {
     let app = base()
         .with_routing(|routing, _| {
             routing.routes(|route| mount(route, "/webhooks/monobank"));
@@ -295,6 +314,63 @@ async fn a_multipart_body_is_400() {
             .header("content-type", "multipart/form-data; boundary=x")
             .body("--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--x--\r\n")
             .await
-            .assert_status(400);
+            .assert_status(401);
     }
+}
+
+/// A signed body that is not JSON, sent as `application/json`, reaches the personal
+/// receiver, which hands it on as `Unparsed` and answers 200. Laravel's `Request` would
+/// parse it first and answer 400.
+#[laravel::test]
+async fn a_signed_body_that_is_not_json_reaches_the_receiver() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use k256::ecdsa::signature::Signer as _;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const BODY: &str = "not json";
+    const KEY_ID: &str = "2626ff34473bb66260b930af946fa9641a06bcd4";
+    let key = k256::ecdsa::SigningKey::from_slice(&(1..=32).collect::<Vec<u8>>()).unwrap();
+    let bank = MockServer::start().await;
+    let point = key.verifying_key().to_sec1_point(false);
+    Mock::given(method("GET"))
+        .and(path("/bank/sync"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "serverKeyId": KEY_ID,
+            "serverPubKey": STANDARD.encode(point.as_bytes()),
+            "serverTimeMsec": 1_755_509_467_397_i64,
+        })))
+        .mount(&bank)
+        .await;
+    let uri = bank.uri();
+    let app = base()
+        .with_services(move |app| {
+            app.singleton(move |_| {
+                let uri = uri.clone();
+                async move {
+                    let client = monobank::personal::PublicClient::builder()
+                        .base_url(uri)
+                        .retry(monobank::RetryPolicy::none())
+                        .build()?;
+                    Ok(monobank::personal::webhook::Receiver::builder()
+                        .key_client(client)
+                        .build()?)
+                }
+            });
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| mount(route, "/webhooks/monobank"));
+        })
+        .create();
+    let signature: k256::ecdsa::Signature = key.sign(BODY.as_bytes());
+    let response = app
+        .post("/webhooks/monobank/personal")
+        .header("sec-fetch-site", "cross-site")
+        .header("content-type", "application/json")
+        .header("x-key-id", KEY_ID)
+        .header("x-sign", STANDARD.encode(signature.to_bytes()))
+        .body(BODY)
+        .await;
+    response.assert_status(200);
 }

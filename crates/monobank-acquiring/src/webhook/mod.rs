@@ -128,13 +128,18 @@
 //! - **The handler returns `laravel::Result<StatusCode>`.** Laravel has its own
 //!   `IntoResponse`, which covers a fixed list of axum types, so `Result<_,
 //!   WebhookError>` is not a valid return type (the `axum` feature's `IntoResponse` is
-//!   axum's). Map a 4xx (a forged or
-//!   malformed delivery) with `laravel::abort_with` and a fixed text, as Laravel shows a
-//!   client error's message to the sender; Laravel does not report it. Map a 5xx (key
-//!   unavailable, handler failed) with `laravel::Error::new(error.status(), error)`, which
-//!   is reported as a failure.
-//! - **`request.content()` is an `Option`**, `None` for a multipart body, which the bank
-//!   never sends: read the body, as sent, with `request.content().or_abort(400)?`.
+//!   axum's). Map a 4xx (a forged or malformed delivery) with `laravel::abort_with` and
+//!   a fixed text, as Laravel shows a client error's message to the sender; Laravel does
+//!   not report it. Map a 5xx (key unavailable, deduper failed, your handler failed)
+//!   to `laravel::Error::new(error.status(), ..)` with the variant's name only
+//!   (`WebhookError::log_name`): Laravel reports it with its whole cause chain, and the
+//!   source of a failed key fetch or deduper may name a host or a store. Log your
+//!   handler's own errors inside it.
+//! - **Take the body as `Bytes`** and the headers as `HeaderMap`, not Laravel's
+//!   `Request`: `Request` parses a JSON body by its `Content-Type` and answers 400 when
+//!   it is not JSON, before the receiver sees it. A signed body that is not an invoice
+//!   is then the receiver's to answer (400) and report. A multipart body, which the bank
+//!   never sends, is only bytes too, and fails the signature check.
 //! - **Run the receiver in `laravel::task::spawn`**, not `tokio::spawn`, which loses the
 //!   app's context (`resolve`, `event::dispatch`, logging). Register the receiver once,
 //!   in `with_services` in `src/app.rs` (`app.instance(receiver)`), and take it in the
@@ -159,7 +164,9 @@
 //!
 //! ```ignore
 //! // src/routes/webhooks.rs, registered with `routing.routes(routes::webhooks::routes)`
+//! use laravel::axum::body::Bytes;
 //! use laravel::http::StatusCode;
+//! use laravel::http::header::HeaderMap;
 //! use laravel::prelude::*;
 //! use monobank_acquiring::invoice::InvoiceStatus;
 //! use monobank_acquiring::webhook::{Receiver, WebhookError};
@@ -173,10 +180,12 @@
 //!     route.post(&format!("/webhooks/monobank/acquiring/{secret}"), monobank);
 //! }
 //!
-//! async fn monobank(receiver: Inject<Receiver>, request: Request) -> laravel::Result<StatusCode> {
+//! async fn monobank(
+//!     receiver: Inject<Receiver>,
+//!     headers: HeaderMap,
+//!     body: Bytes,
+//! ) -> laravel::Result<StatusCode> {
 //!     let receiver = Receiver::clone(&receiver);
-//!     let headers = request.headers().clone();
-//!     let body = request.content().or_abort(400)?.clone();
 //!     // A task of its own: it finishes even if the bank hangs up and the request is
 //!     // dropped.
 //!     laravel::task::spawn(async move {
@@ -192,15 +201,28 @@
 //!     .await
 //!     .map_err(WebhookError::handler)?
 //!     .map_err(|error| {
-//!         // Laravel shows a client error's message to the sender: a fixed text.
 //!         if error.status().is_client_error() {
+//!             // Laravel shows a client error's message to the sender: a fixed text.
 //!             laravel::abort_with(error.status(), "invalid request")
 //!         } else {
-//!             laravel::Error::new(error.status(), error)
+//!             // Laravel logs a 5xx with its whole cause chain: the variant alone.
+//!             laravel::Error::new(error.status(), WebhookFailed(error.log_name()))
 //!         }
 //!     })?;
 //!     Ok(StatusCode::OK)
 //! }
+//!
+//! /// A 5xx as Laravel reports it, without the source, which may name a host or a store.
+//! #[derive(Debug)]
+//! struct WebhookFailed(&'static str);
+//!
+//! impl std::fmt::Display for WebhookFailed {
+//!     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+//!         write!(f, "monobank webhook failed: {}", self.0)
+//!     }
+//! }
+//!
+//! impl std::error::Error for WebhookFailed {}
 //! ```
 //!
 //! # Other frameworks, and your own receiver
