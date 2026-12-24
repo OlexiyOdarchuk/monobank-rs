@@ -1067,7 +1067,18 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `data.account` the relay's reader reads and that is not in the list is
   `OtherAccount`; one whose account cannot be read reaches the handler (maintainer,
   2026-12-18, as in go-monobank-sdk: nothing tells whose it is, and leaving it out
-  would lose it). `UnparsedEvent::from_body` builds one for an app's tests. The
+  would lose it). `UnparsedEvent::from_body` builds one for an app's tests.
+  `WebhookEvent` has `Serialize`/`Deserialize` (#102, maintainer 2026-12-24), so an
+  event can go through a queue (monobank-laravel's `PersonalWebhook` is `Queueable`):
+  the bank's envelope for `StatementItem` and an unknown type (its `data` written as
+  sent, kept as raw JSON next to the parsed value), read back as `parse` reads it; an
+  unparsed event as the SDK's own `{"unparsed": "<base64 of the body>"}`, rebuilt by
+  `from_body` (the body may not be JSON at all); serializing it marks it as seen, as
+  `body()` does, since the body goes to whoever stores the form (decided while the
+  maintainer was away, 2026-12-24). The form is JSON, for `serde_json`.
+  `UnknownEvent` compares type and data, not its dedup key: the key is the
+  delivery's, made before the event is handed on, and a trip through
+  `serde_json::Value` loses the spacing of `data` it is the hash of. The
   reason and `UnparsedEvent::report()` (a message and a link to the issue form
   `.github/ISSUE_TEMPLATE/undocumented.yml`, "Undocumented API behaviour", built by
   `monobank_core::report` for every kind of undocumented behaviour (#127), with the
