@@ -24,7 +24,7 @@ use crate::request::ApiRequest;
 use crate::retry::{Attempt, RetryPolicy, run_with_retries};
 use crate::secret::Secret;
 use crate::transport_error::TransportError;
-use crate::wire::{Headers, StatusCode};
+use crate::wire::{Headers, Method, StatusCode};
 
 /// Sends requests for an API crate: base URL, retries, rate limit, errors, tracing.
 ///
@@ -339,6 +339,13 @@ impl Transport {
                 .headers(attempt_headers);
             if let Some(body) = body {
                 builder = builder.body(body.clone());
+            } else if [Method::POST, Method::PUT, Method::PATCH].contains(&method) {
+                // A method that defines a meaning for content states its length even when
+                // there is none (RFC 9110 §8.6), as Go's net/http and the blocking client
+                // do; hyper sends no length for an empty body unless told (#314).
+                builder = builder
+                    .header(http::header::CONTENT_LENGTH, 0)
+                    .body(Vec::new());
             }
             let response = match builder.send().await {
                 Ok(response) => response,

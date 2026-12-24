@@ -83,6 +83,11 @@ If you change a workflow or `.github/dependabot.yml`, CI audits it with
 [zizmor](https://docs.zizmor.sh); run `uvx zizmor .` first to see the findings (the
 details are in [AGENTS.md](AGENTS.md#commands)).
 
+If you change a parser (a webhook or callback body, a relay request, the reading of an
+answer), run its fuzz target for a minute; CI runs each target for 30 seconds on such a
+pull request. The command and what to do with a crash are in
+[AGENTS.md](AGENTS.md#commands).
+
 ## Changelog and review
 
 Write one short Markdown list item in `.changelog/<pr-or-branch>.md` per pull request.

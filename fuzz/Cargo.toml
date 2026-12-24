@@ -1,0 +1,110 @@
+# The fuzz targets (plans/fuzz.md). Outside the workspace and never published: it needs
+# nightly and libFuzzer, and its dependencies reach no published crate.
+[package]
+name = "monobank-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace, so the repository's does not take it in.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+# Our crates without TLS: the targets do no I/O.
+monobank-core = { path = "../crates/monobank-core", default-features = false, features = ["std", "tokio"] }
+monobank-personal = { path = "../crates/monobank-personal", default-features = false }
+monobank-acquiring = { path = "../crates/monobank-acquiring", default-features = false }
+monobank-installment = { path = "../crates/monobank-installment", default-features = false }
+monobank-corporate = { path = "../crates/monobank-corporate", default-features = false }
+monobank-business = { path = "../crates/monobank-business", default-features = false }
+# What the targets sign and check with; all already in the SDK's tree.
+serde = "1"
+serde_json = "1"
+base64 = "0.23"
+hmac = "0.13"
+sha2 = "0.11"
+http = "1"
+jiff = "1"
+
+[[bin]]
+name = "personal_parse"
+path = "fuzz_targets/personal_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "personal_unparsed"
+path = "fuzz_targets/personal_unparsed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "personal_verify"
+path = "fuzz_targets/personal_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acquiring_parse"
+path = "fuzz_targets/acquiring_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acquiring_verify"
+path = "fuzz_targets/acquiring_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "installment_callback"
+path = "fuzz_targets/installment_callback.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "corporate_signature_callback"
+path = "fuzz_targets/corporate_signature_callback.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "business_token_request"
+path = "fuzz_targets/business_token_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "business_verify"
+path = "fuzz_targets/business_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "relay_parsers"
+path = "fuzz_targets/relay_parsers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "answers"
+path = "fuzz_targets/answers.rs"
+test = false
+doc = false
+bench = false

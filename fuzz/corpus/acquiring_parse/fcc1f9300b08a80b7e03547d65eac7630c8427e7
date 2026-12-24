@@ -1,0 +1,3 @@
+{"invoiceId":"i","status":"success","amount":4200,"ccy":980,"finalAmount":4000,
+                "paymentInfo":{"fee":42,"agentFee":7},"tipsInfo":{"employeeId":"e","amount":100},
+                "cancelList":null}

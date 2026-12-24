@@ -254,8 +254,9 @@ Built in #163 (core). What the code showed:
   direct connection: ureq without its `socks-proxy` feature panics on every request
   through one. Connect errors whose phase ureq does not tell (refused, host or network
   unreachable) count as connect errors only for a request that is safe to resend. A body-less `POST`, `PUT` or
-  `PATCH` goes with `Content-Length: 0` (ureq alone sends an empty chunked body; the
-  async client, through hyper, sends no length).
+  `PATCH` goes with `Content-Length: 0`, from both clients and as Go's net/http
+  sends it (RFC 9110 §8.6; ureq alone sends an empty chunked body, hyper alone no
+  length; #314). `GET` and `DELETE` state no length.
 - ureq's TLS: core's `rustls` maps to ureq's `rustls` plus `platform-verifier` (the
   system's roots, as reqwest's rustls backend), `native-tls` to
   `native-tls-no-default`. A root certificate replaces the system's roots in the

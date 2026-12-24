@@ -30,7 +30,10 @@ actix-web = ["dep:actix-web", "monobank-core/actix-web", "tokio/rt"]
 monobank-core = { workspace = true, features = ["tokio"] }
 monobank-types = { workspace = true, features = ["serde", "std"] }
 serde = { workspace = true, features = ["std"] }
-serde_json = { workspace = true, features = ["std", "raw_value"] }
+# `float_roundtrip`: a number in an unknown event's data reads to the same `f64` from the
+# bank's text and from the text its `Value` writes, so the event survives a queue (found
+# by the `personal_parse` fuzz target).
+serde_json = { workspace = true, features = ["std", "raw_value", "float_roundtrip"] }
 sha2 = { workspace = true }
 bytes = { workspace = true }
 getrandom = { workspace = true }

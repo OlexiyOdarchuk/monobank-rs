@@ -1,0 +1,1 @@
+{"invoiceId":"p2_9ZgpZVsl3","status":"success","amount":4200,"ccy":980,"finalAmount":4200,"createdDate":"2026-12-16T10:00:00Z","modifiedDate":"2026-12-16T10:01:00Z","reference":"order-1042","paymentInfo":{"maskedPan":"444403******1902","terminal":"MI001088","paymentSystem":"visa","paymentMethod":"pan","fee":42,"rrn":"060189181768"}}
