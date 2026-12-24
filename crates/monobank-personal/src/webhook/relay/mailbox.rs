@@ -384,6 +384,17 @@ impl Mailboxes {
         })
     }
 
+    /// Wakes the pull of `key`, if one waits, so that it looks at the key again.
+    pub(crate) fn wake(&self, key: &KeyId) {
+        let notify = lock(&self.state)
+            .boxes
+            .get(key)
+            .map(|mailbox| Arc::clone(&mailbox.notify));
+        if let Some(notify) = notify {
+            notify.notify_one();
+        }
+    }
+
     /// Removes the mailbox of a key revoked or expired, waking its pull.
     pub(crate) fn forget(&self, key: &KeyId) {
         let gone = lock(&self.state).remove_box(key);

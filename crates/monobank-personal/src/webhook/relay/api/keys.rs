@@ -562,6 +562,36 @@ impl KeyMap {
         });
     }
 
+    /// A key that is held, or whose revocation is being saved.
+    pub(super) fn held_or_revoking(&self, id: &KeyId) -> Option<&StoredKey> {
+        self.keys.get(id).or_else(|| self.revoked.get(id))
+    }
+
+    /// Whether `registration` still queues events: like [`live`](Self::live), and also
+    /// while its key's revocation is being saved, so that a failed save loses nothing
+    /// (the target is held meanwhile, and sends nothing).
+    pub(super) fn queues(&self, registration: &Registration, now: i64) -> bool {
+        match &registration.owner {
+            TargetOwner::Key(id) => self
+                .held_or_revoking(id)
+                .is_some_and(|key| !key.expired(now)),
+            _ => true,
+        }
+    }
+
+    /// Holds or releases the targets of the key `id`.
+    fn hold_targets(&self, id: &KeyId, hold: bool) {
+        for registration in &self.targets {
+            if registration.owner.key() == Some(id) {
+                if hold {
+                    registration.target.hold();
+                } else {
+                    registration.target.release();
+                }
+            }
+        }
+    }
+
     /// Whether the owner of `registration` still has access: its key is held and has
     /// not expired. Owners that are not keys always have.
     pub(super) fn live(&self, registration: &Registration, now: i64) -> bool {
@@ -784,7 +814,10 @@ impl KeyStore {
     }
 
     /// Removes the key at once, then saves the removal; on a failed write the key comes
-    /// back. The save runs to its end even when the caller stops waiting.
+    /// back. The save runs to its end even when the caller stops waiting. Meanwhile its
+    /// targets and mailbox keep queueing but send nothing and answer no pull: once the
+    /// removal is saved that is dropped, and after a failed save it is delivered, so a
+    /// failed revocation loses no event.
     pub(super) async fn revoke(self: &Arc<Self>, id: KeyId) -> Result<(), KeyError> {
         let now = self.now();
         // A block, not `drop`: the guard must be gone before the await for the future
@@ -796,6 +829,9 @@ impl KeyStore {
             // its expiry may be on its way to the file.
             let expired = key.expired(now);
             map.revoked.insert(id.clone(), key);
+            map.hold_targets(&id, true);
+            // A pull waiting for an event is refused now, not at its next event.
+            map.mailboxes.wake(&id);
             expired
         };
         self.change(move |store, warnings| {
@@ -816,7 +852,8 @@ impl KeyStore {
             if let Err(error) = saved {
                 let mut map = store.write();
                 if let Some(key) = map.revoked.remove(&id) {
-                    map.keys.insert(id, key);
+                    map.keys.insert(id.clone(), key);
+                    map.hold_targets(&id, false);
                 }
                 return Err(error);
             }

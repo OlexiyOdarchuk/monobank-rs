@@ -336,13 +336,34 @@ impl KeyStore {
     where
         F: FnOnce(&Self, &KeyMap, Vec<Registration>) -> Result<(Vec<Registration>, T), TargetError>,
     {
-        let (next, done) = {
+        let (next, done, removed) = {
             let mut map = self.write();
             map.drop_expired(self.now());
             let targets = map.targets.clone();
-            edit(self, &map, targets)?
+            let (next, done) = edit(self, &map, targets)?;
+            // The targets this change removes queue but send nothing until it is saved:
+            // then they are closed, and after a failed save they send what came.
+            let removed: Vec<Arc<Target>> = map
+                .targets
+                .iter()
+                .filter(|before| {
+                    !next
+                        .iter()
+                        .any(|kept| Arc::ptr_eq(&kept.target, &before.target))
+                })
+                .map(|before| Arc::clone(&before.target))
+                .collect();
+            for target in &removed {
+                target.hold();
+            }
+            (next, done, removed)
         };
-        self.save(None, Some(&next), warnings)?;
+        if let Err(error) = self.save(None, Some(&next), warnings) {
+            for target in &removed {
+                target.release();
+            }
+            return Err(error.into());
+        }
         Self::publish(&mut self.write(), next);
         Ok(done)
     }
@@ -401,8 +422,10 @@ impl KeyStore {
         raw: &super::super::RawEvent<'_>,
         now: i64,
     ) -> bool {
+        // `queues`, not `live`: a target whose key's revocation is being saved keeps
+        // queueing (it is held, and sends nothing).
         if registration.off()
-            || !map.live(registration, now)
+            || !map.queues(registration, now)
             || !registration.filter.matches_raw(raw)
         {
             return false;
@@ -410,7 +433,7 @@ impl KeyStore {
         registration
             .owner
             .key()
-            .and_then(|id| map.keys.get(id))
+            .and_then(|id| map.held_or_revoking(id))
             .is_none_or(|key| key.meta.scope.matches_raw(raw))
     }
 

@@ -133,8 +133,9 @@ impl KeyStore {
             .keys()
             .into_iter()
             .filter(|id| {
-                map.keys
-                    .get(id)
+                // Also while the key's revocation is being saved: no pull is answered
+                // then, and a failed save finds every event in the mailbox.
+                map.held_or_revoking(id)
                     .is_some_and(|key| !key.expired(now) && key.meta.scope.matches_raw(raw))
             })
             .collect()

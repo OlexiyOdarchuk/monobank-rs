@@ -326,7 +326,8 @@ pub(crate) async fn run(
         let now = Instant::now();
         let next_due = {
             let mut state = target.lock();
-            while in_flight.len() < MAX_IN_FLIGHT {
+            // Held: its removal is being saved, so nothing is sent until it is released.
+            while state.held == 0 && in_flight.len() < MAX_IN_FLIGHT {
                 let Some(due) = state.waiting.iter().position(|job| job.not_before <= now) else {
                     break;
                 };
@@ -344,7 +345,7 @@ pub(crate) async fn run(
             if in_flight.is_empty() && stop.lets_end(&state.waiting) {
                 return;
             }
-            if in_flight.len() < MAX_IN_FLIGHT {
+            if state.held == 0 && in_flight.len() < MAX_IN_FLIGHT {
                 state.waiting.iter().map(|job| job.not_before).min()
             } else {
                 None
