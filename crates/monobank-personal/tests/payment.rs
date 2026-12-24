@@ -11,7 +11,9 @@ const ID: &str = "2026121500012345";
 const EXTERNAL: &str = "order-2026-000123";
 const PURPOSE: &str = "Оплата за послуги";
 const CALLBACK: &str = "https://example.com/payment-callback";
-const CARD: &str = "4441111111111111";
+// The spec's example card, 4441111111111111, fails the Luhn check the spec requires
+// (#263); this one differs in the check digit only.
+const CARD: &str = "4441111111111112";
 
 fn card() -> Payee {
     Payee::Card {
@@ -401,4 +403,42 @@ fn each_optional_payment_field_may_be_missing() {
         body.as_object_mut().unwrap().remove(missing);
         assert!(serde_json::from_value::<PaymentStatus>(body).is_err());
     }
+}
+
+// Each receiver format the spec states (`ClientPaymentReceiver`) is checked before
+// sending; the values that break them are the spec's examples one step off.
+#[tokio::test]
+async fn malformed_receivers_are_rejected_before_io() {
+    let server = MockServer::start().await;
+    let client = Client::builder("token")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+    let iban = |iban: &str| Payee::Iban(IbanPayee::new(Iban::new(iban)));
+    for receiver in [
+        iban("UA21322313000002600723356600"),
+        Payee::Iban(IbanPayee::new(Iban::new("UA213223130000026007233566001")).code("1234567a")),
+        Payee::Iban(
+            IbanPayee::new(Iban::new("UA213223130000026007233566001")).code("1".repeat(21)),
+        ),
+        Payee::Card {
+            card: Secret::new("4441111111111111"),
+        },
+        Payee::Phone {
+            phone: Secret::new("+380501234567"),
+        },
+    ] {
+        let request = PaymentRequest::new(
+            ExternalId::new(EXTERNAL),
+            receiver,
+            Money::new(15000, Currency::UAH),
+            PURPOSE,
+        );
+        let error = client.create_payment(&request).await.unwrap_err();
+        assert!(matches!(error, Error::InvalidRequest(_)), "{error:?}");
+        for value in ["4441111111111111", "380501234567", "UA2132", "1234567"] {
+            assert!(!error.to_string().contains(value), "{error}");
+        }
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
 }

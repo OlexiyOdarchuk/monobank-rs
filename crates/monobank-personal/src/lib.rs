@@ -153,6 +153,7 @@ mod client_info;
 pub mod jar;
 mod jar_link;
 mod pages;
+mod payee_check;
 pub mod payment;
 mod public;
 mod public_key;
