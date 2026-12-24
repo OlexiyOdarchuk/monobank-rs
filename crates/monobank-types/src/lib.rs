@@ -172,7 +172,6 @@
 // Unconditionally, not only without `std`, so every build checks that the code needs no
 // more than `alloc`. Unit tests use `std`.
 #![cfg_attr(not(test), no_std)]
-
 // docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
