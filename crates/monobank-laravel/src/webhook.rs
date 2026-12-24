@@ -525,8 +525,9 @@ pub(crate) async fn acquiring_at_secret_path(
     acquiring(receiver, delivery).await
 }
 
-/// `GET` on the personal webhook: 200, the answer the bank needs before it accepts the
-/// URL.
+/// `GET` on the personal webhook: 200. The spec describes a `GET` to the URL before the
+/// bank accepts it; monobank's support said on 2026-12-23 that none is sent, and the
+/// answer does no harm.
 #[cfg(feature = "personal")]
 pub async fn personal_check() -> StatusCode {
     StatusCode::OK

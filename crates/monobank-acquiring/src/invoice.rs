@@ -733,8 +733,9 @@ pub struct CancelResult {
 
 /// Captures a hold: what [`Client::finalize_invoice`] sends.
 ///
-/// The amount is required (the portal makes it so; the older `ReDoc` spec let it out to
-/// capture everything): to capture the whole hold, pass the held amount.
+/// The amount is required: the portal and spec `v2412` make it so. The older `ReDoc`
+/// spec (`v2410`) requires only `invoiceId`, and neither spec says what the bank does
+/// without an amount. To capture the whole hold, pass the held amount.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[must_use]

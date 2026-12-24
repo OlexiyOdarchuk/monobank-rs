@@ -186,8 +186,8 @@ the store's own secret.
 Then give the bank the whole address:
 
 - **Personal:** run `laravel monobank:webhook`. It sets the webhook to `APP_URL` plus the path
-  of the personal route (with the secret), or to the URL you give it as an argument. The bank
-  calls the address with `GET` before it accepts it, so the app must already be running there.
+  of the personal route (with the secret), or to the URL you give it as an argument. Events
+  come to the address as soon as the bank accepts it, so the app must already be running there.
   The command prints only the address's origin, never the path.
 - **Acquiring:** `monobank_laravel::webhook::acquiring_path(secret)` gives the path for the
   `webHookUrl` of each invoice. Both path functions (`personal_path` too) return a `Secret`, so

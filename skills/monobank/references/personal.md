@@ -251,10 +251,12 @@ loop {
 
 ## Webhook setup
 
-`set_webhook(url)`: the URL must be `https` (plain `http` only to this machine). The bank first
-sends a `GET` that must answer 200, then a `POST` per transaction that must be answered 200 within
+`set_webhook(url)`: the URL must be `https` (plain `http` only to this machine). The spec
+describes a `GET` that must answer 200 first; monobank's support said on 2026-12-23 that none is
+sent (answering `GET` 200 is harmless). Then a `POST` per transaction must be answered 200 within
 5 s; it retries after 60 s and 600 s and then turns the webhook off (call `set_webhook` again).
-The call is not retried. Serve the URL at a path with a secret segment
+A 200 from `set_webhook` means the address is saved (support, 2026-12-23), but developers have
+seen otherwise: compare `client_info().web_hook_url` afterwards. The call is not retried. Serve the URL at a path with a secret segment
 (`/webhooks/monobank/personal/<secret>`, the secret from `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`),
 not in the query. Verifying the events you receive, and `ReceiverBuilder::accounts`: see
 `webhooks.md`.

@@ -296,10 +296,17 @@ impl Client {
     /// the new URL. The bank documents an empty `webHookUrl` for removal. This
     /// method only sets URLs and rejects an empty string.
     ///
+    /// `Ok` means the bank answered 200, which, monobank's support said on 2026-12-23,
+    /// means the address is accepted and saved, and later events go to it. Developers
+    /// have reported a 200 with no address saved, so compare
+    /// [`ClientInfo::web_hook_url`] with `url` afterwards. The spec describes a `GET` to
+    /// `url` before the bank accepts it; support said the bank sends none. Answering a
+    /// `GET` with 200 does no harm.
+    ///
     /// # Errors
     ///
-    /// - [`Error::Api`]: the bank refused, for example because `url` did not answer
-    ///   its `GET` with 200, 401 or 403 for denied access, 429 when called too often.
+    /// - [`Error::Api`]: the bank refused: 401 or 403 for denied access, 429 when called
+    ///   too often.
     /// - [`Error::InvalidRequest`]: `url` is not an absolute `https` URL as above
     ///   (nothing is sent); the token is empty or not a valid header.
     /// - [`Error::InsecureUrl`]: `url` is plain `http` to another machine (nothing is
@@ -353,7 +360,8 @@ impl Client {
     }
 
     /// The transactions of an account or jar from `from` to `to`, at most 31 days and
-    /// 1 hour (2 682 000 s), as one call returns them. For longer periods, or more than
+    /// 1 hour (2 682 000 s; exact, whatever daylight saving time does, monobank's
+    /// support said on 2026-12-23), as one call returns them. For longer periods, or more than
     /// 500 rows, use [`statement_stream`](Self::statement_stream).
     ///
     /// `GET /personal/statement/{account}/{from}/{to}`.
@@ -452,8 +460,9 @@ impl Client {
     /// - When more rows match than an answer holds (500), the bank keeps the newest
     ///   and leaves older ones out (observed). Following the spec, the stream asks
     ///   the window again up to the oldest row's second and drops rows
-    ///   already yielded by id. The order of the rows inside an answer is not relied
-    ///   on.
+    ///   already yielded by id (transaction ids are unique, also across a client's
+    ///   accounts, monobank's support said on 2026-12-23). The order of the rows inside
+    ///   an answer is not relied on.
     /// - Between its own calls it waits the client's
     ///   [`statement_pacing`](ClientBuilder::statement_pacing) (60 s by default), so a
     ///   year takes 12 calls or more and at least 11 minutes of waiting between them.

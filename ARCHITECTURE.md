@@ -487,14 +487,16 @@ refreshes, and webhook handlers serving requests in parallel.
 Paginators return `impl Stream<Item = Result<T, Error>>` (lazy, stop on drop, no
 background task). Personal and corporate statements: 31-day windows, at most 500 rows per
 answer, newest first, no cursor; the stream re-anchors `to` at the oldest row and drops
-duplicates by id (observed by the Go SDK and now in the personal spec). corp-api statements
+duplicates by id (observed by the Go SDK and now in the personal spec; transaction ids are
+unique, also across a client's accounts, monobank's support said on 2026-12-23). corp-api statements
 have no cursor either: the stream narrows the period past each full answer (see
 `monobank-business` below). Salary contacts follow offsets and `hasMore`;
 subscriptions have their own cursors.
 
 The personal statement stream (`monobank-personal`, `pages.rs`) works in whole Unix
 seconds, both ends included, and walks windows of at most 31 days (an hour under the
-spec's maximum, which nobody has confirmed the bank accepts) from the newest to the
+spec's maximum of 31 days and 1 hour, which monobank's support said on 2026-12-23 is
+exact, whatever daylight saving time does) from the newest to the
 oldest, so it yields newest first throughout (each answer is sorted by time). It
 relies on one observed behaviour: an answer with more matches than it holds keeps the
 **newest** 500 rows. A lone second `s` (the bank refuses `to == from`) is asked as
@@ -640,7 +642,8 @@ monoКЕП callbacks (corporate) come through `parse_callback`, carry no account
 filtered.
 
 A POST with an empty body is the bank's test of a new corporate webhook URL (spec
-`v261113`; the personal webhook is tested with a GET), unsigned, with 5 s. The receiver
+`v261113`; the personal spec describes a GET check, which monobank's support said on
+2026-12-23 the bank does not send), unsigned, with 5 s. The receiver
 answers it 200 before the signature, the key fetch, the deduper, the relay and the
 handler (after the shutdown check, so a receiver shutting down still answers 503): `handle`
 returns `Ok`, and `receive` returns `Delivery::Duplicate`, no new variant (maintainer,
@@ -899,7 +902,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   tokens. Services should use the providers API with consent.
 - Personal webhook registration (2026-08-01 and 2026-09-29/30): developers saw
   HTTP 200 without the documented validation GET or a saved URL. Check
-  `client_info().web_hook_url` afterwards.
+  `client_info().web_hook_url` afterwards. monobank's support said on 2026-12-23 that a
+  200 means the address is accepted and saved, and that the bank sends no validation
+  GET; the docs give both, and keep the advice to check.
 - Personal `client_info` (2026-10-22 to 2026-10-26): staff acknowledged a bank bug
   affecting one client (`ibus.DealsDepo 500`).
 - Shared cards (2026-11-11 to 2026-12-16): staff confirmed events for accounts
@@ -994,13 +999,16 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   Webhook signatures: the personal spec (`v250818`) documents no signature on webhook
   events, but a live check (2026-12-16, issue #7) showed every event signed: `X-Key-Id`
   equals `/bank/sync`'s `serverKeyId`, and `X-Sign` is base64 of a raw 64-byte `r||s`
-  ECDSA signature (secp256k1, SHA-256 of the exact body). The validation GET is unsigned.
+  ECDSA signature (secp256k1, SHA-256 of the exact body). A GET to the URL is unsigned
+  (the spec's validation GET, which monobank's support said on 2026-12-23 is not sent).
   So the receiver requires the signature; its docs say this comes from observation.
   Receiver (`monobank_personal::webhook`): `verify` takes raw `r||s` and DER and either
   `s` (k256 alone accepts only the low one, a generic signer gives the high one half the
   time); `parse` keeps an unknown `type` as `WebhookEvent::Unknown`; the dedup key is
-  `account|id` (one transfer between own accounts gives two events, and nothing says
-  their ids differ), and for an unknown type `unknown|<type>|<hex SHA-256 of the raw
+  `account|id` (one transfer between own accounts gives two events, and nothing then
+  said their ids differ; monobank's support said on 2026-12-23 that transaction ids are
+  unique, also across a client's accounts, and the account stays in the key so that the
+  keys a persistent deduper recorded still match), and for an unknown type `unknown|<type>|<hex SHA-256 of the raw
   data>`, so replays of future types are not processed again (none without data or
   with an empty part). Order: body limit (413), `X-Sign` present and well-formed
   (401, before any key fetch), the key named by `X-Key-Id` through `KeyCache` (waited
@@ -1040,7 +1048,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   delivery arrived (each key is stamped with its fetch's start, as in acquiring), and
   503 otherwise (throttled, failed, timed out, or a fetch that started before the
   delivery arrived, which may predate a change of key), so the bank's redelivery a minute later is
-  verified with the new key (go-monobank-sdk answers 401 in both cases). The key
+  verified with the new key (go-monobank-sdk answers 401 in both cases). monobank's
+  support said on 2026-12-23 that the signing key has changed once so far, recently,
+  and advised planning for it, which the fetch again is for. The key
   client is the receiver's own `PublicClient` (default `https://api.monobank.ua`,
   replaceable only explicitly with `key_client`), never derived from the client the
   webhook is set with, so a relay (plans/webhook-relay.md) cannot supply the key. The
@@ -1402,7 +1412,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   it takes for proxies or VPS, so there the receiver's key fetch fails and webhooks
   get 503; no webhook for `expired` (the `invoice/create` portal page now names two
   cases that send one), and after the 2026-11-25 key change the bank's
-  repeated deliveries were signed with the new key.
+  repeated deliveries were signed with the new key. monobank's support said on
+  2026-12-23 that the key has changed once so far, recently, and advised planning for
+  it (so `refresh_after_failure` stays).
   Test mode (`plans/acquiring-test-mode.md`, #105): `Client::builder(token).mode(Mode::Test)`
   declares that the token is a test token (from api.monobank.ua); `client.mode()` reads it
   back, `Mode::Production` is the default. The SDK cannot see the difference (nothing in

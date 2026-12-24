@@ -147,7 +147,7 @@ MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET=...
 ```
 
 Then give the bank the full address: `webhook::personal_path(secret)` for `set_webhook`
-(the bank's `GET` check uses the same address), `webhook::acquiring_path(secret)` as
+(the route answers `GET` there with 200 too), `webhook::acquiring_path(secret)` as
 the `webHookUrl` of each invoice. Both return the path as a `Secret`, so `Debug` shows
 `***`:
 
@@ -254,16 +254,17 @@ laravel monobank:webhook https://shop.example.com/hooks/mono  # a URL of your ow
   mounted at a path of your own gives that path.
 - The command fails with a message that names what is missing, and sends nothing, when
   there is no personal client (`MONOBANK_PERSONAL_TOKEN`) or, without `url`, the route is
-  not mounted. When the bank refuses (for example because the URL did not answer its
-  `GET` with 200), the command shows the bank's reason and exits with status 1.
+  not mounted. When the bank refuses, the command shows the bank's reason and exits with
+  status 1.
 - Prefer the form without `url`: a URL that holds the secret, given as an argument, ends
   up in the shell's history and in the process list (`ps`). The URL the command builds
   must be `https` (the bank takes only those), so set `APP_URL` to the app's public
   `https` address; otherwise the command names `APP_URL` in its message and sends nothing.
 - It prints only the address's origin (`https://shop.example.com`), never the path, which
   holds the secret; the path is also removed from the bank's messages.
-- The bank calls the URL with a `GET` before it accepts it, so the app must be running at
-  `APP_URL` with the route mounted when the command is run.
+- Events come to the URL as soon as the bank accepts it, so the app must be running at
+  `APP_URL` with the route mounted when the command is run. The spec also describes a
+  `GET` to the URL first; monobank's support said on 2026-12-23 that the bank sends none.
 
 Features, one per API, none on by default: `personal`, `acquiring`, `business`,
 `installment`, `corporate`, `openbanking`; TLS `rustls` (default) or `native-tls`;
