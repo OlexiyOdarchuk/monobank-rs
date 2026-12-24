@@ -137,7 +137,7 @@ struct StampedKey {
 ///   on 2026-11-25, its repeated deliveries came signed with the new key (monobank's
 ///   developer chat), so only the current key is needed. monobank's support said on
 ///   2026-12-23 that the key has changed once so far, recently, and advised planning
-///   for it.
+///   for it (the answer did not name the API).
 ///
 /// The key is fetched from the host the receiver runs on, with the merchant's token.
 /// From addresses the bank takes for a proxy, a VPS or a script platform it answers

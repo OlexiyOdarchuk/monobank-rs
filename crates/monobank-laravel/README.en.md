@@ -262,7 +262,7 @@ laravel monobank:webhook https://shop.example.com/hooks/mono  # a URL of your ow
   `https` address; otherwise the command names `APP_URL` in its message and sends nothing.
 - It prints only the address's origin (`https://shop.example.com`), never the path, which
   holds the secret; the path is also removed from the bank's messages.
-- Events come to the URL as soon as the bank accepts it, so the app must be running at
+- Events may start right after the bank accepts the URL, so the app must be running at
   `APP_URL` with the route mounted when the command is run. The spec also describes a
   `GET` to the URL first; monobank's support said on 2026-12-23 that the bank sends none.
 

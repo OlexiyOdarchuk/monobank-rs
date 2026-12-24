@@ -276,11 +276,13 @@ impl Client {
     /// `POST /personal/webhook` with `{"webHookUrl": url}`.
     /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Kliyentski-personalni-dani/paths/~1personal~1webhook/post).
     ///
-    /// The spec requires a validation `GET` to `url` that answers HTTP 200.
-    /// Developers have reported HTTP 200 from registration even when the bank
-    /// neither checked nor saved the URL. After success, compare
-    /// [`ClientInfo::web_hook_url`] from [`client_info`](Self::client_info) with
-    /// the URL you sent, respecting the one-call-per-minute limit.
+    /// `Ok` means the bank answered 200, which, monobank's support said on 2026-12-23,
+    /// means the address is accepted and saved, and later events go to it. Developers
+    /// have reported a 200 with no address saved, so compare
+    /// [`ClientInfo::web_hook_url`] from [`client_info`](Self::client_info) with `url`
+    /// afterwards, respecting its one-call-per-minute limit. The spec describes a `GET` to
+    /// `url` before the bank accepts it; support said the bank sends none. Answering a
+    /// `GET` with 200 does no harm.
     ///
     /// Then each event is a `POST` that must be answered with 200 within 5 s; the bank
     /// tries again after 60 and 600 s, and after the third failure turns the webhook
@@ -295,13 +297,6 @@ impl Client {
     /// [`webhook`](crate::webhook#the-url)); to change the secret, call this again with
     /// the new URL. The bank documents an empty `webHookUrl` for removal. This
     /// method only sets URLs and rejects an empty string.
-    ///
-    /// `Ok` means the bank answered 200, which, monobank's support said on 2026-12-23,
-    /// means the address is accepted and saved, and later events go to it. Developers
-    /// have reported a 200 with no address saved, so compare
-    /// [`ClientInfo::web_hook_url`] with `url` afterwards. The spec describes a `GET` to
-    /// `url` before the bank accepts it; support said the bank sends none. Answering a
-    /// `GET` with 200 does no harm.
     ///
     /// # Errors
     ///

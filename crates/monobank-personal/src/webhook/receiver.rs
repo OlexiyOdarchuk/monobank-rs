@@ -127,8 +127,8 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 /// often nor keep it from fetching.
 ///
 /// Only the bank's current key is accepted (no grace period for a retired one). The key
-/// does change: monobank's support said on 2026-12-23 that it has changed once so far,
-/// recently, and advised planning for it. When `X-Key-Id` names a key other than the one
+/// does change: monobank's support said on 2026-12-23 that the key has changed once so
+/// far, recently, and advised planning for it (the answer did not name the API). When `X-Key-Id` names a key other than the one
 /// held, the receiver fetches the key again:
 ///
 /// - if the key it was checked with was fetched by a fetch that started after the

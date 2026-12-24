@@ -11,8 +11,8 @@
 //!    The spec describes a GET to the URL first, which must answer 200; monobank's
 //!    support said on 2026-12-23 that the bank sends no such request. Answering a GET
 //!    with 200 does no harm. A 200 from `POST /personal/webhook` means the address is
-//!    accepted and saved (support, the same day), but developers have reported
-//!    otherwise: compare [`ClientInfo::web_hook_url`](crate::ClientInfo::web_hook_url)
+//!    accepted and saved (monobank's support said on 2026-12-23), but developers have
+//!    reported otherwise: compare [`ClientInfo::web_hook_url`](crate::ClientInfo::web_hook_url)
 //!    with the URL afterwards.
 //! 3. For each transaction the bank POSTs `{"type": "StatementItem", "data":
 //!    {"account": ..., "statementItem": ...}}`, a [`WebhookEvent`]. Answer 200 within
@@ -30,7 +30,7 @@
 //! Signatures: the spec (`v250818`) documents none, but a live check on 2026-12-16
 //! (issue #7) showed every event signed: `X-Key-Id` is the `serverKeyId` of
 //! `GET /bank/sync`, and `X-Sign` is base64 of a raw 64-byte `r||s` ECDSA signature
-//! (secp256k1) over SHA-256 of the exact body. A GET to the URL is unsigned.
+//! (secp256k1) over SHA-256 of the exact body. The receiver does not check a GET.
 //! These are observations, not a documented contract. The receiver requires the
 //! signature ([`verify`]), so a stranger who learns the URL cannot make up events.
 //!

@@ -315,9 +315,10 @@ pub fn routes(route: &mut Router) {
 
 /// Mounts `GET` and `POST` `/webhooks/monobank/personal/<secret>`, with the secret from
 /// `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET` ([`personal_path`]). Set the webhook to this
-/// URL with `monobank::personal::Client::set_webhook`; the bank sends the `GET` first
-/// and sets the webhook only when it gets 200. Another last segment gets 404, the same
-/// answer for every wrong segment.
+/// URL with `monobank::personal::Client::set_webhook`. The `GET` answers 200 because the
+/// spec describes one before the bank saves the address (monobank's support said on
+/// 2026-12-23 that none is sent). Another last segment gets 404, the same answer for
+/// every wrong segment.
 #[cfg(feature = "personal")]
 pub fn personal_routes(route: &mut Router) {
     route
