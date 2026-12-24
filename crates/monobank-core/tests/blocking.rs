@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use monobank_core::blocking;
 use monobank_core::{
     ApiRequest, Authorizer, BlockingRateLimiter, Call, Error, IdempotencyKey, IntervalLimiter,
-    NoAuth, RateLimitContext, Result, RetryClass, RetryPolicy, Secret, SignableRequest, StatusCode,
-    TokenAuth, Transport, USER_AGENT,
+    Method, NoAuth, RateLimitContext, Result, RetryClass, RetryPolicy, Secret, SignableRequest,
+    StatusCode, TokenAuth, Transport, USER_AGENT,
 };
 use serde::Deserialize;
 use wiremock::matchers::{body_bytes, header, method, path, query_param};
@@ -267,10 +267,7 @@ async fn both_front_ends_repeat_alike() {
                 .await;
             let request = || {
                 let request = ApiRequest::new(
-                    monobank_core::Method::try_from(
-                        &http::Method::from_bytes(verb.as_bytes()).unwrap(),
-                    )
-                    .unwrap(),
+                    Method::try_from(&http::Method::from_bytes(verb.as_bytes()).unwrap()).unwrap(),
                     "/x",
                 );
                 if keyed {
@@ -707,36 +704,46 @@ async fn a_chunked_body_past_the_limit_is_too_large() {
 }
 
 /// What a request without a body says about its length (corporate's
-/// `POST /personal/auth/request` has none). The blocking client sends
-/// `Content-Length: 0` (ureq alone would send an empty chunked body); the async one
-/// sends no length at all, as hyper does. Neither sends a chunked body.
+/// `POST /personal/auth/request` has none). A `POST`, `PUT` or `PATCH` defines a
+/// meaning for content, so it states `Content-Length: 0` (RFC 9110 §8.6 "SHOULD", and
+/// Go's net/http, so go-monobank-sdk sends the same bytes); `GET` and `DELETE` state no
+/// length. Both clients alike (#314); neither sends a chunked body.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_post_without_a_body_is_not_chunked() {
-    let mut lengths = Vec::new();
-    for front in ["async", "blocking"] {
-        let raw = raw_server("http", vec![ok_answer()]);
-        let (async_client, blocking_client) =
-            both_on(&raw.url, RetryPolicy::none(), Duration::from_secs(5));
-        let call = || Call::<serde_json::Value>::json(ApiRequest::post("/personal/auth/request"));
-        if front == "async" {
-            async_client.execute_call(call(), &NoAuth).await.unwrap();
-        } else {
-            off_runtime(move || blocking_client.execute_call(call(), &NoAuth))
-                .await
-                .unwrap();
+async fn a_request_without_a_body_states_its_length_as_go_does() {
+    let cases = [
+        (Method::POST, Some("content-length: 0")),
+        (Method::PUT, Some("content-length: 0")),
+        (Method::PATCH, Some("content-length: 0")),
+        (Method::GET, None),
+        (Method::DELETE, None),
+    ];
+    for (verb, expected) in cases {
+        for front in ["async", "blocking"] {
+            let raw = raw_server("http", vec![ok_answer()]);
+            let (async_client, blocking_client) =
+                both_on(&raw.url, RetryPolicy::none(), Duration::from_secs(5));
+            let call = move || {
+                Call::<serde_json::Value>::json(ApiRequest::new(verb, "/personal/auth/request"))
+            };
+            if front == "async" {
+                async_client.execute_call(call(), &NoAuth).await.unwrap();
+            } else {
+                off_runtime(move || blocking_client.execute_call(call(), &NoAuth))
+                    .await
+                    .unwrap();
+            }
+            let head = raw.heads.lock().unwrap()[0].clone();
+            let length: Vec<String> = head
+                .lines()
+                .filter(|line| {
+                    line.starts_with("content-length") || line.starts_with("transfer-encoding")
+                })
+                .map(str::to_owned)
+                .collect();
+            let expected: Vec<&str> = expected.into_iter().collect();
+            assert_eq!(length, expected, "{verb:?} from the {front} client");
         }
-        let head = raw.heads.lock().unwrap()[0].clone();
-        let length: Vec<String> = head
-            .lines()
-            .filter(|line| {
-                line.starts_with("content-length") || line.starts_with("transfer-encoding")
-            })
-            .map(str::to_owned)
-            .collect();
-        lengths.push((front, length));
     }
-    assert!(lengths[0].1.is_empty(), "{lengths:?}");
-    assert_eq!(lengths[1].1, ["content-length: 0"], "{lengths:?}");
 }
 
 /// A server that speaks plain HTTP behind an `https` URL: the TLS handshake fails.
@@ -980,7 +987,7 @@ async fn a_retry_after_date_in_an_expected_answer_is_read() {
     let call = || {
         Call::<()>::new_at(ApiRequest::get("/x"), |answer, now| {
             Err(Error::Api(monobank_core::ApiError::from_answer(
-                monobank_core::Method::GET,
+                Method::GET,
                 "/x",
                 "/x",
                 answer,
