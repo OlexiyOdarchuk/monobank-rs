@@ -181,6 +181,16 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
   `createdAt`, `lastUsedAt`.
 - Issued, changed and revoked by the owner or admin, in code or over `/relay/v1/keys`.
   Revoking or expiring a key removes its targets and drops their queued deliveries.
+- **Hold, then release** (#352; agreed with go-monobank-sdk #475, decided by
+  recommendation while the owner was away, 2026-12-24): while a revocation or a target
+  removal is being saved to the state file, the key's targets and mailbox (or the
+  removed target) keep queueing as before, with every bound in force, but send nothing
+  and answer no pull; the key is refused at once, and a pull waiting on it is woken and
+  refused. If the save commits, what they queued is dropped and counted as before; if it
+  fails, the key or target is back and its queue is delivered as if nothing had
+  happened, so a failed save loses no event and needs no gap. Where holding is
+  impossible on some path, the fallback is a visible gap (the sequence advances for each
+  skipped event); no such path is known in the Rust relay.
 - Rotation: issue a new key, switch the program, revoke the old one.
 
 ### Admin secret
@@ -752,6 +762,7 @@ bodies, tokens, keys, key names or client addresses.
 | Many bad credentials from one address | `429 RATE_LIMITED`; the bank is not called |
 | An old event replayed to the ingress | `200`, not processed, not relayed |
 | `adopt_existing` cannot reach the old URL | Error, the bank's webhook unchanged |
+| A revocation or target removal cannot be saved | `500`, the change undone; events that came meanwhile are delivered then |
 | Hop limit reached | Processed locally, not relayed |
 | Shutting down | `503 SHUTTING_DOWN`; queued deliveries drained up to the timeout |
 
