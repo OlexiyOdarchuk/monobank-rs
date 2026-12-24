@@ -1,6 +1,13 @@
 //! The relay's HTTP API through the public API: `Relay::serve`, the key methods, the
-//! state file, and (with `axum`) the router.
-#![allow(clippy::unwrap_used, reason = "test fixtures and assertions")]
+//! state file, and (with `axum` and `actix-web`) the ready routers.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "helpers and the shared tests run on each framework are outside #[test] \
+              functions: clippy.toml allows these only inside them"
+)]
 
 use std::time::Duration;
 
@@ -176,21 +183,62 @@ async fn the_state_file_survives_a_restart() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[cfg(feature = "axum")]
-#[tokio::test]
-async fn the_axum_router_serves_the_api_with_the_client_address() {
+/// The framework a router test serves the API with: each runs on both (the list at
+/// the end), so the axum router and the actix-web route answer the same.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Framework {
+    #[cfg(feature = "axum")]
+    Axum,
+    #[cfg(feature = "actix-web")]
+    Actix,
+}
+
+/// Serves the receiver's relay API on a local port with `framework`; returns the
+/// address.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+async fn serve_api(framework: Framework, r: Receiver) -> std::net::SocketAddr {
+    match framework {
+        #[cfg(feature = "axum")]
+        Framework::Axum => {
+            let app = r.relay_api_router();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .await
+                .unwrap();
+            });
+            addr
+        }
+        #[cfg(feature = "actix-web")]
+        Framework::Actix => {
+            let (sent, addr) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                actix_web::rt::System::new().block_on(async move {
+                    let server = actix_web::HttpServer::new(move || {
+                        actix_web::App::new().default_service(r.relay_api_actix_service())
+                    })
+                    .workers(1)
+                    .disable_signals()
+                    .bind(("127.0.0.1", 0))
+                    .unwrap();
+                    sent.send(server.addrs()[0]).unwrap();
+                    server.run().await.unwrap();
+                });
+            });
+            addr.await.unwrap()
+        }
+    }
+}
+
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+async fn the_router_serves_the_api_with_the_client_address(framework: Framework) {
     let r = build(RelayApi::new(INGRESS).admin_secret(Secret::new(ADMIN)));
-    let app = r.relay_api_router();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .await
-        .unwrap();
-    });
+    let addr = serve_api(framework, r).await;
     let http = reqwest::Client::new();
     let info = http
         .get(format!("http://{addr}/relay/v1/info?x=1"))
@@ -242,10 +290,10 @@ async fn the_axum_router_serves_the_api_with_the_client_address() {
 /// is not part of a field value), and HTTP/2 passes the value on as sent. A value that
 /// cannot be a monobank token is refused without asking the bank (maintainer,
 /// 2026-12-23), so over HTTP/2 such a value gets 403. The rule is shared with
-/// go-monobank-sdk, which behaves the same.
-#[cfg(feature = "axum")]
-#[tokio::test]
-async fn a_space_around_the_token_over_http_1_and_http_2() {
+/// go-monobank-sdk, which behaves the same. actix-web's HTTP/1.1 parser drops it too;
+/// the SDK builds actix-web without HTTP/2, so only axum is asked over HTTP/2.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+async fn a_space_around_the_token_over_http_1_and_http_2(framework: Framework) {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -265,17 +313,7 @@ async fn a_space_around_the_token_over_http_1_and_http_2() {
             .account_token_check(check)
             .account_client_id(monobank_personal::ClientId::from("c1")),
     );
-    let app = r.relay_api_router();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .await
-        .unwrap();
-    });
+    let addr = serve_api(framework, r).await;
     let sent_to_bank = || async {
         bank.received_requests()
             .await
@@ -298,6 +336,10 @@ async fn a_space_around_the_token_over_http_1_and_http_2() {
     assert_eq!(answer.status(), 200);
     assert_eq!(sent_to_bank().await, ["t1"]);
 
+    #[cfg(feature = "actix-web")]
+    if framework == Framework::Actix {
+        return;
+    }
     let h2 = reqwest::Client::builder()
         .http2_prior_knowledge()
         .build()
@@ -409,3 +451,32 @@ async fn static_targets_over_http() {
         "back after a restart, with their ids"
     );
 }
+
+/// Runs each router test above once with every framework that is on.
+macro_rules! on_each_framework {
+    ($($name:ident),* $(,)?) => {
+        #[cfg(feature = "axum")]
+        mod on_axum {
+            $(
+                #[tokio::test]
+                async fn $name() {
+                    super::$name(super::Framework::Axum).await;
+                }
+            )*
+        }
+        #[cfg(feature = "actix-web")]
+        mod on_actix {
+            $(
+                #[tokio::test]
+                async fn $name() {
+                    super::$name(super::Framework::Actix).await;
+                }
+            )*
+        }
+    };
+}
+
+on_each_framework!(
+    the_router_serves_the_api_with_the_client_address,
+    a_space_around_the_token_over_http_1_and_http_2,
+);

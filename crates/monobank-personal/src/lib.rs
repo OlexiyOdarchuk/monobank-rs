@@ -18,7 +18,7 @@
 //! | A statement over any period | [`Client`] | [`statement_stream`](Client::statement_stream) |
 //! | Client [payments](payment) | [`Client`] | [`create_payment`](Client::create_payment), [`payment_status`](Client::payment_status), [`cancel_payment`](Client::cancel_payment) |
 //! | Where the bank sends events | [`Client`] | [`set_webhook`](Client::set_webhook) |
-//! | Receiving the events (a POST per transaction) | [`webhook::Receiver`] | [`handle`](webhook::Receiver::handle), `into_router` (feature `axum`) |
+//! | Receiving the events (a POST per transaction) | [`webhook::Receiver`] | [`handle`](webhook::Receiver::handle), `into_router` (feature `axum`), `into_actix_resource` (feature `actix-web`) |
 //! | Passing the events on to other programs, each with a filter | [`webhook::Receiver`] | [`relay_to`](webhook::ReceiverBuilder::relay_to), [`webhook::relay`] |
 //!
 //! [`PublicClient`] and [`jar::JarClient`] need no token or account at monobank.
@@ -156,6 +156,7 @@ mod client_info;
 pub mod jar;
 mod jar_link;
 mod pages;
+mod payee_check;
 pub mod payment;
 mod public;
 mod public_key;

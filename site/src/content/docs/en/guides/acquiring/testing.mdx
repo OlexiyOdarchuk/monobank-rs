@@ -141,6 +141,12 @@ And here are the receiver and the check that a webhook is about this invoice:
 
 <Example example="monobank/acquiring_axum#webhook" />
 
+On actix-web (the `actix-web` feature), `Receiver::into_actix_resource(path, handler)` gives
+an `actix_web::Resource` with the answers of the axum router; see
+[`examples/webhooks_actix.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/webhooks_actix.rs):
+
+<Example example="monobank/webhooks_actix#acquiring" />
+
 The signature says that the bank sent a webhook, not that it is about an invoice of this
 program, so the program compares `invoiceId`, the amount, the currency and `reference`. A
 webhook for another invoice is set aside and still answered 200, so that the bank does not

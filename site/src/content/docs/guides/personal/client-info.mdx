@@ -123,7 +123,9 @@ MONO_TOKEN=... cargo run
 Не робіть нічого за подією, яку не перевірили: банк підписує кожну подію, а надіслати запит
 на вашу адресу може хто завгодно. Перевірку робить `monobank::personal::webhook::Receiver`:
 він перевіряє підпис, обмежує розмір тіла, відкидає повторні доставки й віддає вашому коду
-`WebhookEvent`. З фічею `axum` метод `Receiver::into_router` дає готовий `axum::Router`.
+`WebhookEvent`. З фічею `axum` метод `Receiver::into_router` дає готовий `axum::Router`,
+з фічею `actix-web` метод `Receiver::into_actix_resource` дає готовий `actix_web::Resource`
+(див. [нижче](#приймач-на-actix-web)).
 Події всіх клієнтів банк підписує одним ключем, тож підписана подія може стосуватися не
 вашого рахунку. Програма, якій потрібні лише деякі рахунки, називає їх через
 `ReceiverBuilder::accounts`: на події інших рахунків приймач відповідає `200`, і до
@@ -147,6 +149,21 @@ MONO_TOKEN=... cargo run
 Для іншого фреймворку чи іншого API банку в `monobank::webhook` лежать частини, з яких
 складається приймач: `KeyCache`, `Deduper` (з `MemoryDeduper`), `check_body_size`,
 `handle_with` і `WebhookError`, який знає, яким статусом відповісти.
+
+### Приймач на actix-web
+
+З фічею `actix-web` (`cargo add monobank --features actix-web`) приймач дає готовий
+`actix_web::Resource` за адресою з секретним сегментом: GET відповідає `200` (банкова
+перевірка адреси), POST перевіряє подію й запускає обробник, інші методи отримують `405`.
+Відповіді, ліміт тіла й `on_rejected` ті самі, що в роутера axum. Обробник:
+
+<Example example="monobank/webhooks_actix#personal" />
+
+actix-web будує застосунок окремо для кожного робочого потоку, тож клонуйте приймач у
+фабрику `HttpServer::new`. Кожен POST виконується в окремій задачі tokio, тому обробник
+доходить до кінця, навіть якщо банк перестав чекати. Сервер з усіма приймачами SDK:
+
+<Example example="monobank/webhooks_actix#server" />
 
 ## Події, які SDK не може прочитати
 

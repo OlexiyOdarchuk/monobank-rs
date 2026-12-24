@@ -3,6 +3,157 @@
 version = 4
 
 [[package]]
+name = "actix-codec"
+version = "0.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b316aaaf83633c89b9f1c0c1f5b943be9deb473a7a0b9d62ee1e50a350c9ad56"
+dependencies = [
+ "bitflags",
+ "bytes",
+ "futures-core",
+ "futures-sink",
+ "memchr",
+ "pin-project-lite",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "actix-http"
+version = "3.23.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4f74f87ab22ee452311b8af50a8260fef3d6bf2fd910275bffd0057304e6bce"
+dependencies = [
+ "actix-codec",
+ "actix-service",
+ "actix-utils",
+ "bitflags",
+ "bytes",
+ "bytestring",
+ "derive_more",
+ "encoding_rs",
+ "foldhash",
+ "futures-core",
+ "hashify",
+ "http 0.2.12",
+ "httparse",
+ "httpdate",
+ "impl-more",
+ "itoa",
+ "language-tags",
+ "mime",
+ "percent-encoding",
+ "pin-project-lite",
+ "smallvec",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "actix-router"
+version = "0.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dce80ac202cae4996a5c69f754bb078447939c78625f242b4577d63f5d895d83"
+dependencies = [
+ "bytestring",
+ "cfg-if",
+ "http 0.2.12",
+ "regex-lite",
+ "serde",
+ "tracing",
+]
+
+[[package]]
+name = "actix-rt"
+version = "2.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b2d4b00eb734c8e36e8d6348c0b62644dd0f2638f6b37cc7203c29d37d5b8ec"
+dependencies = [
+ "futures-core",
+ "tokio",
+]
+
+[[package]]
+name = "actix-server"
+version = "2.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc284a38222eaa09670115e34a068024e77edeb99bd10ca3413661635382f59d"
+dependencies = [
+ "actix-rt",
+ "actix-service",
+ "futures-core",
+ "futures-util",
+ "mio",
+ "socket2",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "actix-service"
+version = "2.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6194098e02bc22a56b9c2bca3e19c447f03958d39ae73839fd0d8f0496ef221"
+dependencies = [
+ "futures-core",
+ "pin-project-lite",
+]
+
+[[package]]
+name = "actix-utils"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b469e919ce075ac9e7b15e4d1ba56a92710370c1338385cad0e32bca33af8029"
+dependencies = [
+ "pin-project-lite",
+ "smallvec",
+]
+
+[[package]]
+name = "actix-web"
+version = "4.24.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94b14233b4059049320d50468233bcfdb548feeaa8bb70d1f5feb9552b3a2684"
+dependencies = [
+ "actix-codec",
+ "actix-http",
+ "actix-router",
+ "actix-rt",
+ "actix-server",
+ "actix-service",
+ "actix-utils",
+ "bytes",
+ "bytestring",
+ "cfg-if",
+ "derive_more",
+ "encoding_rs",
+ "foldhash",
+ "futures-core",
+ "futures-util",
+ "hashify",
+ "impl-more",
+ "itoa",
+ "language-tags",
+ "log",
+ "memchr",
+ "mime",
+ "once_cell",
+ "pin-project-lite",
+ "regex-lite",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "smallvec",
+ "socket2",
+ "time",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "addr2line"
 version = "0.27.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -263,7 +414,7 @@ dependencies = [
  "bytes",
  "form_urlencoded",
  "futures-util",
- "http",
+ "http 1.6.0",
  "http-body",
  "http-body-util",
  "hyper",
@@ -294,7 +445,7 @@ checksum = "08c78f31d7b1291f7ee735c1c6780ccde7785daae9a9206026862dab7d8792d1"
 dependencies = [
  "bytes",
  "futures-core",
- "http",
+ "http 1.6.0",
  "http-body",
  "http-body-util",
  "mime",
@@ -474,6 +625,15 @@ name = "bytes"
 version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
+
+[[package]]
+name = "bytestring"
+version = "1.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07acef387a61fe24ed2ee3924f1fe89ac9f4b862dfd72b110109133158d7f9f8"
+dependencies = [
+ "bytes",
+]
 
 [[package]]
 name = "cap-primitives"
@@ -710,6 +870,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
+name = "convert_case"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "633458d4ef8c78b72454de2d54fd6ab2e60f9e02be22f3c6104cdc8a4e0fceb9"
+dependencies = [
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "cookie"
 version = "0.18.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -943,6 +1112,29 @@ name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
+
+[[package]]
+name = "derive_more"
+version = "2.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d751e9e49156b02b44f9c1815bcb94b984cdcc4396ecc32521c739452808b134"
+dependencies = [
+ "derive_more-impl",
+]
+
+[[package]]
+name = "derive_more-impl"
+version = "2.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "799a97264921d8623a957f6c3b9011f3b5492f557bbb7a5a19b7fa6d06ba8dcb"
+dependencies = [
+ "convert_case",
+ "proc-macro2",
+ "quote",
+ "rustc_version",
+ "syn 2.0.119",
+ "unicode-xid",
+]
 
 [[package]]
 name = "deunicode"
@@ -1343,7 +1535,7 @@ dependencies = [
  "fnv",
  "futures-core",
  "futures-sink",
- "http",
+ "http 1.6.0",
  "indexmap",
  "slab",
  "tokio",
@@ -1369,6 +1561,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "foldhash",
+]
+
+[[package]]
+name = "hashify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "04a037b1848eada162d6534c206770180e6bfc0eaa97292250c3e7179d8b1f73"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1409,6 +1612,17 @@ dependencies = [
 
 [[package]]
 name = "http"
+version = "0.2.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "601cbb57e577e2f5ef5be8e7b83f0f63994f25aa94d673e54a92d5c516d101f1"
+dependencies = [
+ "bytes",
+ "fnv",
+ "itoa",
+]
+
+[[package]]
+name = "http"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a07dc2d082802d1782faa5b3c8ac252f3a4fc89f51e76c3f37dc2d1a5b857c05"
@@ -1424,7 +1638,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca2a8f2913ee65f60facd6a5905613afaa448497a0230cc41ce022d93290bc2c"
 dependencies = [
  "bytes",
- "http",
+ "http 1.6.0",
 ]
 
 [[package]]
@@ -1435,7 +1649,7 @@ checksum = "23169fe34a5fbcdd3f3862e78fb9b6fccd5f02a6dc6f732547005d45631ce71c"
 dependencies = [
  "bytes",
  "futures-core",
- "http",
+ "http 1.6.0",
  "http-body",
  "pin-project-lite",
 ]
@@ -1480,7 +1694,7 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "h2",
- "http",
+ "http 1.6.0",
  "http-body",
  "httparse",
  "httpdate",
@@ -1497,7 +1711,7 @@ version = "0.27.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c0534eaceb2efbacd90cfc1e9263d6b58a94340cafa4f0c3f093181ff5826a1"
 dependencies = [
- "http",
+ "http 1.6.0",
  "hyper",
  "hyper-util",
  "rustls",
@@ -1532,7 +1746,7 @@ dependencies = [
  "bytes",
  "futures-channel",
  "futures-util",
- "http",
+ "http 1.6.0",
  "http-body",
  "httparse",
  "hyper",
@@ -1715,6 +1929,12 @@ dependencies = [
  "icu_normalizer",
  "icu_properties",
 ]
+
+[[package]]
+name = "impl-more"
+version = "0.3.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63da4d6d0ae9446830a8ff5d89c82f6491d846605f71af5cc533e7c75b425a26"
 
 [[package]]
 name = "indexmap"
@@ -1955,6 +2175,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "language-tags"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4345964bb142484797b161f473a503a434de77149dd8c7427788c6e13379388"
+
+[[package]]
 name = "laravel-rust"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1974,7 +2200,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "hmac",
- "http",
+ "http 1.6.0",
  "http-body",
  "http-body-util",
  "hyper",
@@ -2036,7 +2262,7 @@ dependencies = [
  "base64 0.23.1",
  "futures-util",
  "hex",
- "http",
+ "http 1.6.0",
  "jiff",
  "laravel-rust-ai-macros",
  "laravel-rust-cache",
@@ -2079,7 +2305,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "hex",
- "http",
+ "http 1.6.0",
  "jiff",
  "laravel-rust-core",
  "laravel-rust-redis",
@@ -2100,7 +2326,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "futures-util",
- "http",
+ "http 1.6.0",
  "inventory",
  "jiff",
  "laravel-rust-core",
@@ -2129,7 +2355,7 @@ dependencies = [
  "console",
  "futures-util",
  "hex",
- "http",
+ "http 1.6.0",
  "indexmap",
  "inventory",
  "laravel-rust-cache",
@@ -2167,7 +2393,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "hmac",
- "http",
+ "http 1.6.0",
  "http-body",
  "icu_locale_core",
  "icu_plurals",
@@ -2207,7 +2433,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "hex",
- "http",
+ "http 1.6.0",
  "inventory",
  "jiff",
  "laravel-rust-core",
@@ -2300,7 +2526,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "hmac",
- "http",
+ "http 1.6.0",
  "http-body",
  "http-body-util",
  "idna",
@@ -2549,7 +2775,7 @@ dependencies = [
  "clap",
  "comfy-table",
  "futures-util",
- "http",
+ "http 1.6.0",
  "inventory",
  "jiff",
  "laravel-rust-console",
@@ -2733,6 +2959,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
 dependencies = [
  "libc",
+ "log",
  "wasi",
  "windows-sys 0.61.2",
 ]
@@ -2741,10 +2968,11 @@ dependencies = [
 name = "monobank"
 version = "0.0.0"
 dependencies = [
+ "actix-web",
  "axum",
  "futures-util",
  "getrandom 0.4.4",
- "http",
+ "http 1.6.0",
  "jiff",
  "monobank-acquiring",
  "monobank-business",
@@ -2763,9 +2991,10 @@ dependencies = [
 name = "monobank-acquiring"
 version = "0.0.0"
 dependencies = [
+ "actix-web",
  "axum",
  "base64 0.23.1",
- "http",
+ "http 1.6.0",
  "jiff",
  "monobank-core",
  "monobank-testkit",
@@ -2787,11 +3016,12 @@ dependencies = [
 name = "monobank-business"
 version = "0.0.0"
 dependencies = [
+ "actix-web",
  "axum",
  "base64 0.23.1",
  "futures-util",
  "hmac",
- "http",
+ "http 1.6.0",
  "jiff",
  "monobank-core",
  "monobank-types",
@@ -2812,11 +3042,12 @@ dependencies = [
 name = "monobank-core"
 version = "0.0.0"
 dependencies = [
+ "actix-web",
  "axum",
  "bytes",
  "getrandom 0.4.4",
  "h2",
- "http",
+ "http 1.6.0",
  "hyper-util",
  "jiff",
  "monobank-core",
@@ -2840,7 +3071,7 @@ version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
- "http",
+ "http 1.6.0",
  "jiff",
  "k256",
  "monobank-core",
@@ -2861,11 +3092,12 @@ dependencies = [
 name = "monobank-installment"
 version = "0.0.0"
 dependencies = [
+ "actix-web",
  "axum",
  "base64 0.23.1",
  "bytes",
  "hmac",
- "http",
+ "http 1.6.0",
  "jiff",
  "monobank-core",
  "monobank-testkit",
@@ -2906,7 +3138,7 @@ version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
- "http",
+ "http 1.6.0",
  "jiff",
  "monobank-core",
  "monobank-openbanking",
@@ -2926,13 +3158,14 @@ dependencies = [
 name = "monobank-personal"
 version = "0.0.0"
 dependencies = [
+ "actix-web",
  "axum",
  "base64 0.23.1",
  "bytes",
  "criterion",
  "futures-util",
  "getrandom 0.4.4",
- "http",
+ "http 1.6.0",
  "jiff",
  "k256",
  "monobank-core",
@@ -2958,7 +3191,7 @@ dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.4",
  "hmac",
- "http",
+ "http 1.6.0",
  "jiff",
  "k256",
  "monobank-acquiring",
@@ -2992,7 +3225,7 @@ dependencies = [
  "bytes",
  "encoding_rs",
  "futures-util",
- "http",
+ "http 1.6.0",
  "httparse",
  "memchr",
  "mime",
@@ -3546,6 +3779,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
+
+[[package]]
 name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3562,7 +3801,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "h2",
- "http",
+ "http 1.6.0",
  "http-body",
  "http-body-util",
  "hyper",
@@ -4261,6 +4500,7 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
+ "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",
@@ -4368,7 +4608,7 @@ dependencies = [
  "bitflags",
  "bytes",
  "futures-util",
- "http",
+ "http 1.6.0",
  "http-body",
  "pin-project-lite",
  "tower",
@@ -4387,7 +4627,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-util",
- "http",
+ "http 1.6.0",
  "http-body",
  "http-body-util",
  "http-range-header",
@@ -4555,6 +4795,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
+name = "unicode-xid"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
+
+[[package]]
 name = "unit-prefix"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4608,7 +4854,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57"
 dependencies = [
  "base64 0.23.1",
- "http",
+ "http 1.6.0",
  "httparse",
  "log",
 ]
@@ -4981,7 +5227,7 @@ dependencies = [
  "base64 0.22.1",
  "deadpool",
  "futures",
- "http",
+ "http 1.6.0",
  "http-body-util",
  "hyper",
  "hyper-util",

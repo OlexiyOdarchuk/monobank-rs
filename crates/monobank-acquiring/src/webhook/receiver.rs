@@ -678,7 +678,8 @@ impl ReceiverBuilder {
     /// kilobytes.
     ///
     /// Set the same limit in your framework, so a larger body is refused while it is
-    /// read rather than after; `Receiver::into_router` (feature `axum`) does.
+    /// read rather than after; `Receiver::into_router` (feature `axum`) and
+    /// `Receiver::into_actix_resource` (feature `actix-web`) do.
     ///
     /// A body over the limit is logged at `debug` only (anyone can send one), so a
     /// limit set too small shows up only through
@@ -736,8 +737,9 @@ impl ReceiverBuilder {
     }
 
     /// Calls `hook` with every failure of [`handle`](Receiver::handle),
-    /// [`receive`](Receiver::receive) and `into_router` (feature `axum`; a body over
-    /// the limit, refused while axum reads it, included), before it is answered: to
+    /// [`receive`](Receiver::receive), `into_router` (feature `axum`) and
+    /// `into_actix_resource` (feature `actix-web`; a body over the limit, refused while
+    /// it is read, included), before it is answered: to
     /// count them in your metrics or to alert on them. Unset by default; the failures
     /// are logged either way (see [`Receiver`]).
     ///
@@ -802,6 +804,39 @@ impl ReceiverBuilder {
     }
 }
 
+#[cfg(feature = "actix-web")]
+mod with_actix;
+
+/// What the axum router and the actix-web resource share.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+impl Receiver {
+    /// Runs [`handle`](Self::handle) on a delivery whose body was read, detached from
+    /// the request (see `run_detached`). `handle` reports its own failures; a panic
+    /// outside the handler is reported here, and its claim runs out with the lease.
+    async fn deliver<B, F, Fut, E>(
+        self,
+        headers: HeaderMap,
+        body: B,
+        handler: F,
+    ) -> std::result::Result<(), WebhookError>
+    where
+        B: AsRef<[u8]> + Send + 'static,
+        F: FnOnce(Invoice) -> Fut + Send + 'static,
+        Fut: Future<Output = std::result::Result<(), E>> + Send + 'static,
+        E: Into<Box<dyn std::error::Error + Send + Sync + 'static>> + Send + 'static,
+    {
+        let reporter = self.clone();
+        let outcome = monobank_core::webhook::run_detached(handler, move |handler| async move {
+            self.handle(&headers, body.as_ref(), handler).await
+        })
+        .await;
+        outcome.unwrap_or_else(|error| {
+            reporter.rejected(&error);
+            Err(error)
+        })
+    }
+}
+
 #[cfg(feature = "axum")]
 mod with_axum {
     use axum::Router;
@@ -815,8 +850,6 @@ mod with_axum {
     use super::Receiver;
     use crate::invoice::Invoice;
     use crate::webhook::WebhookError;
-
-    type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
     impl Receiver {
         /// A ready [`axum::Router`] for the webhook URL: GET answers 200, POST runs
@@ -888,33 +921,9 @@ mod with_axum {
                         }
                         Err(rejection) => return rejection.into_response(),
                     };
-                    let reporter = receiver.clone();
-                    // A task of its own: axum dropping the request does not stop it.
-                    let task = tokio::spawn(async move {
-                        // The handler runs in a task of its own too, from the call that
-                        // makes its future: a panic there or while it runs comes back
-                        // as a `JoinError`, a handler error, so `handle` releases the
-                        // claim by its token, as for any failure.
-                        let handler = move |invoice| async move {
-                            match tokio::spawn(async move { handler(invoice).await }).await {
-                                Ok(result) => result.map_err(Into::into),
-                                Err(join_error) => Err(BoxError::from(join_error)),
-                            }
-                        };
-                        receiver.handle(&headers, &body, handler).await
-                    });
-                    match task.await {
-                        // `handle` has reported its own failures.
-                        Ok(result) => result.map_or_else(WebhookError::into_response, |()| {
-                            StatusCode::OK.into_response()
-                        }),
-                        // Only a panic outside the handler gets here (the handler's own
-                        // comes back above); the claim then runs out with its lease.
-                        Err(join_error) => {
-                            let error = WebhookError::handler(join_error);
-                            reporter.rejected(&error);
-                            error.into_response()
-                        }
+                    match receiver.deliver(headers, body, handler).await {
+                        Ok(()) => StatusCode::OK.into_response(),
+                        Err(error) => error.into_response(),
                     }
                 }
             };

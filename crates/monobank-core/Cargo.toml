@@ -26,8 +26,12 @@ tokio = ["std", "dep:tokio", "dep:reqwest", "dep:bytes", "dep:url", "dep:tracing
 # a front-end and do not turn one on.
 rustls = ["reqwest?/rustls", "ureq?/rustls", "ureq?/platform-verifier", "dep:zeroize"]
 native-tls = ["reqwest?/native-tls", "ureq?/native-tls-no-default"]
-# `WebhookError` implements `axum::response::IntoResponse`.
-axum = ["tokio", "dep:axum"]
+# `WebhookError` implements `axum::response::IntoResponse`; `rt` for the hidden helper
+# the routers run each delivery with (`run_detached`).
+axum = ["tokio", "dep:axum", "tokio/rt"]
+# `WebhookError` implements `actix_web::ResponseError`, and the hidden glue of the API
+# crates' actix-web resources.
+actix-web = ["tokio", "dep:actix-web", "tokio/rt"]
 # Sends reports of undocumented API behaviour to the SDK's report server (names and JSON
 # types only, no values; see the README). Off by default: turning it on is the consent.
 autoreport = ["tokio", "tokio/rt"]
@@ -62,6 +66,7 @@ h2 = { workspace = true, optional = true }
 # Wipes the SDK's own copy of a client certificate's key (tls.rs, rustls).
 zeroize = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
+actix-web = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The tests pass their own reqwest client and adjust the SDK's (tests/transport.rs), and

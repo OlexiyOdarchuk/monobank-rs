@@ -5,7 +5,7 @@
 The monobank API for individuals: the public endpoints that need no token (exchange
 rates, the bank's public key, jars) and the personal API with a token (accounts,
 statements, payments, setting the webhook) with a receiver for its webhook events (feature
-`axum` for a ready router).
+`axum` for a ready router, `actix-web` for a ready actix-web resource).
 
 Enable payments for the token at <https://api.monobank.ua/> before calling
 `Client::create_payment`. The client has three minutes to confirm in the app.
