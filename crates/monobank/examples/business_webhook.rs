@@ -33,9 +33,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     use monobank::business::webhook::HeaderMap;
     let token_secret = Secret::new("offline demonstration only, 32+ bytes");
     let key = Secret::new("offline demonstration only");
-    let _router = webhook_routes("shop-webhooks", token_secret.clone(), key.clone(), |_| async {
-        Err(std::io::Error::other("offline, no queue"))
-    })?;
+    let _router = webhook_routes(
+        "shop-webhooks",
+        token_secret.clone(),
+        key.clone(),
+        |_| async { Err(std::io::Error::other("offline, no queue")) },
+    )?;
 
     let tokens = TokenEndpoint::new(TokenCredentials::new("shop-webhooks", token_secret))?;
     let request = br#"{"client_id":"shop-webhooks","client_secret":"wrong"}"#;
