@@ -8,8 +8,8 @@
 //! 2. [`Client::start_payment_authorisation`]: people and sole proprietors (ФОП)
 //!    confirm by redirect (send them to `_links.scaRedirect`), legal entities in their
 //!    own app ([`ScaApproach::Decoupled`], no link).
-//! 3. Poll [`Client::payment_authorisation_status`] or [`Client::payment_status`]
-//!    until [`TransactionStatus::is_final`]:
+//! 3. Poll [`Client::payment_authorisation_status`] until [`ScaStatus::is_final`], or
+//!    [`Client::payment_status`] until [`TransactionStatus::is_final`]:
 //!    [`TransactionStatus::AcceptedSettlementCompleted`] is the money debited from the
 //!    payer (for a payee at another bank possibly the last status reported),
 //!    [`TransactionStatus::AcceptedCreditSettlementCompleted`] the money credited to the
