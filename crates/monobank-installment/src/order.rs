@@ -229,6 +229,9 @@ impl Product {
         if self.count == 0 {
             return Err(InvalidRequest::new("a product count must be at least 1").into());
         }
+        if i32::try_from(self.count).is_err() {
+            return Err(InvalidRequest::new("a product count must fit in int32").into());
+        }
         check_hryvnias(self.sum, "a product price must be a positive amount in UAH")
     }
 }
@@ -414,6 +417,12 @@ impl CreateOrderRequest {
             "the total sum must be a positive amount in UAH",
         )?;
         require_id(&self.invoice.number, "the invoice number is empty")?;
+        if !matches!(
+            self.invoice.source,
+            SalesChannel::Internet | SalesChannel::Store
+        ) {
+            return Err(InvalidRequest::new("the order source must be INTERNET or STORE").into());
+        }
         if let Some(point) = &self.invoice.point_id
             && (point.trim().is_empty() || point.chars().count() > 50)
         {
@@ -707,8 +716,9 @@ impl Client {
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest), nothing sent: an empty
     ///   or too long store order id, a phone not in `+` and digits form, an amount that
     ///   is not a positive number of hryvnias, no products or no numbers of parts, a
-    ///   number of parts outside 3 to 25, a product with an empty name or count 0, or
-    ///   credentials that cannot be sent.
+    ///   number of parts outside 3 to 25, a source other than `INTERNET` or `STORE`, a
+    ///   product with an empty name, count 0 or count over `i32::MAX`, or credentials
+    ///   that cannot be sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the order may exist.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank accepted
@@ -1021,6 +1031,30 @@ mod tests {
             order().vat(uah(-1)),
             order().initial_payment(uah(0)),
             order().merchant_edrpou("12-34"),
+            CreateOrderRequest::new(
+                StoreOrderId::new("ORD-1"),
+                Phone::new("+380501234561"),
+                uah(100),
+                OrderInvoice::new("INV-1", date(2024, 1, 15), SalesChannel::Checkout),
+                [3],
+                [Product::new("Item", 1, uah(100))],
+            ),
+            CreateOrderRequest::new(
+                StoreOrderId::new("ORD-1"),
+                Phone::new("+380501234561"),
+                uah(100),
+                OrderInvoice::new("INV-1", date(2024, 1, 15), SalesChannel::Marketplace),
+                [3],
+                [Product::new("Item", 1, uah(100))],
+            ),
+            CreateOrderRequest::new(
+                StoreOrderId::new("ORD-1"),
+                Phone::new("+380501234561"),
+                uah(100),
+                OrderInvoice::new("INV-1", date(2024, 1, 15), SalesChannel::Internet),
+                [3],
+                [Product::new("Item", (i32::MAX as u32) + 1, uah(100))],
+            ),
         ];
         for request in bad {
             assert!(request.check().is_err(), "{request:?}");
