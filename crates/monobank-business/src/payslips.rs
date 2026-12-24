@@ -724,7 +724,7 @@ mod tests {
         }
 
         let unnamed = PayslipAttribute::new("", "50000", 1);
-        let err = batch("3262002039".into(), vec![line.clone(), unnamed])
+        let err = batch("3262002039".into(), vec![line, unnamed])
             .check()
             .unwrap_err()
             .to_string();
