@@ -10,19 +10,18 @@
 //! Everything else (the order of rows inside an answer) is not relied on. If the bank
 //! ever cut the newest rows instead, rows would be missed without an error.
 
-use std::collections::BTreeSet;
-use std::future::Future;
-use std::time::Duration;
+use alloc::collections::BTreeSet;
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+use core::time::Duration;
 
-use futures_util::Stream;
 use jiff::Timestamp;
 use monobank_core::{Call, Error, InvalidRequest, PageOverflow, Result};
 // Shared with `monobank-business`, whose stream cuts a future `to` the same way.
 use monobank_core::statement_walk_end as walk_end;
-use tokio::time::Instant;
 
 use crate::calls;
 use crate::client_info::AccountId;
+use crate::prelude::*;
 use crate::statement::{StatementItem, StatementItemId};
 
 /// The longest window one call may ask for: 31 days and 1 hour (the spec), exactly, as
@@ -66,111 +65,225 @@ pub(crate) const ROUTE: &str = "/personal/statement/{account}/{from}/{to}";
 ///
 /// Public (hidden) for `monobank-corporate`: its statement endpoint is the same one
 /// with another authorization, so it walks a range the same way.
+#[cfg(feature = "tokio")]
 pub fn statement_rows<F, Fut>(
     from: i64,
     to: Option<i64>,
     pacing: Duration,
     fetch: F,
-) -> impl Stream<Item = Result<StatementItem>>
+) -> impl futures_util::Stream<Item = Result<StatementItem>>
 where
     F: FnMut(i64, i64) -> Fut,
-    Fut: Future<Output = Result<Vec<StatementItem>>>,
+    Fut: core::future::Future<Output = Result<Vec<StatementItem>>>,
 {
     statement_rows_with_clock(from, to, pacing, || Timestamp::now().as_second(), fetch)
 }
 
 /// [`statement_rows`] with the clock as an input, read once at the first poll.
+#[cfg(feature = "tokio")]
 fn statement_rows_with_clock<F, Fut>(
     from: i64,
     to: Option<i64>,
     pacing: Duration,
     clock: fn() -> i64,
     fetch: F,
-) -> impl Stream<Item = Result<StatementItem>>
+) -> impl futures_util::Stream<Item = Result<StatementItem>>
 where
     F: FnMut(i64, i64) -> Fut,
-    Fut: Future<Output = Result<Vec<StatementItem>>>,
+    Fut: core::future::Future<Output = Result<Vec<StatementItem>>>,
 {
-    let pager = Pager {
-        fetch,
-        from,
-        to,
-        clock,
-        walk: None,
-        pacing,
-        rows: Vec::new().into_iter(),
-        last_call: None,
-        done: false,
-    };
-    futures_util::stream::unfold(pager, |mut pager| async move {
-        let row = pager.next_row().await?;
-        Some((row, pager))
-    })
+    let rows = RowLoop::new(from, to, clock);
+    let last_call: Option<tokio::time::Instant> = None;
+    futures_util::stream::unfold(
+        (rows, last_call, fetch),
+        move |(mut rows, mut last_call, mut fetch)| async move {
+            loop {
+                match rows.step() {
+                    Step::Row(row) => return Some((Ok(row), (rows, last_call, fetch))),
+                    Step::Fail(error) => return Some((Err(error), (rows, last_call, fetch))),
+                    Step::End => return None,
+                    Step::Fetch(from, to) => {
+                        if let Some(last) = last_call {
+                            let left = pacing.saturating_sub(last.elapsed());
+                            if !left.is_zero() {
+                                tokio::time::sleep(left).await;
+                            }
+                        }
+                        let answer = fetch(from, to).await;
+                        last_call = Some(tokio::time::Instant::now());
+                        if let Some(error) = rows.answer(answer) {
+                            return Some((Err(error), (rows, last_call, fetch)));
+                        }
+                    }
+                }
+            }
+        },
+    )
 }
 
-/// The async loop around a [`Walk`]: fetches, paces, yields.
-struct Pager<F> {
-    fetch: F,
+/// The rows of `[from, to]` as [`statement_rows`] gives them, for a blocking front-end:
+/// `fetch` runs on the calling thread, which sleeps out `pacing` between calls.
+///
+/// Public (hidden) for `monobank-corporate`'s blocking client.
+#[cfg(feature = "blocking")]
+pub fn statement_rows_blocking<F>(
     from: i64,
-    /// The `to` asked for; `None` is "now".
     to: Option<i64>,
-    clock: fn() -> i64,
-    /// `None` until the first poll reads the clock.
-    walk: Option<Walk>,
     pacing: Duration,
-    /// Rows of the last answer not yielded yet, newest first.
-    rows: std::vec::IntoIter<StatementItem>,
-    /// When the last call ended, for pacing.
-    last_call: Option<Instant>,
-    done: bool,
+    fetch: F,
+) -> impl Iterator<Item = Result<StatementItem>>
+where
+    F: FnMut(i64, i64) -> Result<Vec<StatementItem>>,
+{
+    statement_rows_blocking_with_clock(from, to, pacing, || Timestamp::now().as_second(), fetch)
 }
 
-impl<F, Fut> Pager<F>
+/// [`statement_rows_blocking`] with the clock as an input, read once at the first
+/// `next`.
+#[cfg(feature = "blocking")]
+fn statement_rows_blocking_with_clock<F>(
+    from: i64,
+    to: Option<i64>,
+    pacing: Duration,
+    clock: fn() -> i64,
+    fetch: F,
+) -> impl Iterator<Item = Result<StatementItem>>
 where
-    F: FnMut(i64, i64) -> Fut,
-    Fut: Future<Output = Result<Vec<StatementItem>>>,
+    F: FnMut(i64, i64) -> Result<Vec<StatementItem>>,
 {
-    async fn next_row(&mut self) -> Option<Result<StatementItem>> {
+    BlockingRows {
+        rows: RowLoop::new(from, to, clock),
+        fetch,
+        pacing,
+        last_call: None,
+    }
+}
+
+/// The blocking loop around a [`RowLoop`]: fetches, sleeps, yields.
+#[cfg(feature = "blocking")]
+struct BlockingRows<F> {
+    rows: RowLoop,
+    fetch: F,
+    pacing: Duration,
+    /// When the last call ended, for pacing.
+    last_call: Option<std::time::Instant>,
+}
+
+#[cfg(feature = "blocking")]
+impl<F> Iterator for BlockingRows<F>
+where
+    F: FnMut(i64, i64) -> Result<Vec<StatementItem>>,
+{
+    type Item = Result<StatementItem>;
+
+    fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some(row) = self.rows.next() {
-                return Some(Ok(row));
-            }
-            if self.done {
-                return None;
-            }
-            match self.read_more().await {
-                Ok(true) => {}
-                Ok(false) => self.done = true,
-                Err(e) => {
-                    self.done = true;
-                    return Some(Err(e));
+            match self.rows.step() {
+                Step::Row(row) => return Some(Ok(row)),
+                Step::Fail(error) => return Some(Err(error)),
+                Step::End => return None,
+                Step::Fetch(from, to) => {
+                    if let Some(last) = self.last_call {
+                        let left = self.pacing.saturating_sub(last.elapsed());
+                        if !left.is_zero() {
+                            std::thread::sleep(left);
+                        }
+                    }
+                    let answer = (self.fetch)(from, to);
+                    self.last_call = Some(std::time::Instant::now());
+                    if let Some(error) = self.rows.answer(answer) {
+                        return Some(Err(error));
+                    }
                 }
             }
         }
     }
+}
 
-    /// Fetches the next answer into `rows`; `false` when the range is read.
-    async fn read_more(&mut self) -> Result<bool> {
+/// What a statement loop does next: give out a row, make a call, or stop.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+enum Step {
+    Row(StatementItem),
+    /// Send the call for `[from, to]` and give its answer to [`RowLoop::answer`].
+    Fetch(i64, i64),
+    /// The walk ended with this error; [`step`](RowLoop::step) gives `End` after it.
+    Fail(Error),
+    End,
+}
+
+/// The part of a statement stream without I/O, shared by the async and blocking loops:
+/// the [`Walk`], made at the first step from the clock, and the rows of the last answer
+/// not given out yet. A loop only sends the calls it is told to and waits between them.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+struct RowLoop {
+    from: i64,
+    /// The `to` asked for; `None` is "now".
+    to: Option<i64>,
+    clock: fn() -> i64,
+    /// `None` until the first step reads the clock.
+    walk: Option<Walk>,
+    /// Rows of the last answer not given out yet, newest first.
+    rows: alloc::vec::IntoIter<StatementItem>,
+    done: bool,
+}
+
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+impl RowLoop {
+    fn new(from: i64, to: Option<i64>, clock: fn() -> i64) -> Self {
+        Self {
+            from,
+            to,
+            clock,
+            walk: None,
+            rows: Vec::new().into_iter(),
+            done: false,
+        }
+    }
+
+    fn step(&mut self) -> Step {
+        if let Some(row) = self.rows.next() {
+            return Step::Row(row);
+        }
+        if self.done {
+            return Step::End;
+        }
         let walk = match &mut self.walk {
             Some(walk) => walk,
-            None => self
-                .walk
-                .insert(Walk::new(self.from, self.to, (self.clock)())?),
+            None => match Walk::new(self.from, self.to, (self.clock)()) {
+                Ok(walk) => self.walk.insert(walk),
+                Err(error) => {
+                    self.done = true;
+                    return Step::Fail(error);
+                }
+            },
         };
-        let Some((from, to)) = walk.next_call() else {
-            return Ok(false);
-        };
-        if let Some(last) = self.last_call {
-            let left = self.pacing.saturating_sub(last.elapsed());
-            if !left.is_zero() {
-                tokio::time::sleep(left).await;
+        match walk.next_call() {
+            Some((from, to)) => Step::Fetch(from, to),
+            None => {
+                self.done = true;
+                Step::End
             }
         }
-        let answer = (self.fetch)(from, to).await;
-        self.last_call = Some(Instant::now());
-        let rows = walk.take(answer?)?;
-        self.rows = rows.into_iter();
-        Ok(true)
+    }
+
+    /// The answer to the last [`Step::Fetch`]; the error that ends the walk, if any.
+    fn answer(&mut self, answer: Result<Vec<StatementItem>>) -> Option<Error> {
+        let rows = match (answer, self.walk.as_mut()) {
+            (Ok(answer), Some(walk)) => walk.take(answer),
+            (Err(error), _) => Err(error),
+            // No call was asked for: nothing to take.
+            (Ok(_), None) => return None,
+        };
+        match rows {
+            Ok(rows) => {
+                self.rows = rows.into_iter();
+                None
+            }
+            Err(error) => {
+                self.done = true;
+                Some(error)
+            }
+        }
     }
 }
 

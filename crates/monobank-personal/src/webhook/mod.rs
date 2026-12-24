@@ -351,22 +351,30 @@
 //! [`monobank_core::webhook`].
 
 pub(crate) mod event;
+#[cfg(feature = "tokio")]
 pub(crate) mod receiver;
+#[cfg(feature = "tokio")]
 pub mod relay;
+mod text;
 mod unparsed;
 mod verify;
 
 pub use event::{StatementEvent, UnknownEvent, WebhookEvent, parse};
+#[cfg(feature = "tokio")]
 pub use receiver::{DEFAULT_KEY_TIMEOUT, Receiver, ReceiverBuilder};
 pub use unparsed::UnparsedEvent;
 
+#[cfg(feature = "tokio")]
 pub use monobank_core::report::Report;
 pub use verify::verify;
 
+#[cfg(feature = "tokio")]
 pub use http::HeaderMap;
 pub use monobank_core::SignatureError;
+pub use monobank_core::webhook::InvalidBody;
+#[cfg(feature = "tokio")]
 pub use monobank_core::webhook::{
     Claim, ClaimToken, DEFAULT_LEASE, DEFAULT_MAX_BODY_BYTES, DEFAULT_MIN_REFRESH_INTERVAL,
-    Deduper, Delivery, InvalidBody, KeyUnavailable, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending,
+    Deduper, Delivery, KeyUnavailable, MAX_LEASE, MIN_LEASE, MemoryDeduper, Pending,
     WebhookError,
 };

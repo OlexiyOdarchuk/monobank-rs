@@ -151,7 +151,25 @@
 
 // docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(not(feature = "std"), no_std)]
 
+extern crate alloc;
+
+/// What the modules of this crate take from `alloc`, the same with and without `std`.
+/// With `std` the standard prelude has some of these already, so a module may not use
+/// every name.
+#[allow(unused_imports)]
+mod prelude {
+    pub(crate) use alloc::borrow::ToOwned;
+    pub(crate) use alloc::boxed::Box;
+    pub(crate) use alloc::format;
+    pub(crate) use alloc::string::{String, ToString};
+    pub(crate) use alloc::vec;
+    pub(crate) use alloc::vec::Vec;
+}
+
+#[cfg(feature = "blocking")]
+pub mod blocking;
 pub mod calls;
 mod client;
 mod client_info;
@@ -166,13 +184,18 @@ mod rates;
 mod redact;
 mod server_key;
 mod statement;
+mod url_check;
 pub mod webhook;
 
-pub use client::{Client, ClientBuilder, DEFAULT_STATEMENT_PACING};
+#[cfg(feature = "tokio")]
+pub use client::{Client, ClientBuilder};
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+pub use client::DEFAULT_STATEMENT_PACING;
 pub use client_info::{
     Account, AccountId, AccountType, CashbackType, ClientId, ClientInfo, Iban, Jar, JarId,
     ManagedClient, MaskedPan, SendId, Tin,
 };
+#[cfg(feature = "tokio")]
 pub use public::{PublicClient, PublicClientBuilder};
 pub use public_key::{InvalidPublicKey, PublicKey};
 pub use rates::{ConvertError, Rate, Rates};
@@ -180,9 +203,15 @@ pub use server_key::{ServerKey, ServerKeyId};
 pub use statement::{StatementItem, StatementItemId};
 
 pub use jiff::Timestamp;
+#[cfg(feature = "blocking")]
+pub use monobank_core::BlockingRateLimiter;
+#[cfg(feature = "std")]
+pub use monobank_core::IntervalLimiter;
+#[cfg(feature = "tokio")]
+pub use monobank_core::RateLimiter;
 pub use monobank_core::{
-    ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, PageOverflow,
-    RateLimitContext, RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret, TransportError,
+    ApiError, BoxFuture, DecodeError, Error, InvalidRequest, PageOverflow, RateLimitContext,
+    ResponseTooLarge, Result, RetryPolicy, Secret, TransportError,
 };
 pub use monobank_types::{Category, Currency, Mcc, Money};
 
@@ -216,7 +245,11 @@ pub mod __fuzz {
 /// What `monobank-corporate` shares with this crate; not part of the API.
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::pages::{check_window, statement_rows};
+    pub use crate::pages::check_window;
+    #[cfg(feature = "tokio")]
+    pub use crate::pages::statement_rows;
+    #[cfg(feature = "blocking")]
+    pub use crate::pages::statement_rows_blocking;
 }
 
 #[cfg(test)]

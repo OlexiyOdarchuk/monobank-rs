@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use monobank_core::id_type;
 
 use crate::PublicKey;
+use crate::prelude::*;
 
 id_type! {
     /// The id of the bank's key (`serverKeyId`, a hex string). Webhooks name the key

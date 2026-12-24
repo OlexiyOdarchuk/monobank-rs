@@ -1,11 +1,12 @@
 //! What `GET /personal/client-info` returns: the client, their accounts and jars.
 
-use std::fmt;
+use core::fmt;
 
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::redact::{Ends, Initial, UrlOrigin};
+use crate::prelude::*;
 
 monobank_core::id_type! {
     #[no_debug]

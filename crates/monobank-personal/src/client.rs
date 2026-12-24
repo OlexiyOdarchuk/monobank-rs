@@ -1,296 +1,31 @@
 //! The client of the personal API with a token: client info, webhook, statements, payments.
 
-use std::time::Duration;
+use core::time::Duration;
 
-use futures_util::Stream;
-use jiff::Timestamp;
-use monobank_core::{
-    ApiRequest, Call, Error, InvalidRequest, Result, RetryClass, Secret, TokenAuth, Transport,
-    TransportBuilder, endpoints, ensure_secure_url,
-};
+use monobank_core::{ApiRequest, Call, Error, InvalidRequest, Result, RetryClass, Secret};
 use serde::Serialize;
-use url::Url;
 
-use crate::calls;
-use crate::client_info::{AccountId, ClientInfo};
-use crate::pages;
+#[cfg(feature = "blocking")]
+use crate::blocking;
+use crate::client_info::ClientInfo;
 use crate::payment::{CreatedPayment, PaymentId, PaymentRequest, PaymentStatus};
-use crate::public::API_BASE_URL;
-use crate::statement::StatementItem;
-use crate::webhook::relay::Filter;
+use crate::prelude::*;
+use crate::url_check::check_webhook_url;
+#[cfg(feature = "tokio")]
+pub use with_tokio::{Client, ClientBuilder};
 
-/// How long [`Client::statement_stream`] waits between its own calls by default: the
-/// bank allows one statement call per 60 s.
+/// How long a statement stream (`Client::statement_stream`,
+/// `blocking::Client::statement_iter`) waits between its own calls by default: the bank
+/// allows one statement call per 60 s.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 pub const DEFAULT_STATEMENT_PACING: Duration = Duration::from_secs(60);
 
-/// A client of the personal API, for the person whose token it holds: their accounts,
-/// jars, statements, payments and webhook.
-///
-/// Get a token at <https://api.monobank.ua/>. `new` never fails and does no I/O;
-/// `builder` changes the defaults (see [`ClientBuilder`]). Cheap to clone: clones share
-/// the connection pool and the rate limiter. `Debug` does not show the token.
-///
-/// The bank allows each of [`client_info`](Self::client_info) and
-/// [`statement`](Self::statement) once per 60 s and answers more with HTTP 429. Keep
-/// the [`ClientInfo`] instead of asking again, and give the client a
-/// [rate limiter](ClientBuilder::rate_limiter) so it waits instead of failing.
-///
-/// ```no_run
-/// use monobank_personal::{AccountId, Client, Currency};
-///
-/// # async fn run() -> monobank_personal::Result<()> {
-/// let client = Client::new(std::env::var("MONO_TOKEN").unwrap_or_default());
-/// let info = client.client_info().await?;
-/// for account in info.accounts_by_currency(Currency::UAH) {
-///     println!("{:?}: {}", account.account_type, account.balance());
-/// }
-/// # Ok(())
-/// # }
-/// ```
-#[derive(Debug, Clone)]
-pub struct Client {
-    transport: Transport,
-    auth: TokenAuth,
-    statement_pacing: Duration,
-}
-
-impl Client {
-    /// A client with the defaults: `https://api.monobank.ua`, the SDK's own HTTP client
-    /// (built on the first call), [`RetryPolicy::default`](crate::RetryPolicy::default),
-    /// no rate limiter, [`DEFAULT_STATEMENT_PACING`].
-    ///
-    /// An empty token, or one an HTTP header cannot carry, is reported by the first
-    /// call as [`Error::InvalidRequest`].
-    #[must_use]
-    pub fn new(token: impl Into<Secret>) -> Self {
-        Self {
-            transport: Transport::new(API_BASE_URL),
-            auth: TokenAuth::new(token.into()),
-            statement_pacing: DEFAULT_STATEMENT_PACING,
-        }
-    }
-
-    /// A builder to change the defaults: timeouts, a proxy, a test server, retries,
-    /// a rate limiter, the pacing of statement streams.
-    ///
-    /// ```
-    /// use std::time::Duration;
-    ///
-    /// use monobank_personal::{Client, IntervalLimiter};
-    ///
-    /// # fn run() -> monobank_personal::Result<()> {
-    /// let client = Client::builder("token")
-    ///     // With `per_key`, one statement call per minute for each account; the
-    ///     // calls without a key (client info, webhook) share one more minute. Each
-    ///     // payment route (create, status, cancel) is a key too, so it also gets one
-    ///     // call a minute, although the spec states no rate for payments: to poll a
-    ///     // payment's status more often, poll from a client with a shorter interval
-    ///     // or no limiter, or use a `RateLimiter` of your own that spaces that route
-    ///     // less.
-    ///     // `IntervalLimiter::new` keeps one minute for every call of the client.
-    ///     .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
-    ///     .build()?;
-    /// # let _ = client;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn builder(token: impl Into<Secret>) -> ClientBuilder {
-        ClientBuilder {
-            transport: Transport::builder(API_BASE_URL),
-            token: token.into(),
-            statement_pacing: DEFAULT_STATEMENT_PACING,
-        }
-    }
-
-    /// The transport, for the webhook relay's check of other tokens: its base URL and HTTP
-    /// client, never this client's token.
-    pub(crate) fn transport(&self) -> &Transport {
-        &self.transport
-    }
-
-    /// `set_webhook` with the relay protocol's optional `filter` field, for registering
-    /// with a relay (`webhook::Receiver::register_filtered`).
-    pub(crate) async fn set_webhook_filtered(
-        &self,
-        url: &str,
-        filter: Option<&Filter>,
-    ) -> Result<()> {
-        self.send(webhook_call(url, filter)?).await
-    }
-
-    /// Runs a call of this client: the front-end of [`calls`](crate::calls).
-    async fn send<T>(&self, call: Call<T>) -> Result<T> {
-        self.transport.execute_call(call, &self.auth).await
-    }
-
-    /// The transactions of an account or jar from `from` to `to`, at most 31 days and
-    /// 1 hour (2 682 000 s; exact, whatever daylight saving time does, monobank's
-    /// support said on 2026-12-23), as one call returns them. For longer periods, or more than
-    /// 500 rows, use [`statement_stream`](Self::statement_stream).
-    ///
-    /// `GET /personal/statement/{account}/{from}/{to}`.
-    /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Kliyentski-personalni-dani/paths/~1personal~1statement~1{account}~1{from}~1{to}/get).
-    ///
-    /// - `account`: an [`AccountId`] or a jar's id (`AccountId::from(jar_id)`), or
-    ///   [`AccountId::default_account`] (`"0"`).
-    /// - `from`, `to`: both included, in whole seconds (a fraction is dropped).
-    ///   `to = None` leaves `{to}` out, which the bank reads as now. The SDK checks
-    ///   the period against the local clock. If the clocks differ, the SDK or the
-    ///   bank may reject a period close to the limit that the other would accept.
-    ///
-    /// The spec limits an answer to 500 rows. In practice the bank returns the
-    /// newest first and leaves older ones out. The spec allows one call per 60 s, and
-    /// monobank's support said on 2026-12-23 that the limit counts per token. A live
-    /// check on 2026-12-24 found it not enforced, neither per token nor per account: a
-    /// token with 4 accounts made eight calls for one account within 1.1 s, and calls
-    /// for the others, with no 429 and no rate-limit header (one observation, not a
-    /// guarantee). The account id is the limiter key, so
-    /// [`IntervalLimiter::per_key`](crate::IntervalLimiter::per_key) of 60 s gives each
-    /// account its own interval; [`IntervalLimiter::new`](crate::IntervalLimiter::new)
-    /// of 60 s keeps to one call per token (with one client or one shared limiter per
-    /// token), shared with [`client_info`](Self::client_info). Retried after a
-    /// temporary failure (it only reads).
-    ///
-    /// # Errors
-    ///
-    /// - [`Error::InvalidRequest`]: `to` is not after `from`, or more than 2 682 000 s
-    ///   after it (nothing is sent); the token is empty or not a valid header.
-    /// - [`Error::Api`]: 400 for an unknown account, a period the bank refuses or
-    ///   [`VPN_BLOCKED`](crate::ApiError::is_vpn_blocked), 401 or 403 for denied access,
-    ///   429 when called more than once in 60 s.
-    /// - [`Error::Transport`]: no answer.
-    /// - [`Error::Decode`]: the answer has another shape.
-    /// - [`Error::ResponseTooLarge`]: the answer is past the size limit the SDK reads (a
-    ///   proxy or a wrong base URL, not the bank).
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use jiff::{SignedDuration, Timestamp};
-    /// use monobank_personal::{AccountId, Client};
-    ///
-    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = Client::new("token");
-    /// let week_ago = Timestamp::now() - SignedDuration::from_hours(7 * 24);
-    /// let rows = client
-    ///     .statement(&AccountId::default_account(), week_ago, None)
-    ///     .await?;
-    /// for row in &rows {
-    ///     println!("{} {}", row.time, row.operation_amount());
-    /// }
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[doc(alias = "/personal/statement/{account}/{from}/{to}")]
-    pub async fn statement(
-        &self,
-        account: &AccountId,
-        from: Timestamp,
-        to: Option<Timestamp>,
-    ) -> Result<Vec<StatementItem>> {
-        self.send(calls::statement(account, from, to, Timestamp::now())?)
-            .await
-    }
-
-    /// One call for `[from, to]` in Unix seconds, `from < to`, within the bank's limit.
-    async fn statement_window(
-        &self,
-        account: &AccountId,
-        from: i64,
-        to: i64,
-    ) -> Result<Vec<StatementItem>> {
-        self.send(calls::statement_window(account, from, to)).await
-    }
-
-    /// Every transaction of an account or jar from `from` to `to`, over any period, one
-    /// at a time, newest first.
-    ///
-    /// Calls `GET /personal/statement/{account}/{from}/{to}` (see
-    /// [`statement`](Self::statement)) as often as needed:
-    ///
-    /// - The period is cut into windows of at most 31 days, the newest first.
-    /// - When more rows match than an answer holds (500), the bank keeps the newest
-    ///   and leaves older ones out (observed). Following the spec, the stream asks
-    ///   the window again up to the oldest row's second and drops rows
-    ///   already yielded by id (transaction ids are unique, also across a client's
-    ///   accounts, monobank's support said on 2026-12-23). The order of the rows inside
-    ///   an answer is not relied on.
-    /// - Between its own calls it waits the client's
-    ///   [`statement_pacing`](ClientBuilder::statement_pacing) (60 s by default), so a
-    ///   year takes 12 calls or more and at least 11 minutes of waiting between them.
-    ///   The calls also go through the client's rate limiter.
-    ///
-    /// `from` and `to` are included, in whole seconds. `to = None` means the moment the
-    /// stream is first polled. A `to` more than an hour after that moment is cut to
-    /// that hour: the walk starts at `to`, and the bank refuses a window that starts
-    /// in the future (400 `Value 'from' must be before current time`). The hour leaves
-    /// room for a clock that is behind; if this machine's clock is behind by more,
-    /// newer rows are left out without an error. Nothing is fetched until the stream
-    /// is polled, at most one answer (500 rows) is held in memory, and dropping the
-    /// stream stops it: no task keeps running.
-    ///
-    /// # Errors
-    ///
-    /// An error is the stream's last item; the rows before it are correct, so a new
-    /// stream can go on from the time of the last row.
-    ///
-    /// - [`Error::InvalidRequest`]: `to` is before `from`, or `from` is after the end
-    ///   of the walk (`to`, now with `to = None`, at most an hour after now); nothing
-    ///   is sent. Or the token is not valid.
-    /// - [`Error::PageOverflow`]: 500 or more rows share one second, so some rows of
-    ///   that second may be missing. Older rows can be fetched with a stream that ends
-    ///   a second before [`at`](crate::PageOverflow::at).
-    /// - [`Error::ResponseTooLarge`]: an answer is past the size limit the SDK reads (a
-    ///   proxy or a wrong base URL, not the bank).
-    /// - The errors of [`statement`](Self::statement), from any of its calls.
-    ///
-    /// A runnable program that writes a statement to CSV with this stream:
-    /// [`examples/statement_csv.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/statement_csv.rs).
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use futures_util::TryStreamExt;
-    /// use jiff::{SignedDuration, Timestamp};
-    /// use monobank_personal::{AccountId, Client};
-    ///
-    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = Client::new("token");
-    /// let from = Timestamp::now() - SignedDuration::from_hours(90 * 24);
-    /// let rows = client.statement_stream(&AccountId::default_account(), from, None);
-    /// let mut rows = std::pin::pin!(rows);
-    /// while let Some(row) = rows.try_next().await? {
-    ///     println!("{} {}", row.time, row.operation_amount());
-    /// }
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[doc(alias = "/personal/statement/{account}/{from}/{to}")]
-    pub fn statement_stream(
-        &self,
-        account: &AccountId,
-        from: Timestamp,
-        to: Option<Timestamp>,
-    ) -> impl Stream<Item = Result<StatementItem>> + Send + 'static {
-        let client = self.clone();
-        let account = account.clone();
-        pages::statement_rows(
-            from.as_second(),
-            to.map(Timestamp::as_second),
-            self.statement_pacing,
-            move |from, to| {
-                let client = client.clone();
-                let account = account.clone();
-                async move { client.statement_window(&account, from, to).await }
-            },
-        )
-    }
-}
-
-endpoints! {
+monobank_core::endpoints! {
     /// The pure forms of [`Client`]'s endpoints, gathered in [`calls`](crate::calls).
     pub(crate) mod client_calls;
+    #[cfg(feature = "tokio")]
     impl Client via send;
+    impl blocking::Client via send;
 
     /// The client: name, accounts, jars, the webhook URL, and the clients who gave
     /// them access as an accountant.
@@ -549,7 +284,7 @@ endpoints! {
     #[doc(alias = "/personal/webhook")]
     #[doc(alias = "webHookUrl")]
     pub fn set_webhook(&self, url: &str) -> () {
-        webhook_call(url, None)?
+        webhook_call::<()>(url, None)?
     }
 
     /// Turns the webhook off: the bank stops sending events.
@@ -597,7 +332,7 @@ endpoints! {
     #[doc(alias = "webHookUrl")]
     #[doc(alias = "remove_webhook")]
     pub fn delete_webhook(&self) -> () {
-        post_webhook_call("", None)?
+        post_webhook_call::<()>("", None)?
     }
 }
 
@@ -621,20 +356,23 @@ fn payment_by_id(route: &'static str, id: &PaymentId, retry: RetryClass) -> Resu
 
 /// `POST /personal/webhook`, with the relay protocol's optional `filter`. The answer's
 /// body is not read: the bank sends `{"status":"ok"}` or nothing.
-fn webhook_call(url: &str, filter: Option<&Filter>) -> Result<Call<()>> {
+///
+/// `filter` is the relay's `Filter` (`webhook::Receiver::register_filtered`), `()` for
+/// none.
+pub(crate) fn webhook_call<F: Serialize>(url: &str, filter: Option<&F>) -> Result<Call<()>> {
     check_webhook_url(url)?;
     post_webhook_call(url, filter)
 }
 
 /// `POST /personal/webhook` with `url` as it is: checked by the caller (empty for
 /// [`calls::delete_webhook`](crate::calls::delete_webhook)).
-fn post_webhook_call(url: &str, filter: Option<&Filter>) -> Result<Call<()>> {
+fn post_webhook_call<F: Serialize>(url: &str, filter: Option<&F>) -> Result<Call<()>> {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
-    struct Body<'a> {
+    struct Body<'a, F> {
         web_hook_url: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
-        filter: Option<&'a Filter>,
+        filter: Option<&'a F>,
     }
 
     let request = ApiRequest::post("/personal/webhook").json(&Body {
@@ -718,69 +456,331 @@ fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
     })
 }
 
-/// The rule of base URLs, but with a query allowed, as the bank takes one. A webhook
-/// URL's path holds its secret (the docs advise the path, not the query), so messages
-/// never quote the URL.
-fn check_webhook_url(url: &str) -> Result<()> {
-    let parsed =
-        Url::parse(url).map_err(|_| invalid("the webhook URL is not a valid absolute URL"))?;
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
-        return Err(invalid("the webhook URL must be https, with a host"));
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(invalid(
-            "the webhook URL must not contain a user name or password",
-        ));
-    }
-    if parsed.fragment().is_some() {
-        return Err(invalid("the webhook URL must not have a fragment"));
-    }
-    ensure_secure_url(&parsed, false)
-}
-
 fn invalid(message: &'static str) -> Error {
     Error::InvalidRequest(InvalidRequest::new(message))
 }
 
-/// Changes the defaults of a [`Client`]; made by [`Client::builder`].
-///
-/// Only [`build`](Self::build) can fail, for a base URL that is invalid or plain
-/// `http` to another machine. `Debug` does not show the token.
-#[derive(Debug, Clone)]
-#[must_use]
-pub struct ClientBuilder {
-    transport: TransportBuilder,
-    token: Secret,
-    statement_pacing: Duration,
-}
+/// The async client (`tokio` feature).
+#[cfg(feature = "tokio")]
+mod with_tokio {
+    use core::time::Duration;
 
-impl ClientBuilder {
-    monobank_core::transport_builder_methods!(transport);
+    use futures_util::Stream;
+    use jiff::Timestamp;
+    use monobank_core::{Call, Result, Secret, TokenAuth, Transport, TransportBuilder};
 
-    /// How long [`Client::statement_stream`] waits between its own calls (default
-    /// [`DEFAULT_STATEMENT_PACING`], 60 s: the bank's limit). `Duration::ZERO` turns
-    /// the wait off, for a test server or when the rate limiter already spaces the
-    /// calls.
-    pub fn statement_pacing(mut self, pacing: Duration) -> Self {
-        self.statement_pacing = pacing;
-        self
+    use super::{DEFAULT_STATEMENT_PACING, webhook_call};
+    use crate::calls;
+    use crate::client_info::AccountId;
+    use crate::pages;
+    use crate::public::API_BASE_URL;
+    use crate::statement::StatementItem;
+    use crate::webhook::relay::Filter;
+
+    /// A client of the personal API, for the person whose token it holds: their accounts,
+    /// jars, statements, payments and webhook.
+    ///
+    /// Get a token at <https://api.monobank.ua/>. `new` never fails and does no I/O;
+    /// `builder` changes the defaults (see [`ClientBuilder`]). Cheap to clone: clones share
+    /// the connection pool and the rate limiter. `Debug` does not show the token.
+    ///
+    /// The bank allows each of [`client_info`](Self::client_info) and
+    /// [`statement`](Self::statement) once per 60 s and answers more with HTTP 429. Keep
+    /// the [`ClientInfo`] instead of asking again, and give the client a
+    /// [rate limiter](ClientBuilder::rate_limiter) so it waits instead of failing.
+    ///
+    /// ```no_run
+    /// use monobank_personal::{AccountId, Client, Currency};
+    ///
+    /// # async fn run() -> monobank_personal::Result<()> {
+    /// let client = Client::new(std::env::var("MONO_TOKEN").unwrap_or_default());
+    /// let info = client.client_info().await?;
+    /// for account in info.accounts_by_currency(Currency::UAH) {
+    ///     println!("{:?}: {}", account.account_type, account.balance());
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[derive(Debug, Clone)]
+    pub struct Client {
+        transport: Transport,
+        auth: TokenAuth,
+        statement_pacing: Duration,
     }
 
-    /// Makes the client. Its HTTP client is built on the first call, or here with
-    /// `configure_reqwest_0_13` (`reqwest-0_13` feature).
+    impl Client {
+        /// A client with the defaults: `https://api.monobank.ua`, the SDK's own HTTP client
+        /// (built on the first call), [`RetryPolicy::default`](crate::RetryPolicy::default),
+        /// no rate limiter, [`DEFAULT_STATEMENT_PACING`].
+        ///
+        /// An empty token, or one an HTTP header cannot carry, is reported by the first
+        /// call as [`Error::InvalidRequest`].
+        #[must_use]
+        pub fn new(token: impl Into<Secret>) -> Self {
+            Self {
+                transport: Transport::new(API_BASE_URL),
+                auth: TokenAuth::new(token.into()),
+                statement_pacing: DEFAULT_STATEMENT_PACING,
+            }
+        }
+
+        /// A builder to change the defaults: timeouts, a proxy, a test server, retries,
+        /// a rate limiter, the pacing of statement streams.
+        ///
+        /// ```
+        /// use std::time::Duration;
+        ///
+        /// use monobank_personal::{Client, IntervalLimiter};
+        ///
+        /// # fn run() -> monobank_personal::Result<()> {
+        /// let client = Client::builder("token")
+        ///     // With `per_key`, one statement call per minute for each account; the
+        ///     // calls without a key (client info, webhook) share one more minute. Each
+        ///     // payment route (create, status, cancel) is a key too, so it also gets one
+        ///     // call a minute, although the spec states no rate for payments: to poll a
+        ///     // payment's status more often, poll from a client with a shorter interval
+        ///     // or no limiter, or use a `RateLimiter` of your own that spaces that route
+        ///     // less.
+        ///     // `IntervalLimiter::new` keeps one minute for every call of the client.
+        ///     .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
+        ///     .build()?;
+        /// # let _ = client;
+        /// # Ok(())
+        /// # }
+        /// ```
+        pub fn builder(token: impl Into<Secret>) -> ClientBuilder {
+            ClientBuilder {
+                transport: Transport::builder(API_BASE_URL),
+                token: token.into(),
+                statement_pacing: DEFAULT_STATEMENT_PACING,
+            }
+        }
+
+        /// The transport, for the webhook relay's check of other tokens: its base URL and HTTP
+        /// client, never this client's token.
+        pub(crate) fn transport(&self) -> &Transport {
+            &self.transport
+        }
+
+        /// `set_webhook` with the relay protocol's optional `filter` field, for registering
+        /// with a relay (`webhook::Receiver::register_filtered`).
+        pub(crate) async fn set_webhook_filtered(
+            &self,
+            url: &str,
+            filter: Option<&Filter>,
+        ) -> Result<()> {
+            self.send(webhook_call(url, filter)?).await
+        }
+
+        /// Runs a call of this client: the front-end of [`calls`](crate::calls).
+        async fn send<T>(&self, call: Call<T>) -> Result<T> {
+            self.transport.execute_call(call, &self.auth).await
+        }
+
+        /// The transactions of an account or jar from `from` to `to`, at most 31 days and
+        /// 1 hour (2 682 000 s; exact, whatever daylight saving time does, monobank's
+        /// support said on 2026-12-23), as one call returns them. For longer periods, or more than
+        /// 500 rows, use [`statement_stream`](Self::statement_stream).
+        ///
+        /// `GET /personal/statement/{account}/{from}/{to}`.
+        /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Kliyentski-personalni-dani/paths/~1personal~1statement~1{account}~1{from}~1{to}/get).
+        ///
+        /// - `account`: an [`AccountId`] or a jar's id (`AccountId::from(jar_id)`), or
+        ///   [`AccountId::default_account`] (`"0"`).
+        /// - `from`, `to`: both included, in whole seconds (a fraction is dropped).
+        ///   `to = None` leaves `{to}` out, which the bank reads as now. The SDK checks
+        ///   the period against the local clock. If the clocks differ, the SDK or the
+        ///   bank may reject a period close to the limit that the other would accept.
+        ///
+        /// The spec limits an answer to 500 rows. In practice the bank returns the
+        /// newest first and leaves older ones out. The spec allows one call per 60 s, and
+        /// monobank's support said on 2026-12-23 that the limit counts per token. A live
+        /// check on 2026-12-24 found it not enforced, neither per token nor per account: a
+        /// token with 4 accounts made eight calls for one account within 1.1 s, and calls
+        /// for the others, with no 429 and no rate-limit header (one observation, not a
+        /// guarantee). The account id is the limiter key, so
+        /// [`IntervalLimiter::per_key`](crate::IntervalLimiter::per_key) of 60 s gives each
+        /// account its own interval; [`IntervalLimiter::new`](crate::IntervalLimiter::new)
+        /// of 60 s keeps to one call per token (with one client or one shared limiter per
+        /// token), shared with [`client_info`](Self::client_info). Retried after a
+        /// temporary failure (it only reads).
+        ///
+        /// # Errors
+        ///
+        /// - [`Error::InvalidRequest`]: `to` is not after `from`, or more than 2 682 000 s
+        ///   after it (nothing is sent); the token is empty or not a valid header.
+        /// - [`Error::Api`]: 400 for an unknown account, a period the bank refuses or
+        ///   [`VPN_BLOCKED`](crate::ApiError::is_vpn_blocked), 401 or 403 for denied access,
+        ///   429 when called more than once in 60 s.
+        /// - [`Error::Transport`]: no answer.
+        /// - [`Error::Decode`]: the answer has another shape.
+        /// - [`Error::ResponseTooLarge`]: the answer is past the size limit the SDK reads (a
+        ///   proxy or a wrong base URL, not the bank).
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use jiff::{SignedDuration, Timestamp};
+        /// use monobank_personal::{AccountId, Client};
+        ///
+        /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+        /// let client = Client::new("token");
+        /// let week_ago = Timestamp::now() - SignedDuration::from_hours(7 * 24);
+        /// let rows = client
+        ///     .statement(&AccountId::default_account(), week_ago, None)
+        ///     .await?;
+        /// for row in &rows {
+        ///     println!("{} {}", row.time, row.operation_amount());
+        /// }
+        /// # Ok(())
+        /// # }
+        /// ```
+        #[doc(alias = "/personal/statement/{account}/{from}/{to}")]
+        pub async fn statement(
+            &self,
+            account: &AccountId,
+            from: Timestamp,
+            to: Option<Timestamp>,
+        ) -> Result<Vec<StatementItem>> {
+            self.send(calls::statement(account, from, to, Timestamp::now())?)
+                .await
+        }
+
+        /// One call for `[from, to]` in Unix seconds, `from < to`, within the bank's limit.
+        async fn statement_window(
+            &self,
+            account: &AccountId,
+            from: i64,
+            to: i64,
+        ) -> Result<Vec<StatementItem>> {
+            self.send(calls::statement_window(account, from, to)).await
+        }
+
+        /// Every transaction of an account or jar from `from` to `to`, over any period, one
+        /// at a time, newest first.
+        ///
+        /// Calls `GET /personal/statement/{account}/{from}/{to}` (see
+        /// [`statement`](Self::statement)) as often as needed:
+        ///
+        /// - The period is cut into windows of at most 31 days, the newest first.
+        /// - When more rows match than an answer holds (500), the bank keeps the newest
+        ///   and leaves older ones out (observed). Following the spec, the stream asks
+        ///   the window again up to the oldest row's second and drops rows
+        ///   already yielded by id (transaction ids are unique, also across a client's
+        ///   accounts, monobank's support said on 2026-12-23). The order of the rows inside
+        ///   an answer is not relied on.
+        /// - Between its own calls it waits the client's
+        ///   [`statement_pacing`](ClientBuilder::statement_pacing) (60 s by default), so a
+        ///   year takes 12 calls or more and at least 11 minutes of waiting between them.
+        ///   The calls also go through the client's rate limiter.
+        ///
+        /// `from` and `to` are included, in whole seconds. `to = None` means the moment the
+        /// stream is first polled. A `to` more than an hour after that moment is cut to
+        /// that hour: the walk starts at `to`, and the bank refuses a window that starts
+        /// in the future (400 `Value 'from' must be before current time`). The hour leaves
+        /// room for a clock that is behind; if this machine's clock is behind by more,
+        /// newer rows are left out without an error. Nothing is fetched until the stream
+        /// is polled, at most one answer (500 rows) is held in memory, and dropping the
+        /// stream stops it: no task keeps running.
+        ///
+        /// # Errors
+        ///
+        /// An error is the stream's last item; the rows before it are correct, so a new
+        /// stream can go on from the time of the last row.
+        ///
+        /// - [`Error::InvalidRequest`]: `to` is before `from`, or `from` is after the end
+        ///   of the walk (`to`, now with `to = None`, at most an hour after now); nothing
+        ///   is sent. Or the token is not valid.
+        /// - [`Error::PageOverflow`]: 500 or more rows share one second, so some rows of
+        ///   that second may be missing. Older rows can be fetched with a stream that ends
+        ///   a second before [`at`](crate::PageOverflow::at).
+        /// - [`Error::ResponseTooLarge`]: an answer is past the size limit the SDK reads (a
+        ///   proxy or a wrong base URL, not the bank).
+        /// - The errors of [`statement`](Self::statement), from any of its calls.
+        ///
+        /// A runnable program that writes a statement to CSV with this stream:
+        /// [`examples/statement_csv.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/statement_csv.rs).
+        ///
+        /// # Examples
+        ///
+        /// ```no_run
+        /// use futures_util::TryStreamExt;
+        /// use jiff::{SignedDuration, Timestamp};
+        /// use monobank_personal::{AccountId, Client};
+        ///
+        /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+        /// let client = Client::new("token");
+        /// let from = Timestamp::now() - SignedDuration::from_hours(90 * 24);
+        /// let rows = client.statement_stream(&AccountId::default_account(), from, None);
+        /// let mut rows = std::pin::pin!(rows);
+        /// while let Some(row) = rows.try_next().await? {
+        ///     println!("{} {}", row.time, row.operation_amount());
+        /// }
+        /// # Ok(())
+        /// # }
+        /// ```
+        #[doc(alias = "/personal/statement/{account}/{from}/{to}")]
+        pub fn statement_stream(
+            &self,
+            account: &AccountId,
+            from: Timestamp,
+            to: Option<Timestamp>,
+        ) -> impl Stream<Item = Result<StatementItem>> + Send + 'static {
+            let client = self.clone();
+            let account = account.clone();
+            pages::statement_rows(
+                from.as_second(),
+                to.map(Timestamp::as_second),
+                self.statement_pacing,
+                move |from, to| {
+                    let client = client.clone();
+                    let account = account.clone();
+                    async move { client.statement_window(&account, from, to).await }
+                },
+            )
+        }
+    }
+
+    /// Changes the defaults of a [`Client`]; made by [`Client::builder`].
     ///
-    /// # Errors
-    ///
-    /// - [`Error::InvalidRequest`] if the base URL is not an absolute `http` or
-    ///   `https` URL, or has a user name, password, query or fragment.
-    /// - [`Error::InsecureUrl`] if the base URL is plain `http` to a host other than
-    ///   this machine, without
-    ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
-    pub fn build(self) -> Result<Client> {
-        Ok(Client {
-            transport: self.transport.build()?,
-            auth: TokenAuth::new(self.token),
-            statement_pacing: self.statement_pacing,
-        })
+    /// Only [`build`](Self::build) can fail, for a base URL that is invalid or plain
+    /// `http` to another machine. `Debug` does not show the token.
+    #[derive(Debug, Clone)]
+    #[must_use]
+    pub struct ClientBuilder {
+        transport: TransportBuilder,
+        token: Secret,
+        statement_pacing: Duration,
+    }
+
+    impl ClientBuilder {
+        monobank_core::transport_builder_methods!(transport);
+
+        /// How long [`Client::statement_stream`] waits between its own calls (default
+        /// [`DEFAULT_STATEMENT_PACING`], 60 s: the bank's limit). `Duration::ZERO` turns
+        /// the wait off, for a test server or when the rate limiter already spaces the
+        /// calls.
+        pub fn statement_pacing(mut self, pacing: Duration) -> Self {
+            self.statement_pacing = pacing;
+            self
+        }
+
+        /// Makes the client. Its HTTP client is built on the first call, or here with
+        /// `configure_reqwest_0_13` (`reqwest-0_13` feature).
+        ///
+        /// # Errors
+        ///
+        /// - [`Error::InvalidRequest`] if the base URL is not an absolute `http` or
+        ///   `https` URL, or has a user name, password, query or fragment.
+        /// - [`Error::InsecureUrl`] if the base URL is plain `http` to a host other than
+        ///   this machine, without
+        ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+        pub fn build(self) -> Result<Client> {
+            Ok(Client {
+                transport: self.transport.build()?,
+                auth: TokenAuth::new(self.token),
+                statement_pacing: self.statement_pacing,
+            })
+        }
     }
 }

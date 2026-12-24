@@ -1,7 +1,7 @@
 //! A secp256k1 public key, without k256 in the public API.
 
-use std::fmt;
-use std::hash::{Hash, Hasher};
+use core::fmt;
+use core::hash::{Hash, Hasher};
 
 /// A public key on the secp256k1 curve: the bank's webhook key
 /// ([`ServerKey::public_key`](crate::ServerKey::public_key)) and the public half of a
@@ -101,7 +101,7 @@ impl fmt::Display for InvalidPublicKey {
     }
 }
 
-impl std::error::Error for InvalidPublicKey {}
+impl core::error::Error for InvalidPublicKey {}
 
 #[cfg(test)]
 mod tests {

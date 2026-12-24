@@ -1,6 +1,6 @@
 //! A row of a statement, as `GET /personal/statement/...` and the webhook send it.
 
-use std::fmt;
+use core::fmt;
 
 use jiff::Timestamp;
 use monobank_core::serde_helpers::unix_seconds;
@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::client_info::Iban;
 use crate::redact::Redacted;
+use crate::prelude::*;
 
 monobank_core::id_type! {
     /// The id of a statement row (`id`), unique per transaction.

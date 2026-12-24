@@ -70,7 +70,7 @@ laravel-rust = { version = "0.5", default-features = false, features = ["databas
 # The webhook tests: a fake bank that serves the keys, and the keys that sign the
 # deliveries (personal secp256k1, acquiring P-256).
 wiremock = { workspace = true }
-k256 = { workspace = true }
+k256 = { workspace = true, features = ["std"] }
 p256 = { workspace = true, features = ["pkcs8", "std"] }
 base64 = { workspace = true, features = ["std", "simd-unsafe"] }
 serde_json = { workspace = true, features = ["std"] }

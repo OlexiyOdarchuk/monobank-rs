@@ -12,11 +12,15 @@
 //! known field names. A visitor's own `expecting` text is not kept: it can name the
 //! SDK's types.
 
-use std::borrow::Cow;
-use std::cell::RefCell;
+use alloc::borrow::Cow;
+use alloc::collections::BTreeSet;
+use core::cell::RefCell;
+use core::fmt::{self, Write as _};
+#[cfg(feature = "tokio")]
 use std::collections::HashSet;
-use std::fmt::{self, Write as _};
+#[cfg(feature = "tokio")]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "tokio")]
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde::Deserialize;
@@ -27,11 +31,13 @@ use serde::de::{
 use serde_json::value::RawValue;
 use sha2::{Digest as _, Sha256};
 
+#[cfg(feature = "tokio")]
 use monobank_core::report::{KIND_UNPARSED, Report, Shape as FormShape, Undocumented};
 
 use super::StatementEvent;
 use super::event::{STATEMENT_ITEM, hex};
-use super::relay::body_text;
+use super::text::body_text;
+use crate::prelude::*;
 
 /// The note that ends a shape cut to fit the link: a member in an object, an element
 /// in an array, so the shape stays JSON.
@@ -74,7 +80,8 @@ pub struct UnparsedEvent {
     /// Whether the app looked at the event (its body, reason or report), shared by
     /// clones. A handler that drops it unseen (a wildcard arm) gets the report logged.
     /// Relaxed: it publishes nothing but itself, and the receiver reads it after the
-    /// handler's future (or task) has finished.
+    /// handler's future (or task) has finished. Only with the receiver (`tokio`).
+    #[cfg(feature = "tokio")]
     seen: Arc<AtomicBool>,
 }
 
@@ -96,6 +103,7 @@ impl UnparsedEvent {
             body: body.to_vec(),
             reason: reason_of(body),
             digest: hex(&Sha256::digest(body)),
+            #[cfg(feature = "tokio")]
             seen: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -144,6 +152,7 @@ impl UnparsedEvent {
     ///     let _link = report.issue_url();
     /// }
     /// ```
+    #[cfg(feature = "tokio")]
     #[must_use]
     pub fn report(&self) -> Report {
         self.mark_seen();
@@ -156,16 +165,19 @@ impl UnparsedEvent {
         format!("body|{}", self.digest)
     }
 
+    #[cfg(feature = "tokio")]
     /// The reason, without counting as the app's look at it.
     pub(crate) fn unseen_reason(&self) -> &str {
         &self.reason
     }
 
+    #[cfg(feature = "tokio")]
     /// The body, without counting as the app's look at it.
     pub(crate) fn unseen_body(&self) -> &[u8] {
         &self.body
     }
 
+    #[cfg(feature = "tokio")]
     /// The report, without counting as the app's look at it.
     pub(crate) fn unseen_report(&self) -> Report {
         let text = body_text(&self.body);
@@ -202,6 +214,7 @@ impl UnparsedEvent {
         .report()
     }
 
+    #[cfg(feature = "tokio")]
     /// Whether this is the first body of its kind the app ignored in this process:
     /// `true` once per body, for up to [`MAX_IGNORED`] bodies, then `false`.
     pub(crate) fn first_ignored(&self) -> bool {
@@ -209,6 +222,7 @@ impl UnparsedEvent {
         self.first_in(IGNORED.get_or_init(Mutex::default))
     }
 
+    #[cfg(feature = "tokio")]
     /// Remembers this body in `ignored`; `true` if it was not there and there was room.
     fn first_in(&self, ignored: &Mutex<HashSet<String>>) -> bool {
         // Nothing that holds the lock can panic midway: a poisoned set is still whole.
@@ -218,6 +232,7 @@ impl UnparsedEvent {
             && ignored.insert(self.digest.clone())
     }
 
+    #[cfg(feature = "tokio")]
     /// What `Receiver::handle` logs at `warn` when the handler ignored the event: the
     /// report, with its long link, for the `first` time the body came (the bank
     /// redelivers and the relay repeats), a short line with the reason after that.
@@ -237,13 +252,16 @@ impl UnparsedEvent {
         }
     }
 
+    #[cfg(feature = "tokio")]
     /// Whether the app looked at this event or a clone of it.
     pub(crate) fn was_seen(&self) -> bool {
         self.seen.load(Ordering::Relaxed)
     }
 
-    /// Counts as the app's look at it, so no report is logged.
+    /// Counts as the app's look at it, so no report is logged. Nothing without the
+    /// receiver (`tokio`), which is what reads it.
     pub(crate) fn mark_seen(&self) {
+        #[cfg(feature = "tokio")]
         self.seen.store(true, Ordering::Relaxed);
     }
 }
@@ -276,24 +294,34 @@ fn known_key(key: &str) -> bool {
 /// The JSON field names of the webhook's models: the envelope's `type` and `data`, and
 /// every name [`StatementEvent`]'s derived `Deserialize` asks for, read from it by a
 /// [`Probe`], so a field added to a model is known without a list to keep up.
-fn known_keys() -> &'static HashSet<&'static str> {
-    static KEYS: OnceLock<HashSet<&'static str>> = OnceLock::new();
-    KEYS.get_or_init(|| {
-        let keys = RefCell::new(HashSet::from(["type", "data"]));
-        // It ends in an error by design: only the names it asked for matter.
-        let _ = StatementEvent::deserialize(Probe {
-            keys: &keys,
-            depth: 0,
-        });
-        keys.into_inner()
-    })
+#[cfg(feature = "std")]
+fn known_keys() -> &'static BTreeSet<&'static str> {
+    static KEYS: std::sync::OnceLock<BTreeSet<&'static str>> = std::sync::OnceLock::new();
+    KEYS.get_or_init(probe_keys)
+}
+
+/// Without `std` there is no `OnceLock` to keep the set in, so it is made again for each
+/// key: only for a body that did not parse, from a few dozen field names.
+#[cfg(not(feature = "std"))]
+fn known_keys() -> BTreeSet<&'static str> {
+    probe_keys()
+}
+
+fn probe_keys() -> BTreeSet<&'static str> {
+    let keys = RefCell::new(BTreeSet::from(["type", "data"]));
+    // It ends in an error by design: only the names it asked for matter.
+    let _ = StatementEvent::deserialize(Probe {
+        keys: &keys,
+        depth: 0,
+    });
+    keys.into_inner()
 }
 
 /// A deserializer that records the field names a type's `Deserialize` asks for: each
 /// struct gets every one of its fields, with a probe as the value, so nested structs
 /// are asked too. Scalars get a zero or an empty string.
 struct Probe<'k> {
-    keys: &'k RefCell<HashSet<&'static str>>,
+    keys: &'k RefCell<BTreeSet<&'static str>>,
     depth: usize,
 }
 
@@ -391,7 +419,7 @@ impl<'de> SeqAccess<'de> for ProbeSeq<'_> {
 }
 
 struct ProbeMap<'k> {
-    fields: std::slice::Iter<'static, &'static str>,
+    fields: core::slice::Iter<'static, &'static str>,
     probe: Probe<'k>,
 }
 
@@ -625,11 +653,11 @@ impl<'de> Visitor<'de> for KeyText {
     }
 
     fn visit_borrowed_bytes<E>(self, key: &'de [u8]) -> Result<Self::Value, E> {
-        Ok(std::str::from_utf8(key).ok().map(Cow::Borrowed))
+        Ok(core::str::from_utf8(key).ok().map(Cow::Borrowed))
     }
 
     fn visit_bytes<E>(self, key: &[u8]) -> Result<Self::Value, E> {
-        Ok(std::str::from_utf8(key)
+        Ok(core::str::from_utf8(key)
             .ok()
             .map(|key| Cow::Owned(key.to_owned())))
     }
@@ -655,7 +683,7 @@ fn reason_of(body: &[u8]) -> String {
         None => "the body is not JSON".to_owned(),
         Some(Some(reason)) => reason,
         // `parse` refused what this reading accepts: say what can be said.
-        Some(None) if std::str::from_utf8(body).is_err() => {
+        Some(None) if core::str::from_utf8(body).is_err() => {
             "the body holds bytes that are not UTF-8".to_owned()
         }
         Some(None) => "the body could not be read".to_owned(),
@@ -840,7 +868,7 @@ impl fmt::Display for Mismatch {
     }
 }
 
-impl std::error::Error for Mismatch {}
+impl core::error::Error for Mismatch {}
 
 impl de::Error for Mismatch {
     fn custom<T: fmt::Display>(_message: T) -> Self {
@@ -1029,7 +1057,7 @@ impl<'n, 'a: 'n> Deserializer<'n> for De<'n, 'a> {
 }
 
 struct Seq<'n, 'a, 'p> {
-    items: std::iter::Enumerate<std::slice::Iter<'n, Node<'a>>>,
+    items: core::iter::Enumerate<core::slice::Iter<'n, Node<'a>>>,
     path: &'p Path,
 }
 
@@ -1054,7 +1082,7 @@ impl<'n, 'a: 'n> SeqAccess<'n> for Seq<'n, 'a, '_> {
 }
 
 struct Map<'n, 'a, 'p> {
-    members: std::slice::Iter<'n, (Option<Cow<'a, str>>, Node<'a>)>,
+    members: core::slice::Iter<'n, (Option<Cow<'a, str>>, Node<'a>)>,
     /// The value of the key just read, and its path.
     value: Option<(&'n Node<'a>, Path)>,
     path: &'p Path,

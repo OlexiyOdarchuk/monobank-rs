@@ -1,7 +1,7 @@
 //! What the bank sends to the webhook: `{"type": ..., "data": ...}`.
 
-use std::borrow::Cow;
-use std::fmt;
+use alloc::borrow::Cow;
+use core::fmt;
 
 use monobank_core::webhook::{DedupKey, InvalidBody};
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,7 @@ use sha2::{Digest as _, Sha256};
 use super::unparsed::UnparsedEvent;
 use crate::client_info::AccountId;
 use crate::statement::StatementItem;
+use crate::prelude::*;
 
 /// The value of `type` for a transaction.
 pub(super) const STATEMENT_ITEM: &str = "StatementItem";
@@ -322,7 +323,7 @@ pub fn parse(body: &[u8]) -> Result<WebhookEvent, InvalidBody> {
 
 /// Lowercase hex of `bytes`.
 pub(super) fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
+    use core::fmt::Write as _;
     let mut text = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         // Writing to a `String` never fails.

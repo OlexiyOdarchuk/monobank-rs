@@ -4,6 +4,7 @@ use jiff::Timestamp;
 use monobank_core::serde_helpers;
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
+use crate::prelude::*;
 
 /// One row of the bank's rate table: what one unit of currency A costs in currency B.
 ///
@@ -73,7 +74,7 @@ impl Rates {
     }
 
     /// The rows, in the bank's order.
-    pub fn iter(&self) -> std::slice::Iter<'_, Rate> {
+    pub fn iter(&self) -> core::slice::Iter<'_, Rate> {
         self.0.iter()
     }
 
@@ -189,7 +190,7 @@ impl Rates {
 
 impl<'a> IntoIterator for &'a Rates {
     type Item = &'a Rate;
-    type IntoIter = std::slice::Iter<'a, Rate>;
+    type IntoIter = core::slice::Iter<'a, Rate>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter()
@@ -198,7 +199,7 @@ impl<'a> IntoIterator for &'a Rates {
 
 impl IntoIterator for Rates {
     type Item = Rate;
-    type IntoIter = std::vec::IntoIter<Rate>;
+    type IntoIter = alloc::vec::IntoIter<Rate>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.into_iter()
@@ -271,7 +272,7 @@ fn scale(
     } else {
         (i128::from(minor), power)
     };
-    for leg in std::iter::once(first).chain(second) {
+    for leg in core::iter::once(first).chain(second) {
         let (times, over) = match leg {
             Leg::Times(rate) => (rate, RATE_SCALE),
             Leg::DividedBy(rate) => (RATE_SCALE, rate),
