@@ -1295,7 +1295,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   under `/96` refused). The owner's `clientId` is read on a spawned task holding the owner's lock,
   with a 5 s timeout, so a dropped request does not cancel it. The body is read after
   the credential and the right to manage keys: one JSON object, no repeated key, no
-  unknown field (named, cut to 64 characters and escaped), `scope` by the strict
+  unknown field (`unknown field "<name>"`, cut to 64 characters, then escaped as a JSON
+  string, as filter errors and go-monobank-sdk name it), `scope` by the strict
   `Filter` reader on its own bytes, `maxTargets` 1..=2^31−1 as digits, `expiresAt`
   digits up to 253402300799 or `null`, `name` up to 256 bytes. Keys (`keys.rs`): only
   their SHA-256 is kept, in memory or in the state file (`state_file(path)` as in Go, no
