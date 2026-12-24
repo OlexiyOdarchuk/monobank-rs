@@ -150,9 +150,9 @@ struct Pair {
 ///
 /// | Request | Answer |
 /// |---|---|
-/// | not `POST` ([`into_router`] only) | 405, `Allow: POST` |
-/// | body over [`MAX_TOKEN_REQUEST_BYTES`] ([`issue`](Self::issue), [`into_router`], or [`refuse_too_large`](Self::refuse_too_large) from your handler) | 413 |
-/// | body that did not arrive whole ([`into_router`], or [`refuse_incomplete_body`](Self::refuse_incomplete_body) from your handler) | 408 |
+/// | not `POST` ([`into_router`] and [`into_actix_resource`] only) | 405, `Allow: POST` |
+/// | body over [`MAX_TOKEN_REQUEST_BYTES`] ([`issue`](Self::issue), [`into_router`], [`into_actix_resource`], or [`refuse_too_large`](Self::refuse_too_large) from your handler) | 413 |
+/// | body that did not arrive whole ([`into_router`], [`into_actix_resource`], or [`refuse_incomplete_body`](Self::refuse_incomplete_body) from your handler) | 408 |
 /// | not a JSON object; `client_id` or `client_secret` missing, empty, repeated or not a string | 400 |
 /// | not one of the pairs (the answer does not tell which field is wrong) | 401 |
 /// | otherwise | 200 `{"access_token":"…","expires_in":600}`, `Cache-Control: no-store` |
@@ -175,11 +175,23 @@ struct Pair {
 // every feature, so the table reads the same.
 #[cfg_attr(feature = "axum", doc = "[`into_router`]: Self::into_router")]
 #[cfg_attr(
+    feature = "actix-web",
+    doc = "[`into_actix_resource`]: Self::into_actix_resource"
+)]
+#[cfg_attr(
     not(feature = "axum"),
     doc = concat!(
         "[`into_router`]: https://docs.rs/monobank-business/",
         env!("CARGO_PKG_VERSION"),
         "/monobank_business/webhook/struct.TokenEndpoint.html#method.into_router"
+    )
+)]
+#[cfg_attr(
+    not(feature = "actix-web"),
+    doc = concat!(
+        "[`into_actix_resource`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/webhook/struct.TokenEndpoint.html#method.into_actix_resource"
     )
 )]
 #[derive(Clone)]
@@ -342,7 +354,8 @@ impl TokenEndpoint {
     /// caught and logged, and the answer stays as it was.
     ///
     /// Answer with [`TokenError::status`] (413) and [`TokenError::body`], as
-    /// `application/json`. `into_router` (feature `axum`) calls this itself; call
+    /// `application/json`. `into_router` (feature `axum`) and `into_actix_resource`
+    /// (feature `actix-web`) call this themselves; call
     /// it when your own handler reads the body.
     ///
     /// # Example
@@ -463,12 +476,10 @@ impl TokenEndpoint {
     /// endpoint sets none.
     #[cfg(feature = "axum")]
     pub fn into_router(self) -> axum::Router {
-        use axum::body::Bytes;
+        use axum::body::{Body, Bytes};
         use axum::extract::DefaultBodyLimit;
         use axum::extract::rejection::BytesRejection;
-        use axum::response::IntoResponse as _;
         use axum::routing::post;
-        use http::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE};
 
         let endpoint = move |headers: HeaderMap, body: Result<Bytes, BytesRejection>| {
             let tokens = self.clone();
@@ -481,27 +492,10 @@ impl TokenEndpoint {
                     }
                     Err(_) => Err(tokens.refuse_incomplete_body()),
                 };
-                match issued {
-                    Ok(issued) => (
-                        StatusCode::OK,
-                        [
-                            (CONTENT_TYPE, "application/json"),
-                            (CACHE_CONTROL, "no-store"),
-                        ],
-                        issued.body(),
-                    )
-                        .into_response(),
-                    Err(error) => error.into_response(),
-                }
+                answer(issued).map(Body::from)
             }
         };
-        let not_allowed = || async {
-            (
-                StatusCode::METHOD_NOT_ALLOWED,
-                [(ALLOW, "POST"), (CONTENT_TYPE, "application/json")],
-                error_body("method not allowed"),
-            )
-        };
+        let not_allowed = || async { method_not_allowed().map(Body::from) };
         axum::Router::new()
             .route("/", post(endpoint).fallback(not_allowed))
             .layer(DefaultBodyLimit::max(MAX_TOKEN_REQUEST_BYTES))
@@ -526,6 +520,41 @@ impl TokenEndpoint {
             })
             .collect()
     }
+}
+
+/// The answer of the ready endpoints to what [`TokenEndpoint::issue`] returned, the same
+/// on every framework: 200 with the token and `Cache-Control: no-store`, or the refusal's
+/// status and body; JSON either way.
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+fn answer(issued: Result<IssuedToken, TokenError>) -> http::Response<Vec<u8>> {
+    use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
+
+    let (status, body, no_store) = match issued {
+        Ok(issued) => (StatusCode::OK, issued.body(), true),
+        Err(error) => (error.status(), error.body(), false),
+    };
+    let mut answer = http::Response::new(body);
+    *answer.status_mut() = status;
+    let headers = answer.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    if no_store {
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    answer
+}
+
+/// The answer of the ready endpoints to a method other than POST: 405 with
+/// `Allow: POST` and a JSON refusal, not reported (it is not a token request).
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+fn method_not_allowed() -> http::Response<Vec<u8>> {
+    use http::header::{ALLOW, CONTENT_TYPE, HeaderValue};
+
+    let mut answer = http::Response::new(error_body("method not allowed"));
+    *answer.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+    let headers = answer.headers_mut();
+    headers.insert(ALLOW, HeaderValue::from_static("POST"));
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    answer
 }
 
 /// A token issued by [`TokenEndpoint::issue`].
@@ -839,6 +868,9 @@ fn is_json_media(headers: &HeaderMap) -> bool {
             .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
     })
 }
+
+#[cfg(feature = "actix-web")]
+mod with_actix;
 
 #[cfg(test)]
 mod tests;

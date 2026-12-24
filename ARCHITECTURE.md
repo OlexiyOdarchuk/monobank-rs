@@ -1525,7 +1525,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   rotation; token secrets of at least 32 bytes; credentials compared as SHA-256
   digests over every pair and both fields; a repeated `client_id` or `client_secret`
   is 400. `issue(headers, body)` is the framework-free core; `into_router` (axum)
-  adds 405, 413 and 408. A host that reads the body itself (the axum router, the
+  and `into_actix_resource` (actix-web, #299) add 405, 413 and 408, and both build
+  their answers with the same private functions (`answer`, `method_not_allowed`), so
+  the statuses, headers and bodies cannot drift; the same tests run on both. A host that reads the body itself (the axum router, the
   Laravel route, an actix-web resource, a user's handler) reports the 413 and 408 it
   makes before `issue` runs with `refuse_too_large` and `refuse_incomplete_body`
   (#322), so `on_rejected` and the log see every refusal; each returns the
