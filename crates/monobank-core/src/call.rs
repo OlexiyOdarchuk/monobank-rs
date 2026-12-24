@@ -508,7 +508,7 @@ mod tests {
         );
         assert_eq!(call().finish(&answer(200, &h, b""), None).unwrap(), None);
         // Through `map`, and without `finish`'s time.
-        let mapped = call().map(|now| now.map(|t| t.as_second()));
+        let mapped = call().map(|now| now.map(jiff::Timestamp::as_second));
         assert_eq!(
             mapped.finish(&answer(200, &h, b""), Some(at)).unwrap(),
             Some(1_800_000_000)
