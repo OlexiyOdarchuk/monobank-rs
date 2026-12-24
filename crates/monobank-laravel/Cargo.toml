@@ -79,3 +79,17 @@ all-features = true
 
 [lints]
 workspace = true
+
+# The hand-written webhook routes that the API crates' docs show, for an app without the
+# provider; `tests/doc_examples.rs` checks that the docs show the same text.
+[[example]]
+name = "personal_by_hand"
+required-features = ["personal"]
+
+[[example]]
+name = "acquiring_by_hand"
+required-features = ["acquiring"]
+
+[[example]]
+name = "installment_by_hand"
+required-features = ["installment"]

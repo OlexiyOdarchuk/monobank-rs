@@ -26,7 +26,7 @@ use crate::Client;
 use crate::client::header_text;
 use crate::common::{
     Amount, AuthorisationId, Href, Initial, PaymentId, Psu, Redacted, ScaApproach, ScaStatus,
-    UrlOrigin, max_chars, require,
+    UrlOrigin, max_chars, redact_opt, require,
 };
 use crate::consent::{
     ASPSP_SCA_APPROACH, AccountReference, Authorisation, authorisation, with_redirect,
@@ -191,6 +191,48 @@ impl Creditor {
             )
             .into())
         }
+    }
+}
+
+/// The payee as [`Client::payment`] reads it back (`creditor`).
+///
+/// The spec gives the same three required fields as [`Creditor`], but this is the
+/// bank's echo, so each field may be missing: a partial echo still decodes and leaves
+/// the rest of the payment readable, as go-monobank-sdk reads it. [`Creditor`], which
+/// [`Client::create_payment`] sends, keeps all three required.
+///
+/// `Debug` shows the first letter of the name and hides the identifier.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[doc(alias = "creditorPartyDescription")]
+pub struct PaymentCreditor {
+    /// The name (`name`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The identifier, of the form [`creditor_id_type`](Self::creditor_id_type) says
+    /// (`creditorId`).
+    #[serde(
+        rename = "creditorId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub creditor_id: Option<String>,
+    /// What the identifier is (`creditorIdType`).
+    #[serde(
+        rename = "creditorIdType",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub creditor_id_type: Option<CreditorIdType>,
+}
+
+impl fmt::Debug for PaymentCreditor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PaymentCreditor")
+            .field("name", &self.name.as_deref().map(Initial))
+            .field("creditor_id", &redact_opt(self.creditor_id.as_ref()))
+            .field("creditor_id_type", &self.creditor_id_type)
+            .finish()
     }
 }
 
@@ -384,9 +426,9 @@ pub struct Payment {
         skip_serializing_if = "Option::is_none"
     )]
     pub creditor_account: Option<AccountReference>,
-    /// The payee (`creditor`).
+    /// The payee (`creditor`), each of its fields as the bank sent it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub creditor: Option<Creditor>,
+    pub creditor: Option<PaymentCreditor>,
     /// The payer's account (`debtorAccount`).
     #[serde(
         rename = "debtorAccount",

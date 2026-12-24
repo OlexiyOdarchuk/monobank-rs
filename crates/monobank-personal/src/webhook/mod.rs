@@ -165,13 +165,22 @@
 //! - **The handler returns `laravel::Result<StatusCode>`.** Laravel has its own
 //!   `IntoResponse`, which covers a fixed list of axum types, so `Result<_,
 //!   WebhookError>` is not a valid return type (the `axum` feature's `IntoResponse` is
-//!   axum's). Map a 4xx (a forged or
-//!   malformed delivery) with `laravel::abort_with` and a fixed text, as Laravel shows a
-//!   client error's message to the sender; Laravel does not report it. Map a 5xx (key
-//!   unavailable, handler failed) with `laravel::Error::new(error.status(), error)`, which
-//!   is reported as a failure.
-//! - **`request.content()` is an `Option`**, `None` for a multipart body, which the bank
-//!   never sends: read the body, as sent, with `request.content().or_abort(400)?`.
+//!   axum's). Map a 4xx (a forged or malformed delivery) with `laravel::abort_with` and
+//!   a fixed text, as Laravel shows a client error's message to the sender; Laravel does
+//!   not report it. Map a 5xx (key unavailable, deduper failed, your handler failed)
+//!   to `laravel::Error::new(error.status(), ..)` with the variant's name only
+//!   (`WebhookError::log_name`): Laravel reports it with its whole cause chain, and the
+//!   source of a failed key fetch or deduper may name a host or a store. A panic in
+//!   your handler comes out of `laravel::task::spawn` as a `JoinError` with the panic's
+//!   message: turn it into `WebhookError::handler` and map it the same way. The message
+//!   then stays out of the Laravel log; Rust's panic hook still prints it to stderr, as
+//!   for any panic. Log your
+//!   handler's own errors inside it.
+//! - **Take the body as `Bytes`** and the headers as `HeaderMap`, not Laravel's
+//!   `Request`: `Request` parses a JSON body by its `Content-Type` and answers 400 when
+//!   it is not JSON, before the receiver sees it. A signed body the SDK cannot read
+//!   reaches your handler as `WebhookEvent::Unparsed`. A multipart body, which the bank
+//!   never sends, is only bytes too, and fails the signature check.
 //! - **Run the receiver in `laravel::task::spawn`**, not `tokio::spawn`, which loses the
 //!   app's context (`resolve`, `event::dispatch`, logging). Register the receiver once,
 //!   in `with_services` in `src/app.rs` (`app.instance(receiver)`), and take it in the
@@ -184,37 +193,47 @@
 //!   bank 403 (`TokenMismatch`, since `laravel-rust` 0.3.0), unless the route has
 //!   `.without_middleware::<PreventRequestForgery>()`.
 //!
-//! The sample below sets no body limit of its own; `monobank-laravel` puts 1 MiB on each
-//! route (`LimitBody::bytes(monobank::webhook::DEFAULT_MAX_BODY_BYTES)`), and a
-//! hand-mounted route should too.
-//!
 //! The `monobank-laravel` package does all of this: its `webhook::personal_routes`
 //! mounts the receiver at the secret path from `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`.
-//! By hand, not compiled here (it needs the `laravel` crate; `monobank-laravel`'s
-//! `tests/manual_pattern.rs` compiles and runs the same pattern, in each of the places
-//! above, against `laravel-rust` 0.5.0):
+//! By hand, the route file below is `monobank-laravel`'s
+//! [`examples/personal_by_hand.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank-laravel/examples/personal_by_hand.rs),
+//! compiled in CI against `laravel-rust` 0.5.0 (`tests/manual_pattern.rs` runs the same
+//! pattern in each of the places above):
 //!
 //! ```ignore
 //! // src/routes/webhooks.rs, registered with `routing.routes(routes::webhooks::routes)`
+//! use laravel::axum::body::Bytes;
 //! use laravel::http::StatusCode;
+//! use laravel::http::header::HeaderMap;
+//! use laravel::http::middleware::LimitBody;
 //! use laravel::prelude::*;
-//! use monobank_personal::webhook::{Receiver, WebhookError, WebhookEvent};
+//! use monobank::personal::webhook::{Receiver, WebhookError, WebhookEvent};
+//! use monobank::webhook::DEFAULT_MAX_BODY_BYTES;
 //!
 //! pub fn routes(route: &mut Router) {
-//!     // The secret segment from config (see "The URL" above). Stop at boot without
-//!     // it: an empty segment would leave the webhook at a path anyone can guess.
-//!     let Ok(secret) = std::env::var("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET") else {
+//!     // The secret segment from config ("The URL" in `monobank::personal::webhook`). Stop
+//!     // at boot without it: an empty segment would leave the webhook at a path anyone can
+//!     // guess.
+//!     let Some(secret) = std::env::var("MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET")
+//!         .ok()
+//!         .filter(|s| !s.is_empty())
+//!     else {
 //!         panic!("set MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET (32+ characters of A-Z a-z 0-9 - _)");
 //!     };
 //!     let path = format!("/webhooks/monobank/personal/{secret}");
 //!     route.get(&path, async || StatusCode::OK);
-//!     route.post(&path, monobank);
+//!     // The receiver's own limit, applied before the body is read.
+//!     route
+//!         .post(&path, monobank)
+//!         .middleware(LimitBody::bytes(DEFAULT_MAX_BODY_BYTES));
 //! }
 //!
-//! async fn monobank(receiver: Inject<Receiver>, request: Request) -> laravel::Result<StatusCode> {
+//! async fn monobank(
+//!     receiver: Inject<Receiver>,
+//!     headers: HeaderMap,
+//!     body: Bytes,
+//! ) -> laravel::Result<StatusCode> {
 //!     let receiver = Receiver::clone(&receiver);
-//!     let headers = request.headers().clone();
-//!     let body = request.content().or_abort(400)?.clone();
 //!     // A task of its own: it finishes even if the bank hangs up and the request is
 //!     // dropped.
 //!     laravel::task::spawn(async move {
@@ -228,17 +247,32 @@
 //!             .await
 //!     })
 //!     .await
-//!     .map_err(WebhookError::handler)?
+//!     // A panic in the handler is `WebhookError::Handler` too: its message stays out of
+//!     // the Laravel log (Rust's panic hook still prints it to stderr, as for any panic).
+//!     .unwrap_or_else(|panic| Err(WebhookError::handler(panic)))
 //!     .map_err(|error| {
-//!         // Laravel shows a client error's message to the sender: a fixed text.
 //!         if error.status().is_client_error() {
+//!             // Laravel shows a client error's message to the sender: a fixed text.
 //!             laravel::abort_with(error.status(), "invalid request")
 //!         } else {
-//!             laravel::Error::new(error.status(), error)
+//!             // Laravel logs a 5xx with its whole cause chain: the variant alone.
+//!             laravel::Error::new(error.status(), WebhookFailed(error.log_name()))
 //!         }
 //!     })?;
 //!     Ok(StatusCode::OK)
 //! }
+//!
+//! /// A 5xx as Laravel reports it, without the source, which may name a host or a store.
+//! #[derive(Debug)]
+//! struct WebhookFailed(&'static str);
+//!
+//! impl std::fmt::Display for WebhookFailed {
+//!     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+//!         write!(f, "monobank webhook failed: {}", self.0)
+//!     }
+//! }
+//!
+//! impl std::error::Error for WebhookFailed {}
 //! ```
 //!
 //! # Events this SDK cannot read

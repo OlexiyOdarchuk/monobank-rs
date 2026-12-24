@@ -196,22 +196,22 @@ impl Client {
     /// `GET /api/merchant/wallet?walletId=...`.
     /// [Official docs](https://monobank.ua/api-docs/acquiring/extras/tokens/get--api--merchant--wallet).
     ///
-    /// Retried after a temporary failure (it only reads). The wallet id goes in the
-    /// query string, which the SDK never writes to logs or errors.
+    /// The spec does not require `walletId`, nor say what the bank answers without
+    /// it: an empty `wallet` is left out of the query. Retried after a temporary
+    /// failure (it only reads). The wallet id goes in the query string, which the SDK
+    /// never writes to logs or errors.
     ///
     /// # Errors
     ///
     /// - [`Error::Api`](crate::Error::Api): 400 `BAD_REQUEST`; 403 `FORBIDDEN`; 429
     ///   `TMR`; 500 `INTERNAL_ERROR`.
-    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `wallet` is blank;
-    ///   nothing was sent.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/wallet")]
     pub async fn wallet(&self, wallet: &WalletId) -> Result<Vec<WalletCard>> {
-        require_id(wallet.as_str(), "the wallet id is empty")?;
-        let api = ApiRequest::get(WALLET).query("walletId", wallet.as_str());
+        let id = wallet.as_str();
+        let api = ApiRequest::get(WALLET).query_opt("walletId", (!id.is_empty()).then_some(id));
         Ok(self.send::<WalletBody>(api).await?.wallet)
     }
 

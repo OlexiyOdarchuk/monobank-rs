@@ -147,9 +147,9 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `p256` | P-256: acquiring webhook verification, and signing the orders of the monopay button (`MonopaySigningKey`; no p256 type is public). |
 | `sha1`, `sha2`, `hmac` | Corporate key id (SHA-1 of the public key, the bank's choice), SHA-256 (also the dedup key of personal webhook events of an unknown type, over their raw `data`, read with `serde_json`'s `raw_value` feature, the dedup key of acquiring webhooks without `modifiedDate`, over the verified body, and the SHA-256 fingerprint by which Open Banking's `Debug` names the client certificate, and the digests the personal relay keeps of its keys, its admin secret and the account tokens it checked; in monobank-core, the signature of a report of undocumented behaviour), installment and business HMAC with constant-time compare, and the dedup key of business webhook bodies the SDK cannot read. In `monobank-laravel`, SHA-256 names the cache entries of `CacheDeduper`, so ids in a webhook's key do not reach the cache or its logs. |
 | `subtle`, `uuid` | Constant-time comparison of Bearer token bytes, and parsing the signed UUID headers on business webhooks. `subtle` also compares the personal relay's key and admin-secret digests and the account's `clientId`: a hand-written loop can be turned back into an early exit by the optimizer. |
-| `tower` (dev) | Exercise the business webhook router with in-process HTTP requests; in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
+| `tower` (dev) | Exercise the business webhook router with in-process HTTP requests, and the personal one where a test runs on tokio's paused clock (real sockets would let that clock jump); in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
-| `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM. |
+| `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM; the business token endpoint writes its tokens in base64url. |
 | `url` | (core: with `tokio` or `blocking`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
@@ -544,9 +544,12 @@ length. The oldest row of a full answer is found by time, not by position. A ful
 answer with nothing new (500 or more rows in one second, so some may be missing) ends
 the stream with `Error::PageOverflow`, instead of looping; older rows can be fetched
 with a range ending a second before it. `to = None` is resolved when the stream is
-first polled, and a `from` after it is `InvalidRequest`. At most one answer and the
-ids of one second are held. A property test against a fake bank (any answer order,
-bursts of rows at window edges) checks that every row comes once, or the overflow is
+first polled. The walk starts at `to` (or now), cut to now + 1 h (#233, as
+go-monobank-sdk): a window that starts in the future gets the corporate spec's 400
+`Value 'from' must be before current time`, and the hour covers a client clock that is
+behind. A `from` after that end is `InvalidRequest` (`walk_end`). At most one answer
+and the ids of one second are held. A property test against a fake bank (any answer
+order, bursts of rows at window edges) checks that every row comes once, or the overflow is
 real.
 
 ### Webhooks
@@ -707,9 +710,10 @@ Rules that make this so:
   `app.singleton(async |app| Ok(monobank::acquiring::Client::new(&config.token)))`
   and `Inject<monobank::acquiring::Client>` in a handler.
 - Receivers take `(&http::HeaderMap, &[u8])`: what every framework gives (Laravel for
-  Rust: `request.headers()` and `request.content().or_abort(400)?`, the body as sent:
-  `content()` is an `Option`, `None` for a multipart body). No receiver needs a framework
-  type.
+  Rust: the handler's `HeaderMap` and `Bytes` arguments, the body as sent whatever its
+  `Content-Type`; Laravel's `Request` parses a JSON body and answers 400 when it is not
+  JSON, before the receiver could take a signed body it cannot read, #227). No receiver
+  needs a framework type.
 - With the `axum` feature, `WebhookError` implements `axum::response::IntoResponse`, so
   an axum handler returns it as is; the ready axum `Router` is an extra for plain axum
   apps. Laravel for Rust does not take it: its `IntoResponse` is its own trait
@@ -717,8 +721,16 @@ Rules that make this so:
   WebhookError>` is not a valid handler return type there. A Laravel handler returns
   `laravel::Result<StatusCode>` and maps the error: a 4xx to
   `laravel::abort_with(error.status(), "invalid request")` (Laravel shows a client error's
-  message to the sender and does not report it), a 5xx to
-  `laravel::Error::new(error.status(), error)`, which is reported as a failure.
+  message to the sender and does not report it), a 5xx to `laravel::Error::new(error.status(),
+  ..)` with the variant's name only (`WebhookError::log_name`), which is reported as a
+  failure without its source: Laravel logs the whole cause chain, and the source of a failed
+  key fetch or deduper may name a host or a store (#227; `monobank-laravel`'s routes do the
+  same, #226). A panic in the handler comes out of `laravel::task::spawn` as a `JoinError`
+  carrying the panic's message, so the examples turn it into `WebhookError::handler` and
+  map it the same way: the message stays out of the Laravel log, while Rust's panic hook
+  still prints it to stderr, as for any panic. The examples are compiled as `monobank-laravel`'s
+  `examples/*_by_hand.rs`, and `tests/doc_examples.rs` checks that the API crates' docs show
+  the same text.
 - Errors implement `std::error::Error + Send + Sync + 'static`, so they pass through
   `anyhow`, `thiserror` wrappers and frameworks' own error types.
 - No tokio runtime is started by the SDK and nothing runs in the background, so it
@@ -1043,10 +1055,12 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (first letter), the webhook URL's path, the TIN, and a statement row's description,
   comment, receipt number and counterparty. `set_webhook` requires an `https` URL
   (the base-URL rule with a query allowed: absolute, a host, no user info or fragment,
-  plain `http` only to loopback), because every transaction travels to it; removing
-  the webhook with an empty string is documented by the bank but the setter
-  still rejects empty URLs. `ClientInfo::is_adult` is present with grant `A` and
-  redacted in `Debug`.
+  plain `http` only to loopback), because every transaction travels to it, so it
+  refuses an empty URL; `delete_webhook` sends the empty `webHookUrl` the spec
+  documents for turning the webhook off (#158; the same name as corporate's). A
+  token has one webhook, so that turns delivery off for every program on the token,
+  a relay included. `ClientInfo::is_adult` is present with grant `A` and redacted in
+  `Debug`.
   Client payments require separate activation for the token. Creation, status
   and cancellation are POSTs with no automatic replay once sent. The callback
   URL follows webhook URL rules. Its payload is a payment status, distinct from
@@ -1320,9 +1334,12 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   order (oldest or newest first) from the answers rather than from `direction`
   (deprecated). No call spans more than 31 days, the two extra seconds included (the
   spec gives no limit; personal's is 31 days and 1 hour); a longer period is read in
-  parts, oldest first. Whether `{from}` and `{to}` are included is not documented
-  (the spec's example suggests `{to}` is), so the stream sends `from - 1` (0 stays 0)
-  and `to + 1` and drops rows outside the period, which is right either way; a row at
+  parts, oldest first. A `to` in the future is not cut, unlike personal's (#233):
+  corp-api documents no 400 for a `from` in the future, and the walk starts at `from`,
+  so only its last parts reach past now. Whether `{from}` and `{to}` are included is
+  not documented (the spec's example suggests `{to}` is), so the stream sends
+  `from - 1` (0 stays 0) and `to + 1` and drops rows outside the period, which is
+  right either way; a row at
   such a second shows the bank includes that bound, and from then on it is sent
   exactly (a full answer with such rows is asked again). It never sends `from == to`
   (go-monobank-sdk's B8: the bank answers 400): one second goes out with a
@@ -1369,6 +1386,19 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   with an `unknown-value` report (reason `X-Bank-Event-Type: a value the SDK does not
   know (class other, length N)`, N at most 64, never the value); other malformed
   types are 401.
+  The token endpoint (#230, maintainer 2026-12-24: a port of go-monobank-sdk's
+  `NewTokenHandler`, named `webhook::TokenEndpoint` because "handler" here is the
+  user's event closure) computes tokens instead of storing them:
+  base64url(HMAC-SHA256(token secret, `monobank/business/token/1\n` + Unix minute +
+  `\n` + login)) without padding, `expires_in` 600; `active_tokens` gives 13 per pair
+  (the next minute, the current one and 11 before it), so a token lives 11 to 12
+  minutes and survives a clock a minute behind. The wire is Go's, byte for byte
+  (statuses, `{"error":"…"}` texts with Go's line feed, `Cache-Control: no-store`),
+  so both SDKs issue and accept the same tokens. Several pairs side by side for
+  rotation; token secrets of at least 32 bytes; credentials compared as SHA-256
+  digests over every pair and both fields; a repeated `client_id` or `client_secret`
+  is 400. `issue(headers, body)` is the framework-free core; `into_router` (axum)
+  adds 405, 413 and 408.
   Payment amounts retain their decimal digits and `currencyCode` is kept as sent.
   `version` is not read (the spec says to ignore unknown fields of later compatible
   versions). A signed body the SDK cannot read (a field of another JSON type, a
