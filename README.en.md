@@ -5,7 +5,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/animations/hero-dark.svg">
-    <img src="assets/animations/hero-light.svg" alt="Ferris the crab throws a payment card to the Go gopher, who catches it and throws it back" width="520">
+    <img src="assets/animations/hero-light.svg" alt="Ferris the crab and the Go gopher pass a payment card back and forth" width="520">
   </picture>
   <br>
   <sub>Ferris: Karen Rustad Tölva (CC0); gopher: MariaLetta (CC0), after Renée French (CC BY 4.0). <a href="assets/brand/CREDITS.md">Artwork credits</a>.</sub>

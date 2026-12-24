@@ -11,9 +11,10 @@
 // stop on their own there, for pages that show them without this script (the READMEs).
 // Each theme has its own file, as with Picture.astro; the hidden one is `display: none`,
 // so a lazy image is not fetched until the theme changes.
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { sites } from '../../theme/sites.mjs';
+
+// The files, read at build time, relative to this component.
+const files = import.meta.glob('../../../assets/animations/*-light.svg', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
 
 interface Props {
   name: string;
@@ -21,7 +22,7 @@ interface Props {
 }
 
 const { name, alt } = Astro.props;
-const svg = readFileSync(join(process.cwd(), '..', 'assets', 'animations', `${name}-light.svg`), 'utf8');
+const svg = files[`../../../assets/animations/${name}-light.svg`] ?? '';
 const box = svg.match(/viewBox="[\d.-]+ [\d.-]+ ([\d.]+) ([\d.]+)"/);
 const timing = svg.match(/animation:k0 ([\d.]+)s linear (\d+) both/);
 if (!box || !timing) throw new Error(`assets/animations/${name}-light.svg has no viewBox or no timing; run node site/animations/build.mjs`);
@@ -35,10 +36,9 @@ const src = (theme: string) => `${sites[sites.current].base}animations/${name}-$
 <figure class="mono-figure mono-animation" data-animation data-play-for={playFor}>
   <img class="mono-light-only" src={src('light')} alt={alt} width={width} height={height} loading="lazy" decoding="async" />
   <img class="mono-dark-only" src={src('dark')} alt={alt} width={width} height={height} loading="lazy" decoding="async" />
-  <figcaption>
-    <slot />
-    <button type="button" class="mono-animation-button" hidden data-stop={labels.stop} data-play={labels.play}>{labels.play}</button>
-  </figcaption>
+  <figcaption><slot /></figcaption>
+  {/* Outside the caption, so that the figure's name is the caption and not "… Play". */}
+  <button type="button" class="mono-animation-button" hidden data-stop={labels.stop} data-play={labels.play}>{labels.play}</button>
 </figure>
 
 <script>
@@ -61,12 +61,19 @@ const src = (theme: string) => `${sites[sites.current].base}animations/${name}-$
       run += 1;
       for (const image of images) image.src = `${image.src.split('#')[0]}#${play ? `play-${run}` : 'still'}`;
       button.textContent = play ? button.dataset.stop! : button.dataset.play!;
-      // At the end the file rests on its still by itself; only the button changes.
+      // At the end the file rests on its still by itself; only the button changes. The
+      // animation starts when the image has loaded, so the time counts from there.
       if (play) {
-        timer = setTimeout(() => {
-          playing = false;
-          button.textContent = button.dataset.play!;
-        }, playFor);
+        const ran = run;
+        const end = () => {
+          if (ran !== run) return;
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            playing = false;
+            button.textContent = button.dataset.play!;
+          }, playFor);
+        };
+        for (const image of images) image.addEventListener('load', end, { once: true });
       }
     };
 

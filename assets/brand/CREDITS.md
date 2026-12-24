@@ -20,7 +20,8 @@ The `*-bare` files (`rust-courier`, `go-courier`, `passing-air`) are the same dr
 The animations in `../animations/` (hero, relay, dedup and the others) move these same
 drawings: Ferris and the gopher of `passing-air-bare.svg`, cut out by
 `site/animations/lib.mjs`, with the same credits as above. Their coordinates are rounded to
-one decimal, which changes nothing visible. The bank, the program windows, the filters,
+one decimal, which changes nothing visible. The word "mono" on the hero's card is a path of Geologica 600 (`site/animations/word.py`), not
+text, so it looks the same everywhere. The bank, the program windows, the filters,
 the ticks, the clock and the other pictograms in them are made for this project; the bank
 is the common sign of a building with columns, not monobank's logo. The frames carry no
 text, so one file serves both languages and both sites; each SVG names the authors in a

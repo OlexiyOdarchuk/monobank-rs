@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Track } from './timeline.mjs';
+import { MONO_WORD } from './word.mjs';
 
 /** Who drew the characters; every file names them in a comment (assets/brand/CREDITS.md). */
 export const CREDITS =
@@ -18,13 +19,14 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 // The colours of the brand pictures, the same values as scripts/brand-bare.mjs (build.mjs
 // checks that they still are): a black card and dark lines on the light theme, a white
 // card and white lines on the dark one. `raised` and `faint` are the site's
-// --mono-bg-raised and --mono-text-faint (site/theme/tokens.css), for the pictograms' fill
-// and for what has not happened yet.
+// --mono-bg-raised (site/theme/tokens.css), for the pictograms' fill, and a grey for
+// what has not happened yet: on the light theme darker than the site's --mono-text-faint,
+// at least 3:1 against the fill (3.78:1) and the page (4.05:1), as a graphic needs.
 export const THEMES = {
   light: {
     'card-bg': '#141619', 'card-fg': '#FFFFFF', 'card-chip': '#E0B95E', 'card-edge': '#3A4048',
     'ink-lines': '#1E2329', shadow: '#000000', 'shadow-opacity': '1',
-    raised: '#F4F1EA', faint: '#8A8F96',
+    raised: '#F4F1EA', faint: '#767B82',
   },
   dark: {
     'card-bg': '#F7F5F0', 'card-fg': '#141619', 'card-chip': '#E0B95E', 'card-edge': '#C9C4B8',
@@ -56,24 +58,27 @@ export function brand() {
   const card = art.match(/<g transform="rotate\(-8 1000 190\) translate\(800 64\)"><g>([\s\S]*?)<\/g><\/g>/);
   const arcs = art.match(/(<path d="M1210 52\.8[\s\S]*?)<\/svg>\s*$/);
   const flights = art.match(/^<svg[^>]*>(<path d="M600 400[^>]*\/><path d="M1180 150[^>]*\/>)/);
-  if (!card || !arcs || !flights) throw new Error('passing-air-bare.svg changed its card, signal or flight lines; update site/animations/lib.mjs');
+  const word = card?.[1].match(/<text[^>]*>mono<\/text>/);
+  if (!card || !word || !arcs || !flights) throw new Error('passing-air-bare.svg changed its card, signal or flight lines; update site/animations/lib.mjs');
   const style = 'fill-rule:evenodd;clip-rule:evenodd;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:1.5';
   return {
     // Ferris: 1200 x 800, the gopher: 600 x 600, as in the original.
     symbols:
       `<symbol id="ferris" viewBox="0 0 1200 800" style="${style}">${trim(inner(ferris))}</symbol>` +
       `<symbol id="gopher" viewBox="0 0 600 600" style="${style}">${trim(inner(gopher))}</symbol>`,
-    // The card of the pictures, 400 x 252, with "mono" in its own type.
-    card: card[1],
+    // The card of the pictures, 400 x 252; its word is a path, so no font is needed.
+    card: card[1].replace(word[0], `<path d="${MONO_WORD}" style="fill:var(--card-fg,#FFFFFF)"/>`),
     arcs: trim(arcs[1]),
     flights: flights[1],
   };
 }
 
+const r1 = (v) => Math.round(v * 10) / 10;
 /** Ferris standing on (x, y) (the middle of his feet), `w` wide. */
-export const ferris = (x, y, w) => `<use href="#ferris" x="${x - w / 2}" y="${y - (w * 2) / 3 * 0.86}" width="${w}" height="${(w * 2) / 3}"/>`;
+export const ferris = (x, y, w) =>
+  `<use href="#ferris" x="${r1(x - w / 2)}" y="${r1(y - ((w * 2) / 3) * 0.86)}" width="${r1(w)}" height="${r1((w * 2) / 3)}"/>`;
 /** The gopher standing on (x, y), `w` wide. */
-export const gopher = (x, y, w) => `<use href="#gopher" x="${x - w / 2}" y="${y - w * 0.9}" width="${w}" height="${w}"/>`;
+export const gopher = (x, y, w) => `<use href="#gopher" x="${r1(x - w / 2)}" y="${r1(y - w * 0.9)}" width="${r1(w)}" height="${r1(w)}"/>`;
 
 // ---- Pictograms. Each is drawn around (0, 0); a scene places it. -----------------------
 
@@ -173,14 +178,14 @@ export const queue = () =>
 /** A job in the queue. */
 export const job = () => `<rect x="-18" y="-24" width="36" height="48" rx="6" fill="var(--ink-lines)"/><rect x="-10" y="-14" width="11" height="9" rx="2" fill="var(--card-chip)"/>`;
 
-/** A gear: a worker that does the job. */
+/** A gear: work being done (in Laravel, the queued listener a worker runs). */
 export const gear = () => {
   const teeth = Array.from({ length: 8 }, (_, i) => `<rect x="-7" y="-34" width="14" height="16" rx="3" transform="rotate(${i * 45})" fill="var(--ink-lines)"/>`).join('');
   return `${teeth}<circle r="24" ${ln({ 'stroke-width': 6 })}/><circle r="8" fill="var(--ink-lines)"/>`;
 };
 
 /** An arrowhead pointing right, or left with `way` -1. */
-export const head = (way = 1) => `<path d="M${-8 * way} -9 ${4 * way} 0 ${-8 * way} 9" ${bare({ 'stroke-width': 5 })}/>`;
+export const head = (way = 1, width = 5) => `<path d="M${-8 * way} -9 ${4 * way} 0 ${-8 * way} 9" ${bare({ 'stroke-width': width })}/>`;
 
 /** A clock face: the line beside it is time. */
 export const clock = () => `<circle r="24" ${ln({ 'stroke-width': 5 })}/><path d="M0-13V0l9 6" ${bare({ 'stroke-width': 5 })}/>`;

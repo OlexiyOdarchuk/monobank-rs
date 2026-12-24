@@ -28,12 +28,14 @@ for (const [theme, vars] of Object.entries(THEMES)) {
 const names = (await readdir(join(here, 'scenes'))).filter((f) => f.endsWith('.mjs')).sort();
 await mkdir(out, { recursive: true });
 let stale = 0;
+const made = new Set();
 for (const file of names) {
   const mod = await import(pathToFileURL(join(here, 'scenes', file)).href);
   const scene = mod.default();
   for (const theme of Object.keys(THEMES)) {
     const svg = scene.render(theme, CREDITS);
     const path = join(out, `${scene.name}-${theme}.svg`);
+    made.add(`${scene.name}-${theme}.svg`);
     if (check) {
       const old = await readFile(path, 'utf8').catch(() => '');
       if (old !== svg) {
@@ -45,6 +47,13 @@ for (const file of names) {
       const kb = (n) => (n / 1024).toFixed(1);
       console.log(`${scene.name}-${theme}.svg: ${kb(svg.length)} KiB, ${kb(gzipSync(svg).length)} KiB gzipped, ${scene.duration} s x ${scene.loops}`);
     }
+  }
+}
+// A file that no scene makes any more is stale too: it would be served and copied on.
+for (const file of await readdir(out)) {
+  if (file.endsWith('.svg') && !made.has(file)) {
+    console.error(`stale: assets/animations/${file} comes from no scene in site/animations/scenes; delete it`);
+    stale++;
   }
 }
 if (stale) process.exit(1);

@@ -284,10 +284,6 @@ site-search button[data-open-modal] {
    plays it. The button exists only where the animation can move. The caption is a few
    lines of explanation, so it starts at the left edge, as the text does. */
 .mono-animation figcaption {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.5rem;
   text-align: start;
 }
 
@@ -296,6 +292,8 @@ site-search button[data-open-modal] {
 }
 
 .mono-animation-button {
+  display: block;
+  margin-top: 0.5rem;
   padding: 0.125rem 0.625rem;
   border: 1px solid var(--mono-hairline);
   border-radius: 0.375rem;
@@ -303,6 +301,10 @@ site-search button[data-open-modal] {
   color: var(--mono-accent-text);
   font: inherit;
   cursor: pointer;
+}
+
+.mono-animation-button[hidden] {
+  display: none;
 }
 
 .mono-animation-button:hover {

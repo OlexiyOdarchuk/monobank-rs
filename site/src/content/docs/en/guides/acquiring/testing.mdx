@@ -125,15 +125,19 @@ the invoice in the [split example](#split-payments), serve a temporary P-256 key
 
 <Example example="monobank/offline#acquiring" />
 
-### With a tunnel: the whole flow in one program
-
 <Animation
   name="acquiring"
   alt="Animation as a sequence diagram with three lines: your shop (Ferris the crab and the gopher), the bank and the buyer's phone. In turn: an invoice goes from the shop to the bank, the payment page comes back to the shop, the shop sends the buyer to the page, a card goes from the phone to the bank, a signed webhook goes from the bank to the shop, the shop asks for the status and gets a tick, the shop asks for a refund, and a coin goes from the bank to the phone."
 >
-  The whole flow from top to bottom: the invoice, the payment page the shop sends the buyer
-  to, the card payment, the webhook, the check with `invoice_status`, and the refund.
+  The whole acquiring flow from top to bottom: the invoice, the payment page the shop sends
+  the buyer to, the card payment, the webhook, the check with `invoice_status`, and the
+  refund with `cancel_invoice` (`POST /api/merchant/invoice/cancel`). The example below
+  covers the steps up to `invoice_status`; a test invoice takes no money, so there is
+  nothing to refund.
 </Animation>
+
+### With a tunnel: the whole flow in one program
+
 
 [`examples/acquiring_axum.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_axum.rs)
 makes a test invoice of 1 UAH, receives its webhook on an axum server, checks it and prints

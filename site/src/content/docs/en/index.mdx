@@ -8,7 +8,7 @@ hero:
   # The animation of assets/animations (site/animations/build.mjs): it plays once, in 5 s,
   # and does not move under prefers-reduced-motion.
   image:
-    html: '<img class="mono-light-only" src="/rust/animations/hero-light.svg" alt="Ferris the crab throws a payment card to the Go gopher, who catches it and throws it back" width="2050" height="900" loading="lazy"><img class="mono-dark-only" src="/rust/animations/hero-dark.svg" alt="Ferris the crab throws a payment card to the Go gopher, who catches it and throws it back" width="2050" height="900" loading="lazy">'
+    html: '<img class="mono-light-only" src="/rust/animations/hero-light.svg" alt="Ferris the crab and the Go gopher pass a payment card back and forth" width="2050" height="900" loading="eager" fetchpriority="high"><img class="mono-dark-only" src="/rust/animations/hero-dark.svg" alt="Ferris the crab and the Go gopher pass a payment card back and forth" width="2050" height="900" loading="eager" fetchpriority="high">'
   actions:
     - text: First call in 5 minutes
       link: /rust/en/start/quick-start/
