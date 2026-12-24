@@ -92,23 +92,25 @@ mod tests {
         assert!(matches!(failed, Ok(Err(WebhookError::Handler(_)))));
     }
 
+    #[allow(clippy::panic, reason = "the panic is what the test is about")]
+    async fn panics_while_running(_: u32) -> Result<(), &'static str> {
+        panic!("while it runs")
+    }
+
+    #[allow(clippy::panic, reason = "the panic is what the test is about")]
+    async fn panics_in_the_deduper<H>(_handler: H) -> Result<(), WebhookError> {
+        panic!("in the deduper")
+    }
+
     #[tokio::test]
     async fn a_panic_in_the_handler_is_a_handler_error_inside() {
         #[allow(clippy::panic, reason = "the panic is what this test is about")]
-        let while_running = run_detached(
-            |_: u32| async {
-                if true {
-                    panic!("while it runs");
-                }
-                Ok::<_, &'static str>(())
-            },
-            |handler| async move {
-                let result: Result<(), BoxError> = handler(1).await;
-                // The receiver sees an error it can release the claim on.
-                assert!(result.is_err());
-                result.map_err(WebhookError::Handler)
-            },
-        )
+        let while_running = run_detached(panics_while_running, |handler| async move {
+            let result: Result<(), BoxError> = handler(1).await;
+            // The receiver sees an error it can release the claim on.
+            assert!(result.is_err());
+            result.map_err(WebhookError::Handler)
+        })
         .await;
         assert!(matches!(while_running, Ok(Err(WebhookError::Handler(_)))));
 
@@ -131,12 +133,7 @@ mod tests {
         #[allow(clippy::panic, reason = "the panic is what this test is about")]
         let outside = run_detached(
             |_: u32| async { Ok::<_, std::convert::Infallible>(()) },
-            |_handler| async {
-                if true {
-                    panic!("in the deduper");
-                }
-                Ok(())
-            },
+            panics_in_the_deduper,
         )
         .await;
         assert!(matches!(outside, Err(WebhookError::Handler(_))));
