@@ -1,0 +1,113 @@
+---
+title: "Коди помилок API monobank"
+description: "Де monobank SDK на Rust тримає код помилки банку для кожного API, таблиці кодів еквайрингу й corp-api, відмови корпоративного API, повідомлення Open Banking і як вирішити, що робити далі."
+sidebar:
+  order: 2
+  label: "Коди помилок"
+---
+
+import Example from '~/components/Example.astro';
+
+Коли банк відповідає статусом, якого виклик не чекає, ви отримуєте `Error::Api` з
+`ApiError`. Код банку в ньому дає `code()`, текст `description()`. Розгалужуйтеся за
+статусом і кодом: текст призначено людині, часто українською, і банк може його змінити.
+Що означає кожен варіант `Error` і що SDK повторює сам, див.
+[Помилки й повтори](/rust/solutions/errors-and-retries/). Код із
+[`examples/errors.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/errors.rs),
+його функції перевірено тестами без банку:
+
+```sh
+cargo test -p monobank --features acquiring,business --example errors
+```
+
+## Де код у кожному API
+
+| API | Тіло помилки | `code()` | Що ще є |
+|---|---|---|---|
+| Персональний | `errorDescription` | Зазвичай немає | `is_rate_limited()`, `is_vpn_blocked()`, `is_edge_block()` |
+| Корпоративний (провайдери) | Текст, як у персонального | Немає | `AccessDenied::of`, `KeyRefused::of` (нижче) |
+| Еквайринг | `errCode`, `errText` | `errCode` | Модуль `acquiring::error_code` |
+| corp-api (бізнес) | `errorCode`, текст | `errorCode` | Модуль `business::error_code` |
+| Покупка частинами | `message` | Немає | `trace_id()`: дайте його підтримці банку |
+| Open Banking | `apiClientMessages` | Код першого повідомлення | `client_messages`, `CURRENCY_MISMATCH` |
+
+Список кодів відкритий: банк може надіслати код, якого в SDK немає, і `code()` віддасть
+його як є. Тож у `match` завжди лишайте гілку для решти.
+
+## Еквайринг: `acquiring::error_code`
+
+| Константа | Код | Статус | Що означає |
+|---|---|---|---|
+| `BAD_REQUEST` | `BAD_REQUEST` | 400 | Запит неправильний |
+| `BAD_REQUEST_1001` | `1001` | 400 | Те саме; на `subscription/remove` ще «ця підписка вже має списання» |
+| `INVALID_MERCHANT_PAYM_INFO` | `INVALID_MERCHANT_PAYM_INFO` | 400 | Поле `merchantPaymInfo` неправильне |
+| `ORDER_IN_PROGRESS` | `ORDER_IN_PROGRESS` | 400 | Суму на QR-касі вже оплачують, її не можна скинути |
+| `HOLD_INVOICE_NOT_FINALIZED` | `HOLD_INVOICE_NOT_FINALIZED` | 400 | Холд оплачено, але ще не фіналізовано |
+| `WRONG_CANCEL_AMOUNT` | `WRONG_CANCEL_AMOUNT` | 400 | Повернення неправильної суми або вже поверненого платежу |
+| `TOKEN_NOT_FOUND` | `TOKEN_NOT_FOUND` | 400 | Токен картки не знайдено |
+| `FORBIDDEN` | `FORBIDDEN` | 403 | Токен (`X-Token`) неправильний |
+| `NOT_FOUND` | `NOT_FOUND` | 404 | Нічого не знайдено за полем запиту |
+| `NOT_FOUND_1004` | `1004` | 404 | Те саме |
+| `METHOD_NOT_ALLOWED` | `METHOD_NOT_ALLOWED` | 405 | Неправильний метод HTTP |
+| `TOO_MANY_REQUESTS` | `TMR` | 429 | Забагато запитів (`is_rate_limited()`) |
+| `INTERNAL_ERROR` | `INTERNAL_ERROR` | 500 | Неочікуваний збій у банку |
+| `CANCEL_NOT_AVAILABLE` | `CANCEL_NOT_AVAILABLE` | 500 | Цей платіж не можна повернути |
+| `EXTERNAL_ERROR` | `EXTERNAL_ERROR` | без статусу | Токен Google Pay не розшифровано (тестові токени Google дають саме його) |
+
+Наприклад, що робити після невдалого повернення (`cancel_invoice`). Рішення залежить
+лише від статусу й коду, тож це звичайна функція з тестами:
+
+<Example example="monobank/errors#acquiring_codes" />
+
+## corp-api: `business::error_code`
+
+| Константа | Статус | Що означає |
+|---|---|---|
+| `VALIDATION_ERROR` | 400 | Поле відсутнє чи порожнє, URL не HTTPS, значення не того вигляду |
+| `BAD_REQUEST` | 400 | Тіло не JSON, або запит неправильний інакше |
+| `SALARY_ADDITIONAL_PURPOSE_NOT_SUPPORTED` | 400 | Тип відомості не бере додаткового призначення, а одержувач його має; відхилено всю відомість чи пакет |
+| `REGISTRY_IDENTIFIER_REQUIRED` | 400 | Пошук одержувача не називає ні `registryId`, ні `registryReference` |
+| `RECIPIENT_IDENTIFIER_REQUIRED` | 400 | Пошук одержувача не називає ні податкового номера, ні документа |
+| `INCORRECT_RECIPIENT_IDENTIFIERS` | 400 | Пошук одержувача називає і податковий номер, і документ |
+| `INCOMPLETE_DOCUMENT` | 400 | Номер документа без типу або тип без номера |
+| `REGISTRY_NOT_FOUND` | 404 | Немає такої відомості, вона чужа або видалена |
+| `RECIPIENT_NOT_FOUND` | 404 | У відомості немає людини з таким податковим номером чи документом |
+| `REGISTRY_NOT_PROCESSED` | 409 | Відомість ще не в банку: завантажується, редагується, чекає підпису або не надіслана |
+| `WEBHOOK_TOKEN_UNAUTHORIZED` | 400 | Точка видачі токенів вебхука відповіла 401 чи 403 |
+| `WEBHOOK_TOKEN_INVALID_RESPONSE` | 400 | Точка видачі токенів відповіла 2xx без `access_token` |
+| `WEBHOOK_TOKEN_UNREACHABLE` | 400 | До точки видачі токенів не достукатися, вона не відповіла вчасно або дала інший статус |
+
+Значення констант збігаються з їхніми назвами. Наприклад, що сказати людині, яка
+налаштовує вебхук, коли `save_webhook` не вдався через точку видачі токенів:
+
+<Example example="monobank/errors#business_codes" />
+
+Більшість відповідей-помилок у специфікації corp-api не мають коду: тоді розгалужуйтеся
+за статусом.
+
+## Корпоративний API: відмови без кодів
+
+Корпоративний API пояснює відмову текстом, тож SDK читає його за вас:
+
+- `AccessDenied::of(&error)` для 401 і 404 викликів клієнта: `NotYetGranted` (клієнт ще не
+  підтвердив), `Rejected`, `Expired`, `AccessPeriodExpired`, `PermissionDenied`,
+  `NotFound`. Лише `NotYetGranted` може змінитися сам; для решти створіть новий запит
+  доступу.
+- `KeyRefused::of(&error)` для 403: `UnknownKey`, `AgreementNotSigned` (підпишіть угоду в
+  кабінеті, і той самий ключ запрацює), `InvalidSignature`.
+
+Див. [Доступ клієнтів](/rust/guides/corporate/client-access/).
+
+## Open Banking: `client_messages`
+
+Відповідь-помилка Open Banking несе список `apiClientMessages` (`category`, `code`,
+`text`). `code()` і `description()` дають перше повідомлення, `client_messages(&api)`
+дає всі. Єдиний код, який називає специфікація, `CURRENCY_MISMATCH`: валюта запиту не
+збігається з валютою рахунку чи картки.
+
+## Персональний API і Покупка частинами
+
+Персональний API пише лише текст (`errorDescription`), тож розгалужуйтеся за статусом і
+помічниками `ApiError`. Ліміт дає 429 або код `TMR`, блокування VPN 400 з `VPN_BLOCKED`.
+Покупка частинами пише `{"message": "..."}` і заголовок `Trace-Id`; `trace_id()` віддає
+його, щоб підтримка банку знайшла запит.

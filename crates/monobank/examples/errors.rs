@@ -1,12 +1,14 @@
 //! What to do after a failed call.
 //!
 //! ```sh
-//! cargo run -p monobank --example errors
+//! cargo run -p monobank --features acquiring,business --example errors
+//! cargo test -p monobank --features acquiring,business --example errors
 //! ```
 //!
 //! Makes one call to the public rates endpoint and shows what it would do on each kind
 //! of failure. The text of an error never holds a token, a request body or personal
-//! data, so printing it is safe.
+//! data, so printing it is safe. The bank's error codes of acquiring and corp-api are
+//! matched in plain functions, tested without the bank.
 
 use std::time::Duration;
 
@@ -44,6 +46,72 @@ fn next_step(error: &Error) -> Next {
 }
 // endregion
 
+// region: acquiring_codes
+use monobank::acquiring::error_code as acquiring_code;
+
+/// What a shop does after a refund (`cancel_invoice`) failed.
+#[derive(Debug, PartialEq, Eq)]
+enum RefundNext {
+    /// No answer: the refund may have reached the bank. Read the invoice before repeating.
+    ReadInvoiceFirst,
+    /// A wrong amount, or the payment is refunded already: compare with the invoice.
+    CheckAmount,
+    /// The bank does not refund this payment.
+    NotRefundable,
+    /// Too many requests: wait, then try again.
+    Wait,
+    /// The merchant token is wrong.
+    FixToken,
+    /// Anything else: show the bank's description to a person.
+    Report,
+}
+
+/// The decision from the status and the bank's `errCode`, the parts worth branching on.
+fn refund_next(status: u16, code: Option<&str>) -> RefundNext {
+    match code {
+        Some(acquiring_code::WRONG_CANCEL_AMOUNT) => RefundNext::CheckAmount,
+        Some(acquiring_code::CANCEL_NOT_AVAILABLE) => RefundNext::NotRefundable,
+        Some(acquiring_code::TOO_MANY_REQUESTS) => RefundNext::Wait,
+        Some(acquiring_code::FORBIDDEN) => RefundNext::FixToken,
+        // The list of codes is open: the status alone still says enough here.
+        _ if status == 429 => RefundNext::Wait,
+        _ if status == 403 => RefundNext::FixToken,
+        _ => RefundNext::Report,
+    }
+}
+
+fn after_refund(error: &Error) -> RefundNext {
+    match error {
+        Error::Api(api) => refund_next(api.status().as_u16(), api.code()),
+        Error::Transport(_) => RefundNext::ReadInvoiceFirst,
+        _ => RefundNext::Report,
+    }
+}
+// endregion
+
+// region: business_codes
+use monobank::business::error_code as business_code;
+
+/// What to tell the person who set up the corp-api webhook, when `save_webhook` failed
+/// because the bank could not get a token from your token endpoint.
+fn token_endpoint_problem(error: &Error) -> Option<&'static str> {
+    let Error::Api(api) = error else { return None };
+    match api.code()? {
+        business_code::WEBHOOK_TOKEN_UNAUTHORIZED => Some(
+            "the token endpoint refused the bank: check the login and secret saved with the webhook",
+        ),
+        business_code::WEBHOOK_TOKEN_INVALID_RESPONSE => {
+            Some("the token endpoint answered without access_token")
+        }
+        business_code::WEBHOOK_TOKEN_UNREACHABLE => {
+            Some("the bank could not reach the token endpoint, or it answered too late")
+        }
+        _ => None,
+    }
+}
+// endregion
+
+// Also built with the tests, so the items only `main` uses count as used.
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // region: policy
@@ -71,7 +139,52 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Next::FixCredentials => eprintln!("get a new token"),
                 Next::Report => eprintln!("report this"),
             }
+            // The same error through the acquiring and corp-api rules, for the record.
+            eprintln!("as a refund: {:?}", after_refund(&error));
+            if let Some(problem) = token_endpoint_problem(&error) {
+                eprintln!("{problem}");
+            }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Expected values from the codes' docs (`acquiring::error_code`): WRONG_CANCEL_AMOUNT
+    // is 400 "a refund of a wrong amount, or of a payment already refunded",
+    // CANCEL_NOT_AVAILABLE 500 "this payment cannot be refunded", TMR 429, FORBIDDEN 403.
+    #[test]
+    fn refund_codes() {
+        assert_eq!(
+            refund_next(400, Some("WRONG_CANCEL_AMOUNT")),
+            RefundNext::CheckAmount
+        );
+        assert_eq!(
+            refund_next(500, Some("CANCEL_NOT_AVAILABLE")),
+            RefundNext::NotRefundable
+        );
+        assert_eq!(refund_next(429, Some("TMR")), RefundNext::Wait);
+        assert_eq!(refund_next(403, Some("FORBIDDEN")), RefundNext::FixToken);
+    }
+
+    #[test]
+    fn refund_status_without_a_known_code() {
+        assert_eq!(refund_next(429, None), RefundNext::Wait);
+        assert_eq!(
+            refund_next(403, Some("SOMETHING_NEW")),
+            RefundNext::FixToken
+        );
+        assert_eq!(refund_next(400, Some("BAD_REQUEST")), RefundNext::Report);
+        assert_eq!(refund_next(500, None), RefundNext::Report);
+    }
+
+    #[test]
+    fn a_local_error_has_no_bank_code() {
+        let error = Error::InsecureUrl("http://example.org".into());
+        assert_eq!(after_refund(&error), RefundNext::Report);
+        assert_eq!(token_endpoint_problem(&error), None);
+    }
 }

@@ -2,7 +2,7 @@
 title: "Money and currencies in the monobank API"
 description: "Why monobank amounts are whole minor units, how to read, add and convert money in Rust without floats, and what to know about ISO 4217 currencies and MCC codes."
 sidebar:
-  order: 3
+  order: 4
   label: "Money and currencies"
 counterpart: solutions/money-and-currencies
 ---
@@ -89,6 +89,19 @@ outside them is `Category::Unknown`. More groups may be added in a minor release
 needs a wildcard arm. Single codes are matched before the ranges that contain them: grocery
 stores (5411) are `Groceries`, not `Retail`. Any number is accepted as an `Mcc`; the bank
 sends codes outside the standard.
+
+## Money in each API
+
+Not every API sends money as minor units. The SDK reads each form exactly, never through
+a float, and gives you `Money` where it can.
+
+| API | On the wire | In the SDK |
+|---|---|---|
+| Personal, corporate | Whole minor units (`amount`, `balance`) and the ISO number of the currency | `i64` fields as sent, and accessors of the same names that give `Money` |
+| Acquiring | Whole minor units (`amount`, `finalAmount`) and `ccy`. For an invoice made in EUR or USD the amounts are in UAH, as the bank settles it | `Invoice::amount()` and `Invoice::final_amount()` give `Money` |
+| corp-api (business) | Payments and statement rows: whole minor units. Balances: JSON decimals in whole units (`42.00`) | A balance is a `DecimalAmount`, kept as the bank wrote it; `Account::balance_money()` and `DecimalAmount::to_money(currency)` give `Money` |
+| Installment | JSON decimals in hryvnias (`"total_sum": 2499.99`) | `Money` in UAH: requests write exactly two decimals, answers are read from the number's digits, and a non-zero digit past the kopiyky is a decode error, not rounded. A guarantee letter keeps its amounts as received (`LetterAmount`), because the bank's signature covers that text |
+| Open Banking | A decimal string with a dot and an alpha-3 currency: `{"currency": "UAH", "amount": "100.02"}` | `Amount` keeps the text as received; `Amount::money()` gives the exact `Money` or `None` (an unknown currency, more decimals than the currency has). Requests are made with `Amount::from_money`, so they are always exact |
 
 ## Time and dates
 

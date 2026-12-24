@@ -1,6 +1,6 @@
 ---
 title: "Локальні тести з monobank SDK на Rust"
-description: "Перевірка приймачів персонального API, еквайрингу й Покупки частинами на локальних відповідях і підписаних вебхуках із monobank-testkit."
+description: "Перевірка приймачів персонального й корпоративного API, еквайрингу, Покупки частинами й corp-api на локальних відповідях і підписаних вебхуках із monobank-testkit."
 sidebar:
   order: 4
   label: "Локальні тести"
@@ -10,11 +10,23 @@ counterpart: start/testkit
 import Example from '~/components/Example.astro';
 
 Додайте `monobank-testkit` до залежностей для тестів. Використовуйте вигадані токени й дані.
-З кореня репозиторію SDK запустіть усі три приклади однією командою.
+З кореня репозиторію SDK запустіть усі приклади однією командою.
 
 ```sh
-cargo test -p monobank --features personal,acquiring,installment --example offline
+cargo test -p monobank --features personal,acquiring,installment,business,corporate --example offline
 ```
+
+| Що | Підписувач | Локальні відповіді |
+|---|---|---|
+| Персональні й корпоративні вебхуки | `PersonalWebhookSigner`, його ключ за `/bank/sync` (`mount_server_key`) | `mount_client_info`, `mount_rates`, `mount_statements` |
+| Вебхуки еквайрингу | `AcquiringWebhookSigner`, його ключ за `/api/merchant/pubkey` (`mount_pubkey`) | `mount_invoice_status` |
+| Колбеки Покупки частинами | `InstallmentSigner` із секретом магазину | Не потрібні |
+| corp-api | Поки немає | `mount_json` для будь-якого виклику |
+
+`mount_json(method, path, body)` відповідає на будь-який виклик сталим JSON. Модуль
+`fixtures` має мінімальні тіла (`client_info`, `statement_item`, `statement_event`,
+`invoice`, `callback`); змінюйте їхні поля через `serde_json::Value`, перш ніж монтувати
+чи підписувати.
 
 <Example example="monobank/offline#imports" />
 
@@ -44,3 +56,20 @@ cargo test -p monobank --features personal,acquiring,installment --example offli
 Приймач уже має спільний секрет. Перевірка підпису працює без сервера.
 
 <Example example="monobank/offline#installment" />
+
+## Корпоративний API
+
+Вебхук компанії підписано так само, як персональний, ключем банку з `/bank/sync`, і його
+приймач того самого типу: його підписує персональний підписувач. Тестовий POST банку
+під час встановлення вебхука не має тіла, і приймач відповідає на нього 200 без
+обробника.
+
+<Example example="monobank/offline#corporate" />
+
+## corp-api
+
+Підписувача для вебхуків corp-api у testkit поки немає. Без мережі вже працюють виклики
+до `mount_json`, точка видачі токенів, яка відповідає на вхід банку, і приймач, що
+відхиляє доставку без підпису.
+
+<Example example="monobank/offline#business" />

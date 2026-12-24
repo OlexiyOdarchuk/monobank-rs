@@ -1,0 +1,113 @@
+---
+title: "Security and privacy with the monobank SDK"
+description: "How the monobank Rust SDK keeps tokens in Secret, masks personal data in Debug, what it never logs, and how to keep a webhook's address secret."
+sidebar:
+  order: 6
+  label: "Security and privacy"
+---
+
+import Example from '~/components/Example.astro';
+
+A monobank token gives access to money or to a person's statement, and the bank's answers
+are full of personal data. The SDK is built so that neither is printed or sent to the wrong
+place by accident. This page says what the SDK does by itself and what is left to you. The
+code is from
+[`examples/security.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/security.rs),
+which runs without the bank:
+
+```sh
+cargo test -p monobank --example security
+```
+
+## Tokens and keys in `Secret`
+
+<Example example="monobank/security#secret" />
+
+- `Debug` of a `Secret` prints `***`, and it has no `Display`, so `{}` does not compile.
+  Only `expose_secret` gives the text, and that call is easy to find in a review.
+- A `Secret` is built from a `String` or `&str`, deserializes from a string and parses
+  with `FromStr`, which never fails. So it can sit in your configuration struct as is.
+- `Debug` of every API's client does not show the token; the corporate API's key shows
+  only its id.
+- An empty token, or one an HTTP header cannot carry (one with a line break, say), is not
+  refused by `Client::new`: each call returns `Error::InvalidRequest` and sends nothing.
+
+## Personal data in `Debug`
+
+<Example example="monobank/security#masking" />
+
+Types with names, IBANs, card numbers or taxpayer numbers have a hand-written `Debug` that
+masks them, so `tracing::debug!(?info)` does not leak them. A name keeps its first letter.
+A webhook URL in `Debug` shows only its origin. The corporate API hides phones, e-mails and
+signatures the same way. `Serialize` writes the data whole: do not log the JSON of a model.
+
+## What the SDK never logs
+
+- **No tokens, bodies, query strings or personal data.** Each call is one `tracing` span,
+  `monobank.request`, with the method, the spec's path template
+  (`/personal/statement/{account}/{from}/{to}`, no ids), the status and the attempt number.
+  Each retry adds a `debug` event.
+- **Errors are safe to print.** `Display` and `Debug` of the errors leave out the body and
+  the query string. The bank's text in them is escaped (control characters, invisible
+  Unicode characters, the backslash), so it stays one log line. The filled path with its
+  ids is only in `ApiError::path()`, the body only in `ApiError::body()` and
+  `DecodeError::body()`: they may hold personal data, so do not log them.
+- **`TransportError` never shows a URL**: it is removed from the HTTP library's error.
+- **Webhook receivers** log a rejected delivery by its variant and status only, with no
+  body and no token.
+- **Reports of undocumented behaviour** hold field names and JSON types, never values.
+  With the `autoreport` feature they go to the SDK's issue tracker by themselves;
+  without it, only to the log with a link.
+
+The HTTP libraries have logs of their own. `connection_verbose` in
+`configure_reqwest_0_13` logs the raw bytes, the token included, at trace level. The
+blocking client (ureq) logs the request line with the path and query at trace level: keep
+`ureq` below trace.
+
+## The connection
+
+- **`https` only.** Plain `http://` is allowed only for this machine (`localhost`,
+  `127.0.0.0/8`, `::1`); anything else is `Error::InsecureUrl` unless you turn on
+  `allow_insecure_base_url(true)`. A base URL with a user name, password, query or fragment
+  is refused.
+- **Redirects are off**: a redirect would carry `X-Token` and signatures wherever it
+  points. A 3xx comes back as `ApiError`. An answer from another URL than the request is
+  refused too.
+- **Certificate and host name checks are always on**, even after
+  `configure_reqwest_0_13`, unless you pass a whole TLS configuration
+  (`tls_backend_preconfigured`): the SDK uses that as is. See
+  [HTTP client and TLS](/rust/en/solutions/http-and-tls/).
+- A proxy that decrypts TLS sees the token and every request. Trust its CA
+  (`root_certificate`) only if the proxy is yours.
+
+## Webhooks
+
+- Receivers always check the signature; HMAC is compared in constant time.
+- **The webhook's path is a secret too.** Serve the webhook at a path with a secret
+  segment, not with the secret in the query: `/webhooks/monobank/personal/<secret>` and
+  `/webhooks/monobank/acquiring/<secret>` (the Laravel packages read
+  `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET` and `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`).
+  The secret is at least 32 characters of `A-Z a-z 0-9 - _`, for example
+  `openssl rand -base64 32 | tr '+/' '-_' | tr -d '='`.
+
+<Example example="monobank/security#path" />
+
+- Never log that URL.
+- To change the personal secret, serve the new path, call `set_webhook` with the new URL,
+  and keep the old path for about 11 minutes (the bank redelivers after 60 and 600 s). In
+  acquiring each invoice carries its own `webHookUrl`: give new invoices the new URL and
+  keep the old path until the invoices that carry it are final.
+- Relay targets registered over HTTP must be `https` on port 443 or above 1024, with no
+  user info, not the relay's ingress, and every address of the host must be globally
+  reachable: the IPv4 ranges of protocol `relay/1`; for IPv6, the rule Go uses (an
+  allow-list). `allow_private_targets` lifts the address rule for the account and the admin.
+
+## What is left to you
+
+- Keep tokens in a secret manager or environment variables, not in the repository.
+- Do not log the `serde_json` of models, `ApiError::body()` or full URLs.
+- A persistent webhook deduper: in memory, a redelivery after a restart is processed
+  again, and a captured webhook can be replayed. See
+  [Webhooks in production](/rust/en/solutions/webhooks-in-production/).
+- Match an event's amount, currency and reference to your own order before handing over
+  goods.
