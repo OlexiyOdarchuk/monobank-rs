@@ -1047,9 +1047,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   receiver only borrows the headers and body, so after verification they are still the
   bank's exact bytes, `X-Sign` and `X-Key-Id`, for a relay to forward. The
   `axum` feature adds `into_router(handler)`: GET 200, POST `handle`, body limit set on
-  the router. Every POST it answers with an error is logged with its kind only (`debug`
-  for signature, body, in progress and shutting down; `warn` for key, deduper and
-  handler) and passed once to the optional `ReceiverBuilder::on_rejected` hook (a panic in
+  the router. Every POST it answers with an error (axum's 413 for a body over the limit
+  and a panic outside the handler included, as in acquiring; #156) is logged with its
+  kind only (`debug` for signature, body, in progress and shutting down; `warn` for key,
+  deduper and handler) and passed once to the optional `ReceiverBuilder::on_rejected` hook (a panic in
   it is caught with `catch_unwind` and logged; the answer stays as it was). Each POST runs `handle` in `tokio::spawn`: when the bank hangs up after
   5 s, axum drops the request future, and a handler dropped after the claim would
   leave its claim until the lease runs out. A panicking handler answers 500 and the
