@@ -8,6 +8,7 @@ counterpart: guides/personal/client-info
 ---
 
 import Example from '~/components/Example.astro';
+import Animation from '~/components/Animation.astro';
 
 **The task:** read your own accounts and balances. You need a personal token from
 [https://api.monobank.ua/](https://api.monobank.ua/); the [Quick start](/rust/en/start/quick-start/)
@@ -128,6 +129,16 @@ The bank signs the events of every customer with one key, so a signed event can 
 an account that is not yours. An app that handles only some accounts names them with
 `ReceiverBuilder::accounts`: events of other accounts are answered `200` and do not reach
 the handler.
+
+<Animation
+  name="dedup"
+  alt="Animation: a bank sends a card with a seal to Ferris the crab and the gopher; a tick shows the signature is valid; the event is written into a list and the card lands in a program window. A small tick sent back as the answer fades on the way to the bank. The hand of the clock at the bottom moves to the second mark and the bank sends the same card again: it is checked, found in the list and goes no further; this time the answer reaches the bank."
+>
+  The receiver checks the signature, remembers the event and hands it to your code once.
+  If the answer does not reach the bank, the bank sends the event again after 60 s: the
+  receiver knows it and only answers. The line at the bottom is time, to scale: the tries
+  at 0 and 60 s, and a third one 600 s later that is not needed.
+</Animation>
 
 Bank staff confirmed in the developer chat that shared cards can send events for
 accounts missing from `client_info()`. By default the handler receives them. If you

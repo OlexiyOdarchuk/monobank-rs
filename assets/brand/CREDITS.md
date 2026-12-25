@@ -15,6 +15,18 @@ The `*-bare` files (`rust-courier`, `go-courier`, `passing-air`) are the same dr
 | `passing-air.svg` | The "Rust and Go" page on both sites and its social preview |
 | `passing-air-favicon.svg` | The hub's favicon (`monobank.ishawyha.dev`): `passing-air-bare` cut square, the black card in every browser theme. Written by `scripts/brand-bare.mjs`; the PNG and ICO versions come from `edge/scripts/make-favicons.mjs` |
 
+## Animations
+
+The animations in `../animations/` (hero, relay, dedup and the others) move these same
+drawings: Ferris and the gopher of `passing-air-bare.svg`, cut out by
+`site/animations/lib.mjs`, with the same credits as above. Their coordinates are rounded to
+one decimal, which changes nothing visible. The word "mono" on the hero's card is a path of Geologica 600 (`site/animations/word.py`), not
+text, so it looks the same everywhere. The bank, the program windows, the filters,
+the ticks, the clock and the other pictograms in them are made for this project; the bank
+is the common sign of a building with columns, not monobank's logo. The frames carry no
+text, so one file serves both languages and both sites; each SVG names the authors in a
+comment. `node site/animations/build.mjs` writes them from `site/animations/scenes/`.
+
 ## Fonts
 
 The typefaces are in `assets/fonts/`, with their licences, sources and hashes in its README: Geologica (SIL OFL 1.1, Copyright 2020 The Geologisk Project Authors per the licence file in `google/fonts`, "The Geologica Project Authors" per the font's own metadata, <https://github.com/googlefonts/geologica>; designed by Monokrom, Sindre Bremnes and Frode Helland) for headings and text, and Roboto Mono (SIL OFL 1.1, Copyright 2015 The Roboto Mono Project Authors, <https://github.com/googlefonts/robotomono>) for code. Neither declares a Reserved Font Name; both files are subsets cut from the `google/fonts` repository.

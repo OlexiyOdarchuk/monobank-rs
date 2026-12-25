@@ -8,6 +8,7 @@ counterpart: guides/personal/webhook-relay
 ---
 
 import Example from '~/components/Example.astro';
+import Animation from '~/components/Animation.astro';
 
 **The task:** monobank keeps one webhook URL per personal token, but you run more than one
 program on the account: a budget app, a notifier for the family, a dashboard. Giving each
@@ -16,6 +17,15 @@ while most of them only need new events, often only some of them.
 
 The webhook receiver can pass every event it verified on to other URLs, each with its own
 filter. This is the relay of protocol `relay/1`, the same as in go-monobank-sdk.
+
+<Animation
+  name="relay"
+  alt="Animation: a bank sends a card marked with a dot to Ferris the crab and the gopher; a tick shows it was checked; three copies fly to three program windows. The first window and the one whose filter shows a dot get it, and the copy for the triangle filter stops with a cross. Then a card marked with a triangle goes the same way and reaches the first and the third window."
+>
+  The bank sends an event once, to your receiver. The receiver checks it and passes it on
+  to every target whose filter it passes: the first target has no filter and gets both
+  events, the other two get only their kind.
+</Animation>
 
 ## Add targets
 

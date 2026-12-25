@@ -8,6 +8,7 @@ counterpart: guides/laravel/monobank-laravel
 ---
 
 import Example from '~/components/Example.astro';
+import Animation from '~/components/Animation.astro';
 
 **The task:** use monobank in an app built on [Laravel for Rust](https://laravel.com/rust/docs):
 get the clients from `.env`, receive the bank's webhooks as events, and have the app refuse to
@@ -156,6 +157,16 @@ The routes, and the event each one dispatches:
 `monobank_laravel::webhooks` mounts the routes of every API whose feature is on. Each route
 limits the body to 1 MiB before it is read. The API's receiver then checks the signature, the
 size and repeats, and a new event goes to your listeners.
+
+<Animation
+  name="laravel"
+  alt="Animation: a bank sends an acquiring event, a card with a seal, to a door with a keyhole in the app's wall. The card goes through the door to Ferris the crab, the route; a tick appears above him as the check. Ferris puts a job on the queue, and a tick, the answer, flies back to the bank at once. Later the queue's worker takes the job and runs the listener, a gear: it turns, and a tick appears above it."
+>
+  An acquiring event comes in through the route whose path ends in a secret segment (the
+  door). The route checks it and puts a `#[listener(queued)]` on the queue as a job, and the
+  bank gets its answer at once. The queue's worker runs the listener later. `PersonalWebhook`
+  cannot be queued.
+</Animation>
 
 ### The corp-api webhook
 
