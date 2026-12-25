@@ -910,10 +910,27 @@ pub(crate) fn truncated_text(body: &[u8]) -> String {
 /// The SDK refused to send a request: the input cannot make a valid one.
 ///
 /// Retrying does not help; the message says what to fix.
-#[derive(Debug, Clone, thiserror::Error)]
-#[error("invalid request: {message}")]
+///
+/// An API crate may attach typed details as the error's
+/// [`source`](core::error::Error::source), read with that crate's accessor (such as
+/// `monobank_business::webhook::TokenCredentialsRefused::of`).
+#[derive(Debug)]
 pub struct InvalidRequest {
     message: Cow<'static, str>,
+    detail: Option<Box<dyn core::error::Error + Send + Sync + 'static>>,
+}
+
+impl fmt::Display for InvalidRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid request: {}", self.message)
+    }
+}
+
+impl core::error::Error for InvalidRequest {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        let detail: &(dyn core::error::Error + 'static) = self.detail.as_deref()?;
+        Some(detail)
+    }
 }
 
 impl InvalidRequest {
@@ -924,6 +941,21 @@ impl InvalidRequest {
     pub fn new(message: impl Into<Cow<'static, str>>) -> Self {
         Self {
             message: message.into(),
+            detail: None,
+        }
+    }
+
+    /// [`new`](Self::new) with typed details for the API crate's accessor, given as the
+    /// error's source. The details must not hold secrets or personal data either.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_detail(
+        message: impl Into<Cow<'static, str>>,
+        detail: impl core::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            message: message.into(),
+            detail: Some(Box::new(detail)),
         }
     }
 
