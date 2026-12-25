@@ -1,14 +1,23 @@
 //! The store's daily report of operations.
 
 use jiff::civil::{Date, DateTime};
-use monobank_core::{ApiRequest, Result};
+use monobank_core::{ApiRequest, Call};
 use monobank_types::Money;
 use serde::{Deserialize, Serialize};
 
-use crate::Client;
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+// Doc links name `Client::x`; without the async client they go to the blocking client
+// or the pure call.
+#[cfg(not(feature = "tokio"))]
+#[allow(unused_imports, reason = "only doc links use it")]
+use crate::LinkClient as Client;
 use crate::common::{OrderId, lenient_civil_time, lenient_date, null_as_default};
 use crate::money::{Percent, uah_option};
 use crate::order::read_only;
+use crate::prelude::*;
 
 const REPORT: &str = "/api/store/report";
 
@@ -70,7 +79,12 @@ pub(crate) struct Report {
     orders: Vec<ReportOrder>,
 }
 
-impl Client {
+monobank_core::endpoints! {
+    pub(crate) mod report_calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
+
     /// Every operation of the store on `date`: credits, returns, commissions.
     ///
     /// `POST /api/store/report`.
@@ -91,21 +105,22 @@ impl Client {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use jiff::civil::date;
-    /// use monobank_installment::Client;
+    /// use monobank_installment::calls;
     ///
-    /// # async fn run(client: Client) -> monobank_installment::Result<()> {
-    /// for row in client.daily_report(date(2024, 1, 15)).await? {
-    ///     println!("{} {:?}", row.order_id, row.transferred_sum);
-    /// }
+    /// # fn main() -> monobank_installment::Result<()> {
+    /// // With the async client:
+    /// // `for row in client.daily_report(date(2024, 1, 15)).await? { ... }`
+    /// let call = calls::daily_report(date(2024, 1, 15))?;
+    /// assert_eq!(call.request().body_bytes(), Some(br#"{"date":"2024-01-15"}"#.as_slice()));
     /// # Ok(())
     /// # }
     /// ```
     #[doc(alias = "/api/store/report")]
     #[doc(alias = "getDailyReport")]
-    pub async fn daily_report(&self, date: Date) -> Result<Vec<ReportOrder>> {
+    pub fn daily_report(&self, date: Date) -> Vec<ReportOrder> {
         let api = read_only(ApiRequest::post(REPORT).json(&ReportBody { date })?);
-        Ok(self.send::<Report>(api).await?.orders)
+        Call::json(api).map(|report: Report| report.orders)
     }
 }

@@ -1,14 +1,16 @@
 //! Amounts as the installment API writes them: hryvnias as JSON decimals (`2499.99`),
 //! read from the number's text, never through `f64`.
 
-use std::fmt;
-use std::str::FromStr;
+use core::fmt;
+use core::str::FromStr;
 
 use monobank_types::{Currency, Money};
 use serde::de::Error as _;
 use serde::ser::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
+
+use crate::prelude::*;
 
 /// The most a decimal exponent may move the point. Far past any amount that fits
 /// `i64` kopecks; it bounds the work a hostile `1e999999999` could ask for.
@@ -110,7 +112,7 @@ impl<'a> Decimal<'a> {
             (total.saturating_sub(cut), 0)
         };
         let mut value: i64 = 0;
-        for byte in all.take(keep).chain(std::iter::repeat_n(b'0', pad)) {
+        for byte in all.take(keep).chain(core::iter::repeat_n(b'0', pad)) {
             let digit = i64::from(byte.wrapping_sub(b'0'));
             let shifted = value.checked_mul(10).ok_or(AmountError::Overflow)?;
             // Built with the sign applied, so `i64::MIN` kopecks still reads.
@@ -187,6 +189,7 @@ pub(crate) mod uah {
         Currency, Deserialize, Deserializer, Money, RawValue, Serialize, Serializer,
         format_hryvnias, parse_hryvnias, scalar_text,
     };
+    use crate::prelude::*;
 
     pub(crate) fn serialize<S: Serializer>(
         money: &Money,
@@ -217,6 +220,7 @@ pub(crate) mod uah_option {
     use super::{
         Deserialize, Deserializer, Money, RawValue, Serializer, parse_hryvnias, scalar_text,
     };
+    use crate::prelude::*;
 
     #[allow(
         clippy::ref_option,
@@ -285,7 +289,7 @@ impl fmt::Display for ParsePercentError {
     }
 }
 
-impl std::error::Error for ParsePercentError {}
+impl core::error::Error for ParsePercentError {}
 
 impl FromStr for Percent {
     type Err = ParsePercentError;

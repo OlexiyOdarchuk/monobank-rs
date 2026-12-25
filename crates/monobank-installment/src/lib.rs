@@ -6,22 +6,25 @@
 //!
 //! # What is here
 //!
-//! Everything goes through one [`Client`] with the store's id and secret.
+//! Everything goes through one [client](crate::LinkClient) with the store's id and
+//! secret: the async `Client` (`tokio` feature, the default), the blocking
+//! `blocking::Client` (`blocking`), or the pure [`calls`] run by a front-end of your
+//! own with [`StoreAuth`].
 //!
 //! | Task | Calls |
 //! |---|---|
-//! | Sell in installments | [`create_order`](Client::create_order), [`order_state`](Client::order_state), [`confirm_order`](Client::confirm_order), [`reject_order`](Client::reject_order) |
-//! | Hear from the bank | [`webhook::Receiver`], [`receive_callback`](Client::receive_callback), [`verify_callback`](Client::verify_callback), [`parse_callback`] |
-//! | Returns and details | [`return_order`](Client::return_order), [`order_data`](Client::order_data), [`check_paid`](Client::check_paid) |
-//! | Sell at a cash desk by QR code | [`create_qr_cart`](Client::create_qr_cart), [`cancel_qr_cart`](Client::cancel_qr_cart) |
-//! | Check a buyer first | [`validate_client`](Client::validate_client) |
-//! | Guarantee letters | [`guarantee_letter_pdf`](Client::guarantee_letter_pdf), [`guarantee_letter`](Client::guarantee_letter) |
-//! | The day's operations | [`daily_report`](Client::daily_report) |
+//! | Sell in installments | [`create_order`](crate::LinkClient::create_order), [`order_state`](crate::LinkClient::order_state), [`confirm_order`](crate::LinkClient::confirm_order), [`reject_order`](crate::LinkClient::reject_order) |
+//! | Hear from the bank | [`webhook::Receiver`], [`receive_callback`], [`verify_callback`], [`parse_callback`] |
+//! | Returns and details | [`return_order`](crate::LinkClient::return_order), [`order_data`](crate::LinkClient::order_data), [`check_paid`](crate::LinkClient::check_paid) |
+//! | Sell at a cash desk by QR code | [`create_qr_cart`](crate::LinkClient::create_qr_cart), [`cancel_qr_cart`](crate::LinkClient::cancel_qr_cart) |
+//! | Check a buyer first | [`validate_client`](crate::LinkClient::validate_client) |
+//! | Guarantee letters | [`guarantee_letter_pdf`](crate::LinkClient::guarantee_letter_pdf), [`guarantee_letter`](crate::LinkClient::guarantee_letter) |
+//! | The day's operations | [`daily_report`](crate::LinkClient::daily_report) |
 //!
 //! The bank's deprecated calls are here too, marked `#[deprecated]` with their
-//! replacement: [`order_info`](Client::order_info),
-//! [`validate_client_v1`](Client::validate_client_v1),
-//! [`guarantee_letter_v1`](Client::guarantee_letter_v1).
+//! replacement: [`order_info`](crate::LinkClient::order_info),
+//! [`validate_client_v1`](crate::LinkClient::validate_client_v1),
+//! [`guarantee_letter_v1`](crate::LinkClient::guarantee_letter_v1).
 //!
 //! # Credentials and environments
 //!
@@ -76,16 +79,17 @@
 //!
 //! With `result_callback` set, the bank posts `{"order_id", "state",
 //! "order_sub_state"}` when the buyer accepts and when the order fails, signed like the
-//! requests. [`Client::receive_callback`] takes the headers and the body as your
+//! requests. [`receive_callback`] takes the headers and the body as your
 //! framework gives them, refuses a missing, malformed or wrong signature, and returns
-//! the state; its error's [`status`](monobank_core::webhook::WebhookError::status) is
+//! the state; its error's `status()` is
 //! what to answer. The signature covers only the body, so a callback someone captured
 //! can be posted again later: take a callback as a hint to look, and act on what
-//! [`Client::order_state`] or [`Client::confirm_order`] answer, not on the callback.
+//! [`order_state`](crate::LinkClient::order_state) or
+//! [`confirm_order`](crate::LinkClient::confirm_order) answer, not on the callback.
 //!
 //! To treat the same state twice as one, use the [`webhook::Receiver`]: it checks the
 //! callback as above and runs your handler once per state ([`OrderStateInfo`] has a
-//! [`DedupKey`](webhook::DedupKey)); with the `axum` feature `into_router` gives a
+//! `DedupKey`); with the `axum` feature `into_router` gives a
 //! ready axum router.
 //!
 //! # Money
@@ -104,7 +108,7 @@
 //! Every call is a `POST`. The calls that only read (state, details, check paid,
 //! client validation, guarantee letters, report) are repeated after a temporary
 //! failure, per the client's [`RetryPolicy`]. The others are sent once:
-//! [`create_order`](Client::create_order) is safe to send again yourself with the same
+//! [`create_order`](crate::LinkClient::create_order) is safe to send again yourself with the same
 //! `store_order_id` (the bank answers with the order it has); for the rest read the
 //! state before trying again.
 //!
@@ -124,6 +128,14 @@
 //!
 //! # Features
 //!
+//! - `std` (default): the standard library. Without it the crate is `no_std` +
+//!   `alloc`: the models, [`calls`] and the request signing ([`StoreAuth`]), for a
+//!   device. A store secret on a device signs orders and returns for the whole store:
+//!   keep it out of firmware that others can read.
+//! - `tokio` (default): the async client on tokio and reqwest, the callback checks
+//!   ([`receive_callback`], [`parse_callback`]) and the webhook receiver (`webhook`).
+//! - `blocking`: the blocking client on ureq, `blocking::Client`, with no tokio and no
+//!   reqwest.
 //! - `rustls` (default): TLS through rustls.
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
 //!   drop rustls.
@@ -131,14 +143,78 @@
 //!   reqwest 0.13 client the SDK builds. Without it no reqwest type is part of this
 //!   crate's API.
 //! - `axum`: `Receiver::into_router`, a ready axum router for the callback URL, and
-//!   `IntoResponse` for [`WebhookError`].
-
-// docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
+//!   `IntoResponse` for `WebhookError`.
+//! - `actix-web`: `Receiver::into_actix_resource` and `ResponseError` for
+//!   `WebhookError`.
+//!
+#![cfg_attr(
+    feature = "tokio",
+    doc = "[`webhook::Receiver`]: crate::webhook::Receiver"
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`webhook::Receiver`]: https://docs.rs/monobank-installment/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_installment/webhook/struct.Receiver.html"
+    )
+)]
+#![cfg_attr(
+    feature = "tokio",
+    doc = "[`receive_callback`]: crate::Client::receive_callback"
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`receive_callback`]: https://docs.rs/monobank-installment/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_installment/struct.Client.html#method.receive_callback"
+    )
+)]
+#![cfg_attr(feature = "tokio", doc = "[`parse_callback`]: crate::parse_callback")]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`parse_callback`]: https://docs.rs/monobank-installment/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_installment/fn.parse_callback.html"
+    )
+)]
+#![cfg_attr(
+    any(feature = "tokio", feature = "blocking"),
+    doc = "[`verify_callback`]: crate::LinkClient::verify_callback"
+)]
+#![cfg_attr(
+    not(any(feature = "tokio", feature = "blocking")),
+    doc = "[`verify_callback`]: crate::StoreAuth::verify_callback"
+)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(not(feature = "std"), no_std)]
 
+extern crate alloc;
+
+/// What the modules of this crate take from `alloc`, the same with and without `std`.
+/// With `std` the standard prelude has some of these already, so a module may not use
+/// every name.
+#[allow(unused_imports)]
+mod prelude {
+    pub(crate) use alloc::borrow::ToOwned;
+    pub(crate) use alloc::boxed::Box;
+    pub(crate) use alloc::format;
+    pub(crate) use alloc::string::{String, ToString};
+    pub(crate) use alloc::vec;
+    pub(crate) use alloc::vec::Vec;
+}
+
+#[cfg(feature = "blocking")]
+pub mod blocking;
+#[cfg(feature = "tokio")]
 mod callback;
+pub mod calls;
+#[cfg(feature = "tokio")]
 mod client;
 mod common;
+mod environment;
 pub mod guarantee;
 mod money;
 pub mod order;
@@ -146,19 +222,43 @@ pub mod qr;
 pub mod report;
 mod sign;
 pub mod validate;
+#[cfg(feature = "tokio")]
 pub mod webhook;
 
+// Where the docs shared by every build link a client method: the async client when it
+// is built, else the blocking one, else the pure call of the same name, so that no link
+// breaks with a feature off.
+#[cfg(all(not(feature = "tokio"), feature = "blocking"))]
+#[allow(unused_imports, reason = "only doc links use it")]
+use blocking::Client as LinkClient;
+#[cfg(not(any(feature = "tokio", feature = "blocking")))]
+#[allow(unused_imports, reason = "only doc links use it")]
+use calls as LinkClient;
+#[cfg(feature = "tokio")]
+#[allow(unused_imports, reason = "only doc links use it")]
+use client::Client as LinkClient;
+
+#[cfg(feature = "tokio")]
 pub use callback::parse_callback;
-pub use client::{Client, ClientBuilder, Environment};
+#[cfg(feature = "tokio")]
+pub use client::{Client, ClientBuilder};
 pub use common::{Iban, MaskedCard, OrderId, Phone, QrId, StoreOrderId, StoreReturnId};
+pub use environment::Environment;
 pub use money::{LetterAmount, ParsePercentError, Percent};
 pub use order::{OrderState, OrderStateInfo, OrderSubState};
-pub use sign::{SIGNATURE_HEADER, STORE_ID_HEADER};
+pub use sign::{SIGNATURE_HEADER, STORE_ID_HEADER, StoreAuth};
 
+#[cfg(feature = "blocking")]
+pub use monobank_core::BlockingRateLimiter;
+#[cfg(feature = "std")]
+pub use monobank_core::IntervalLimiter;
+#[cfg(feature = "tokio")]
+pub use monobank_core::RateLimiter;
+#[cfg(feature = "tokio")]
 pub use monobank_core::webhook::WebhookError;
 pub use monobank_core::{
-    ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, RateLimitContext,
-    RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret, SignatureError, TransportError,
+    ApiError, BoxFuture, DecodeError, Error, InvalidRequest, RateLimitContext, ResponseTooLarge,
+    Result, RetryPolicy, Secret, SignatureError, TransportError,
 };
 pub use monobank_types::{Currency, Money};
 
@@ -167,6 +267,8 @@ pub use monobank_types::{Currency, Money};
 pub use jiff::civil::{Date, DateTime};
 
 #[cfg(test)]
+#[cfg(feature = "std")]
 mod redact_tests;
 #[cfg(test)]
+#[cfg(feature = "tokio")]
 mod report_names_tests;
