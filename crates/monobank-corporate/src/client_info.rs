@@ -1,7 +1,7 @@
 //! What `GET /personal/client-info` returns to a company: the client, their accounts
 //! and jars, as far as the access allows.
 
-use std::fmt;
+use core::fmt;
 
 use monobank_personal::{
     AccountId, AccountType, CashbackType, ClientId, Iban, Jar, MaskedPan, SendId, Tin,
@@ -10,9 +10,10 @@ use monobank_types::{Currency, Money};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::permission::Permissions;
+use crate::prelude::*;
 use crate::redact::Initial;
 
-/// The client of an access, as [`Client::client_info`](crate::Client::client_info)
+/// The client of an access, as [`Client::client_info`](crate::LinkClient::client_info)
 /// returns it (`UserInfo`).
 ///
 /// Not the personal API's `ClientInfo`: here what is present depends on the

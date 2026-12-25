@@ -1,5 +1,7 @@
 //! Registration and the company's own calls against a mock server.
 
+#![cfg(feature = "tokio")]
+
 mod support;
 
 use base64::Engine as _;

@@ -4,13 +4,13 @@ use monobank_core::Error;
 use monobank_core::StatusCode;
 
 /// Why the bank refused a client's access (`X-Request-Id`): read from an
-/// [`Error`] of [`client_info`](crate::Client::client_info),
-/// [`statement`](crate::Client::statement) or
-/// [`access_status`](crate::Client::access_status).
+/// [`Error`] of [`client_info`](crate::LinkClient::client_info),
+/// [`statement`](crate::LinkClient::statement) or
+/// [`access_status`](crate::LinkClient::access_status).
 ///
 /// The texts are the spec's (`v261113`). Only [`NotYetGranted`](Self::NotYetGranted)
 /// can still change by itself; for the others, create a new access request
-/// ([`Client::request_access`](crate::Client::request_access)).
+/// ([`Client::request_access`](crate::LinkClient::request_access)).
 ///
 /// ```no_run
 /// use monobank_corporate::{AccessDenied, Client, RequestId};
@@ -32,7 +32,7 @@ use monobank_core::StatusCode;
 #[non_exhaustive]
 pub enum AccessDenied {
     /// HTTP 401 `X-Request-Id unauthorized`: the client has not confirmed the request
-    /// yet (it lives 24 hours). [`Client::access_status`](crate::Client::access_status)
+    /// yet (it lives 24 hours). [`Client::access_status`](crate::LinkClient::access_status)
     /// returns this as [`AuthStatus::Pending`](crate::AuthStatus::Pending), not as an
     /// error.
     NotYetGranted,
@@ -149,21 +149,24 @@ impl KeyRefused {
 
 #[cfg(test)]
 mod tests {
-    use http::header::HeaderMap;
-    use monobank_core::ApiError;
-    use monobank_core::Method;
+    use monobank_core::{Answer, ApiError, Headers, Method};
 
     use super::*;
 
     fn error(status: u16, description: &str) -> Error {
         let body = serde_json::json!({ "errorDescription": description }).to_string();
-        ApiError::from_response(
+        let headers = Headers::new();
+        let answer = Answer::new(
+            StatusCode::from_u16(status).unwrap(),
+            &headers,
+            body.as_bytes(),
+        );
+        ApiError::from_answer(
             Method::GET,
             "/personal/client-info",
             "/personal/client-info",
-            StatusCode::from_u16(status).unwrap(),
-            &HeaderMap::new(),
-            body.as_bytes(),
+            &answer,
+            None,
         )
         .into()
     }

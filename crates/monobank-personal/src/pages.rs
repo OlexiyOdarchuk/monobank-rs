@@ -285,9 +285,11 @@ impl StatementPager {
 }
 
 /// The walk in Unix seconds, without the account: the personal and corporate streams
-/// share it.
+/// share it. Public (hidden) for `monobank-corporate`, whose `StatementPager` runs it
+/// with calls that carry `X-Request-Id`; the methods are those of [`StatementPager`],
+/// with the window as `(from, to)` in place of the call.
 #[derive(Debug)]
-struct Walk {
+pub struct Walk {
     from: i64,
     /// Where the walk starts: `to`, or now, at most an hour after now.
     range_to: i64,
@@ -323,7 +325,12 @@ struct Tally {
 }
 
 impl Walk {
-    fn new(from: i64, to: Option<i64>, now: i64) -> Result<Self> {
+    /// As [`StatementPager::new`], in Unix seconds.
+    ///
+    /// # Errors
+    ///
+    /// As [`StatementPager::new`].
+    pub fn new(from: i64, to: Option<i64>, now: i64) -> Result<Self> {
         Ok(Self {
             from,
             range_to: walk_end(from, to, now)?,
@@ -335,7 +342,7 @@ impl Walk {
     }
 
     /// The `{from}` and `{to}` of the next call.
-    fn next_call(&mut self) -> Option<(i64, i64)> {
+    pub fn next_call(&mut self) -> Option<(i64, i64)> {
         if self.done {
             return None;
         }
@@ -366,7 +373,8 @@ impl Walk {
         Some((ask_from, upto))
     }
 
-    fn row(&mut self, row: &StatementItem) -> bool {
+    /// As [`StatementPager::row`].
+    pub fn row(&mut self, row: &StatementItem) -> bool {
         let (Some((from, upto)), Some(window)) = (self.pending, self.window.as_ref()) else {
             return false;
         };
@@ -389,7 +397,12 @@ impl Walk {
         new
     }
 
-    fn end_answer(&mut self) -> Result<()> {
+    /// As [`StatementPager::end_answer`].
+    ///
+    /// # Errors
+    ///
+    /// As [`StatementPager::end_answer`].
+    pub fn end_answer(&mut self) -> Result<()> {
         let (Some((from, _)), Some(window)) = (self.pending, self.window.as_mut()) else {
             return Ok(());
         };
@@ -420,7 +433,12 @@ impl Walk {
         Ok(())
     }
 
-    fn take(&mut self, answer: Vec<StatementItem>) -> Result<Vec<StatementItem>> {
+    /// As [`StatementPager::take`].
+    ///
+    /// # Errors
+    ///
+    /// As [`StatementPager::end_answer`].
+    pub fn take(&mut self, answer: Vec<StatementItem>) -> Result<Vec<StatementItem>> {
         let mut rows = Vec::new();
         for row in answer {
             if self.row(&row) {

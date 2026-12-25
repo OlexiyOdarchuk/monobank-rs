@@ -1,5 +1,7 @@
 //! Access requests and a client's data against a mock server.
 
+#![cfg(feature = "tokio")]
+
 mod support;
 
 use futures_util::TryStreamExt as _;
