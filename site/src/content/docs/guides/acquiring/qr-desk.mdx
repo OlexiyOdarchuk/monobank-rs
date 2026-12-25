@@ -1,0 +1,80 @@
+---
+title: "QR-каса в еквайрингу monobank на Rust"
+description: "Приймати оплати на касі за надрукованим QR-кодом monobank на Rust: список QR-кас, сума на касі через рахунок, очікування оплати і зняття суми."
+sidebar:
+  order: 8
+  label: "QR-каса"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** приймати оплати на касі за надрукованим QR-кодом. Касир пробиває покупку,
+ваша система ставить її суму на код, покупець сканує його й платить на сторінці
+monobank.
+
+**Що потрібно:** QR-каса (стійка зі своїм `qrId`), зареєстрована у вебкабінеті мерчанта.
+Схема зі сторінки QR-еквайрингу банку:
+
+1. мерчант отримує стійку з унікальним `qrId`, зареєстровану у вебкабінеті;
+2. ваша каса формує кошик і суму;
+3. ви створюєте рахунок із цим `qrId`, і код готовий до сканування;
+4. покупець сканує його й платить на сторінці оплати.
+
+Програма лежить у репозиторії як
+[`examples/acquiring_qr.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_qr.rs):
+
+```sh
+export MONO_ACQUIRING_TEST_TOKEN=...
+cargo run -p monobank --features acquiring --example acquiring_qr -- list
+cargo run -p monobank --features acquiring --example acquiring_qr -- charge OBJE 4200
+```
+
+## 1. Знайдіть касу
+
+<Example example="monobank/acquiring_qr#list" />
+
+Кожна каса має `qr_id`, короткий ідентифікатор (`short_qr_id`, той, що бачать люди),
+сторінку оплати й `amount_type`, який каже, хто задає суму: `merchant` (рахунком),
+`client` (її вводить покупець) чи `fix` (фіксована). Суму рахунку приймає лише каса
+`merchant`:
+
+<Example example="monobank/acquiring_qr#pick" />
+
+## 2. Поставте суму
+
+<Example example="monobank/acquiring_qr#charge" />
+
+- `InvoiceRequest::qr_id` є єдиною відмінністю від звичайного рахунку. Документація банку
+  каже, що QR-каса приймає лише `debit`; SDK лишає це банку.
+- `qr_details` показує суму на касі та її рахунок; працює лише для активованих кас.
+- `with_app_url` для оплат за QR не підтримується (специфікація v2412).
+
+## 3. Дочекайтеся і звільніть касу
+
+Вебхук рахунку каже, коли його оплачено, як для будь-якого рахунку. Приклад натомість
+опитує і знімає суму, якщо востаннє бачив рахунок неоплаченим (`created`); у
+`processing` оплата вже триває, тож касу він не чіпає:
+
+<Example example="monobank/acquiring_qr#wait" />
+
+`qr_reset_amount` знімає суму: її рахунок більше не можна оплатити. Це `POST`, і SDK його
+не повторює.
+
+## Що може піти не так
+
+- `Error::Api` із 404: такої каси нема (неправильний `qrId`) або рахунок називає касу,
+  якої в мерчанта нема. 400: невалідний `qrId`.
+- `Error::Api` із 400 `ORDER_IN_PROGRESS` від `qr_reset_amount`: суму вже оплачують.
+  Чекайте далі на вебхук рахунку (`error_code::ORDER_IN_PROGRESS`).
+- Оплати на касі видно у [виписці](/rust/guides/acquiring/reconcile/) з `short_qr_id`
+  каси.
+
+## Посилання
+
+- Rustdoc: [`qr`](https://docs.rs/monobank/latest/monobank/acquiring/qr/index.html),
+  [`InvoiceRequest::qr_id`](https://docs.rs/monobank/latest/monobank/acquiring/invoice/struct.InvoiceRequest.html#method.qr_id).
+- Банк: [QR-еквайринг](https://monobank.ua/api-docs/acquiring/methods/qr),
+  [qr/list](https://monobank.ua/api-docs/acquiring/methods/qr/get--api--merchant--qr--list),
+  [qr/details](https://monobank.ua/api-docs/acquiring/methods/qr/get--api--merchant--qr--details),
+  [qr/reset-amount](https://monobank.ua/api-docs/acquiring/methods/qr/post--api--merchant--qr--reset-amount),
+  [invoice/create із qrId](https://monobank.ua/api-docs/acquiring/methods/qr/post--api--merchant--invoice--create).

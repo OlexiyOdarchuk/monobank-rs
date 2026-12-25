@@ -1,0 +1,86 @@
+---
+title: "Підписки в еквайрингу monobank на Rust: регулярні платежі"
+description: "Регулярні платежі на Rust: створити підписку monobank, дати покупцю оплатити перше списання, за списаннями вирішити про доступ, переглянути підписки, скасувати з поверненням чи видалити."
+sidebar:
+  order: 7
+  label: "Підписки"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** списувати з покупця щомісяця (чи щодня, щотижня, щороку), не питаючи знову.
+Покупець оплачує перше списання на сторінці monobank; далі банк сам списує зі збереженої
+картки на кожному інтервалі.
+
+Програма лежить у репозиторії як
+[`examples/acquiring_subscription.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_subscription.rs).
+На тестовому токені вона грошей не бере:
+
+```sh
+export MONO_ACQUIRING_TEST_TOKEN=...
+cargo run -p monobank --features acquiring --example acquiring_subscription -- create 9900
+cargo run -p monobank --features acquiring --example acquiring_subscription -- status s2_AbrCdXyZ13
+```
+
+## 1. Створіть підписку
+
+<Example example="monobank/acquiring_subscription#create" />
+
+- `Interval::months(1)` надсилає `1m`; є також `days`, `weeks` і `years`.
+- `validity`: скільки часу можна оплатити перше списання: типово 24 години, щонайбільше
+  30 днів.
+- `webhooks(SubscriptionWebhooks::new().charge_url(...).status_url(...))` просить банк
+  повідомляти про кожне списання й кожну зміну статусу. Банк не документує ні тіла цих
+  запитів, ні підпису на них, тож вважайте такий запит лише сигналом прочитати підписку
+  (крок 2).
+- `create_subscription` надсилається один раз: повтор після загубленої відповіді створив
+  би другу підписку.
+
+## 2. Вирішіть про доступ
+
+`subscription_status` дає підписку, дату наступного списання й картку, з якої списують;
+`subscription_payments` дає її списання від дати, сторінка за сторінкою.
+
+<Example example="monobank/acquiring_subscription#status" />
+
+`classify_charge` із SDK читає статус списання разом зі статусом картки. Приклад
+застосовує його до останнього списання:
+
+<Example example="monobank/acquiring_subscription#access" />
+
+- Одне невдале списання ще не кінець: покупець може поповнити картку, і банк спише
+  знову на наступному інтервалі. Чи пробує він раніше, банк не каже.
+- Картка, яку не вдалося зберегти, означає кінець: жоден виклик не прив'язує до підписки
+  іншу картку, тож покупцю потрібна нова підписка.
+- Дати «оплачено до» банк не дає. Читайте `next_charge_date`, а дати тримайте текстом, як
+  їх надсилає банк: `start_date_timestamp()` та інші методи `*_timestamp()` читають
+  дату-час зі зсувом і дають `None` для всього іншого.
+- Списання не має власного ідентифікатора: його називають підписка й `charged_at`.
+
+## 3. Перегляньте підписки
+
+<Example example="monobank/acquiring_subscription#list" />
+
+`subscriptions` і `subscription_payments` читають 20 записів на сторінку, якщо не задати
+`limit`; `page` рахується від 1, а `pagination` каже, скільки їх усього. У списку немає
+валюти для кожного рядка: її дає сама підписка.
+
+## 4. Зупиніть підписку
+
+<Example example="monobank/acquiring_subscription#cancel" />
+
+- `cancel_subscription(id, None)` зупиняє списання. `Some(amount)` ще й повертає стільки
+  копійок; 0 чи менше SDK відхиляє, а не вважає «без повернення». Надсилається один раз.
+- `remove_subscription(id)` видаляє підписку, за якою ще не було списань (перше так і не
+  оплатили).
+
+## Посилання
+
+- Rustdoc: [`subscription`](https://docs.rs/monobank/latest/monobank/acquiring/subscription/index.html),
+  [`classify_charge`](https://docs.rs/monobank/latest/monobank/acquiring/subscription/fn.classify_charge.html).
+- Банк: [subscription/create](https://monobank.ua/api-docs/acquiring/methods/subscription/post--api--merchant--subscription--create),
+  [status](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--status),
+  [payments](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--payments),
+  [list](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--list),
+  [edit](https://monobank.ua/api-docs/acquiring/methods/subscription/post--api--merchant--subscription--edit),
+  [remove](https://monobank.ua/api-docs/acquiring/methods/subscription/post--api--merchant--subscription--remove).

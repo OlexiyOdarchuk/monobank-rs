@@ -1,0 +1,114 @@
+---
+title: "Кнопка monopay в еквайрингу monobank на Rust: ключі й підписані замовлення"
+description: "Налаштувати платіжну кнопку monopay на Rust: створити пару ключів ECDSA P-256, імпортувати відкритий ключ, переглянути й видалити ключі та підписати замовлення кнопки на сервері."
+sidebar:
+  order: 13
+  label: "Кнопка monopay"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** поставити кнопку monopay на свій сайт. Покупець натискає її, сканує QR-код,
+який показує віджет, і підтверджує оплату в застосунку monobank. Ваш сервер підписує кожне
+замовлення приватним ключем, а банк перевіряє підпис відкритим ключем, який ви
+імпортували.
+
+**Перш ніж почати:** документація банку каже, що кнопка ще в беті. Підпис SDK іде за
+алгоритмом, який публікує документація, і дає ті самі байти, що й `SignMonoPayOrder` з
+go-monobank-sdk, але з живим банком його ще не перевірено.
+
+Програма лежить у репозиторії як
+[`examples/acquiring_monopay.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_monopay.rs).
+
+## 1. Створіть пару ключів
+
+```sh
+openssl ecparam -name prime256v1 -genkey -noout -out monopay-private.pem
+openssl ec -in monopay-private.pem -pubout -out monopay-public.pem
+```
+
+Приватний ключ лишається на вашому сервері: ніколи не передавайте його в браузер чи
+комусь іще. Це ваші ключі; ключ банку, яким підписано вебхуки, інший
+([`pubkey`](/rust/guides/acquiring/merchant/)).
+
+## 2. Імпортуйте відкритий ключ
+
+`keyValue` містить base64 відкритого файлу PEM. Сторінки банку кажуть, що виклики ключів
+працюють із тестовим токеном, і приклад бере лише його, з `Mode::Test`: видалення ключа
+токеном магазину зупинило б живу кнопку, що ним підписує. Для магазину робіть ті самі
+виклики клієнтом його токена.
+
+```sh
+export MONO_ACQUIRING_TEST_TOKEN=...
+cargo run -p monobank --features acquiring --example acquiring_monopay -- import "$(base64 -w0 monopay-public.pem)" shop-2027
+```
+
+<Example example="monobank/acquiring_monopay#import" />
+
+- `name`: ваша назва ключа; `expires_at`: коли він перестане працювати (надсилається в
+  UTC, цілими секундами).
+- `monopay_import_key` повертає `keyId`, який сторінка передає віджету. Надсилається один
+  раз: повтор після загубленої відповіді міг би імпортувати ключ двічі, тож перегляньте
+  ключі, перш ніж пробувати знову.
+
+## 3. Стежте за ключами
+
+<Example example="monobank/acquiring_monopay#list" />
+
+<Example example="monobank/acquiring_monopay#attention" />
+
+`expires_at` лишається текстом, який надсилає банк; `expires_at_timestamp()` читає його з
+урахуванням зсуву. `monopay_delete_key(key_id)` видаляє ключ, яким ви більше не
+користуєтеся.
+
+## 4. Підпишіть замовлення
+
+```sh
+cargo run -p monobank --features acquiring --example acquiring_monopay -- sign monopay-private.pem <keyId> 5000
+```
+
+<Example example="monobank/acquiring_monopay#sign" />
+
+- `MonopaySigningKey::from_pem` і `from_pem_file` читають незашифрований ключ P-256, SEC1
+  (те, що пише `openssl ecparam`) чи PKCS#8. `Debug` нічого з нього не показує, а пам'ять
+  ключа очищується, коли його відкидають.
+- `sign_order(request_id, payload)` підписує SHA-256 тексту payload із дописаним у кінці
+  request id, як каже документація, і повертає підпис, request id і `payloadBase64`. Підпис
+  детермінований: те саме замовлення дає той самий підпис.
+- Payload є замовленням як об'єкт JSON з полями рахунку, записаний компактно, як пише
+  `JSON.stringify`. Беріть суму й товари з власних даних, ніколи з браузера, і не кладіть
+  туди нічого, чого покупцю не слід бачити: `payloadBase64` є кодуванням, а не
+  шифрування.
+- Request id живе 10 хвилин (документація): робіть новий для кожного замовлення.
+
+<Example example="monobank/acquiring_monopay#order" />
+
+<Example example="monobank/acquiring_monopay#request_id" />
+
+## 5. На сторінці
+
+Сторінка завантажує скрипт банку й передає чотири значення у `window.MonoPay.init` поряд
+із налаштуваннями `ui` і `callbacks`. Повний приклад є на сторінці віджета в банку:
+
+```js
+const { button } = window.MonoPay.init({
+  keyId, signature, requestId, payloadBase64, // з вашого сервера
+  callbacks: { onSuccess: (result) => { /* ... */ } },
+});
+document.getElementById("payment-container").appendChild(button);
+```
+
+Payload має поля рахунку, тож може містити `webHookUrl`: як і для будь-якої оплати, про те,
+що її оплачено, каже [вебхук](/rust/guides/acquiring/accept-payment/), а не `onSuccess`
+сторінки.
+
+## Посилання
+
+- Rustdoc: [`monopay`](https://docs.rs/monobank/latest/monobank/acquiring/monopay/index.html),
+  [`MonopaySigningKey`](https://docs.rs/monobank/latest/monobank/acquiring/monopay/struct.MonopaySigningKey.html).
+- Банк: [кнопка monopay](https://monobank.ua/api-docs/acquiring/methods/monopay/docs--about-button),
+  [віджет](https://monobank.ua/api-docs/acquiring/methods/monopay/docs--js-widget),
+  [приклади підпису](https://monobank.ua/api-docs/acquiring/methods/monopay/docs--signature-example),
+  [pubkey-import](https://monobank.ua/api-docs/acquiring/methods/monopay/post--api--merchant--monopay--pubkey-import),
+  [pubkey-list](https://monobank.ua/api-docs/acquiring/methods/monopay/get--api--merchant--monopay--pubkey-list),
+  [pubkey-delete](https://monobank.ua/api-docs/acquiring/methods/monopay/post--api--merchant--monopay--pubkey-delete).

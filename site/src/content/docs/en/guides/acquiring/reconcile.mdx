@@ -1,0 +1,82 @@
+---
+title: "Reconcile monobank acquiring payments with your orders in Rust"
+description: "Compare the monobank acquiring statement of a period with your own records in Rust: payments you missed, records the bank does not know, and amounts, statuses or refunds that differ."
+sidebar:
+  order: 11
+  label: "Reconciliation"
+---
+
+import Example from '~/components/Example.astro';
+
+**Task:** make sure your records and the bank agree. Webhooks get lost, a write to your
+database can fail, and a refund made in the web cabinet never goes through your code.
+Now and then, compare the statement with what you hold.
+
+The program is
+[`examples/acquiring_reconcile.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_reconcile.rs).
+It reads a CSV export of your payments and compares it with the statement of the last
+days:
+
+```sh
+MONO_ACQUIRING_TOKEN=... cargo run -p monobank --features acquiring --example acquiring_reconcile -- orders.csv 1
+```
+
+```text
+invoice_id,amount,currency,status,refunded
+p2_9ZgpZVsl3,1350.00,UAH,success,
+p2_Kq7Pw2mZx1,420.00,UAH,reversed,420.00
+```
+
+## 1. Your records
+
+`reconcile` takes your payments as a `HashMap<InvoiceId, LocalPayment>`:
+
+- `LocalPayment::new(amount)`: the amount with its currency; both are compared.
+- `.status(status)`: the status you hold, if you want it compared. The statement has
+  `hold`, `processing`, `success` and `failure`; your `reversed` matches its `success`
+  whose refunds cover the whole amount.
+- `.refunded(amount)`: how much you know was refunded. Without it you know of no refunds,
+  and every refund in the statement is a difference.
+
+The example builds them from the CSV, and refuses a line it cannot read rather than
+guessing:
+
+<Example example="monobank/acquiring_reconcile#parse" />
+
+## 2. The statement and the comparison
+
+<Example example="monobank/acquiring_reconcile#statement" />
+
+- `StatementQuery::since(from)` reads operations from `from` on, `to(to)` up to `to`;
+  both go as whole Unix seconds, newest first. `submerchant(code)` narrows it to one
+  submerchant's terminal.
+- `reconcile` is a pure function: no I/O, so it also runs in your tests and over a
+  statement you already fetched.
+- Ask for the same period you exported. An invoice paid just outside it shows up as
+  only yours.
+
+## 3. Read the differences
+
+<Example example="monobank/acquiring_reconcile#report" />
+
+- `only_remote`: operations you have no record of, in the statement's order (a missed
+  webhook, a lost write).
+- `only_local`: your invoices that the statement does not have, sorted (another period,
+  or never paid).
+- `mismatches`: one entry per difference of an invoice on both sides: `Amount`, `Status`
+  or `Refunded`. `MismatchKind` is `#[non_exhaustive]`, so a `match` needs a last arm.
+- If the statement has several operations of one invoice (a failed attempt, then a paid
+  one), the latest by `date` is compared.
+
+## What can go wrong
+
+- An invoice made in EUR or USD is settled in hryvnias: record what the bank reports for
+  it, or it shows up as an amount difference.
+- A `from` that is not after 1970-01-01T00:00:00Z is refused before sending: the bank
+  would read a zero `from` as "no start".
+
+## Links
+
+- Rustdoc: [`reconcile`](https://docs.rs/monobank/latest/monobank/acquiring/reconcile/index.html),
+  [`Client::statement`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.statement).
+- The bank: [statement](https://monobank.ua/api-docs/acquiring/extras/statement/get--api--merchant--statement).

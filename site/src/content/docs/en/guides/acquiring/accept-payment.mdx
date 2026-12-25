@@ -1,0 +1,94 @@
+---
+title: "Accept a card payment with monobank acquiring in Rust"
+description: "Take a payment end to end in Rust: create an invoice, send the buyer to the payment page, receive the signed webhook and check the status."
+sidebar:
+  order: 2
+  label: "Accept a payment"
+---
+
+import Example from '~/components/Example.astro';
+
+**Task:** take a card payment on your site. You create an invoice, the buyer pays on
+monobank's page, the bank tells your server by webhook, and you ask for the status when
+a webhook did not come.
+
+**What you need:** the merchant's token from the [web cabinet](https://web.monobank.ua/),
+or a test token to try it first (see [Testing](/rust/en/guides/acquiring/testing/)), and
+an `https` address the bank can reach for the webhook.
+
+The code below comes from
+[`examples/acquiring_axum.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_axum.rs),
+which runs the whole flow on a test token with an axum server and a tunnel. The testing
+guide shows [how to run it](/rust/en/guides/acquiring/testing/#test-token).
+
+## 1. Create the invoice
+
+<Example example="monobank/acquiring_axum#invoice" />
+
+- The amount is a `Money`: minor units (kopiykas) with their currency. A debit or hold
+  invoice of 0 or less is refused before anything is sent: the bank refuses such amounts.
+- `reference` is your order number. It comes back in the webhook and in the statement.
+- `webhook_url` is the full address, secret segment included. `validity` is how long
+  the page can be paid: 24 hours by default, at most 30 days.
+- `redirect_url` is where the browser goes after paying. The return proves nothing:
+  anyone can open that address, and the buyer may never come back.
+- A basket (`MerchantPaymInfo::basket_item`) is required with a connected cash
+  register. `destination` and `comment` take at most 280 characters, `metadata` at most 10
+  entries; the SDK checks this before sending.
+- `create_invoice` is sent once. After `Error::Transport` the invoice may exist: do not
+  create another one blindly. The statement shows it later by your `reference`.
+
+## 2. Send the buyer to the page
+
+`created.page_url` is the payment page. `created.invoice_id` is the id to keep with the
+order. With `InvoiceRequest::with_app_url` the answer also has `app_url`, a link that
+opens the payment in the monobank app.
+
+## 3. Receive the webhook
+
+At each change of status the bank POSTs the invoice, signed, to `webHookUrl`.
+
+<Example example="monobank/acquiring_axum#webhook" />
+
+- `Receiver` checks the signature (`X-Sign`) with the bank's key, which it fetches and
+  keeps. A forged or unsigned request is answered 401 and never reaches your code.
+- It answers a repeated delivery of the same state with 200 without calling your code
+  again. Anything but 200 makes the bank try again, up to three times.
+- Match the invoice to one you created: id, amount, currency and `reference`. The
+  signature says the bank sent it, not that it is about your order.
+- Webhooks may come out of order: keep the state with the later `modified_date`.
+- Your own handler instead of the router: `Receiver::handle` takes the headers and the
+  body as bytes (see the [rustdoc of `webhook`](https://docs.rs/monobank/latest/monobank/acquiring/webhook/index.html)).
+
+## 4. Ask for the status
+
+<Example example="monobank/acquiring_axum#status" />
+
+`invoice_status` reads the invoice. The bank asks not to use it as the main way to
+follow invoices, but it is the only way to learn that most unpaid invoices expired: the
+bank sends an `expired` webhook only for a hold not captured in time and for an invoice
+created with `saveCardData`.
+[Wait for the status](/rust/en/guides/acquiring/wait-for-status/) shows `poll_invoice`,
+which does the asking for you.
+
+An unpaid invoice you no longer want is closed with `remove_invoice`: its page stops
+working. A paid one is refunded instead (see [Refunds](/rust/en/guides/acquiring/refunds/)).
+
+## What can go wrong
+
+- `Error::Api` with 400 `VPN_BLOCKED`: the bank refuses some hosts it takes for a proxy
+  or a VPS (reported in monobank's developer chat). Call it from a host it accepts.
+- An invoice in EUR or USD is settled in hryvnias: the amounts and the fee in the status
+  and in webhooks are in UAH (developer chat). Keep the amount you asked for.
+- `Error::InvalidRequest` means the SDK refused before sending: the message says which
+  rule. Compare the variant, not the text.
+- A delivery the bank gave up on is not sent again. Now and then
+  [reconcile](/rust/en/guides/acquiring/reconcile/) the statement with your orders.
+
+## Links
+
+- Rustdoc: [`Client::create_invoice`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.create_invoice),
+  [`webhook::Receiver`](https://docs.rs/monobank/latest/monobank/acquiring/webhook/struct.Receiver.html).
+- The bank: [invoice/create](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--create),
+  [invoice/status](https://monobank.ua/api-docs/acquiring/methods/ia/get--api--merchant--invoice--status),
+  [webhooks](https://monobank.ua/api-docs/acquiring/dev/webhooks).

@@ -1724,7 +1724,11 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `personal_payment` example asks the token's owner to pay 1 UAH to `MONO_PAYEE_IBAN`, and
   runs only with `MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-money`. Changing a real order
   (`installment_lifecycle`) or putting a cart at a real store's QR code
-  (`installment_qr_cart`) needs `MONO_ALLOW_INSTALLMENT=yes-change-real-orders`.
+  (`installment_qr_cart`) needs `MONO_ALLOW_INSTALLMENT=yes-change-real-orders`. The
+  `acquiring_receipt` example's `send` has the bank mail a real receipt, and runs only with
+  `MONO_ALLOW_RECEIPT_EMAIL=yes-email-a-real-receipt`. The `acquiring_direct` example
+  (`payment_direct`, `sync_payment` with card data) reads only `MONO_ACQUIRING_TEST_TOKEN`
+  and builds its client with `Mode::Test`.
   An amount never means "all" by being 0: a full refund is `CancelRequest::full`, and a
   partial refund, a hold capture, a POS refund or a subscription refund of 0 or less is
   refused before sending. `GET invoice/receipt` with `email` is never resent (each
@@ -1831,7 +1835,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   payment and refunds it, and the `acquiring_split_live` example needs
   `MONO_ALLOW_SPLIT=yes-switch-split-on-for-good`, the `personal_payment` example
   `MONO_PAYEE_IBAN` and `MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-money`, the installment examples
-  `MONO_ALLOW_INSTALLMENT=yes-change-real-orders`; Open Banking: `MONO_OB_CERT`, `MONO_OB_KEY`, `MONO_OB_PSU_IP`),
+  `MONO_ALLOW_INSTALLMENT=yes-change-real-orders`, the `acquiring_receipt` example's `send`
+  `MONO_ALLOW_RECEIPT_EMAIL=yes-email-a-real-receipt`; Open Banking: `MONO_OB_CERT`, `MONO_OB_KEY`, `MONO_OB_PSU_IP`),
   run by hand; never in CI, never committed. The `acquiring_axum` example is run by hand too: it
   needs `MONOBANK_ACQUIRING_TEST_TOKEN` (it reads no other token), the address of a tunnel in
   `MONOBANK_PUBLIC_URL` and `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`.

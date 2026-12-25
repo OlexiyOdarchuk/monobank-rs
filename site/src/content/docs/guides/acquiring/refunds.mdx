@@ -1,0 +1,98 @@
+---
+title: "Повернення в еквайрингу monobank на Rust: повні, часткові й POS"
+description: "Повернути кошти за оплаченим рахунком monobank на Rust, повністю чи частково, простежити повернення до кінця і повернути оплату POS-термінала за її RRN."
+sidebar:
+  order: 5
+  label: "Повернення"
+---
+
+import Example from '~/components/Example.astro';
+
+**Задача:** повернути гроші, всю оплату чи частину, і простежити, доки банк не скаже, що
+повернення завершено. Оплата на фізичному POS-терміналі не має рахунку; її повертають за
+RRN.
+
+**Що робить банк** (invoice/cancel): повернення всієї суми в день оплати (за київським
+часом) є скасуванням (reverse); повернення наступного дня і будь-яке часткове є
+поверненням коштів (refund). Про холд див. [Холди](/rust/guides/acquiring/holds/).
+
+Програма лежить у репозиторії як
+[`examples/acquiring_refund.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_refund.rs).
+На тестовому токені справжні гроші не рухаються:
+
+```sh
+MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --example acquiring_refund -- p2_9ZgpZVsl3 2500
+```
+
+З токеном магазину в `MONO_ACQUIRING_TOKEN` повернення означає справжні гроші назад на
+картку, тож програмі потрібна ще `MONO_ALLOW_REFUND` зі значенням рівно
+`yes-refund-real-money`. Без неї програма зупиняється, перш ніж скористатися токеном:
+
+<Example example="monobank/acquiring_refund#client" />
+
+## 1. Вирішіть, що повернути
+
+`CancelRequest::full(invoice)` повертає всю оплату й суму не надсилає.
+`CancelRequest::partial(invoice, amount)` повертає `amount` копійок; 0 чи менше SDK
+відхиляє до надсилання. `ext_ref` є вашим власним ідентифікатором повернення, який
+повертається в `cancel_list` рахунку.
+
+<Example example="monobank/acquiring_refund#plan" />
+
+- Повертають лише оплачений (`success`) рахунок. `final_amount` показує те, що лишилося
+  після попередніх повернень.
+- Приклад нічого не просить, поки інше повернення ще `processing`, тож два повернення
+  ніколи не змагаються за ті самі гроші.
+- З підключеним ПРРО додайте товари чека повернення через
+  `CancelRequest::item(FiscalItem::new(...))`.
+
+## 2. Попросіть повернення
+
+<Example example="monobank/acquiring_refund#refund" />
+
+`cancel_invoice` надсилається один раз: повтор міг би повернути двічі. Після
+`Error::Transport` прочитайте рахунок і пошукайте свій `ext_ref`, перш ніж пробувати
+знову. Відповідь каже лише, що повернення прийнято.
+
+## 3. Простежте його
+
+Результат приходить вебхуком, як зміна рахунку, і в його `cancel_list`:
+
+<Example example="monobank/acquiring_refund#find" />
+
+<Example example="monobank/acquiring_refund#follow" />
+
+Після повного повернення рахунок `reversed`.
+
+## Оплата POS-термінала
+
+```sh
+MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --example acquiring_refund -- pos 060189181768 2500
+```
+
+<Example example="monobank/acquiring_refund#pos" />
+
+- `PosCancelRequest::new(rrn, amount)` повертає `amount` копійок оплати POS із цим RRN.
+  Сума має бути додатною і не більшою за те, що лишилося після попередніх повернень.
+  `language` задає мову відповіді банку (`Accept-Language`, типово `uk`).
+- Відповідь означає, що повернення почалося. Його результат приходить вебхуком
+  `pos_refund`, тіла якого банк не опублікував, або з `pos_cancel_status`. Цей виклик
+  приймає `cancelRef` повернення, а документація банку не каже, звідки він береться:
+  відповідь `pos_cancel` має лише `status` і `tranId`.
+
+## Що може піти не так
+
+- `Error::Api` із 400 `WRONG_CANCEL_AMOUNT`: неправильна сума або вже повернено.
+  500 `CANCEL_NOT_AVAILABLE`: цю оплату повернути не можна.
+- Оплату в EUR чи USD повертають у гривнях, як її й розраховано (чат розробників).
+- Повернення, зроблене у вебкабінеті, не проходить через ваш код. Його знайде
+  [звірка](/rust/guides/acquiring/reconcile/).
+
+## Посилання
+
+- Rustdoc: [`Client::cancel_invoice`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.cancel_invoice),
+  [`CancelRequest`](https://docs.rs/monobank/latest/monobank/acquiring/invoice/struct.CancelRequest.html),
+  [`pos`](https://docs.rs/monobank/latest/monobank/acquiring/pos/index.html).
+- Банк: [invoice/cancel](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--cancel),
+  [pos-transaction-cancel](https://monobank.ua/api-docs/acquiring/methods/pos/post--api--merchant--pos-transaction-cancel),
+  [його статус](https://monobank.ua/api-docs/acquiring/methods/pos/get--api--merchant--pos-transaction-cancel--status).

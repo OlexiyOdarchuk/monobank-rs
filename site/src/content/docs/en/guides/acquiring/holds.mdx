@@ -1,0 +1,85 @@
+---
+title: "Holds with monobank acquiring in Rust: block the money, capture or release it"
+description: "A hold in Rust: block the amount on the buyer's card, capture all or part of it with finalize_invoice when the order ships, or release it with cancel_invoice."
+sidebar:
+  order: 4
+  label: "Holds"
+---
+
+import Example from '~/components/Example.astro';
+
+**Task:** block the money when the order is placed and take it only when the order
+ships: all of it, part of it (a line was out of stock), or none.
+
+**The bank's rules for a hold** (invoice/create, invoice/cancel):
+
+- it is in hryvnias only (`ccy` 980);
+- it lasts 9 days; a hold not captured by then is cancelled, and the bank sends a
+  `processing` webhook and then an `expired` one;
+- before the capture, `cancel_invoice` releases the blocked money (a reversal); after
+  it, `cancel_invoice` is a refund. For cards of other banks the release can show up
+  late; that is up to the card's bank.
+
+The program is
+[`examples/acquiring_hold.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_hold.rs).
+On a test token it makes a hold for an order of three lines and waits until it is paid;
+its arguments are the lines that could not be shipped:
+
+```sh
+MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --example acquiring_hold -- lamp-1
+```
+
+## 1. Create a hold invoice
+
+<Example example="monobank/acquiring_hold#create" />
+
+`PaymentType::Hold` is the only difference from a usual invoice. Its amount must be above
+0, like a debit's.
+
+## 2. Wait until the money is blocked
+
+A paid hold invoice stays in `hold` until you capture or release it, so the wait stops
+there:
+
+<Example example="monobank/acquiring_hold#wait" />
+
+In a shop the webhook with status `hold` says the same; the poll is for the example.
+
+## 3. Capture or release
+
+<Example example="monobank/acquiring_hold#settle" />
+
+<Example example="monobank/acquiring_hold#capture" />
+
+- `FinalizeRequest::new(invoice, amount)` captures `amount` kopiykas; the rest is
+  released. The amount must be above 0: to take nothing, release the hold instead.
+- With a connected cash register, a capture of less than the payment needs the
+  goods of the receipt: `FinalizeRequest::item(FiscalItem::new(...))`.
+- Both calls are sent once. After `Error::Transport`, read the invoice before trying
+  again: the capture or the release may have been accepted.
+
+## 4. See it done
+
+The answers only say the request was accepted:
+
+<Example example="monobank/acquiring_hold#after" />
+
+The example prints the status the invoice ends in. The bank does not document which one
+a release gives; read the status rather than assume it.
+
+## What can go wrong
+
+- `Error::InvalidRequest` before sending: a capture of 0 or less, a blank invoice id.
+- `Error::Api` with 400 (a wrong field) or 404 `NOT_FOUND` (no such invoice). The bank
+  does not document the answer to a capture of a hold that was already captured,
+  released or cancelled after its 9 days.
+- A second release of money already released is an error (invoice/cancel).
+
+## Links
+
+- Rustdoc: [`Client::finalize_invoice`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.finalize_invoice),
+  [`Client::cancel_invoice`](https://docs.rs/monobank/latest/monobank/acquiring/struct.Client.html#method.cancel_invoice),
+  [`PaymentType`](https://docs.rs/monobank/latest/monobank/acquiring/enum.PaymentType.html).
+- The bank: [invoice/create](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--create),
+  [invoice/finalize](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--finalize),
+  [invoice/cancel](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--cancel).

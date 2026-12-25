@@ -1,0 +1,114 @@
+---
+title: "The monopay button with monobank acquiring in Rust: keys and signed orders"
+description: "Set up the monopay payment button in Rust: make an ECDSA P-256 key pair, import the public key, list and delete keys, and sign the button's order on your server."
+sidebar:
+  order: 13
+  label: "monopay button"
+---
+
+import Example from '~/components/Example.astro';
+
+**Task:** put the monopay button on your site. The buyer presses it, scans the QR code
+the widget shows and confirms the payment in the monobank app. Your server signs each
+order with a private key; the bank checks it with the public key you imported.
+
+**Before you start:** the bank's docs say the button is still in beta. The SDK's
+signature follows the algorithm the docs publish and gives the same bytes as
+go-monobank-sdk's `SignMonoPayOrder`, but it has not yet been checked against the live
+bank.
+
+The program is
+[`examples/acquiring_monopay.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_monopay.rs).
+
+## 1. Make a key pair
+
+```sh
+openssl ecparam -name prime256v1 -genkey -noout -out monopay-private.pem
+openssl ec -in monopay-private.pem -pubout -out monopay-public.pem
+```
+
+The private key stays on your server: never send it to the browser or to anyone else.
+These are your keys; the bank's key that signs webhooks is another one
+([`pubkey`](/rust/en/guides/acquiring/merchant/)).
+
+## 2. Import the public key
+
+`keyValue` is the base64 of the public PEM file. The bank's pages say the key calls
+work with a test token, and the example takes only that, with `Mode::Test`: deleting a
+key with the shop's token would stop the live button that signs with it. For the shop,
+make the same calls with a client of its token.
+
+```sh
+export MONO_ACQUIRING_TEST_TOKEN=...
+cargo run -p monobank --features acquiring --example acquiring_monopay -- import "$(base64 -w0 monopay-public.pem)" shop-2027
+```
+
+<Example example="monobank/acquiring_monopay#import" />
+
+- `name` is your name for the key; `expires_at` is when it stops working (sent in UTC,
+  whole seconds).
+- `monopay_import_key` returns the `keyId` that the page passes to the widget. It is sent
+  once: a repeat after a lost answer could import the key twice, so list the keys before
+  trying again.
+
+## 3. Keep an eye on the keys
+
+<Example example="monobank/acquiring_monopay#list" />
+
+<Example example="monobank/acquiring_monopay#attention" />
+
+`expires_at` stays the text the bank sends; `expires_at_timestamp()` reads it and applies
+its offset. `monopay_delete_key(key_id)` deletes a key you no longer use.
+
+## 4. Sign the order
+
+```sh
+cargo run -p monobank --features acquiring --example acquiring_monopay -- sign monopay-private.pem <keyId> 5000
+```
+
+<Example example="monobank/acquiring_monopay#sign" />
+
+- `MonopaySigningKey::from_pem` and `from_pem_file` read an unencrypted P-256 key, SEC1
+  (what `openssl ecparam` writes) or PKCS#8. `Debug` shows nothing of it, and its memory
+  is cleared when it is dropped.
+- `sign_order(request_id, payload)` signs the SHA-256 of the payload text with the
+  request id appended, as the docs say, and returns the signature, the request id and
+  `payloadBase64`. Signing is deterministic: the same order gives the same signature.
+- The payload is the order as a JSON object with the fields of an invoice, written
+  compact as `JSON.stringify` writes it. Take the amount and the items from your own
+  data, never from the browser, and put nothing in it the buyer should not see:
+  `payloadBase64` is an encoding, not encryption.
+- The request id lives 10 minutes (the docs): make a new one for every order.
+
+<Example example="monobank/acquiring_monopay#order" />
+
+<Example example="monobank/acquiring_monopay#request_id" />
+
+## 5. On the page
+
+The page loads the bank's script and passes the four values to `window.MonoPay.init`,
+next to its `ui` and `callbacks` settings. The widget page of the bank has the full
+example:
+
+```js
+const { button } = window.MonoPay.init({
+  keyId, signature, requestId, payloadBase64, // from your server
+  callbacks: { onSuccess: (result) => { /* ... */ } },
+});
+document.getElementById("payment-container").appendChild(button);
+```
+
+The payload has the fields of an invoice, so it can carry `webHookUrl`: as with every
+payment, the [webhook](/rust/en/guides/acquiring/accept-payment/) is what says it was
+paid, not the page's `onSuccess`.
+
+## Links
+
+- Rustdoc: [`monopay`](https://docs.rs/monobank/latest/monobank/acquiring/monopay/index.html),
+  [`MonopaySigningKey`](https://docs.rs/monobank/latest/monobank/acquiring/monopay/struct.MonopaySigningKey.html).
+- The bank: [the monopay button](https://monobank.ua/api-docs/acquiring/methods/monopay/docs--about-button),
+  [the widget](https://monobank.ua/api-docs/acquiring/methods/monopay/docs--js-widget),
+  [signature examples](https://monobank.ua/api-docs/acquiring/methods/monopay/docs--signature-example),
+  [pubkey-import](https://monobank.ua/api-docs/acquiring/methods/monopay/post--api--merchant--monopay--pubkey-import),
+  [pubkey-list](https://monobank.ua/api-docs/acquiring/methods/monopay/get--api--merchant--monopay--pubkey-list),
+  [pubkey-delete](https://monobank.ua/api-docs/acquiring/methods/monopay/post--api--merchant--monopay--pubkey-delete).

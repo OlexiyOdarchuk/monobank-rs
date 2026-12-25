@@ -1,0 +1,86 @@
+---
+title: "Subscriptions with monobank acquiring in Rust: regular payments"
+description: "Regular payments in Rust: create a monobank subscription, let the buyer pay the first charge, read its charges to decide on access, list subscriptions, cancel with a refund or remove one."
+sidebar:
+  order: 7
+  label: "Subscriptions"
+---
+
+import Example from '~/components/Example.astro';
+
+**Task:** charge a buyer every month (or day, week, year) without asking again. The
+buyer pays the first charge on monobank's page; after that the bank charges the saved
+card at each interval by itself.
+
+The program is
+[`examples/acquiring_subscription.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank/examples/acquiring_subscription.rs).
+On a test token it takes no money:
+
+```sh
+export MONO_ACQUIRING_TEST_TOKEN=...
+cargo run -p monobank --features acquiring --example acquiring_subscription -- create 9900
+cargo run -p monobank --features acquiring --example acquiring_subscription -- status s2_AbrCdXyZ13
+```
+
+## 1. Create the subscription
+
+<Example example="monobank/acquiring_subscription#create" />
+
+- `Interval::months(1)` sends `1m`; there are also `days`, `weeks` and `years`.
+- `validity` is how long the first charge can be paid: 24 hours by default, at most 30
+  days.
+- `webhooks(SubscriptionWebhooks::new().charge_url(...).status_url(...))` asks the bank
+  to tell you about each charge and each change of status. It documents neither the body
+  of these posts nor a signature on them, so treat one only as a sign to read the
+  subscription (step 2).
+- `create_subscription` is sent once: a repeat after a lost answer would make a second
+  subscription.
+
+## 2. Decide on access
+
+`subscription_status` gives the subscription, its next charge date and the card it
+charges; `subscription_payments` gives its charges from a date on, a page at a time.
+
+<Example example="monobank/acquiring_subscription#status" />
+
+The SDK's `classify_charge` reads a charge's status with the card's status. The example
+applies it to the latest charge:
+
+<Example example="monobank/acquiring_subscription#access" />
+
+- One failed charge is not the end: the buyer may top up the card, and the bank charges
+  again at the next interval. The bank does not say whether it retries sooner.
+- A card that could not be saved is the end: no call binds another card to a
+  subscription, so the buyer needs a new one.
+- The bank gives no "paid until" date. Read `next_charge_date`, and keep the dates as the
+  text the bank sends: `start_date_timestamp()` and the other `*_timestamp()` methods
+  read a date-time with an offset and give `None` for anything else.
+- A charge has no id of its own: the subscription and `charged_at` name it.
+
+## 3. List subscriptions
+
+<Example example="monobank/acquiring_subscription#list" />
+
+`subscriptions` and `subscription_payments` read 20 items a page unless you give
+`limit`; `page` counts from 1, and `pagination` says how many there are. The list has no
+currency per row: read the subscription for it.
+
+## 4. Stop a subscription
+
+<Example example="monobank/acquiring_subscription#cancel" />
+
+- `cancel_subscription(id, None)` stops the charges. `Some(amount)` also refunds that
+  many kopiykas; 0 or less is refused, not taken for "no refund". It is sent once.
+- `remove_subscription(id)` deletes a subscription that has no charges yet (its first
+  payment was never made).
+
+## Links
+
+- Rustdoc: [`subscription`](https://docs.rs/monobank/latest/monobank/acquiring/subscription/index.html),
+  [`classify_charge`](https://docs.rs/monobank/latest/monobank/acquiring/subscription/fn.classify_charge.html).
+- The bank: [subscription/create](https://monobank.ua/api-docs/acquiring/methods/subscription/post--api--merchant--subscription--create),
+  [status](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--status),
+  [payments](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--payments),
+  [list](https://monobank.ua/api-docs/acquiring/methods/subscription/get--api--merchant--subscription--list),
+  [edit](https://monobank.ua/api-docs/acquiring/methods/subscription/post--api--merchant--subscription--edit),
+  [remove](https://monobank.ua/api-docs/acquiring/methods/subscription/post--api--merchant--subscription--remove).
