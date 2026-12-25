@@ -20,7 +20,7 @@ personal = ["dep:monobank-personal"]
 corporate = ["dep:monobank-corporate"]
 acquiring = ["dep:monobank-acquiring"]
 installment = ["dep:monobank-installment"]
-business = ["dep:monobank-business"]
+business = ["dep:monobank-business", "monobank-business/tokio"]
 openbanking = ["dep:monobank-openbanking"]
 # TLS for the default HTTP client, passed to every API crate that is on. With
 # `default-features = false, features = ["native-tls"]` rustls really is left out.

@@ -1,17 +1,35 @@
 //! The company's payment webhook: where the bank sends payment events, and how it
 //! gets a token to send them.
 //!
-//! For incoming events see [`crate::webhook::Receiver`].
+//! For incoming events see [`webhook::Receiver`].
+//!
+#![cfg_attr(
+    feature = "tokio",
+    doc = "[`webhook::Receiver`]: crate::webhook::Receiver"
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`webhook::Receiver`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/webhook/struct.Receiver.html"
+    )
+)]
 
-use std::fmt;
+use core::fmt;
 
-use monobank_core::{ApiRequest, Error, Result, Secret};
+use monobank_core::{ApiRequest, Error, Result, Secret, endpoints};
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 use url::Url;
 
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
 use crate::client::Client;
+use crate::common::empty;
 use crate::common::{invalid, require_text};
+use crate::prelude::*;
 use crate::redact::UrlOrigin;
 
 const WEBHOOKS: &str = "/ext/v1/webhooks";
@@ -38,6 +56,18 @@ const WEBHOOKS: &str = "/ext/v1/webhooks";
 /// );
 /// # let _ = settings;
 /// ```
+#[cfg_attr(
+    any(feature = "tokio", feature = "blocking"),
+    doc = "[`Client::save_webhook`]: crate::LinkClient::save_webhook"
+)]
+#[cfg_attr(
+    not(any(feature = "tokio", feature = "blocking")),
+    doc = concat!(
+        "[`Client::save_webhook`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/struct.Client.html#method.save_webhook"
+    )
+)]
 #[derive(Clone)]
 #[must_use]
 #[doc(alias = "WebhookRequest")]
@@ -120,7 +150,7 @@ impl fmt::Debug for WebhookSettings {
 }
 
 impl Serialize for WebhookSettings {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> core::result::Result<S::Ok, S::Error> {
         // `Secret` has no `Serialize` on purpose; this is the one place the secrets
         // leave the process, in the body to the bank.
         let mut s = serializer.serialize_struct("WebhookRequest", 5)?;
@@ -133,7 +163,13 @@ impl Serialize for WebhookSettings {
     }
 }
 
-impl Client {
+endpoints! {
+    /// The pure forms of the webhooks endpoints, gathered in [`calls`](crate::calls).
+    pub(crate) mod webhooks_calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
+
     /// Creates or replaces the company's payment webhook.
     ///
     /// `POST /ext/v1/webhooks`.
@@ -169,30 +205,32 @@ impl Client {
     ///
     /// # Examples
     ///
-    /// ```no_run
-    /// use monobank_business::Secret;
-    /// use monobank_business::Client;
+    /// ```
     /// use monobank_business::webhooks::WebhookSettings;
+    /// use monobank_business::{Secret, calls};
     ///
-    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = Client::new(std::env::var("MONO_BUSINESS_TOKEN")?);
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// // Read the secrets from your configuration, never from code.
+    /// # let (token_secret, signing_secret) = ("token-secret", "signing-secret");
     /// let settings = WebhookSettings::new(
     ///     "monobusiness-client-id",
-    ///     Secret::new(std::env::var("WEBHOOK_TOKEN_SECRET")?),
-    ///     Secret::new(std::env::var("WEBHOOK_SIGNING_SECRET")?),
+    ///     Secret::new(token_secret),
+    ///     Secret::new(signing_secret),
     ///     "https://api.company.example/webhooks/token",
     ///     "https://api.company.example/webhooks/payments",
     /// );
-    /// client.save_webhook(&settings).await?;
+    /// // The async client: `client.save_webhook(&settings).await?;`.
+    /// let call = calls::save_webhook(&settings)?;
+    /// assert_eq!(call.request().path_and_query()?, "/ext/v1/webhooks");
     /// # Ok(())
     /// # }
     /// ```
     #[doc(alias = "/ext/v1/webhooks")]
     #[doc(alias = "save-webhook")]
-    pub async fn save_webhook(&self, settings: &WebhookSettings) -> Result<()> {
+    pub fn save_webhook(&self, settings: &WebhookSettings) -> () {
         settings.check()?;
         let request = ApiRequest::post(WEBHOOKS).json(settings)?;
-        self.send_empty(request).await
+        empty(request)
     }
 }
 

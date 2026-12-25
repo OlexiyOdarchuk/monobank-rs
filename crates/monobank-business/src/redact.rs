@@ -1,7 +1,9 @@
 //! `Debug` output without personal data, card numbers or secrets.
 
-use std::fmt;
+use core::fmt;
 
+use crate::prelude::*;
+#[cfg(feature = "std")]
 use url::Url;
 
 /// Stands in for a value with personal data (a tax number, a payment purpose, a
@@ -75,8 +77,10 @@ impl fmt::Debug for PanMask<'_> {
 /// A URL as its origin and `/***`: the path of a webhook URL may hold a secret. A
 /// scheme with no origin of its own (`myapp://`) shows only the scheme, as
 /// `myapp://***`.
+#[cfg(feature = "std")]
 pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 
+#[cfg(feature = "std")]
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match Url::parse(self.0) {
@@ -97,6 +101,7 @@ impl fmt::Debug for UrlOrigin<'_> {
     }
 }
 
+#[cfg(feature = "std")]
 /// Whether `text` is `scheme://...`: the parser lowercases the scheme, and ASCII case
 /// does not change its length.
 fn has_authority(text: &str, scheme: &str) -> bool {
@@ -111,6 +116,7 @@ mod tests {
     /// The same cases in every API crate: the origin of an http(s) URL, the scheme of
     /// an app URL with `//`, nothing of anything else.
     #[test]
+    #[cfg(feature = "std")]
     fn url_origin_cases() {
         for (url, shown) in [
             (
@@ -147,6 +153,12 @@ mod tests {
         assert_eq!(format!("{short:?}"), "***");
         assert_eq!(format!("{:?}", PanMask("4149499324892051")), "***2051");
         assert_eq!(format!("{:?}", PanMask("4444****18")), "***");
+        assert_eq!(format!("{:?}", redact_opt(Some(&1))), "Some(***)");
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn url_origin_hides_the_path() {
         assert_eq!(
             format!(
                 "{:?}",
@@ -155,6 +167,5 @@ mod tests {
             "https://api.company.example/***"
         );
         assert_eq!(format!("{:?}", UrlOrigin("not a url")), "***");
-        assert_eq!(format!("{:?}", redact_opt(Some(&1))), "Some(***)");
     }
 }
