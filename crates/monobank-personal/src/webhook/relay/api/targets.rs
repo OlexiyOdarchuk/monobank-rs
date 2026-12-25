@@ -336,13 +336,29 @@ impl KeyStore {
     where
         F: FnOnce(&Self, &KeyMap, Vec<Registration>) -> Result<(Vec<Registration>, T), TargetError>,
     {
-        let (next, done) = {
+        let (next, done, removed) = {
             let mut map = self.write();
             map.drop_expired(self.now());
             let targets = map.targets.clone();
-            edit(self, &map, targets)?
+            let (next, done) = edit(self, &map, targets)?;
+            // The targets this change removes queue but send nothing until it is saved:
+            // then they are closed, and after a failed save they send what came.
+            let removed: Vec<Arc<Target>> = map
+                .targets
+                .iter()
+                .filter(|before| {
+                    !next
+                        .iter()
+                        .any(|kept| Arc::ptr_eq(&kept.target, &before.target))
+                })
+                .map(|before| Arc::clone(&before.target))
+                .collect();
+            (next, done, Held::new(removed))
         };
+        // `removed` releases them on every way out but a commit, a panic in the save
+        // included.
         self.save(None, Some(&next), warnings)?;
+        removed.keep();
         Self::publish(&mut self.write(), next);
         Ok(done)
     }
@@ -361,6 +377,21 @@ impl KeyStore {
                 .any(|kept| Arc::ptr_eq(&kept.target, &before.target))
             {
                 before.target.close(true);
+            }
+        }
+        for registration in &next {
+            // A target its key added while the key's revocation waits to be saved: held
+            // like the key's others, which the revocation held when it began, so it
+            // sends nothing meanwhile and a failed save releases it with them.
+            let new = !map
+                .targets
+                .iter()
+                .any(|before| Arc::ptr_eq(&before.target, &registration.target));
+            if new
+                && let TargetOwner::Key(id) = &registration.owner
+                && map.revoked.contains_key(id)
+            {
+                registration.target.hold();
             }
         }
         for registration in &mut next {
@@ -401,8 +432,10 @@ impl KeyStore {
         raw: &super::super::RawEvent<'_>,
         now: i64,
     ) -> bool {
+        // `queues`, not `live`: a target whose key's revocation is being saved keeps
+        // queueing (it is held, and sends nothing).
         if registration.off()
-            || !map.live(registration, now)
+            || !map.queues(registration, now)
             || !registration.filter.matches_raw(raw)
         {
             return false;
@@ -410,7 +443,7 @@ impl KeyStore {
         registration
             .owner
             .key()
-            .and_then(|id| map.keys.get(id))
+            .and_then(|id| map.held_or_revoking(id))
             .is_none_or(|key| key.meta.scope.matches_raw(raw))
     }
 
@@ -563,6 +596,32 @@ impl KeyStore {
             }
         }
         Ok(())
+    }
+}
+
+/// Targets held while the change that removes them is saved: released when dropped,
+/// unless [`keep`](Self::keep) says the change committed (they are closed then).
+struct Held(Vec<Arc<Target>>);
+
+impl Held {
+    fn new(targets: Vec<Arc<Target>>) -> Self {
+        for target in &targets {
+            target.hold();
+        }
+        Self(targets)
+    }
+
+    /// The change committed: the targets stay held until they are closed.
+    fn keep(mut self) {
+        self.0.clear();
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        for target in &self.0 {
+            target.release();
+        }
     }
 }
 

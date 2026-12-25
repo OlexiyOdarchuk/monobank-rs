@@ -1629,10 +1629,14 @@ async fn a_failed_write_changes_nothing_and_is_500() {
 /// A writer that waits at `gate` until the test lets it go, and fails while `fail` is
 /// set; it counts its writes.
 struct SlowWriter {
+    /// While set, writes go through at once (the setup of a test).
+    free: std::sync::atomic::AtomicBool,
     entered: tokio::sync::Notify,
     release: Mutex<bool>,
     released: std::sync::Condvar,
     fail: std::sync::atomic::AtomicBool,
+    /// While set, a write panics.
+    panic: std::sync::atomic::AtomicBool,
     writes: AtomicUsize,
     last: Mutex<Vec<u8>>,
 }
@@ -1640,10 +1644,12 @@ struct SlowWriter {
 impl SlowWriter {
     fn new() -> Arc<Self> {
         Arc::new(Self {
+            free: std::sync::atomic::AtomicBool::new(false),
             entered: tokio::sync::Notify::new(),
             release: Mutex::new(false),
             released: std::sync::Condvar::new(),
             fail: std::sync::atomic::AtomicBool::new(false),
+            panic: std::sync::atomic::AtomicBool::new(false),
             writes: AtomicUsize::new(0),
             last: Mutex::new(Vec::new()),
         })
@@ -1652,6 +1658,11 @@ impl SlowWriter {
     fn writer(self: &Arc<Self>) -> Writer {
         let this = Arc::clone(self);
         Arc::new(move |_: &Path, data: &[u8]| {
+            assert!(!this.panic.load(Ordering::SeqCst), "the writer panics");
+            if this.free.load(Ordering::SeqCst) {
+                *this.last.lock().unwrap() = data.to_vec();
+                return Ok(());
+            }
             this.entered.notify_one();
             let mut open = this.release.lock().unwrap();
             while !*open {
@@ -4791,6 +4802,506 @@ async fn a_waiting_pull_ends_with_403_on_revocation_and_503_on_shutdown() {
         (503, "SHUTTING_DOWN".into())
     );
     assert_eq!(waited, Duration::from_secs(1), "woken by the shutdown");
+}
+
+// ------------------------------------------------- a removal whose save fails (#352)
+//
+// While a revocation or a target removal is being saved, the key or target keeps
+// queueing, but nothing is delivered and no pull is answered. If the save commits, the
+// queue is dropped; if it fails, the queue is delivered as if nothing had happened.
+
+/// A relay with a state file written by `writer` (free for the setup), a key whose scope
+/// is the account `jar` with a target and a mailbox, and the bodies its target got.
+struct Held {
+    relay: Arc<Relay>,
+    keys: Arc<super::keys::KeyStore>,
+    writer: Arc<SlowWriter>,
+    path: PathBuf,
+    key: String,
+    id: KeyId,
+    target: String,
+    start: String,
+    posts: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+async fn held() -> Held {
+    let path = temp_file("held");
+    let writer = SlowWriter::new();
+    writer.free.store(true, Ordering::SeqCst);
+    let mut api = with_writer(
+        api(RelayApi::new(INGRESS)
+            .admin_secret(ADMIN.into())
+            .state_file(&path)),
+        writer.writer(),
+    );
+    let posts = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let seen = Arc::clone(&posts);
+    let sender = Sender::FakeGet(
+        Arc::new(move |_url: &Url, forward: &super::super::Forward| {
+            seen.lock().unwrap().push(forward.body.clone());
+            Box::pin(async { Sent::Delivered })
+        }),
+        Arc::new(|_url: &Url| Box::pin(async { Ok(()) })),
+    );
+    api.strict = sender.clone();
+    api.privileged = sender;
+    let key = issue_for_target(&api, 1).await;
+    let id = KeyId::parse(&key[4..14]).unwrap();
+    let posted = call(&api, Method::POST, "/personal/webhook", &key, HOOK_BODY).await;
+    assert_eq!(posted.status, 200);
+    let list = call(&api, Method::GET, "/relay/v1/targets", &key, "").await;
+    let target = targets_of(&list)[0]["id"].as_str().unwrap().to_owned();
+    let keys = Arc::clone(&api.keys);
+    let relay = Arc::new(relay_with(api));
+    let start = pull(&relay, &key, "").await.cursor();
+    Held {
+        relay,
+        keys,
+        writer,
+        path,
+        key,
+        id,
+        target,
+        start,
+        posts,
+    }
+}
+
+impl Drop for Held {
+    /// Lets a write the test still holds go, so a failed assertion ends the test instead
+    /// of leaving the runtime waiting for the blocked write.
+    fn drop(&mut self) {
+        self.writer.free.store(true, Ordering::SeqCst);
+        self.writer.open_once();
+    }
+}
+
+impl Held {
+    /// The next write waits for the test, and fails when `fail` is set.
+    fn hold_the_next_write(&self, fail: bool) {
+        self.writer.fail.store(fail, Ordering::SeqCst);
+        self.writer.free.store(false, Ordering::SeqCst);
+    }
+
+    fn posted(&self) -> Vec<Vec<u8>> {
+        self.posts.lock().unwrap().clone()
+    }
+
+    /// Waits until the target got `n` events, or a second has passed.
+    async fn wait_for_posts(&self, n: usize) -> Vec<Vec<u8>> {
+        for _ in 0..100 {
+            if self.posted().len() >= n {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        self.posted()
+    }
+
+    fn remove_dir(&self) {
+        std::fs::remove_dir_all(self.path.parent().unwrap()).ok();
+    }
+
+    /// The key's target as the relay holds it.
+    fn target(&self) -> Arc<super::super::Target> {
+        Arc::clone(&self.keys.registrations(false)[0].target)
+    }
+
+    /// Waits until a held write has started.
+    async fn write_started(&self) {
+        self.writer.entered.notified().await;
+    }
+
+    /// Lets the held write go, failing or not.
+    fn finish_write(&self, fail: bool) {
+        self.writer.fail.store(fail, Ordering::SeqCst);
+        self.writer.open_once();
+    }
+
+    fn spawn_revoke(&self) -> tokio::task::JoinHandle<Result<(), KeyError>> {
+        let (keys, id) = (Arc::clone(&self.keys), self.id.clone());
+        tokio::spawn(async move { keys.revoke(id).await })
+    }
+
+    /// The key's own call through the relay, in a task: the status it answers.
+    fn spawn_call(&self, method: Method, path: &str, body: &str) -> tokio::task::JoinHandle<u16> {
+        let relay = Arc::clone(&self.relay);
+        let (path, key, body) = (path.to_owned(), self.key.clone(), body.to_owned());
+        tokio::spawn(async move {
+            relay
+                .serve(method, &path, &token(&key), body.as_bytes(), None)
+                .await
+                .status()
+                .as_u16()
+        })
+    }
+
+    /// Waits until the key is refused (its revocation has begun).
+    async fn until_refused(&self) {
+        for _ in 0..100 {
+            let answer = self
+                .relay
+                .serve(
+                    Method::GET,
+                    "/relay/v1/whoami",
+                    &token(&self.key),
+                    b"",
+                    None,
+                )
+                .await;
+            if answer.status() == 403 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the key is still accepted");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn events_during_a_revocation_whose_save_fails_are_delivered_after_it() {
+    let held = held().await;
+    held.hold_the_next_write(true);
+    let revoke = tokio::spawn({
+        let (keys, id) = (Arc::clone(&held.keys), held.id.clone());
+        async move { keys.revoke(id).await }
+    });
+    held.writer.entered.notified().await;
+    let one = bank_sends(&held.relay, "jar", "1").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        held.posted().is_empty(),
+        "nothing is delivered while it is saved"
+    );
+    let refused = pull(&held.relay, &held.key, &format!("after={}", held.start)).await;
+    assert_eq!(refused.status, 403, "the key is refused while it is saved");
+    held.writer.open_once();
+    assert!(matches!(revoke.await.unwrap(), Err(KeyError::State(_))));
+    // The save failed: the key is back, and what came meanwhile is delivered.
+    assert_eq!(held.wait_for_posts(1).await, vec![one.clone().into_bytes()]);
+    let pulled = pull(&held.relay, &held.key, &format!("after={}", held.start)).await;
+    assert_eq!(
+        (pulled.status, pulled.body.as_slice()),
+        (200, one.as_bytes())
+    );
+    let (epoch, _) = held.start.split_once('.').unwrap();
+    assert_eq!(
+        pulled.cursor(),
+        format!("{epoch}.1"),
+        "no gap: the next number"
+    );
+    held.remove_dir();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn events_during_a_revocation_that_is_saved_are_dropped() {
+    let held = held().await;
+    let target = held.target();
+    held.hold_the_next_write(false);
+    let revoke = tokio::spawn({
+        let (keys, id) = (Arc::clone(&held.keys), held.id.clone());
+        async move { keys.revoke(id).await }
+    });
+    held.writer.entered.notified().await;
+    bank_sends(&held.relay, "jar", "1").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    held.writer.open_once();
+    revoke.await.unwrap().unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(held.posted().is_empty());
+    let refused = pull(&held.relay, &held.key, "").await;
+    assert_eq!(refused.status, 403);
+    let statuses = held.relay.targets();
+    assert!(statuses.is_empty(), "the key's target went with it");
+    // Queued, then dropped and counted: not "never queued".
+    let (queued, _, delivered, dropped) = target.counters();
+    assert_eq!((queued, delivered, dropped), (0, 0, 1));
+    assert!(
+        held.keys.mailboxes().keys().is_empty(),
+        "the mailbox went too"
+    );
+    held.remove_dir();
+}
+
+/// The key replaces its target while the write of that change hangs; its revocation
+/// begins meanwhile, and the replacement commits before the revocation is written. The
+/// new target must be held with the key's others (#363 review).
+async fn a_target_added_while_its_key_waits_to_be_revoked(fail: bool) -> Held {
+    let held = held().await;
+    held.hold_the_next_write(false);
+    let replace = held.spawn_call(
+        Method::POST,
+        "/personal/webhook",
+        r#"{"webHookUrl":"https://tickets.example/new"}"#,
+    );
+    held.write_started().await;
+    let revoke = held.spawn_revoke();
+    held.until_refused().await;
+    held.finish_write(false);
+    assert_eq!(replace.await.unwrap(), 200, "the replacement commits");
+    held.write_started().await;
+    let one = bank_sends(&held.relay, "jar", "1").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        held.posted().is_empty(),
+        "nothing is delivered while it is saved"
+    );
+    held.finish_write(fail);
+    let revoked = revoke.await.unwrap();
+    if fail {
+        assert!(matches!(revoked, Err(KeyError::State(_))));
+        assert_eq!(held.wait_for_posts(1).await, vec![one.into_bytes()]);
+    } else {
+        revoked.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(held.posted().is_empty());
+        assert!(held.relay.targets().is_empty());
+    }
+    held
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_target_added_while_its_key_waits_for_a_failed_revocation_is_held_then_released() {
+    a_target_added_while_its_key_waits_to_be_revoked(true)
+        .await
+        .remove_dir();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_target_added_while_its_key_waits_for_a_saved_revocation_is_held_then_dropped() {
+    a_target_added_while_its_key_waits_to_be_revoked(false)
+        .await
+        .remove_dir();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revocation_saved_by_another_changes_write_drops_what_came_meanwhile() {
+    let held = held().await;
+    let target = held.target();
+    held.hold_the_next_write(false);
+    // Another change holds the lock with its write; a second one waits for it, then
+    // the revocation begins: the second change's write saves the revocation too.
+    let first = {
+        let keys = Arc::clone(&held.keys);
+        tokio::spawn(async move { keys.issue(KeyRequest::new("a").into()).await })
+    };
+    held.write_started().await;
+    let second = {
+        let keys = Arc::clone(&held.keys);
+        tokio::spawn(async move { keys.issue(KeyRequest::new("b").into()).await })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let revoke = held.spawn_revoke();
+    held.until_refused().await;
+    held.finish_write(false);
+    first.await.unwrap().unwrap();
+    held.write_started().await;
+    bank_sends(&held.relay, "jar", "1").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        held.posted().is_empty(),
+        "nothing is delivered while it is saved"
+    );
+    held.finish_write(false);
+    second.await.unwrap().unwrap();
+    revoke.await.unwrap().unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(held.posted().is_empty());
+    assert_eq!(target.counters().3, 1, "queued, then dropped and counted");
+    assert!(held.relay.targets().is_empty());
+    held.remove_dir();
+}
+
+/// While the removal of the key's target by `remove` (a call of the key) is written and
+/// the write fails: nothing is sent meanwhile, and what came is delivered after.
+async fn a_removal_whose_save_fails(method: Method, path: &str, body: &str) {
+    let held = held().await;
+    held.hold_the_next_write(true);
+    let path = path.replace("{target}", &held.target);
+    let remove = held.spawn_call(method, &path, body);
+    held.write_started().await;
+    let one = bank_sends(&held.relay, "jar", "1").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        held.posted().is_empty(),
+        "nothing is delivered while it is saved"
+    );
+    held.finish_write(true);
+    assert_eq!(remove.await.unwrap(), 500);
+    assert_eq!(held.wait_for_posts(1).await, vec![one.into_bytes()]);
+    held.remove_dir();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn events_during_an_emptied_webhook_whose_save_fails_are_delivered_after_it() {
+    a_removal_whose_save_fails(Method::POST, "/personal/webhook", r#"{"webHookUrl":""}"#).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn events_during_a_replaced_slot_whose_save_fails_are_delivered_after_it() {
+    a_removal_whose_save_fails(
+        Method::POST,
+        "/personal/webhook",
+        r#"{"webHookUrl":"https://tickets.example/new"}"#,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn events_during_a_removal_for_failing_whose_save_fails_are_delivered_after_it() {
+    let held = held().await;
+    let target = held.target();
+    // Failing since 1970: past any failure TTL.
+    target.set_health(None, Some(0));
+    held.hold_the_next_write(true);
+    let remove = tokio::spawn(Arc::clone(&held.keys).remove_failing(Arc::clone(&target)));
+    held.write_started().await;
+    let one = bank_sends(&held.relay, "jar", "1").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        held.posted().is_empty(),
+        "nothing is delivered while it is saved"
+    );
+    held.finish_write(true);
+    remove.await.unwrap();
+    assert_eq!(held.wait_for_posts(1).await, vec![one.into_bytes()]);
+    held.remove_dir();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_target_keeps_its_queue_bound() {
+    let held = held().await;
+    let target = held.target();
+    held.hold_the_next_write(true);
+    let revoke = held.spawn_revoke();
+    held.write_started().await;
+    for n in 0..=super::super::MAX_QUEUED {
+        bank_sends(&held.relay, "jar", &format!("e{n}")).await;
+    }
+    let (queued, in_flight, delivered, dropped) = target.counters();
+    assert_eq!(
+        (queued, in_flight, delivered),
+        (super::super::MAX_QUEUED, 0, 0)
+    );
+    assert_eq!(dropped, 1, "the oldest, past the bound");
+    held.finish_write(true);
+    assert!(revoke.await.unwrap().is_err());
+    // Released: the 1024 it kept are sent.
+    for _ in 0..500 {
+        if held.posted().len() >= super::super::MAX_QUEUED {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(held.posted().len(), super::super::MAX_QUEUED);
+    // The mailbox kept its bound too: the oldest is gone, and the cursor shows it.
+    let pulled = pull(&held.relay, &held.key, &format!("after={}", held.start)).await;
+    let (epoch, _) = held.start.split_once('.').unwrap();
+    assert_eq!(pulled.status, 200);
+    assert_eq!(pulled.cursor(), format!("{epoch}.2"), "event 1 was dropped");
+    held.remove_dir();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiting_pull_is_refused_as_soon_as_a_revocation_starts() {
+    let held = held().await;
+    held.hold_the_next_write(true);
+    let waiting = tokio::spawn({
+        let (relay, key, start) = (
+            Arc::clone(&held.relay),
+            held.key.clone(),
+            held.start.clone(),
+        );
+        async move { pull(&relay, &key, &format!("after={start}&wait=25")).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let revoke = tokio::spawn({
+        let (keys, id) = (Arc::clone(&held.keys), held.id.clone());
+        async move { keys.revoke(id).await }
+    });
+    held.writer.entered.notified().await;
+    let answer = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("answered before the save ends")
+        .unwrap();
+    assert_eq!(answer.status, 403);
+    held.writer.open_once();
+    assert!(revoke.await.unwrap().is_err());
+    held.remove_dir();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn events_during_a_target_removal_whose_save_fails_are_delivered_after_it() {
+    let held = held().await;
+    held.hold_the_next_write(true);
+    let remove = tokio::spawn({
+        let relay = Arc::clone(&held.relay);
+        let path = format!("/relay/v1/targets/{}", held.target);
+        let key = held.key.clone();
+        async move {
+            relay
+                .serve(Method::DELETE, &path, &token(&key), b"", None)
+                .await
+                .status()
+                .as_u16()
+        }
+    });
+    held.writer.entered.notified().await;
+    let one = bank_sends(&held.relay, "jar", "1").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        held.posted().is_empty(),
+        "nothing is delivered while it is saved"
+    );
+    held.writer.open_once();
+    assert_eq!(remove.await.unwrap(), 500);
+    assert_eq!(held.wait_for_posts(1).await, vec![one.into_bytes()]);
+    held.remove_dir();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_target_whose_removal_panics_while_saved_is_released() {
+    let held = held().await;
+    held.writer.panic.store(true, Ordering::SeqCst);
+    let path = format!("/relay/v1/targets/{}", held.target);
+    let removed = held
+        .relay
+        .serve(Method::DELETE, &path, &token(&held.key), b"", None)
+        .await;
+    assert_eq!(removed.status(), 500);
+    held.writer.panic.store(false, Ordering::SeqCst);
+    let one = bank_sends(&held.relay, "jar", "1").await;
+    assert_eq!(held.wait_for_posts(1).await, vec![one.into_bytes()]);
+    held.remove_dir();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn events_during_a_target_removal_that_is_saved_are_dropped() {
+    let held = held().await;
+    held.hold_the_next_write(false);
+    let remove = tokio::spawn({
+        let relay = Arc::clone(&held.relay);
+        let path = format!("/relay/v1/targets/{}", held.target);
+        let key = held.key.clone();
+        async move {
+            relay
+                .serve(Method::DELETE, &path, &token(&key), b"", None)
+                .await
+                .status()
+                .as_u16()
+        }
+    });
+    held.writer.entered.notified().await;
+    bank_sends(&held.relay, "jar", "1").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    held.writer.open_once();
+    assert_eq!(remove.await.unwrap(), 204);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(held.posted().is_empty(), "the removed target got nothing");
+    // The key's mailbox is not touched by a target's removal.
+    let pulled = pull(&held.relay, &held.key, &format!("after={}", held.start)).await;
+    assert_eq!(pulled.status, 200);
+    held.remove_dir();
 }
 
 #[tokio::test(start_paused = true)]

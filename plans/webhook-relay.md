@@ -181,6 +181,21 @@ A missing or empty `X-Token` is `401 UNAUTHORIZED`. Otherwise, in this order:
   `createdAt`, `lastUsedAt`.
 - Issued, changed and revoked by the owner or admin, in code or over `/relay/v1/keys`.
   Revoking or expiring a key removes its targets and drops their queued deliveries.
+- **Hold, then release** (#352; agreed with go-monobank-sdk #475, decided by
+  recommendation while the owner was away, 2026-12-24): while a revocation or a target
+  removal is being saved to the state file, the key's targets and mailbox (or the
+  removed target) keep queueing as before, with every bound in force, but send nothing
+  and answer no pull; the key is refused at once, and a pull waiting on it is woken and
+  refused. If the save commits, what they queued is dropped and counted as before; if it
+  fails, the key or target is back and its queue is delivered as if nothing had
+  happened, so a failed save loses no event and needs no gap. A hold starts nothing
+  new: an attempt already sending when it begins is not stopped, and a job taken just
+  before it goes back to the head of the queue, keeping its place. A target the key adds while its revocation waits is held
+  too, and a hold is released on every way out of a save but a commit (a panic
+  included). Where holding is impossible on some path, the fallback is a visible gap
+  (the sequence advances for each skipped event). No path in the Rust relay needs it:
+  whether an event is queued is decided by the same two checks for targets and
+  mailboxes (`KeyMap::queues`, `held_or_revoking`), and both hold a key being revoked.
 - Rotation: issue a new key, switch the program, revoke the old one.
 
 ### Admin secret
@@ -458,7 +473,8 @@ the ones the first draft left open decided by recommendation while the owner was
   `max_event_age`, the relay's record), then the key's scope (scope only in 1.0). At most
   1024 events; past that the oldest is dropped and counted. An event is checked against
   the scope as it is when pulled; one that no longer passes is skipped and counted. The
-  mailbox is removed at once when its key is revoked; when the key expires, at the next
+  mailbox is removed once its key's revocation is saved (until then it keeps queueing and
+  answers no pull, and after a failed save it is kept); when the key expires, at the next
   `drop_expired` or the 24 h tidy, and nothing reaches it meanwhile; and when it has not
   pulled for 24 h (checked on the next event or pull, no timer). In memory only. It is not a
   target: not in `/relay/v1/targets`, not counted in `max_targets`.
@@ -752,6 +768,7 @@ bodies, tokens, keys, key names or client addresses.
 | Many bad credentials from one address | `429 RATE_LIMITED`; the bank is not called |
 | An old event replayed to the ingress | `200`, not processed, not relayed |
 | `adopt_existing` cannot reach the old URL | Error, the bank's webhook unchanged |
+| A revocation or target removal cannot be saved | `500`, the change undone; events that came meanwhile are delivered then |
 | Hop limit reached | Processed locally, not relayed |
 | Shutting down | `503 SHUTTING_DOWN`; queued deliveries drained up to the timeout |
 
