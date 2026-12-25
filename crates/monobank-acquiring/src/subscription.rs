@@ -1,17 +1,23 @@
 //! Regular payments (subscriptions): the buyer pays the first charge on a page, then the
 //! bank charges the saved card at each interval by itself.
 
-use std::fmt;
-use std::time::Duration;
+use core::fmt;
+use core::time::Duration;
 
 use jiff::Timestamp;
 use monobank_core::{ApiRequest, InvalidRequest, Result, id_type};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{Client, require_id, require_positive};
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+use crate::common::empty;
 use crate::common::{CardToken, WalletId, instant};
+use crate::common::{require_id, require_positive};
 use crate::invoice::WalletStatus;
+use crate::prelude::*;
 use crate::redact::{UrlOrigin, origin_opt};
 
 const CREATE: &str = "/api/merchant/subscription/create";
@@ -77,7 +83,7 @@ impl Serialize for Interval {
     fn serialize<S: serde::Serializer>(
         &self,
         serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
+    ) -> core::result::Result<S::Ok, S::Error> {
         serializer.collect_str(self)
     }
 }
@@ -639,7 +645,11 @@ struct EditBody<'a> {
     refund_amount: Option<i64>,
 }
 
-impl Client {
+monobank_core::endpoints! {
+    pub(crate) mod calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
     /// Creates a subscription and returns the page where the buyer pays the first
     /// charge.
     ///
@@ -659,17 +669,16 @@ impl Client {
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
     ///   with a success status, so the subscription exists; do not repeat, read
-    ///   the list ([`subscriptions`](Self::subscriptions)).
+    ///   the list ([`subscriptions`](Client::subscriptions)).
     #[doc(alias = "/api/merchant/subscription/create")]
-    pub async fn create_subscription(
-        &self,
+    pub fn create_subscription(&self,
         request: &SubscriptionRequest,
-    ) -> Result<CreatedSubscription> {
+    ) -> CreatedSubscription {
         require_positive(request.amount, "the subscription amount must be positive")?;
         if request.interval.count == 0 {
             return Err(InvalidRequest::new("the subscription interval is 0").into());
         }
-        self.send(ApiRequest::post(CREATE).json(request)?).await
+        ApiRequest::post(CREATE).json(request)?
     }
 
     /// A subscription: its status, dates, counters and card.
@@ -689,10 +698,9 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/subscription/status")]
-    pub async fn subscription_status(&self, subscription: &SubscriptionId) -> Result<Subscription> {
+    pub fn subscription_status(&self, subscription: &SubscriptionId) -> Subscription {
         require_id(subscription.as_str(), "the subscription id is empty")?;
-        let api = ApiRequest::get(STATUS).query("subscriptionId", subscription.as_str());
-        self.send(api).await
+        ApiRequest::get(STATUS).query("subscriptionId", subscription.as_str())
     }
 
     /// A page of a subscription's charges.
@@ -705,24 +713,22 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// As [`subscription_status`](Self::subscription_status); also
+    /// As [`subscription_status`](Client::subscription_status); also
     /// [`Error::InvalidRequest`](crate::Error::InvalidRequest) when `dateTo` is before
     /// `dateFrom` or `limit` or `page` is 0.
     #[doc(alias = "/api/merchant/subscription/payments")]
-    pub async fn subscription_payments(
-        &self,
+    pub fn subscription_payments(&self,
         query: &SubscriptionPaymentsQuery,
-    ) -> Result<SubscriptionPayments> {
+    ) -> SubscriptionPayments {
         require_id(query.subscription.as_str(), "the subscription id is empty")?;
         check_period(query.date_from, query.date_to)?;
         query.paging.check()?;
-        let api = ApiRequest::get(PAYMENTS)
+        ApiRequest::get(PAYMENTS)
             .query("subscriptionId", query.subscription.as_str())
             .query("dateFrom", rfc3339(query.date_from)?)
             .query_opt("dateTo", query.date_to.map(rfc3339).transpose()?)
             .query_opt("limit", query.paging.limit.map(|n| n.to_string()))
-            .query_opt("page", query.paging.page.map(|n| n.to_string()));
-        self.send(api).await
+            .query_opt("page", query.paging.page.map(|n| n.to_string()))
     }
 
     /// A page of the merchant's subscriptions.
@@ -743,10 +749,10 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/subscription/list")]
-    pub async fn subscriptions(&self, query: &SubscriptionListQuery) -> Result<SubscriptionList> {
+    pub fn subscriptions(&self, query: &SubscriptionListQuery) -> SubscriptionList {
         check_period(query.date_from, query.date_to)?;
         query.paging.check()?;
-        let api = ApiRequest::get(LIST)
+        ApiRequest::get(LIST)
             .query_opt(
                 "status",
                 query.status.as_ref().map(SubscriptionStatus::as_str),
@@ -754,13 +760,12 @@ impl Client {
             .query_opt("limit", query.paging.limit.map(|n| n.to_string()))
             .query_opt("page", query.paging.page.map(|n| n.to_string()))
             .query("dateFrom", rfc3339(query.date_from)?)
-            .query_opt("dateTo", query.date_to.map(rfc3339).transpose()?);
-        self.send(api).await
+            .query_opt("dateTo", query.date_to.map(rfc3339).transpose()?)
     }
 
     /// Deletes a subscription that has no charges yet (its first payment was never
     /// made). Stop one with charges with
-    /// [`cancel_subscription`](Self::cancel_subscription).
+    /// [`cancel_subscription`](Client::cancel_subscription).
     ///
     /// `POST /api/merchant/subscription/remove`.
     /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/subscription/post--api--merchant--subscription--remove).
@@ -769,15 +774,15 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// As [`subscription_status`](Self::subscription_status); also 400 `1001`: a
+    /// As [`subscription_status`](Client::subscription_status); also 400 `1001`: a
     /// payment has already been made for this subscription.
     #[doc(alias = "/api/merchant/subscription/remove")]
-    pub async fn remove_subscription(&self, subscription: &SubscriptionId) -> Result<()> {
+    pub fn remove_subscription(&self, subscription: &SubscriptionId) -> () {
         require_id(subscription.as_str(), "the subscription id is empty")?;
         let api = ApiRequest::post(REMOVE).json(&SubscriptionIdBody {
             subscription_id: subscription,
         })?;
-        self.send_empty(api).await
+        empty(api)
     }
 
     /// Stops a subscription's charges and, if `refund` is given, refunds that many
@@ -791,15 +796,14 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// As [`subscription_status`](Self::subscription_status); also
+    /// As [`subscription_status`](Client::subscription_status); also
     /// [`Error::InvalidRequest`](crate::Error::InvalidRequest) for a refund of 0 or
     /// less.
     #[doc(alias = "/api/merchant/subscription/edit")]
-    pub async fn cancel_subscription(
-        &self,
+    pub fn cancel_subscription(&self,
         subscription: &SubscriptionId,
         refund: Option<i64>,
-    ) -> Result<()> {
+    ) -> () {
         require_id(subscription.as_str(), "the subscription id is empty")?;
         if let Some(amount) = refund {
             require_positive(
@@ -812,7 +816,7 @@ impl Client {
             action: "cancel",
             refund_amount: refund,
         })?;
-        self.send_empty(api).await
+        empty(api)
     }
 }
 

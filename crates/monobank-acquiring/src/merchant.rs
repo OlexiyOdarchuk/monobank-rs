@@ -1,17 +1,21 @@
 //! The merchant itself: its details, the bank's key for webhooks, the statement,
 //! submerchants and employees.
 
-use std::fmt;
+use core::fmt;
 
 use jiff::Timestamp;
-use monobank_core::{ApiRequest, InvalidRequest, Result, id_type};
+use monobank_core::{ApiRequest, Call, InvalidRequest, id_type};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
 use crate::client::Client;
 use crate::common::{
     Iban, InvoiceId, ListBody, MaskedPan, Rrn, SplitReceiverId, SubmerchantCode, null_as_default,
 };
+use crate::prelude::*;
 // Deprecated, but the SDK still reads the employee list while the bank answers it.
 #[allow(deprecated)]
 use crate::common::EmployeeId;
@@ -358,7 +362,11 @@ impl fmt::Debug for Employee {
     }
 }
 
-impl Client {
+monobank_core::endpoints! {
+    pub(crate) mod calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
     /// The merchant this token belongs to. A cheap way to check a token.
     ///
     /// `GET /api/merchant/details`.
@@ -376,8 +384,8 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/details")]
-    pub async fn merchant_details(&self) -> Result<MerchantDetails> {
-        self.send(ApiRequest::get(DETAILS)).await
+    pub fn merchant_details(&self) -> MerchantDetails {
+        ApiRequest::get(DETAILS)
     }
 
     /// The bank's public key that signs webhooks (`X-Sign`).
@@ -390,10 +398,10 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// As [`merchant_details`](Self::merchant_details).
+    /// As [`merchant_details`](Client::merchant_details).
     #[doc(alias = "/api/merchant/pubkey")]
-    pub async fn pubkey(&self) -> Result<MerchantPubKey> {
-        self.send(ApiRequest::get(PUBKEY)).await
+    pub fn pubkey(&self) -> MerchantPubKey {
+        ApiRequest::get(PUBKEY)
     }
 
     /// The merchant's operations over a period, newest first.
@@ -415,22 +423,22 @@ impl Client {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use jiff::{Timestamp, ToSpan};
-    /// use monobank_acquiring::Client;
+    /// use monobank_acquiring::calls;
     /// use monobank_acquiring::merchant::StatementQuery;
     ///
-    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = Client::new("token");
+    /// # fn main() -> monobank_acquiring::Result<()> {
     /// let since = Timestamp::now() - 24.hours();
-    /// for item in client.statement(&StatementQuery::since(since)).await? {
-    ///     println!("{} {} {}", item.date, item.invoice_id, item.amount());
-    /// }
+    /// let call = calls::statement(&StatementQuery::since(since))?;
+    /// assert_eq!(call.request().path()?, "/api/merchant/statement");
+    /// // A client sends it and returns the rows: `client.statement(&query).await?`
+    /// // (async) or `client.statement(&query)?` (blocking).
     /// # Ok(())
     /// # }
     /// ```
     #[doc(alias = "/api/merchant/statement")]
-    pub async fn statement(&self, query: &StatementQuery) -> Result<Vec<StatementItem>> {
+    pub fn statement(&self, query: &StatementQuery) -> Vec<StatementItem> {
         let from = query.from.as_second();
         if from <= 0 {
             return Err(
@@ -445,7 +453,7 @@ impl Client {
             .query("from", from.to_string())
             .query_opt("to", to.map(|to| to.to_string()))
             .query_opt("code", query.code.as_ref().map(SubmerchantCode::as_str));
-        Ok(self.send::<ListBody<StatementItem>>(api).await?.list)
+        Call::json(api).map(|body: ListBody<StatementItem>| body.list)
     }
 
     /// The submerchants' terminals, for the few merchants who must name one when they
@@ -458,13 +466,10 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// As [`merchant_details`](Self::merchant_details).
+    /// As [`merchant_details`](Client::merchant_details).
     #[doc(alias = "/api/merchant/submerchant/list")]
-    pub async fn submerchants(&self) -> Result<Vec<Submerchant>> {
-        Ok(self
-            .send::<ListBody<Submerchant>>(ApiRequest::get(SUBMERCHANTS))
-            .await?
-            .list)
+    pub fn submerchants(&self) -> Vec<Submerchant> {
+        Call::json(ApiRequest::get(SUBMERCHANTS)).map(|body: ListBody<Submerchant>| body.list)
     }
 
     /// The employees who can get tips.
@@ -477,18 +482,15 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// As [`merchant_details`](Self::merchant_details).
+    /// As [`merchant_details`](Client::merchant_details).
+    #[doc(alias = "/api/merchant/employee/list")]
     #[deprecated(
         since = "1.0.0",
         note = "gone from monobank's current acquiring docs (spec v2412 and the portal); \
                 may stop working"
     )]
-    #[doc(alias = "/api/merchant/employee/list")]
     #[allow(deprecated)] // it returns the deprecated `Employee`
-    pub async fn employees(&self) -> Result<Vec<Employee>> {
-        Ok(self
-            .send::<ListBody<Employee>>(ApiRequest::get(EMPLOYEES))
-            .await?
-            .list)
+    pub fn employees(&self) -> Vec<Employee> {
+        Call::json(ApiRequest::get(EMPLOYEES)).map(|body: ListBody<Employee>| body.list)
     }
 }

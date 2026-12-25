@@ -21,6 +21,7 @@
 //! | Receiving the events (a POST per transaction) | [`webhook::Receiver`] | [`handle`](webhook::Receiver::handle), `into_router` (feature `axum`), `into_actix_resource` (feature `actix-web`) |
 //! | Passing the events on to other programs, each with a filter | [`webhook::Receiver`] | [`relay_to`](webhook::ReceiverBuilder::relay_to), [`webhook::relay`] |
 //! | Any of the calls above without I/O, for a front-end of your own | [`calls`] | [`calls::client_info`], [`calls::StatementPager`], ... |
+//! | The same calls on the calling thread, without tokio (feature `blocking`) | `blocking::Client`, `blocking::PublicClient`, `blocking::JarClient` | the async client's method names, and `statement_iter` |
 //!
 //! [`PublicClient`] and [`jar::JarClient`] need no token or account at monobank.
 //! Use a personal token from <https://api.monobank.ua/> only for your own accounts.
@@ -138,6 +139,20 @@
 //!
 //! # Features
 //!
+//! - `std` (default): the standard library. Without it the crate is `no_std` + `alloc`,
+//!   for devices: the models, [`calls`] (each call as a request and the step that reads
+//!   its answer, sent by a front-end of your own, with [`calls::StatementPager`] for a
+//!   statement over any period) and webhook [`verify`](webhook::verify) and
+//!   [`parse`](webhook::parse). There the webhook and callback URLs are checked as text,
+//!   more strictly (a lower-case ASCII host; see `set_webhook`).
+//! - `tokio` (default): the async clients on tokio and reqwest (`Client`,
+//!   `PublicClient`, `jar::JarClient`), `Client::statement_stream`, the webhook
+//!   `Receiver` and the relay.
+//! - `blocking`: the blocking clients on ureq (`blocking::Client`,
+//!   `blocking::PublicClient`, `blocking::JarClient`): the same calls, made on the
+//!   calling thread, with the same checks, retries and limits, and
+//!   `blocking::Client::statement_iter` for a statement over any period. No tokio and
+//!   no reqwest: `default-features = false, features = ["blocking", "rustls"]`.
 //! - `rustls` (default): TLS through rustls.
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
 //!   drop rustls.
@@ -151,7 +166,30 @@
 
 // docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(not(feature = "std"), no_std)]
+// Without `tokio` there are no async clients (`Client`, `PublicClient`, `JarClient`),
+// and the docs name them and their methods as the main way in. Those links go nowhere
+// only in such a build; the docs with every feature (docs.rs, CI's doc job with
+// `--all-features`) check them all. The same as acquiring.
+#![cfg_attr(not(feature = "tokio"), allow(rustdoc::broken_intra_doc_links))]
 
+extern crate alloc;
+
+/// What the modules of this crate take from `alloc`, the same with and without `std`.
+/// With `std` the standard prelude has some of these already, so a module may not use
+/// every name.
+#[allow(unused_imports)]
+mod prelude {
+    pub(crate) use alloc::borrow::ToOwned;
+    pub(crate) use alloc::boxed::Box;
+    pub(crate) use alloc::format;
+    pub(crate) use alloc::string::{String, ToString};
+    pub(crate) use alloc::vec;
+    pub(crate) use alloc::vec::Vec;
+}
+
+#[cfg(feature = "blocking")]
+pub mod blocking;
 pub mod calls;
 mod client;
 mod client_info;
@@ -166,13 +204,18 @@ mod rates;
 mod redact;
 mod server_key;
 mod statement;
+mod url_check;
 pub mod webhook;
 
-pub use client::{Client, ClientBuilder, DEFAULT_STATEMENT_PACING};
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+pub use client::DEFAULT_STATEMENT_PACING;
+#[cfg(feature = "tokio")]
+pub use client::{Client, ClientBuilder};
 pub use client_info::{
     Account, AccountId, AccountType, CashbackType, ClientId, ClientInfo, Iban, Jar, JarId,
     ManagedClient, MaskedPan, SendId, Tin,
 };
+#[cfg(feature = "tokio")]
 pub use public::{PublicClient, PublicClientBuilder};
 pub use public_key::{InvalidPublicKey, PublicKey};
 pub use rates::{ConvertError, Rate, Rates};
@@ -180,14 +223,20 @@ pub use server_key::{ServerKey, ServerKeyId};
 pub use statement::{StatementItem, StatementItemId};
 
 pub use jiff::Timestamp;
+#[cfg(feature = "blocking")]
+pub use monobank_core::BlockingRateLimiter;
+#[cfg(feature = "std")]
+pub use monobank_core::IntervalLimiter;
+#[cfg(feature = "tokio")]
+pub use monobank_core::RateLimiter;
 pub use monobank_core::{
-    ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, PageOverflow,
-    RateLimitContext, RateLimiter, ResponseTooLarge, Result, RetryPolicy, Secret, TransportError,
+    ApiError, BoxFuture, DecodeError, Error, InvalidRequest, PageOverflow, RateLimitContext,
+    ResponseTooLarge, Result, RetryPolicy, Secret, TransportError,
 };
 pub use monobank_types::{Category, Currency, Mcc, Money};
 
 /// Hooks for the fuzz targets (`fuzz/`, plans/fuzz.md), in no build but cargo-fuzz's.
-#[cfg(fuzzing)]
+#[cfg(all(fuzzing, feature = "tokio"))]
 #[doc(hidden)]
 pub mod __fuzz {
     /// See the relay's `fuzz_read_bodies`.
@@ -216,7 +265,11 @@ pub mod __fuzz {
 /// What `monobank-corporate` shares with this crate; not part of the API.
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::pages::{check_window, statement_rows};
+    pub use crate::pages::check_window;
+    #[cfg(feature = "tokio")]
+    pub use crate::pages::statement_rows;
+    #[cfg(feature = "blocking")]
+    pub use crate::pages::statement_rows_blocking;
 }
 
 #[cfg(test)]

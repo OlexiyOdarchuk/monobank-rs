@@ -1,17 +1,8 @@
 //! Test mode: what a client declares about its token, and the calls it then refuses.
 
-use std::fmt;
+use core::fmt;
 
-use monobank_core::{InvalidRequest, Result};
-
-use crate::client::Client;
-use crate::order::MerchantPaymInfo;
-
-/// The testing guide the refusals link to. It is the English page, because the messages
-/// are English.
-const GUIDE: &str = "https://monobank.ishawyha.dev/rust/en/guides/acquiring/testing/";
-
-/// What kind of token a [`Client`] is used with, as declared with
+/// What kind of token a [`Client`](crate::Client) is used with, as declared with
 /// [`ClientBuilder::mode`](crate::ClientBuilder::mode).
 ///
 /// monobank tells a test payment from a real one by the token alone: the host, the paths
@@ -33,11 +24,11 @@ const GUIDE: &str = "https://monobank.ishawyha.dev/rust/en/guides/acquiring/test
 /// of the personal API. A client built with `.mode(Mode::Test)` refuses with
 /// [`Error::InvalidRequest`](crate::Error::InvalidRequest), and sends nothing:
 ///
-/// - [`split_receivers`](Client::split_receivers) and
-///   [`split_receiver`](Client::split_receiver), and
-///   [`create_invoice`](Client::create_invoice),
-///   [`payment_direct`](Client::payment_direct) and
-///   [`wallet_payment`](Client::wallet_payment) when a line of the basket has a
+/// - [`split_receivers`](crate::Client::split_receivers) and
+///   [`split_receiver`](crate::Client::split_receiver), and
+///   [`create_invoice`](crate::Client::create_invoice),
+///   [`payment_direct`](crate::Client::payment_direct) and
+///   [`wallet_payment`](crate::Client::wallet_payment) when a line of the basket has a
 ///   [`split_receiver`](crate::order::BasketItem::split_receiver). Several developers
 ///   in monobank's developer chat reported that split mode cannot be switched off on a
 ///   test token: after one split invoice, or one call of `split-receiver/list`, every
@@ -45,11 +36,17 @@ const GUIDE: &str = "https://monobank.ishawyha.dev/rust/en/guides/acquiring/test
 ///   bank does not document this. The opt-out is
 ///   [`allow_split_on_test_token`](crate::ClientBuilder::allow_split_on_test_token), for
 ///   a token you can spare.
-///   ([`sync_payment`](Client::sync_payment) is not on the list: its request has no
+///   ([`sync_payment`](crate::Client::sync_payment) is not on the list: its request has no
 ///   basket, so it cannot name a split receiver.)
-/// - [`receipt`](Client::receipt) and [`send_receipt`](Client::send_receipt): monobank's
+/// - [`receipt`](crate::Client::receipt) and [`send_receipt`](crate::Client::send_receipt): monobank's
 ///   docs say the endpoint does not work with a test token. There is no opt-out; if the
 ///   bank changes this, the refusal is removed.
+///
+/// The blocking client (`blocking::Client`, `blocking` feature) refuses the same calls.
+/// The pure calls ([`calls`](crate::calls)) have no client and so no mode: they refuse
+/// nothing, and a front-end of your own that sends them on a test token has to keep
+/// these rules itself. A client refuses before it checks the call's arguments: a refused
+/// call with a blank id says it is refused, since fixing the id would only lead there.
 ///
 /// The error says what was refused and why, how to test it anyway, and links the
 /// matching section of the testing guide. Its text is not part of the API: match on the
@@ -88,79 +85,52 @@ impl fmt::Display for Mode {
     }
 }
 
-/// What a refusal says, apart from the call it refused.
-struct Refusal {
-    /// Why the bank's behaviour makes the call a bad idea.
-    why: &'static str,
-    /// How to test the thing anyway.
-    how: &'static str,
-    /// The section of the testing guide, with its `#`.
-    section: &'static str,
-}
+// The refusals exist only with a client: the pure calls refuse nothing.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+pub(crate) use refusals::{RECEIPT, SPLIT, refuse};
 
-const SPLIT: Refusal = Refusal {
-    why: "split mode cannot be switched off on a test token, and every later invoice would need basketOrder",
-    how: "use a test token you can spare with .mode(Mode::Test).allow_split_on_test_token(), or test without the bank with monobank-testkit",
-    section: "#split-payments",
-};
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+mod refusals {
+    use monobank_core::InvalidRequest;
 
-const RECEIPT: Refusal = Refusal {
-    why: "monobank does not support invoice/receipt with a test token",
-    how: "mock the call with monobank-testkit, or pay a small invoice with a production token and refund it (live test, refund opt-in)",
-    section: "#receipts",
-};
+    use crate::prelude::*;
 
-/// The error of a refused call: two lines, what and why, then how to test it. It names
-/// the SDK's own method, never the token, an id or a part of the request.
-fn refuse(method: &'static str, refusal: &Refusal) -> monobank_core::Error {
-    InvalidRequest::new(format!(
-        "{method} refused on a test token: {why}\nTo test this: {how}; see {GUIDE}{section}",
-        why = refusal.why,
-        how = refusal.how,
-        section = refusal.section,
-    ))
-    .into()
-}
+    /// The testing guide the refusals link to. It is the English page, because the messages
+    /// are English.
+    const GUIDE: &str = "https://monobank.ishawyha.dev/rust/en/guides/acquiring/testing/";
 
-impl Client {
-    /// Refuses `method`, a call that uses split payments, on a client that is not
-    /// production (so a mode added later is guarded until it says otherwise) and did not
-    /// opt out with
-    /// [`allow_split_on_test_token`](crate::ClientBuilder::allow_split_on_test_token).
-    pub(crate) fn guard_split(&self, method: &'static str) -> Result<()> {
-        if !matches!(self.mode(), Mode::Production) && !self.splits_allowed() {
-            Err(refuse(method, &SPLIT))
-        } else {
-            Ok(())
-        }
+    /// What a refusal says, apart from the call it refused.
+    pub(crate) struct Refusal {
+        /// Why the bank's behaviour makes the call a bad idea.
+        why: &'static str,
+        /// How to test the thing anyway.
+        how: &'static str,
+        /// The section of the testing guide, with its `#`.
+        section: &'static str,
     }
 
-    /// As [`guard_split`](Self::guard_split), for a call that uses split payments only
-    /// when a line of the basket names a receiver. A blank id counts: it is sent.
-    pub(crate) fn guard_split_lines(
-        &self,
-        method: &'static str,
-        info: Option<&MerchantPaymInfo>,
-    ) -> Result<()> {
-        let splits = info.is_some_and(|info| {
-            info.basket_order
-                .iter()
-                .any(|line| line.split_receiver_id.is_some())
-        });
-        if splits {
-            self.guard_split(method)
-        } else {
-            Ok(())
-        }
-    }
+    pub(crate) const SPLIT: Refusal = Refusal {
+        why: "split mode cannot be switched off on a test token, and every later invoice would need basketOrder",
+        how: "use a test token you can spare with .mode(Mode::Test).allow_split_on_test_token(), or test without the bank with monobank-testkit",
+        section: "#split-payments",
+    };
 
-    /// Refuses `method`, a receipt call, on a client that is not production. No opt-out.
-    pub(crate) fn guard_receipt(&self, method: &'static str) -> Result<()> {
-        if !matches!(self.mode(), Mode::Production) {
-            Err(refuse(method, &RECEIPT))
-        } else {
-            Ok(())
-        }
+    pub(crate) const RECEIPT: Refusal = Refusal {
+        why: "monobank does not support invoice/receipt with a test token",
+        how: "mock the call with monobank-testkit, or pay a small invoice with a production token and refund it (live test, refund opt-in)",
+        section: "#receipts",
+    };
+
+    /// The error of a refused call: two lines, what and why, then how to test it. It names
+    /// the SDK's own method, never the token, an id or a part of the request.
+    pub(crate) fn refuse(method: &'static str, refusal: &Refusal) -> monobank_core::Error {
+        InvalidRequest::new(format!(
+            "{method} refused on a test token: {why}\nTo test this: {how}; see {GUIDE}{section}",
+            why = refusal.why,
+            how = refusal.how,
+            section = refusal.section,
+        ))
+        .into()
     }
 }
 

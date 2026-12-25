@@ -1,13 +1,17 @@
 //! Refunds of payments taken on a physical POS terminal. A POS sale has no invoice, so
 //! [`Client::cancel_invoice`] cannot refund it; these calls find it by its RRN.
 
-use http::header::{ACCEPT_LANGUAGE, HeaderValue};
 use jiff::Timestamp;
-use monobank_core::{ApiRequest, Result, id_type};
+use monobank_core::{ApiRequest, Call, HeaderValue, id_type};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{Client, require_id, require_positive};
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
 use crate::common::instant;
+use crate::common::{require_id, require_positive};
+use crate::prelude::*;
 
 const CANCEL: &str = "/api/merchant/pos-transaction-cancel";
 const CANCEL_STATUS: &str = "/api/merchant/pos-transaction-cancel/status";
@@ -152,7 +156,11 @@ impl PosRefund {
     }
 }
 
-impl Client {
+monobank_core::endpoints! {
+    pub(crate) mod calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
     /// Starts a refund of a payment taken on a POS terminal, found by its RRN.
     ///
     /// `POST /api/merchant/pos-transaction-cancel`.
@@ -160,7 +168,7 @@ impl Client {
     ///
     /// Sends `Accept-Language`, which the bank requires. Its outcome comes in a
     /// `pos_refund` webhook (no schema published) or from
-    /// [`pos_cancel_status`](Self::pos_cancel_status). Not retried: the bank documents
+    /// [`pos_cancel_status`](Client::pos_cancel_status). Not retried: the bank documents
     /// no idempotency key, and a repeat could refund twice.
     ///
     /// # Errors
@@ -177,17 +185,14 @@ impl Client {
     ///   with a success status, so it accepted the request and the money may have
     ///   moved; do not repeat, read the status.
     #[doc(alias = "/api/merchant/pos-transaction-cancel")]
-    pub async fn pos_cancel(&self, request: &PosCancelRequest) -> Result<PosCancelResult> {
+    pub fn pos_cancel(&self, request: &PosCancelRequest) -> PosCancelResult {
         require_id(request.rrn.as_str(), "the RRN is empty")?;
         require_positive(request.amount, "the refund must be positive")?;
         let api = ApiRequest::post(CANCEL)
             .json(request)?
-            .header(ACCEPT_LANGUAGE, request.language.header());
+            .header("accept-language", request.language.header());
         // A 200 with no body is a started refund too: the portal documents no body.
-        Ok(self
-            .send::<Option<PosCancelResult>>(api)
-            .await?
-            .unwrap_or_default())
+        Call::json(api).map(|body: Option<PosCancelResult>| body.unwrap_or_default())
     }
 
     /// A POS refund of this merchant, by its id, over the last days the bank keeps.
@@ -208,9 +213,8 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/pos-transaction-cancel/status")]
-    pub async fn pos_cancel_status(&self, cancel: &CancelRef) -> Result<PosRefund> {
+    pub fn pos_cancel_status(&self, cancel: &CancelRef) -> PosRefund {
         require_id(cancel.as_str(), "the refund id is empty")?;
-        let api = ApiRequest::get(CANCEL_STATUS).query("cancelRef", cancel.as_str());
-        self.send(api).await
+        ApiRequest::get(CANCEL_STATUS).query("cancelRef", cancel.as_str())
     }
 }

@@ -1,11 +1,12 @@
 //! The link that opens a jar's top-up page with the amount and a comment filled in.
 
-use std::fmt::{self, Write as _};
+use core::fmt::{self, Write as _};
 
 use monobank_core::{InvalidRequest, Result};
 use monobank_types::{Currency, Money};
 
 use crate::jar::{SEND_BASE_URL, ShortJarId, is_share_id};
+use crate::prelude::*;
 use crate::redact::Redacted;
 
 /// The comment field of the page takes 160 characters, counted in UTF-16 units

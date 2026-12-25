@@ -7,18 +7,24 @@
 //! [`Client::cancel_invoice`]; a hold is captured with [`Client::finalize_invoice`]; an
 //! unpaid one is closed with [`Client::remove_invoice`].
 
-use std::time::Duration;
+use core::time::Duration;
 
 use jiff::Timestamp;
-use monobank_core::{ApiRequest, InvalidRequest, Result, RetryClass, Secret};
+use monobank_core::{ApiRequest, Call, InvalidRequest, Result, RetryClass, Secret};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{Client, require_id, require_no_verification, require_positive};
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+use crate::common::empty;
 use crate::common::{
     CardToken, Decimal, Email, InitiationKind, InvoiceId, MaskedPan, PaymentType, Rrn,
     SaveCardData, SplitReceiverId, SubmerchantCode, WalletId, null_as_default,
 };
+use crate::common::{require_id, require_no_verification, require_positive};
+use crate::prelude::*;
 // Deprecated, but the SDK still sends and reads tips while the bank takes them.
 #[allow(deprecated)]
 use crate::common::EmployeeId;
@@ -27,14 +33,14 @@ use crate::qr::QrId;
 use crate::redact::{Len, PanMask, Redacted, UrlOrigin, origin_opt, redact_opt};
 use crate::webhook::BodyDigest;
 
-const CREATE: &str = "/api/merchant/invoice/create";
+pub(crate) const CREATE: &str = "/api/merchant/invoice/create";
 const STATUS: &str = "/api/merchant/invoice/status";
 const CANCEL: &str = "/api/merchant/invoice/cancel";
 const FINALIZE: &str = "/api/merchant/invoice/finalize";
 const REMOVE: &str = "/api/merchant/invoice/remove";
-const PAYMENT_DIRECT: &str = "/api/merchant/invoice/payment-direct";
-const SYNC_PAYMENT: &str = "/api/merchant/invoice/sync-payment";
-const RECEIPT: &str = "/api/merchant/invoice/receipt";
+pub(crate) const PAYMENT_DIRECT: &str = "/api/merchant/invoice/payment-direct";
+pub(crate) const SYNC_PAYMENT: &str = "/api/merchant/invoice/sync-payment";
+pub(crate) const RECEIPT: &str = "/api/merchant/invoice/receipt";
 const FISCAL_CHECKS: &str = "/api/merchant/invoice/fiscal-checks";
 
 monobank_core::string_enum! {
@@ -153,12 +159,12 @@ pub struct InvoiceRequest {
     tips_employee_id: Option<EmployeeId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     display_type: Option<DisplayType>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "core::ops::Not::not")]
     with_app_url: bool,
 }
 
-impl std::fmt::Debug for InvoiceRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for InvoiceRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("InvoiceRequest")
             .field("amount", &self.amount)
             .field("ccy", &self.ccy)
@@ -332,8 +338,8 @@ pub struct CreatedInvoice {
     pub app_url: Option<String>,
 }
 
-impl std::fmt::Debug for CreatedInvoice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for CreatedInvoice {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("CreatedInvoice")
             .field("invoice_id", &self.invoice_id)
             .field("page_url", &UrlOrigin(&self.page_url))
@@ -459,8 +465,8 @@ pub struct CancelOperation {
     pub ext_ref: Option<String>,
 }
 
-impl std::fmt::Debug for CancelOperation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for CancelOperation {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("CancelOperation")
             .field("status", &self.status)
             .field("amount", &self.amount)
@@ -598,9 +604,9 @@ pub struct Invoice {
     pub(crate) body_digest: BodyDigest,
 }
 
-impl std::fmt::Debug for Invoice {
+impl core::fmt::Debug for Invoice {
     #[allow(deprecated)] // `Debug` still shows every field
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Invoice")
             .field("invoice_id", &self.invoice_id)
             .field("status", &self.status)
@@ -689,8 +695,8 @@ pub struct CancelRequest {
     items: Vec<FiscalItem>,
 }
 
-impl std::fmt::Debug for CancelRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for CancelRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("CancelRequest")
             .field("invoice_id", &self.invoice_id)
             .field("ext_ref", &redact_opt(self.ext_ref.as_ref()))
@@ -834,8 +840,8 @@ impl CardData {
     }
 }
 
-impl std::fmt::Debug for CardData {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for CardData {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("CardData")
             .field("pan", &PanMask(self.pan.expose_secret()))
             .field("exp", &Redacted)
@@ -862,8 +868,8 @@ pub struct DirectPaymentRequest {
     initiation_kind: Option<InitiationKind>,
 }
 
-impl std::fmt::Debug for DirectPaymentRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for DirectPaymentRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("DirectPaymentRequest")
             .field("amount", &self.amount)
             .field("card", &self.card)
@@ -1005,8 +1011,8 @@ pub struct PaymentResult {
     pub modified_date: Timestamp,
 }
 
-impl std::fmt::Debug for PaymentResult {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for PaymentResult {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("PaymentResult")
             .field("invoice_id", &self.invoice_id)
             .field("tds_url", &origin_opt(self.tds_url.as_ref()))
@@ -1134,8 +1140,8 @@ impl SyncCardData {
     }
 }
 
-impl std::fmt::Debug for SyncCardData {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for SyncCardData {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("SyncCardData")
             .field("pan", &PanMask(self.pan.expose_secret()))
             .field("type", &self.kind)
@@ -1189,8 +1195,8 @@ impl DeviceTokenData {
     }
 }
 
-impl std::fmt::Debug for DeviceTokenData {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for DeviceTokenData {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("DeviceTokenData")
             .field("token", &Redacted)
             .field("exp", &Redacted)
@@ -1227,8 +1233,8 @@ pub struct SyncPaymentRequest {
     destination: Option<String>,
 }
 
-impl std::fmt::Debug for SyncPaymentRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for SyncPaymentRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("SyncPaymentRequest")
             .field("amount", &self.amount)
             .field("source", &self.source)
@@ -1399,8 +1405,8 @@ pub struct Receipt {
     pub file: String,
 }
 
-impl std::fmt::Debug for Receipt {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for Receipt {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Receipt")
             .field("file", &Len(self.file.len()))
             .finish()
@@ -1477,8 +1483,8 @@ pub struct FiscalCheck {
     pub split_receiver_id: Option<SplitReceiverId>,
 }
 
-impl std::fmt::Debug for FiscalCheck {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for FiscalCheck {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("FiscalCheck")
             .field("id", &self.id)
             .field("kind", &self.kind)
@@ -1531,7 +1537,11 @@ pub(crate) struct FiscalChecks {
     checks: Vec<FiscalCheck>,
 }
 
-impl Client {
+monobank_core::endpoints! {
+    pub(crate) mod calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
     /// Creates an invoice and returns its payment page.
     ///
     /// `POST /api/merchant/invoice/create`.
@@ -1583,22 +1593,24 @@ impl Client {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use monobank_acquiring::invoice::InvoiceRequest;
-    /// use monobank_acquiring::{Client, Currency, Money};
+    /// use monobank_acquiring::{Currency, Money, calls};
     ///
-    /// # async fn run() -> monobank_acquiring::Result<()> {
-    /// let client = Client::new("token");
-    /// let invoice = client
-    ///     .create_invoice(&InvoiceRequest::new(Money::new(42_00, Currency::UAH)))
-    ///     .await?;
-    /// println!("pay at {}", invoice.page_url);
+    /// # fn main() -> monobank_acquiring::Result<()> {
+    /// let request = InvoiceRequest::new(Money::new(42_00, Currency::UAH));
+    /// let call = calls::create_invoice(&request)?;
+    /// assert_eq!(call.request().path()?, "/api/merchant/invoice/create");
+    /// // A client sends it and returns the payment page (`page_url`):
+    /// // `client.create_invoice(&request).await?` (async) or
+    /// // `client.create_invoice(&request)?` (blocking).
     /// # Ok(())
     /// # }
     /// ```
+    #[guard(guard_split_lines("create_invoice", request.merchant_paym_info.as_ref()))]
     #[doc(alias = "/api/merchant/invoice/create")]
     #[doc(alias = "create")]
-    pub async fn create_invoice(&self, request: &InvoiceRequest) -> Result<CreatedInvoice> {
+    pub fn create_invoice(&self, request: &InvoiceRequest) -> CreatedInvoice {
         check_invoice_amount(request.payment_type.as_ref(), request.amount)?;
         check_verification_saves_the_card(
             request.payment_type.as_ref(),
@@ -1607,9 +1619,7 @@ impl Client {
         if let Some(info) = &request.merchant_paym_info {
             info.check()?;
         }
-        self.guard_split_lines("create_invoice", request.merchant_paym_info.as_ref())?;
-        let api = self.with_cms(ApiRequest::post(CREATE).json(request)?);
-        self.send(api).await
+        ApiRequest::post(CREATE).json(request)?
     }
 
     /// The invoice's current state: status, card, refunds, saved card.
@@ -1633,10 +1643,9 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/invoice/status")]
     #[doc(alias = "status")]
-    pub async fn invoice_status(&self, invoice: &InvoiceId) -> Result<Invoice> {
+    pub fn invoice_status(&self, invoice: &InvoiceId) -> Invoice {
         require_id(invoice.as_str(), "the invoice id is empty")?;
-        let api = ApiRequest::get(STATUS).query("invoiceId", invoice.as_str());
-        self.send(api).await
+        ApiRequest::get(STATUS).query("invoiceId", invoice.as_str())
     }
 
     /// Refunds a paid invoice, in full or in part.
@@ -1648,8 +1657,8 @@ impl Client {
     /// [`cancel_list`](Invoice::cancel_list). Not retried: a repeat could refund twice.
     ///
     /// A payment in EUR or USD is refunded in UAH, as it was settled (see
-    /// [`create_invoice`](Self::create_invoice)). Refunding a EUR payment made with
-    /// [`wallet_payment`](Self::wallet_payment) (`wallet/payment`) with a basket was
+    /// [`create_invoice`](Client::create_invoice)). Refunding a EUR payment made with
+    /// [`wallet_payment`](Client::wallet_payment) (`wallet/payment`) with a basket was
     /// reported to fail (monobank's developer chat; noted 2026-12-17).
     /// After [`Error::Transport`](crate::Error::Transport), read the invoice before trying again.
     ///
@@ -1669,7 +1678,7 @@ impl Client {
     ///   moved; do not repeat, read the status.
     #[doc(alias = "/api/merchant/invoice/cancel")]
     #[doc(alias = "refund")]
-    pub async fn cancel_invoice(&self, request: &CancelRequest) -> Result<CancelResult> {
+    pub fn cancel_invoice(&self, request: &CancelRequest) -> CancelResult {
         require_id(request.invoice_id.as_str(), "the invoice id is empty")?;
         if let Some(amount) = request.amount {
             require_positive(
@@ -1677,7 +1686,7 @@ impl Client {
                 "a partial refund must be positive; use CancelRequest::full to refund all",
             )?;
         }
-        self.send(ApiRequest::post(CANCEL).json(request)?).await
+        ApiRequest::post(CANCEL).json(request)?
     }
 
     /// Captures a hold, in full or in part; the rest of the blocked money is released.
@@ -1702,14 +1711,14 @@ impl Client {
     ///   moved; do not repeat, read the status.
     #[doc(alias = "/api/merchant/invoice/finalize")]
     #[doc(alias = "capture")]
-    pub async fn finalize_invoice(&self, request: &FinalizeRequest) -> Result<FinalizeResult> {
+    pub fn finalize_invoice(&self, request: &FinalizeRequest) -> FinalizeResult {
         require_id(request.invoice_id.as_str(), "the invoice id is empty")?;
         require_positive(request.amount, "the amount to capture must be positive")?;
-        self.send(ApiRequest::post(FINALIZE).json(request)?).await
+        ApiRequest::post(FINALIZE).json(request)?
     }
 
     /// Closes an invoice that was not paid: its payment page stops working. A paid
-    /// invoice is refunded with [`cancel_invoice`](Self::cancel_invoice) instead.
+    /// invoice is refunded with [`cancel_invoice`](Client::cancel_invoice) instead.
     ///
     /// `POST /api/merchant/invoice/remove`.
     /// [Official docs](https://monobank.ua/api-docs/acquiring/methods/ia/post--api--merchant--invoice--remove).
@@ -1726,12 +1735,12 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/invoice/remove")]
     #[doc(alias = "invalidate")]
-    pub async fn remove_invoice(&self, invoice: &InvoiceId) -> Result<()> {
+    pub fn remove_invoice(&self, invoice: &InvoiceId) -> () {
         require_id(invoice.as_str(), "the invoice id is empty")?;
         let api = ApiRequest::post(REMOVE).json(&InvoiceIdBody {
             invoice_id: invoice,
         })?;
-        self.send_empty(api).await
+        empty(api)
     }
 
     /// Creates an invoice and pays it with card data the buyer typed in on your site.
@@ -1765,9 +1774,9 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank answered
     ///   with a success status, so it accepted the request and the money may have
     ///   moved; do not repeat, read the status.
+    #[guard(guard_split_lines("payment_direct", request.merchant_paym_info.as_ref()))]
     #[doc(alias = "/api/merchant/invoice/payment-direct")]
-    pub async fn payment_direct(&self, request: &DirectPaymentRequest) -> Result<PaymentResult> {
-        self.guard_split_lines("payment_direct", request.merchant_paym_info.as_ref())?;
+    pub fn payment_direct(&self, request: &DirectPaymentRequest) -> PaymentResult {
         // Before the amount: a verification has none, and the type is what is wrong.
         require_no_verification(request.payment_type.as_ref())?;
         require_positive(request.amount.minor(), "the amount must be positive")?;
@@ -1804,8 +1813,7 @@ impl Client {
             redirect_url: request.redirect_url.as_deref(),
             initiation_kind: request.initiation_kind.as_ref(),
         };
-        let api = self.with_cms(ApiRequest::post(PAYMENT_DIRECT).json(&body)?);
-        self.send(api).await
+        ApiRequest::post(PAYMENT_DIRECT).json(&body)?
     }
 
     /// Pays at once with card data, or Apple Pay or Google Pay data taken out of the
@@ -1835,10 +1843,9 @@ impl Client {
     ///   with a success status, so it accepted the request and the money may have
     ///   moved; do not repeat, read the status.
     #[doc(alias = "/api/merchant/invoice/sync-payment")]
-    pub async fn sync_payment(&self, request: &SyncPaymentRequest) -> Result<Invoice> {
+    pub fn sync_payment(&self, request: &SyncPaymentRequest) -> Invoice {
         require_positive(request.amount.minor(), "the amount must be positive")?;
-        let api = self.with_cms(ApiRequest::post(SYNC_PAYMENT).json(&request.body())?);
-        self.send(api).await
+        ApiRequest::post(SYNC_PAYMENT).json(&request.body())?
     }
 
     /// The receipt of a paid invoice, as a base64 PDF.
@@ -1849,7 +1856,7 @@ impl Client {
     /// Does not work with a test token (monobank's docs), so a client in
     /// [`Mode::Test`](crate::Mode::Test) refuses it, with no opt-out; see
     /// [`Mode`](crate::Mode). Retried after a temporary failure (it only reads). To have
-    /// the bank e-mail it to the buyer too, use [`send_receipt`](Self::send_receipt).
+    /// the bank e-mail it to the buyer too, use [`send_receipt`](Client::send_receipt).
     ///
     /// # Errors
     ///
@@ -1860,12 +1867,11 @@ impl Client {
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
+    #[guard(guard_receipt("receipt"))]
     #[doc(alias = "/api/merchant/invoice/receipt")]
-    pub async fn receipt(&self, invoice: &InvoiceId) -> Result<Receipt> {
-        self.guard_receipt("receipt")?;
+    pub fn receipt(&self, invoice: &InvoiceId) -> Receipt {
         require_id(invoice.as_str(), "the invoice id is empty")?;
-        let api = ApiRequest::get(RECEIPT).query("invoiceId", invoice.as_str());
-        self.send(api).await
+        ApiRequest::get(RECEIPT).query("invoiceId", invoice.as_str())
     }
 
     /// The receipt of a paid invoice, which the bank also e-mails to `email`.
@@ -1876,23 +1882,22 @@ impl Client {
     /// **Not retried**, although a `GET`: if the bank sent the mail and the answer was
     /// lost, a repeat would mail the buyer again. The address goes in the query string,
     /// which the SDK never writes to logs or errors. A client in
-    /// [`Mode::Test`](crate::Mode::Test) refuses it, as [`receipt`](Self::receipt).
+    /// [`Mode::Test`](crate::Mode::Test) refuses it, as [`receipt`](Client::receipt).
     ///
     /// # Errors
     ///
-    /// As [`receipt`](Self::receipt); also [`Error::InvalidRequest`](crate::Error::InvalidRequest)
+    /// As [`receipt`](Client::receipt); also [`Error::InvalidRequest`](crate::Error::InvalidRequest)
     /// for a blank `email`.
+    #[guard(guard_receipt("send_receipt"))]
     #[doc(alias = "/api/merchant/invoice/receipt")]
-    pub async fn send_receipt(&self, invoice: &InvoiceId, email: &Email) -> Result<Receipt> {
-        self.guard_receipt("send_receipt")?;
+    pub fn send_receipt(&self, invoice: &InvoiceId, email: &Email) -> Receipt {
         require_id(invoice.as_str(), "the invoice id is empty")?;
         require_id(email.as_str(), "the e-mail address is empty")?;
-        let api = ApiRequest::get(RECEIPT)
+        ApiRequest::get(RECEIPT)
             .query("invoiceId", invoice.as_str())
             .query("email", email.as_str())
             // The bank mails the receipt each time it is asked.
-            .retry(RetryClass::Never);
-        self.send(api).await
+            .retry(RetryClass::Never)
     }
 
     /// The fiscal checks of an invoice and where each is (a sale, and a return after a
@@ -1918,10 +1923,10 @@ impl Client {
     ///   [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/merchant/invoice/fiscal-checks")]
-    pub async fn fiscal_checks(&self, invoice: &InvoiceId) -> Result<Vec<FiscalCheck>> {
+    pub fn fiscal_checks(&self, invoice: &InvoiceId) -> Vec<FiscalCheck> {
         require_id(invoice.as_str(), "the invoice id is empty")?;
         let api = ApiRequest::get(FISCAL_CHECKS).query("invoiceId", invoice.as_str());
-        Ok(self.send::<FiscalChecks>(api).await?.checks)
+        Call::json(api).map(|body: FiscalChecks| body.checks)
     }
 }
 

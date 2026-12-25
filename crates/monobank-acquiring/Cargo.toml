@@ -11,38 +11,63 @@ categories.workspace = true
 readme = "README.md"
 
 [features]
-autoreport = ["monobank-core/autoreport"]
-default = ["rustls"]
+default = ["std", "tokio", "rustls"]
+# The standard library. Without it the crate is `no_std` + `alloc`: the models, the pure
+# calls (`calls`), the invoice poll's steps (`poll::InvoicePoll`) and webhook `verify` and
+# `parse`, for devices.
+std = [
+    "monobank-core/std",
+    "monobank-types/std",
+    "serde/std",
+    "serde_json/std",
+    "jiff/std",
+    "base64/std",
+    "p256/std",
+    "sec1/std",
+    "dep:url",
+    "dep:http",
+]
+# The async client on tokio and reqwest (`Client`), `poll_invoice` and the webhook
+# `Receiver`.
+tokio = ["std", "monobank-core/tokio", "dep:tokio", "dep:tracing"]
+# The blocking client on ureq (`blocking::Client`). No tokio, no reqwest.
+blocking = ["std", "monobank-core/blocking", "dep:tracing"]
+autoreport = ["tokio", "monobank-core/autoreport"]
 rustls = ["monobank-core/rustls"]
 native-tls = ["monobank-core/native-tls"]
 # `configure_reqwest_0_13` on the client builders: adjust the reqwest 0.13 client.
-reqwest-0_13 = ["monobank-core/reqwest-0_13"]
+reqwest-0_13 = ["tokio", "monobank-core/reqwest-0_13"]
 # `Receiver::into_router` and `impl IntoResponse for WebhookError`.
-axum = ["dep:axum", "monobank-core/axum", "tokio/rt"]
+axum = ["tokio", "dep:axum", "monobank-core/axum", "tokio/rt"]
 # `Receiver::into_actix_resource` and `impl ResponseError for WebhookError`.
-actix-web = ["dep:actix-web", "monobank-core/actix-web", "tokio/rt"]
+actix-web = ["tokio", "dep:actix-web", "monobank-core/actix-web", "tokio/rt"]
 
 [dependencies]
-monobank-core = { workspace = true, features = ["tokio"] }
-monobank-types = { workspace = true, features = ["serde", "std"] }
-serde = { workspace = true, features = ["std"] }
-jiff = { workspace = true, features = ["std", "serde"] }
+monobank-core = { workspace = true }
+monobank-types = { workspace = true, features = ["serde"] }
+serde = { workspace = true, features = ["alloc"] }
+jiff = { workspace = true, features = ["alloc", "serde"] }
 # `float_roundtrip`: a number in a statement's `metadata` reads to the same `f64` from the
 # bank's text and from the text the SDK writes, so a cached statement is equal.
-serde_json = { workspace = true, features = ["std", "float_roundtrip"] }
+serde_json = { workspace = true, features = ["alloc", "float_roundtrip"] }
 base64 = { workspace = true }
 p256 = { workspace = true }
 # Reads the monopay key's SEC1 structure, to say why a key is refused.
 sec1 = { workspace = true }
 sha2 = { workspace = true }
-tokio = { workspace = true, features = ["time"] }
-tracing = { workspace = true }
-http = { workspace = true }
-url = { workspace = true }
+# Only for `Debug` of your URLs (their origin, the rest hidden). Not without `std`: its
+# `Origin` counter needs atomic read-modify-write, which riscv32imc lacks.
+url = { workspace = true, optional = true, features = ["std"] }
+http = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["time"], optional = true }
+tracing = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 actix-web = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The tests run both clients whatever features are chosen, so the checks with
+# `--no-default-features` still build them (as monobank-core does).
+monobank-acquiring = { path = ".", default-features = false, features = ["tokio", "blocking"] }
 # The report vocabulary check of the models (`src/report_names_tests.rs`).
 monobank-core = { workspace = true, features = ["__report-names"] }
 monobank-testkit.workspace = true
