@@ -1,6 +1,6 @@
 ---
 title: "Rust SDK для API monobank: що в ньому є"
-description: "Що вміє monobank-rs: один крейт із фічею на кожен API monobank, гроші цілими числами, повтори без дублювання платежів, лімітер запитів і зв'язок із Go SDK."
+description: "Що вміє monobank-rs: один крейт із фічею на кожен API monobank, посібники до кожного API й пакет для Laravel for Rust, гроші цілими числами, повтори без дублювання платежів і лімітер запитів."
 sidebar:
   order: 1
   label: "Вступ"
@@ -35,17 +35,43 @@ cargo add monobank --features acquiring   # те саме й еквайринг
 | `rustls` (типово), `native-tls` | | TLS-бібліотека HTTP-клієнта. |
 | `axum` | | Готовий обробник вебхуків для axum. |
 | `actix-web` | | Готовий обробник вебхуків для actix-web 4. |
+| `reqwest-0_13` | | `configure_reqwest_0_13` у кожному будівнику клієнта: налаштувати клієнт reqwest 0.13, який створює SDK. |
+| `k256-0_14` | | Перетворення `PublicKey` з `personal` і `corporate` у `k256::PublicKey` (k256 0.14) і назад. |
+| `autoreport` | | Надсилати звіти про незадокументовану поведінку API (лише назви й типи JSON) у трекер SDK. Без неї SDK лише пише їх у лог із посиланням. |
 
 Спільне для всіх API лежить у корені крейта: `monobank::{Error, Result, Money, Currency,
 Mcc, Secret, RetryPolicy, IntervalLimiter, ...}`, а весь модуль про гроші доступний як
 `monobank::types`. Кожен модуль ще й реекспортує все, що потрібно його викликам, тож
 програмі з одним API вистачить `use monobank::personal::...`. Потрібен Rust 1.89 або новіший.
 
-Посібники на цьому сайті поки що охоплюють публічні запити й персональний API. Для інших
-API почніть із довідника на [docs.rs](https://docs.rs/monobank); посібники до них
-з'являтимуться тут.
+Для застосунку на [Laravel for Rust](https://laravel.com/rust/docs) є окремий крейт,
+`monobank-laravel`: він створює клієнти зі змінних `MONOBANK_*` і передає вебхуки слухачам
+як події. Йому потрібен Rust 1.99 або новіший, див.
+[monobank у Laravel for Rust](/rust/guides/laravel/monobank-laravel/).
 
 Не знаєте, який API банку вам потрібен? Гляньте [Який API обрати](/rust/start/choosing-an-api/).
+
+## Посібники
+
+Кожен посібник розв'язує одну задачу, а його код узято з прикладу, який збирає CI.
+
+| API | Посібники |
+|---|---|
+| Персональний API й публічні запити | [Курси валют](/rust/guides/personal/rates/), [рахунки й баланс](/rust/guides/personal/client-info/), [виписка за період](/rust/guides/personal/statements/), [місяць за категоріями](/rust/guides/personal/month-by-mcc/), [вебхук про операції](/rust/guides/personal/webhooks/), [один вебхук для кількох програм](/rust/guides/personal/webhook-relay/), [платежі з картки](/rust/guides/personal/payments/), [банки](/rust/guides/personal/jars/), [оплата на банку](/rust/guides/personal/jar-payments/) |
+| Еквайринг | [Тестування](/rust/guides/acquiring/testing/) |
+| Бізнес (corp-api) | [Рахунки й виписка](/rust/guides/business/statement/), [платежі](/rust/guides/business/payments/), [зарплата](/rust/guides/business/salary/), [розрахункові листи](/rust/guides/business/payslips/), [вебхук платежів](/rust/guides/business/webhook/) |
+| API провайдерів | [Компанія](/rust/guides/corporate/provider/), [доступ до клієнта](/rust/guides/corporate/client-access/), [підписання документів (monoКЕП)](/rust/guides/corporate/signature/) |
+| Покупка частинами | [Замовлення](/rust/guides/installment/order/), [після створення](/rust/guides/installment/lifecycle/), [QR на касі](/rust/guides/installment/qr-cart/), [гарантійні листи й звіт](/rust/guides/installment/guarantee/) |
+| Open Banking | [Згода й залишки](/rust/guides/openbanking/accounts/), [платіж](/rust/guides/openbanking/payment/) |
+| Laravel for Rust | [monobank у Laravel for Rust](/rust/guides/laravel/monobank-laravel/), [баланс і транзакції](/rust/guides/laravel/personal/), [оплата карткою](/rust/guides/laravel/acquiring/), [вебхуки corp-api](/rust/guides/laravel/business/), [Покупка частинами](/rust/guides/laravel/installment/), [провайдери й Open Banking](/rust/guides/laravel/corporate-and-openbanking/), [власні клієнти](/rust/guides/laravel/own-services/) |
+
+Що важливо для всіх API в продакшні, зібрано в розділі «Для продакшну»:
+[помилки й повтори](/rust/solutions/errors-and-retries/),
+[ліміти запитів](/rust/solutions/rate-limits/),
+[гроші та валюти](/rust/solutions/money-and-currencies/),
+[SDK у вебзастосунку](/rust/solutions/web-frameworks/). Як перевірити свій код без банку,
+пише [Локальні тести](/rust/start/testkit/), а кожен запит кожного API з посиланням на
+документацію банку є на [карті методів](/rust/endpoints/).
 
 ## Що SDK робить за вас
 

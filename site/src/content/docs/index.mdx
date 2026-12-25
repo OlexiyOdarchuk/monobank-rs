@@ -1,10 +1,10 @@
 ---
 title: "monobank-rs: Rust SDK для API monobank"
-description: "Неофіційний асинхронний Rust SDK для API monobank: курси, рахунки, виписки, банки, вебхуки й еквайринг. Встановлення однією командою й посібники."
+description: "Неофіційний асинхронний Rust SDK для всіх публічних API monobank: особистий, еквайринг, corp-api, провайдери, Покупка частинами й Open Banking. Посібники з кодом."
 template: splash
 hero:
   title: monobank-rs
-  tagline: "Неофіційний асинхронний Rust SDK для API monobank: курси, рахунки, виписки, банки, вебхуки й еквайринг. Гроші цілими числами, ліміти банку враховано, токени не потрапляють у логи."
+  tagline: "Неофіційний асинхронний Rust SDK для всіх публічних API monobank: особистого, еквайрингу, corp-api, провайдерів, Покупки частинами й Open Banking. Гроші цілими числами, ліміти банку враховано, токени не потрапляють у логи."
   image:
     light: ../../assets/brand/rust-courier-bare-light.svg
     dark: ../../assets/brand/rust-courier-bare-dark.svg
@@ -40,14 +40,17 @@ cargo add tokio --features macros,rt-multi-thread
   <LinkCard title="Показати курс долара й перерахувати ціну" href="/rust/guides/personal/rates/" description="Без токена. Кеш на 5 хвилин і точна конвертація без float." />
   <LinkCard title="Прочитати свої рахунки й баланс" href="/rust/guides/personal/client-info/" description="Персональний токен, пошук рахунку, вебхук на нові операції." />
   <LinkCard title="Вивантажити виписку за рік" href="/rust/guides/personal/statements/" description="Ліміти 31 доба, 500 рядків і 60 секунд SDK обходить сам." />
+  <LinkCard title="Отримувати нові операції без опитування" href="/rust/guides/personal/webhooks/" description="Вебхук із перевіркою підпису банку, повторні доставки й дедуплікація." />
   <LinkCard title="Показати, скільки зібрала банка" href="/rust/guides/personal/jars/" description="За посиланням на банку, без токена." />
   <LinkCard title="Продавати квитки на благодійний захід" href="/rust/guides/personal/jar-payments/" description="Посилання на банку із сумою й кодом, підтвердження через вебхук або виписку." />
+  <LinkCard title="Приймати оплату карткою" href="/rust/guides/acquiring/testing/" description="Еквайринг: рахунки на оплату, повернення, холди, квитанції. Почніть із тестового токена." />
   <LinkCard title="Прочитати рахунки й виписку компанії" href="/rust/guides/business/statement/" description="corp-api: точні залишки й виписка за будь-який період." />
-  <LinkCard title="Продавати частинами" href="/rust/guides/installment/order/" description="Покупка частинами: замовлення в пісочниці, підтвердження, коли віддавати товар." />
-  <LinkCard title="Читати рахунки клієнтів з їхньої згоди" href="/rust/guides/corporate/client-access/" description="API провайдерів: ключ підпису, згода клієнта, його рахунки й виписки." />
-  <LinkCard title="Open Banking для ліцензованого надавача" href="/rust/guides/openbanking/accounts/" description="PSD2 через взаємний TLS: QWAC, згода клієнта, залишки рахунку." />
-  <LinkCard title="Еквайринг і вибір API" href="/rust/start/choosing-an-api/" description="Який API банку для чого і що для нього треба отримати від банку." />
+  <LinkCard title="Платити з рахунку компанії й виплачувати зарплату" href="/rust/guides/business/payments/" description="corp-api: платежі з підписом у застосунку, зарплатні відомості, розрахункові листи." />
+  <LinkCard title="Продавати частинами" href="/rust/guides/installment/order/" description="Покупка частинами: замовлення в пісочниці, підтвердження, QR на касі, повернення." />
+  <LinkCard title="Читати рахунки клієнтів з їхньої згоди" href="/rust/guides/corporate/client-access/" description="API провайдерів: ключ підпису, згода клієнта, його рахунки й виписки, підпис документів." />
+  <LinkCard title="Open Banking для ліцензованого надавача" href="/rust/guides/openbanking/accounts/" description="PSD2 через взаємний TLS: згода клієнта, залишки рахунку, платіж, який він підтверджує." />
   <LinkCard title="Підключити monobank до застосунку на Laravel for Rust" href="/rust/guides/laravel/monobank-laravel/" description="Один сервіс-провайдер: клієнти з .env, вебхуки як події й перевірки під час запуску." />
+  <LinkCard title="Який API мені потрібен" href="/rust/start/choosing-an-api/" description="Що вміє кожен API банку і що для нього треба отримати від банку." />
 </CardGrid>
 
 ## Що SDK бере на себе
@@ -57,9 +60,17 @@ cargo add tokio --features macros,rt-multi-thread
     Лімітер чекає своєї черги замість `429`, а повтори ніколи не дублюють платіж.
     [Ліміти запитів](/rust/solutions/rate-limits/).
   </Card>
+  <Card title="Помилки" icon="warning">
+    Один тип помилки на всі API, з методами, що підказують, що робити далі.
+    [Помилки й повтори](/rust/solutions/errors-and-retries/).
+  </Card>
   <Card title="Гроші й секрети" icon="padlock">
     `Money` зберігає копійки разом із валютою, без float. Токени, IBAN і номери карток не
     потрапляють у логи. [Гроші та валюти](/rust/solutions/money-and-currencies/).
+  </Card>
+  <Card title="Вебхуки у вебзастосунку" icon="rocket">
+    Готові приймачі для axum і actix-web перевіряють підпис і не приймають надто великих тіл.
+    [У вебзастосунку](/rust/solutions/web-frameworks/).
   </Card>
   <Card title="Для ШІ-асистентів" icon="open-book">
     Agent Skill і `llms.txt`, щоб асистент не вигадував методів.

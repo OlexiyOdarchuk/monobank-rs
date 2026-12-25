@@ -15,15 +15,20 @@ your task first, then check what you need to get from the bank for it.
 | Show exchange rates, convert an amount | `personal`: `PublicClient` in `monobank::personal` | Nothing |
 | Show on a website how much a jar has raised | `personal`: `jar::JarClient` in `monobank::personal` | Nothing but the jar's link |
 | Take payments into a jar and confirm each by a code in the comment | `personal`: `jar::JarPayLink` and `Client` | The jar owner's personal token |
-| Read your own accounts, balance and statements | `personal`: `Client` in `monobank::personal` | A personal token from <https://api.monobank.ua/> |
-| Get your new transactions pushed to your own server | `personal`: `Client::set_webhook` | The same token and an `https` address reachable from the internet |
+| Read your own accounts, balance and statements ([guide](/rust/en/guides/personal/client-info/)) | `personal`: `Client` in `monobank::personal` | A personal token from <https://api.monobank.ua/> |
+| Get your new transactions pushed to your own server ([guide](/rust/en/guides/personal/webhooks/)) | `personal`: `Client::set_webhook` | The same token and an `https` address reachable from the internet |
+| Ask the token's owner to pay from their card ([guide](/rust/en/guides/personal/payments/)) | `personal`: `Client::create_payment` | The same token, with payments turned on |
 | Take card payments in a shop or on a website: invoices, refunds, holds, receipts | `acquiring`: `monobank::acquiring` | An acquiring contract and a merchant token (the test token is the personal token from <https://api.monobank.ua/>, see [Testing acquiring](/rust/en/guides/acquiring/testing/)) |
-| A service that works with the accounts of many monobank clients, with their consent ([guide](/rust/en/guides/corporate/client-access/)) | `corporate`: `monobank::corporate` | Registration with the bank and your own signing key |
-| A company's business account: payments, statements, payroll ([guide](/rust/en/guides/business/statement/)) | `business`: `monobank::business` | A corp-api token |
-| Instalments with Покупка частинами ([guide](/rust/en/guides/installment/order/)) | `installment`: `monobank::installment` | A store id and its secret |
-| A PSD2 service as a licensed third party ([guide](/rust/en/guides/openbanking/accounts/)) | `openbanking`: `monobank::openbanking` | A qualified certificate (QWAC) and mTLS |
+| A service that works with the accounts of many monobank clients, with their consent ([guide](/rust/en/guides/corporate/client-access/)), or asks them to sign a document with monoКЕП ([guide](/rust/en/guides/corporate/signature/)) | `corporate`: `monobank::corporate` | Registration with the bank ([guide](/rust/en/guides/corporate/provider/)) and your own signing key |
+| A company's business account: [statements](/rust/en/guides/business/statement/), [payments](/rust/en/guides/business/payments/), [payroll](/rust/en/guides/business/salary/), [payslips](/rust/en/guides/business/payslips/), [the payment webhook](/rust/en/guides/business/webhook/) | `business`: `monobank::business` | A corp-api token |
+| Installments (Покупка частинами) on a website ([guide](/rust/en/guides/installment/order/)) or at the till by QR code ([guide](/rust/en/guides/installment/qr-cart/)) | `installment`: `monobank::installment` | A store id and its secret |
+| A PSD2 service as a licensed third party: [accounts](/rust/en/guides/openbanking/accounts/), [payments](/rust/en/guides/openbanking/payment/) | `openbanking`: `monobank::openbanking` | A qualified certificate (QWAC) and mTLS |
 
 Turn a feature on with `cargo add monobank --features <name>`; `personal` is on by default.
+
+An app on Laravel for Rust takes the `monobank-laravel` crate instead, with features of the
+same names: the package builds the clients, and webhooks arrive as events. See
+[monobank in Laravel for Rust](/rust/en/guides/laravel/monobank-laravel/).
 
 ## Getting the choice right
 
