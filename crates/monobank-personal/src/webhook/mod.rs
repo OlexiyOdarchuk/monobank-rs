@@ -18,7 +18,9 @@
 //!    {"account": ..., "statementItem": ...}}`, a [`WebhookEvent`]. Answer 200 within
 //!    5 s; otherwise it delivers again after 60 and 600 s, and after the third failure
 //!    it switches the webhook off (the spec). Asked about delivery attempts,
-//!    monobank's support answered "after three attempts" on 2026-12-23.
+//!    monobank's support answered "after three attempts" on 2026-12-23, and that
+//!    "sending stops" after three failed attempts on 2026-12-24 (the spec says the
+//!    webhook is switched off; the two descriptions differ).
 //!
 //! A [client payment](crate::payment) created without a `callbackUrl` sends its final
 //! status to this webhook too. That body is no statement event, so the receiver hands

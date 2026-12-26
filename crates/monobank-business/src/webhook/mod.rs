@@ -70,6 +70,9 @@ monobank_core::id_type! {
 }
 monobank_core::id_type! {
     /// The bank's delivery attempt (`X-Bank-Delivery-Id`).
+    ///
+    /// Per bank support (2026-12-24), this id is new on every delivery attempt: tell
+    /// repeats apart by the [`DedupKey`], never by the delivery id.
     pub struct DeliveryId;
 }
 monobank_core::id_type! {
@@ -134,7 +137,8 @@ impl WebhookEvent {
 ///   `payment_123|DONE|false|payment.incoming`. A redelivery repeats all four (its
 ///   event and delivery UUIDs and its time may be new), while a reversal with the same
 ///   id and status, or the incoming and the outgoing leg of a transfer between the
-///   company's own accounts, is another event;
+///   company's own accounts (which arrives as two events, per bank support,
+///   2026-12-24), is another event;
 /// - an [`Unparsed`](WebhookEvent::Unparsed) event:
 ///   `body|<X-Bank-Event-Type>|<hex SHA-256 of the body>`, the type escaped the same way.
 impl DedupKey for WebhookEvent {

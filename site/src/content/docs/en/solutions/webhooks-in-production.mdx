@@ -38,10 +38,10 @@ cargo test -p monobank --example webhook_dedup
 
 | API | How long the bank waits | When it delivers again |
 |---|---|---|
-| Personal | 5 s | After 60 and 600 s; after the third failure it turns the webhook off |
+| Personal | 5 s | After 60 and 600 s; after the third failure the spec says it turns the webhook off, while bank support (2026-12-24) says "sending stops" (the two differ) |
 | Corporate (providers) | 5 s | At most 3 tries: at once, after 60 and after 600 s; the webhook stays on |
 | Acquiring | Not documented | Up to 3 attempts in all, until it gets 200 (the spec is not consistent on this); no timing given |
-| corp-api (business) | 15 s, no redirects | After a timeout, a connection error, a 3xx, 408, 429, 5xx; never after another 4xx |
+| corp-api (business) | 15 s, no redirects | After a timeout, a connection error, a 3xx, 408, 429, 5xx; never after another 4xx. Per bank support (2026-12-24): 5 delivery attempts, one every 4 minutes; `Retry-After` is ignored; `X-Bank-Delivery-Id` is new on every attempt (deduplicate by the dedup key, never by delivery id); changing the receiver's token stops sending; a transfer between two accounts of the same company arrives as two events |
 | Installment | Not documented | The docs do not say |
 
 So answer fast: put the event into a queue or a database and return success, and do the

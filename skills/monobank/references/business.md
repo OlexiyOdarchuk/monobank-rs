@@ -35,6 +35,8 @@ an acquiring token. Read it from the environment (`MONO_BUSINESS_TOKEN`). Exampl
   the key; after an error that remains, call again with the same key, never a new one (a new key
   is a second payment). The registry calls need a UUID key: `IdempotencyKey::new()`.
 - Every other call that changes something is sent once and never repeated: read before retrying.
+- Per bank support (2026-12-24): corp-api limits are 5000 read requests and 100 write requests per hour per company, and `search_salary_registry_recipients` is read-only (retried as safe).
+- A transfer between two accounts of the same company arrives as two webhook events (per bank support, 2026-12-24).
 - A person is a `PersonId`: `Inn` or a `Document`, never both.
 - Give a payment an `ExternalReference`: when the answer to `prepare_payment` is lost,
   `payment_state_by_reference` finds it.
