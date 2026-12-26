@@ -1379,8 +1379,8 @@ impl Client {
     /// Works for registries in `IN_PROGRESS`, `DONE` or `REJECTED`. Rows stored with
     /// validation errors are found too, unless the tax number or document itself was
     /// invalid (or both were given): such a row is stored without them and cannot be
-    /// found. Deleted rows are not returned. A `POST` that only reads: retried after a
-    /// temporary failure.
+    /// found. Deleted rows are not returned. A `POST` that only reads (read-only, per
+    /// bank support, 2026-12-24): retried after a temporary failure.
     ///
     /// # Errors
     ///

@@ -32,7 +32,7 @@ about its limit. This is a client for statements in which each account has its o
 | API | Limit | Source |
 |---|---|---|
 | Acquiring | Not published; too many calls get 429 with the code `TMR`. The status of a T2P payment (`GET /api/merchant/t2p/terminal/payment/external/status`): at most one call in 5 s per payment. The bank asks not to use the invoice status call as the main way to follow invoices; webhooks are | acquiring docs |
-| corp-api (business) | Per company; more calls get 429 with `X-Rate-Limit-Retry-After-Seconds`, which the SDK's retries honour | corp-api docs |
+| corp-api (business) | Per company: 5000 read requests and 100 write requests per hour (per bank support, 2026-12-24); the salary-registry recipients search is read-only. More calls get 429 with `X-Rate-Limit-Retry-After-Seconds`, which the SDK's retries honour | corp-api docs; bank support (2026-12-24) |
 | Corporate (providers) | No rate limit documented, only 429 for too many calls from one IP address | spec `v261113` |
 | Installment | Not published; 429 is among the answers of its calls | installment docs |
 | Open Banking | A consent's `frequencyPerDay` is your budget of account calls a day; the spec does not say how the bank enforces it | spec `2026.11.10` |
