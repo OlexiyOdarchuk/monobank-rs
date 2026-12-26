@@ -1,0 +1,1 @@
+- Core: the SQL in the `Deduper` docs ends a claim at `expires_at <= now()`, the same instant as `MemoryDeduper`. Docs only.
