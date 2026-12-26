@@ -204,7 +204,7 @@ pub enum Claim {
 ///
 /// With SQL, a table with `key` (unique), `token`, `state` and `expires_at`:
 ///
-/// - `claim`: first `DELETE ... WHERE key = ? AND expires_at < now()`, whatever the
+/// - `claim`: first `DELETE ... WHERE key = ? AND expires_at <= now()`, whatever the
 ///   state, so an expired claim is free and an expired done row does not stay
 ///   forever. Then `INSERT ... VALUES (key, token, 'in-progress', now + lease) ON
 ///   CONFLICT (key) DO NOTHING` (a plain `INSERT` that hits the unique key aborts the
@@ -216,7 +216,7 @@ pub enum Claim {
 ///
 /// Done keys that are never asked about again are removed only by a later `claim` of
 /// the same key, so also delete expired rows from time to time (a scheduled
-/// `DELETE ... WHERE expires_at < now()`), or let the store expire them (Redis does).
+/// `DELETE ... WHERE expires_at <= now()`), or let the store expire them (Redis does).
 ///
 /// If the store fails, return [`Error::Deduper`](crate::Error::Deduper): a failed
 /// `claim` is answered 503 and the bank delivers the webhook again later.
