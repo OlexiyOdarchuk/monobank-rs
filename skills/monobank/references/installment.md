@@ -11,8 +11,8 @@ Installment orders for stores: 3 to 25 monthly parts, the store gets the whole p
 - `create_order` is safe to send again with the same `store_order_id`. Nothing else that
   changes an order is repeated: read the state (or `order_data`) first.
 - Phones, names, tax numbers, cards, IBANs and guarantee letters are personal data.
-- The bank's sandbox refuses `create_order` as of 2026-12-24
-  (https://github.com/OlexiyOdarchuk/monobank-rs/issues/341).
+- `create_order` always sends `"type":"payment_installments"` in the program: the sandbox refused
+  an order without it on 2026-12-24. There is nothing to set.
 
 ## Create and confirm
 
