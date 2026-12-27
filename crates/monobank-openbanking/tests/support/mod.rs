@@ -145,3 +145,55 @@ pub(crate) fn assert_only_headers(request: &Request, expected: &[&str]) {
 pub(crate) fn assert_no_psu(request: &Request) {
     assert_only_headers(request, &[]);
 }
+
+/// Run each blocking method against a refusal so even a write is safe to compare.
+/// The async tests check these same calls against the spec's successful responses.
+#[cfg(feature = "rustls")]
+pub(crate) async fn compare_calls(
+    run: impl FnOnce(monobank_openbanking::blocking::Client) -> Vec<monobank_core::ApiRequest>
+    + Send
+    + 'static,
+) {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&server)
+        .await;
+    let leaf = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let client = monobank_openbanking::blocking::Client::builder(Environment::Stage)
+        .base_url(server.uri())
+        .identity(leaf.cert.pem(), leaf.signing_key.serialize_pem())
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let expected = tokio::task::spawn_blocking(move || run(client))
+        .await
+        .unwrap();
+    let sent = requests(&server).await;
+    assert_eq!(sent.len(), expected.len());
+    for (sent, request) in sent.iter().zip(expected) {
+        assert_eq!(sent.method.as_str(), request.method().as_str());
+        assert_eq!(sent.url.path(), request.path().unwrap());
+        assert_eq!(sent.url.query(), request.query_string().as_deref());
+        assert_eq!(sent.body, request.body_bytes().unwrap_or_default());
+        assert!(sent.headers.contains_key("x-request-id"));
+        for (name, value) in request.headers().iter() {
+            assert_eq!(sent.headers.get(name).unwrap().as_bytes(), value.as_bytes());
+        }
+    }
+}
+
+#[cfg(feature = "rustls")]
+macro_rules! compare {
+    ($client:ident, $($method:ident($($arg:expr),*) $(=> $extra:expr)?),+ $(,)?) => {{
+        let mut requests = Vec::new();
+        $(
+            let call = monobank_openbanking::calls::$method($($arg),* $(, $extra)?).unwrap();
+            assert!(matches!($client.$method($($arg),*), Err(Error::Api(_))));
+            requests.push(call.request().clone());
+        )+
+        requests
+    }};
+}
+#[cfg(feature = "rustls")]
+pub(crate) use compare;

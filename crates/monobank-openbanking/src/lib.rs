@@ -11,10 +11,10 @@
 //!
 //! | Task | Calls |
 //! |---|---|
-//! | Get the customer's consent | [`create_consent`](Client::create_consent), [`start_consent_authorisation`](Client::start_consent_authorisation), [`consent_status`](Client::consent_status), [`consent`](Client::consent), [`revoke_consent`](Client::revoke_consent) |
-//! | Read their accounts | [`accounts`](Client::accounts), [`accounts_with_balances`](Client::accounts_with_balances), [`balances`](Client::balances), [`transactions`](Client::transactions), [`transactions_stream`](Client::transactions_stream) |
-//! | Initiate a payment | [`create_payment`](Client::create_payment), [`start_payment_authorisation`](Client::start_payment_authorisation), [`payment_status`](Client::payment_status), [`payment_authorisation_status`](Client::payment_authorisation_status), [`payment`](Client::payment), [`payment_authorisations`](Client::payment_authorisations), [`cancel_payment`](Client::cancel_payment) |
-//! | Get a test certificate | [`CertificateDesk::request_certificate`], [`CertificateDesk::certificate_status`] |
+//! | Get the customer's consent | [`create_consent`](LinkClient::create_consent), [`start_consent_authorisation`](LinkClient::start_consent_authorisation), [`consent_status`](LinkClient::consent_status), [`consent`](LinkClient::consent), [`revoke_consent`](LinkClient::revoke_consent) |
+//! | Read their accounts | [`accounts`](LinkClient::accounts), [`accounts_with_balances`](LinkClient::accounts_with_balances), [`balances`](LinkClient::balances), [`transactions`](LinkClient::transactions), [`transactions_stream`](calls::TransactionsPager) |
+//! | Initiate a payment | [`create_payment`](LinkClient::create_payment), [`start_payment_authorisation`](LinkClient::start_payment_authorisation), [`payment_status`](LinkClient::payment_status), [`payment_authorisation_status`](LinkClient::payment_authorisation_status), [`payment`](LinkClient::payment), [`payment_authorisations`](LinkClient::payment_authorisations), [`cancel_payment`](LinkClient::cancel_payment) |
+//! | Get a test certificate | [`CertificateDesk::request_certificate`](calls::request_certificate), [`CertificateDesk::certificate_status`](calls::certificate_status) |
 //!
 //! The [`consent`], [`account`] and [`payment`] modules describe each flow; the
 //! [`certificate`] module, how to get a test certificate.
@@ -24,8 +24,8 @@
 //! There is no token. The bank knows you by the qualified certificate for website
 //! authentication (QWAC) your client presents in the TLS handshake (mutual TLS). In
 //! production it comes from a qualified trust service provider; for the stage, the
-//! bank's [`CertificateDesk`] issues a test one. Give it to
-//! [`ClientBuilder::identity`] as PEM (the chain and the private key), or (with the
+//! bank's `CertificateDesk` issues a test one. Give it to
+//! `ClientBuilder::identity` as PEM (the chain and the private key), or (with the
 //! `reqwest-0_13` feature) present it from `configure_reqwest_0_13`. A missing,
 //! expired or refused certificate usually ends the handshake, so the call fails with
 //! [`Error::Transport`], not with an HTTP status; the spec also lists 401 on most
@@ -90,7 +90,7 @@
 //! [`ConsentId`] the account calls take, the `PSU-*` headers are a [`Psu`],
 //! `TPP-Redirect-URI` is `redirect_uri` of a request, `TPP-SCA-Approach-Preference` an
 //! argument. Every call sends a fresh `X-Request-ID` (UUID v4), kept for the repeats of
-//! that call; pin your own with [`Client::with_request_id`]. What the bank answers in
+//! that call; pin your own with `Client::with_request_id`. What the bank answers in
 //! headers is in the returned types: `ASPSP-SCA-Approach` as `sca_approach`,
 //! `Location` as `location`.
 //!
@@ -123,18 +123,24 @@
 //!
 //! # Features
 //!
+//! - `std` and `tokio` (default) provide the async client.
+//! - `blocking` provides synchronous clients and a statement iterator.
+//! - Without default features, [`calls`] and models use `no_std` with `alloc`.
+//!   Your connector must present the QWAC on devices. The SDK device connector
+//!   does not provide mutual TLS.
+//!
 //! - `rustls` (default): TLS through rustls. Whenever it is compiled in, a client with
 //!   a certificate uses it, also next to `native-tls` (other clients of the build keep
 //!   native-tls). The key may be PKCS#8, SEC1 (EC) or PKCS#1 (RSA).
 //! - `native-tls` alone: the platform's TLS. The key must be PKCS#8, and on macOS RSA
 //!   (the test desk issues ECDSA certificates). On Windows schannel cannot present a
-//!   client certificate given as PEM, so [`ClientBuilder::build`] refuses it and asks
+//!   client certificate given as PEM, so `ClientBuilder::build` refuses it and asks
 //!   for the `rustls` feature.
 //! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the
 //!   reqwest 0.13 client the SDK builds. Without it no reqwest type is part of this
 //!   crate's API.
 //!
-//! A client certificate needs one of them: without, [`ClientBuilder::build`] says so.
+//! A client certificate needs one of them: without, `ClientBuilder::build` says so.
 
 // docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -186,9 +192,9 @@ use calls as LinkClient;
 use client::Client as LinkClient;
 
 pub use account::TransactionId;
+pub use certificate::{CERTIFICATE_DESK_URL, CertificateRequest, Csr};
 #[cfg(feature = "tokio")]
 pub use certificate::{CertificateDesk, CertificateDeskBuilder};
-pub use certificate::{CERTIFICATE_DESK_URL, CertificateRequest, Csr};
 #[cfg(feature = "tokio")]
 pub use client::{Client, ClientBuilder};
 pub use common::{
@@ -197,16 +203,16 @@ pub use common::{
     client_messages,
 };
 
+#[cfg(feature = "blocking")]
+pub use monobank_core::BlockingRateLimiter;
+#[cfg(feature = "std")]
+pub use monobank_core::IntervalLimiter;
 pub use monobank_core::{
     ApiError, DecodeError, Error, InvalidRequest, ResponseTooLarge, Result, RetryPolicy, Secret,
     TransportError,
 };
-#[cfg(feature = "std")]
-pub use monobank_core::IntervalLimiter;
 #[cfg(feature = "tokio")]
 pub use monobank_core::{BoxFuture, RateLimitContext, RateLimiter};
-#[cfg(feature = "blocking")]
-pub use monobank_core::BlockingRateLimiter;
 pub use monobank_types::{Currency, Mcc, Money};
 
 /// Dates and times in the API: from `jiff`, re-exported so the version always matches.

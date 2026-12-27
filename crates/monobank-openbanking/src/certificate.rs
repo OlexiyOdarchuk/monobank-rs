@@ -13,7 +13,7 @@
 //! 2. [`CertificateDesk::request_certificate`](LinkDesk::request_certificate) with your organisation's details.
 //! 3. Poll [`CertificateDesk::certificate_status`](LinkDesk::certificate_status) with the same CSR until it is
 //!    approved; [`CertificateStatus::certificate_pem`] is the certificate for
-//!    [`ClientBuilder::identity`](crate::ClientBuilder::identity).
+//!    `ClientBuilder::identity`.
 
 use core::fmt;
 
@@ -228,7 +228,7 @@ impl fmt::Debug for CertificateStatus {
 
 impl CertificateStatus {
     /// The issued certificate as PEM text, ready for
-    /// [`ClientBuilder::identity`](crate::ClientBuilder::identity).
+    /// `ClientBuilder::identity`.
     ///
     /// The spec says the certificate is PEM, but its example (`LS0tLS1CRUd...`) is PEM
     /// encoded in base64, like `csrPem`. Both are read: PEM as it is, base64 decoded
@@ -315,15 +315,15 @@ impl CertificateDesk {
 
 // Where the docs link a desk method: the async desk when it is built, else the
 // blocking one, else the pure call.
-#[cfg(all(not(feature = "tokio"), feature = "blocking"))]
-#[allow(unused_imports, reason = "only doc links use it")]
-use blocking::CertificateDesk as LinkDesk;
 #[cfg(not(any(feature = "tokio", feature = "blocking")))]
 #[allow(unused_imports, reason = "only doc links use it")]
 use crate::calls as LinkDesk;
 #[cfg(feature = "tokio")]
 #[allow(unused_imports, reason = "only doc links use it")]
 use CertificateDesk as LinkDesk;
+#[cfg(all(not(feature = "tokio"), feature = "blocking"))]
+#[allow(unused_imports, reason = "only doc links use it")]
+use blocking::CertificateDesk as LinkDesk;
 
 monobank_core::endpoints! {
     /// The pure forms of the desk's calls, gathered in [`calls`](crate::calls).

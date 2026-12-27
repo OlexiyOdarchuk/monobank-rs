@@ -7,9 +7,9 @@
 //! `IntervalLimiter::per_key(..)` paces each consent's `frequencyPerDay` on its own.
 //!
 //! When the customer is in front of your app, say so with
-//! [`Client::with_psu_ip_address`]; for a refresh in the background, do not. The pure
+//! `Client::with_psu_ip_address`; for a refresh in the background, do not. The pure
 //! forms ([`calls::accounts`](crate::calls::accounts) and the others) take the
-//! customer's address as an argument instead, and [`calls::TransactionsPager`] walks a
+//! customer's address as an argument instead, and [`calls::TransactionsPager`](crate::calls::TransactionsPager) walks a
 //! statement page by page without I/O.
 
 use alloc::collections::BTreeSet;
@@ -25,11 +25,11 @@ use serde::{Deserialize, Serialize};
 
 #[allow(unused_imports, reason = "only doc links use it")]
 use crate::LinkClient as Client;
-use crate::prelude::*;
 use crate::common::{
     AccountId, Amount, ConsentId, CurrencyCode, Href, Iban, Initial, PSU_IP_ADDRESS, PageId,
     Redacted, lenient_date, lenient_timestamp, psu_ip_header, redact_opt, require,
 };
+use crate::prelude::*;
 
 const ACCOUNTS: &str = "/v2/accounts";
 const BALANCES: &str = "/v2/accounts/{accountId}/balances";
@@ -450,7 +450,9 @@ pub(crate) fn query_value(href: &str, name: &str) -> Option<String> {
 /// digits stays), then UTF-8 with U+FFFD for bytes that are not.
 fn form_decode(text: &str) -> String {
     fn hex(byte: u8) -> Option<u8> {
-        char::from(byte).to_digit(16).and_then(|d| u8::try_from(d).ok())
+        char::from(byte)
+            .to_digit(16)
+            .and_then(|d| u8::try_from(d).ok())
     }
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -479,7 +481,7 @@ fn form_decode(text: &str) -> String {
 
 /// The pure forms of the account calls, gathered in [`calls`](crate::calls). Written by
 /// hand: they take the customer's address, which the clients pin on a view
-/// ([`Client::with_psu_ip_address`]).
+/// (`Client::with_psu_ip_address`).
 pub(crate) mod account_calls {
     use super::*;
 
@@ -547,7 +549,11 @@ pub(crate) mod account_calls {
         psu_ip_address: Option<IpAddr>,
     ) -> Result<Call<Balances>> {
         let request = ApiRequest::get(BALANCES).param("accountId", account.as_str());
-        Ok(Call::json(account_request(request, consent, psu_ip_address)?))
+        Ok(Call::json(account_request(
+            request,
+            consent,
+            psu_ip_address,
+        )?))
     }
 
     /// One page of an account's statement.
@@ -571,8 +577,13 @@ pub(crate) mod account_calls {
         query: &TransactionsQuery,
         psu_ip_address: Option<IpAddr>,
     ) -> Result<Call<TransactionsPage>> {
-        let request = query.apply(ApiRequest::get(TRANSACTIONS).param("accountId", account.as_str()));
-        Ok(Call::json(account_request(request, consent, psu_ip_address)?))
+        let request =
+            query.apply(ApiRequest::get(TRANSACTIONS).param("accountId", account.as_str()));
+        Ok(Call::json(account_request(
+            request,
+            consent,
+            psu_ip_address,
+        )?))
     }
 
     fn account_list(
@@ -686,12 +697,8 @@ impl TransactionsPager {
             return Some(Err(looped()));
         }
         let query = self.query.take()?;
-        let call = account_calls::transactions(
-            &self.consent,
-            &self.account,
-            &query,
-            self.psu_ip_address,
-        );
+        let call =
+            account_calls::transactions(&self.consent, &self.account, &query, self.psu_ip_address);
         if call.is_ok() {
             self.pending = Some(query);
         }
@@ -761,7 +768,9 @@ mod tests {
     /// A page with one booked row (`row` as its `transactionId`) and the next cursor.
     fn page_with(row: &str, next: Option<&str>) -> TransactionsPage {
         let links = next.map_or(String::new(), |next| {
-            format!(r#","_links":{{"next":{{"href":"/v2/accounts/a/transactions?pageId={next}"}}}}"#)
+            format!(
+                r#","_links":{{"next":{{"href":"/v2/accounts/a/transactions?pageId={next}"}}}}"#
+            )
         });
         page(&format!(
             r#"{{"account":{{}},"transactions":{{"booked":[{{"transactionId":"{row}","transactionAmount":{{"amount":"1.00","currency":"UAH"}}}}]{links}}}}}"#
@@ -811,7 +820,8 @@ mod tests {
     fn the_pager_calls_carry_the_consent_and_the_customer() {
         let ip = IpAddr::from([203, 0, 113, 7]);
         let query = TransactionsQuery::new(BookingStatus::Booked);
-        let mut pager = TransactionsPager::new(ConsentId::new("c1"), AccountId::new("a"), query, Some(ip));
+        let mut pager =
+            TransactionsPager::new(ConsentId::new("c1"), AccountId::new("a"), query, Some(ip));
         let call = pager.next_call().unwrap().unwrap();
         let headers = call.request().headers();
         assert_eq!(headers.get_str("consent-id"), Some("c1"));
@@ -846,8 +856,12 @@ mod tests {
     #[test]
     fn a_call_that_cannot_be_made_is_the_one_error() {
         let query = TransactionsQuery::new(BookingStatus::Booked);
-        let mut pager = TransactionsPager::new(ConsentId::new(""), AccountId::new("a"), query, None);
-        assert!(matches!(pager.next_call(), Some(Err(Error::InvalidRequest(_)))));
+        let mut pager =
+            TransactionsPager::new(ConsentId::new(""), AccountId::new("a"), query, None);
+        assert!(matches!(
+            pager.next_call(),
+            Some(Err(Error::InvalidRequest(_)))
+        ));
         assert!(pager.next_call().is_none());
         let ipv6 = TransactionsQuery::new(BookingStatus::Booked);
         let mut pager = TransactionsPager::new(
@@ -856,7 +870,10 @@ mod tests {
             ipv6,
             Some(IpAddr::from([0u16, 0, 0, 0, 0, 0, 0, 1])),
         );
-        assert!(matches!(pager.next_call(), Some(Err(Error::InvalidRequest(_)))));
+        assert!(matches!(
+            pager.next_call(),
+            Some(Err(Error::InvalidRequest(_)))
+        ));
         assert!(pager.next_call().is_none());
     }
 
@@ -933,9 +950,15 @@ mod tests {
             "pageId=\u{0456}%D1%97",
             "pageId=%EF%BB%BFx",
         ] {
-            for prefix in ["https://ob.example/ext/v2/accounts/a/transactions?", "/ext/x?", "x?"] {
+            for prefix in [
+                "https://ob.example/ext/v2/accounts/a/transactions?",
+                "/ext/x?",
+                "x?",
+            ] {
                 let href = format!("{prefix}{query}#frag");
-                let parsed = url::Url::parse(&href).or_else(|_| base.join(&href)).unwrap();
+                let parsed = url::Url::parse(&href)
+                    .or_else(|_| base.join(&href))
+                    .unwrap();
                 let want = parsed
                     .query_pairs()
                     .find(|(name, _)| name == "pageId")

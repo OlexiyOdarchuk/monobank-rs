@@ -414,3 +414,41 @@ fn native_tls_alone_on_windows_is_refused_when_built() {
     assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
     assert!(err.to_string().contains("rustls feature"), "{err}");
 }
+
+#[tokio::test]
+#[cfg_attr(
+    all(feature = "native-tls", not(feature = "rustls"), windows),
+    ignore = "schannel needs a different identity format"
+)]
+async fn blocking_presents_the_leaf_over_tls() {
+    let ca = Ca::new("Test CA");
+    let leaf = ca.issue(params("Test TPP"), ExtendedKeyUsagePurpose::ClientAuth);
+    let (port, seen) = server(&ca, &ca).await;
+    let client = monobank_openbanking::blocking::Client::builder(Environment::Stage)
+        .base_url(base_url(port))
+        .identity(format!("{}{}", leaf.pem, ca.pem()), leaf.key_pem)
+        .root_certificate(ca.pem())
+        .retry(RetryPolicy::none())
+        .build()
+        .unwrap();
+    let result = tokio::task::spawn_blocking(move || client.consent_status(&ConsentId::new("c")))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result, ConsentStatus::Valid);
+    assert_eq!(*seen.lock().unwrap(), [leaf.der]);
+}
+
+#[cfg(feature = "rustls")]
+#[test]
+fn blocking_refuses_a_mismatched_key_before_ureq() {
+    let ca = Ca::new("Test CA");
+    let leaf = ca.issue(params("Test TPP"), ExtendedKeyUsagePurpose::ClientAuth);
+    let other = KeyPair::generate_for(algorithm()).unwrap();
+    let err = monobank_openbanking::blocking::Client::builder(Environment::Stage)
+        .identity(leaf.pem, other.serialize_pem())
+        .build()
+        .unwrap_err();
+    assert!(matches!(err, Error::InvalidRequest(_)));
+    assert!(!format!("{err:?}").contains("PRIVATE KEY"));
+}

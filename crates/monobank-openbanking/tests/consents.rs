@@ -661,3 +661,20 @@ async fn a_base_url_keeps_its_ext_prefix() {
         .unwrap();
     assert_eq!(only_request(&server).await.url.path(), route);
 }
+
+#[cfg(feature = "rustls")]
+#[tokio::test]
+async fn blocking_matches_the_pure_calls() {
+    support::compare_calls(|client| {
+        let id = ConsentId::new(CONSENT);
+        support::compare!(
+            client,
+            create_consent(&request()),
+            consent(&id),
+            consent_status(&id),
+            start_consent_authorisation(&id),
+            revoke_consent(&id)
+        )
+    })
+    .await;
+}

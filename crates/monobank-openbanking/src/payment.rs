@@ -25,7 +25,10 @@ use monobank_types::Money;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
-#[allow(unused_imports, reason = "doc links, and the async impl when it is built")]
+#[allow(
+    unused_imports,
+    reason = "doc links, and the async impl when it is built"
+)]
 use crate::LinkClient as Client;
 #[cfg(feature = "blocking")]
 use crate::blocking;
@@ -33,10 +36,10 @@ use crate::common::{
     Amount, AuthorisationId, Href, Initial, PaymentId, Psu, Redacted, ScaApproach, ScaStatus,
     UrlOrigin, header_text, max_chars, redact_opt, require,
 };
-use crate::prelude::*;
 use crate::consent::{
     ASPSP_SCA_APPROACH, AccountReference, Authorisation, authorisation, with_redirect,
 };
+use crate::prelude::*;
 
 const PAYMENTS: &str = "/v2/payments/{paymentProduct}";
 const PAYMENT: &str = "/v2/payments/{paymentProduct}/{paymentId}";

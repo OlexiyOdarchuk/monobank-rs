@@ -24,7 +24,10 @@ use monobank_core::{Answer, ApiRequest, Call, InvalidRequest, Result, StatusCode
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
-#[allow(unused_imports, reason = "doc links, and the async impl when it is built")]
+#[allow(
+    unused_imports,
+    reason = "doc links, and the async impl when it is built"
+)]
 use crate::LinkClient as Client;
 #[cfg(feature = "blocking")]
 use crate::blocking;
@@ -619,7 +622,11 @@ fn split_port(host_port: &str) -> (&str, Option<&str>) {
         host_port.find(':').unwrap_or(host_port.len())
     };
     let (host, port) = host_port.split_at(host_end);
-    (host, port.strip_prefix(':').or((!port.is_empty()).then_some(port)))
+    (
+        host,
+        port.strip_prefix(':')
+            .or_else(|| (!port.is_empty()).then_some(port)),
+    )
 }
 
 /// Decimal digits, at most 65535.
@@ -663,9 +670,8 @@ fn opaque_host(host: &str) -> bool {
     if let Some(literal) = host.strip_prefix('[') {
         return ip6_literal(literal);
     }
-    host.bytes().all(|b| {
-        b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=%".contains(&b)
-    })
+    host.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=%".contains(&b))
 }
 
 /// `addr]`, the rest of an IPv6 literal after `[`.
@@ -972,12 +978,15 @@ monobank_core::endpoints! {
 
 /// The call of a new authorisation: its body, and the data of its headers.
 pub(crate) fn authorisation(request: ApiRequest) -> Call<Authorisation> {
-    Call::json_with(request, |mut started: Authorisation, answer: &Answer<'_>| {
-        let headers = answer.headers();
-        started.sca_approach = header_text(headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
-        started.location = header_text(headers, "location").map(|href| Href { href });
-        Ok(started)
-    })
+    Call::json_with(
+        request,
+        |mut started: Authorisation, answer: &Answer<'_>| {
+            let headers = answer.headers();
+            started.sca_approach = header_text(headers, ASPSP_SCA_APPROACH).map(ScaApproach::from);
+            started.location = header_text(headers, "location").map(|href| Href { href });
+            Ok(started)
+        },
+    )
 }
 
 #[cfg(test)]
@@ -985,8 +994,8 @@ mod tests {
     use super::{absolute_uri, absolute_uri_text, redirect_uri_problem};
 
     /// Both checks of an absolute URI: the parser's (with `std`) and the text's.
-    const CHECKS: [(&str, fn(&str) -> bool); 2] =
-        [("parser", absolute_uri), ("text", absolute_uri_text)];
+    type Check = (&'static str, fn(&str) -> bool);
+    const CHECKS: [Check; 2] = [("parser", absolute_uri), ("text", absolute_uri_text)];
 
     #[test]
     fn redirect_uris_are_checked_as_sent() {
@@ -1076,7 +1085,14 @@ mod tests {
     /// Hosts, ports and the rest that URIs of the agreement test below are made of: ones
     /// the parser takes and ones it refuses.
     const SCHEMES: [&str; 8] = [
-        "https://", "http://", "wss://", "ftp://", "file://", "myapp://", "HTTPS://", "a+b.c-d://",
+        "https://",
+        "http://",
+        "wss://",
+        "ftp://",
+        "file://",
+        "myapp://",
+        "HTTPS://",
+        "a+b.c-d://",
     ];
     const HOSTS: [&str; 30] = [
         "example.com",
@@ -1136,11 +1152,21 @@ mod tests {
                 }
             }
         }
-        for uri in ["myapp:done", "mailto:a@b.example", "javascript:alert(1)", "a:", "1a:x", "a b:x"] {
+        for uri in [
+            "myapp:done",
+            "mailto:a@b.example",
+            "javascript:alert(1)",
+            "a:",
+            "1a:x",
+            "a b:x",
+        ] {
             if redirect_uri_problem(uri, absolute_uri_text).is_none() {
                 assert_eq!(redirect_uri_problem(uri, absolute_uri), None, "{uri}");
             }
         }
-        assert!(text_ok > 500 && parser_refused > 500, "{text_ok} {parser_refused}");
+        assert!(
+            text_ok > 500 && parser_refused > 500,
+            "{text_ok} {parser_refused}"
+        );
     }
 }

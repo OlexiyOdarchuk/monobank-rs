@@ -1,0 +1,1 @@
+- Open Banking: add pure calls, a statement pager and blocking clients with mutual TLS. Models and calls build without the standard library.

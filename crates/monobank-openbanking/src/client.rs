@@ -345,8 +345,11 @@ impl Client {
     #[doc(alias = "/v2/accounts")]
     #[doc(alias = "withBalance")]
     pub async fn accounts_with_balances(&self, consent: &ConsentId) -> Result<Vec<AccountDetails>> {
-        self.send(calls::accounts_with_balances(consent, self.psu_ip_address())?)
-            .await
+        self.send(calls::accounts_with_balances(
+            consent,
+            self.psu_ip_address(),
+        )?)
+        .await
     }
 
     /// The balances of one account.
@@ -401,8 +404,13 @@ impl Client {
         account: &AccountId,
         query: &TransactionsQuery,
     ) -> Result<TransactionsPage> {
-        self.send(calls::transactions(consent, account, query, self.psu_ip_address())?)
-            .await
+        self.send(calls::transactions(
+            consent,
+            account,
+            query,
+            self.psu_ip_address(),
+        )?)
+        .await
     }
 
     /// Every row of an account's statement, page after page from `query`'s page (or
