@@ -485,7 +485,7 @@ endpoints! {
     ///   with code `TMR` when called too often (observed; the limit is not published);
     ///   an HTML 403 when the bank's
     ///   edge blocked the IP address.
-    /// - [`Error::InvalidRequest`]: `id` is empty, `.` or `..`; nothing was sent.
+    /// - [`Error::InvalidRequest`]: `id` is blank, `.` or `..`; nothing was sent.
     /// - [`Error::Transport`]: no answer.
     /// - [`Error::Decode`]: the answer has another shape.
     /// - [`Error::ResponseTooLarge`]: the answer is past the size limit the SDK reads (a
