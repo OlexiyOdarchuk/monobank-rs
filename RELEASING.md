@@ -50,6 +50,7 @@ registry and resume with the missing crates only.
 
 Before enabling the workflow, create the GitHub environment `release`. Require
 manual review, restrict deployments to protected release tags matching `v*` and
+`monobank-laravel-v*`, and
 restrict who can create or change those tags. In each crate's settings on
 crates.io configure a [trusted publisher](https://crates.io/docs/trusted-publishing)
 for GitHub repository `OlexiyOdarchuk/monobank-rs`, workflow filename
@@ -61,11 +62,18 @@ approving the deployment. The workflow checks the tag, repeats the dry run and
 uses [GitHub OIDC](https://github.com/rust-lang/crates-io-auth-action) to get a
 temporary crates.io token for the publish step. No stored registry secret is needed.
 
-By default the workflow publishes the whole workspace. If publication stops, check
-which versions reached the registry and dispatch again with only the missing crates,
-for example
-`gh workflow run release.yml --ref v1.0.1 -f packages="monobank monobank-laravel"`. The same input publishes `monobank-laravel` alone. Cargo
-puts the named crates in dependency order.
+An SDK tag such as `v1.0.1` must match the workspace version and publishes all
+SDK crates except `monobank-laravel`. After a partial failure check the registry
+and resume with the missing SDK crates only, for example
+`gh workflow run release.yml --ref v1.0.1 -f packages="monobank-testkit monobank"`.
+Cargo puts the named crates in dependency order.
+
+For a Laravel release, update the version in `crates/monobank-laravel/Cargo.toml`
+and refresh the lock file. Tag the reviewed commit with that exact version, for
+example `monobank-laravel-v0.5.1`, and run
+`gh workflow run release.yml --ref monobank-laravel-v0.5.1`. Only
+`monobank-laravel` can be published from this tag. When releasing both, push
+both tags and finish the SDK release first so the required facade is available.
 
 After each release check crates.io and docs.rs for every crate, install the facade
 in a fresh project with `cargo add monobank` and run the README example. Check
