@@ -43,8 +43,10 @@ charges; `subscription_payments` gives its charges from a date on, a page at a t
 
 <Example example="monobank/acquiring_subscription#status" />
 
-The SDK's `classify_charge` reads a charge's status with the card's status. The example
-applies it to the latest charge:
+Pass the number of successful charges (`summary.total_paid`) to `classify_charge`.
+The example uses zero if the summary is missing. Until the first successful
+charge, a pending, failed or unknown charge gives no access or grace period.
+A successful charge counts even before the summary catches up.
 
 <Example example="monobank/acquiring_subscription#access" />
 

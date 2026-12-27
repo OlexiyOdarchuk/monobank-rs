@@ -33,7 +33,7 @@ const TOKEN_VAR: &str = "MONO_ACQUIRING_TEST_TOKEN";
 /// Whether the buyer keeps what the subscription pays for.
 #[derive(Debug, PartialEq, Eq)]
 enum Access {
-    /// The latest charge went through.
+    /// A charge succeeded and the buyer keeps access.
     Grant,
     /// The latest charge failed, but the card is still saved: the bank charges again
     /// at the next interval, so give the buyer time to top up the card.
@@ -63,9 +63,12 @@ fn access(subscription: &Subscription, payments: &[SubscriptionPayment]) -> Acce
         .wallet_data
         .as_ref()
         .map(|wallet| &wallet.status);
-    let health = classify_charge(&latest.status, card);
-    if !health.retain_access() {
+    let total_paid = subscription.summary.map_or(0, |summary| summary.total_paid);
+    let health = classify_charge(&latest.status, card, total_paid);
+    if health.terminal() {
         Access::Stop
+    } else if !health.retain_access() {
+        Access::NotStarted
     } else if health.grace_eligible() {
         Access::Grace
     } else {
@@ -181,7 +184,7 @@ mod tests {
         });
         serde_json::from_value(serde_json::json!({
             "subscriptionId": "s2_AbrCdXyZ13", "status": status, "amount": 9900, "ccy": 980,
-            "interval": "1m", "walletData": wallet,
+            "interval": "1m", "walletData": wallet, "summary": {"totalPaid":1},
         }))
         .unwrap()
     }
@@ -191,6 +194,16 @@ mod tests {
             "amount": 9900, "ccy": 980, "status": status, "chargedAt": at,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn absent_history_does_not_start_access() {
+        let mut fresh = subscription("active", Some("created"));
+        fresh.summary = None;
+        for status in ["new", "failed", "future"] {
+            assert_eq!(access(&fresh, &[charge(status, "")]), Access::NotStarted);
+        }
+        assert_eq!(access(&fresh, &[charge("success", "")]), Access::Grant);
     }
 
     #[test]
@@ -252,9 +265,9 @@ mod tests {
 
     #[test]
     fn the_sdks_reading_of_a_failed_charge_is_a_grace_period() {
-        assert!(classify_charge(&charge("failed", "").status, None).grace_eligible());
+        assert!(classify_charge(&charge("failed", "").status, None, 1).grace_eligible());
         assert_eq!(
-            classify_charge(&charge("success", "").status, None),
+            classify_charge(&charge("success", "").status, None, 1),
             SubscriptionHealth::Active
         );
     }

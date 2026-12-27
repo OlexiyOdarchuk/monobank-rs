@@ -225,7 +225,8 @@ match charge_result(&result) {
 ```
 
 A subscription charges on its interval by itself. `classify_charge` reads a charge with
-its card's state; one failed charge is not the end.
+its card's state and `summary.total_paid` (zero if absent). Only a successful charge
+starts access. A failed renewal can qualify for a grace period.
 
 <!-- example: monobank/acquiring_subscription#create -->
 ```rust

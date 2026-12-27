@@ -816,17 +816,18 @@ impl Client {
     }
 }
 
-/// What a subscription's state means for the buyer's access: a coarse reading of a
-/// charge's status and the card's, for deciding whether to keep serving.
+/// Access after a subscription charge, as decided by [`classify_charge`].
 ///
-/// From [`classify_charge`]. A single failed charge is not the end: the buyer may top
-/// up the card, and the bank charges again at the next interval (it does not say
-/// whether it retries a failed charge sooner). A card that could not be saved is: no
-/// endpoint binds another card to a subscription, so a new subscription is needed.
+/// Only a successful charge starts access. After a failed renewal the buyer
+/// may top up the card before the next interval. The bank does not say whether
+/// it retries sooner. If the card could not be saved, the buyer needs a new
+/// subscription because no endpoint binds another card to an existing one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SubscriptionHealth {
-    /// The charge was paid or is still being made, and the card is fine.
+    /// No charge has succeeded yet. Wait without granting access or grace.
+    AwaitingFirstPayment,
+    /// This charge succeeded or a renewal is pending on a usable card.
     Active,
     /// The charge failed, the card is fine: give a grace period rather than cutting
     /// access at once. [`retain_access`](SubscriptionHealth::retain_access) stays
@@ -854,12 +855,11 @@ impl SubscriptionHealth {
         self == Self::WalletFailed
     }
 
-    /// The suggested decision: keep access unless the state is
-    /// [`terminal`](Self::terminal). An unknown state keeps it, so a paying buyer is
-    /// not cut off by a value the bank added.
+    /// Keep access for a paying buyer unless the card has failed.
+    /// A new status alone does not cut off a paying buyer.
     #[must_use]
     pub fn retain_access(self) -> bool {
-        !self.terminal()
+        !matches!(self, Self::AwaitingFirstPayment | Self::WalletFailed)
     }
 }
 
@@ -868,13 +868,17 @@ impl SubscriptionHealth {
 /// (`walletData.status` of [`Client::subscription_status`], if you have it) as a
 /// [`SubscriptionHealth`].
 ///
-/// | Card | Charge | Health |
-/// |---|---|---|
-/// | any | `success` | [`Active`](SubscriptionHealth::Active): the money came |
-/// | `failed` | any other | [`WalletFailed`](SubscriptionHealth::WalletFailed) |
-/// | other or not known | `failed` | [`ChargeFailed`](SubscriptionHealth::ChargeFailed) |
-/// | other or not known | `success`, `new` | [`Active`](SubscriptionHealth::Active) |
-/// | other or not known | unknown | [`Unknown`](SubscriptionHealth::Unknown) |
+/// Pass `summary.totalPaid` from [`Client::subscription_status`] as `total_paid`.
+/// It counts successful charges. Use zero when the summary is missing.
+///
+/// | Card | Charge | Successful charges | Health |
+/// |---|---|---|---|
+/// | any | `success` | any | [`Active`](SubscriptionHealth::Active) |
+/// | `failed` | any other | any | [`WalletFailed`](SubscriptionHealth::WalletFailed) |
+/// | other or absent | any other | zero | [`AwaitingFirstPayment`](SubscriptionHealth::AwaitingFirstPayment) |
+/// | other or absent | `failed` | one or more | [`ChargeFailed`](SubscriptionHealth::ChargeFailed) |
+/// | other or absent | `new` | one or more | [`Active`](SubscriptionHealth::Active) |
+/// | other or absent | unknown | one or more | [`Unknown`](SubscriptionHealth::Unknown) |
 ///
 /// A pure function, for the moment the bank calls the subscription's `chargeUrl`.
 ///
@@ -882,7 +886,7 @@ impl SubscriptionHealth {
 /// use monobank_acquiring::invoice::WalletStatus;
 /// use monobank_acquiring::subscription::{SubscriptionPaymentStatus, classify_charge};
 ///
-/// let health = classify_charge(&SubscriptionPaymentStatus::Failed, Some(&WalletStatus::Created));
+/// let health = classify_charge(&SubscriptionPaymentStatus::Failed, Some(&WalletStatus::Created), 1);
 /// assert!(health.grace_eligible());
 /// assert!(health.retain_access());
 /// ```
@@ -890,6 +894,7 @@ impl SubscriptionHealth {
 pub fn classify_charge(
     payment: &SubscriptionPaymentStatus,
     wallet: Option<&WalletStatus>,
+    total_paid: u64,
 ) -> SubscriptionHealth {
     // A charge that went through is paid, whatever is said about the card.
     if *payment == SubscriptionPaymentStatus::Success {
@@ -897,6 +902,9 @@ pub fn classify_charge(
     }
     if wallet == Some(&WalletStatus::Failed) {
         return SubscriptionHealth::WalletFailed;
+    }
+    if total_paid == 0 {
+        return SubscriptionHealth::AwaitingFirstPayment;
     }
     match payment {
         SubscriptionPaymentStatus::Failed => SubscriptionHealth::ChargeFailed,
@@ -915,6 +923,44 @@ mod tests {
     fn dates_are_whole_seconds_in_utc() {
         let at: Timestamp = "2024-06-26T18:12:44.987+03:00".parse().unwrap();
         assert_eq!(rfc3339(at).unwrap(), "2024-06-26T15:12:44Z");
+    }
+
+    #[test]
+    fn first_and_later_charges() {
+        use SubscriptionHealth as H;
+        use SubscriptionPaymentStatus as P;
+        use WalletStatus as W;
+        for (charge, first, later, lost) in [
+            (P::Success, H::Active, H::Active, H::Active),
+            (P::New, H::AwaitingFirstPayment, H::Active, H::WalletFailed),
+            (
+                P::Failed,
+                H::AwaitingFirstPayment,
+                H::ChargeFailed,
+                H::WalletFailed,
+            ),
+            (
+                P::Unknown("future".into()),
+                H::AwaitingFirstPayment,
+                H::Unknown,
+                H::WalletFailed,
+            ),
+        ] {
+            for (count, expected) in [(0, first), (1, later)] {
+                for card in [
+                    None,
+                    Some(W::New),
+                    Some(W::Created),
+                    Some(W::Unknown("future".into())),
+                ] {
+                    assert_eq!(classify_charge(&charge, card.as_ref(), count), expected);
+                }
+                assert_eq!(classify_charge(&charge, Some(&W::Failed), count), lost);
+            }
+        }
+        assert!(!H::AwaitingFirstPayment.retain_access());
+        assert!(!H::AwaitingFirstPayment.grace_eligible());
+        assert!(!H::AwaitingFirstPayment.terminal());
     }
 
     #[test]
@@ -937,7 +983,7 @@ mod tests {
         ];
         for (payment, wallet, health) in cases {
             assert_eq!(
-                classify_charge(&payment, wallet),
+                classify_charge(&payment, wallet, 1),
                 health,
                 "{payment} {wallet:?}"
             );
