@@ -158,13 +158,13 @@ async fn serve() -> std::io::Result<()> {
         .client_request_timeout(Duration::from_secs(5))
         // Requests in flight get this long once the server stops.
         .shutdown_timeout(30)
-        // Ctrl+C is handled below, so that the relay stops first.
+        // Signals are handled below, so that the relay stops first.
         .disable_signals()
         .bind(("127.0.0.1", 8080))?
         .run();
     let handle = server.handle();
     actix_web::rt::spawn(async move {
-        let _ = actix_web::rt::signal::ctrl_c().await;
+        shutdown_signal().await;
         // A waiting pull is answered 503 at once, the bank's POSTs get 503 (it delivers
         // again later) and deliveries already queued for the targets get 10 s.
         receiver.relay().shutdown(Duration::from_secs(10)).await;
@@ -173,4 +173,22 @@ async fn serve() -> std::io::Result<()> {
     server.await?;
     // endregion
     Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {},
+                    _ = terminate.recv() => {},
+                }
+                return;
+            }
+            Err(error) => eprintln!("could not listen for SIGTERM: {error}"),
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }

@@ -154,14 +154,32 @@ async fn main() -> std::io::Result<()> {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    // On Ctrl+C: first the relay, so a waiting pull is answered 503 at once, the bank's
+    // On SIGINT or SIGTERM, first the relay, so a waiting pull is answered 503 at once, the bank's
     // POSTs get 503 (it delivers again later) and deliveries already queued for the
     // targets get 10 s; then the server lets requests in flight finish.
     .with_graceful_shutdown(async move {
-        let _ = tokio::signal::ctrl_c().await;
+        shutdown_signal().await;
         receiver.relay().shutdown(Duration::from_secs(10)).await;
     })
     .await?;
     // endregion
     Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {},
+                    _ = terminate.recv() => {},
+                }
+                return;
+            }
+            Err(error) => eprintln!("could not listen for SIGTERM: {error}"),
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }

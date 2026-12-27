@@ -1,0 +1,1 @@
+- The axum and actix-web examples drain the relay and in-flight requests on Unix SIGTERM as well as Ctrl+C.
