@@ -54,6 +54,22 @@ struct Kind {
 }
 
 impl TransportError {
+    /// Device I/O errors carry no source because socket errors can contain credentials.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn device(timeout: bool, body: bool) -> Self {
+        Self {
+            kind: Kind {
+                timeout,
+                body,
+                request: !body,
+                retryable: !body,
+                ..Kind::default()
+            },
+            source: None,
+        }
+    }
+
     /// The request, or connecting for it, took longer than the timeout.
     #[must_use]
     pub fn is_timeout(&self) -> bool {

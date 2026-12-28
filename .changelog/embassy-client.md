@@ -1,0 +1,1 @@
+- Add monobank-embassy for device calls, incremental JSON arrays, TLS and relay pulls.
