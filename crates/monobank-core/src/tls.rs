@@ -312,6 +312,7 @@ pub(crate) fn ureq_identity(cert_pem: &[u8], key_pem: &[u8]) -> Result<UreqIdent
 
 /// The certificates of `pem`, or `None` if a block does not decode or there is none.
 #[cfg(all(feature = "blocking", any(feature = "rustls", feature = "native-tls")))]
+#[cfg(any(feature = "rustls", not(windows)))]
 fn ureq_certificates(pem: &[u8]) -> Option<Vec<ureq::tls::Certificate<'static>>> {
     let mut chain = Vec::new();
     for item in ureq::tls::parse_pem(pem) {
