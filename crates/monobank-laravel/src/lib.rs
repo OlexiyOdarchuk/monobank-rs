@@ -1,14 +1,14 @@
-//! monobank for [Laravel for Rust](https://laravel.com/rust/docs) (`laravel-rust` 0.5):
+//! monobank for [Laravel for Rust](https://laravel.com/rust/docs) (`laravel-rust` 0.6):
 //! one service provider gives the app its monobank clients, configured from `.env`.
 //!
 //! An unofficial package, part of monobank-rs. Its version follows `laravel-rust`'s
-//! minor: `monobank-laravel` 0.5.x works with `laravel-rust` 0.5.
+//! minor: `monobank-laravel` 0.6.x works with `laravel-rust` 0.6.
 //!
 //! # Setup
 //!
 //! ```toml
 //! [dependencies]
-//! monobank-laravel = { version = "0.5", features = ["personal", "acquiring"] }
+//! monobank-laravel = { version = "0.6", features = ["personal", "acquiring"] }
 //! ```
 //!
 //! No API is on by default: list the ones the app uses (see [Features](#features)).
