@@ -66,6 +66,7 @@ base64 = { workspace = true }
 k256 = { workspace = true }
 sec1 = { workspace = true }
 sha1 = { workspace = true }
+sha2.workspace = true
 futures-util = { workspace = true, optional = true }
 thiserror = { workspace = true }
 

@@ -583,7 +583,7 @@ pub fn statement(
         let request = ApiRequest::get(STATEMENT_TO_NOW)
             .param("account", account.as_str())
             .param("from", from.to_string())
-            .limiter_key(account.as_str());
+            .limiter_key(statement_key(request_id, account));
         return Ok(Call::json(with_request_id(request, request_id)?));
     };
     statement_window(request_id, account, from, to.as_second())
@@ -598,17 +598,32 @@ pub(crate) fn statement_window(
     to: i64,
 ) -> Result<Call<Vec<StatementItem>>> {
     Ok(Call::json(with_request_id(
-        window_request(account, from, to),
+        window_request(request_id, account, from, to),
         request_id,
     )?))
 }
 
-fn window_request(account: &AccountId, from: i64, to: i64) -> ApiRequest {
+fn statement_key(request_id: &RequestId, account: &AccountId) -> String {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use sha2::{Digest as _, Sha256};
+
+    // Keep both ids out of custom limiter logs. A length prefix separates
+    // arbitrary ids even when either contains a slash.
+    let access = request_id.as_str().as_bytes();
+    let digest = Sha256::new()
+        .chain_update((access.len() as u64).to_be_bytes())
+        .chain_update(access)
+        .chain_update(account.as_str().as_bytes())
+        .finalize();
+    URL_SAFE_NO_PAD.encode(digest)
+}
+
+fn window_request(request_id: &RequestId, account: &AccountId, from: i64, to: i64) -> ApiRequest {
     ApiRequest::get(STATEMENT)
         .param("account", account.as_str())
         .param("from", from.to_string())
         .param("to", to.to_string())
-        .limiter_key(account.as_str())
+        .limiter_key(statement_key(request_id, account))
 }
 
 /// A walk over a client's statement without I/O: which call comes next, and which rows
@@ -688,7 +703,7 @@ impl StatementPager {
     /// an error). The same call until its answer is taken.
     pub fn next_call(&mut self) -> Option<Call<Vec<StatementItem>>> {
         let (from, to) = self.walk.next_call()?;
-        let request = window_request(&self.account, from, to)
+        let request = window_request(&self.request_id, &self.account, from, to)
             .header(X_REQUEST_ID, self.request_id.as_str().to_owned());
         Some(Call::json(request))
     }

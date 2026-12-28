@@ -93,8 +93,8 @@ An unlisted limit is unknown, not absent.
 ## The limiter
 
 `IntervalLimiter::new(interval)` spaces all calls of a client; `IntervalLimiter::per_key(interval)`
-spaces each key separately (statements: the account id; jars: the jar id; calls without a key share
-one interval). It is asked once per call, not per retry. Make one client per token and share it:
+spaces each key separately. Corporate statements use the access and account together. Jars use
+the jar id. Calls without a key share one interval. It is asked once per call, not per retry. Make one client per token and share it:
 clones share the limiter. To share a limit between different clients, wrap the limiter in an `Arc`.
 For several processes implement `RateLimiter` over Redis or a database.
 
