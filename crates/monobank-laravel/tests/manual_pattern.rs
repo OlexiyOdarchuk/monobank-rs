@@ -1,6 +1,6 @@
 //! The same pattern as the handlers in the receivers' docs, for an app that does not use
-//! the provider, compiled and run against `laravel-rust` 0.7.0 (the version these docs were checked
-//! with), so a change in the framework that breaks them fails a test here. Each one:
+//! the provider, compiled and run against the framework pinned in `Cargo.lock`.
+//! Each handler:
 //!
 //! - returns `laravel::Result<StatusCode>`: Laravel has its own `IntoResponse`, which
 //!   does not cover `Result<_, WebhookError>`;

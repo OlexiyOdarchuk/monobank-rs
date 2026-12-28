@@ -1,8 +1,8 @@
-//! monobank for [Laravel for Rust](https://laravel.com/rust/docs) (`laravel-rust` 0.7):
+//! monobank for [Laravel for Rust](https://laravel.com/rust/docs):
 //! one service provider gives the app its monobank clients, configured from `.env`.
 //!
 //! An unofficial package, part of monobank-rs. Its version follows `laravel-rust`'s
-//! minor: `monobank-laravel` 0.7.x works with `laravel-rust` 0.7.
+//! minor.
 //!
 //! # Setup
 //!

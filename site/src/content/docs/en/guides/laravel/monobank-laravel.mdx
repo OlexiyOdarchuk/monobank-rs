@@ -58,8 +58,8 @@ bank sends webhooks, the route:
 | `rustls` (the only default), `native-tls` | The TLS library of the clients, as in `monobank` |
 | `autoreport` | Sends reports of undocumented API behaviour (names and JSON types only), as in `monobank` |
 
-The package's version follows `laravel-rust`'s minor: `monobank-laravel` 0.7.x works with
-`laravel-rust` 0.7. Each 0.x minor of the framework may break the package, so a new minor of
+Use the same minor version of `monobank-laravel` and `laravel-rust`.
+Each 0.x minor of the framework may break the package, so a new minor of
 `laravel-rust` is a new minor here.
 
 ## Wire it up
@@ -257,7 +257,7 @@ Then give the bank the whole address:
 To change the address, set a new secret and point the bank at it. Acquiring invoices made
 before still send to the old address, which then gets 404.
 
-**The secret is in the logs of Laravel for Rust.** `laravel-rust` 0.7 records the request's
+**The secret is in the logs of Laravel for Rust.** `laravel-rust` records the request's
 path in every log line written while the request runs (`request.path`), in the access line
 (`debug` outside `local`) and in the `url.path` of the OpenTelemetry span; a proxy in front of
 the app records it too. Error reports and traces often go to an outside service: protect all of

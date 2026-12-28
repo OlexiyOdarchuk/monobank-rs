@@ -117,8 +117,8 @@ Rules:
 - All crates share one version and are released together (workspace version), except
   `monobank-laravel` (maintainer, 2026-12-17; `plans/laravel.md`). It sits on top of
   the facade, with the facade's API features forwarded, so `Inject<monobank::x::Client>`
-  in an app is the type it registers. Its version follows `laravel-rust`'s minor (0.7.x
-  for `laravel-rust` 0.7), because each 0.x minor of the framework may break the traits
+  in an app is the type it registers. Its version follows `laravel-rust`'s minor,
+  because each 0.x minor of the framework may break the traits
   its types implement; it is published by the same release run, right after the facade.
   It is not a facade feature while `laravel-rust` is 0.x: a `cargo update` that moved
   the feature to the next framework minor would break apps on the previous one. Its
@@ -152,7 +152,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `url` | (core: with `tokio` or `blocking`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
-| `laravel-rust` 0.7 (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
+| `laravel-rust` (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
 | `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). Optional in `monobank-personal`, `monobank-acquiring`, `monobank-business` and `monobank-installment` for `Receiver::into_router` (and personal's `Receiver::relay_api_router`, which turns on axum's `tokio` feature: the client address comes in `ConnectInfo`, which exists only with it; an app that serves with `axum::serve` has it on anyway); a dev-dependency of personal, acquiring and installment (the router tests serve it) and of the facade, whose `jar_payments` and `acquiring_axum` examples serve the webhook with it. |
 | `actix-web` 4 (optional, no default features; 4.24.2 or newer) | Ready webhook resources for actix-web apps (#18; maintainer, 2026-12-24: in 1.0, feature `actix-web`). In `monobank-core` for `impl ResponseError for WebhookError` (orphan rule) and the hidden glue the API crates share (`__actix`: headers from `http` 0.2 to `http` 1 value by value with `append`, so a repeated header reaches the receiver as it came; the body read up to the limit; the answers); optional in `monobank-personal` (`into_actix_resource`, `relay_api_actix_service`), `monobank-acquiring`, `monobank-business` and `monobank-installment` (`into_actix_resource`), passed through by corporate and the facade; a dev-dependency of the facade, whose `webhooks_actix` example serves every receiver and `web_actix` a whole app (a client in the state, the personal receiver, the relay's API). With no default features it adds 18 packages to the lock file (the `actix-*` crates, `http` 0.2, `bytestring`, `derive_more`, `regex-lite`, `language-tags` and a few small ones) and none to a build without the feature. actix-http 3.19, which the MSRV-aware resolver locked for 1.88, has RUSTSEC-2026-0446, -0447, -0448, -0455, -0552, -0553 and -0554 (request smuggling and early body ends among them); actix-web 4.21 is the first to require an actix-http with all their fixes (3.22). The floor is 4.24.2, which requires 3.23.2: 3.23.1 and 3.23.2 add fixes so far published only as GHSA advisories (GHSA-whjw-r68g-gpmf, chunked size lines and trailers; GHSA-89wv-w357-6wpv, a panic on a huge header name; GHSA-h336-38jf-xhjx). Every fixed actix-http needs Rust 1.89, so the workspace's `rust-version` is 1.89 (decided by recommendation while the maintainer was away, 2026-12-24: MSRV the lowest the dependencies allow, rather than a vulnerable actix-http locked for 1.88 or a feature with its own Rust). Its HTTP/2, TLS, compression and macros stay off: the app that runs the server turns on what it uses. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
@@ -199,7 +199,7 @@ its breaking release would be ours too. So the public API names only crates that
 | `axum` 0.8 | `Router`, `IntoResponse`, only with the `axum` feature | Opt-in; the feature is what the user asks for. |
 | `actix-web` 4 | `Resource`, `Route`, `ResponseError`, only with the `actix-web` feature | Opt-in, as `axum`; 4.x since 2022. actix-web 4 is built on `http` 0.2, so `ResponseError::status_code` in the impl for `WebhookError` returns an `http` 0.2 `StatusCode`. rustdoc names that crate `http` like the 1.x one, so `scripts/public-deps.py`, which checks crate names, cannot tell them apart: the `http` 0.2 type is public only through actix-web's trait, with the feature on. |
 | `k256` 0.14 (`k256-0_14`) | `From` both ways between `PublicKey` and `k256::PublicKey`, only with the `k256-0_14` feature | Opt-in, versioned like `reqwest-0_13` (below). |
-| `laravel-rust` 0.7 (`laravel`) | `monobank-laravel` only: `ServiceProvider`, `Inject`, `Router`, `Config` | It is a package for laravel-rust, and its own version line follows laravel-rust's minor, so a laravel-rust break is a new minor of `monobank-laravel`, not of the SDK. It names no reqwest type. |
+| `laravel-rust` (`laravel`) | `monobank-laravel` only: `ServiceProvider`, `Inject`, `Router`, `Config` | It is a package for laravel-rust, and its own version line follows laravel-rust's minor, so a laravel-rust break is a new minor of `monobank-laravel`, not of the SDK. It names no reqwest type. |
 
 reqwest is 0.x, so it is not public: `Error::Transport` holds `TransportError` (opaque,
 `#[non_exhaustive]`, with `is_timeout`, `is_connect`, `is_request`, `is_body`; reqwest's
@@ -805,7 +805,7 @@ Rules that make this so:
   dropped request does not cut them short; each ends with its change or read (without
   a runtime, a key change runs inline).
 
-Written against and checked with `laravel-rust` 0.7.0 (Rust 1.99): each 0.x
+The tests use the `laravel-rust` version in `Cargo.lock`. Each 0.x
 minor may break these notes, so a new minor is a re-check of them and of
 `monobank-laravel`'s tests (`tests/manual_pattern.rs` runs the same pattern as the
 by-hand handlers of the receivers' docs). Laravel's own rules for a webhook handler, by hand:
@@ -885,7 +885,7 @@ and dispatches `BusinessWebhook`.
 `webhooks` turns this route on only in an app that set it up (maintainer, 2026-12-23):
 with neither the secret nor the tokens it answers 404 and the provider logs one `info`
 line; with one of the two the start fails; an app's own receiver turns it on. A route file
-gets only the `Router` in laravel-rust 0.7, so the route is in the table either way, with
+gets only the `Router` in laravel-rust, so the route is in the table either way, with
 its own handler, and the provider decides at boot. "No tokens" is the provider's placeholder
 `BusinessWebhookTokens` still being there (no token credentials either): the app's
 registration comes later and replaces it. `business_routes` asks for both. The token route
@@ -903,7 +903,7 @@ and acquiring routes end in a secret segment (`/webhooks/monobank/personal/<secr
 so the address is one outsiders cannot guess: mounted as a `{secret}` parameter that a
 route middleware compares (time set by the expected length only), answering the same 404
 for every wrong segment, so route listings show no value; `personal_path` and
-`acquiring_path` return the full path as a `Secret`; laravel-rust 0.7 still records the
+`acquiring_path` return the full path as a `Secret`; laravel-rust still records the
 request's path in every log line of the request (5xx error reports included), the
 access line and the OTel span; boot fails, naming the variable, when it is missing for a mounted route or not
 of that form. A handler the app mounts at its own path has the address the app chose.
@@ -924,7 +924,7 @@ delivery, dispatches `PersonalWebhook`, `AcquiringWebhook` or `InstallmentCallba
 inside `laravel::task::spawn`, so a bank that hangs up does not cut the listeners off. A
 listener's error or panic answers 500 and releases the delivery for the redelivery. Boot
 fails for a mounted route (at any path, one or more) whose receiver cannot be built or
-whose event has no listener (the deliveries would be confirmed and lost). laravel-rust 0.7
+whose event has no listener (the deliveries would be confirmed and lost). laravel-rust
 gives a provider no route table, so "mounted" is read from `url::route`: only its "no
 route" error means unmounted. With the `personal` feature the provider also registers
 the command `monobank:webhook [url]`, a command struct added with `app.commands().add`
@@ -1990,7 +1990,7 @@ an error message.
 One exception: the Laravel for Rust guide shows `crates/monobank-laravel/examples/guide.rs`
 (`<Example example="monobank-laravel/guide#app" />`), because its code needs the `laravel`
 crate, which the facade does not depend on. It is compiled the same way and never run (it
-would start a web server). The guide names the tested `laravel-rust` version (0.7.0), as
+would start a web server). The guide names the tested `laravel-rust` version, as
 the by-hand handlers in the receivers' docs do; a new minor of `laravel-rust` is a re-check
 of all of them (`scripts/laravel-watch.py`, below).
 

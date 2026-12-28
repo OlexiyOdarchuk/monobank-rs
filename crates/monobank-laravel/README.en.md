@@ -2,7 +2,7 @@
 
 [🇺🇦 Українська](README.md) · 🇬🇧 English
 
-monobank for [Laravel for Rust](https://laravel.com/rust/docs) (`laravel-rust` 0.7): one
+monobank for [Laravel for Rust](https://laravel.com/rust/docs): one
 service provider gives the app its monobank clients, configured from `.env`. The
 [guide](https://monobank.ishawyha.dev/rust/en/guides/laravel/monobank-laravel/) on the
 documentation site goes through it step by step.
@@ -185,7 +185,7 @@ mono.set_webhook(&laravel::url::to(path.expose_secret()))
   that form, and also when a variable is set but not of that form, mounted or not (as
   for a blank token). The message names the variable, never the value. The secret is held as
   `Secret`, and `route:list` shows `{secret}`, not the value.
-- laravel-rust 0.7 records the request's path, the secret included, in every log line
+- laravel-rust records the request's path, the secret included, in every log line
   written during the request (`request.path`, in text and JSON): also in the error
   report of a 5xx, such as a failed listener's, and in the logs of listeners that run
   within the request. It is also in the access line (`debug` outside `local`) and in
@@ -284,10 +284,9 @@ laravel monobank:webhook https://shop.example.com/hooks/mono  # a URL of your ow
 Features, one per API, none on by default: `personal`, `acquiring`, `business`,
 `installment`, `corporate`, `openbanking`; TLS `rustls` (default) or `native-tls`;
 `autoreport` (below). Needs
-Rust 1.99, as `laravel-rust` 0.7 does.
+Rust 1.99, as `laravel-rust` does.
 
-The package's version follows `laravel-rust`'s minor: `monobank-laravel` 0.7.x works with
-`laravel-rust` 0.7.
+Use the same minor version of `monobank-laravel` and `laravel-rust`.
 
 Part of [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), an unofficial Rust
 SDK for the monobank APIs.
