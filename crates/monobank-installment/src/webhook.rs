@@ -101,7 +101,7 @@
 //!
 //! # Laravel for Rust
 //!
-//! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.6.0)
+//! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.7.0)
 //! runs on axum 0.8, http 1 and tokio 1, as the SDK does. Four things differ from a
 //! plain axum handler:
 //!
@@ -140,7 +140,7 @@
 //! client (exported there as `InstallmentReceiver`) and dispatches an
 //! `InstallmentCallback` event for each new state. By hand, the route file below is `monobank-laravel`'s
 //! [`examples/installment_by_hand.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank-laravel/examples/installment_by_hand.rs),
-//! compiled in CI against `laravel-rust` 0.6.0 (`tests/manual_pattern.rs` runs the same
+//! compiled in CI (`tests/manual_pattern.rs` runs the same
 //! pattern in each of the places above):
 //!
 //! ```ignore

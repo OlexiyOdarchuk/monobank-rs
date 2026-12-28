@@ -13,7 +13,7 @@ import Example from '~/components/Example.astro';
 get the clients from `.env`, receive the bank's webhooks as events, and have the app refuse to
 start when the setup is wrong. The `monobank-laravel` package does all three with one service
 provider. It is unofficial and part of monobank-rs. The facts below were checked with
-`laravel-rust` 0.6.0 (Rust 1.99).
+`laravel-rust` 0.7.0 (Rust 1.99).
 
 This page covers the package as a whole. Working code for each API is on its own page:
 
@@ -41,7 +41,7 @@ running the example.
 
 ```toml
 [dependencies]
-monobank-laravel = { version = "0.6", features = ["personal", "acquiring"] }
+monobank-laravel = { version = "0.7", features = ["personal", "acquiring"] }
 ```
 
 No API is on by default: list the ones the app uses. Each gives the client and, where the
@@ -58,8 +58,8 @@ bank sends webhooks, the route:
 | `rustls` (the only default), `native-tls` | The TLS library of the clients, as in `monobank` |
 | `autoreport` | Sends reports of undocumented API behaviour (names and JSON types only), as in `monobank` |
 
-The package's version follows `laravel-rust`'s minor: `monobank-laravel` 0.6.x works with
-`laravel-rust` 0.6. Each 0.x minor of the framework may break the package, so a new minor of
+Use the same minor version of `monobank-laravel` and `laravel-rust`.
+Each 0.x minor of the framework may break the package, so a new minor of
 `laravel-rust` is a new minor here.
 
 ## Wire it up
@@ -257,7 +257,7 @@ Then give the bank the whole address:
 To change the address, set a new secret and point the bank at it. Acquiring invoices made
 before still send to the old address, which then gets 404.
 
-**The secret is in the logs of Laravel for Rust.** `laravel-rust` 0.6 records the request's
+**The secret is in the logs of Laravel for Rust.** `laravel-rust` records the request's
 path in every log line written while the request runs (`request.path`), in the access line
 (`debug` outside `local`) and in the `url.path` of the OpenTelemetry span; a proxy in front of
 the app records it too. Error reports and traces often go to an outside service: protect all of

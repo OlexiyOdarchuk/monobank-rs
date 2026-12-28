@@ -118,7 +118,7 @@ def body(line, version, created, pinned):
         " frameworks\"), `plans/laravel.md`, both READMEs of the crate, the guide on the site"
         " (`guides/laravel/monobank-laravel`, both languages), the by-hand handlers in the receivers' docs"
         " (`tests/manual_pattern.rs` runs them), `skills/monobank`.\n"
-        "- [ ] Update the version named in those places.\n"
+        "- [ ] After refreshing Cargo.lock, run `python3 scripts/laravel-docs.py` and review the changes.\n"
     )
 
 
