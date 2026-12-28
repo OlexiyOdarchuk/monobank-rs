@@ -600,3 +600,33 @@ async fn an_empty_account_is_refused_first() {
     assert_eq!(asynchronous, blocking);
     assert!(server.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_clients_return_the_limit_of_the_same_response_as_the_value() {
+    use monobank_business::calls;
+    use wiremock::{Mock, ResponseTemplate, matchers};
+    let (server, client) = setup().await;
+    Mock::given(matchers::path("/ext/v1/accounts"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-rate-limit-remaining", "33")
+                .set_body_raw(format!("[{ACCOUNT}]"), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let blocking = blocking_on(&server);
+    let first = client
+        .execute_with_metadata(calls::accounts().unwrap())
+        .await
+        .unwrap();
+    let second = tokio::task::spawn_blocking(move || {
+        blocking.execute_with_metadata(calls::accounts().unwrap())
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    for response in [first, second] {
+        assert_eq!(response.rate_limit_remaining, Some(33));
+        assert_eq!(response.value[0].iban.as_str(), IBAN);
+    }
+}

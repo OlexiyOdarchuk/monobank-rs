@@ -151,10 +151,24 @@ impl<T> Call<T> {
     where
         T: 'static,
     {
+        self.map_with_headers(|value, _| f(value))
+    }
+
+    /// Map the parsed value with the headers of the same answer.
+    /// The mapper runs only after successful decoding.
+    pub fn map_with_headers<U>(
+        self,
+        f: impl FnOnce(T, &Headers) -> U + Send + Sync + 'static,
+    ) -> Call<U>
+    where
+        T: 'static,
+    {
         let parse = self.parse;
         Call {
             request: self.request,
-            parse: Box::new(move |answer: &Answer<'_>, now| parse(answer, now).map(f)),
+            parse: Box::new(move |answer: &Answer<'_>, now| {
+                parse(answer, now).map(|value| f(value, answer.headers()))
+            }),
             #[cfg(feature = "tokio")]
             model: self.model,
         }

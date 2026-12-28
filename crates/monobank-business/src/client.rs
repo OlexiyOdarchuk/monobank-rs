@@ -54,6 +54,32 @@ impl fmt::Debug for Client {
 }
 
 impl Client {
+    /// Execute a [business call](crate::calls) and keep the successful
+    /// answer's `X-Rate-Limit-Remaining` alongside the decoded value.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same transport, API and decoding errors as the ordinary call.
+    ///
+    /// ```
+    /// use monobank_business::calls;
+    ///
+    /// # async fn run(client: &monobank_business::Client) -> monobank_business::Result<()> {
+    /// let response = client.execute_with_metadata(calls::accounts()?).await?;
+    /// if let Some(left) = response.rate_limit_remaining {
+    ///     println!("{left} requests remaining");
+    /// }
+    /// let accounts = response.value;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn execute_with_metadata<T: 'static>(
+        &self,
+        call: Call<T>,
+    ) -> Result<crate::calls::Response<T>> {
+        self.send(crate::calls::with_metadata(call)).await
+    }
+
     /// A client with the defaults: `https://corp-api.monobank.ua`, the SDK's own HTTP
     /// client (built on the first call),
     /// [`RetryPolicy::default`](crate::RetryPolicy::default), no rate limiter.
