@@ -15,6 +15,7 @@ use monobank::Secret;
 ///
 /// | Field | Variable | Client |
 /// |---|---|---|
+/// | [`user_agent`](Self::user_agent) | `MONOBANK_USER_AGENT` | All clients |
 /// | [`personal_token`](Self::personal_token) | `MONOBANK_PERSONAL_TOKEN` | `monobank::personal::Client` |
 /// | [`acquiring_token`](Self::acquiring_token) | `MONOBANK_ACQUIRING_TOKEN` | `monobank::acquiring::Client` |
 /// | [`acquiring_test_token`](Self::acquiring_test_token) | `MONOBANK_ACQUIRING_TEST_TOKEN` | `monobank::acquiring::Client` in `Mode::Test` |
@@ -71,6 +72,11 @@ use monobank::Secret;
 #[derive(Clone, Debug, Section)]
 #[non_exhaustive]
 pub struct MonobankConfig {
+    /// Optional application part of the HTTP User-Agent, for example `shop/2.0`.
+    /// Sent to the bank. The provider never infers this from `APP_NAME`.
+    #[env("MONOBANK_USER_AGENT")]
+    pub user_agent: Option<String>,
+
     /// The personal API token (`X-Token`), from <https://api.monobank.ua/>.
     #[env("MONOBANK_PERSONAL_TOKEN")]
     pub personal_token: Option<Secret>,
@@ -229,6 +235,16 @@ impl MonobankConfig {
     /// the personal token in the production acquiring slot. It never quotes a value. The
     /// files are not read here.
     pub(crate) fn check(&self) -> Result<(), String> {
+        // Validate even when no singleton is resolved at boot. Keep the same
+        // whitespace and ASCII rules as the SDK builder.
+        if let Some(app) = &self.user_agent {
+            let app = app.trim_matches([' ', '\t']);
+            if app.is_empty() || !app.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
+                return Err(
+                    "MONOBANK_USER_AGENT must contain printable ASCII and cannot be blank".into(),
+                );
+            }
+        }
         let installment = cfg!(feature = "installment");
         let openbanking = cfg!(feature = "openbanking");
         let credentials = [
@@ -696,6 +712,34 @@ mod tests {
     use laravel::config::Env;
 
     use super::*;
+
+    #[test]
+    fn user_agent_is_opt_in() {
+        let config = MonobankConfig::from_env(&Env::from_iter([("APP_NAME", "private")]));
+        assert!(config.user_agent.is_none());
+        config.check().unwrap();
+        let config =
+            MonobankConfig::from_env(&Env::from_iter([("MONOBANK_USER_AGENT", "shop/2.0")]));
+        assert_eq!(config.user_agent.as_deref(), Some("shop/2.0"));
+        config.check().unwrap();
+    }
+
+    #[test]
+    fn bad_user_agent_names_only_the_variable() {
+        for value in [
+            "  ",
+            "private\r\nX-Token: hidden",
+            "private\tname",
+            "private№",
+        ] {
+            let config =
+                MonobankConfig::from_env(&Env::from_iter([("MONOBANK_USER_AGENT", value)]));
+            let error = config.check().unwrap_err();
+            assert!(error.contains("MONOBANK_USER_AGENT"));
+            assert!(!error.contains("private"));
+            assert!(!error.contains("hidden"));
+        }
+    }
 
     #[test]
     fn each_field_reads_its_own_variable() {

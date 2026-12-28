@@ -1,0 +1,1 @@
+- Laravel: set `MONOBANK_USER_AGENT` to prepend an application identifier to the SDK User-Agent on every provider client.

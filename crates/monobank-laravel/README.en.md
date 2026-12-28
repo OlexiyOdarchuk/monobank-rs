@@ -34,6 +34,11 @@ In `.env`, one variable per credential, only for the APIs you use:
 | corporate (providers) | `MONOBANK_CORPORATE_KEY_FILE` | `monobank::corporate::Client` |
 | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, optional `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
 
+Set `MONOBANK_USER_AGENT=shop/2.0` to prepend an application name to every
+client's `User-Agent`. Use printable ASCII. The SDK identifier stays in the
+header. Leaving the variable unset sends only the SDK identifier. The provider
+never reads `APP_NAME` for this purpose.
+
 No variable falls back to another. The acquiring test token from
 <https://api.monobank.ua/> is your personal token, and it has its own variable,
 `MONOBANK_ACQUIRING_TEST_TOKEN`: the client it gives is built with `Mode::Test`, so it

@@ -34,6 +34,11 @@ Application::configure()
 | корпоративний (провайдери) | `MONOBANK_CORPORATE_KEY_FILE` | `monobank::corporate::Client` |
 | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, необов'язкові `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
 
+Задайте `MONOBANK_USER_AGENT=shop/2.0`, щоб додати назву застосунку на початку
+заголовка `User-Agent` кожного клієнта. Використовуйте друковані символи ASCII.
+Ідентифікатор SDK залишається в заголовку. Якщо змінної немає, клієнти надсилають
+лише ідентифікатор SDK. Провайдер не бере назву з `APP_NAME`.
+
 Жодна змінна не підміняє іншу. Тестовий токен еквайрингу з <https://api.monobank.ua/> це
 ваш особистий токен, і в нього своя змінна, `MONOBANK_ACQUIRING_TEST_TOKEN`: клієнт із неї
 збудовано з `Mode::Test`, тож він ще до надсилання відмовляє у викликах, які з тестовим
