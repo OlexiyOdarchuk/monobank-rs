@@ -13,5 +13,14 @@ Mutual TLS requires a custom connector.
 `execute_rows` with a limit of 8 KiB per element. A failed request may
 already have delivered rows. Deduplicate them by id.
 
+To display selected exchange rates, pass `personal::calls::rates()?` to
+`client.execute_rows` and keep only the pairs you need in the callback.
+This avoids storing the whole table.
+
+For personal statements, `client.execute_rows_as::<StatementSummary>(call, emit)`
+decodes only the id, timestamp, amount, balance and hold flag. Both monetary
+values are in minor units of the account currency. The 8 KiB limit applies
+to the entire JSON element, including skipped fields.
+
 Store tokens in encrypted NVS outside the firmware image. Enable flash
 encryption and Secure Boot. Reading a jar balance requires no token.

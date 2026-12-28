@@ -1,1 +1,1 @@
-- Add monobank-embassy for device calls, incremental JSON arrays, TLS and relay pulls.
+- Add monobank-embassy for device calls, TLS and relay pulls. Stream exchange rates and decode compact personal statement rows.

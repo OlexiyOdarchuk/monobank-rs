@@ -197,6 +197,10 @@ helpers, the redacting `Secret` type.
 `monobank-embassy` exposes `embedded-io-async` and `embedded-io` 0.7 for socket traits and
 errors, and `embassy-time` 0.5 for deadlines. Its own 0.x line follows those APIs.
 The versioned `embedded-tls-0_19` feature exposes the TLS clock and connection types.
+For top-level JSON arrays, `execute_rows` uses the collection's item type, including
+`Rate` for `Rates`. The device can decode a subset of each row via `execute_rows_as`.
+`StatementSummary` keeps the transaction id, time, account amount, balance and hold
+flag. Both paths buffer up to 8 KiB of raw JSON per row and still require `alloc`.
 
 A type of another crate in a public signature makes that crate's version part of ours:
 its breaking release would be ours too. So the public API names only crates that are

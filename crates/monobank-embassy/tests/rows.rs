@@ -40,3 +40,24 @@ proptest! {
         prop_assert_eq!(split(&data,size),serde_json::from_slice(&data).ok());
     }
 }
+
+#[test]
+fn positional_array_is_one_element_and_does_not_match_the_summary_layout() {
+    use monobank_embassy::StatementSummary;
+    // A sequence that serde can read as a full statement has a description
+    // where a positional summary would expect the account amount.
+    let input = br#"[["tx1",1552392228,"private",7997,7997,true,-95000,-2300,840,0,0,100500,null,null,null,null,null,null]]"#;
+    let mut parser = Rows::new(8192);
+    let mut count = 0;
+    for chunk in input.chunks(7) {
+        parser
+            .feed(chunk, |row| {
+                count += 1;
+                assert!(serde_json::from_slice::<StatementSummary>(row).is_err());
+                Ok(())
+            })
+            .unwrap();
+    }
+    parser.finish().unwrap();
+    assert_eq!(count, 1);
+}

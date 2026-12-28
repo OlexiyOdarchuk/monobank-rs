@@ -6,12 +6,12 @@ use monobank_embassy::{Client, Connect};
 use std::collections::VecDeque;
 
 #[derive(Default)]
-struct Mock {
-    replies: VecDeque<&'static [u8]>,
+struct Mock<'a> {
+    replies: VecDeque<&'a [u8]>,
     requests: Vec<Vec<u8>>,
 }
 struct Socket<'a> {
-    reply: &'static [u8],
+    reply: &'a [u8],
     sent: &'a mut Vec<u8>,
 }
 impl ErrorType for Socket<'_> {
@@ -35,8 +35,11 @@ impl Write for Socket<'_> {
         Ok(())
     }
 }
-impl Connect for Mock {
-    type Socket<'a> = Socket<'a>;
+impl Connect for Mock<'_> {
+    type Socket<'a>
+        = Socket<'a>
+    where
+        Self: 'a;
     async fn connect(&mut self, host: &str) -> Result<Socket<'_>, ErrorKind> {
         assert_eq!(host, "api.monobank.ua");
         self.requests.push(Vec::new());
@@ -221,4 +224,78 @@ async fn a_known_clock_allows_http_date_retry_after() {
         error.api_error().unwrap().retry_after(),
         Some(std::time::Duration::from_secs(17))
     );
+}
+
+fn json_reply(body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+#[tokio::test]
+async fn stream_rates_larger_than_the_buffered_response_limit() {
+    use monobank_embassy::{personal::calls, types::Currency};
+    let usd = r#"{"currencyCodeA":840,"currencyCodeB":980,"date":1552392228,"rateSell":42.0}"#;
+    let eur = r#"{"currencyCodeA":978,"currencyCodeB":980,"date":1552392228,"rateBuy":44.5}"#;
+    let body = format!("[{}{eur}]", format!("{usd},").repeat(500));
+    assert!(body.len() > 32768);
+    let reply = json_reply(&body);
+    let mut mock = Mock::default();
+    mock.replies.push_back(reply.as_bytes());
+    let mut client = Client::new("api.monobank.ua", mock);
+    let mut count = 0;
+    let mut euro = None;
+    client
+        .execute_rows(calls::rates().unwrap(), |rate| {
+            count += 1;
+            if rate.currency_code_a == Currency::EUR && rate.currency_code_b == Currency::UAH {
+                euro = rate.rate_buy;
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(count, 501);
+    assert_eq!(euro, Some(44.5));
+    assert!(client.into_inner().requests[0].starts_with(b"GET /bank/currency HTTP/1.1\r\n"));
+}
+
+#[tokio::test]
+async fn compact_statement_keeps_account_amount_and_rejects_missing_fields() {
+    use monobank_embassy::{
+        StatementSummary,
+        personal::{AccountId, Timestamp, calls},
+    };
+    let row = r#"{"id":"tx1","time":1552392228,"amount":-95000,"operationAmount":-2300,"currencyCode":840,"balance":100500,"hold":true,"description":"private","counterName":"hidden","future":{"nested":[1,2]}}"#;
+    let reply = json_reply(&format!("[{row}]"));
+    let missing = json_reply(&format!("[{}]", row.replace("\"amount\":-95000,", "")));
+    let mut mock = Mock::default();
+    mock.replies.extend([reply.as_bytes(), missing.as_bytes()]);
+    let mut client = Client::new("api.monobank.ua", mock);
+    let call = || {
+        calls::statement(
+            &AccountId::default_account(),
+            Timestamp::from_second(1552392200).unwrap(),
+            None,
+            Timestamp::from_second(1552392300).unwrap(),
+        )
+        .unwrap()
+    };
+    let mut first = None;
+    client
+        .execute_rows_as::<StatementSummary>(call(), |row| first = Some(row))
+        .await
+        .unwrap();
+    let row = first.unwrap();
+    assert_eq!(row.id.as_str(), "tx1");
+    assert_eq!(row.time.as_second(), 1552392228);
+    assert_eq!(row.amount, -95000);
+    assert_eq!(row.balance, 100500);
+    assert!(row.hold);
+    assert!(matches!(
+        client
+            .execute_rows_as::<StatementSummary>(call(), |_| unreachable!())
+            .await,
+        Err(Error::Decode(_))
+    ));
 }

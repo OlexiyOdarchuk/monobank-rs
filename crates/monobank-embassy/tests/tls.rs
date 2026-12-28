@@ -38,8 +38,12 @@ fn public_rates() {
                         .read_exact(&mut seed)
                         .unwrap();
                     let mut client = Client::new("api.monobank.ua", Tls::new(Network, seed));
-                    let rates = client.execute(calls::rates().unwrap()).await.unwrap();
-                    assert!(!rates.is_empty());
+                    let mut count = 0;
+                    client
+                        .execute_rows(calls::rates().unwrap(), |_| count += 1)
+                        .await
+                        .unwrap();
+                    assert!(count > 0);
                 });
         })
         .unwrap()

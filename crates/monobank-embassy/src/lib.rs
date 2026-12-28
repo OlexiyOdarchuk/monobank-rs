@@ -10,7 +10,9 @@
 //! use monobank_embassy::core_sdk::Result;
 //!
 //! async fn count_rates<C: Connect>(client: &mut Client<C>) -> Result<usize> {
-//!     Ok(client.execute(calls::rates()?).await?.len())
+//!     let mut count = 0;
+//!     client.execute_rows(calls::rates()?, |_| count += 1).await?;
+//!     Ok(count)
 //! }
 //! ```
 #![no_std]
@@ -34,6 +36,25 @@ use monobank_core::{
 pub use monobank_personal as personal;
 pub use monobank_types as types;
 use serde::de::DeserializeOwned;
+
+/// A personal statement row for a device that needs the account balance and
+/// movement. Use with [`Client::execute_rows_as`] to skip descriptions, comments
+/// and counterparty details during decoding. Only the id needs owned text.
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
+#[non_exhaustive]
+pub struct StatementSummary {
+    /// Transaction identifier for deduplication.
+    pub id: personal::StatementItemId,
+    /// Transaction time, decoded from Unix seconds.
+    #[serde(with = "monobank_core::serde_helpers::unix_seconds")]
+    pub time: personal::Timestamp,
+    /// Signed amount in minor units of the account currency.
+    pub amount: i64,
+    /// Balance after this transaction in minor units of the account currency.
+    pub balance: i64,
+    /// Whether the amount is still on hold.
+    pub hold: bool,
+}
 
 /// Opens one authenticated connection to the requested host. Implementations
 /// must verify TLS before returning the socket and release it when dropped.
@@ -139,7 +160,34 @@ impl<C: Connect> Client<C> {
     /// A failed call or malformed array can follow successfully delivered rows.
     pub async fn execute_rows<T: DeserializeOwned>(
         &mut self,
-        call: Call<Vec<T>>,
+        call: Call<impl IntoIterator<Item = T>>,
+        emit: impl FnMut(T),
+    ) -> Result<()> {
+        self.execute_rows_as(call, emit).await
+    }
+
+    /// Read a top-level array as a smaller row type. The decoder validates
+    /// only the selected fields. Each raw element must still fit in 8 KiB.
+    /// Use [`Self::execute_rows`] to decode all fields instead.
+    ///
+    /// ```
+    /// use monobank_embassy::{Client, Connect, StatementSummary, personal::{AccountId, Timestamp, calls}};
+    /// use monobank_embassy::core_sdk::Result;
+    ///
+    /// async fn read<C: Connect>(client: &mut Client<C>, from: Timestamp, now: Timestamp) -> Result<()> {
+    ///     let call = calls::statement(&AccountId::default_account(), from, None, now)?;
+    ///     client.execute_rows_as::<StatementSummary>(call, |row| {
+    ///         // Deduplicate by row.id before applying row.amount.
+    ///         let _ = (row.id, row.amount, row.hold);
+    ///     }).await
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// Transport, framing and decoding errors may follow rows already delivered.
+    pub async fn execute_rows_as<T: DeserializeOwned>(
+        &mut self,
+        call: Call<impl IntoIterator>,
         mut emit: impl FnMut(T),
     ) -> Result<()> {
         let mut rows = Rows::new(8192);
