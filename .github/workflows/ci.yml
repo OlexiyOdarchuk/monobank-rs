@@ -72,8 +72,7 @@ jobs:
       # client alone. `--lib`: the dev-dependencies would turn tokio and std back on.
       - run: cargo clippy -p monobank-installment --lib --no-default-features --locked -- -D warnings
       - run: cargo clippy -p monobank-installment --lib --no-default-features --features blocking,rustls --locked -- -D warnings
-      # Corporate's own code with `std` alone and with the blocking client, without tokio
-      # (its `monobank-personal` dependency still pulls tokio until personal is split).
+      # Exercise the corporate dependency on personal without Tokio.
       - run: cargo clippy -p monobank-corporate --lib --no-default-features --features std --locked -- -D warnings
       - run: cargo clippy -p monobank-corporate --lib --no-default-features --features blocking,rustls --locked -- -D warnings
       # The workspace runs build monobank-business with tokio (the facade turns it on);

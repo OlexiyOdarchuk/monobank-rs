@@ -749,7 +749,6 @@ name = "monobank-acquiring"
 version = "0.0.0"
 dependencies = [
  "base64",
- "http",
  "jiff",
  "monobank-core",
  "monobank-types",
@@ -758,9 +757,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "tokio",
- "tracing",
- "url",
 ]
 
 [[package]]
@@ -807,8 +803,6 @@ name = "monobank-corporate"
 version = "0.0.0"
 dependencies = [
  "base64",
- "futures-util",
- "http",
  "jiff",
  "k256",
  "monobank-core",
@@ -819,7 +813,6 @@ dependencies = [
  "serde_json",
  "sha1",
  "thiserror",
- "url",
 ]
 
 [[package]]
