@@ -449,6 +449,7 @@ struct Inner {
     dedup: Arc<dyn Deduper>,
     lease: Duration,
     max_body: usize,
+    body_timeout: Duration,
     on_rejected: Option<RejectionHook>,
 }
 
@@ -459,6 +460,7 @@ impl fmt::Debug for Receiver {
             .field("signing_secrets", &self.inner.signing_secrets.len())
             .field("dedup_lease", &self.inner.lease)
             .field("max_body_bytes", &self.inner.max_body)
+            .field("body_timeout", &self.inner.body_timeout)
             .field("on_rejected", &self.inner.on_rejected.is_some())
             .finish_non_exhaustive()
     }
@@ -472,6 +474,7 @@ pub struct ReceiverBuilder {
     dedup: Option<Arc<dyn Deduper>>,
     lease: Duration,
     max_body: usize,
+    body_timeout: Duration,
     on_rejected: Option<RejectionHook>,
 }
 
@@ -481,6 +484,7 @@ impl fmt::Debug for ReceiverBuilder {
             .field("signing_secrets", &self.signing_secrets.len())
             .field("dedup_lease", &self.lease)
             .field("max_body_bytes", &self.max_body)
+            .field("body_timeout", &self.body_timeout)
             .field("on_rejected", &self.on_rejected.is_some())
             .finish_non_exhaustive()
     }
@@ -506,6 +510,16 @@ impl ReceiverBuilder {
     /// `debug` logs.
     pub fn max_body_bytes(mut self, max: usize) -> Self {
         self.max_body = max;
+        self
+    }
+
+    /// Time to read the whole body in the ready axum and actix-web routes.
+    /// The default is 10 seconds from the first read. [`Duration::ZERO`] disables
+    /// this limit. Expiry is logged and reported to [`on_rejected`](Self::on_rejected)
+    /// as an incomplete body (408). The limit excludes processing and does not
+    /// apply when your server reads the body itself.
+    pub fn body_timeout(mut self, timeout: Duration) -> Self {
+        self.body_timeout = timeout;
         self
     }
 
@@ -585,6 +599,7 @@ impl ReceiverBuilder {
                 dedup: self.dedup.unwrap_or_else(|| Arc::new(MemoryDeduper::new())),
                 lease: self.lease,
                 max_body: self.max_body,
+                body_timeout: self.body_timeout,
                 on_rejected: self.on_rejected,
             }),
         })
@@ -624,6 +639,7 @@ impl Receiver {
             dedup: None,
             lease: DEFAULT_LEASE,
             max_body: DEFAULT_MAX_BODY_BYTES,
+            body_timeout: monobank_core::webhook::DEFAULT_BODY_TIMEOUT,
             on_rejected: None,
         }
     }
@@ -916,6 +932,10 @@ impl Receiver {
     /// bank retries (axum's own answer, 400, it would not). Both are logged and given
     /// to [`on_rejected`](ReceiverBuilder::on_rejected) like any failure.
     ///
+    /// [`body_timeout`](ReceiverBuilder::body_timeout) gives the whole body
+    /// 10 seconds by default. A timeout is reported as an incomplete body (408).
+    /// The handler runs outside this limit.
+    ///
     /// Each POST runs in a task of its own (`tokio::spawn`), so the handler finishes
     /// even when the bank stops waiting and axum drops the request. If the handler
     /// panics, the answer is 500 and its claim is released for a retry; a panic
@@ -928,25 +948,26 @@ impl Receiver {
         Fut: Future<Output = Result<(), E>> + Send + 'static,
         E: Into<BoxError> + Send + 'static,
     {
-        use axum::body::Bytes;
         use axum::extract::DefaultBodyLimit;
-        use axum::extract::rejection::BytesRejection;
         use axum::response::IntoResponse as _;
         use axum::routing::post;
         use http::StatusCode;
+        use monobank_core::webhook::__body::{BodyError, read_axum};
 
         let limit = self.inner.max_body;
-        let endpoint = move |headers: HeaderMap, body: Result<Bytes, BytesRejection>| {
+        let endpoint = move |headers: HeaderMap, request: axum::extract::Request| {
             let receiver = self.clone();
             let handler = handler.clone();
             async move {
-                let body = match body {
+                let body = match read_axum(request, receiver.inner.body_timeout).await {
                     Ok(body) => body,
                     // Refused before `handle` sees it, so reported here.
-                    Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                    Err(BodyError::TooLarge) => {
                         return receiver.refuse_too_large().into_response();
                     }
-                    Err(_) => return receiver.refuse_incomplete_body().into_response(),
+                    Err(BodyError::Incomplete) => {
+                        return receiver.refuse_incomplete_body().into_response();
+                    }
                 };
                 match receiver.deliver(headers, body, handler).await {
                     Ok(()) => StatusCode::OK.into_response(),

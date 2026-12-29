@@ -10,6 +10,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -201,6 +202,7 @@ pub struct TokenEndpoint {
 
 struct Inner {
     pairs: Vec<Pair>,
+    body_timeout: Duration,
     on_rejected: Option<RejectionHook>,
 }
 
@@ -209,6 +211,7 @@ impl fmt::Debug for TokenEndpoint {
         f.debug_struct("TokenEndpoint")
             .field("credentials", &self.inner.pairs.len())
             .field("on_rejected", &self.inner.on_rejected.is_some())
+            .field("body_timeout", &self.inner.body_timeout)
             .finish()
     }
 }
@@ -217,6 +220,7 @@ impl fmt::Debug for TokenEndpoint {
 #[must_use]
 pub struct TokenEndpointBuilder {
     credentials: Vec<TokenCredentials>,
+    body_timeout: Duration,
     on_rejected: Option<RejectionHook>,
 }
 
@@ -225,6 +229,7 @@ impl fmt::Debug for TokenEndpointBuilder {
         f.debug_struct("TokenEndpointBuilder")
             .field("credentials", &self.credentials.len())
             .field("on_rejected", &self.on_rejected.is_some())
+            .field("body_timeout", &self.body_timeout)
             .finish()
     }
 }
@@ -233,6 +238,16 @@ impl TokenEndpointBuilder {
     /// Takes one more pair, while you replace the secret (see [`TokenEndpoint`]).
     pub fn add_credentials(mut self, credentials: TokenCredentials) -> Self {
         self.credentials.push(credentials);
+        self
+    }
+
+    /// Time to read the whole body in the ready axum and actix-web routes.
+    /// The default is 10 seconds from the first read. [`Duration::ZERO`] disables
+    /// this limit. Expiry is logged and reported to [`on_rejected`](Self::on_rejected)
+    /// as an incomplete body (408). The limit excludes processing and does not
+    /// apply when your server reads the body itself.
+    pub fn body_timeout(mut self, timeout: Duration) -> Self {
+        self.body_timeout = timeout;
         self
     }
 
@@ -272,6 +287,7 @@ impl TokenEndpointBuilder {
         Ok(TokenEndpoint {
             inner: Arc::new(Inner {
                 pairs: pairs(&self.credentials),
+                body_timeout: self.body_timeout,
                 on_rejected: self.on_rejected,
             }),
         })
@@ -292,6 +308,7 @@ impl TokenEndpoint {
     pub fn builder(credentials: TokenCredentials) -> TokenEndpointBuilder {
         TokenEndpointBuilder {
             credentials: vec![credentials],
+            body_timeout: monobank_core::webhook::DEFAULT_BODY_TIMEOUT,
             on_rejected: None,
         }
     }
@@ -472,25 +489,24 @@ impl TokenEndpoint {
     /// refused with 413 while it is read, and one that does not arrive whole is
     /// answered 408 (axum's own answer would be 400); both go to
     /// [`on_rejected`](TokenEndpointBuilder::on_rejected) like any refusal. Other
-    /// methods get 405 with `Allow: POST`. Set the server's read timeouts: the
-    /// endpoint sets none.
+    /// methods get 405 with `Allow: POST`. The whole body must arrive within
+    /// [`body_timeout`](TokenEndpointBuilder::body_timeout) (10 seconds by default)
+    /// or the endpoint reports an incomplete body (408).
     #[cfg(feature = "axum")]
     pub fn into_router(self) -> axum::Router {
-        use axum::body::{Body, Bytes};
+        use axum::body::Body;
         use axum::extract::DefaultBodyLimit;
-        use axum::extract::rejection::BytesRejection;
         use axum::routing::post;
+        use monobank_core::webhook::__body::{BodyError, read_axum};
 
-        let endpoint = move |headers: HeaderMap, body: Result<Bytes, BytesRejection>| {
+        let endpoint = move |headers: HeaderMap, request: axum::extract::Request| {
             let tokens = self.clone();
             async move {
-                let issued = match body {
+                let issued = match read_axum(request, tokens.inner.body_timeout).await {
                     Ok(body) => tokens.issue(&headers, &body),
                     // Refused before `issue` sees it, so reported here.
-                    Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-                        Err(tokens.refuse_too_large())
-                    }
-                    Err(_) => Err(tokens.refuse_incomplete_body()),
+                    Err(BodyError::TooLarge) => Err(tokens.refuse_too_large()),
+                    Err(BodyError::Incomplete) => Err(tokens.refuse_incomplete_body()),
                 };
                 answer(issued).map(Body::from)
             }

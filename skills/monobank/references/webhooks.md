@@ -140,11 +140,8 @@ impl Deduper for TableDeduper {
   `Receiver::into_actix_resource(path, handler)` a ready `actix_web::Resource` with the same
   answers (set the URL without a trailing slash; clone the receiver into the `HttpServer::new`
   factory). The acquiring, installment and business receivers have both too; the
-  business `TokenEndpoint` has only `into_router` so far, so on actix-web read the body
-  up to `MAX_TOKEN_REQUEST_BYTES`, call `TokenEndpoint::issue` and answer
-  `IssuedToken::body` or `TokenError::status` with `TokenError::body`
-  (`TokenEndpoint::refuse_too_large` and `refuse_incomplete_body` for a body not read
-  whole). A whole app on either framework (a client in the state, the
+  business `TokenEndpoint` offers `into_router()` and `into_actix_resource(path)`.
+  A whole app on either framework (a client in the state, the
   receiver, the relay's API, the relay stopped before the server on Ctrl+C):
   `crates/monobank/examples/web_axum.rs` and `web_actix.rs`. Run
   the receiver in a task of its own, as its docs say. Read `cargo doc -p monobank --all-features`
@@ -195,7 +192,13 @@ impl Deduper for TableDeduper {
   timeout covers only reading the request's head).
   `ReceiverBuilder::on_rejected` sees every error `into_router` or
   `into_actix_resource` answers, the 413 for a body over the limit, the 408 for one that
-  broke off and a panic outside the handler included.
+  broke off or timed out and a panic outside the handler included.
+- Every ready axum and actix-web webhook route, business token endpoint and personal
+  relay API route allows 10 s to read the entire body from the first read. Set
+  `body_timeout(Duration)` on `ReceiverBuilder` or `TokenEndpointBuilder` to change it.
+  `Duration::ZERO` disables it. Expiry is logged, sent to `on_rejected` and answered
+  408. Processing and waiting for a relay event are outside that limit.
+  `monobank-laravel` uses the framework's `SERVER_BODY_TIMEOUT` instead.
 - A host that reads the body itself (every receiver: personal, acquiring, installment,
   business; and `TokenEndpoint`) reports what it refused before `handle` with
   `receiver.refuse_too_large()` (413) or `receiver.refuse_incomplete_body()` (408): each

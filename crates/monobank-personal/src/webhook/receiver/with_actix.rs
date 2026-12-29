@@ -9,7 +9,7 @@ use monobank_core::webhook::__actix::{
 };
 
 use super::Receiver;
-use super::serving::{API_BODY_CAP, deliver, read_capped};
+use super::serving::deliver;
 use crate::webhook::WebhookEvent;
 
 impl Receiver {
@@ -28,6 +28,10 @@ impl Receiver {
     /// a retry can run the handler again; other failures answer
     /// [`WebhookError::status`](crate::webhook::WebhookError::status) with
     /// a short fixed text (503 for a delivery of an event another one is processing).
+    ///
+    /// [`body_timeout`](super::ReceiverBuilder::body_timeout) gives the whole body
+    /// 10 seconds by default. A timeout is reported as an incomplete body (408).
+    /// The handler runs outside this limit.
     ///
     /// Each POST runs in a task of its own (`tokio::spawn`, on the worker's runtime), so
     /// the handler must be `Send` here too. A bank that hangs up does not stop it:
@@ -83,17 +87,18 @@ impl Receiver {
                 let Some(headers) = request_headers(&request) else {
                     return malformed_headers();
                 };
-                let body = match read_body(&request, payload, limit).await {
-                    Ok(body) => body,
-                    // Refused before `handle` sees it, so reported here.
-                    Err(BodyError::TooLarge) => {
-                        return receiver.refuse_too_large().error_response();
-                    }
-                    // actix-web's own answer would be 400.
-                    Err(BodyError::Broken(_)) => {
-                        return receiver.refuse_incomplete_body().error_response();
-                    }
-                };
+                let body =
+                    match read_body(&request, payload, limit, receiver.inner.body_timeout).await {
+                        Ok(body) => body,
+                        // Refused before `handle` sees it, so reported here.
+                        Err(BodyError::TooLarge) => {
+                            return receiver.refuse_too_large().error_response();
+                        }
+                        // actix-web's own answer would be 400.
+                        Err(BodyError::Incomplete) => {
+                            return receiver.refuse_incomplete_body().error_response();
+                        }
+                    };
                 match deliver(receiver, headers, body, handler).await {
                     Ok(()) => accepted(),
                     Err(error) => error.error_response(),
@@ -118,6 +123,9 @@ impl Receiver {
     /// resource as a service if the ingress is on the same host. Bodies are read up to
     /// the API's limit of 64 KiB and one byte more, so a larger body gets the API's own
     /// `400 BAD_REQUEST`.
+    /// The receiver's [`body_timeout`](super::ReceiverBuilder::body_timeout)
+    /// covers reading the request, excluding the wait for an event. A timeout
+    /// or broken stream is logged, sent to `on_rejected` and answered 408.
     ///
     /// Needs the `actix-web` feature.
     ///
@@ -167,7 +175,9 @@ impl Receiver {
                     .uri()
                     .path_and_query()
                     .map_or_else(|| request.path().to_owned(), |pq| pq.as_str().to_owned());
-                let body = read_capped(payload, API_BODY_CAP).await;
+                let Ok(body) = receiver.read_relay_body(payload).await else {
+                    return receiver.refuse_incomplete_body().error_response();
+                };
                 let answer = receiver
                     .relay()
                     .serve(method, &target, &headers, &body, peer)

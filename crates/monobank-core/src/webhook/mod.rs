@@ -131,6 +131,10 @@
 //! # }
 //! ```
 
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+#[doc(hidden)]
+#[path = "body.rs"]
+pub mod __body;
 #[cfg(feature = "actix-web")]
 mod actix;
 mod dedup;
@@ -155,9 +159,10 @@ pub use keys::{BankKey, DEFAULT_MIN_REFRESH_INTERVAL, KeyCache, KeyUnavailable};
 #[cfg(feature = "actix-web")]
 #[doc(hidden)]
 pub mod __actix {
+    pub use super::__body::BodyError;
     pub use super::actix::{
-        BodyError, accepted, malformed_headers, not_allowed, read_body, request_headers,
-        request_method, response,
+        accepted, malformed_headers, not_allowed, read_body, request_headers, request_method,
+        response,
     };
 }
 #[cfg(any(feature = "axum", feature = "actix-web"))]
@@ -166,6 +171,11 @@ pub use serve::{DetachedHandler, run_detached};
 
 use crate::error::{Error, SignatureError};
 pub use crate::webhook_body::{DedupKey, InvalidBody};
+
+/// Time to read a whole request body in the ready routers and resources.
+/// Webhooks are small JSON messages sent at once. The personal API even gives
+/// the whole exchange just five seconds.
+pub const DEFAULT_BODY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The largest webhook body a receiver accepts unless told otherwise: 1 MiB.
 ///

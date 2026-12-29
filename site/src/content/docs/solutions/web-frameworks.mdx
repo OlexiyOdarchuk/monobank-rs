@@ -45,7 +45,7 @@ cargo add monobank --features axum        # або: --features actix-web
 |---|---|---|
 | Приймач вебхуків (personal, acquiring, installment, business) | `receiver.into_router(handler)`, під `Router::nest(path, …)` | `receiver.into_actix_resource(path, handler)`, в `App::service` |
 | HTTP API ретранслятора personal | `receiver.relay_api_router()`, як `Router::fallback_service` | `receiver.relay_api_actix_service()`, в `App::default_service` |
-| Точка видачі токенів business | `TokenEndpoint::into_router()` | поки немає: прочитайте тіло до `MAX_TOKEN_REQUEST_BYTES`, викличте `issue(&headers, &body)` і відповідайте `IssuedToken::body` або `TokenError::status` з `TokenError::body`; для тіла понад межу — `refuse_too_large()`, для обірваного — `refuse_incomplete_body()` |
+| Точка видачі токенів business | `TokenEndpoint::into_router()` | `TokenEndpoint::into_actix_resource(path)` |
 
 Сервер, який читає тіло сам, а не через готовий обробник, відповідає на тіло понад межу
 `receiver.refuse_too_large()` (`413`), а на обірване чи надто повільне —
@@ -72,12 +72,18 @@ API ретранслятора відповідає на кожен шлях, я
 
 ## Тайм-аути
 
-Банк чекає на відповідь на вебхук близько 5 секунд, а потім доставляє ще раз пізніше,
-тож тримайте обробник коротким, а довгу роботу ставте в чергу. Готові обробники
-доводять її до кінця, навіть коли банк розірвав з'єднання.
+Готові маршрути вебхуків, точка видачі токенів business та HTTP API ретранслятора
+personal дають 10 секунд на все тіло від початку читання. Змініть цей час методом
+`body_timeout(Duration)` у `ReceiverBuilder` або `TokenEndpointBuilder`. Щоб зняти
+обмеження, передайте `Duration::ZERO`. Коли час спливе, SDK запише відмову в журнал,
+передасть її в `on_rejected` і відповість `408`.
+
+Цей час не охоплює роботу обробника чи очікування події ретранслятора. Тримайте
+обробник коротким, а довгу роботу ставте в чергу. Personal API дає на весь обмін
+лише 5 секунд. Готові обробники завершують роботу, навіть коли банк розірвав з'єднання.
 
 Пристрій, що забирає події з ретранслятора, тримає запит відкритим до 25 секунд.
-Тайм-аут сервера на читання чи запис запиту має бути понад 26 секунд, інакше він обриває
+Тайм-аут сервера на весь запит має бути понад 26 секунд, інакше він обриває
 законне очікування. `axum::serve` такого тайм-ауту не має, якщо ви його не додали
 (наприклад, шаром тайм-ауту `tower_http`). actix-web не має його на обробнику: його
 `client_request_timeout` стосується лише читання заголовків запиту.

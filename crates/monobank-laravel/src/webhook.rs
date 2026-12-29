@@ -134,6 +134,10 @@
 //! random last segment too, as the routes above have. The startup checks below cover
 //! such a path as well.
 //!
+//! Laravel reads the body with the server's `body_timeout` (`SERVER_BODY_TIMEOUT`,
+//! 60 seconds per 16 KB on average by default). The receiver builder's 10-second
+//! limit applies only to the SDK's ready axum and actix-web routes.
+//!
 //! The routes limit the body to 1 MiB ([`body_limit`]), so Laravel stops reading it
 //! there, before the signature is checked, whatever the app's global limit. Each handler
 //! takes the body as sent (`RawDelivery`: Laravel does not parse it, whatever its

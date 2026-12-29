@@ -24,6 +24,10 @@ impl Receiver {
     /// [`WebhookError::status`](crate::webhook::WebhookError::status) with
     /// a short fixed text (503 for a delivery of a state another one is processing).
     ///
+    /// [`body_timeout`](super::ReceiverBuilder::body_timeout) gives the whole body
+    /// 10 seconds by default. A timeout is reported as an incomplete body (408).
+    /// The handler runs outside this limit.
+    ///
     /// Each POST runs in a task of its own (`tokio::spawn`, on the worker's runtime), so
     /// the handler must be `Send` here too. A bank that hangs up does not stop it:
     /// actix-web keeps the request of a client that closes its side, and the task finishes
@@ -83,17 +87,18 @@ impl Receiver {
                 let Some(headers) = request_headers(&request) else {
                     return malformed_headers();
                 };
-                let body = match read_body(&request, payload, limit).await {
-                    Ok(body) => body,
-                    // Refused before `handle` sees it, so reported here.
-                    Err(BodyError::TooLarge) => {
-                        return receiver.refuse_too_large().error_response();
-                    }
-                    // actix-web's own answer would be 400.
-                    Err(BodyError::Broken(_)) => {
-                        return receiver.refuse_incomplete_body().error_response();
-                    }
-                };
+                let body =
+                    match read_body(&request, payload, limit, receiver.inner.body_timeout).await {
+                        Ok(body) => body,
+                        // Refused before `handle` sees it, so reported here.
+                        Err(BodyError::TooLarge) => {
+                            return receiver.refuse_too_large().error_response();
+                        }
+                        // actix-web's own answer would be 400.
+                        Err(BodyError::Incomplete) => {
+                            return receiver.refuse_incomplete_body().error_response();
+                        }
+                    };
                 match receiver.deliver(headers, body, handler).await {
                     Ok(()) => accepted(),
                     Err(error) => error.error_response(),
