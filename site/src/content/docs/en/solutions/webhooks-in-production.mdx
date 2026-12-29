@@ -38,7 +38,7 @@ cargo test -p monobank --example webhook_dedup
 
 | API | How long the bank waits | When it delivers again |
 |---|---|---|
-| Personal | 5 s | After 60 and 600 s; after the third failure it turns the webhook off |
+| Personal | 5 s | With no reply, after 60 and 600 s. Other statuses are unspecified. After the third failure it turns the webhook off |
 | Corporate (providers) | 5 s | At most 3 tries: at once, after 60 and after 600 s; the webhook stays on |
 | Acquiring | Not documented | Up to 3 attempts in all, until it gets 200 (the spec is not consistent on this); no timing given |
 | corp-api (business) | 15 s, no redirects | After a timeout, a connection error, a 3xx, 408, 429, 5xx; never after another 4xx |
@@ -89,7 +89,7 @@ The trait over the table:
 
 For a store several copies share, make the token with `ClaimToken::random()` (128 random
 bits), not with a counter. When the store is down, return `Error::Deduper`: the receiver
-answers 503, and the bank delivers the event later. For Redis the trait's docs give the
+answers 503. Retry rules vary by API. For Redis the trait's docs give the
 same steps: `SET key <token> NX PX <lease>`, `SET key done PX <window>` to confirm, and a
 compare-and-delete script to release.
 
@@ -107,7 +107,7 @@ more. The dedup window is yours to pick: at least the bank's whole redelivery sp
 ## 503 while an event is being processed
 
 A delivery that arrives while another copy of the same event is still being processed
-gets `WebhookError::InProgress`, that is 503, and the bank tries again. This is
+gets `WebhookError::InProgress`, that is 503. A retry depends on the API. This is
 `receive`, where you decide when to confirm:
 
 <Example example="monobank/webhook_dedup#in_progress" />
@@ -116,7 +116,7 @@ With `handle` (the recommended way) the receiver confirms the key after the hand
 succeeded, and after an error it releases the key and answers 500, so the next delivery
 is processed. With `receive`, call `pending.confirm()` or `pending.release()`; without
 either, the key is held until the lease runs out. A failed `confirm` is only logged at
-`warn` and not answered with an error: otherwise the bank would deliver the event again,
+`warn` and not answered with an error: otherwise the bank could deliver the event again,
 and after the lease it would be processed twice.
 
 | The receiver answers | Because |

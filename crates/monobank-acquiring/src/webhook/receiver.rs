@@ -56,7 +56,7 @@ struct StampedKey {
 ///
 /// - **Recommended:** [`handle`](Self::handle), one call that runs your closure on a
 ///   new state of an invoice; if the closure succeeds, the state is confirmed, and if
-///   it fails, the state is released and the answer is 500, so a possible redelivery
+///   it fails, the state is released and the answer is 500, so a redelivery
 ///   is processed. With the `axum` feature, `into_router` gives a ready axum router
 ///   built on it.
 /// - [`receive`](Self::receive) returns a [`Pending`] invoice for you to process; then
@@ -65,9 +65,10 @@ struct StampedKey {
 ///
 /// A new state is claimed in the deduper for a lease
 /// ([`dedup_lease`](ReceiverBuilder::dedup_lease), 30 s): a delivery of the same state
-/// while the lease holds is answered 503 ([`WebhookError::InProgress`]), and the bank
-/// does not document retries for installment callbacks. If the processing never ends (the process crashed, the request
-/// was dropped), the lease runs out and another attempt can be processed.
+/// while the lease holds is answered 503 ([`WebhookError::InProgress`]).
+/// Acquiring may retry a delivery that did not get a 200.
+/// If processing stops before confirmation, the lease expires and the receiver
+/// can process a later attempt.
 ///
 /// **Run `handle` and `receive` in a task of their own** (`tokio::spawn`, then await
 /// the handle), as `into_router` does. When the bank stops waiting for the answer,
@@ -317,7 +318,7 @@ impl Receiver {
     /// [`max_age`](ReceiverBuilder::max_age) (in the last two the handler does not
     /// run): answer all with 200. To see old states, use [`receive`](Self::receive).
     /// If the handler fails, the state is released and the result is
-    /// [`WebhookError::Handler`] (500), so a possible redelivery runs the handler
+    /// [`WebhookError::Handler`] (500), so a redelivery runs the handler
     /// again. A delivery that comes while another delivery of the state is being
     /// handled gets [`WebhookError::InProgress`] (503). The handler runs inside the
     /// request: answer quickly, put long work on a queue, and keep it well inside the
