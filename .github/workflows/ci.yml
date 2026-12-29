@@ -291,7 +291,8 @@ jobs:
         run: |
           cargo fmt --check
           cargo test --lib --locked
-          cargo build --release --locked --target riscv32imc-unknown-none-elf
+          # Let Cargo read the board linker script from .cargo/config.toml.
+          env -u RUSTFLAGS cargo build --release --locked --target riscv32imc-unknown-none-elf
 
   package:
     # Every crate must still package and build for crates.io as it will be published. This
