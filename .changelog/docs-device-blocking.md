@@ -1,0 +1,1 @@
+- Add Ukrainian and English guides for synchronous clients, pure calls and Embassy devices, with compiled examples.

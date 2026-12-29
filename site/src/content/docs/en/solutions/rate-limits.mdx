@@ -11,7 +11,9 @@ import Example from '~/components/Example.astro';
 
 monobank's limits are tight and mostly per token. The SDK does not hide them: it gives you
 a limiter that makes calls wait their turn, and it documents for each call what is known
-about its limit. This is a client for statements in which each account has its own minute:
+about its limit. For a synchronous worker see [Blocking calls](/rust/en/solutions/blocking/).
+For a board see [On a device](/rust/en/solutions/device/). Coordinate all accounts of a
+personal token even if the client spaces calls by account.
 
 <Example example="monobank/statements#client" />
 

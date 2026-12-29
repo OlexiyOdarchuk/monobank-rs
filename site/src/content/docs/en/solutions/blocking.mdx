@@ -1,0 +1,40 @@
+---
+title: "Blocking calls without Tokio"
+description: "Read monobank rates on a synchronous Rust thread, share the limiter and authenticate a webhook before parsing it."
+sidebar:
+  order: 11
+  label: "Blocking calls"
+counterpart: solutions/blocking
+---
+
+import Example from '~/components/Example.astro';
+
+For a command-line tool or synchronous worker, enable the API, `blocking` and a TLS backend.
+Disabling defaults removes the asynchronous client. The blocking client uses ureq and enables `std`.
+
+```sh
+cargo add monobank --no-default-features --features personal,blocking,rustls
+```
+
+## Fetch exchange rates
+
+<Example example="monobank/blocking#client" />
+
+The bank updates rates at most every five minutes. Reuse the client. If two clients poll
+the same endpoint, pass a clone of the same `Arc` to both builders. Creating a new limiter on
+every call resets the wait. For statements, coordinate **one request per minute per token**
+across accounts and devices. An in-memory limiter covers only one process.
+
+A blocking call occupies the thread until it returns. In an async server use the default
+`tokio` client or a dedicated blocking thread. Both features can be enabled together.
+
+## Verify a personal webhook
+
+<Example example="monobank/blocking#handler" />
+
+Your HTTP server must bound the body and read time, select the bank key for `X-Key-Id`
+and pass the original bytes and `X-Sign`. Reject failed verification before changing state.
+Deduplicate verified events and return 200 after durable processing. The ready receivers
+require `tokio`. A synchronous handler owns these steps itself.
+
+For an embedded target, see [On a device](/rust/en/solutions/device/).
