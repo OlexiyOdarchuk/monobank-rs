@@ -20,21 +20,42 @@
 //! `FAIL/*`; other changes are seen only by polling. A callback is a hint, not proof:
 //! its signature covers only the body, so a captured one can be posted again. Act on
 //! what the bank answers to `order_state` or `confirm_order`.
+//!
+#![cfg_attr(
+    feature = "tokio",
+    doc = "[`Client::receive_callback`]: crate::Client::receive_callback"
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`Client::receive_callback`]: https://docs.rs/monobank-installment/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_installment/struct.Client.html#method.receive_callback"
+    )
+)]
 
-use std::fmt;
+use core::fmt;
 
-use http::StatusCode;
 use jiff::civil::{Date, DateTime};
-use monobank_core::{ApiRequest, InvalidRequest, Result, RetryClass};
+use monobank_core::{ApiRequest, InvalidRequest, Result, RetryClass, StatusCode};
 use monobank_types::{Currency, Money};
 use serde::{Deserialize, Serialize};
 
-use crate::Client;
+#[cfg(feature = "blocking")]
+use crate::blocking;
+#[cfg(feature = "tokio")]
+use crate::client::Client;
+// Doc links name `Client::x`; without the async client they go to the blocking client
+// or the pure call.
+#[cfg(not(feature = "tokio"))]
+#[allow(unused_imports, reason = "only doc links use it")]
+use crate::LinkClient as Client;
 use crate::common::{
     Iban, MaskedCard, OrderId, Phone, Redacted, StoreOrderId, StoreReturnId, UrlOrigin,
     initial_opt, lenient_civil_time, lenient_date, null_as_default, redact_opt, require_id,
 };
 use crate::money::{uah, uah_option};
+use crate::prelude::*;
 
 const CREATE: &str = "/api/order/create";
 const STATE: &str = "/api/order/state";
@@ -430,6 +451,19 @@ impl CreateOrderRequest {
 
     /// Where the bank posts the order's state when the buyer accepts or the order
     /// fails (`result_callback`); see [`Client::receive_callback`].
+    ///
+    #[cfg_attr(
+        feature = "tokio",
+        doc = "[`Client::receive_callback`]: crate::Client::receive_callback"
+    )]
+    #[cfg_attr(
+        not(feature = "tokio"),
+        doc = concat!(
+            "[`Client::receive_callback`]: https://docs.rs/monobank-installment/",
+            env!("CARGO_PKG_VERSION"),
+            "/monobank_installment/struct.Client.html#method.receive_callback"
+        )
+    )]
     pub fn result_callback(mut self, url: impl Into<String>) -> Self {
         self.result_callback = Some(url.into());
         self
@@ -560,7 +594,7 @@ impl Serialize for RefundMethod {
     fn serialize<S: serde::Serializer>(
         &self,
         serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
+    ) -> core::result::Result<S::Ok, S::Error> {
         serializer.serialize_bool(matches!(self, Self::ToCard))
     }
 }
@@ -763,7 +797,12 @@ pub(crate) fn read_only(request: ApiRequest) -> ApiRequest {
     request.retry(RetryClass::Safe)
 }
 
-impl Client {
+monobank_core::endpoints! {
+    pub(crate) mod order_calls;
+    #[cfg(feature = "tokio")]
+    impl Client via send;
+    impl blocking::Client via send;
+
     /// Creates an installment order; the buyer gets a push in the monobank app.
     ///
     /// `POST /api/order/create`, answered with `201 Created` (`200 OK` is taken as
@@ -772,7 +811,7 @@ impl Client {
     ///
     /// The order starts as `IN_PROCESS/WAITING_FOR_CLIENT`; what the buyer decides comes
     /// as a callback to [`CreateOrderRequest::result_callback`] or by polling
-    /// [`order_state`](Self::order_state).
+    /// [`order_state`](crate::LinkClient::order_state).
     ///
     /// Sent once, never repeated by the SDK. The bank documents the call as idempotent
     /// by `store_order_id`: a second request with the same id creates nothing and
@@ -804,37 +843,33 @@ impl Client {
     ///
     /// # Examples
     ///
-    /// ```no_run
+    /// ```
     /// use jiff::civil::date;
     /// use monobank_installment::order::{CreateOrderRequest, OrderInvoice, Product, SalesChannel};
-    /// use monobank_installment::{Client, Currency, Environment, Money, Phone, StoreOrderId};
+    /// use monobank_installment::{Currency, Money, Phone, StoreOrderId, calls};
     ///
-    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// let client = Client::builder("test_store_with_confirm", "secret_98765432--123-123")
-    ///     .environment(Environment::Sandbox)
-    ///     .build()?;
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let price = Money::parse_major("2499.99", Currency::UAH)?;
-    /// let created = client
-    ///     .create_order(&CreateOrderRequest::new(
-    ///         StoreOrderId::new("ORD-2024-001234"),
-    ///         // In the sandbox a phone ending in 1 is approved.
-    ///         Phone::new("+380501234561"),
-    ///         price,
-    ///         OrderInvoice::new("INV-2024-001234", date(2024, 1, 15), SalesChannel::Internet),
-    ///         [3, 6, 10],
-    ///         [Product::new("Телевізор", 1, price)],
-    ///     ))
-    ///     .await?;
-    /// println!("order {}", created.order_id);
+    /// let order = CreateOrderRequest::new(
+    ///     StoreOrderId::new("ORD-2024-001234"),
+    ///     // In the sandbox a phone ending in 1 is approved.
+    ///     Phone::new("+380501234561"),
+    ///     price,
+    ///     OrderInvoice::new("INV-2024-001234", date(2024, 1, 15), SalesChannel::Internet),
+    ///     [3, 6, 10],
+    ///     [Product::new("Телевізор", 1, price)],
+    /// );
+    /// // With the async client: `let created = client.create_order(&order).await?;`
+    /// let call = calls::create_order(&order)?;
+    /// assert_eq!(call.request().route(), "/api/order/create");
     /// # Ok(())
     /// # }
     /// ```
     #[doc(alias = "/api/order/create")]
     #[doc(alias = "create")]
-    pub async fn create_order(&self, request: &CreateOrderRequest) -> Result<CreatedOrder> {
+    pub fn create_order(&self, request: &CreateOrderRequest) -> CreatedOrder {
         request.check()?;
-        self.send(ApiRequest::post(CREATE).json(request)?.expect(CREATED))
-            .await
+        ApiRequest::post(CREATE).json(request)?.expect(CREATED)
     }
 
     /// The order's current state.
@@ -857,8 +892,8 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/order/state")]
     #[doc(alias = "getOrderState")]
-    pub async fn order_state(&self, order: &OrderId) -> Result<OrderStateInfo> {
-        self.send(read_only(by_order(STATE, order)?)).await
+    pub fn order_state(&self, order: &OrderId) -> OrderStateInfo {
+        read_only(by_order(STATE, order)?)
     }
 
     /// Confirms the sale: the installments start (`SUCCESS/ACTIVE`).
@@ -871,7 +906,7 @@ impl Client {
     /// the answer's state is `SUCCESS`, not on a callback alone (a captured callback
     /// can be posted again). Not needed for a QR cart. Sent once: after
     /// [`Error::Transport`](crate::Error::Transport), read
-    /// [`order_state`](Self::order_state) before sending it again.
+    /// [`order_state`](crate::LinkClient::order_state) before sending it again.
     ///
     /// # Errors
     ///
@@ -884,8 +919,8 @@ impl Client {
     ///   it; read the state, do not repeat.
     #[doc(alias = "/api/order/confirm")]
     #[doc(alias = "confirm")]
-    pub async fn confirm_order(&self, order: &OrderId) -> Result<OrderStateInfo> {
-        self.send(by_order(CONFIRM, order)?).await
+    pub fn confirm_order(&self, order: &OrderId) -> OrderStateInfo {
+        by_order(CONFIRM, order)?
     }
 
     /// Cancels the order from the store's side (`FAIL/REJECTED_BY_STORE`): the goods
@@ -895,7 +930,7 @@ impl Client {
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--reject).
     ///
     /// Sent once: after [`Error::Transport`](crate::Error::Transport), read
-    /// [`order_state`](Self::order_state) before sending it again.
+    /// [`order_state`](crate::LinkClient::order_state) before sending it again.
     ///
     /// # Errors
     ///
@@ -908,8 +943,8 @@ impl Client {
     ///   it; read the state, do not repeat.
     #[doc(alias = "/api/order/reject")]
     #[doc(alias = "reject")]
-    pub async fn reject_order(&self, order: &OrderId) -> Result<OrderStateInfo> {
-        self.send(by_order(REJECT, order)?).await
+    pub fn reject_order(&self, order: &OrderId) -> OrderStateInfo {
+        by_order(REJECT, order)?
     }
 
     /// Returns goods of a `SUCCESS` order, in full or in part; the bank recomputes what
@@ -924,7 +959,7 @@ impl Client {
     ///
     /// Sent once, never repeated: a repeat could return the money twice. After
     /// [`Error::Transport`](crate::Error::Transport), read
-    /// [`order_data`](Self::order_data) (its `reverse_list`) before sending it again.
+    /// [`order_data`](crate::LinkClient::order_data) (its `reverse_list`) before sending it again.
     ///
     /// # Errors
     ///
@@ -940,9 +975,9 @@ impl Client {
     ///   it and the money may have moved; do not repeat, read the order.
     #[doc(alias = "/api/order/return")]
     #[doc(alias = "returnOrder")]
-    pub async fn return_order(&self, request: &ReturnRequest) -> Result<ReturnResult> {
+    pub fn return_order(&self, request: &ReturnRequest) -> ReturnResult {
         request.check()?;
-        self.send(ApiRequest::post(RETURN).json(request)?).await
+        ApiRequest::post(RETURN).json(request)?
     }
 
     /// The order's details: total, invoice, buyer's card and IBAN, and every return.
@@ -962,24 +997,26 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/order/data")]
     #[doc(alias = "getOrderShortData")]
-    pub async fn order_data(&self, order: &OrderId) -> Result<OrderDetails> {
-        self.send(read_only(by_order(DATA, order)?)).await
+    pub fn order_data(&self, order: &OrderId) -> OrderDetails {
+        read_only(by_order(DATA, order)?)
     }
 
     /// The order's details without the returns: the older form of
-    /// [`order_data`](Self::order_data).
+    /// [`order_data`](crate::LinkClient::order_data).
     ///
     /// `POST /api/order/info`, deprecated by the bank.
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--info).
     ///
     /// # Errors
     ///
-    /// As [`order_data`](Self::order_data).
-    #[deprecated(note = "the bank deprecated /api/order/info; use `order_data`")]
+    /// As [`order_data`](crate::LinkClient::order_data).
     #[doc(alias = "/api/order/info")]
+    #[deprecated(note = "the bank deprecated /api/order/info; use `order_data`")]
+    // The async and blocking forms run the deprecated pure call.
+    #[allow(deprecated)]
     #[doc(alias = "getOrderShortInfo")]
-    pub async fn order_info(&self, order: &OrderId) -> Result<OrderDetails> {
-        self.send(read_only(by_order(INFO, order)?)).await
+    pub fn order_info(&self, order: &OrderId) -> OrderDetails {
+        read_only(by_order(INFO, order)?)
     }
 
     /// Whether the buyer has paid every part, and whether the bank can send the money
@@ -1002,8 +1039,8 @@ impl Client {
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge).
     #[doc(alias = "/api/order/check/paid")]
     #[doc(alias = "checkInstallmentIsPaid")]
-    pub async fn check_paid(&self, order: &OrderId) -> Result<PaidStatus> {
-        self.send(read_only(by_order(CHECK_PAID, order)?)).await
+    pub fn check_paid(&self, order: &OrderId) -> PaidStatus {
+        read_only(by_order(CHECK_PAID, order)?)
     }
 }
 

@@ -67,6 +67,11 @@ jobs:
       - run: cargo clippy -p monobank-personal --lib --no-default-features --locked -- -D warnings
       - run: cargo clippy -p monobank-personal --lib --no-default-features --features std --locked -- -D warnings
       - run: cargo clippy -p monobank-personal --lib --no-default-features --features blocking,rustls --locked -- -D warnings
+      # The workspace runs build monobank-installment with tokio (the facade turns it on);
+      # these build its library without tokio: with no features, and with the blocking
+      # client alone. `--lib`: the dev-dependencies would turn tokio and std back on.
+      - run: cargo clippy -p monobank-installment --lib --no-default-features --locked -- -D warnings
+      - run: cargo clippy -p monobank-installment --lib --no-default-features --features blocking,rustls --locked -- -D warnings
 
   test:
     # An HTTP SDK has little OS-specific code, but TLS backends and paths differ.
@@ -161,6 +166,12 @@ jobs:
               fi
             done
           done
+          # Crates whose doc links resolve differently with the blocking client alone
+          # or with std alone (`LinkClient`).
+          for crate in monobank-installment; do
+            cargo doc -p "$crate" --no-default-features --features blocking --no-deps --locked
+            cargo doc -p "$crate" --no-default-features --features std --no-deps --locked
+          done
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -242,7 +253,7 @@ jobs:
       # dependencies). A crate joins by its name in the list.
       - name: no_std build on riscv32imc
         run: |
-          for crate in monobank-acquiring monobank-personal; do
+          for crate in monobank-acquiring monobank-installment monobank-personal; do
             cargo build -p "$crate" --no-default-features --target riscv32imc-unknown-none-elf --locked
           done
         env:

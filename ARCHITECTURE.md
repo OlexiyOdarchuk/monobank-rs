@@ -48,9 +48,8 @@ Spec drift found on 2026-12-16 against the Go SDK's last check (2026-11-16):
 Planned for 1.0.0 (maintainer, 2026-12-17): a blocking client (ureq 3, feature
 `blocking`) and a device front-end for ESP32 with embassy (`monobank-embassy`), both on
 a public layer of calls that build requests and parse answers without I/O. Built so far:
-the calls layer (#162), core's blocking transport (#163), personal's calls, blocking
-clients and `no_std` build (#164) and acquiring's calls and blocking client (#165); the
-other API crates' blocking clients and the device front-end are not built yet. Design:
+the calls layer (#162) and core's blocking transport (#163); the API crates' blocking
+clients and the device front-end are not built yet. Design:
 `plans/embedded-and-blocking.md`.
 
 ### Out of scope (each has an issue for votes and pull requests)
@@ -118,8 +117,8 @@ Rules:
 - All crates share one version and are released together (workspace version), except
   `monobank-laravel` (maintainer, 2026-12-17; `plans/laravel.md`). It sits on top of
   the facade, with the facade's API features forwarded, so `Inject<monobank::x::Client>`
-  in an app is the type it registers. Its version follows `laravel-rust`'s minor,
-  because each 0.x minor of the framework may break the traits
+  in an app is the type it registers. Its version follows `laravel-rust`'s minor (0.5.x
+  for `laravel-rust` 0.5), because each 0.x minor of the framework may break the traits
   its types implement; it is published by the same release run, right after the facade.
   It is not a facade feature while `laravel-rust` is 0.x: a `cargo update` that moved
   the feature to the next framework minor would break apps on the previous one. Its
@@ -149,11 +148,11 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `subtle`, `uuid` | Constant-time comparison of Bearer token bytes, and parsing the signed UUID headers on business webhooks. `subtle` also compares the personal relay's key and admin-secret digests and the account's `clientId`: a hand-written loop can be turned back into an early exit by the optimizer. |
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests, and the personal one where a test runs on tokio's paused clock (real sockets would let that clock jump); in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
-| `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM; the business token endpoint writes its tokens in base64url. |
-| `url` | (core: with `tokio` or `blocking`; acquiring: with `std`, as `url` does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter, so a `no_std` build shows a URL's origin in `Debug` only when it is already in the parser's form, else its scheme or `***`; personal: with `std`, to check webhook and callback URLs and for `Debug` of them, which without `std` are checked as text and show as `***`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
+| `base64` | Already in the tree through reqwest, so it costs nothing to use. The installment signature (with `alloc` only in the `no_std` build). Open Banking's test-certificate desk takes the CSR as base64 of its PEM; the business token endpoint writes its tokens in base64url. |
+| `url` | (core: with `tokio` or `blocking`; business and installment: with `std`, as url does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
-| `laravel-rust` (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
+| `laravel-rust` 0.5 (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
 | `axum` 0.8 (optional) | Ready webhook handlers. In `monobank-core` only for `impl IntoResponse for WebhookError` (the orphan rule puts it next to the type). Optional in `monobank-personal`, `monobank-acquiring`, `monobank-business` and `monobank-installment` for `Receiver::into_router` (and personal's `Receiver::relay_api_router`, which turns on axum's `tokio` feature: the client address comes in `ConnectInfo`, which exists only with it; an app that serves with `axum::serve` has it on anyway); a dev-dependency of personal, acquiring and installment (the router tests serve it) and of the facade, whose `jar_payments` and `acquiring_axum` examples serve the webhook with it. |
 | `actix-web` 4 (optional, no default features; 4.24.2 or newer) | Ready webhook resources for actix-web apps (#18; maintainer, 2026-12-24: in 1.0, feature `actix-web`). In `monobank-core` for `impl ResponseError for WebhookError` (orphan rule) and the hidden glue the API crates share (`__actix`: headers from `http` 0.2 to `http` 1 value by value with `append`, so a repeated header reaches the receiver as it came; the body read up to the limit; the answers); optional in `monobank-personal` (`into_actix_resource`, `relay_api_actix_service`), `monobank-acquiring`, `monobank-business` and `monobank-installment` (`into_actix_resource`), passed through by corporate and the facade; a dev-dependency of the facade, whose `webhooks_actix` example serves every receiver and `web_actix` a whole app (a client in the state, the personal receiver, the relay's API). With no default features it adds 18 packages to the lock file (the `actix-*` crates, `http` 0.2, `bytestring`, `derive_more`, `regex-lite`, `language-tags` and a few small ones) and none to a build without the feature. actix-http 3.19, which the MSRV-aware resolver locked for 1.88, has RUSTSEC-2026-0446, -0447, -0448, -0455, -0552, -0553 and -0554 (request smuggling and early body ends among them); actix-web 4.21 is the first to require an actix-http with all their fixes (3.22). The floor is 4.24.2, which requires 3.23.2: 3.23.1 and 3.23.2 add fixes so far published only as GHSA advisories (GHSA-whjw-r68g-gpmf, chunked size lines and trailers; GHSA-89wv-w357-6wpv, a panic on a huge header name; GHSA-h336-38jf-xhjx). Every fixed actix-http needs Rust 1.89, so the workspace's `rust-version` is 1.89 (decided by recommendation while the maintainer was away, 2026-12-24: MSRV the lowest the dependencies allow, rather than a vulnerable actix-http locked for 1.88 or a feature with its own Rust). Its HTTP/2, TLS, compression and macros stay off: the app that runs the server turns on what it uses. |
 | `wiremock` (testkit, dev) | Mock HTTP server for tests. |
@@ -193,14 +192,14 @@ its breaking release would be ours too. So the public API names only crates that
 | Crate | Where it is public | Why it may be |
 |---|---|---|
 | `http` 1 | `HeaderMap` and `StatusCode` in webhook receivers; with core's `std` feature, `From`/`PartialEq` between core's `Method`, `StatusCode`, `HeaderName`, `HeaderValue`, `Headers` and `http`'s. Errors, `ApiRequest` and `Call` use core's own types since #162, so the pure layer builds `no_std` | The common vocabulary of Rust HTTP; 1.x since 2023. |
-| `bytes` 1 | `Bytes` of the installment PDF documents and of the personal relay API's answers (`http::Response<Bytes>`) | 1.x; what HTTP bodies are made of. |
+| `bytes` 1 | `Bytes` of the installment PDF documents (async client only, `tokio` feature) and of the personal relay API's answers (`http::Response<Bytes>`) | 1.x; what HTTP bodies are made of. |
 | `serde` 1, `serde_json` 1 | `Serialize`/`Deserialize` of the models, `Value` in a few | 1.x; users interoperate with serde anyway. |
 | `jiff` 1 | `Timestamp`, `civil::Date`, `civil::DateTime` (installment); each API crate re-exports the ones its API uses (#297) | 1.x; time in the API. |
 | `futures-core` 0.3 | `Stream` of the paginators | 0.x, but the ecosystem's stream trait, unchanged since 2019; there is no 1.x to use instead. |
 | `axum` 0.8 | `Router`, `IntoResponse`, only with the `axum` feature | Opt-in; the feature is what the user asks for. |
 | `actix-web` 4 | `Resource`, `Route`, `ResponseError`, only with the `actix-web` feature | Opt-in, as `axum`; 4.x since 2022. actix-web 4 is built on `http` 0.2, so `ResponseError::status_code` in the impl for `WebhookError` returns an `http` 0.2 `StatusCode`. rustdoc names that crate `http` like the 1.x one, so `scripts/public-deps.py`, which checks crate names, cannot tell them apart: the `http` 0.2 type is public only through actix-web's trait, with the feature on. |
 | `k256` 0.14 (`k256-0_14`) | `From` both ways between `PublicKey` and `k256::PublicKey`, only with the `k256-0_14` feature | Opt-in, versioned like `reqwest-0_13` (below). |
-| `laravel-rust` (`laravel`) | `monobank-laravel` only: `ServiceProvider`, `Inject`, `Router`, `Config` | It is a package for laravel-rust, and its own version line follows laravel-rust's minor, so a laravel-rust break is a new minor of `monobank-laravel`, not of the SDK. It names no reqwest type. |
+| `laravel-rust` 0.5 (`laravel`) | `monobank-laravel` only: `ServiceProvider`, `Inject`, `Router`, `Config` | It is a package for laravel-rust, and its own version line follows laravel-rust's minor, so a laravel-rust break is a new minor of `monobank-laravel`, not of the SDK. It names no reqwest type. |
 
 reqwest is 0.x, so it is not public: `Error::Transport` holds `TransportError` (opaque,
 `#[non_exhaustive]`, with `is_timeout`, `is_connect`, `is_request`, `is_body`; reqwest's
@@ -806,7 +805,7 @@ Rules that make this so:
   dropped request does not cut them short; each ends with its change or read (without
   a runtime, a key change runs inline).
 
-The tests use the `laravel-rust` version in `Cargo.lock`. Each 0.x
+Written against and checked with `laravel-rust` 0.5.0 (released 2026-12-22; Rust 1.99): each 0.x
 minor may break these notes, so a new minor is a re-check of them and of
 `monobank-laravel`'s tests (`tests/manual_pattern.rs` runs the same pattern as the
 by-hand handlers of the receivers' docs). Laravel's own rules for a webhook handler, by hand:
@@ -886,7 +885,7 @@ and dispatches `BusinessWebhook`.
 `webhooks` turns this route on only in an app that set it up (maintainer, 2026-12-23):
 with neither the secret nor the tokens it answers 404 and the provider logs one `info`
 line; with one of the two the start fails; an app's own receiver turns it on. A route file
-gets only the `Router` in laravel-rust, so the route is in the table either way, with
+gets only the `Router` in laravel-rust 0.5, so the route is in the table either way, with
 its own handler, and the provider decides at boot. "No tokens" is the provider's placeholder
 `BusinessWebhookTokens` still being there (no token credentials either): the app's
 registration comes later and replaces it. `business_routes` asks for both. The token route
@@ -904,7 +903,7 @@ and acquiring routes end in a secret segment (`/webhooks/monobank/personal/<secr
 so the address is one outsiders cannot guess: mounted as a `{secret}` parameter that a
 route middleware compares (time set by the expected length only), answering the same 404
 for every wrong segment, so route listings show no value; `personal_path` and
-`acquiring_path` return the full path as a `Secret`; laravel-rust still records the
+`acquiring_path` return the full path as a `Secret`; laravel-rust 0.5 still records the
 request's path in every log line of the request (5xx error reports included), the
 access line and the OTel span; boot fails, naming the variable, when it is missing for a mounted route or not
 of that form. A handler the app mounts at its own path has the address the app chose.
@@ -925,7 +924,7 @@ delivery, dispatches `PersonalWebhook`, `AcquiringWebhook` or `InstallmentCallba
 inside `laravel::task::spawn`, so a bank that hangs up does not cut the listeners off. A
 listener's error or panic answers 500 and releases the delivery for the redelivery. Boot
 fails for a mounted route (at any path, one or more) whose receiver cannot be built or
-whose event has no listener (the deliveries would be confirmed and lost). laravel-rust
+whose event has no listener (the deliveries would be confirmed and lost). laravel-rust 0.5
 gives a provider no route table, so "mounted" is read from `url::route`: only its "no
 route" error means unmounted. With the `personal` feature the provider also registers
 the command `monobank:webhook [url]`, a command struct added with `app.commands().add`
@@ -1129,30 +1128,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `row` and `end_answer` for one row at a time, so a device never holds an answer);
   `statement_stream` and corporate's are a small async loop around it that paces and
   fetches, and the property test checks that the machine, fed either way, gives the
-  stream's rows and calls. Its seen ids are a `BTreeSet`. Features (#164): `std`
-  (default), `tokio` (default: the async clients, `statement_stream`, the webhook
-  receiver and the relay), `blocking` (`blocking::{Client, PublicClient, JarClient}` on
-  core's ureq transport, each endpoint's blocking form written by `endpoints!`, and
-  `statement`/`statement_iter` by hand). Without `std` the crate builds `no_std` +
-  `alloc` (checked on `riscv32imc-unknown-none-elf`, Rust 1.89): the models, the calls
-  with `StatementPager`, `webhook::verify`, `webhook::parse` and `UnparsedEvent` (its
-  `reason`; `report()` and the "seen" flag need the receiver, so `tokio`). The async
-  stream and the blocking `statement_iter` share one step machine around the walk
-  (`RowLoop` in `pages.rs`: "give this row", "send this call", "stop"), so they differ
-  only in how they wait and fetch; the property test runs both and compares rows and
-  calls. Without `std` three things change. `set_webhook` and a payment's
-  `callbackUrl` are checked as text, not by the `url` crate, which needs atomic
-  read-modify-write that riscv32imc lacks: the text check accepts only what the parsed
-  check accepts (a property test against the parser) and refuses more (an upper-case or
-  non-ASCII host, `http://127.1`, a backslash); with `std` the check is the parser's, as
-  before. `Debug` of a webhook URL is `***` instead of its origin. The field names
-  `UnparsedEvent::reason` keeps are probed again for each key instead of once
-  (`OnceLock` needs `std`). `f64::round` (rates) is written out for `core`, tested
-  against `f64::round` on every float. `monobank_personal::__private` keeps
-  `check_window` and, with `tokio`, `statement_rows` for corporate; with `blocking` it
-  adds `statement_rows_blocking` for corporate's blocking client. `tests/blocking.rs`
-  runs every method through both kinds of client against one mock and compares the
-  requests and the results.
+  stream's rows and calls. Its seen ids are a `BTreeSet`. Not done yet (later pull
+  requests of #164): the `std`/`tokio`/`blocking` features and the `no_std` build, and
+  the blocking forms after #163.
   Personal API (`Client`, X-Token): the statement call's limiter key is the account
   id. The spec allows one statement call per 60 s; monobank's support said on
   2026-12-23 that it counts per token. A live check on 2026-12-24 (a token with 4
@@ -1752,25 +1730,6 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   refused before sending. `GET invoice/receipt` with `email` is never resent (each
   request mails the buyer); the other GETs are `Safe`, every POST `Never`. Basket
   quantities and percents are `Decimal` (thousandths, sent as a JSON number), not `f64`.
-  The `calls` layer and the blocking client (#165, step 3 of
-  `plans/embedded-and-blocking.md`): every endpoint is written once in an `endpoints!`
-  list next to its models, which makes the async method, the blocking one
-  (`blocking::Client`, `blocking` feature) and a pure `calls::x`; the lists are gathered
-  into one public `calls` module. Features: `std` (default), `tokio` (default: the async
-  `Client` and the webhook receiver), `blocking`. Without `std` the crate builds
-  `no_std` + `alloc` (checked on `riscv32imc-unknown-none-elf`): the models, the calls,
-  `webhook::verify` and `WebhookEvent::parse`, `MonopaySigningKey` (not
-  `from_pem_file`), `InvoicePoll`; `reconcile` needs `std` (its `HashMap`). What a
-  client adds from its settings (`settings.rs`, shared by both clients): the test-mode
-  refusals, as guards that each guarded endpoint names with `#[guard(..)]` (core's
-  `endpoints!` runs them in both client forms before the endpoint's body, so a refused
-  call says it is refused, not that its amount or id is wrong), and the `X-Cms` headers,
-  added in `send` by method and route. The pure calls have neither. The invoice poll is a pure machine, `poll::InvoicePoll` (`time_left`,
-  `take`, `timed_out`, time passed in as the time since the start); the async
-  `poll_invoice` runs it on tokio's clock and drops a read at the deadline, the blocking
-  one sleeps the thread and lets a read that started before the deadline finish (the
-  client's timeout bounds it). `tests/blocking.rs` runs every endpoint through both
-  clients against one mock and compares the requests and the results.
 - **installment**: `store-id` + HMAC-SHA256 `signature` header over the exact body bytes
   (computed in the `Authorizer`, so a repeat carries the same bytes and signature); an
   empty secret is refused, before sending and when verifying. An order's `total_sum` and
@@ -1804,6 +1763,23 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   or 200 (a repeat of a `store_order_id`); the PDF answer must be a PDF.
   Requests are checked before sending (phone `+` and 1 to 15 digits, positive UAH
   amounts, 3 to 25 parts, field lengths of the spec).
+  The 16 calls are written once in `endpoints!` lists (#166): `calls::x` is pure and
+  public, the async `Client` and `blocking::Client` run the same `Call`. The PDF is the
+  one call outside the lists: the async client keeps returning `Bytes`, while
+  `calls::guarantee_letter_pdf` and the blocking client return `Vec<u8>`; whether an
+  answer is a PDF is decided in its parse step. Features: `std`, `tokio` (both default)
+  and `blocking`. Without `std` the crate is `no_std` + `alloc` (checked with
+  `cargo +1.89 build -p monobank-installment --no-default-features --target
+  riscv32imc-unknown-none-elf` and core's single-core `portable_atomic` cfg): the
+  models, the calls and the signing. `StoreAuth`, the `Authorizer` both clients use, is
+  public so that a front-end of your own can sign the pure calls, and has
+  `verify_callback`. `STORE_ID_HEADER` and `SIGNATURE_HEADER` are core's `HeaderName`
+  (as `TokenAuth::HEADER` since #162), not `http`'s. The callback checks
+  (`receive_callback`, `parse_callback`) and the receiver need `tokio`, as core's
+  webhook building blocks do; `blocking::Client` has `verify_callback`.
+  `tests/blocking.rs` runs every endpoint through both clients against one mock and
+  compares the requests and results. Docs shared by every build link the client's
+  methods through a private `LinkClient` alias, as in business.
 - **openbanking**: mTLS via `reqwest::Identity` (QWAC PEM, given to
   `ClientBuilder::identity`); there is no `Client::new`: `build` needs a certificate or
   the user's own `reqwest::Client`. `Debug` shows the certificate's SHA-256
@@ -2031,7 +2007,7 @@ an error message.
 One exception: the Laravel for Rust guide shows `crates/monobank-laravel/examples/guide.rs`
 (`<Example example="monobank-laravel/guide#app" />`), because its code needs the `laravel`
 crate, which the facade does not depend on. It is compiled the same way and never run (it
-would start a web server). The guide names the tested `laravel-rust` version, as
+would start a web server). The guide names the tested `laravel-rust` version (0.5.0), as
 the by-hand handlers in the receivers' docs do; a new minor of `laravel-rust` is a re-check
 of all of them (`scripts/laravel-watch.py`, below).
 

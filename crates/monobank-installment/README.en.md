@@ -7,7 +7,9 @@ QR carts at a cash desk, client checks, guarantee letters (PDF and signed data),
 daily report, and signed callbacks: the `webhook::Receiver` checks the signature and
 filters redeliveries (with an axum router behind the `axum` feature and an actix-web resource behind `actix-web`). Requests are
 signed with HMAC-SHA256 over the exact bytes sent; amounts are exact kopecks, never
-floats.
+floats. With `blocking` there is a blocking client, `blocking::Client` (ureq, no tokio
+and no reqwest); without the default features (`std`, `tokio`, `rustls`) the crate is `no_std` +
+`alloc`: the models, the pure `calls` and the request signing `StoreAuth`, for a device.
 
 ```rust
 use monobank_installment::{Client, Environment, OrderId};
