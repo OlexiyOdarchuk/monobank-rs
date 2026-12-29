@@ -568,3 +568,40 @@ async fn with_per_key_a_payment_call_does_not_wait_behind_client_info() {
     .unwrap();
     assert_eq!(status.status, PaymentState::Success);
 }
+
+#[tokio::test]
+async fn selected_debit_account_and_additional_payer_types() {
+    use monobank_personal::AccountId;
+    let server = MockServer::start().await;
+    let client = Client::builder("token")
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+    for (kind, expected) in [("white", CardType::White), ("fop", CardType::Fop)] {
+        let id = "kKGVoZuHWzqVoZuH";
+        let payment = order().account(AccountId::new(id));
+        assert!(!format!("{payment:?}").contains(id));
+        endpoint("/personal/payment/create")
+            .and(body_json(json!({
+                "externalId": EXTERNAL, "account": id, "receiver":{"type":"card","card":CARD},
+                "amount":15000,"ccy":980,"purpose":PURPOSE,"callbackUrl":CALLBACK
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "paymentId": ID,"status":"awaiting_confirmation","payer":{"type":kind}
+            })))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let created = client.create_payment(&payment).await.unwrap();
+        assert_eq!(created.payer.unwrap().card_type, Some(expected));
+    }
+    for blank in ["", "  "] {
+        let payment = order().account(AccountId::new(blank));
+        assert!(matches!(
+            client.create_payment(&payment).await,
+            Err(Error::InvalidRequest(_))
+        ));
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}

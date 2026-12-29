@@ -1,0 +1,1 @@
+- Personal payments can select the debit account with `PaymentRequest::account`. Payer types now include `CardType::White` and `CardType::Fop`.

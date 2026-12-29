@@ -14,7 +14,7 @@ confirms it. Payments have to be enabled for the token at
 [api.monobank.ua](https://api.monobank.ua/).
 
 :::caution[Not confirmed live]
-These calls follow the spec `v250818`; they have not been confirmed against the live bank.
+These calls follow the spec `v261218`; they have not been confirmed against the live bank.
 Try them with a small amount before you rely on them.
 :::
 
@@ -38,6 +38,9 @@ MONO_TOKEN=... MONO_PAYEE_IBAN=UA... MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-mone
 
 - Amount: at least 1 UAH, hryvnia only. Purpose: 3 to 420 characters. `externalId`: up to 50
   characters, unique for the client for 24 hours. The SDK checks these before sending.
+- Pass a UAH account ID from `client_info` to `request.account(id)` or let the bank choose.
+  For a sole proprietor account the bank requires `Payee::Card` with the owner's black,
+  white, platinum or iron card and a purpose of at least 6 characters.
 - Payee: `Payee::Iban`, `Payee::Card` or `Payee::Phone`.
 - The call is **never repeated by itself**. After a timeout, a 5xx or an answer that cannot be
   read, the payment may exist. Repeating with the same `externalId` is safe: the bank refuses
