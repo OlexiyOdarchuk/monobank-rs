@@ -116,7 +116,7 @@ fn responses_hide_people_accounts_texts_and_link_paths() {
         r#"{{"resourceId":"acc-1","iban":"{IBAN}","currency":"UAH","balances":[]}}"#
     ))
     .unwrap();
-    check(&account, &[IBAN], &["acc-1", "UA***6001"]);
+    check(&account, &[IBAN, "acc-1"], &["AccountId(***)", "UA***6001"]);
     let page: TransactionsPage = serde_json::from_str(&format!(
         r#"{{"account":{{"iban":"{IBAN}"}},"transactions":{{"booked":[{{"transactionId":"tx-1",
         "transactionAmount":{{"currency":"UAH","amount":"42.00"}},"creditor":{{"name":"{NAME}"}},
