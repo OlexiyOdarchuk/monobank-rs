@@ -162,6 +162,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `libfuzzer-sys` 0.4, `arbitrary` 1 (`fuzz/` only) | The fuzz targets (see "Tests"). `fuzz/` is its own package and workspace, never published, so no crate of the SDK depends on them. |
 | `criterion` 0.8 (`monobank-personal`, dev, no default features) | The decoding benchmark of a 500-row statement page, a row and a webhook event (`cargo bench -p monobank-personal`). A dev-dependency only, so no user's build sees it; without its default features there are no plots and no rayon. Not run in CI: a shared runner's numbers say nothing. |
 | `zeroize` (core, with `rustls`; `monobank-laravel`, with `corporate` or `openbanking`) | Wipes the temporary certificate-plus-key buffer `tls::backend_identity` builds for reqwest (not `Secret`, and not reqwest's own copy); already in the tree through rustls. `monobank-laravel` wipes the buffer a key or certificate file is read into, before the key goes into its `Secret`. |
+| `rustls` 0.23 (core) | Check a blocking mTLS identity with the same provider ureq uses before it opens a connection. |
 | `rcgen`, `tokio-rustls` (openbanking, dev) | A test CA, server and client certificates made in the test, and a local TLS server that requires a client certificate: the mTLS identity is checked over real TLS with each backend, with no key committed. Both use aws-lc-rs, already in the tree through reqwest's rustls. |
 
 TLS features: the workspace entries of `reqwest`, `monobank-core` and the API crates
@@ -356,9 +357,7 @@ Decided (maintainer, 2026-12-17; `plans/embedded-and-blocking.md`, section 2), b
 - The blocking `Transport` (`blocking` feature, #163) runs calls on the calling thread:
   the same base URL rules, retries, limits, body limits (it reads at most the limit
   plus one byte) and `TransportError`s as the async one. Not there: reports of
-  undocumented behaviour (they need the async client), a client certificate (ureq panics
-  on a key that does not match its certificate, so it waits for Open Banking's blocking
-  client), and `configure_reqwest_0_13`. Its `root_certificate` trusts the given roots
+  undocumented behaviour (they need the async client), and `configure_reqwest_0_13`. Its `root_certificate` trusts the given roots
   instead of the system's, since ureq cannot add a root to the platform's verifier.
 - The async `Transport` executes calls and still takes a bare `ApiRequest` for the API
   crates that have not moved; their async signatures do not change. Reports of
@@ -1803,7 +1802,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `tests/blocking.rs` runs every endpoint through both clients against one mock and
   compares the requests and results. Docs shared by every build link the client's
   methods through a private `LinkClient` alias, as in business.
-- **openbanking**: mTLS via `reqwest::Identity` (QWAC PEM, given to
+- **openbanking**: the pure `calls` and `TransactionsPager` use `no_std` + `alloc`.
+  A device must supply its own mTLS connector. The blocking client uses ureq with
+  a QWAC. With rustls it checks the key against the certificate before handing it
+  to ureq, which would panic on a mismatch. The async client uses mTLS via `reqwest::Identity` (QWAC PEM, given to
   `ClientBuilder::identity`); there is no `Client::new`: `build` needs a certificate or
   the user's own `reqwest::Client`. `Debug` shows the certificate's SHA-256
   fingerprint. Base URLs include `/ext` (the spec's servers), routes are the spec's

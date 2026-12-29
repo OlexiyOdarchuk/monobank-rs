@@ -461,3 +461,13 @@ async fn a_failed_page_ends_the_stream_with_its_error() {
     assert!(err.api_error().unwrap().is_unauthorized());
     assert_eq!(err.api_error().unwrap().code(), Some("CONSENT_INVALID"));
 }
+
+#[cfg(feature = "rustls")]
+#[tokio::test]
+async fn blocking_matches_the_pure_calls() {
+    support::compare_calls(|client| {
+    let query = TransactionsQuery::new(BookingStatus::Both);
+    support::compare!(client, accounts(&consent()) => None, accounts_with_balances(&consent()) => None,
+    balances(&consent(),&account()) => None, transactions(&consent(),&account(),&query) => None)
+    }).await;
+}

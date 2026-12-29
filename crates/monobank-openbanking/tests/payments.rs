@@ -611,3 +611,22 @@ async fn reads_of_a_payment_are_repeated() {
     assert_eq!(status, TransactionStatus::Rejected);
     assert_eq!(requests(&server).await.len(), 2);
 }
+
+#[cfg(feature = "rustls")]
+#[tokio::test]
+async fn blocking_matches_the_pure_calls() {
+    support::compare_calls(|client| {
+        use PaymentProduct::CreditTransfers as product;
+        support::compare!(
+            client,
+            create_payment(product, &request()),
+            payment(product, &payment()),
+            payment_status(product, &payment()),
+            cancel_payment(product, &payment()),
+            start_payment_authorisation(product, &payment(), Some(ScaApproach::Redirect)),
+            payment_authorisations(product, &payment()),
+            payment_authorisation_status(product, &payment(), &AuthorisationId::new("a"))
+        )
+    })
+    .await;
+}

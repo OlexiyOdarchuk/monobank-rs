@@ -174,3 +174,40 @@ async fn certificate_status_reads_the_spec_example_and_is_repeated() {
         Err(Error::InvalidRequest(_))
     ));
 }
+
+#[tokio::test]
+async fn blocking_desk_matches_the_pure_calls() {
+    use monobank_openbanking::{blocking, calls};
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&server)
+        .await;
+    let desk = blocking::CertificateDesk::builder()
+        .base_url(server.uri())
+        .build()
+        .unwrap();
+    let csr = Csr::from_base64("LS0tLS1CRUdJTi...");
+    let expected = [
+        calls::request_certificate(&application())
+            .unwrap()
+            .request()
+            .clone(),
+        calls::certificate_status(&csr).unwrap().request().clone(),
+    ];
+    tokio::task::spawn_blocking(move || {
+        assert!(matches!(
+            desk.request_certificate(&application()),
+            Err(Error::Api(_))
+        ));
+        assert!(matches!(desk.certificate_status(&csr), Err(Error::Api(_))));
+    })
+    .await
+    .unwrap();
+    let sent = server.received_requests().await.unwrap();
+    assert_eq!(sent.len(), expected.len());
+    for (sent, req) in sent.iter().zip(expected) {
+        assert_desk_call(sent, &req.path().unwrap());
+        assert_eq!(sent.body, req.body_bytes().unwrap());
+    }
+}
