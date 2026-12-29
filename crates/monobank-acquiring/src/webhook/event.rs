@@ -1,12 +1,13 @@
 //! What the bank posts: the invoice, and how its redeliveries are recognised.
 
-use std::borrow::Cow;
-use std::fmt::Write as _;
+use alloc::borrow::Cow;
+use core::fmt::Write as _;
 
 use monobank_core::webhook::{DedupKey, InvalidBody};
 use sha2::{Digest as _, Sha256};
 
 use crate::invoice::Invoice;
+use crate::prelude::*;
 
 /// The SHA-256 of a webhook's body, kept in the [`Invoice`] that [`parse`] reads from
 /// it: the dedup key of a webhook without `modifiedDate` needs the bytes as sent, and

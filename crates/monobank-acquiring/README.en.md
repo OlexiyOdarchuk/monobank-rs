@@ -14,6 +14,11 @@ charge means.
 The signature of the monopay button's orders (`monopay::MonopaySigningKey`) follows the
 published algorithm but has not yet been checked against the live bank.
 
+Next to the async client (tokio) there is a blocking one (`blocking::Client`, the
+`blocking` feature, no tokio) and the pure `calls`, which build a request and read the
+answer without I/O, for a transport of your own or a device. Without the `std` feature
+the crate builds `no_std` with `alloc`.
+
 ```rust
 use monobank_acquiring::invoice::InvoiceRequest;
 use monobank_acquiring::{Client, Currency, Money};

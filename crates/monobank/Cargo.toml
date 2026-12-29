@@ -16,9 +16,9 @@ readme = "../../README.md"
 autoreport = ["monobank-core/autoreport"]
 default = ["personal", "rustls"]
 # One feature per API. Each API crate adds its line here when it is implemented.
-personal = ["dep:monobank-personal"]
+personal = ["dep:monobank-personal", "monobank-personal/tokio"]
 corporate = ["dep:monobank-corporate"]
-acquiring = ["dep:monobank-acquiring"]
+acquiring = ["dep:monobank-acquiring", "monobank-acquiring/tokio"]
 installment = ["dep:monobank-installment"]
 business = ["dep:monobank-business"]
 openbanking = ["dep:monobank-openbanking"]
