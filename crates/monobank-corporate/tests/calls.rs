@@ -606,3 +606,47 @@ fn the_statement_pager_checks_before_the_first_call() {
         now
     )));
 }
+
+#[test]
+fn grants_page_and_cursor() {
+    use monobank_corporate::GrantCursor;
+    let path = "/personal/corp/grants";
+    let first = calls::grants(None, None).unwrap();
+    assert_request(&first, Method::GET, path, path, true);
+    assert!(first.request().body_bytes().is_none());
+    let page = finish_with(first,200,r#"{"grants":[{"expiresAt":"2026-11-01T09:00:00Z","grantedAt":"2026-05-01T09:00:00Z","name":"Шевченко Тарас","permissions":"psf","requestIdMask":"uLkw…5C7A","sendIds":["masked-account"]},{"expiresAt":null}],"nextCursor":"private+/="}"#).unwrap();
+    let grant = &page.grants[0];
+    assert_eq!(
+        grant.granted_at.unwrap().to_string(),
+        "2026-05-01T09:00:00Z"
+    );
+    assert_eq!(
+        grant.expires_at.unwrap().to_string(),
+        "2026-11-01T09:00:00Z"
+    );
+    assert_eq!(grant.send_ids[0].as_str(), "masked-account");
+    assert!(page.grants[1].expires_at.is_none());
+    let mask = grant.request_id_mask.as_ref().unwrap();
+    assert_eq!(mask.as_str(), "uLkw…5C7A");
+    let cursor = page.next_cursor.as_ref().unwrap();
+    let debug = format!("{page:?} {grant:?} {mask:?} {cursor:?}");
+    for private in ["private", "Шевченко", "uLkw", "5C7A", "masked-account"] {
+        assert!(!debug.contains(private));
+    }
+    for limit in [1, 100] {
+        let next = calls::grants(Some(limit), Some(cursor)).unwrap();
+        assert_request(
+            &next,
+            Method::GET,
+            &format!("{path}?limit={limit}&cursor=private%2B%2F%3D"),
+            path,
+            true,
+        );
+        let last = finish_with(next, 200, r#"{"grants":[],"nextCursor":null}"#).unwrap();
+        assert!(last.next_cursor.is_none());
+    }
+    for n in [0, 101] {
+        assert!(invalid(&calls::grants(Some(n), None)));
+    }
+    assert!(invalid(&calls::grants(None, Some(&GrantCursor::new(" ")))));
+}

@@ -100,6 +100,17 @@ hour, and returns the bank's newest 500 rows of it.
 
 <Example example="monobank/corporate_access#one_call" />
 
+## Active grants
+
+`client.grants(None, None).await?` calls `GET /personal/corp/grants` for the company.
+The bank returns up to 100 active grants, newest first. Pass `Some(25)` as the first
+argument for pages of 25. Pass `page.next_cursor.as_ref()` as the second argument
+for the next page. Stop when the cursor is absent. The bank allows 10 requests per
+minute per key, including invalid requests.
+
+Keep the full `RequestId`. The `request_id_mask` contains only the first and last four
+characters. Multiple records may match, and revocation requires the full ID.
+
 ## End the access
 
 <Example example="monobank/corporate_access#revoke" />

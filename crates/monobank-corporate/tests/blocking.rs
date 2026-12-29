@@ -345,3 +345,6 @@ fn debug_shows_only_the_key_id() {
     assert!(debug.contains(support::KEY_ID), "{debug}");
     assert!(!debug.contains("BEGIN"), "{debug}");
 }
+
+same_on_both!(grants: "GET" "/personal/corp/grants" => r#"{"grants":[],"nextCursor":null}"#,
+    Signed::Plain, |c| c.grants(Some(10),Some(&monobank_corporate::GrantCursor::new("page+/="))));

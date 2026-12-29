@@ -100,6 +100,17 @@ openssl ecparam -name secp256k1 -genkey -noout -out private.pem
 
 <Example example="monobank/corporate_access#one_call" />
 
+## Чинні доступи
+
+`client.grants(None, None).await?` викликає `GET /personal/corp/grants` від імені компанії.
+Банк повертає до 100 доступів від найновіших до найстаріших. Передайте
+`Some(25)` першим аргументом, щоб отримувати по 25. Для наступної сторінки передайте
+`page.next_cursor.as_ref()` другим аргументом. Зупиніться, коли курсора немає.
+Банк дозволяє 10 запитів на хвилину на ключ, включно з невалідними.
+
+Зберігайте повний `RequestId`. Маска `request_id_mask` містить лише перші й останні чотири
+символи, може збігатися в кількох записах і не дає змоги відкликати доступ.
+
 ## Завершіть доступ
 
 <Example example="monobank/corporate_access#revoke" />

@@ -10,7 +10,6 @@ use monobank_personal::__private::{StatementWalk, check_window};
 use monobank_personal::{AccountId, StatementItem};
 use serde::Serialize;
 
-use crate::Timestamp;
 use crate::access::{AccessRequest, AccessRequestCreated, AuthStatus, Grant, RequestId};
 use crate::auth::{X_PERMISSIONS, X_REQUEST_ID};
 #[cfg(feature = "blocking")]
@@ -27,6 +26,7 @@ use crate::errors::is_pending;
 use crate::key::CorporateKey;
 use crate::prelude::*;
 use crate::signature::{SignatureCreated, SignatureRequest, SignatureRequestId, SignatureStatus};
+use crate::{GrantCursor, GrantsPage, Timestamp};
 
 pub(crate) const REGISTRATION: &str = "/personal/auth/registration";
 pub(crate) const REGISTRATION_STATUS: &str = "/personal/auth/registration/status";
@@ -35,6 +35,7 @@ const AUTH_REQUEST: &str = "/personal/auth/request";
 const CLIENT_INFO: &str = "/personal/client-info";
 pub(crate) const STATEMENT: &str = "/personal/statement/{account}/{from}/{to}";
 const STATEMENT_TO_NOW: &str = "/personal/statement/{account}/{from}";
+const GRANTS: &str = "/personal/corp/grants";
 const SETTINGS: &str = "/personal/corp/settings";
 const WEBHOOK: &str = "/personal/corp/webhook";
 const GRANTS_REVOKE: &str = "/personal/corp/grants/revoke";
@@ -76,6 +77,33 @@ monobank_core::endpoints! {
     #[doc(alias = "SettingsResponse")]
     pub fn settings(&self) -> Settings {
         ApiRequest::get(SETTINGS)
+    }
+
+    /// Lists the company's active grants, newest first.
+    ///
+    /// `GET /personal/corp/grants`.
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1corp~1grants/get).
+    /// Omit the cursor on the first call, then pass the previous page's
+    /// `next_cursor` until it is absent. The default limit is 100.
+    /// The bank counts even invalid requests toward 10 calls per minute per
+    /// `X-Key-Id`. The signature covers the time and path without the query.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidRequest`] for a limit outside 1..=100 or a blank cursor.
+    /// - [`Error::Api`] for 400, 403, 404 or 429.
+    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    #[doc(alias = "/personal/corp/grants")]
+    pub fn grants(&self, limit: Option<u8>, cursor: Option<&GrantCursor>) -> GrantsPage {
+        if limit.is_some_and(|n| !(1..=100).contains(&n)) {
+            return Err(invalid("grant limit must be between 1 and 100"));
+        }
+        if let Some(value) = cursor {
+            non_empty(value.as_str().trim(), "grant cursor")?;
+        }
+        ApiRequest::get(GRANTS)
+            .query_opt("limit",limit.map(|n|n.to_string()))
+            .query_opt("cursor",cursor.map(GrantCursor::as_str))
     }
 
     /// Sets the company's webhook: where the bank POSTs every new transaction of every

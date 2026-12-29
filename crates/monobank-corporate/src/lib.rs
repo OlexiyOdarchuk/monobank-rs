@@ -17,7 +17,7 @@
 //! | Task | Calls |
 //! |---|---|
 //! | Apply for access to the API | [`register`](LinkClient::register), [`registration_status`](LinkClient::registration_status), [`cancel_registration`](LinkClient::cancel_registration) |
-//! | The company | [`settings`](LinkClient::settings), [`update`](LinkClient::update), [`rename`](LinkClient::rename), [`cancel_rename`](LinkClient::cancel_rename) |
+//! | The company | [`grants`](LinkClient::grants), [`settings`](LinkClient::settings), [`update`](LinkClient::update), [`rename`](LinkClient::rename), [`cancel_rename`](LinkClient::cancel_rename) |
 //! | Ask a client for access | [`request_access`](LinkClient::request_access), [`access_status`](LinkClient::access_status), [`revoke_grant`](LinkClient::revoke_grant) |
 //! | A client's data | [`client_info`](LinkClient::client_info), [`statement`](LinkClient::statement), [`statement_stream`] |
 //! | New transactions of all clients | [`set_webhook`](LinkClient::set_webhook), [`delete_webhook`](LinkClient::delete_webhook), [`webhook::Receiver`] |
@@ -112,7 +112,7 @@
 //! # }
 //! ```
 //!
-//! `settings` and the webhook calls are the company's own, not a client's: they send no
+//! `grants`, `settings` and the webhook calls are the company's own, not a client's: they send no
 //! `X-Request-Id`, and `X-Sign` covers `X-Time` and the path.
 //!
 //! # When the bank refuses the key
@@ -130,7 +130,7 @@
 //!
 //! The spec documents no rate limit for this API, only 429 for too many requests from
 //! one IP; give the client a [`RateLimiter`] if you need one. The calls that only read
-//! (settings, access status, client info, statements, registration status, signature
+//! (grants, settings, access status, client info, statements, registration status, signature
 //! status) are repeated after a temporary failure per the client's [`RetryPolicy`];
 //! the others are sent once, because a failure can come after the bank did the work.
 //!
@@ -278,6 +278,7 @@ mod client_info;
 mod company;
 mod endpoints;
 mod errors;
+mod grants;
 mod key;
 mod permission;
 mod redact;
@@ -310,6 +311,7 @@ pub use company::{
     RegistrationStatus, RenameRequest, RenameStatus, Settings,
 };
 pub use errors::{AccessDenied, KeyRefused};
+pub use grants::{GrantCursor, GrantInfo, GrantsPage, RequestIdMask};
 pub use key::{CorporateKey, KeyError, KeyId};
 pub use permission::{Permission, Permissions};
 

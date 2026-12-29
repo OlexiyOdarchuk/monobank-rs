@@ -1463,13 +1463,13 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   including `Key is not active: agreement is not signed`, which monobank staff
   described in the API developer chat (December 2026): since 2026-12-05 a key of a
   provider who has not signed the new agreement is refused although its application
-  shows `Approved`, and signing it revives the key. Reads (settings, access status,
+  shows `Approved`, and signing it revives the key. Reads (grants, settings, access status,
   client info, statements, registration status, signature status) are `Safe`;
   everything that changes something is `Never`. The statement stream is personal's,
   with no pacing by default (no documented limit). The company webhook is personal's
   receiver re-exported (same body and signature; the bank's test when it is set is a
   POST without a body, which the receiver answers 200, see "Webhooks"). The company's
-  own calls (`settings`, `set_webhook`, `delete_webhook`) send no `X-Request-Id`: the
+  own calls (`grants`, `settings`, `set_webhook`, `delete_webhook`) send no `X-Request-Id`: the
   spec lists only `X-Key-Id`, `X-Time` and `X-Sign` for them, and `X-Sign` covers
   `X-Time` and the path (its error examples still name `X-Request-Id` among the
   missing headers, copied from the client calls; the tests assert the header is
