@@ -18,6 +18,7 @@ default = ["std", "tokio", "rustls"]
 # `monobank-personal` without `std`, which is not split yet.)
 std = [
     "monobank-core/std",
+    "monobank-personal/std",
     "monobank-types/std",
     "serde/std",
     "serde_json/std",
@@ -30,7 +31,7 @@ std = [
 ]
 # The async client on tokio and reqwest (`Client`), its statement stream and the webhook
 # `Receiver` (personal's).
-tokio = ["std", "monobank-core/tokio", "dep:futures-util"]
+tokio = ["std", "monobank-personal/tokio", "monobank-core/tokio", "dep:futures-util"]
 # The blocking client on ureq (`blocking::Client`). The crate's own code needs no tokio
 # or reqwest for it, but `monobank-personal` (models and the statement walk) still brings
 # both until its own split (#164).

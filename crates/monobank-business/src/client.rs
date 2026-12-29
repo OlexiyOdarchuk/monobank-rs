@@ -3,12 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use monobank_core::{
-    ApiRequest, IdempotencyKey, Result, Secret, TokenAuth, Transport, TransportBuilder,
-};
-use serde::de::DeserializeOwned;
-
-use crate::common::{invalid, is_uuid};
+use monobank_core::{Call, Result, Secret, TokenAuth, Transport, TransportBuilder};
 
 /// Where corp-api lives (`servers` of the spec).
 pub(crate) const API_BASE_URL: &str = "https://corp-api.monobank.ua";
@@ -98,44 +93,10 @@ impl Client {
         }
     }
 
-    /// Sends `request` and decodes the answer. An empty body is a decode error for
-    /// every `T` but `()`-like ones, so an empty 200 never reads as a success with
-    /// empty fields.
-    pub(crate) async fn send<T: DeserializeOwned>(&self, request: ApiRequest) -> Result<T> {
+    /// Sends `call` and reads its answer: the async front-end of [`calls`](crate::calls).
+    pub(crate) async fn send<T>(&self, call: Call<T>) -> Result<T> {
         let inner = &*self.inner;
-        Ok(inner.transport.execute(request, &inner.auth).await?.body)
-    }
-
-    /// Sends `request` and ignores the body of a success: the calls whose answer the
-    /// spec documents as empty or as `{}`.
-    pub(crate) async fn send_empty(&self, request: ApiRequest) -> Result<()> {
-        let inner = &*self.inner;
-        inner.transport.execute_bytes(request, &inner.auth).await?;
-        Ok(())
-    }
-
-    /// Sends `request` and returns the body as is (PDF documents).
-    pub(crate) async fn send_bytes(&self, request: ApiRequest) -> Result<Vec<u8>> {
-        let inner = &*self.inner;
-        Ok(inner
-            .transport
-            .execute_bytes(request, &inner.auth)
-            .await?
-            .body
-            .to_vec())
-    }
-}
-
-/// Refuses an idempotency key that is not a UUID, for the endpoints whose spec types
-/// `idempotency-key` as `format: uuid` (the salary registries).
-pub(crate) fn require_uuid_key(key: &IdempotencyKey) -> Result<()> {
-    if is_uuid(key.as_str()) {
-        Ok(())
-    } else {
-        Err(invalid(
-            "the salary registry endpoints take a UUID as the idempotency key: \
-             use IdempotencyKey::new()",
-        ))
+        inner.transport.execute_call(call, &inner.auth).await
     }
 }
 
@@ -187,11 +148,5 @@ mod tests {
         assert!(!format!("{builder:?}").contains("SECRET-TOKEN-123"));
         let built = builder.build().unwrap();
         assert!(!format!("{built:#?}").contains("SECRET-TOKEN-123"));
-    }
-
-    #[test]
-    fn registry_keys_must_be_uuids() {
-        assert!(require_uuid_key(&IdempotencyKey::new().unwrap()).is_ok());
-        assert!(require_uuid_key(&"order-1042".parse().unwrap()).is_err());
     }
 }
