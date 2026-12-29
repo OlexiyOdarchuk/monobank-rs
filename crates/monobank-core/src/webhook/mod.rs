@@ -28,8 +28,8 @@
 //!    bank's redelivery is processed).
 //!
 //! If step 5 never ends (the process crashed, or the bank hung up and the framework
-//! dropped the request's future), the claim's lease runs out, and the bank's
-//! redelivery 60 s later is processed: the event is not lost. A delivery that arrives
+//! dropped the request's future), the claim expires and a later delivery
+//! can be processed. Retry rules depend on the API. A delivery that arrives
 //! while the first one's lease holds is answered 503, allowing a later retry.
 //!
 //! Receivers have two ways in, and the difference is step 5:
@@ -359,7 +359,7 @@ impl<T, D: Deduper> Pending<T, D> {
     /// It returns nothing because there is nothing to do about a failure. If the
     /// deduper's store fails, a `warn` event is logged (without the key or the body)
     /// and the claim holds until its lease runs out. Answering 200 is still right: the
-    /// event was processed, and an error answer would make the bank deliver it again,
+    /// event was processed, and an error answer could make the bank deliver it again,
     /// which after the lease would process it a second time.
     pub async fn confirm(self) {
         if let Some((key, _)) = &self.claim {
@@ -508,7 +508,7 @@ where
 ///
 /// If confirming fails (the deduper's store is down), a `warn` event is logged (without
 /// the key) and the result is still `Ok`: the event was processed, and an error answer
-/// would make the bank deliver it again, which after the lease would process it a
+/// could make the bank deliver it again, which after the lease would process it a
 /// second time. If releasing fails, a `warn` event is logged and the result is still
 /// [`WebhookError::Handler`]; the redelivery is processed once the lease runs out.
 ///
@@ -607,9 +607,8 @@ pub enum WebhookError {
     KeyUnavailable(#[from] KeyUnavailable),
 
     /// Another delivery of this webhook holds its claim in the [`Deduper`], and the
-    /// claim's lease has not run out: its handler may still be running. The bank
-    /// delivers again later; by then the webhook is confirmed (a duplicate) or free
-    /// (processed then).
+    /// claim's lease has not run out: its handler may still be running. On a later
+    /// delivery the webhook may be confirmed (a duplicate) or free for processing.
     #[error("the webhook is being processed by another delivery")]
     InProgress,
 
@@ -617,8 +616,8 @@ pub enum WebhookError {
     #[error(transparent)]
     Deduper(Error),
 
-    /// The receiver is shutting down and takes no more events; the bank delivers again
-    /// later. (The personal receiver's relay, after its `shutdown`.)
+    /// The receiver is shutting down and takes no more events; this is the personal
+    /// receiver's relay after its `shutdown`. Redelivery is not guaranteed.
     #[error("the webhook receiver is shutting down")]
     ShuttingDown,
 

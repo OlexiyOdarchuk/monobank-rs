@@ -51,7 +51,7 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 ///
 /// - **Recommended:** [`handle`](Self::handle), one call that runs your closure on a
 ///   new event; if the closure succeeds, the event is confirmed, and if it fails, the
-///   event is released and the answer is 500, so a possible redelivery is processed.
+///   event is released and the answer is 500, so a redelivery is processed.
 ///   With the `axum` feature, `into_router` gives a ready axum router built on it.
 /// - [`receive`](Self::receive) returns a [`Pending`] event for you to process; then
 ///   [`confirm`](Pending::confirm) it when that succeeded, or
@@ -59,10 +59,10 @@ pub const DEFAULT_KEY_TIMEOUT: Duration = Duration::from_secs(3);
 ///
 /// A new event is claimed in the deduper for a lease
 /// ([`dedup_lease`](ReceiverBuilder::dedup_lease), 30 s): a delivery of the same event
-/// while the lease holds is answered 503 ([`WebhookError::InProgress`]), and the bank
-/// does not document retries for installment callbacks. If the processing never ends (the process crashed, the request
-/// was dropped), the lease runs out and the bank's redelivery 60 s later is
-/// processed: the event is not lost.
+/// while the lease holds is answered 503 ([`WebhookError::InProgress`]).
+/// The spec describes retries after a timeout, but not after a 503.
+/// If processing stops before confirmation, the lease expires and the receiver
+/// can process a later attempt.
 ///
 /// **Run `handle` and `receive` in a task of their own** (`tokio::spawn`, then await
 /// the handle), as `into_router` does. The bank hangs up after 5 s, and most
@@ -341,7 +341,7 @@ impl Receiver {
     /// leaves out: the handler does not run for it. An empty `body`, the bank's test
     /// of a corporate webhook's URL, is `Ok` too, without the handler. If the handler
     /// fails, the event is released and the result is [`WebhookError::Handler`] (500),
-    /// so a possible redelivery runs the handler again. A signed body the SDK cannot
+    /// so a redelivery runs the handler again. A signed body the SDK cannot
     /// parse comes to the handler as [`WebhookEvent::Unparsed`]; if the handler returns
     /// `Ok` without looking at it (its body, reason or report), as a wildcard arm does,
     /// `handle` logs its [report](super::UnparsedEvent::report) at `warn`, the first
@@ -470,7 +470,7 @@ impl Receiver {
     /// - when your processing of the event succeeded, call
     ///   [`pending.confirm()`](Pending::confirm), so later deliveries are duplicates;
     /// - when it failed, call [`pending.release()`](Pending::release) before
-    ///   answering with an error, so a possible redelivery is processed.
+    ///   answering with an error, so a redelivery is processed.
     ///
     /// A `Pending` dropped without either is safe: the claim holds until the lease runs
     /// out, deliveries until then are answered 503, and the one after is processed
