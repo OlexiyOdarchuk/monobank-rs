@@ -1,7 +1,8 @@
 //! What a company may read of a client: one letter per permission.
 
-use std::fmt;
+use core::fmt;
 
+use crate::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// One permission, a letter on the wire (`X-Permissions`, `permission`,

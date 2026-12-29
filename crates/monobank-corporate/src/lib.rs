@@ -9,16 +9,19 @@
 //!
 //! # What is here
 //!
-//! Everything goes through one [`Client`] made from the company's [`CorporateKey`].
+//! Everything goes through one [`Client`] made from the company's [`CorporateKey`]:
+//! the async one, or [`blocking::Client`] with the same methods (`blocking` feature).
+//! Both run the pure calls of [`calls`], which a front-end of your own (a device) can
+//! run too, signed with [`calls::signature_headers`].
 //!
 //! | Task | Calls |
 //! |---|---|
-//! | Apply for access to the API | [`register`](Client::register), [`registration_status`](Client::registration_status), [`cancel_registration`](Client::cancel_registration) |
-//! | The company | [`settings`](Client::settings), [`update`](Client::update), [`rename`](Client::rename), [`cancel_rename`](Client::cancel_rename) |
-//! | Ask a client for access | [`request_access`](Client::request_access), [`access_status`](Client::access_status), [`revoke_grant`](Client::revoke_grant) |
-//! | A client's data | [`client_info`](Client::client_info), [`statement`](Client::statement), [`statement_stream`](Client::statement_stream) |
-//! | New transactions of all clients | [`set_webhook`](Client::set_webhook), [`delete_webhook`](Client::delete_webhook), [`webhook::Receiver`] |
-//! | Documents signed with monoКЕП | [`create_signature`](Client::create_signature), [`signature_status`](Client::signature_status), [`cancel_signature`](Client::cancel_signature), [`signature::parse_callback`] (unauthenticated: ask `signature_status`) |
+//! | Apply for access to the API | [`register`](LinkClient::register), [`registration_status`](LinkClient::registration_status), [`cancel_registration`](LinkClient::cancel_registration) |
+//! | The company | [`settings`](LinkClient::settings), [`update`](LinkClient::update), [`rename`](LinkClient::rename), [`cancel_rename`](LinkClient::cancel_rename) |
+//! | Ask a client for access | [`request_access`](LinkClient::request_access), [`access_status`](LinkClient::access_status), [`revoke_grant`](LinkClient::revoke_grant) |
+//! | A client's data | [`client_info`](LinkClient::client_info), [`statement`](LinkClient::statement), [`statement_stream`] |
+//! | New transactions of all clients | [`set_webhook`](LinkClient::set_webhook), [`delete_webhook`](LinkClient::delete_webhook), [`webhook::Receiver`] |
+//! | Documents signed with monoКЕП | [`create_signature`](LinkClient::create_signature), [`signature_status`](LinkClient::signature_status), [`cancel_signature`](LinkClient::cancel_signature), [`signature::parse_callback`] (unauthenticated: ask `signature_status`) |
 //! | Exchange rates, the bank's key (no signature) | [`PublicClient`] (`GET /bank/currency`, `GET /bank/sync`) |
 //!
 //! According to unofficial developer chat reports from December 2026, signing the
@@ -42,7 +45,7 @@
 //!
 //! Every request is signed: `X-Time` (Unix seconds), and `X-Sign`, base64 of a DER
 //! ECDSA signature of SHA-256 over `X-Time` + `X-Request-Id` (calls for a client's
-//! data) or `X-Permissions` ([`request_access`](Client::request_access)) + the path
+//! data) or `X-Permissions` ([`request_access`](LinkClient::request_access)) + the path
 //! without host or query, with no separators. A repeated request is signed anew. The
 //! bank refuses an `X-Time` more than 10 minutes from its clock.
 //!
@@ -94,7 +97,7 @@
 //! One webhook serves every client who gave access. Serve it first
 //! ([`webhook::Receiver`]), then set it: the bank POSTs to the URL with no body to test
 //! it, and the receiver answers that 200 by itself. A new URL replaces the old one.
-//! [`Client::settings`] returns the current URL (`webhook`), the only way to read it.
+//! [`Client::settings`](LinkClient::settings) returns the current URL (`webhook`), the only way to read it.
 //!
 //! ```no_run
 //! # async fn run(client: monobank_corporate::Client) -> monobank_corporate::Result<()> {
@@ -141,6 +144,19 @@
 //!
 //! # Features
 //!
+//! - `std` (default): the standard library. Without it the crate is `no_std` +
+//!   `alloc`: the models, the key ([`CorporateKey::from_pem`]), request signing at a
+//!   time the caller gives ([`calls::signature_headers`]), the pure calls and the
+//!   statement walk ([`calls::StatementPager`]). Without `std` the URL checks run on
+//!   the text, and `Debug` hides a whole URL rather than show its origin. The device
+//!   build waits on `monobank-personal`, whose models this crate uses, building
+//!   without `std` too.
+//! - `tokio` (default): the async [`Client`] on tokio and reqwest, its statement
+//!   stream and [`webhook::Receiver`].
+//! - `blocking`: [`blocking::Client`], the same calls on the calling thread, on ureq.
+//!   This crate's own code then needs no tokio or reqwest, but `monobank-personal`,
+//!   whose models and statement walk it uses, still brings both until its own split
+//!   (#164).
 //! - `rustls` (default): TLS through rustls.
 //! - `native-tls`: TLS through the platform's library. Turn off the default features to
 //!   drop rustls.
@@ -151,26 +167,141 @@
 //!   crate's API.
 //! - `k256-0_14`: [`PublicKey`] (of [`CorporateKey::public_key`]) converts to and from
 //!   `k256::PublicKey` (k256 0.14). Without it no k256 type is part of this crate's API.
+//!
 
 // docs.rs labels each item with the features it needs (see `[package.metadata.docs.rs]`).
+// Links to items some builds leave out: to the item where it is built, else to docs.rs.
+#![cfg_attr(feature = "tokio", doc = "[`Client`]: crate::Client")]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`Client`]: https://docs.rs/monobank-corporate/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_corporate/struct.Client.html"
+    )
+)]
+#![cfg_attr(
+    feature = "blocking",
+    doc = "[`blocking::Client`]: crate::blocking::Client"
+)]
+#![cfg_attr(
+    not(feature = "blocking"),
+    doc = concat!(
+        "[`blocking::Client`]: https://docs.rs/monobank-corporate/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_corporate/blocking/struct.Client.html"
+    )
+)]
+#![cfg_attr(
+    any(feature = "tokio", feature = "blocking"),
+    doc = "[`statement_stream`]: crate::LinkClient::statement_stream"
+)]
+#![cfg_attr(
+    not(any(feature = "tokio", feature = "blocking")),
+    doc = concat!(
+        "[`statement_stream`]: https://docs.rs/monobank-corporate/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_corporate/struct.Client.html#method.statement_stream"
+    )
+)]
+#![cfg_attr(
+    feature = "tokio",
+    doc = "[`webhook::Receiver`]: crate::webhook::Receiver"
+)]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`webhook::Receiver`]: https://docs.rs/monobank-corporate/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_corporate/webhook/struct.Receiver.html"
+    )
+)]
+#![cfg_attr(feature = "tokio", doc = "[`PublicClient`]: crate::PublicClient")]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`PublicClient`]: https://docs.rs/monobank-corporate/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_corporate/struct.PublicClient.html"
+    )
+)]
+#![cfg_attr(feature = "tokio", doc = "[`RateLimiter`]: crate::RateLimiter")]
+#![cfg_attr(
+    not(feature = "tokio"),
+    doc = concat!(
+        "[`RateLimiter`]: https://docs.rs/monobank-corporate/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_corporate/trait.RateLimiter.html"
+    )
+)]
+#![cfg_attr(
+    feature = "std",
+    doc = "[`CorporateKey::from_pem_file`]: crate::CorporateKey::from_pem_file"
+)]
+#![cfg_attr(
+    not(feature = "std"),
+    doc = concat!(
+        "[`CorporateKey::from_pem_file`]: https://docs.rs/monobank-corporate/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_corporate/struct.CorporateKey.html#method.from_pem_file"
+    )
+)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
+// Tests use the standard library in every build; the library itself is `no_std`
+// without `std`.
+#![cfg_attr(not(any(feature = "std", test)), no_std)]
+
+extern crate alloc;
+
+/// What the modules of this crate take from `alloc`, the same with and without `std`.
+/// With `std` the standard prelude has some of these already, so a module may not use
+/// every name.
+#[allow(unused_imports)]
+mod prelude {
+    pub(crate) use alloc::borrow::ToOwned;
+    pub(crate) use alloc::boxed::Box;
+    pub(crate) use alloc::format;
+    pub(crate) use alloc::string::{String, ToString};
+    pub(crate) use alloc::vec;
+    pub(crate) use alloc::vec::Vec;
+}
 
 mod access;
 mod auth;
+#[cfg(feature = "blocking")]
+pub mod blocking;
+pub mod calls;
 mod check;
+#[cfg(feature = "tokio")]
 mod client;
 mod client_info;
 mod company;
+mod endpoints;
 mod errors;
 mod key;
 mod permission;
 mod redact;
 pub mod signature;
+#[cfg(feature = "tokio")]
 pub mod webhook;
+
+// Where the docs shared by every build link a client method: the async client when it
+// is built, else the blocking one, else the pure call of the same name, so that no link
+// breaks with a feature off.
+#[cfg(all(not(feature = "tokio"), feature = "blocking"))]
+#[allow(unused_imports, reason = "only doc links use it")]
+use blocking::Client as LinkClient;
+#[cfg(not(any(feature = "tokio", feature = "blocking")))]
+#[allow(unused_imports, reason = "only doc links use it")]
+use calls as LinkClient;
+#[cfg(feature = "tokio")]
+#[allow(unused_imports, reason = "only doc links use it")]
+use client::Client as LinkClient;
 
 pub use access::{
     AccessRequest, AccessRequestCreated, AuthStatus, Grant, ProlongStatus, RequestId,
 };
+#[cfg(feature = "tokio")]
 pub use client::{Client, ClientBuilder};
 pub use client_info::{Account, ClientInfo, ManagedClient};
 pub use company::{
@@ -183,18 +314,27 @@ pub use key::{CorporateKey, KeyError, KeyId};
 pub use permission::{Permission, Permissions};
 
 pub use jiff::Timestamp;
+#[cfg(feature = "blocking")]
+pub use monobank_core::BlockingRateLimiter;
+#[cfg(feature = "std")]
+pub use monobank_core::IntervalLimiter;
+#[cfg(feature = "tokio")]
+pub use monobank_core::RateLimiter;
 pub use monobank_core::{
-    ApiError, BoxFuture, DecodeError, Error, IntervalLimiter, InvalidRequest, PageOverflow,
-    RateLimitContext, RateLimiter, ResponseTooLarge, Result, RetryPolicy, TransportError,
+    ApiError, BoxFuture, DecodeError, Error, InvalidRequest, PageOverflow, RateLimitContext,
+    ResponseTooLarge, Result, RetryPolicy, TransportError,
 };
 pub use monobank_personal::{
     AccountId, AccountType, CashbackType, ClientId, Iban, InvalidPublicKey, Jar, JarId, MaskedPan,
-    PublicClient, PublicClientBuilder, PublicKey, Rate, Rates, SendId, ServerKey, ServerKeyId,
-    StatementItem, StatementItemId, Tin,
+    PublicKey, Rate, Rates, SendId, ServerKey, ServerKeyId, StatementItem, StatementItemId, Tin,
 };
+#[cfg(feature = "tokio")]
+pub use monobank_personal::{PublicClient, PublicClientBuilder};
 pub use monobank_types::{Currency, Mcc, Money};
 
-#[cfg(test)]
+// Its expectations show URL origins, which need the parser of `std`.
+#[cfg(all(test, feature = "std"))]
 mod redact_tests;
 #[cfg(test)]
+#[cfg(feature = "tokio")]
 mod report_names_tests;
