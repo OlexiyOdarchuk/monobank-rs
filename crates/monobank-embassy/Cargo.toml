@@ -1,0 +1,35 @@
+[package]
+name = "monobank-embassy"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Device transport for monobank calls on Embassy"
+
+[features]
+default = []
+embedded-tls-0_19 = ["dep:embedded-tls", "dep:rand_chacha", "dep:spin"]
+
+[dependencies]
+monobank-core.workspace = true
+monobank-types.workspace = true
+monobank-personal.workspace = true
+monobank-acquiring.workspace = true
+embedded-io-async = "0.7"
+embedded-tls = { version = "0.19", default-features = false, features = ["rsa"], optional = true }
+rand_chacha = { version = "0.3", default-features = false, optional = true }
+spin = { version = "0.9", default-features = false, features = ["portable_atomic"], optional = true }
+embassy-time = "0.5"
+httparse = { version = "1", default-features = false }
+serde = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true, features = ["alloc"] }
+
+[dev-dependencies]
+embassy-time = { version = "0.5", features = ["std", "generic-queue-8"] }
+proptest.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "net"] }
+embedded-io-adapters = { version = "0.7", features = ["tokio-1"] }
+
+[lints]
+workspace = true

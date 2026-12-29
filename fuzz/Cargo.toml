@@ -110,3 +110,13 @@ path = "fuzz_targets/answers.rs"
 test = false
 doc = false
 bench = false
+
+[dependencies.monobank-embassy]
+path = "../crates/monobank-embassy"
+
+[[bin]]
+name = "embassy_rows"
+path = "fuzz_targets/embassy_rows.rs"
+test = false
+doc = false
+bench = false
