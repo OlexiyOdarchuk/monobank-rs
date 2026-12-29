@@ -1015,10 +1015,9 @@ mod router {
         assert_eq!(runs.load(Ordering::SeqCst), 0);
         assert_eq!(*rejected.lock().unwrap(), vec![503]);
     }
-    /// POSTs a body that claims 100 bytes and hangs up its sending side after a few, as a
-    /// connection that breaks while the bank sends; returns the answer's status.
-    async fn post_broken_off(url: &str) -> u16 {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    /// Leave the write side open to simulate a stalled sender, or close it early.
+    async fn post_partial(url: &str, disconnect: bool) -> u16 {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
         let (host, path) = url
             .strip_prefix("http://")
             .unwrap()
@@ -1030,21 +1029,22 @@ mod router {
              Content-Length: 100\r\nConnection: close\r\n\r\n{{\"order_id\""
         );
         stream.write_all(request.as_bytes()).await.unwrap();
-        stream.shutdown().await.unwrap();
-        let mut answer = Vec::new();
-        stream.read_to_end(&mut answer).await.unwrap();
-        let answer = String::from_utf8_lossy(&answer);
+        if disconnect {
+            stream.shutdown().await.unwrap();
+        }
+        let mut answer = String::new();
+        BufReader::new(stream).read_line(&mut answer).await.unwrap();
         answer.split(' ').nth(1).unwrap().parse().unwrap()
     }
 
-    /// A body that breaks off is 408, which the bank may retry, and is reported (#334),
-    /// as in the business receiver: the framework's own answer would be 400.
-    async fn a_body_that_breaks_off_is_408_and_reported(framework: Framework) {
+    /// A closed connection (#334) and a stalled body (#389) get the same refusal.
+    async fn body_timeout_and_disconnect_are_408_and_reported(framework: Framework) {
         let rejected = Arc::new(Mutex::new(Vec::new()));
         let hook = Arc::clone(&rejected);
         let runs = Arc::new(AtomicUsize::new(0));
         let handler_runs = Arc::clone(&runs);
         let router = Receiver::builder(client())
+            .body_timeout(Duration::from_millis(100))
             .on_rejected(move |error: &WebhookError| {
                 hook.lock()
                     .unwrap()
@@ -1057,9 +1057,14 @@ mod router {
                 async { Ok::<_, std::convert::Infallible>(()) }
             });
         let url = serve(framework, router).await;
-        assert_eq!(post_broken_off(&url).await, 408);
+        assert_eq!(post_partial(&url, true).await, 408);
+        let stalled = post_partial(&url, false);
+        let status = tokio::time::timeout(Duration::from_secs(3), stalled)
+            .await
+            .expect("the receiver must answer before the client closes");
+        assert_eq!(status, 408);
         assert_eq!(runs.load(Ordering::SeqCst), 0);
-        assert_eq!(*rejected.lock().unwrap(), [("IncompleteBody", 408)]);
+        assert_eq!(*rejected.lock().unwrap(), [("IncompleteBody", 408); 2]);
     }
     /// Runs each test above once with every framework that is on.
     macro_rules! on_each_framework {
@@ -1093,6 +1098,6 @@ mod router {
         a_panicking_hook_keeps_the_answer_and_runs_once,
         a_panic_outside_the_handler_answers_500_and_is_reported_once,
         a_deduper_that_fails_answers_503_and_is_reported,
-        a_body_that_breaks_off_is_408_and_reported,
+        body_timeout_and_disconnect_are_408_and_reported,
     );
 }

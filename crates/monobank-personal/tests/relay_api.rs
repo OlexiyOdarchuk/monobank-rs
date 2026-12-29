@@ -194,6 +194,65 @@ enum Framework {
     Actix,
 }
 
+#[cfg(any(feature = "axum", feature = "actix-web"))]
+async fn relay_body_timeout_is_reported(framework: Framework) {
+    use futures_util::StreamExt as _;
+    use std::sync::{Arc, Mutex};
+
+    tokio::time::pause();
+    let rejected = Arc::new(Mutex::new(Vec::new()));
+    let hook = Arc::clone(&rejected);
+    let receiver = Receiver::builder()
+        .relay_any_account()
+        .relay_api(RelayApi::new(INGRESS))
+        .body_timeout(Duration::from_secs(2))
+        .on_rejected(move |error| hook.lock().unwrap().push(error.log_name()))
+        .build()
+        .unwrap();
+    let path = "/relay/v1/targets";
+    let stalled = futures_util::stream::once(async { bytes::Bytes::from_static(b"{") })
+        .chain(futures_util::stream::pending());
+    let response = async {
+        match framework {
+            #[cfg(feature = "axum")]
+            Framework::Axum => {
+                use tower::ServiceExt as _;
+                let body = axum::body::Body::from_stream(stalled.map(Ok::<_, std::io::Error>));
+                let request = http::Request::post(path).body(body).unwrap();
+                receiver
+                    .relay_api_router()
+                    .oneshot(request)
+                    .await
+                    .unwrap()
+                    .status()
+                    .as_u16()
+            }
+            #[cfg(feature = "actix-web")]
+            Framework::Actix => {
+                use actix_web::test::{TestRequest, call_service, init_service};
+                let app = init_service(
+                    actix_web::App::new().default_service(receiver.relay_api_actix_service()),
+                )
+                .await;
+                let payload: actix_web::dev::Payload = actix_web::dev::Payload::Stream {
+                    payload: Box::pin(stalled.map(Ok)),
+                };
+                let request = TestRequest::post()
+                    .uri(path)
+                    .to_request()
+                    .replace_payload(payload)
+                    .0;
+                call_service(&app, request).await.status().as_u16()
+            }
+        }
+    };
+    let status = tokio::time::timeout(Duration::from_secs(3), response)
+        .await
+        .unwrap();
+    assert_eq!(status, 408);
+    assert_eq!(*rejected.lock().unwrap(), ["IncompleteBody"]);
+}
+
 /// Serves the receiver's relay API on a local port with `framework`; returns the
 /// address.
 #[cfg(any(feature = "axum", feature = "actix-web"))]
@@ -477,6 +536,7 @@ macro_rules! on_each_framework {
 }
 
 on_each_framework!(
+    relay_body_timeout_is_reported,
     the_router_serves_the_api_with_the_client_address,
     a_space_around_the_token_over_http_1_and_http_2,
 );

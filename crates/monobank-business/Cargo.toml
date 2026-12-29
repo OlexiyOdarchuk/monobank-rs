@@ -74,7 +74,7 @@ tracing = { workspace = true, optional = true }
 # The report vocabulary check of the models (`src/report_names_tests.rs`).
 monobank-core = { workspace = true, features = ["__report-names"] }
 tower = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 futures-util = { workspace = true }
 wiremock = { workspace = true }
 proptest = { workspace = true }
