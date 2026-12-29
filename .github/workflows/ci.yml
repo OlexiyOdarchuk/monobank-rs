@@ -205,6 +205,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: python3 scripts/test_facade_graph.py
       - run: python3 scripts/facade-features.py
 
   laravel-features:
@@ -267,11 +268,30 @@ jobs:
       # dependencies). A crate joins by its name in the list.
       - name: no_std build on riscv32imc
         run: |
-          for crate in monobank-acquiring monobank-business monobank-installment monobank-personal; do
+          for crate in monobank-acquiring monobank-business monobank-installment monobank-personal monobank-corporate monobank-openbanking monobank-embassy; do
             cargo build -p "$crate" --no-default-features --target riscv32imc-unknown-none-elf --locked
           done
+          cargo build -p monobank --no-default-features --features personal,corporate,acquiring,business,installment,openbanking --target riscv32imc-unknown-none-elf --locked
         env:
           RUSTFLAGS: "-D warnings --cfg portable_atomic_unsafe_assume_single_core"
+
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          targets: riscv32imc-unknown-none-elf
+      - name: Check tracker state and build the ESP32-C3 firmware
+        working-directory: examples/esp32c3
+        run: |
+          cargo fmt --check
+          cargo test --lib --locked
+          cargo build --release --locked --target riscv32imc-unknown-none-elf
 
   package:
     # Every crate must still package and build for crates.io as it will be published. This
@@ -336,7 +356,7 @@ jobs:
 
   required:
     if: always()
-    needs: [fmt, clippy, test, native-tls, doc, facade-features, laravel-features, public-deps, msrv, package, features, endpoints]
+    needs: [firmware, fmt, clippy, test, native-tls, doc, facade-features, laravel-features, public-deps, msrv, package, features, endpoints]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

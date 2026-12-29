@@ -36,7 +36,7 @@ rustls = ["monobank/rustls"]
 native-tls = ["monobank/native-tls"]
 
 [dependencies]
-monobank = { workspace = true }
+monobank = { workspace = true, features = ["tokio"] }
 # No default features: they would force Inertia and MiniJinja on every app that adds
 # this package (laravel-rust's docs/packages.md).
 laravel-rust = { version = "0.7", default-features = false }
