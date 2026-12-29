@@ -33,7 +33,7 @@ use super::key::WebhookKey;
 /// use monobank_acquiring::webhook::{WebhookKey, verify};
 ///
 /// # fn run(key: &WebhookKey, headers: &monobank_acquiring::webhook::HeaderMap, body: &[u8])
-/// #     -> Result<(), Box<dyn std::error::Error>> {
+/// #     -> Result<(), Box<dyn core::error::Error>> {
 /// let x_sign = headers.get("x-sign").and_then(|v| v.to_str().ok()).unwrap_or("");
 /// verify(key, body, x_sign)?; // answer 401 if it fails
 /// let invoice = monobank_acquiring::webhook::parse(body)?;

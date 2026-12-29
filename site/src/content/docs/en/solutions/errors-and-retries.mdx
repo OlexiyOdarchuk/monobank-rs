@@ -50,7 +50,10 @@ there for debugging only, behind `ApiError::body()`, and may hold personal data.
 | `is_edge_block()` | HTTP 403 with a page instead of an API answer: `Content-Type: text/html`, or a body that is neither empty nor JSON. Repeated requests can extend an IP block that typically lasts about a day. Stop calls from this address. One corp-api developer also reported a 403 HTML page with a missing `User-Agent`. Check that proxies preserve the SDK's `monobank-rs/<version>` header. |
 | `is_vpn_blocked()` | HTTP 400 with `VPN_BLOCKED`. Developers reported this on personal and acquiring calls from hosts the bank treated as proxies or hosting platforms, including Apps Script, Cloudflare Workers and Hetzner. Stop retries and try another network. The SDK never retries either block. |
 | `retry_after()` | How long the bank asked you to wait. |
-| `trace_id()` | Покупка частинами sends one; give it to the bank's support. |
+| `trace_id()` | Installment sends one; give it to the bank's support. |
+
+Which code each API sends, the tables of acquiring's and corp-api's codes, and the
+corporate API's refusals are in [Error codes](/rust/en/solutions/error-codes/).
 
 ## Reading a `TransportError`
 
