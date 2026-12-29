@@ -375,13 +375,18 @@ fn a_bad_base_url_is_refused_by_build() {
 /// All accounts under one personal token spend the same statement budget.
 #[tokio::test(flavor = "multi_thread")]
 async fn statement_and_iterator_share_a_key_across_accounts() {
-    struct CheckKey;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct CheckKey(Arc<AtomicUsize>);
     impl monobank_personal::BlockingRateLimiter for CheckKey {
         fn acquire_blocking(
             &self,
             call: monobank_personal::RateLimitContext<'_>,
         ) -> monobank_personal::Result<()> {
             assert_eq!(call.key(), Some("/personal/statement"));
+            self.0.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
     }
@@ -395,9 +400,10 @@ async fn statement_and_iterator_share_a_key_across_accounts() {
         .expect(2)
         .mount(&api)
         .await;
+    let checks = Arc::new(AtomicUsize::new(0));
     let client = blocking::Client::builder(TOKEN)
         .base_url(api.uri())
-        .rate_limiter(CheckKey)
+        .rate_limiter(CheckKey(Arc::clone(&checks)))
         .build()
         .unwrap();
     tokio::task::spawn_blocking(move || {
@@ -418,4 +424,5 @@ async fn statement_and_iterator_share_a_key_across_accounts() {
     })
     .await
     .unwrap();
+    assert_eq!(checks.load(Ordering::Relaxed), 2);
 }
