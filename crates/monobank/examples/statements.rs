@@ -19,9 +19,9 @@ use monobank::{Currency, Error, IntervalLimiter, Money};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // region: client
     // The spec allows one statement call per minute (per token, says monobank's
-    // support). With this limiter each account has its own minute and the client waits
-    // its turn instead of failing with HTTP 429; `IntervalLimiter::new` keeps one minute
-    // for the whole client. The statement stream also waits a minute between its own calls.
+    // support). With this limiter the client's statements, whatever the account, wait
+    // their turn instead of failing with HTTP 429, and `client_info` has its own minute.
+    // The statement stream also waits a minute between its own calls.
     let client = Client::builder(std::env::var("MONO_TOKEN")?)
         .rate_limiter(IntervalLimiter::per_key(Duration::from_secs(60)))
         .build()?;
