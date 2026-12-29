@@ -697,7 +697,7 @@ fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
     #[serde(rename_all = "camelCase")]
     struct Body<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
-        account: Option<&'a crate::AccountId>,
+        account: Option<&'a str>,
         external_id: &'a crate::payment::ExternalId,
         receiver: Destination<'a>,
         amount: i64,
@@ -707,7 +707,7 @@ fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
         callback_url: Option<&'a str>,
     }
     ApiRequest::post("/personal/payment/create").json(&Body {
-        account: payment.account.as_ref(),
+        account: payment.account.as_ref().map(AsRef::as_ref),
         external_id: &payment.external_id,
         receiver: match &payment.payee {
             Payee::Iban(details) => Destination::Iban {
