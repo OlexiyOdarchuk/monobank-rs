@@ -631,7 +631,7 @@ mod router {
         let rest = body.split_off(body.len() / 2);
         futures_util::stream::once(async move { Ok(B::from(body)) }).chain(
             futures_util::stream::once(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+                tokio::time::sleep(Duration::from_secs(12)).await;
                 Ok(B::from(rest))
             }),
         )
@@ -767,8 +767,6 @@ mod router {
     }
 
     async fn body_timeout_can_be_shortened_or_disabled(framework: Framework) {
-        use std::time::Duration;
-
         tokio::time::pause();
         for (seconds, expected) in [(2, 408), (0, 200)] {
             let seen = Arc::new(Mutex::new(Vec::new()));
