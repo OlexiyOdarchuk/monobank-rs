@@ -6,7 +6,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
-use crate::{AccountId, Currency, Iban, MaskedPan, Money, Secret, Timestamp};
+use crate::{Currency, Iban, MaskedPan, Money, Secret, Timestamp};
 
 monobank_core::id_type! {
     /// The bank's `paymentId`, used for status and cancellation. Not personal data,
@@ -25,7 +25,7 @@ monobank_core::id_type! {
 #[must_use]
 #[doc(alias = "ClientPaymentCreateRequest")]
 pub struct PaymentRequest {
-    pub(crate) account: Option<AccountId>,
+    pub(crate) account: Option<crate::AccountId>,
     pub(crate) external_id: ExternalId,
     pub(crate) payee: Payee,
     pub(crate) amount: Money,
@@ -56,7 +56,7 @@ impl PaymentRequest {
     /// For fop the bank requires a purpose of at least six characters and
     /// [`Payee::Card`] with the owner's black, white, platinum or iron card.
     /// Only the bank can check these rules from the account ID.
-    pub fn account(mut self, account: AccountId) -> Self {
+    pub fn account(mut self, account: crate::AccountId) -> Self {
         self.account = Some(account);
         self
     }

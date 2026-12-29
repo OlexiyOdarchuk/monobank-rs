@@ -697,7 +697,7 @@ fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
     #[serde(rename_all = "camelCase")]
     struct Body<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
-        account: Option<&'a AccountId>,
+        account: Option<&'a crate::AccountId>,
         external_id: &'a crate::payment::ExternalId,
         receiver: Destination<'a>,
         amount: i64,
