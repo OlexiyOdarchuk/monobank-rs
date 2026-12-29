@@ -13,6 +13,90 @@ use crate::permission::Permissions;
 use crate::prelude::*;
 use crate::redact::Initial;
 
+monobank_core::string_enum! {
+    /// Kind of identity document returned by monoID.
+    pub enum IdentityDocumentType {
+        /// Passport booklet.
+        Passport = "passport",
+        /// International passport.
+        ForeignPassport = "zpassport",
+        /// ID card.
+        IdPassport = "idpassport",
+        /// Residence permit.
+        ResidencePermit = "ident",
+        /// No document found.
+        Unspecified = "",
+    }
+}
+
+monobank_core::string_enum! {
+    /// Gender returned by monoID.
+    pub enum Gender {
+        /// Man.
+        Man = "man",
+        /// Woman.
+        Woman = "woman",
+        /// No value on file.
+        Unspecified = "",
+    }
+}
+
+/// Identity returned for permission `d` by [`mono_id`](crate::LinkClient::mono_id).
+/// JSON serialization includes sensitive identity data. Debug output hides every field.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct MonoIdInfo {
+    /// Included when the service key has payment permission `g`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<ClientId>,
+    /// Place of birth (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address_of_birth: Option<String>,
+    /// Registered address (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address_of_registration: Option<String>,
+    /// Birth date as DD.MM.YYYY (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub birth_day: Option<String>,
+    /// Kind of identity document (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_type: Option<IdentityDocumentType>,
+    /// Email address (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// First name (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub f_name: Option<String>,
+    /// Last name (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub l_name: Option<String>,
+    /// Patronymic (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub m_name: Option<String>,
+    /// Gender (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gender: Option<Gender>,
+    /// Tax identification number (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inn: Option<Tin>,
+    /// Document number (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passport_number: Option<String>,
+    /// Document series (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passport_series: Option<String>,
+    /// Phone number (monoID only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone_number: Option<String>,
+}
+
+impl fmt::Debug for MonoIdInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MonoIdInfo").finish_non_exhaustive()
+    }
+}
+
 /// The client of an access, as [`Client::client_info`](crate::LinkClient::client_info)
 /// returns it (`UserInfo`).
 ///

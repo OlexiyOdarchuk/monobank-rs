@@ -17,7 +17,7 @@ use crate::blocking;
 use crate::check::{self, invalid};
 #[cfg(feature = "tokio")]
 use crate::client::Client;
-use crate::client_info::ClientInfo;
+use crate::client_info::{ClientInfo, MonoIdInfo};
 use crate::company::{
     CompanyInfo, CompanyUpdate, GrantRevoked, PubkeyBody, Registration, RegistrationState,
     RegistrationStatus, Settings, StatusOnly,
@@ -359,12 +359,29 @@ monobank_core::endpoints! {
     /// - [`Error::InvalidRequest`]: `request_id` is empty or not a valid header.
     /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
     ///
-    /// For an access with the special permissions `d` (monoID) or `c` (Checkbox) the
-    /// spec says the bank answers in a format it does not describe, so the call may
-    /// fail with [`Error::Decode`].
+    /// For permission `d` use [`mono_id`](crate::LinkClient::mono_id) to read identity data.
+    /// Permission `c` (Checkbox) has an undocumented response format.
     #[doc(alias = "/personal/client-info")]
     #[doc(alias = "UserInfo")]
     pub fn client_info(&self, request_id: &RequestId) -> ClientInfo {
+        with_request_id(ApiRequest::get(CLIENT_INFO), request_id)?
+    }
+
+    /// Reads identity data for an access with permission `d` (monoID).
+    ///
+    /// `GET /personal/client-info` with `X-Request-Id`.
+    /// [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-kliyentski-personalni-dani/paths/~1personal~1client-info/get).
+    /// The bank omits ordinary account data for this permission.
+    /// Keep the returned identity data out of logs, including serialized JSON.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Api`] for a missing registered address (500), refused access
+    ///   or key (401 or 403), or an unknown request (404).
+    /// - [`Error::InvalidRequest`] for an empty or invalid request ID.
+    /// - [`Error::Transport`], [`Error::Decode`], [`Error::ResponseTooLarge`].
+    #[doc(alias = "/personal/client-info")]
+    pub fn mono_id(&self, request_id: &RequestId) -> MonoIdInfo {
         with_request_id(ApiRequest::get(CLIENT_INFO), request_id)?
     }
 

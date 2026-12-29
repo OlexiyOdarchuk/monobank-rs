@@ -608,13 +608,70 @@ fn the_statement_pager_checks_before_the_first_call() {
 }
 
 #[test]
+fn mono_id_roundtrips_without_debug_disclosure() {
+    use monobank_corporate::ClientInfo;
+    let mut data = serde_json::json!({
+        "addressOfBirth": "birthplace", "addressOfRegistration": "residence",
+        "birthDay": "31.12.1990", "email": "client@example.com",
+        "fName": "Іван", "lName": "Мазепа", "mName": "Степанович",
+        "inn": "1234567890", "passportNumber": "123456",
+        "passportSeries": "АА", "phoneNumber": "380501234567"
+    });
+    for (doc, gender) in [
+        ("idpassport", "man"),
+        ("passport", "woman"),
+        ("", ""),
+        ("future-document", "future-gender"),
+    ] {
+        data["documentType"] = doc.into();
+        data["gender"] = gender.into();
+        let call = calls::mono_id(&RequestId::new(REQUEST_ID)).unwrap();
+        let client = finish_with(call, 200, &data.to_string()).unwrap();
+        let ordinary: ClientInfo = serde_json::from_value(data.clone()).unwrap();
+        let public = serde_json::to_value(ordinary).unwrap();
+        let wire = serde_json::to_value(&client).unwrap();
+        let anonymous: monobank_corporate::MonoIdInfo = serde_json::from_str("{}").unwrap();
+        assert_eq!(format!("{client:?}"), format!("{anonymous:?}"));
+        for (key, value) in data.as_object().unwrap() {
+            assert_eq!(wire[key], *value, "{key}");
+            assert!(public.get(key).is_none());
+        }
+    }
+}
+
+#[test]
+fn mono_id_client_id_and_missing_registration() {
+    let id = RequestId::new(REQUEST_ID);
+    let client = finish_with(
+        calls::mono_id(&id).unwrap(),
+        200,
+        r#"{"clientId":"3MSaMMtczs","fName":"Іван"}"#,
+    )
+    .unwrap();
+    assert_eq!(client.client_id.unwrap().as_str(), "3MSaMMtczs");
+    assert!(matches!(
+        finish_with(calls::mono_id(&id).unwrap(), 500, "{}"),
+        Err(Error::Api(_))
+    ));
+    assert!(invalid(&calls::mono_id(&RequestId::new(""))));
+}
+
+#[test]
 fn grants_page_and_cursor() {
     use monobank_corporate::GrantCursor;
     let path = "/personal/corp/grants";
     let first = calls::grants(None, None).unwrap();
     assert_request(&first, Method::GET, path, path, true);
     assert!(first.request().body_bytes().is_none());
-    let page = finish_with(first,200,r#"{"grants":[{"expiresAt":"2026-11-01T09:00:00Z","grantedAt":"2026-05-01T09:00:00Z","name":"Шевченко Тарас","permissions":"psf","requestIdMask":"uLkw…5C7A","sendIds":["masked-account"]},{"expiresAt":null}],"nextCursor":"private+/="}"#).unwrap();
+    let body = r#"{
+        "grants": [{
+            "expiresAt":"2026-11-01T09:00:00Z", "grantedAt":"2026-05-01T09:00:00Z",
+            "name":"Шевченко Тарас", "permissions":"psf",
+            "requestIdMask":"uLkw…5C7A", "sendIds":["masked-account"]
+        }, {"expiresAt":null}],
+        "nextCursor":"private+/="
+    }"#;
+    let page = finish_with(first, 200, body).unwrap();
     let grant = &page.grants[0];
     assert_eq!(
         grant.granted_at.unwrap().to_string(),

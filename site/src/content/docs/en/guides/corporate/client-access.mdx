@@ -85,6 +85,10 @@ access: the next call fails with HTTP 401 (404 for `NotFound`), and
 
 <Example example="monobank/corporate_access#read" />
 
+With permission `d`, use `client.mono_id(&request_id).await?`. The bank returns `MonoIdInfo` without accounts. It can include addresses, birth date, full name, gender, contact
+details, tax ID and document details. `Debug` hides these fields. JSON serialization
+preserves them, so keep the JSON out of logs.
+
 `client_info` returns the accounts the client shared (and their name, which a log should
 not hold). `statement_stream` takes any period: it splits it into calls of at most 31 days
 and 500 rows, so you never write that loop.

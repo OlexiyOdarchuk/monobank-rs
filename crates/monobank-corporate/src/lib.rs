@@ -19,7 +19,7 @@
 //! | Apply for access to the API | [`register`](LinkClient::register), [`registration_status`](LinkClient::registration_status), [`cancel_registration`](LinkClient::cancel_registration) |
 //! | The company | [`grants`](LinkClient::grants), [`settings`](LinkClient::settings), [`update`](LinkClient::update), [`rename`](LinkClient::rename), [`cancel_rename`](LinkClient::cancel_rename) |
 //! | Ask a client for access | [`request_access`](LinkClient::request_access), [`access_status`](LinkClient::access_status), [`revoke_grant`](LinkClient::revoke_grant) |
-//! | A client's data | [`client_info`](LinkClient::client_info), [`statement`](LinkClient::statement), [`statement_stream`] |
+//! | A client's data | [`mono_id`](LinkClient::mono_id), [`client_info`](LinkClient::client_info), [`statement`](LinkClient::statement), [`statement_stream`] |
 //! | New transactions of all clients | [`set_webhook`](LinkClient::set_webhook), [`delete_webhook`](LinkClient::delete_webhook), [`webhook::Receiver`] |
 //! | Documents signed with monoКЕП | [`create_signature`](LinkClient::create_signature), [`signature_status`](LinkClient::signature_status), [`cancel_signature`](LinkClient::cancel_signature), [`signature::parse_callback`] (unauthenticated: ask `signature_status`) |
 //! | Exchange rates, the bank's key (no signature) | [`PublicClient`] (`GET /bank/currency`, `GET /bank/sync`) |
@@ -304,7 +304,9 @@ pub use access::{
 };
 #[cfg(feature = "tokio")]
 pub use client::{Client, ClientBuilder};
-pub use client_info::{Account, ClientInfo, ManagedClient};
+pub use client_info::{
+    Account, ClientInfo, Gender, IdentityDocumentType, ManagedClient, MonoIdInfo,
+};
 pub use company::{
     CompanyInfo, CompanyUpdate, GrantRevoked, MAX_REGISTRATION_LOGO_BYTES, MAX_UPDATE_LOGO_BYTES,
     PermissionRequest, PermissionRequestStatus, Registration, RegistrationState,

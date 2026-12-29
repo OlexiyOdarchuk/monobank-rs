@@ -348,3 +348,6 @@ fn debug_shows_only_the_key_id() {
 
 same_on_both!(grants: "GET" "/personal/corp/grants" => r#"{"grants":[],"nextCursor":null}"#,
     Signed::Plain, |c| c.grants(Some(10),Some(&monobank_corporate::GrantCursor::new("page+/="))));
+
+same_on_both!(mono_id: "GET" "/personal/client-info" => r#"{"fName":"Іван","gender":"man"}"#,
+    Signed::RequestId(REQUEST_ID), |c| c.mono_id(&RequestId::new(REQUEST_ID)));

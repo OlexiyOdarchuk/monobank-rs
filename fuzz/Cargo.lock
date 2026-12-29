@@ -807,8 +807,6 @@ name = "monobank-corporate"
 version = "0.0.0"
 dependencies = [
  "base64",
- "futures-util",
- "http",
  "jiff",
  "k256",
  "monobank-core",
@@ -819,7 +817,6 @@ dependencies = [
  "serde_json",
  "sha1",
  "thiserror",
- "url",
 ]
 
 [[package]]

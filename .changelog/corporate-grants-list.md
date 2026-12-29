@@ -1,0 +1,1 @@
+- Corporate clients can list active grants with `grants` and read identity data separately with `mono_id`. Debug output hides the new personal data.
