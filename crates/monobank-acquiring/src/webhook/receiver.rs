@@ -56,7 +56,7 @@ struct StampedKey {
 ///
 /// - **Recommended:** [`handle`](Self::handle), one call that runs your closure on a
 ///   new state of an invoice; if the closure succeeds, the state is confirmed, and if
-///   it fails, the state is released and the answer is 500, so the bank's redelivery
+///   it fails, the state is released and the answer is 500, so a possible redelivery
 ///   is processed. With the `axum` feature, `into_router` gives a ready axum router
 ///   built on it.
 /// - [`receive`](Self::receive) returns a [`Pending`] invoice for you to process; then
@@ -66,9 +66,8 @@ struct StampedKey {
 /// A new state is claimed in the deduper for a lease
 /// ([`dedup_lease`](ReceiverBuilder::dedup_lease), 30 s): a delivery of the same state
 /// while the lease holds is answered 503 ([`WebhookError::InProgress`]), and the bank
-/// tries again later. If the processing never ends (the process crashed, the request
-/// was dropped), the lease runs out and the bank's next attempt is processed: the state
-/// is not lost.
+/// does not document retries for installment callbacks. If the processing never ends (the process crashed, the request
+/// was dropped), the lease runs out and another attempt can be processed.
 ///
 /// **Run `handle` and `receive` in a task of their own** (`tokio::spawn`, then await
 /// the handle), as `into_router` does. When the bank stops waiting for the answer,
@@ -114,7 +113,7 @@ struct StampedKey {
 ///
 /// Every failure of `handle`, `receive` and `into_router` is logged as a `tracing`
 /// event with its variant and status only (no body, URL, id or error text): `debug`
-/// for what anyone on the internet can cause (401, 413, and the 503s of a key it
+/// for what anyone on the internet can cause (401, 408, 413, and the 503s of a key it
 /// cannot get and of a state in progress), `warn` for the rest (400, a failed deduper,
 /// a failed handler; a failed fetch of the key is a `warn` of its own). To count or
 /// alert on them, give [`on_rejected`](ReceiverBuilder::on_rejected).
@@ -314,7 +313,7 @@ impl Receiver {
     /// [`max_age`](ReceiverBuilder::max_age) (in the last two the handler does not
     /// run): answer all with 200. To see old states, use [`receive`](Self::receive).
     /// If the handler fails, the state is released and the result is
-    /// [`WebhookError::Handler`] (500), so the bank's redelivery runs the handler
+    /// [`WebhookError::Handler`] (500), so a possible redelivery runs the handler
     /// again. A delivery that comes while another delivery of the state is being
     /// handled gets [`WebhookError::InProgress`] (503). The handler runs inside the
     /// request: answer quickly, put long work on a queue, and keep it well inside the
@@ -797,8 +796,8 @@ impl ReceiverBuilder {
 
     /// Calls `hook` with every failure of [`handle`](Receiver::handle),
     /// [`receive`](Receiver::receive), `into_router` (feature `axum`) and
-    /// `into_actix_resource` (feature `actix-web`; a body over the limit, refused while
-    /// it is read, included), before it is answered: to
+    /// `into_actix_resource` (feature `actix-web`; including an oversized body (413)
+    /// or an incomplete body (408)), before it is answered: to
     /// count them in your metrics or to alert on them. Unset by default; the failures
     /// are logged either way (see [`Receiver`]).
     ///
@@ -917,7 +916,7 @@ mod with_axum {
         /// [`Router::nest`]. Bodies over
         /// [`max_body_bytes`](super::ReceiverBuilder::max_body_bytes) are refused
         /// with 413 while they are read. A handler error answers 500 and the state is
-        /// released, so the bank delivers it again; other failures answer
+        /// released, allowing a later retry; other failures answer
         /// [`WebhookError::status`](crate::webhook::WebhookError::status) with a short
         /// fixed text (503 for a delivery of a
         /// state another one is processing). A state older than
@@ -929,13 +928,12 @@ mod with_axum {
         /// Each POST runs in a task of its own (`tokio::spawn`), so the handler finishes
         /// even when the bank stops waiting and axum drops the request, and is not
         /// stopped halfway. If the handler panics, the answer is 500 and the state is
-        /// released, so the redelivery runs it again.
+        /// released, so a redelivery can run it again.
         ///
         /// Every failure (a body over the limit included) is logged with its variant
         /// and status, and given to
-        /// [`on_rejected`](super::ReceiverBuilder::on_rejected) if set. Other failures
-        /// to read the body, such as a client that disconnects halfway, are answered
-        /// as axum answers them and not reported.
+        /// [`on_rejected`](super::ReceiverBuilder::on_rejected) if set. A body cut off mid-request
+        /// gets the same reporting and a 408 (`IncompleteBody`).
         ///
         /// Needs the `axum` feature.
         ///

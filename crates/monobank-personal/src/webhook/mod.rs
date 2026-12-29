@@ -16,7 +16,7 @@
 //!    with the URL afterwards.
 //! 3. For each transaction the bank POSTs `{"type": "StatementItem", "data":
 //!    {"account": ..., "statementItem": ...}}`, a [`WebhookEvent`]. Answer 200 within
-//!    5 s; otherwise it delivers again after 60 and 600 s, and after the third failure
+//!    5 s. With no reply the bank retries after 60 and 600 s. After the third failure
 //!    it switches the webhook off (the spec). Asked about delivery attempts,
 //!    monobank's support answered "after three attempts" on 2026-12-23.
 //!
@@ -79,8 +79,7 @@
 //!   redelivery is processed), but a task of its own lets the processing finish.
 //!   The examples below do this; `Receiver::into_router` does it for you.
 //! - A delivery of an event that another delivery is processing right now is answered
-//!   503 ([`WebhookError::InProgress`]), so the bank tries again later, when the first
-//!   one has finished.
+//!   503 ([`WebhookError::InProgress`]), allowing a later attempt.
 //! - A request that names an unknown key id in `X-Key-Id` makes the receiver fetch the
 //!   bank's key again, at most once per 30 s. Only the current key is accepted: after
 //!   a fetch, a key id that is not the bank's is 401. Inside the throttle, or when the

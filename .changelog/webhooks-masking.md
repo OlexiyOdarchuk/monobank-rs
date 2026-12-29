@@ -1,0 +1,1 @@
+- Hide personal fields and malformed URL origins in Debug, report incomplete webhook bodies consistently in the docs and exercise the valid personal signature fixture in fuzzing.
