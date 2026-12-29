@@ -419,17 +419,24 @@ while the owner was away, 2026-12-24):
   registry names), e-mails, phones, tax numbers, ЄДРПОУ codes, document numbers,
   addresses, signatures. Images, logos and seals show only whether they are set (or
   their size).
-- Masked: a person's or a company's name as its first letter (`Ш***`); an IBAN as its
-  country and last four (`UA***6001`); a card number or card mask as its last four
-  (`***1111`; some crates hide a bank's mask entirely).
-- A URL as its origin, `https://host:port/***`; an app scheme with no origin and `//`
-  after it (`myshop://`) as `scheme://***`; an empty one as `""`; anything else
-  (unparsable, `mailto:`, `myapp:done`, a mistyped `ivan:secret@host` whose "scheme" is
-  a user name) as `***`. The bank's own links (payment pages, deeplinks) too: the id
-  they carry is shown on its own.
-- Visible: ids the bank or the SDK makes (invoice, order, payment ids, references),
-  amounts, currencies, statuses, timestamps, booleans, kinds, counts, the bank's own
-  texts (failure reasons, operator comments). A few ids that name one person's grant
+- A name shows at most its first letter (`Ш***`). A one-character name is `***`.
+  An IBAN shows at most the country and last four (`UA***6001`), a card mask at most
+  the last four (`***1111`). Hide non-ASCII IBANs and card masks entirely. The same
+  applies to IBANs of eight characters or fewer and card masks of six or fewer.
+  Business hides both `CardNumber` and `MaskedPan` entirely.
+- Hide account ids (including Open Banking's `AccountId`) and private jar ids.
+  The exceptions are the public `ShortJarId` of a share link and `LongJarId` of a
+  widget. Both identify a public jar and remain visible in `Debug`.
+- A URL shows at most its origin (`https://host:port/***`), an app URL only its
+  scheme (`myshop://***`). Require an explicit `scheme://` followed by a non-slash
+  character in the original text. A parser can turn a path into a host (`https:///x`)
+  or take an origin from a nested URL (`blob:https://h/x`). Both are `***`, as are
+  `mailto:`, `myapp:done` and a mistyped `ivan:secret@host`. An empty URL is `""`.
+  The same rules apply to the bank's payment pages and deep links.
+- Unless an API has stricter rules below, show ids the bank or the SDK makes
+  (invoice, order, payment ids, references), amounts, currencies, statuses,
+  timestamps, booleans, kinds, counts and the bank's own texts (failure reasons,
+  operator comments). A few ids that name one person's grant
   (corporate's `RequestId` and `SignatureRequestId`) show only their last four.
 
 Each crate's `redact_tests` (in acquiring, `redact.rs`) formats every such type with
@@ -1155,8 +1162,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   a string or a number (the spec's example is a number). `Debug` masks client,
   account, jar and send ids, IBANs (country + last 4), card masks (last 4), names
   (first letter), the webhook URL's path, the TIN, a statement row's description,
-  comment, receipt number and counterparty, and a jar's title and description (#265;
-  corporate's `ClientInfo` reuses this `Jar` and hides `is_adult` too). The public
+  comment, receipt number, invoice id, balance and counterparty, and a jar's title
+  and description. `ClientInfo` hides permissions and shows only counts of accounts,
+  jars and managed clients. `Account` hides credit limit and cashback type (#265,
+  #388). Corporate's `ClientInfo` reuses this `Jar` and hides `is_adult` too. The public
   jar reads (`jar::Jar`, `JarPage`) hide the title, the description (only whether there
   is one), the owner's name and the pictures (`ownerIcon`, `avatar`) (#323). `set_webhook` requires an `https` URL
   (the base-URL rule with a query allowed: absolute, a host, no user info or fragment,
@@ -1553,8 +1562,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   Contact streams follow `hasMore`, or without it go on while pages are full, and
   yield each contact id once.
   `Debug` masks IBANs (country + last 4), tax numbers, documents, names (first
-  letter), card numbers (last 4), salary amounts, payment purposes, registry names,
-  decline reasons and the webhook URLs' paths and secrets. Payslip calls send
+  letter), card numbers, salary amounts, payment purposes and codes, statement receipt
+  ids, registry names, decline reasons and the webhook URLs' paths and secrets.
+  `RecipientSearch` hides the registry id and `RegistryRecipient` shows only status
+  and the number of errors. Payslip calls send
   `X-Token` though the spec lists none for them. Webhook URLs must be `https` (the
   bank calls them; no loopback exception). The separate `webhook::Receiver` checks the Bearer token against
   the unexpired access tokens supplied by the company's token endpoint, the

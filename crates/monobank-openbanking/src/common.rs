@@ -19,6 +19,7 @@ id_type! {
 }
 
 id_type! {
+    #[no_debug]
     /// The bank's id of an account under a consent (`resourceId`, the `{accountId}` of
     /// the paths), from [`Client::accounts`](crate::Client::accounts). Not the IBAN.
     ///
@@ -28,6 +29,12 @@ id_type! {
     #[doc(alias = "resourceId")]
     #[doc(alias = "accountId")]
     pub struct AccountId;
+}
+
+impl fmt::Debug for AccountId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AccountId(***)")
+    }
 }
 
 id_type! {
@@ -568,7 +575,8 @@ pub(crate) struct Initial<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for Initial<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(first) = self.0.chars().next() {
+        let mut chars = self.0.chars();
+        if let (Some(first), Some(_)) = (chars.next(), chars.next()) {
             write!(f, "{first}")?;
         }
         f.write_str("***")
@@ -591,8 +599,8 @@ impl<'a> Ends<'a> {
 impl fmt::Debug for Ends<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         const TAIL: usize = 4;
-        let count = self.value.chars().count();
-        if count <= self.head + TAIL + 2 {
+        let count = self.value.len();
+        if !self.value.is_ascii() || count <= self.head + TAIL + 2 {
             return f.write_str("***");
         }
         let head: String = self.value.chars().take(self.head).collect();
@@ -607,29 +615,27 @@ pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match Url::parse(self.0) {
-            // http(s), ws(s) and ftp: scheme, host and port.
-            Ok(url) if url.origin().is_tuple() => {
-                write!(f, "{}/***", url.origin().ascii_serialization())
+        // Parsing alone can turn a path into a host (https:///x) or lift a nested
+        // origin out of a blob URL. Require the authority in the original text.
+        if let Ok(url) = Url::parse(self.0)
+            && let Some((scheme, rest)) = self.0.split_once("://")
+            && scheme.eq_ignore_ascii_case(url.scheme())
+            && !rest.is_empty()
+            && !rest.starts_with(['/', '\\', '\t', '\r', '\n'])
+        {
+            let origin = url.origin();
+            if origin.is_tuple() {
+                return write!(f, "{}/***", origin.ascii_serialization());
             }
-            // An app's own scheme (`myapp://`) has an opaque origin (`null`), and its
-            // "host" or path can carry anything: the scheme only. Without `//` after
-            // the colon the "scheme" may be a user name of a mistyped URL
-            // (`ivan:secret@host`), so nothing is shown.
-            Ok(url) if has_authority(self.0, url.scheme()) => {
-                write!(f, "{}://***", url.scheme())
-            }
-            _ if self.0.is_empty() => f.write_str("\"\""),
-            _ => f.write_str("***"),
+            // An app URL can carry personal data even in its host.
+            return write!(f, "{}://***", url.scheme());
+        }
+        if self.0.is_empty() {
+            f.write_str("\"\"")
+        } else {
+            f.write_str("***")
         }
     }
-}
-
-/// Whether `text` is `scheme://...`: the parser lowercases the scheme, and ASCII case
-/// does not change its length.
-fn has_authority(text: &str, scheme: &str) -> bool {
-    text.get(scheme.len()..)
-        .is_some_and(|rest| rest.starts_with("://"))
 }
 
 /// A date of a statement row (`2024-01-01`), read leniently: anything that is not a

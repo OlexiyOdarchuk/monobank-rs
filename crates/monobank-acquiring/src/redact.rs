@@ -19,7 +19,8 @@ pub(crate) struct Initial<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for Initial<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(first) = self.0.chars().next() {
+        let mut chars = self.0.chars();
+        if let (Some(first), Some(_)) = (chars.next(), chars.next()) {
             write!(f, "{first}")?;
         }
         f.write_str("***")
@@ -42,18 +43,20 @@ pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         #[cfg(feature = "std")]
-        if let Ok(url) = url::Url::parse(self.0) {
-            // http(s), ws(s) and ftp: scheme, host and port.
-            if url.origin().is_tuple() {
-                return write!(f, "{}/***", url.origin().ascii_serialization());
+        // Parsing alone can turn a path into a host (https:///x) or lift a nested
+        // origin out of a blob URL. Require the authority in the original text.
+        if let Ok(url) = url::Url::parse(self.0)
+            && let Some((scheme, rest)) = self.0.split_once("://")
+            && scheme.eq_ignore_ascii_case(url.scheme())
+            && !rest.is_empty()
+            && !rest.starts_with(['/', '\\', '\t', '\r', '\n'])
+        {
+            let origin = url.origin();
+            if origin.is_tuple() {
+                return write!(f, "{}/***", origin.ascii_serialization());
             }
-            // An app's own scheme (`myapp://`) has an opaque origin (`null`), and its
-            // "host" or path can carry anything: the scheme only. Without `//` after
-            // the colon the "scheme" may be a user name of a mistyped URL
-            // (`ivan:secret@host`), so nothing is shown.
-            if has_authority(self.0, url.scheme()) {
-                return write!(f, "{}://***", url.scheme());
-            }
+            // An app URL can carry personal data even in its host.
+            return write!(f, "{}://***", url.scheme());
         }
         #[cfg(not(feature = "std"))]
         return without_parser(self.0, f);
@@ -83,6 +86,9 @@ fn without_parser(text: &str, f: &mut impl fmt::Write) -> fmt::Result {
     let Some(after) = rest.strip_prefix("//").filter(|_| is_scheme) else {
         return f.write_str("***");
     };
+    if after.is_empty() || after.starts_with(['/', '\\', '\t', '\r', '\n']) {
+        return f.write_str("***");
+    }
     let scheme = scheme.to_ascii_lowercase();
     // The schemes whose origin is scheme, host and port, with their default ports.
     let default_port = match scheme.as_str() {
@@ -158,14 +164,6 @@ fn plain_host(host: &str) -> bool {
                 && (*label == "0" || !label.starts_with('0'))
                 && label.parse::<u8>().is_ok()
         })
-}
-
-/// Whether `text` is `scheme://...`: the parser lowercases the scheme, and ASCII case
-/// does not change its length.
-#[cfg(feature = "std")]
-fn has_authority(text: &str, scheme: &str) -> bool {
-    text.get(scheme.len()..)
-        .is_some_and(|rest| rest.starts_with("://"))
 }
 
 /// `Some(origin/***)` or `None`, for an optional URL.

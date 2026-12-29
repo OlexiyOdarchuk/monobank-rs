@@ -11,7 +11,7 @@ use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::value::RawValue;
 
 use crate::prelude::*;
-use crate::redact::{Ends, PanMask, Redacted, redact_opt};
+use crate::redact::{Ends, Redacted, redact_opt};
 
 id_type! {
     #[no_debug]
@@ -49,15 +49,15 @@ impl fmt::Debug for Inn {
 
 id_type! {
     #[no_debug]
-    /// A full card number (`pan` of a new salary contact). `Debug` shows only the last
-    /// 4 digits; `Display` and [`as_str`](Self::as_str) give the number.
+    /// A full card number (`pan` of a new salary contact). `Debug` hides it.
+    /// `Display` and [`as_str`](Self::as_str) give the number.
     #[doc(alias = "pan")]
     pub struct CardNumber;
 }
 
 impl fmt::Debug for CardNumber {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "CardNumber({:?})", PanMask(self.as_str()))
+        f.write_str("CardNumber(***)")
     }
 }
 

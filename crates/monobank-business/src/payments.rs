@@ -249,7 +249,7 @@ impl fmt::Debug for PaymentRequest {
             .field("receiver", &self.receiver)
             .field("destination", &Redacted)
             .field("amount", &self.amount)
-            .field("pay_code", &self.pay_code)
+            .field("pay_code", &self.pay_code.as_ref().map(|_| Redacted))
             .field(
                 "additional_info",
                 &self.additional_info.as_ref().map(|_| Redacted),

@@ -19,7 +19,8 @@ pub(crate) struct Initial<'a>(pub(crate) &'a str);
 
 impl fmt::Debug for Initial<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(first) = self.0.chars().next() {
+        let mut chars = self.0.chars();
+        if let (Some(first), Some(_)) = (chars.next(), chars.next()) {
             write!(f, "{first}")?;
         }
         f.write_str("***")
@@ -37,8 +38,8 @@ pub(crate) struct Ends<'a> {
 impl fmt::Debug for Ends<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         const TAIL: usize = 4;
-        let count = self.value.chars().count();
-        if count <= self.head + TAIL {
+        let count = self.value.len();
+        if !self.value.is_ascii() || count <= self.head + TAIL + 2 {
             return f.write_str("***");
         }
         let head: String = self.value.chars().take(self.head).collect();
@@ -54,12 +55,21 @@ pub(crate) struct UrlOrigin<'a>(pub(crate) &'a str);
 impl fmt::Debug for UrlOrigin<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         #[cfg(feature = "std")]
+        // Parsing alone can turn a path into a host (https:///x) or lift a nested
+        // origin out of a blob URL. Require the authority in the original text.
         if let Ok(url) = url::Url::parse(self.0)
-            && url.has_host()
+            && let Some((scheme, rest)) = self.0.split_once("://")
+            && scheme.eq_ignore_ascii_case(url.scheme())
+            && !rest.is_empty()
+            && !rest.starts_with(['/', '\\', '\t', '\r', '\n'])
         {
-            return write!(f, "{}/***", url.origin().ascii_serialization());
+            let origin = url.origin();
+            if origin.is_tuple() {
+                return write!(f, "{}/***", origin.ascii_serialization());
+            }
+            // An app URL can carry personal data even in its host.
+            return write!(f, "{}://***", url.scheme());
         }
-        // Without `std` there is no URL parser here, so the whole URL is hidden.
         if self.0.is_empty() {
             f.write_str("\"\"")
         } else {

@@ -699,12 +699,21 @@ impl From<RegistryReference> for RegistryLookup {
 /// );
 /// # let _ = search;
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[must_use]
 #[doc(alias = "SearchSalaryRegistryRecipientRequest")]
 pub struct RecipientSearch {
     registry: RegistryLookup,
     person: PersonId,
+}
+
+impl fmt::Debug for RecipientSearch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RecipientSearch")
+            .field("registry", &Redacted)
+            .field("person", &self.person)
+            .finish()
+    }
 }
 
 impl RecipientSearch {
@@ -791,7 +800,7 @@ impl fmt::Debug for RecipientError {
 /// One row of a registry found by [`Client::search_salary_registry_recipients`](crate::LinkClient::search_salary_registry_recipients)
 /// (`SalaryRegistryRecipient`).
 ///
-/// `Debug` hides the name, the tax number, the document and the amount.
+/// `Debug` shows only the status and the number of errors.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -844,23 +853,8 @@ impl RegistryRecipient {
 impl fmt::Debug for RegistryRecipient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RegistryRecipient")
-            .field("id", &self.id)
-            .field("full_name", &initial_opt(self.full_name.as_ref()))
-            .field("inn", &self.inn)
-            .field("document_type", &self.document_type)
-            .field(
-                "document_number",
-                &redact_opt(self.document_number.as_ref()),
-            )
-            .field(
-                "document_series",
-                &redact_opt(self.document_series.as_ref()),
-            )
-            .field("iban", &self.iban)
-            .field("amount", &redact_opt(self.amount.as_ref()))
             .field("status", &self.status)
-            .field("receipt_id", &self.receipt_id)
-            .field("errors", &self.errors)
+            .field("errors", &self.errors.len())
             .finish()
     }
 }
