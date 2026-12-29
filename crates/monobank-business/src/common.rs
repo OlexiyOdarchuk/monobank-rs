@@ -692,7 +692,7 @@ mod tests {
         assert!(debug.contains("UA***6001"), "{debug}");
         assert_eq!(
             format!("{:?}", CardNumber::new("4149499324892051")),
-            "CardNumber(***2051)"
+            "CardNumber(***)"
         );
         assert_eq!(
             format!("{:?}", MaskedPan::new("4444****18")),

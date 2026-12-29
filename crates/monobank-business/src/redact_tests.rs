@@ -43,15 +43,19 @@ fn recipient() -> SalaryRecipient {
 }
 
 #[test]
-fn card_numbers_show_only_the_last_four() {
-    check(&CardNumber::new(CARD), &[CARD, BIN], &["***1111"]);
+fn card_numbers_are_hidden_entirely() {
+    check(
+        &CardNumber::new(CARD),
+        &[CARD, BIN, "1111"],
+        &["CardNumber(***)"],
+    );
     let contact = NewSalaryContact::new(NAME, "Тарас", Inn::new(INN).into())
         .iban(Iban::new(IBAN))
         .pan(CardNumber::new(CARD));
     check(
         &contact,
-        &[CARD, BIN, NAME, INN, IBAN],
-        &["***1111", "UA***6001"],
+        &[CARD, BIN, "1111", NAME, INN, IBAN],
+        &["CardNumber(***)", "UA***6001"],
     );
 }
 

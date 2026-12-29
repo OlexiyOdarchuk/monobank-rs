@@ -671,6 +671,33 @@ where
 mod tests {
     use super::*;
 
+    #[test]
+    fn initials_hide_single_characters() {
+        for (name, shown) in [("", "***"), ("A", "***"), ("Ї", "***"), ("Їж", "Ї***")] {
+            assert_eq!(format!("{:?}", Initial(name)), shown);
+        }
+    }
+
+    #[test]
+    fn iban_mask_boundaries() {
+        for (iban, shown) in [
+            ("UA12345", "Iban(***)"),
+            ("UA123456", "Iban(***)"),
+            ("UA1234567", "Iban(UA***4567)"),
+            ("UA123Ї4567", "Iban(***)"),
+        ] {
+            assert_eq!(format!("{:?}", Iban::new(iban)), shown);
+        }
+    }
+
+    #[test]
+    fn debug_hides_account_ids() {
+        let id = AccountId::new("private-account");
+        assert_eq!(format!("{id:?}"), "AccountId(***)");
+        assert_eq!(format!("{id:#?}"), "AccountId(***)");
+        assert_eq!(id.as_str(), "private-account");
+    }
+
     /// The same cases in every API crate: the origin of an http(s) URL, the scheme of
     /// an app URL with `//`, nothing of anything else.
     #[test]
@@ -684,7 +711,14 @@ mod tests {
             ("", "\"\""),
             ("not a url", "***"),
             ("mailto:ivan@e.example", "***"),
-            ("myapp://x", "myapp://***"),
+            ("myapp://shop/x", "myapp://***"),
+            ("HTTPS://Shop.Example:443/x", "https://shop.example/***"),
+            ("https:x", "***"),
+            ("https:/x/y", "***"),
+            ("https:///x/y", "***"),
+            ("http:///x", "***"),
+            ("blob:https://h/x", "***"),
+            ("file:///etc/passwd", "***"),
             ("MyApp://pay/1042?code=77", "myapp://***"),
             ("myapp:done", "***"),
             // A mistyped URL: its "scheme" is a user name.

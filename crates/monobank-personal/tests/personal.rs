@@ -109,16 +109,50 @@ async fn client_info_sends_the_token_and_decodes_the_spec_example() {
 fn client_info_debug_masks_personal_data() {
     let info: ClientInfo = serde_json::from_str(CLIENT_INFO_EXAMPLE).unwrap();
     let debug = format!("{info:?}");
-    for hidden in [
+    let pretty = format!("{info:#?}");
+    for shown in [
+        "accounts: 1",
+        "jars: 1",
+        "managed_clients: 1",
+        "name: М***",
+        "https://example.com/***",
+        "ClientId(***)",
+    ] {
+        assert!(debug.contains(shown), "{shown} not in {debug}");
+    }
+    for text in [
+        "psfj",
+        "Account {",
+        "Jar {",
+        "ManagedClient {",
         "Мазепа",
         "Іван",
         "some_random_data_for_security",
+        "3MSaMMtczs",
+    ] {
+        assert!(
+            !debug.contains(text) && !pretty.contains(text),
+            "{text} in {debug}"
+        );
+    }
+}
+
+#[test]
+fn account_debug_masks_personal_data() {
+    let mut info: ClientInfo = serde_json::from_str(CLIENT_INFO_EXAMPLE).unwrap();
+    // The spec example gives balance and credit limit the same value.
+    info.accounts[0].credit_limit = 87_654_321;
+    info.accounts[0].cashback_type = Some(CashbackType::Miles);
+    let values = (&info.accounts[0], &info.jars[0], &info.managed_clients[0]);
+    let debug = format!("{values:?} {values:#?}");
+    for hidden in [
+        "87654321",
+        "Miles",
         "kKGVoZuHWzqVoZuH",
         "UA733220010000026201234567890",
         "537541",
         "1234567890",
         "Шевченко",
-        "3MSaMMtczs",
         "uHWzqVoZuH",
         // A jar's title and description are the owner's own text, like a statement
         // row's description and comment.
@@ -127,8 +161,6 @@ fn client_info_debug_masks_personal_data() {
         assert!(!debug.contains(hidden), "{hidden} in {debug}");
     }
     for shown in [
-        "name: М***",
-        "https://example.com/***",
         "Iban(UA***7890)",
         "MaskedPan(***1234)",
         "AccountId(***)",
@@ -142,8 +174,6 @@ fn client_info_debug_masks_personal_data() {
     ] {
         assert!(debug.contains(shown), "{shown} not in {debug}");
     }
-    let alternate = format!("{info:#?}");
-    assert!(!alternate.contains("Мазепа"));
 }
 
 #[tokio::test]
@@ -333,8 +363,10 @@ async fn statement_sends_the_window_and_decodes_the_spec_example() {
     let back: StatementItem = serde_json::from_str(&serde_json::to_string(row).unwrap()).unwrap();
     assert_eq!(&back, row);
 
-    let debug = format!("{row:?}");
+    let debug = format!("{row:?} {row:#?}");
     for hidden in [
+        "2103.в.27",
+        "10050000",
         "Покупка",
         "За каву",
         "3096889974",

@@ -214,6 +214,37 @@ impl fmt::Debug for PanMask<'_> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn initials_hide_single_characters() {
+        for (name, shown) in [("", "***"), ("A", "***"), ("Ї", "***"), ("Їж", "Ї***")] {
+            assert_eq!(format!("{:?}", Initial(name)), shown);
+        }
+    }
+
+    #[test]
+    fn iban_mask_boundaries() {
+        for (iban, shown) in [
+            ("UA12345", "Iban(***)"),
+            ("UA123456", "Iban(***)"),
+            ("UA1234567", "Iban(***)"),
+            ("UA123Ї4567", "Iban(***)"),
+        ] {
+            assert_eq!(format!("{:?}", crate::Iban::new(iban)), shown);
+        }
+    }
+
+    #[test]
+    fn card_mask_boundaries() {
+        for (card, shown) in [
+            ("12345", "MaskedPan(***)"),
+            ("123456", "MaskedPan(***)"),
+            ("1234567", "MaskedPan(***)"),
+            ("12Ї34567", "MaskedPan(***)"),
+        ] {
+            assert_eq!(format!("{:?}", crate::MaskedPan::new(card)), shown);
+        }
+    }
+
     /// The same cases in every API crate: the origin of an http(s) URL, the scheme of
     /// an app URL with `//`, nothing of anything else.
     #[test]
@@ -227,7 +258,14 @@ mod tests {
             ("", "\"\""),
             ("not a url", "***"),
             ("mailto:ivan@e.example", "***"),
-            ("myapp://x", "myapp://***"),
+            ("myapp://shop/x", "myapp://***"),
+            ("HTTPS://Shop.Example:443/x", "https://shop.example/***"),
+            ("https:x", "***"),
+            ("https:/x/y", "***"),
+            ("https:///x/y", "***"),
+            ("http:///x", "***"),
+            ("blob:https://h/x", "***"),
+            ("file:///etc/passwd", "***"),
             ("MyApp://pay/1042?code=77", "myapp://***"),
             ("myapp:done", "***"),
             // A mistyped URL: its "scheme" is a user name.
@@ -255,7 +293,14 @@ mod tests {
             ("", "\"\""),
             ("not a url", "***"),
             ("mailto:ivan@e.example", "***"),
-            ("myapp://x", "myapp://***"),
+            ("myapp://shop/x", "myapp://***"),
+            ("HTTPS://Shop.Example:443/x", "https://shop.example/***"),
+            ("https:x", "***"),
+            ("https:/x/y", "***"),
+            ("https:///x/y", "***"),
+            ("http:///x", "***"),
+            ("blob:https://h/x", "***"),
+            ("file:///etc/passwd", "***"),
             ("MyApp://pay/1042?code=77", "myapp://***"),
             ("myapp:done", "***"),
             ("ivan:secret@host.example", "***"),
@@ -296,12 +341,12 @@ mod tests {
             ("https://xn--e1afmkfd.example/", "https://***"),
             ("https://магазин.example/", "https://***"),
             ("https://user@/x", "https://***"),
-            ("https:///x", "https://***"),
+            ("https:///x", "***"),
             ("https://e.example./", "https://***"),
             ("https://e..example/", "https://***"),
             ("https://e_shop.example/", "https://***"),
             // No origin of their own, or no `//`.
-            ("file:///etc/passwd", "file://***"),
+            ("file:///etc/passwd", "***"),
             ("https:/e.example", "***"),
             ("1http://e.example", "***"),
             ("a@b://e.example", "***"),

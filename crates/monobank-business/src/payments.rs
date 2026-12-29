@@ -508,13 +508,15 @@ mod tests {
             "Зарплата Петренку",
             Money::new(100, Currency::UAH),
         )
+        .pay_code("987")
         .ultimate_debit(UltimateDebit::new("3096889974", "Петренко Петро"));
-        let debug = format!("{payment:?}");
+        let debug = format!("{payment:?} {payment:#?}");
         for secret in [
             "3096889974",
             "Петренко",
             "Зарплата",
             "2132231300000260072335",
+            "987",
         ] {
             assert!(!debug.contains(secret), "{debug}");
         }

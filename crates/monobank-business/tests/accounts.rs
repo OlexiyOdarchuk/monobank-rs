@@ -206,8 +206,14 @@ async fn statement_sends_the_period_and_decodes_the_example() {
     let payer = row.ultimate_debit.as_ref().unwrap();
     assert_eq!(payer.id_code.as_deref(), Some("3096889974"));
 
-    let debug = format!("{row:?}");
-    for private in ["Оплата", "ТОВАРИСТВО", "3096889974", "21133352"] {
+    let debug = format!("{row:?} {row:#?}");
+    for private in [
+        "Оплата",
+        "ТОВАРИСТВО",
+        "3096889974",
+        "21133352",
+        "XXXX-XXXX-XXXX-XXXX",
+    ] {
         assert!(!debug.contains(private), "{private} in {debug}");
     }
 }
