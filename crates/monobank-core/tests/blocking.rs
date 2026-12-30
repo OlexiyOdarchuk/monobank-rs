@@ -962,7 +962,7 @@ async fn a_timeout_while_the_body_is_read_is_a_timeout() {
                 vec![Script::Stall(partial.clone(), Duration::from_secs(3))],
             )
         },
-        fast_retries(),
+        RetryPolicy::none(),
         Duration::from_millis(300),
         || Call::<serde_json::Value>::json(ApiRequest::get("/x")),
     )
@@ -976,17 +976,16 @@ async fn a_timeout_while_the_body_is_read_is_a_timeout() {
             transport.is_timeout() && transport.is_body(),
             "{transport:?}"
         );
-        // The answer began, so the GET is not repeated.
         assert_eq!(connections, 1);
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_body_cut_short_is_a_body_error_not_repeated() {
+async fn a_body_cut_short_is_a_body_error() {
     let cut = b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"a\":".to_vec();
     let results = on_both(
         || raw_server("http", vec![Script::Write(cut.clone())]),
-        fast_retries(),
+        RetryPolicy::none(),
         Duration::from_secs(5),
         || Call::<serde_json::Value>::json(ApiRequest::get("/x")),
     )
@@ -1001,6 +1000,43 @@ async fn a_body_cut_short_is_a_body_error_not_repeated() {
             "{transport:?}"
         );
         assert_eq!(connections, 1);
+    }
+}
+
+// The maintainer's decision of 2026-12-30 (issue #453): a read whose answer broke off is
+// repeated by the usual rule; never a write, whatever its key or class.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_whose_answer_broke_off_is_repeated_and_a_write_is_not() {
+    let read: fn() -> ApiRequest = || ApiRequest::get("/x");
+    let writes: [fn() -> ApiRequest; 5] = [
+        || ApiRequest::post("/pay"),
+        || ApiRequest::post("/x").retry(RetryClass::Safe),
+        || ApiRequest::post("/pay").idempotency_key(IdempotencyKey::from_random_bytes([1; 16])),
+        || ApiRequest::delete("/x").retry(RetryClass::Safe),
+        // A GET that does something besides reading.
+        || ApiRequest::get("/cancel").retry(RetryClass::Never),
+    ];
+    for stall in [false, true] {
+        let broken = broken_answer("200 OK", "{\"a", stall);
+        let scripts = vec![broken.clone(), broken.clone(), ok_answer()];
+        for (result, connections) in on_broken(scripts, move || json_call(read())).await {
+            assert_eq!(result.unwrap(), serde_json::json!({}));
+            assert_eq!(connections, 3);
+        }
+        // The attempts are limited as ever, and the last failure is returned.
+        for (result, connections) in
+            on_broken(vec![broken.clone()], move || json_call(read())).await
+        {
+            assert!(matches!(result.unwrap_err(), Error::Transport(e) if e.is_body()));
+            assert_eq!(connections, 3);
+        }
+        for write in writes {
+            let scripts = vec![broken.clone(), ok_answer()];
+            for (result, connections) in on_broken(scripts, move || json_call(write())).await {
+                assert!(matches!(result.unwrap_err(), Error::Transport(e) if e.is_body()));
+                assert_eq!(connections, 1, "{:?}", write());
+            }
+        }
     }
 }
 

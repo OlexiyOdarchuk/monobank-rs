@@ -175,8 +175,7 @@ impl TransportError {
 
     /// From reqwest, for a failure while the answer's body was read. reqwest reports
     /// it as a decode error around the I/O error, so its own flags do not say "body".
-    /// Never repeated: the request reached the host, and only failures before an
-    /// answer are (ARCHITECTURE.md, "Retries and rate limits").
+    /// Whether it is repeated is `front::judge`'s decision (only a read is).
     #[cfg(feature = "tokio")]
     pub(crate) fn from_reqwest_body(error: reqwest::Error) -> Self {
         Self {
@@ -302,8 +301,8 @@ impl TransportError {
         }
     }
 
-    /// From reading the answer's body in the blocking front-end. Never repeated: the
-    /// request reached the host.
+    /// From reading the answer's body in the blocking front-end. Whether it is repeated is
+    /// `front::judge`'s decision (only a read is).
     #[cfg(feature = "blocking")]
     pub(crate) fn from_ureq_body(error: std::io::Error) -> Self {
         // ureq's body reader wraps its own errors: a timeout comes as

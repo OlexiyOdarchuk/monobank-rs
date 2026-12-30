@@ -233,7 +233,8 @@ impl Transport {
                 Some(jiff::Timestamp::now()),
             ) {
                 Verdict::Expected => Attempt::Done(Ok((status, response_headers, body))),
-                Verdict::TooLarge(error) | Verdict::Broken(error) => Attempt::Done(Err(error)),
+                Verdict::TooLarge(error) => Attempt::Done(Err(error)),
+                Verdict::Broken { error, repeat } => broken_answer(error, repeat),
                 Verdict::Retry {
                     error,
                     status,

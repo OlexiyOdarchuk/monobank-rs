@@ -549,8 +549,10 @@ size, and the limit also counts what a user's HTTP client decompresses.
   2026-12-30, as go-monobank-sdk does): an error answer whose body breaks off or times out
   is an `ApiError` with what was read, repeated by the same rule as a whole one, and a call
   that does not need the body of a success (`Call::empty`) succeeds. Only a success whose
-  body the call needs is `Error::Transport` (`TransportError::is_body`); it is not
-  retried: the host has the request.
+  body the call needs is `Error::Transport` (`TransportError::is_body`). A read (GET, HEAD)
+  is then retried by the usual rule, as a second one does nothing twice; anything else
+  never is, whatever its key or class: the host has the request (maintainer, 2026-12-30;
+  before that nothing was). An answer past the size limit is not asked again.
 - A success to a write whose body is lost must not look like an ordinary failure to a retry
   loop around the SDK: its text names the status and says that the operation may have been
   done, and `is_timeout()` is false for it even when the time ran out. A write here is any

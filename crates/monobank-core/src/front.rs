@@ -13,7 +13,7 @@ use crate::request::{ApiRequest, RetryClass};
 use crate::retry::Attempt;
 use crate::transport_error::TransportError;
 use crate::url_text::{ensure_explicit_host, has_explicit_host};
-use crate::wire::{HeaderValue, Headers, StatusCode};
+use crate::wire::{HeaderValue, Headers, Method, StatusCode};
 
 /// The SDK's part of the `User-Agent`: the whole header by default, and its end when the
 /// application adds its own part with a builder's `user_agent`. A request that sets the
@@ -159,9 +159,10 @@ pub(crate) enum Verdict {
     /// An expected status with the whole body, or a call that does not need it: the
     /// call's step reads it.
     Expected,
-    /// An expected status whose body the call needs, and the body broke off: not
-    /// repeated, as the host has the request.
-    Broken(Error),
+    /// An expected status whose body the call needs, and the body broke off. `repeat`
+    /// for a read, which a second request cannot do twice; never for a write, whatever
+    /// its key: the bank handled it.
+    Broken { error: Error, repeat: bool },
     /// An expected status whose body went past the limit: not repeated.
     TooLarge(Error),
     /// A temporary failure: repeated if the policy has attempts left.
@@ -202,7 +203,10 @@ pub(crate) fn judge(
                 // Not `is_replay_safe`: a key makes the SDK's own repeat safe, but a loop
                 // around the SDK may make a new key.
                 let write = !matches!(request.retry_class(), RetryClass::Safe);
-                Verdict::Broken(Error::Transport(error.after_status(status, write)))
+                Verdict::Broken {
+                    error: Error::Transport(error.after_status(status, write)),
+                    repeat: !write && [Method::GET, Method::HEAD].contains(request.method()),
+                }
             }
             BodyEnd::Broken(_) | BodyEnd::Whole => Verdict::Expected,
         };
@@ -938,7 +942,10 @@ mod tests {
         assert!(matches!(judged(false, StatusCode::OK), Verdict::Expected));
         assert!(matches!(
             judged(true, StatusCode::OK),
-            Verdict::Broken(Error::Transport(_))
+            Verdict::Broken {
+                error: Error::Transport(_),
+                repeat: true
+            }
         ));
     }
 

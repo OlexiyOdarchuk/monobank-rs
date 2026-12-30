@@ -60,7 +60,8 @@ library's error is its `source()`, for logs.
 - `is_timeout()`: the time ran out, while connecting or later. False for a call that
   changes something once the bank has answered success.
 - `is_body()`: the bank answered success, but the body broke off or did not come in time.
-  A call that changes something may have done it: read the state before you repeat it.
+  The SDK repeats a read (`GET`) first, and never a call that changes something, which may
+  have done it: read the state before you repeat it.
 
 ## TLS: rustls or native-tls
 

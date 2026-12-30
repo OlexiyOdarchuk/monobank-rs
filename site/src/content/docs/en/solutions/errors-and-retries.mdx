@@ -68,6 +68,9 @@ error, with the details (an OS error, a TLS alert), is its `source()`, for logs.
 | `is_request()` | It failed before an answer began: connecting, sending, waiting for the status. |
 | `is_body()` | The bank answered success, but the body, which the call needs, broke off or did not come in time. A payment **may have been made**: read its state, do not send it again. The text names the status. |
 
+The SDK repeats a read (`GET`) whose answer broke off by the usual rule, and never a call
+that changes something: the bank has handled it.
+
 An error status is `Error::Api` even when its body broke off, and a call that returns
 nothing succeeds without the body.
 

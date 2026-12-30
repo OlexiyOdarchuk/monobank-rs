@@ -26,7 +26,8 @@ use crate::wire::{Headers, StatusCode};
 ///    deleted the object would otherwise be followed by a 404 ("already cancelled"),
 ///    and the call would fail although it worked.
 /// 2. The failure is temporary: no answer at all (connect error, timeout, broken
-///    connection), or HTTP 429, 500, 502, 503, 504. Other statuses are answers, not
+///    connection; an answer that broke off counts for a read only, as the bank has handled
+///    the request), or HTTP 429, 500, 502, 503, 504. Other statuses are answers, not
 ///    accidents, and come back as [`Error::Api`](crate::Error::Api) at once. A 403 from the
 ///    bank's edge ([`ApiError::is_edge_block`](crate::ApiError::is_edge_block)) is never
 ///    repeated.

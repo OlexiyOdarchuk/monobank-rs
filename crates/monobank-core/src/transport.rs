@@ -409,7 +409,8 @@ impl Transport {
                     },
                     attempt,
                 ))),
-                Verdict::TooLarge(error) | Verdict::Broken(error) => Attempt::Done(Err(error)),
+                Verdict::TooLarge(error) => Attempt::Done(Err(error)),
+                Verdict::Broken { error, repeat } => broken_answer(error, repeat),
                 Verdict::Retry {
                     error,
                     status,
