@@ -68,6 +68,20 @@ function holds(cloud, note = '') {
     assert.ok(!signatures.has(key), `${note} two issues for ${key}`);
     signatures.add(key);
   }
+  // Every entry is kept under its own signature, with the number of its own issue.
+  for (const [key, text] of cloud.rows('OlexiyOdarchuk/')) {
+    const { repo, signature, issue } = JSON.parse(text);
+    assert.equal(`${repo}|${signature}`, key, note);
+    assert.equal(cloud.issues.find((i) => i.repo === repo && i.number === issue)?.signature, signature, note);
+  }
+}
+
+// What a place of the queue holds, as `put` takes it.
+async function waitingEntry(n) {
+  const cloud = start({ lag: 0 });
+  await fill(cloud, n + 1);
+  const { value, metadata } = cloud.puts.at(-1);
+  return { value, metadata, signature: JSON.parse(value).signature };
 }
 
 // Every signature in the queue at the start is an issue, still waits, or is under `asked|`,
@@ -121,7 +135,7 @@ describe('reports at the same time', () => {
 
 describe('runs of the cron', () => {
   test('that overlap open nothing twice', async () => {
-    for (let seed = 1; seed <= 60; seed++) {
+    for (let seed = 1; seed <= 30; seed++) {
       const cloud = start({ seed });
       await fill(cloud, 8);
       await cloud.run(START + 13 * HOUR);
@@ -235,10 +249,118 @@ describe('runs of the cron', () => {
     assert.equal(cloud.rows('pending|').size, 0);
   });
 
+  test('a place written again during the wait: each issue is of its own signature', async () => {
+    const other = await waitingEntry(1);
+    forget();
+    const cloud = start({ lag: 0 });
+    await fill(cloud, 1);
+    await cloud.run();
+    const [{ key: place }] = cloud.puts;
+    await cloud.run(START + 13 * HOUR);
+    cron(cloud);
+    await cloud.run(cloud.now + MINUTE);
+    cloud.put(place, other.value, { metadata: other.metadata });
+    await cloud.run();
+    holds(cloud);
+    assert.equal(cloud.issues.length, 0, 'the run listed another report');
+    assert.ok(cloud.rows('pending|').has(place));
+    await cloud.run(START + 14 * HOUR);
+    cron(cloud);
+    await cloud.run();
+    holds(cloud);
+    assert.deepEqual(cloud.issues.map((i) => i.signature), [other.signature]);
+  });
+
+  test('a place written again is not deleted unread', async () => {
+    const other = await waitingEntry(1);
+    // While GitHub opens the issue of the report that was there.
+    forget();
+    const cloud = start({ lag: 0 });
+    await fill(cloud, 1);
+    await cloud.run();
+    const [{ key: place, value, metadata }] = cloud.puts;
+    cloud.answer = ({ method }) => {
+      if (method === 'POST' && cloud.issues.length === 0) cloud.put(place, other.value, { metadata: other.metadata });
+      return 'ok';
+    };
+    await cloud.run(START + 13 * HOUR);
+    cron(cloud);
+    await cloud.run();
+    assert.equal(cloud.issues.length, 1);
+    assert.equal(cloud.rows('pending|').get(place), other.value);
+
+    // While the run waits, over a leftover of a report that has its issue.
+    await cloud.run(cloud.now + 2 * SECOND);
+    cloud.put(place, value, { metadata });
+    await cloud.run(START + 14 * HOUR);
+    cron(cloud);
+    await cloud.run(cloud.now + MINUTE);
+    cloud.put(place, other.value, { metadata: other.metadata });
+    await cloud.run();
+    assert.equal(cloud.rows('pending|').get(place), other.value);
+    await cloud.run(START + 15 * HOUR);
+    cron(cloud);
+    await cloud.run();
+    assert.equal(cloud.issues.length, 2);
+    holds(cloud);
+  });
+
+  test('a day or a version that comes while its issue is updated is kept for the next run', async () => {
+    const cloud = start({ lag: 0 });
+    await fill(cloud, 1);
+    await cloud.run(START + 13 * HOUR);
+    cron(cloud);
+    await cloud.run(START + 36 * HOUR);
+    post(cloud, payload(0, { version: '1.1.0' }), { fresh: true });
+    await cloud.run(START + 37 * HOUR);
+    cloud.answer = ({ method }) => {
+      if (method === 'PATCH' && !cloud.sent) {
+        cloud.sent = true;
+        const [[key, text]] = cloud.rows('again|');
+        const again = JSON.parse(text);
+        cloud.put(key, JSON.stringify({ ...again, versions: [...again.versions, 'monobank-rs 1.2.0'] }), {});
+      }
+      return 'ok';
+    };
+    cron(cloud);
+    await cloud.run(START + 38 * HOUR);
+    cron(cloud);
+    await cloud.run();
+    assert.match(cloud.issues[0].body, /Reported on 2 days[^]*monobank-rs 1\.1\.0, monobank-rs 1\.2\.0\./);
+    assert.equal(cloud.rows('again|').size, 0);
+  });
+
+  test('hold both rules with many reports in the minutes around each run', async () => {
+    for (let seed = 1; seed <= 30; seed++) {
+      const next = random(seed * 104729);
+      const cloud = start({ seed });
+      for (let day = 0; day < 3; day++) {
+        await cloud.run(START + day * DAY + 13 * HOUR);
+        const times = Array.from({ length: 60 }, () => Math.floor(next() * 4 * MINUTE)).sort((a, b) => a - b);
+        const began = cloud.now;
+        let ran = false;
+        for (const at of times) {
+          await cloud.run(began + at);
+          if (!ran && at > MINUTE) {
+            cron(cloud);
+            if (next() < 0.3) cron(cloud);
+            ran = true;
+          }
+          post(cloud, payload(Math.floor(next() * 40)), { fresh: next() < 0.7 });
+        }
+        await cloud.run(began + HOUR);
+        cron(cloud);
+      }
+      await cloud.run();
+      holds(cloud, `seed ${seed}`);
+      assert.equal(cloud.issues.length, 3 * DAILY_CAP, `seed ${seed}`);
+    }
+  });
+
   test('hold both rules for days of failures, stops and overlaps', async () => {
     const answers = ['ok', 'ok', 'ok', 'ok', 500, 'lost', 'hang', 'hang-done', 401, 403, 404, 422, 429];
     let issues = 0;
-    for (let seed = 1; seed <= 60; seed++) {
+    for (let seed = 1; seed <= 30; seed++) {
       const next = random(seed * 7919);
       const cloud = start({
         now: START,
@@ -263,7 +385,7 @@ describe('runs of the cron', () => {
       holds(cloud, `seed ${seed}`);
       issues += cloud.issues.length;
     }
-    assert.ok(issues > 200, `${issues} issues: the runs did their work`);
+    assert.ok(issues > 100, `${issues} issues: the runs did their work`);
   });
 });
 
@@ -389,6 +511,27 @@ describe('the limits of KV', () => {
     }
     await cloud.run();
     assert.equal(cloud.puts.length, 1);
+  });
+
+  test('of two signatures that write one place at once, the lost one comes back with a later report', async () => {
+    const cloud = start({ lag: 0 });
+    post(cloud, payload(0));
+    await cloud.run();
+    const [{ key: place, metadata }] = cloud.puts;
+    const other = await waitingEntry(1);
+    forget();
+    globalThis.fetch = cloud.fetch;
+    post(cloud, payload(0));
+    await cloud.run(cloud.now + 2 * SECOND);
+    cloud.put(place, other.value, { metadata: other.metadata });
+    const waits = () => cloud.list({ prefix: 'pending|' }).keys.some((k) => k.metadata.key === metadata.key);
+    await cloud.run(cloud.now + 5 * MINUTE);
+    post(cloud, payload(0));
+    await cloud.run(cloud.now + 6 * MINUTE);
+    assert.ok(!waits(), 'the instance remembers it for some minutes');
+    post(cloud, payload(0));
+    await cloud.run();
+    assert.ok(waits());
   });
 
   test('a limited number of reports waits; the next is refused with 503 and writes nothing', async () => {

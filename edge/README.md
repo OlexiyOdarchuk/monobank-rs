@@ -175,7 +175,16 @@ To renew the token, run step 3 again.
 
 ### Look after the reports
 
-All commands run from `edge/`.
+All commands run from `edge/`. For the first week after the launch, look once a day at:
+
+- the cron's runs: the Cloudflare dashboard, the Worker `monobank-docs`, Settings, Trigger
+  Events, View events. A failed run is tried again by the next one;
+- the keys under `asked|` (below);
+- the length of the queue, 100 at most:
+
+  ```sh
+  wrangler kv key list --binding REPORTS --remote --prefix 'pending|' | jq length
+  ```
 
 **A key under `asked|`.** GitHub failed or did not answer while an issue was being opened, or
 the run stopped there. The Worker doesn't ask twice, because the issue may exist. Look at the
@@ -194,7 +203,8 @@ wrangler kv key delete --binding REPORTS --remote 'asked|<repository>|<signature
 ```
 
 **Empty the queue.** Delete the `pending|` keys; the reports in them are lost unless they are
-sent again. A run of the cron that has started may still open up to 5 of them:
+sent again. A run of the cron that has started may still open up to 5 of them. `bulk delete`
+asks for confirmation:
 
 ```sh
 wrangler kv key list --binding REPORTS --remote --prefix 'pending|' | jq '[.[].name]' > pending.json

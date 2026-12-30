@@ -21,7 +21,7 @@ export function random(seed) {
   };
 }
 
-const utcDay = (at) => new Date(at).toISOString().slice(0, 10);
+const utcDay = (at) => Math.floor(at / DAY);
 const never = () => new Promise(() => {});
 
 export class Cloud {

@@ -169,6 +169,8 @@ for anything (2026-12-30).
 | The cron stops midway | The next run goes on. At most one report, the one being opened, is left under `asked\|`. |
 | Two runs of the cron overlap | One goes on (point 6). It relies on KV showing a write within about 80 seconds; Cloudflare says "60 seconds or more". Slower than that, and two issues could open. |
 | Many apps report one signature at once | They write the same place of the queue; the cron opens one issue. A signature that got two places is opened once and the other place is freed. |
+| Two new signatures write one place of the queue at the same moment | The last write stays; the other report was answered 202 and is lost. An instance remembers what it stored for 10 minutes only, so a later report of that signature brings it back. |
+| A place of the queue is written again while a run waits | The run compares the entry with the key it listed and leaves it; the next run lists it under its own key. A place is read again before it is emptied, as far as KV shows the write. |
 | The queue is full | A new signature gets 503 until the cron frees places, 5 a day. |
 | The queue is full of junk | At most 5 issues a day come of it. The maintainer empties the queue (delete the `pending\|` keys), closes the issues, and if it goes on deletes the secret `GITHUB_TOKEN` or rolls the Worker back: `edge/README.md`, "Look after the reports". |
 | Secrets or KV binding missing | `POST /report/v1` answers 503; the rest of the Worker is unchanged. |

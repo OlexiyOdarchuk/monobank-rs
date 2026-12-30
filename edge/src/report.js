@@ -548,8 +548,11 @@ async function keep(env, key, sig, repo, report, today) {
   return true;
 }
 
-// What this isolate stored today, or saw stored: a repeat needs neither a read nor a write.
-const known = new Set();
+// What this isolate stored in the last minutes, or saw stored, and when: a repeat needs
+// neither a read nor a write. Not for longer, because another report may have been written
+// over it at the same moment, and then the next one has to bring it back.
+const known = new Map();
+const KNOWN_LASTS = 10 * MINUTE;
 const MAX_KNOWN = 5000;
 
 async function record(env, report, now) {
@@ -558,9 +561,9 @@ async function record(env, report, now) {
   const key = `${repo}|${sig}`;
   const today = day(now);
   const memo = `${today}|${key}|${report.sdk}`;
-  if (known.has(memo)) return true;
+  if (now - known.get(memo) < KNOWN_LASTS) return true;
   if (known.size >= MAX_KNOWN) known.clear();
-  known.add(memo);
+  known.set(memo, now);
   let kept = false;
   try {
     kept = await keep(env, key, sig, repo, report, today);
@@ -614,6 +617,12 @@ async function takeTurn(env, clock, sleep) {
   return (await env.REPORTS.get('turn')) === name;
 }
 
+// Empties a place, unless another report was written there since `key` was read from it.
+async function vacate(env, place, key) {
+  const { metadata } = await env.REPORTS.getWithMetadata(place);
+  if (metadata?.key === key) await env.REPORTS.delete(place);
+}
+
 // The entries to open, at most `free` for a repository, so that one that refuses leaves the
 // other its places. What GitHub was asked for already leaves the queue.
 async function choose(env, waiting, free) {
@@ -628,14 +637,17 @@ async function choose(env, waiting, free) {
     const [done, asked] = await Promise.all([env.REPORTS.get(key), env.REPORTS.get(`asked|${key}`)]);
     if (done !== null) {
       if (asked !== null) await env.REPORTS.delete(`asked|${key}`);
-      await env.REPORTS.delete(place);
+      await vacate(env, place, key);
       continue;
     }
-    const entry = asked === null ? await load(env, place) : null;
-    if (entry === null) {
-      await env.REPORTS.delete(place);
+    if (asked !== null) {
+      await vacate(env, place, key);
       continue;
     }
+    // The place may have been written again since it was listed, before the wait: then the
+    // next run lists it under its own key.
+    const entry = await load(env, place);
+    if (entry === null || `${entry.repo}|${entry.signature}` !== key) continue;
     keys.add(key);
     count[repo] = (count[repo] ?? 0) + 1;
     chosen.push({ place, key, entry });
@@ -649,7 +661,6 @@ async function choose(env, waiting, free) {
 async function openIssues(env, waiting, clock, sleep, timeLeft) {
   const today = day(clock());
   const taken = await takenToday(env, today);
-  if (taken >= DAILY_CAP) return;
   let chosen = await choose(env, waiting, DAILY_CAP - taken);
   // Asked first for nothing: a GitHub that is down or refuses the token costs no place.
   for (const repo of new Set(chosen.map((c) => c.entry.repo))) {
@@ -657,7 +668,7 @@ async function openIssues(env, waiting, clock, sleep, timeLeft) {
     if (status !== 200) chosen = chosen.filter((c) => c.entry.repo !== repo);
   }
   const places = Math.min(DAILY_CAP - taken, chosen.length);
-  if (places === 0) return;
+  if (places <= 0) return;
   await take(env, today, taken + places);
 
   let used = 0;
@@ -679,7 +690,7 @@ async function openIssues(env, waiting, clock, sleep, timeLeft) {
       await store(env, key, { ...entry, issue: number });
       await env.REPORTS.delete(`asked|${key}`);
     }
-    await env.REPORTS.delete(place);
+    await vacate(env, place, key);
     // No clear answer: the next request may end the same way, and each needs a person.
     if (!Number.isInteger(number) && status !== 422) break;
   }
@@ -695,8 +706,10 @@ async function updateIssues(env, names, timeLeft) {
   for (const name of names) {
     if (!timeLeft()) return;
     const key = name.slice('again|'.length);
-    const [entry, again] = await Promise.all([load(env, key), load(env, name)]);
-    if (entry !== null && again !== null) {
+    const [entry, text] = await Promise.all([load(env, key), env.REPORTS.get(name)]);
+    if (text === null) continue;
+    if (entry !== null) {
+      const again = JSON.parse(text);
       const next = {
         ...entry,
         days: entry.days + (again.last > entry.last ? again.days : 0),
@@ -708,7 +721,8 @@ async function updateIssues(env, names, timeLeft) {
       if (status === 0 || status >= 500 || [401, 403, 429].includes(status)) return;
       await store(env, key, next);
     }
-    await env.REPORTS.delete(name);
+    // What was reported since it was read is for the next run.
+    if ((await env.REPORTS.get(name)) === text) await env.REPORTS.delete(name);
   }
 }
 
