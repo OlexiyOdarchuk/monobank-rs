@@ -49,7 +49,8 @@ applies it to the latest charge:
 <Example example="monobank/acquiring_subscription#access" />
 
 - Access needs one charge that went through: a first charge still `new`, or failed,
-  gives `NotPaid`, not a grace period.
+  gives `NotPaid`, not a grace period. `summary.total_paid` counts the paid charges, also
+  those older than the ones read.
 - One failed charge is not the end: the buyer may top up the card, and the bank charges
   again at the next interval. The bank does not say whether it retries sooner.
 - A card that could not be saved is the end: no call binds another card to a

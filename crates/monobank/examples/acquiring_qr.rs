@@ -92,7 +92,11 @@ async fn charge(client: &Client, wanted: &str, amount: i64) -> Result<(), Box<dy
         )
         .await?;
     // Only a check: a failed read must not skip the wait below, which frees the desk.
-    match client.qr_details(&desk.qr_id).await.map(|details| details.amount()) {
+    match client
+        .qr_details(&desk.qr_id)
+        .await
+        .map(|details| details.amount())
+    {
         Ok(Some(on_desk)) => println!(
             "{on_desk} on desk {}: ask the buyer to scan it",
             desk.short_qr_id

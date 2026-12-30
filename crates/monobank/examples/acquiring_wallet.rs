@@ -100,7 +100,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
             list(&client, &WalletId::new(wallet.as_str())).await
         }
         [command, wallet, order, amount] if command == "charge" => {
-            charge(&client, &WalletId::new(wallet.as_str()), order, amount.parse()?).await
+            charge(
+                &client,
+                &WalletId::new(wallet.as_str()),
+                order,
+                amount.parse()?,
+            )
+            .await
         }
         [command, wallet] if command == "delete" => {
             delete(&client, &WalletId::new(wallet.as_str())).await
@@ -199,7 +205,8 @@ async fn charge(
 async fn delete(client: &Client, wallet: &WalletId) -> Result<(), Box<dyn Error>> {
     // region: delete
     for card in client.wallet(wallet).await? {
-        // Sent once: after a transport error, list the wallet to see if the card is gone.
+        // Sent once: after an error that leaves the outcome open, list the wallet to see if
+        // the card is gone.
         client.delete_card(&card.card_token).await?;
     }
     println!("the wallet is empty");

@@ -47,7 +47,7 @@ enum Access {
     /// could not be saved (no call binds another card; the buyer needs a new
     /// subscription).
     Stop,
-    /// No charge read has gone through: the first is not paid yet, or every one failed.
+    /// No charge has gone through yet: the first is not paid, or every one failed.
     NotPaid,
 }
 
@@ -71,9 +71,6 @@ fn access(subscription: &Subscription, payments: &[SubscriptionPayment], now: Ti
             .filter(|until| *until > now)
             .map_or(Access::Stop, Access::Ending);
     }
-    if !payments.iter().any(|payment| paid(&payment)) {
-        return Access::NotPaid;
-    }
     let Some(latest) = latest else {
         return Access::NotPaid;
     };
@@ -82,8 +79,16 @@ fn access(subscription: &Subscription, payments: &[SubscriptionPayment], now: Ti
         .as_ref()
         .map(|wallet| &wallet.status);
     let health = classify_charge(&latest.status, card);
+    // `totalPaid` also counts charges older than the ones read here; a paid charge counts
+    // even before the summary does.
+    let ever_paid = subscription
+        .summary
+        .is_some_and(|summary| summary.total_paid > 0)
+        || payments.iter().any(|payment| paid(&payment));
     if !health.retain_access() {
         Access::Stop
+    } else if !ever_paid {
+        Access::NotPaid
     } else if health.grace_eligible() {
         Access::Grace
     } else {
@@ -438,6 +443,38 @@ mod tests {
         assert_eq!(window_start(now(), "1y"), at("2024-12-10T12:00:00Z"));
         // An interval it cannot read: 400 days, past any yearly charge.
         assert_eq!(window_start(now(), "?"), at("2025-11-05T12:00:00Z"));
+    }
+
+    #[test]
+    fn a_paid_charge_older_than_the_ones_read_still_counts() {
+        // `summary.totalPaid` counts the paid charges, also those before the window.
+        let mut active = subscription("active", Some("created"));
+        active.summary =
+            serde_json::from_value(serde_json::json!({ "totalPaid": 5, "totalFailed": 2 }))
+                .unwrap();
+        let failed = [
+            charge("failed", "2026-11-01T10:00:00Z"),
+            charge("failed", "2026-12-01T10:00:00Z"),
+        ];
+        assert_eq!(access(&active, &failed, now()), Access::Grace);
+        // A summary that counts none changes nothing.
+        active.summary =
+            serde_json::from_value(serde_json::json!({ "totalPaid": 0, "totalFailed": 2 }))
+                .unwrap();
+        assert_eq!(access(&active, &failed, now()), Access::NotPaid);
+    }
+
+    #[test]
+    fn a_first_charge_whose_card_was_not_saved_needs_a_new_subscription() {
+        let lost_card = subscription("active", Some("failed"));
+        assert_eq!(
+            access(
+                &lost_card,
+                &[charge("failed", "2026-12-01T10:00:00Z")],
+                now()
+            ),
+            Access::Stop
+        );
     }
 
     #[test]

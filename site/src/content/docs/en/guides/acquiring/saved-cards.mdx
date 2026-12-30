@@ -72,9 +72,10 @@ store it, and then the token is written in clear, on purpose.
   spot; give `redirect_url`, as the payment may need 3-D Secure.
 - `payment_type(PaymentType::Hold)` makes it a hold. Verification is refused here.
 - `wallet_payment` is sent once and never repeated by the program: a repeat could charge
-  twice. After an error that leaves the outcome open (`Error::Transport`, `Error::Decode`, `Error::ResponseTooLarge`, or `Error::Api` with a 5xx status)
-  there is no invoice id to read, so the charge carries your order number as its
-  reference (`MerchantPaymInfo::reference`), printed before sending. A row with it in the
+  twice. After an error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
+  `Error::ResponseTooLarge`, or `Error::Api` with a 5xx status) there is no invoice id to
+  read, so the charge carries your order number as its reference
+  (`MerchantPaymInfo::reference`), printed before sending. A row with it in the
   [statement](/rust/en/guides/acquiring/reconcile/) proves the payment; a missing row
   proves nothing, as the bank documents no delay for the statement and a payment waiting
   for 3-D Secure may not be there yet. Wait for the webhook, look again, and decide by
@@ -88,8 +89,8 @@ store it, and then the token is written in clear, on purpose.
 
 <Example example="monobank/acquiring_wallet#delete" />
 
-`delete_card` is sent once. After an error that leaves the outcome open (`Error::Transport`, `Error::Decode`, `Error::ResponseTooLarge`, or `Error::Api` with a 5xx status), list the wallet to see whether the
-card is gone.
+`delete_card` is sent once. After an error that leaves the outcome open (step 4), list the
+wallet to see whether the card is gone.
 
 ## Apple Pay and Google Pay
 
@@ -119,13 +120,13 @@ Check what the buyer typed before sending it:
 
 <Example example="monobank/acquiring_direct#sync" />
 
-Both are sent once and never repeated by the program: after an error that leaves the outcome open (`Error::Transport`, `Error::Decode`, `Error::ResponseTooLarge`, or `Error::Api` with a 5xx status)
-the card may have been charged, and there is no invoice id to read. So each request
-carries your order number as its reference, printed before sending. A row with it in
-the [statement](/rust/en/guides/acquiring/reconcile/) proves the payment; a missing row
-proves nothing (no delay is documented, and a payment waiting for 3-D Secure may not be
-there yet). Wait for the webhook, look again, and decide by hand. `Debug` of both requests masks the card data. Keep none of
-it after the call.
+Both are sent once and never repeated by the program: after an error that leaves the
+outcome open (step 4) the card may have been charged, and there is no invoice id to read.
+So each request carries your order number as its reference, printed before sending. A row
+with it in the [statement](/rust/en/guides/acquiring/reconcile/) proves the payment; a
+missing row proves nothing (no delay is documented, and a payment waiting for 3-D Secure
+may not be there yet). Wait for the webhook, look again, and decide by hand. `Debug` of
+both requests masks the card data. Keep none of it after the call.
 
 ## Links
 
