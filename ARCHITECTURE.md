@@ -1800,8 +1800,10 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   added in `send` by method and route. The pure calls have neither. The invoice poll is a pure machine, `poll::InvoicePoll` (`time_left`,
   `take`, `timed_out`, time passed in as the time since the start); the async
   `poll_invoice` runs it on tokio's clock and drops a read at the deadline, the blocking
-  one sleeps the thread and lets a read that started before the deadline finish (the
-  client's timeout bounds it). `tests/blocking.rs` runs every endpoint through both
+  one sleeps the thread and lets a read that started before the deadline finish. The
+  client's timeout bounds one attempt of that read, not the read: retries, their pauses
+  and the rate limiter come on top, so a short poll can hold the thread for minutes
+  (`RetryPolicy::none()` or a shorter timeout for tight polls). `tests/blocking.rs` runs every endpoint through both
   clients against one mock and compares the requests and the results.
 - **installment**: `store-id` + HMAC-SHA256 `signature` header over the exact body bytes
   (computed in the `Authorizer`, so a repeat carries the same bytes and signature); an

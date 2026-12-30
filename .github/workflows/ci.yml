@@ -64,6 +64,10 @@ jobs:
       - run: cargo clippy -p monobank-acquiring --lib --no-default-features --locked -- -D warnings
       - run: cargo clippy -p monobank-acquiring --lib --no-default-features --features std --locked -- -D warnings
       - run: cargo clippy -p monobank-acquiring --lib --no-default-features --features blocking,rustls --locked -- -D warnings
+      # Its tests in the same three builds: the workspace runs test it with every feature.
+      - run: cargo test -p monobank-acquiring --no-default-features --locked
+      - run: cargo test -p monobank-acquiring --no-default-features --features std --locked
+      - run: cargo test -p monobank-acquiring --no-default-features --features blocking,rustls --locked
       - run: cargo clippy -p monobank-personal --lib --no-default-features --locked -- -D warnings
       - run: cargo clippy -p monobank-personal --lib --no-default-features --features std --locked -- -D warnings
       - run: cargo clippy -p monobank-personal --lib --no-default-features --features blocking,rustls --locked -- -D warnings

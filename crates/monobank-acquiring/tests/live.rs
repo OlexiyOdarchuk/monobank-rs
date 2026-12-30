@@ -29,6 +29,7 @@
 //!     --test live -- --ignored live_receipt
 //! ```
 
+#![cfg(feature = "tokio")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
