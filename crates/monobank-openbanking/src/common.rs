@@ -278,6 +278,32 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+/// An id or a status of the answer to a create, which is no use empty or blank: a
+/// decode error then, as for a missing one.
+pub(crate) fn not_blank<'de, D, T>(deserializer: D) -> core::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: From<String>,
+{
+    let text = String::deserialize(deserializer)?;
+    if text.trim().is_empty() {
+        return Err(serde::de::Error::custom("an empty or blank value"));
+    }
+    Ok(T::from(text))
+}
+
+/// A status the spec does not require in the answer to a create: blank is none, so the
+/// rest of the answer is not lost.
+pub(crate) fn blank_as_none<'de, D, T>(deserializer: D) -> core::result::Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: From<String>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?
+        .filter(|text| !text.trim().is_empty())
+        .map(T::from))
+}
+
 /// A link of the API's `_links` (`{"href": "..."}`).
 ///
 /// `Debug` shows the scheme and host only: a link to the bank's authorisation page

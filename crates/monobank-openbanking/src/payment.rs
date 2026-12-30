@@ -34,7 +34,7 @@ use crate::LinkClient as Client;
 use crate::blocking;
 use crate::common::{
     Amount, AuthorisationId, Href, Initial, PaymentId, Psu, Redacted, ScaApproach, ScaStatus,
-    UrlOrigin, header_text, max_chars, null_as_default, redact_opt, require,
+    UrlOrigin, header_text, max_chars, not_blank, null_as_default, redact_opt, require,
 };
 use crate::consent::{
     ASPSP_SCA_APPROACH, AccountReference, Authorisation, authorisation, with_redirect,
@@ -440,10 +440,10 @@ pub struct PaymentLinks {
 #[non_exhaustive]
 pub struct CreatedPayment {
     /// Its state, [`TransactionStatus::Received`] for a new one (`transactionStatus`).
-    #[serde(rename = "transactionStatus")]
+    #[serde(rename = "transactionStatus", deserialize_with = "not_blank")]
     pub transaction_status: TransactionStatus,
     /// Its id (`paymentId`).
-    #[serde(rename = "paymentId")]
+    #[serde(rename = "paymentId", deserialize_with = "not_blank")]
     pub payment_id: PaymentId,
     /// Its links (`_links`).
     #[serde(rename = "_links", default, deserialize_with = "null_as_default")]

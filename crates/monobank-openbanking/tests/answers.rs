@@ -16,7 +16,8 @@ use monobank_openbanking::payment::{
     CreatePaymentRequest, Creditor, CreditorIdType, PaymentProduct,
 };
 use monobank_openbanking::{
-    AccountId, ConsentId, Currency, Error, Iban, Money, PaymentId, Psu, calls,
+    AccountId, CertificateRequest, ConsentId, Csr, Currency, Error, Iban, Money, PaymentId, Psu,
+    calls,
 };
 
 const IBAN: &str = "UA973220010000026204373247216";
@@ -218,5 +219,72 @@ fn a_required_list_must_still_be_there() {
         ok(calls::payment_authorisations(PRODUCT, &payment()), "{}").map(drop),
     ] {
         assert!(matches!(result, Err(Error::Decode(_))), "{result:?}");
+    }
+}
+
+// An empty or blank id or status in the answer to a create is a decode error, as a
+// missing one is (#448, item 2).
+
+#[test]
+fn a_blank_id_or_status_of_a_create_is_a_decode_error() {
+    for blank in [r#""""#, r#""  ""#] {
+        let results = [
+            created(create_consent(), &format!(r#"{{"consentId":{blank}}}"#)).map(drop),
+            created(
+                create_payment(),
+                &format!(r#"{{"paymentId":{blank},"transactionStatus":"RCVD"}}"#),
+            )
+            .map(drop),
+            created(
+                create_payment(),
+                &format!(r#"{{"paymentId":"pay-1","transactionStatus":{blank}}}"#),
+            )
+            .map(drop),
+            created(
+                calls::start_consent_authorisation(&consent()),
+                &format!(r#"{{"authorisationId":{blank},"scaStatus":"started"}}"#),
+            )
+            .map(drop),
+            created(
+                calls::start_payment_authorisation(PRODUCT, &payment(), None),
+                &format!(r#"{{"authorisationId":"a-1","scaStatus":{blank}}}"#),
+            )
+            .map(drop),
+        ];
+        for (case, result) in results.into_iter().enumerate() {
+            assert!(
+                matches!(result, Err(Error::Decode(_))),
+                "{case} {blank}: {result:?}"
+            );
+        }
+    }
+}
+
+/// The spec requires no `consentStatus` in the answer, so a blank one is no status, and
+/// the id is not lost with it.
+#[test]
+fn a_blank_consent_status_of_a_new_consent_is_none() {
+    for blank in [r#""""#, r#""  ""#, "null"] {
+        let made = created(
+            create_consent(),
+            &format!(r#"{{"consentId":"c-1","consentStatus":{blank}}}"#),
+        )
+        .unwrap();
+        assert_eq!(made.consent_id, consent());
+        assert_eq!(made.consent_status, None, "{blank}");
+    }
+}
+
+/// Nor does the certificate desk require a `status`: an application filed with a blank
+/// one must not look like a failure, which would invite a second application.
+#[test]
+fn a_blank_status_of_a_certificate_application_is_none() {
+    let csr = Csr::from_pem(
+        "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n",
+    );
+    let request = CertificateRequest::new("a", "b", "c", "d@example.com", "e", "12345678", &csr);
+    for body in [r#"{"status":""}"#, r#"{"status":" "}"#, "{}"] {
+        let status = created(calls::request_certificate(&request), body).unwrap();
+        assert_eq!(status, None, "{body}");
     }
 }

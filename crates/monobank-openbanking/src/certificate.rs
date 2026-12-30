@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::blocking;
 use crate::prelude::*;
 
-use crate::common::{Initial, Redacted, max_chars, redact_opt, require};
+use crate::common::{Initial, Redacted, blank_as_none, max_chars, redact_opt, require};
 
 /// The desk's host, `/ext` included: the third server of the spec.
 pub const CERTIFICATE_DESK_URL: &str = "https://ob-ext.mono.st4g3.com/ext";
@@ -190,7 +190,7 @@ monobank_core::string_enum! {
 
 #[derive(Deserialize)]
 pub(crate) struct CreatedBody {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "blank_as_none")]
     status: Option<ApplicationStatus>,
 }
 

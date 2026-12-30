@@ -33,7 +33,7 @@ use crate::LinkClient as Client;
 use crate::blocking;
 use crate::common::{
     AuthorisationId, ConsentId, CurrencyCode, Href, Iban, Psu, ScaApproach, ScaStatus, UrlOrigin,
-    header_text, null_as_default, require,
+    blank_as_none, header_text, not_blank, null_as_default, require,
 };
 use crate::prelude::*;
 
@@ -718,12 +718,13 @@ pub struct ConsentLinks {
 #[non_exhaustive]
 pub struct CreatedConsent {
     /// Its id (`consentId`).
-    #[serde(rename = "consentId")]
+    #[serde(rename = "consentId", deserialize_with = "not_blank")]
     pub consent_id: ConsentId,
     /// Its state, [`ConsentStatus::Received`] for a new one (`consentStatus`).
     #[serde(
         rename = "consentStatus",
         default,
+        deserialize_with = "blank_as_none",
         skip_serializing_if = "Option::is_none"
     )]
     pub consent_status: Option<ConsentStatus>,
@@ -760,10 +761,10 @@ pub struct AuthorisationLinks {
 #[non_exhaustive]
 pub struct Authorisation {
     /// Its id (`authorisationId`).
-    #[serde(rename = "authorisationId")]
+    #[serde(rename = "authorisationId", deserialize_with = "not_blank")]
     pub authorisation_id: AuthorisationId,
     /// Its state (`scaStatus`).
-    #[serde(rename = "scaStatus")]
+    #[serde(rename = "scaStatus", deserialize_with = "not_blank")]
     pub sca_status: ScaStatus,
     /// Where to send the customer (`_links`).
     #[serde(rename = "_links", default, deserialize_with = "null_as_default")]
