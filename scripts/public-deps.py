@@ -42,12 +42,15 @@ ALLOWED = {
 
 # Versioned features that expose a 0.x crate on purpose (`reqwest-0_13`, `k256-0_14`):
 # the user asks for that crate's version by name. The check runs without them.
-VERSIONED_FEATURES = ("reqwest-", "k256-")
+VERSIONED_FEATURES = ("reqwest-", "k256-", "embedded-tls-")
 
 # Crates one of our crates may name on top of ALLOWED. monobank-laravel is a package for
 # laravel-rust (`laravel`): its traits and types are its API, and its version follows
 # laravel-rust's minor (crates/monobank-laravel/Cargo.toml).
-ALLOWED_IN = {"monobank-laravel": {"laravel"}}
+ALLOWED_IN = {
+    "monobank-laravel": {"laravel"},
+    "monobank-embassy": {"embedded_io", "embedded_io_async", "embassy_time"},
+}
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 

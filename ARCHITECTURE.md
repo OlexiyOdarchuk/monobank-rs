@@ -48,9 +48,9 @@ Spec drift found on 2026-12-16 against the Go SDK's last check (2026-11-16):
 Planned for 1.0.0 (maintainer, 2026-12-17): a blocking client (ureq 3, feature
 `blocking`) and a device front-end for ESP32 with embassy (`monobank-embassy`), both on
 a public layer of calls that build requests and parse answers without I/O. Built so far:
-the calls layer (#162), core's blocking transport (#163), personal's calls, blocking
-clients and `no_std` build (#164) and acquiring's calls and blocking client (#165); the
-other API crates' blocking clients and the device front-end are not built yet. Design:
+the calls layer (#162), core's blocking transport (#163), personal and acquiring
+with blocking and device builds (#164, #165), and the Embassy transport (#170)
+with both APIs and signed relay pulls. Design:
 `plans/embedded-and-blocking.md`.
 
 ### Out of scope (each has an issue for votes and pull requests)
@@ -75,6 +75,7 @@ monobank                facade: re-exports the crates below behind features
 ├── monobank-openbanking PSD2 over mTLS
 └── monobank-testkit    test support: mock server helpers, webhook signers, fixtures
 
+monobank-embassy        device client on Embassy, own 0.x line (→ core, types, personal, acquiring)
 monobank-laravel        Laravel for Rust package: provider, config, client singletons,
                         webhook routes and events
                         (→ the facade; its own version line, see below)
@@ -133,6 +134,13 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 
 | Dependency | Why |
 |---|---|
+| `embedded-io-async` 0.7 (embassy) | Async TCP and TLS sockets with borrowed buffers. |
+| `httparse` (embassy) | Parse the bounded HTTP/1.1 response head without the standard library. |
+| `embassy-time` 0.5 (embassy) | One deadline per call, limiter slots and retry delays. |
+| `embedded-tls` 0.19 with RSA (embassy) | TLS 1.3 on devices. The Amazon Root CA 1 and Starfield Services Root Certificate Authority G2 DER files come from the system CA bundle. |
+| `spin` 0.9 (embassy) | Enable portable atomics for the RSA dependency on ESP32-C3, which lacks hardware compare-and-swap. |
+| `rand_chacha` 0.3 (embassy) | ChaCha20 seeded from 32 hardware random bytes, compatible with the TLS provider. |
+| `embedded-io-adapters` (embassy, dev) | Test the device TLS handshake on a host TCP socket. |
 | `reqwest` 0.13 (rustls, json) | HTTP/1.1+2, pooling, TLS, mTLS identity for Open Banking. Only `monobank-core` depends on it (the personal webhook relay reaches it through core's hidden path), and no reqwest type is public unless the user turns on `reqwest-0_13` (see "Public dependencies"). The TLS backend is a feature of each crate that makes HTTP calls (`rustls` by default, `native-tls`), not of the workspace entry, so it can be switched. reqwest 0.13's `rustls` uses aws-lc-rs (aws-lc-sys), which builds C code: it needs a C compiler on the build machine (CMake only for special builds such as FIPS). Also a dev-dependency of the facade, with no features of its own: the HTTP client of the `relay_pull` example, which pulls events from a relay (TLS comes from the SDK's `rustls` or `native-tls` feature). |
 | `ureq` 3 (no default features) | (core: with its `blocking` feature) The blocking client: HTTP/1.1, pooling, TLS, proxies. The environment's proxy is picked by the SDK (`proxy_env`, a port of hyper-util 0.1.22's `Matcher`, which reqwest uses, checked against it in a test: the variable by the base URL's scheme, `ALL_PROXY` when that value is not a proxy, the first name set wins even when empty, nothing at all in a CGI script, `NO_PROXY`; a SOCKS proxy means a direct connection), not by ureq's `Proxy::try_from_env`, which takes the first of `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY` for every scheme and panics on every request with a SOCKS one (no `socks-proxy` feature). Chosen over reqwest's blocking client, which runs a tokio runtime on a thread (a crate on ureq with rustls is 21 crates, reqwest's blocking 90). Core's `rustls` turns on ureq's `rustls` (aws-lc-rs, as reqwest's) and `platform-verifier` (the system's roots, as reqwest's rustls backend), `native-tls` its `native-tls-no-default` (the system's roots, no bundled ones). Redirects off, statuses not errors, no gzip. Not public: `blocking::Transport` is hidden and names no ureq type. |
 | `tokio` (`time`, `sync`) | (core: with its `tokio` feature, as are `reqwest`, `bytes`, `url`, `tracing`, `h2` and `sha2`; `url` and `tracing` also with `blocking`) Sleeping for retries/limits, locks for the key cache. No runtime is started by the SDK. `monobank-personal` also takes `rt`: the webhook relay's delivery tasks, the one place the SDK runs work in the background (see "Webhooks"), and, with the relay's HTTP API, the tasks that finish a key change or the owner's client-info read when the request that started it is dropped. It also takes `net`: the relay resolves a registered target's host itself (`tokio::net::lookup_host`), so that every address is checked before reqwest connects to it. `monobank-acquiring`, `monobank-business` and `monobank-installment` take `rt` only with their `axum` or `actix-web` feature, for the router's `tokio::spawn` of each POST (installment has no other use of tokio at run time: its receiver fetches no key); so does `monobank-core` with either feature, for the hidden `run_detached` both routers run a delivery with. Under actix-web the task runs on the worker thread's tokio runtime. The facade's dev-dependency also takes `signal`: the `web_axum` example stops on Ctrl+C (signal-hook-registry is already in the tree through actix-web). |
@@ -185,6 +193,14 @@ backoff with jitter, interval rate limiter, bounded dedup set, string-or-number 
 helpers, the redacting `Secret` type.
 
 ## Public dependencies
+
+`monobank-embassy` exposes `embedded-io-async` and `embedded-io` 0.7 for socket traits and
+errors, and `embassy-time` 0.5 for deadlines. Its own 0.x line follows those APIs.
+The versioned `embedded-tls-0_19` feature exposes the TLS clock and connection types.
+For top-level JSON arrays, `execute_rows` uses the collection's item type, including
+`Rate` for `Rates`. The device can decode a subset of each row via `execute_rows_as`.
+`StatementSummary` keeps the transaction id, time, account amount, balance and hold
+flag. Both paths buffer up to 8 KiB of raw JSON per row and still require `alloc`.
 
 A type of another crate in a public signature makes that crate's version part of ours:
 its breaking release would be ours too. So the public API names only crates that are
