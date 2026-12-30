@@ -12,7 +12,7 @@ Rules, whichever framework you use:
    work later.
 3. **Handle duplicates and redelivery.** The same event can arrive more than once. Record what you
    handled, by a key of the event, and record it in the same step as you check it.
-4. **If your processing fails, say so** (answer an error), so the bank's redelivery is processed. Do
+4. **If your processing fails, say so** (answer an error), so a later delivery is processed. Do
    not record an event as handled before it is.
 5. **Limit the body** you read (1 MiB is `DEFAULT_MAX_BODY_BYTES`) in your framework, so a huge
    body is not read into memory.
@@ -93,7 +93,7 @@ impl Deduper for TableDeduper {
     ) -> BoxFuture<'a, monobank::Result<Claim>> {
         Box::pin(async move {
             // Unique across instances. A store that fails returns `Error::Deduper`,
-            // which the receiver answers 503, so the bank delivers again later.
+            // which the receiver answers 503.
             let token = ClaimToken::random()?;
             let now = self.now();
             let mut table = self.table();

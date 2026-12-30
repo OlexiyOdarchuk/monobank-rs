@@ -218,7 +218,7 @@
 //! receivers remember processed events in it for a day with a
 //! `CacheDeduper`: every instance of the app, and the app after a
 //! deploy, answers a repeat 200 without running the listeners. A store that cannot be
-//! reached answers 503, and the bank delivers again. Otherwise they use
+//! reached answers 503. Otherwise they use
 //! [`MemoryDeduper`](monobank::webhook::MemoryDeduper), per process and lost on restart.
 //! A receiver of the app's own takes a deduper with `Receiver::builder(..).deduper(..)`;
 //! register it in `with_services` (installment's is
