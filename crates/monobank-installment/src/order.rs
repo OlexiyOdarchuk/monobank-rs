@@ -185,7 +185,8 @@ pub struct OrderInvoice {
 impl OrderInvoice {
     /// The invoice's or receipt's number (`number`), its date (`date`) and where the
     /// sale happens (`source`: [`SalesChannel::Internet`] or
-    /// [`SalesChannel::Store`]).
+    /// [`SalesChannel::Store`];
+    /// [`create_order`](Client::create_order) refuses other values).
     pub fn new(number: impl Into<String>, date: Date, source: SalesChannel) -> Self {
         Self {
             number: number.into(),
@@ -242,6 +243,9 @@ impl Product {
         if self.count == 0 {
             return Err(InvalidRequest::new("a product count must be at least 1").into());
         }
+        if i32::try_from(self.count).is_err() {
+            return Err(InvalidRequest::new("a product count must be at most 2147483647").into());
+        }
         check_hryvnias(self.sum, "a product price must be a positive amount in UAH")
     }
 }
@@ -279,8 +283,13 @@ fn check_hryvnias_or_zero(amount: Money, what: &'static str) -> Result<()> {
     }
 }
 
+/// The `type` of every program, the spec's example value. The spec marks the field
+/// deprecated and not used, but the sandbox refuses an order without it (#341).
+const PROGRAM_TYPE: &str = "payment_installments";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Program {
+    r#type: &'static str,
     available_parts_count: Vec<u8>,
 }
 
@@ -415,6 +424,7 @@ impl CreateOrderRequest {
             total_sum,
             invoice,
             available_programs: [Program {
+                r#type: PROGRAM_TYPE,
                 available_parts_count: parts.into_iter().collect(),
             }],
             products: products.into_iter().collect(),
@@ -487,6 +497,12 @@ impl CreateOrderRequest {
             "the total sum (total_sum) must be at least 1 UAH",
         )?;
         require_id(&self.invoice.number, "the invoice number is empty")?;
+        if !matches!(
+            self.invoice.source,
+            SalesChannel::Internet | SalesChannel::Store
+        ) {
+            return Err(InvalidRequest::new("the order source must be INTERNET or STORE").into());
+        }
         if let Some(point) = &self.invoice.point_id
             && (point.trim().is_empty() || point.chars().count() > 50)
         {
@@ -764,6 +780,11 @@ impl Client {
     /// as a callback to [`CreateOrderRequest::result_callback`] or by polling
     /// [`order_state`](Self::order_state).
     ///
+    /// The program in `available_programs` always carries `"type":"payment_installments"`,
+    /// the spec's example value. The spec marks the field deprecated and not used, but the
+    /// public sandbox refuses an order without it (400, checked on 2026-12-24). The stage
+    /// and production were not checked.
+    ///
     /// Sent once, never repeated by the SDK. The bank documents the call as idempotent
     /// by `store_order_id`: a second request with the same id creates nothing and
     /// answers with the order that exists. So after
@@ -783,8 +804,9 @@ impl Client {
     ///   refuse 1 to 2 UAH), a product price that is not a positive number of
     ///   hryvnias, a VAT or initial payment that is negative or not in hryvnias (0 is
     ///   sent: the spec gives them no minimum), no products or no numbers of parts, a
-    ///   number of parts outside 3 to 25, a product with an empty name or count 0, or
-    ///   credentials that cannot be sent.
+    ///   number of parts outside 3 to 25, a source other than `INTERNET` or `STORE`, a
+    ///   product with an empty name, count 0 or count over `i32::MAX`, or credentials
+    ///   that cannot be sent.
     /// - [`Error::Transport`](crate::Error::Transport): no answer; the order may exist.
     /// - [`Error::Decode`](crate::Error::Decode),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): the bank accepted
@@ -832,13 +854,14 @@ impl Client {
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--state).
     ///
     /// Poll it when no callback came, and for states the bank sends no callback for
-    /// (`IN_PROCESS/WAITING_FOR_CLIENT`). For a QR cart it answers 404 until the buyer
-    /// scans the code. Repeated after a temporary failure (it only reads).
+    /// (`IN_PROCESS/WAITING_FOR_CLIENT`). For a QR cart the docs say it answers 404 until
+    /// the buyer scans the code; on 2026-12-24 the stage answered 400 with the message
+    /// "Order [..] not found". Repeated after a temporary failure (it only reads).
     ///
     /// # Errors
     ///
-    /// - [`Error::Api`](crate::Error::Api): 400; 401; 404 (no such order, or a QR cart
-    ///   not scanned yet); 500.
+    /// - [`Error::Api`](crate::Error::Api): 400 (on the stage also a QR cart not scanned
+    ///   yet, see above); 401; 404 (no such order, or a QR cart not scanned yet); 500.
     /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest): `order` is blank;
     ///   nothing sent.
     /// - [`Error::Transport`](crate::Error::Transport),
@@ -939,7 +962,8 @@ impl Client {
     /// `POST /api/order/data`.
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--data).
     ///
-    /// Repeated after a temporary failure (it only reads).
+    /// Repeated after a temporary failure (it only reads). On 2026-12-24 the sandbox
+    /// answered 400 with an empty body for a confirmed test order.
     ///
     /// # Errors
     ///
@@ -978,7 +1002,8 @@ impl Client {
     /// [Official docs](https://monobank.ua/api-docs/chast/servisy/zaiavky-na-pch/post--api--order--check--paid).
     ///
     /// Works only for `SUCCESS` orders. Repeated after a temporary failure (it only
-    /// reads).
+    /// reads). On 2026-12-24 the sandbox answered 400 with an empty body for a confirmed
+    /// test order.
     ///
     /// # Errors
     ///
@@ -1097,6 +1122,30 @@ mod tests {
             order().vat(uah(-1)),
             order().initial_payment(uah(-1)),
             order().merchant_edrpou("12-34"),
+            CreateOrderRequest::new(
+                StoreOrderId::new("ORD-1"),
+                Phone::new("+380501234561"),
+                uah(100),
+                OrderInvoice::new("INV-1", date(2024, 1, 15), SalesChannel::Checkout),
+                [3],
+                [Product::new("Item", 1, uah(100))],
+            ),
+            CreateOrderRequest::new(
+                StoreOrderId::new("ORD-1"),
+                Phone::new("+380501234561"),
+                uah(100),
+                OrderInvoice::new("INV-1", date(2024, 1, 15), SalesChannel::Marketplace),
+                [3],
+                [Product::new("Item", 1, uah(100))],
+            ),
+            CreateOrderRequest::new(
+                StoreOrderId::new("ORD-1"),
+                Phone::new("+380501234561"),
+                uah(100),
+                OrderInvoice::new("INV-1", date(2024, 1, 15), SalesChannel::Internet),
+                [3],
+                [Product::new("Item", (i32::MAX as u32) + 1, uah(100))],
+            ),
         ];
         for request in bad {
             assert!(request.check().is_err(), "{request:?}");

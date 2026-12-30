@@ -13,7 +13,7 @@ import Example from '~/components/Example.astro';
 get the clients from `.env`, receive the bank's webhooks as events, and have the app refuse to
 start when the setup is wrong. The `monobank-laravel` package does all three with one service
 provider. It is unofficial and part of monobank-rs. The facts below were checked with
-`laravel-rust` 0.5.0 (Rust 1.99).
+`laravel-rust` 0.7.0 (Rust 1.99).
 
 This page covers the package as a whole. Working code for each API is on its own page:
 
@@ -41,7 +41,7 @@ running the example.
 
 ```toml
 [dependencies]
-monobank-laravel = { version = "0.5", features = ["personal", "acquiring"] }
+monobank-laravel = { version = "0.7", features = ["personal", "acquiring"] }
 ```
 
 No API is on by default: list the ones the app uses. Each gives the client and, where the
@@ -58,8 +58,8 @@ bank sends webhooks, the route:
 | `rustls` (the only default), `native-tls` | The TLS library of the clients, as in `monobank` |
 | `autoreport` | Sends reports of undocumented API behaviour (names and JSON types only), as in `monobank` |
 
-The package's version follows `laravel-rust`'s minor: `monobank-laravel` 0.5.x works with
-`laravel-rust` 0.5. Each 0.x minor of the framework may break the package, so a new minor of
+Use the same minor version of `monobank-laravel` and `laravel-rust`.
+Each 0.x minor of the framework may break the package, so a new minor of
 `laravel-rust` is a new minor here.
 
 ## Wire it up
@@ -93,12 +93,16 @@ One variable per credential, only for the APIs you use:
 | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, optional `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
 | corp-api webhook | `MONOBANK_BUSINESS_WEBHOOK_SIGNING_SECRET` | the key of the events' signature, see [The corp-api webhook](#the-corp-api-webhook) |
 | corp-api token endpoint | `MONOBANK_BUSINESS_WEBHOOK_LOGIN`, `MONOBANK_BUSINESS_WEBHOOK_TOKEN_SECRET`, optional `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN`, `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET` | `monobank::business::webhook::TokenEndpoint`, see [The corp-api webhook](#the-corp-api-webhook) |
+| application name | `MONOBANK_USER_AGENT`, optional | your app in the `User-Agent` of every client above: `shop/2.0 monobank-rs/<version>` |
 | webhook addresses | `MONOBANK_PERSONAL_WEBHOOK_PATH_SECRET`, `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET` | the secret last segment of the routes, see [Webhooks](#webhooks) |
 
 - No variable falls back to another. `MONOBANK_PERSONAL_TOKEN` is never used for acquiring.
 - A client exists only when all its variables are set. A handler that asks for a missing one
   gets Laravel's 500. To use your own client, register it with `app.singleton` in
   `with_services`.
+- `MONOBANK_USER_AGENT` goes to the bank with every request: no secrets or personal data in
+  it. Unset or empty, the header is the SDK's name only; `APP_NAME` is never used for it. A
+  client you register yourself needs its own `user_agent`.
 - The personal webhook route fetches the bank's key with `monobank::personal::PublicClient`,
   so your own (a proxy, another base URL), registered in `with_services` or in a provider
   added after this one, serves the route too. Point it only at the bank or a proxy you
@@ -257,7 +261,7 @@ Then give the bank the whole address:
 To change the address, set a new secret and point the bank at it. Acquiring invoices made
 before still send to the old address, which then gets 404.
 
-**The secret is in the logs of Laravel for Rust.** `laravel-rust` 0.5 records the request's
+**The secret is in the logs of Laravel for Rust.** `laravel-rust` records the request's
 path in every log line written while the request runs (`request.path`), in the access line
 (`debug` outside `local`) and in the `url.path` of the OpenTelemetry span; a proxy in front of
 the app records it too. Error reports and traces often go to an outside service: protect all of
@@ -378,6 +382,7 @@ the variable and never its value, when:
 
 - a variable is set but blank (only spaces), or only one of a pair is set (the installment
   store id and secret, the Open Banking certificate and key);
+- `MONOBANK_USER_AGENT` holds anything but printable ASCII and spaces;
 - both acquiring tokens are set, or `MONOBANK_ACQUIRING_TOKEN` equals `MONOBANK_PERSONAL_TOKEN`;
 - a webhook path secret is set but is not 32 or more characters of `A-Z a-z 0-9 - _`, or a
   route that needs one is mounted without it;

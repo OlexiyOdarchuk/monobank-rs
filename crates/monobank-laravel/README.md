@@ -2,14 +2,14 @@
 
 🇺🇦 Українська · [🇬🇧 English](README.en.md)
 
-monobank для [Laravel for Rust](https://laravel.com/rust/docs) (`laravel-rust` 0.5): один
+monobank для [Laravel for Rust](https://laravel.com/rust/docs): один
 сервіс-провайдер дає застосунку клієнти monobank, налаштовані з `.env`.
 [Посібник](https://monobank.ishawyha.dev/rust/guides/laravel/monobank-laravel/) на сайті
 документації проводить через це крок за кроком.
 
 ```toml
 [dependencies]
-monobank-laravel = { version = "0.5", features = ["personal", "acquiring"] }
+monobank-laravel = { version = "0.7", features = ["personal", "acquiring"] }
 ```
 
 Жоден API не ввімкнено за замовчуванням: перелічіть ті, якими користується застосунок.
@@ -33,6 +33,12 @@ Application::configure()
 | Покупка частинами | `MONOBANK_INSTALLMENT_STORE_ID`, `MONOBANK_INSTALLMENT_SECRET` | `monobank::installment::Client` |
 | корпоративний (провайдери) | `MONOBANK_CORPORATE_KEY_FILE` | `monobank::corporate::Client` |
 | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, необов'язкові `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
+
+`MONOBANK_USER_AGENT=shop/2.0` (необов'язкова) називає ваш застосунок у `User-Agent`
+кожного клієнта: `shop/2.0 monobank-rs/<version>`. Дозволені лише друковані символи ASCII та
+пробіли. Банк отримує цей рядок із кожним запитом, тож без секретів і персональних даних.
+Якщо змінної немає або вона порожня, у заголовку лише назва SDK; `APP_NAME` для цього не
+береться.
 
 Жодна змінна не підміняє іншу. Тестовий токен еквайрингу з <https://api.monobank.ua/> це
 ваш особистий токен, і в нього своя змінна, `MONOBANK_ACQUIRING_TEST_TOKEN`: клієнт із неї
@@ -101,7 +107,8 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
   `with_errors`.
 - Змінна, задана без feature свого API, не зупиняє запуск: у журнал іде попередження з
   назвою змінної й feature.
-- Застосунок не запускається, якщо змінна задана, але порожня (самі пробіли), задано
+- Застосунок не запускається, якщо в `MONOBANK_USER_AGENT` є щось, крім друкованих символів
+  ASCII та пробілів, змінна задана, але порожня (самі пробіли), задано
   лише одну з пари Покупки частинами або лише сертифікат чи лише ключ Open Banking,
   задано обидва токени еквайрингу, середовище Open Banking не `production` і не `stage`
   або `MONOBANK_ACQUIRING_TOKEN` дорівнює `MONOBANK_PERSONAL_TOKEN`. Повідомлення
@@ -189,7 +196,7 @@ mono.set_webhook(&laravel::url::to(path.expose_secret()))
   такого вигляду, а також якщо змінну задано не такого вигляду, хай навіть маршрут не
   додано (як і для порожнього токена). Повідомлення називає змінну й ніколи її значення. Секрет зберігається
   як `Secret`, а `route:list` показує `{secret}`, не значення.
-- laravel-rust 0.5 записує шлях запиту разом із секретом у кожен рядок журналу,
+- laravel-rust записує шлях запиту разом із секретом у кожен рядок журналу,
   написаний під час запиту (`request.path`, у тексті й у JSON): також у звіт про помилку
   5xx, наприклад слухача, що не спрацював, і в журнали слухачів, які виконуються в
   межах запиту. Він є і в рядку доступу (`debug` поза `local`), і в `url.path` спану
@@ -286,10 +293,9 @@ laravel monobank:webhook https://shop.example.com/hooks/mono  # власна а�
 Feature, по одній на API, жодна не ввімкнена за замовчуванням: `personal`, `acquiring`,
 `business`, `installment`, `corporate`, `openbanking`; TLS `rustls` (за замовчуванням) або `native-tls`;
 `autoreport` (нижче). Потрібен
-Rust 1.99, як і для `laravel-rust` 0.5.
+Rust 1.99, як і для `laravel-rust`.
 
-Версія пакета йде за мінорною версією `laravel-rust`: `monobank-laravel` 0.5.x працює з
-`laravel-rust` 0.5.
+Вибирайте однакову мінорну версію `monobank-laravel` і `laravel-rust`.
 
 Частина [monobank-rs](https://github.com/OlexiyOdarchuk/monobank-rs), неофіційного Rust
 SDK для API monobank.

@@ -426,3 +426,57 @@ async fn statement_and_iterator_share_a_key_across_accounts() {
     .unwrap();
     assert_eq!(checks.load(Ordering::Relaxed), 2);
 }
+
+/// `user_agent` reaches the requests of every blocking client, the jar client's on both
+/// of its hosts.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_application_name_goes_out_from_every_blocking_client() {
+    let (api, send) = (MockServer::start().await, MockServer::start().await);
+    for (server, route, body) in [
+        (&api, "^/personal/client-info$", CLIENT_INFO),
+        (&api, "^/bank/currency$", RATES),
+        (&api, "^/bank/jar/", JAR),
+        (&send, "^/api/handler$", PAGE),
+    ] {
+        Mock::given(path_regex(route))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(server)
+            .await;
+    }
+    let (api_url, send_url) = (api.uri(), send.uri());
+    tokio::task::spawn_blocking(move || {
+        blocking::Client::builder(TOKEN)
+            .base_url(api_url.clone())
+            .user_agent("myshop/2.1")
+            .build()
+            .unwrap()
+            .client_info()
+            .unwrap();
+        blocking::PublicClient::builder()
+            .base_url(api_url.clone())
+            .user_agent("myshop/2.1")
+            .build()
+            .unwrap()
+            .rates()
+            .unwrap();
+        let jar = blocking::JarClient::builder()
+            .base_url(api_url)
+            .send_base_url(send_url)
+            .user_agent("myshop/2.1")
+            .build()
+            .unwrap();
+        jar.by_long_id(&LongJarId::new("long")).unwrap();
+        jar.by_short_id(&ShortJarId::new("short")).unwrap();
+    })
+    .await
+    .unwrap();
+
+    let expected = format!("myshop/2.1 {}", monobank_core::USER_AGENT);
+    for (server, calls) in [(&api, 3), (&send, 1)] {
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), calls);
+        for request in &requests {
+            assert_eq!(request.headers["user-agent"], expected.as_str());
+        }
+    }
+}

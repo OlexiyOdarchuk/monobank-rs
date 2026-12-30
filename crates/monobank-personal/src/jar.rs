@@ -414,7 +414,7 @@ monobank_core::endpoints! {
     ///   with code `TMR` when called too often (observed; the limit is not published);
     ///   an HTML 403 when the bank's
     ///   edge blocked the IP address.
-    /// - [`Error::InvalidRequest`]: `id` is empty, `.` or `..`; nothing was sent.
+    /// - [`Error::InvalidRequest`]: `id` is blank, `.` or `..`; nothing was sent.
     /// - [`Error::Transport`]: no answer.
     /// - [`Error::Decode`]: the answer has another shape.
     /// - [`Error::ResponseTooLarge`]: the answer is past the size limit the SDK reads (a
@@ -562,6 +562,8 @@ mod with_tokio {
         ///
         /// # fn run() -> monobank_personal::Result<()> {
         /// let client = JarClient::builder()
+        ///     // Your application, before `monobank-rs/<version>` in the User-Agent.
+        ///     .user_agent("myshop/2.1")
         ///     .base_url("http://127.0.0.1:9000")
         ///     .send_base_url("http://127.0.0.1:9001")
         ///     .build()?;
@@ -647,6 +649,9 @@ mod with_tokio {
         /// - [`Error::InsecureUrl`] if a base URL is plain `http` to a host other than
         ///   this machine, without
         ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+        /// - [`Error::InvalidRequest`] if the application name given to
+        ///   [`user_agent`](Self::user_agent) is empty or has anything but visible ASCII and
+        ///   spaces.
         pub fn build(self) -> Result<JarClient> {
             let send_url = self
                 .send_base_url

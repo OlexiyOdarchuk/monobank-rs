@@ -512,3 +512,43 @@ fn debug_shows_only_the_key_id() {
     assert!(debug.contains(support::KEY_ID), "{debug}");
     assert!(!debug.contains("BEGIN"), "{debug}");
 }
+
+/// `user_agent` reaches the requests of both clients: the application's name, then the
+/// SDK's.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_application_name_goes_out_from_both_clients() {
+    let (server, _) = setup().await;
+    mount(
+        &server,
+        "GET",
+        "/personal/corp/settings",
+        200,
+        SETTINGS_EXAMPLE,
+    )
+    .await;
+    let client = monobank_corporate::Client::builder(key())
+        .base_url(server.uri())
+        .user_agent("myshop/2.1")
+        .build()
+        .unwrap();
+    client.settings().await.unwrap();
+    let url = server.uri();
+    tokio::task::spawn_blocking(move || {
+        blocking::Client::builder(key())
+            .base_url(url)
+            .user_agent("myshop/2.1")
+            .build()
+            .unwrap()
+            .settings()
+            .unwrap();
+    })
+    .await
+    .unwrap();
+
+    let expected = format!("myshop/2.1 {}", monobank_core::USER_AGENT);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert_eq!(request.headers["user-agent"], expected.as_str());
+    }
+}

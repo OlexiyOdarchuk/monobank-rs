@@ -48,8 +48,9 @@ impl PollOptions {
     /// Waits at most `timeout` from the call, reading every
     /// [`DEFAULT_POLL_INTERVAL`]. The time spent waiting for the client's rate limiter,
     /// for retries and for an answer counts too: when the time is up in the middle of a
-    /// request, the request is dropped and the poll ends. A `timeout` over 30 days is
-    /// cut to 30 days.
+    /// request, the async client drops the request and the poll ends. The blocking
+    /// client cannot drop it, so its poll can return long after `timeout`: see
+    /// `blocking::Client::poll_invoice`. A `timeout` over 30 days is cut to 30 days.
     pub fn new(timeout: Duration) -> Self {
         Self {
             timeout: timeout.min(MAX_POLL_TIMEOUT),
@@ -279,6 +280,8 @@ impl Client {
         invoice: &InvoiceId,
         options: PollOptions,
     ) -> Result<PollOutcome> {
+        // A blank id is an error even when there is no time to read.
+        let _checked = crate::calls::invoice_status(invoice)?;
         poll_with(|| self.invoice_status(invoice), &options).await
     }
 }
@@ -315,10 +318,38 @@ impl crate::blocking::Client {
     ///
     /// Calls `GET /api/merchant/invoice/status?invoiceId=...`
     /// ([official docs](https://monobank.ua/api-docs/acquiring/methods/ia/get--api--merchant--invoice--status))
-    /// at once, then after each [`interval`](PollOptions::interval). One difference: a
-    /// blocking read cannot be dropped at the deadline, so a read that started before it
-    /// runs to its end (the client's timeout bounds it), and its answer still counts.
+    /// at once, then after each [`interval`](PollOptions::interval).
     /// Do not call it from an async task: use the async client there.
+    ///
+    /// # How long it can hold the thread
+    ///
+    /// Longer than the poll's timeout. A blocking read cannot be dropped at the deadline:
+    /// one that started before it runs to its end, and its answer still counts. The
+    /// client's [`timeout`](crate::blocking::ClientBuilder::timeout) (60 s by default)
+    /// limits each attempt, not the read: the client's retries, the pauses between them
+    /// and the wait for its rate limiter come on top. With the default settings (3
+    /// attempts, pauses of up to 30 s) a poll of 5 s can hold the thread for minutes when
+    /// the bank does not answer.
+    ///
+    /// For a tight poll, give the client
+    /// [`RetryPolicy::none`](crate::RetryPolicy::none) (the poll itself reads again after
+    /// a failure) or a shorter `timeout`, or both:
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use monobank_acquiring::{RetryPolicy, blocking::Client};
+    ///
+    /// # fn main() -> monobank_acquiring::Result<()> {
+    /// // Without a rate limiter, a read ends at most 5 s after the poll's deadline.
+    /// let client = Client::builder("merchant token")
+    ///     .retry(RetryPolicy::none())
+    ///     .timeout(Duration::from_secs(5))
+    ///     .build()?;
+    /// # let _ = client;
+    /// # Ok(())
+    /// # }
+    /// ```
     ///
     /// # Errors
     ///
@@ -330,6 +361,8 @@ impl crate::blocking::Client {
     #[doc(alias = "/api/merchant/invoice/status")]
     #[doc(alias = "PollInvoice")]
     pub fn poll_invoice(&self, invoice: &InvoiceId, options: PollOptions) -> Result<PollOutcome> {
+        // A blank id is an error even when there is no time to read.
+        let _checked = crate::calls::invoice_status(invoice)?;
         let started = std::time::Instant::now();
         let mut poll = InvoicePoll::new(options);
         loop {

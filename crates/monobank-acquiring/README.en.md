@@ -19,6 +19,17 @@ Next to the async client (tokio) there is a blocking one (`blocking::Client`, th
 answer without I/O, for a transport of your own or a device. Without the `std` feature
 the crate builds `no_std` with `alloc`.
 
+The default features are `std`, `tokio` and `rustls`. With them off, name the client and
+its TLS: `native-tls` alone brings no client, and `blocking` needs `rustls` or
+`native-tls`. A build without tokio needs the defaults off.
+
+```toml
+# The async client, TLS through the platform's library:
+monobank-acquiring = { version = "1", default-features = false, features = ["tokio", "native-tls"] }
+# The blocking client, no tokio:
+monobank-acquiring = { version = "1", default-features = false, features = ["blocking", "rustls"] }
+```
+
 ```rust
 use monobank_acquiring::invoice::InvoiceRequest;
 use monobank_acquiring::{Client, Currency, Money};
