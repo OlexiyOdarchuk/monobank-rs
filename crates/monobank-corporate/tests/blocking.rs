@@ -69,6 +69,12 @@ fn sent(request: &Request) -> (String, String, Vec<(String, String)>, Vec<u8>) {
 /// requests signed as `$signed` says.
 macro_rules! same_on_both {
     ($name:ident: $verb:literal $route:literal => $answer:expr, $signed:expr, |$c:ident| $call:expr) => {
+        same_on_both!($name: $verb $route => $answer, $signed, |$c| $call,
+            |answer| format!("{answer:?}"));
+    };
+    // The last part is what of the two answers to compare, for one whose `Debug` hides it.
+    ($name:ident: $verb:literal $route:literal => $answer:expr, $signed:expr, |$c:ident| $call:expr,
+        |$got:ident| $view:expr) => {
         #[tokio::test(flavor = "multi_thread")]
         async fn $name() {
             let (server, client) = setup().await;
@@ -85,7 +91,12 @@ macro_rules! same_on_both {
             .await
             .unwrap();
             assert!(asynchronous.is_ok(), "{asynchronous:?}");
-            assert_eq!(format!("{asynchronous:?}"), format!("{blocking:?}"));
+            let expected = {
+                let $got = asynchronous.as_ref().unwrap();
+                $view
+            };
+            let $got = blocking.as_ref().unwrap();
+            assert_eq!(expected, $view);
             let requests = server.received_requests().await.unwrap();
             assert_eq!(requests.len(), 2);
             for request in &requests {
@@ -513,11 +524,30 @@ fn debug_shows_only_the_key_id() {
     assert!(!debug.contains("BEGIN"), "{debug}");
 }
 
-same_on_both!(grants: "GET" "/personal/corp/grants" => r#"{"grants":[],"nextCursor":null}"#,
-    Signed::Plain, |c| c.grants(Some(10),Some(&monobank_corporate::GrantCursor::new("page+/="))));
+same_on_both!(grants: "GET" "/personal/corp/grants" =>
+r#"{"grants":[{"expiresAt":"2026-11-01T09:00:00Z","grantedAt":"2026-05-01T09:00:00Z",
+        "name":"Шевченко Тарас","permissions":"psf","requestIdMask":"uLkw…5C7A",
+        "sendIds":["jar/9FbwRMoYJt"]}],"nextCursor":"next"}"#,
+Signed::Plain,
+|c| c.grants(Some(10), Some(&monobank_corporate::GrantCursor::new("page+/="))),
+|page| {
+    assert_eq!(page.grants.len(), 1);
+    let grant = page.grants[0].clone();
+    (
+        grant.expires_at,
+        grant.granted_at,
+        grant.name,
+        grant.permissions,
+        grant.request_id_mask,
+        grant.send_ids,
+        page.next_cursor.clone(),
+    )
+});
 
 same_on_both!(mono_id: "GET" "/personal/client-info" => r#"{"fName":"Іван","gender":"man"}"#,
-    Signed::RequestId(REQUEST_ID), |c| c.mono_id(&RequestId::new(REQUEST_ID)));
+    Signed::RequestId(REQUEST_ID),
+    |c| c.mono_id(&RequestId::new(REQUEST_ID)),
+    |identity| identity.clone());
 
 /// `user_agent` reaches the requests of both clients: the application's name, then the
 /// SDK's.

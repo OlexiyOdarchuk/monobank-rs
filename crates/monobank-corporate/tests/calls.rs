@@ -753,7 +753,8 @@ fn null_lists_of_a_grants_page_are_empty() {
 #[test]
 fn an_odd_time_does_not_fail_the_grants_page() {
     let body = r#"{"grants":[{"expiresAt":""},{"expiresAt":"2026-11-01","grantedAt":"01.05.2026"},
-        {"expiresAt":"2026-11-01T09:00:00"},{"expiresAt":"2026-11-01T09:00:00Z"},{}]}"#;
+        {"expiresAt":"2026-11-01T09:00:00"},{"expiresAt":"2026-11-01T09:00:00Z"},{},
+        {"grantedAt":1801389600},{"grantedAt":"2026-05-01T09:00:00Z"}]}"#;
     let page = finish_with(calls::grants(None, None).unwrap(), 200, body).unwrap();
     let ends: Vec<_> = page.grants.iter().map(|g| g.expires_at.clone()).collect();
     assert_eq!(
@@ -764,9 +765,13 @@ fn an_odd_time_does_not_fail_the_grants_page() {
             AccessEnd::Unknown("2026-11-01T09:00:00".to_owned()),
             AccessEnd::At(at(1_793_523_600)),
             AccessEnd::Never,
+            AccessEnd::Never,
+            AccessEnd::Never,
         ]
     );
     assert_eq!(page.grants[1].granted_at, None);
+    assert_eq!(page.grants[5].granted_at, None);
+    assert_eq!(page.grants[6].granted_at, Some(at(1_777_626_000)));
 }
 
 /// The fields the spec marks "Лише monoID"; it does not return them without `d`.

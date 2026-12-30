@@ -243,8 +243,9 @@ monobank_core::endpoints! {
     }
 
     /// Revokes a client's access: calls with its request id stop working, and its
-    /// webhook events stop. Only an access in force, given to this company. The list
-    /// of accesses is only in the cabinet.
+    /// webhook events stop. Only an access in force, given to this company.
+    /// [`grants`](crate::LinkClient::grants) lists them, but gives only a mask of each
+    /// request id: revoking needs the id you stored.
     ///
     /// `POST /personal/corp/grants/revoke` with `{"requestId": id}` (new in
     /// `v261113`). [Official docs](https://api.monobank.ua/docs/corporate.html#tag/Korporativne-API:-avtorizaciya-ta-nalashtuvannya-kompaniyi/paths/~1personal~1corp~1grants~1revoke/post).

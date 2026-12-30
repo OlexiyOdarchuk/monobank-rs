@@ -341,12 +341,13 @@ impl<'de> Deserialize<'de> for AccessEnd {
     }
 }
 
-/// An RFC 3339 time, or `None` for a missing, empty or unreadable one: one odd value
-/// does not fail the whole answer.
+/// An RFC 3339 time, or `None` for a missing, empty or unreadable one, or a value that
+/// is not a text: one odd value does not fail the whole answer.
 pub(crate) fn lenient_time<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> core::result::Result<Option<Timestamp>, D::Error> {
-    Ok(Option::<String>::deserialize(deserializer)?.and_then(|text| text.parse().ok()))
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| value.as_str()?.parse().ok()))
 }
 
 #[cfg(test)]

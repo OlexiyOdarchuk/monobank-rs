@@ -163,7 +163,8 @@ async fn an_enum_can_be_reported_without_its_value() {
     struct Model {
         gender: Quiet,
     }
-    let route = "/personal/client-info";
+    // Its own route: new fields are looked for once per route in the process.
+    let route = "/api/merchant/wallet";
     let server = server(route, 200, r#"{"gender":"quietword"}"#, "application/json").await;
     let answer = transport(&server)
         .execute::<Model>(ApiRequest::get(route), &NoAuth)
@@ -171,7 +172,7 @@ async fn an_enum_can_be_reported_without_its_value() {
         .unwrap();
     // The caller still gets it.
     assert_eq!(answer.body.gender, Quiet::Unknown("quietword".to_owned()));
-    let reports = noticed("GET /personal/client-info", "unknown-value");
+    let reports = noticed("GET /api/merchant/wallet", "unknown-value");
     let report = reports
         .iter()
         .find(|r| payload(r)["expected"]["path"] == "gender")

@@ -54,10 +54,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     _ => println!("an end the SDK cannot read"),
                 }
             }
-            cursor = page.next_cursor;
-            if cursor.is_none() {
+            // The last page has no cursor; the same one again would never end.
+            if page.next_cursor.is_none() || page.next_cursor == cursor {
                 break;
             }
+            cursor = page.next_cursor;
             // The bank allows 10 requests a minute per key.
             tokio::time::sleep(Duration::from_secs(6)).await;
         }
