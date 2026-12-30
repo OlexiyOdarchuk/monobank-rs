@@ -36,15 +36,15 @@ MONO_TOKEN=... MONO_PAYEE_IBAN=UA... MONO_ALLOW_PAYMENT=yes-ask-to-pay-real-mone
 
 <Example example="monobank/personal_payment#create" />
 
-- Amount: at least 1 UAH, hryvnia only. Purpose: 3 to 420 characters. `externalId`: up to 50
+- Amount: at least 1 UAH, hryvnia only. Purpose: 3 to 420 characters, not only spaces. `externalId`: up to 50
   characters, unique for the client for 24 hours. The SDK checks these before sending.
 - Pass a UAH account ID from `client_info` to `request.account(id)` or let the bank choose, by priority:
   iron, platinum, black.
   For a sole proprietor account the bank requires `Payee::Card` with the owner's black,
   white, platinum or iron card and a purpose of at least 6 characters.
 - Payee: `Payee::Iban`, `Payee::Card` or `Payee::Phone`.
-- The call is **never repeated by itself**. After a timeout, a 5xx or an answer that cannot be
-  read, the payment may exist. Repeating with the same `externalId` is safe: the bank refuses
+- The call is **never repeated by itself**. After a timeout, a 5xx or an answer without a
+  readable `paymentId`, the payment may exist. Repeating with the same `externalId` is safe: the bank refuses
   it again for 24 hours (a 400 for the duplicate). But the first payment's `paymentId` is then
   unknown and the API cannot look up by `externalId`, so you cannot call `payment_status`.
   The outcome comes with the final status, which carries your `externalId`, at `callback_url`

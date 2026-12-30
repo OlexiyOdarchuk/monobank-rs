@@ -110,7 +110,7 @@ monobank_core::endpoints! {
     /// # Errors
     ///
     /// [`Error::InvalidRequest`] for an invalid token header, amount below 1 UAH,
-    /// other currency, an empty or blank `externalId` or `account`, invalid field lengths or malformed callback URL, or a receiver
+    /// other currency, an empty or blank `externalId` or `account`, a purpose of only whitespace, invalid field lengths or malformed callback URL, or a receiver
     /// in another format than the spec states (nothing is sent; the message never
     /// quotes the value): an iban of `UA` and 27 digits, a code of 1 to 20 digits, a
     /// card of 13 to 19 digits with a valid Luhn check digit, a phone `0XXXXXXXXX` or
@@ -122,7 +122,9 @@ monobank_core::endpoints! {
     /// failure (400), disabled payments or unknown client (403), unsupported method
     /// (405), throttling (429) or an internal or confirmation service error (500).
     /// After a 500, [`Error::Transport`], [`Error::Decode`] or [`Error::ResponseTooLarge`],
-    /// the payment may exist: see above.
+    /// the payment may exist: see above. [`Error::Decode`] here means only that the answer
+    /// has no usable `paymentId` (its text says that the payment may have been made); any
+    /// other field that cannot be read is `None`.
     ///
     /// # Examples
     ///
@@ -145,7 +147,10 @@ monobank_core::endpoints! {
     /// ```
     #[doc(alias = "/personal/payment/create")]
     pub fn create_payment(&self, payment: &PaymentRequest) -> CreatedPayment {
-        create_payment_request(payment)?.limiter_key("/personal/payment/create")
+        let request = create_payment_request(payment)?.limiter_key("/personal/payment/create");
+        Call::json(request).note_on_decode_error(
+            "the payment may have been made: do not send it again under another externalId",
+        )
     }
 
     /// Reads a payment of the token owner, including debits from individual cards.
@@ -407,6 +412,9 @@ fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
     }
     if !(3..=420).contains(&payment.purpose.chars().count()) {
         return Err(invalid("purpose must have 3 to 420 characters"));
+    }
+    if is_blank(&payment.purpose) {
+        return Err(invalid("purpose is only whitespace"));
     }
     crate::payee_check::check_payee(&payment.payee).map_err(invalid)?;
     let callback_url = payment.callback_url.as_ref().map(Secret::expose_secret);

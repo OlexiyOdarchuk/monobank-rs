@@ -158,6 +158,23 @@ impl<T> Call<T> {
         }
     }
 
+    /// The same call, with `note` at the end of the text of a decode error: what the
+    /// caller must know when the bank did the work but its answer cannot be read.
+    #[doc(hidden)]
+    pub fn note_on_decode_error(mut self, note: &'static str) -> Self
+    where
+        T: 'static,
+    {
+        let parse = self.parse;
+        self.parse = Box::new(move |answer: &Answer<'_>, now| {
+            parse(answer, now).map_err(|error| match error {
+                Error::Decode(decode) => Error::Decode(decode.with_note(note)),
+                other => other,
+            })
+        });
+        self
+    }
+
     /// The request to send.
     #[must_use]
     pub fn request(&self) -> &ApiRequest {

@@ -97,7 +97,7 @@ async fn create_sends_only_the_selected_receiver_fields() {
             .await;
         let created = client.create_payment(&request).await.unwrap();
         assert_eq!(created.payment_id.as_str(), ID);
-        assert_eq!(created.status, PaymentState::AwaitingConfirmation);
+        assert_eq!(created.status, Some(PaymentState::AwaitingConfirmation));
         assert_eq!(
             created.expires_at.unwrap().to_string(),
             "2026-12-15T10:03:00Z"
@@ -349,7 +349,7 @@ fn minimal_responses_decode() {
         serde_json::from_value(json!({"paymentId": ID, "status": "awaiting_confirmation"}))
             .unwrap();
     assert_eq!(created.payment_id.as_str(), ID);
-    assert_eq!(created.status, PaymentState::AwaitingConfirmation);
+    assert_eq!(created.status, Some(PaymentState::AwaitingConfirmation));
     assert!(created.expires_at.is_none() && created.payer.is_none());
     assert!(created.receiver.is_none());
 
@@ -384,7 +384,9 @@ fn minimal_responses_decode() {
     for missing in ["paymentId", "status"] {
         let mut body = json!({"paymentId": ID, "status": "awaiting_confirmation"});
         body.as_object_mut().unwrap().remove(missing);
-        assert!(serde_json::from_value::<CreatedPayment>(body.clone()).is_err());
+        // The id alone is enough right after the creation.
+        let created = serde_json::from_value::<CreatedPayment>(body.clone());
+        assert_eq!(created.is_ok(), missing == "status");
         assert!(serde_json::from_value::<PaymentStatus>(body).is_err());
     }
 }

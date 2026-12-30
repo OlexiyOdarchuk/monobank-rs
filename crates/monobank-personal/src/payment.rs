@@ -4,9 +4,11 @@
 
 use core::fmt;
 
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 
 use crate::prelude::*;
+use crate::redact::Redacted;
 use crate::{Currency, Iban, MaskedPan, Money, Secret, Timestamp};
 
 monobank_core::id_type! {
@@ -218,30 +220,45 @@ monobank_core::string_enum! {
 }
 
 /// Initial payment awaiting confirmation.
+///
+/// Only [`payment_id`](Self::payment_id) must be readable: the payment is made by the time
+/// this answer comes, so every other field that is missing or of another shape is `None`,
+/// and the id is not lost.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[doc(alias = "ClientPaymentCreateResponse")]
 pub struct CreatedPayment {
-    /// Bank id for subsequent calls.
+    /// Bank id for subsequent calls. Never empty or blank.
+    #[serde(deserialize_with = "usable_id")]
     pub payment_id: PaymentId,
-    /// Initially [`PaymentState::AwaitingConfirmation`].
-    pub status: PaymentState,
+    /// Initially [`PaymentState::AwaitingConfirmation`]. The bank normally sends it.
+    #[serde(default, deserialize_with = "crate::wire::readable")]
+    pub status: Option<PaymentState>,
     /// Deadline for confirmation.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     pub expires_at: Option<Timestamp>,
     /// Card chosen by the bank.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     pub payer: Option<Payer>,
     /// Name displayed to the payer.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::readable")]
     pub receiver: Option<ReceiverInfo>,
 }
 
-/// Source card on creation.
+/// The id of a payment just made: a number is read as text, and an id that names nothing
+/// is an error.
+fn usable_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PaymentId, D::Error> {
+    crate::wire::text_or_number(deserializer)?
+        .filter(|id| !monobank_core::is_blank(id))
+        .map(PaymentId::new)
+        .ok_or_else(|| D::Error::custom("paymentId is null, empty or blank"))
+}
+
+/// Source card on creation. `Debug` hides the card mask.
 ///
 /// The spec marks no field required, so each may be missing; the bank normally sends both.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Payer {
@@ -282,11 +299,11 @@ pub struct StatusReceiver {
     pub masked_name: Option<String>,
 }
 
-/// One debit from one card.
+/// One debit from one card. `Debug` hides the card mask and the amount.
 ///
 /// The spec marks no field required, so each may be missing; the bank normally sends all
 /// three.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PaymentLeg {
@@ -335,7 +352,7 @@ pub struct PaymentStatus {
     #[serde(default)]
     pub receiver: Option<StatusReceiver>,
     /// Per-card debits.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::wire::null_as_default")]
     pub legs: Vec<PaymentLeg>,
     /// Confirmation deadline.
     #[serde(default)]
@@ -364,6 +381,26 @@ redacted!(
     ReceiverInfo,
     StatusReceiver
 );
+
+// Whether a card and an amount came is worth a log line; what they are is not.
+impl fmt::Debug for Payer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Payer")
+            .field("masked_pan", &self.masked_pan.as_ref().map(|_| Redacted))
+            .field("card_type", &self.card_type)
+            .finish()
+    }
+}
+
+impl fmt::Debug for PaymentLeg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PaymentLeg")
+            .field("masked_pan", &self.masked_pan.as_ref().map(|_| Redacted))
+            .field("amount", &self.amount.map(|_| Redacted))
+            .field("status", &self.status)
+            .finish()
+    }
+}
 
 impl fmt::Debug for PaymentStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

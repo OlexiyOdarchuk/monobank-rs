@@ -206,6 +206,7 @@ mod server_key;
 mod statement;
 mod url_check;
 pub mod webhook;
+mod wire;
 
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 pub use client::DEFAULT_STATEMENT_PACING;

@@ -290,6 +290,7 @@ struct DecodeErrorInner {
     status: StatusCode,
     source: serde_json::Error,
     body: String,
+    note: Option<&'static str>,
 }
 
 impl DecodeError {
@@ -309,7 +310,16 @@ impl DecodeError {
             status: status.into(),
             source,
             body: truncated_text(body),
+            note: None,
         }))
+    }
+
+    /// The same error with `note` at the end of its text: what the caller must know
+    /// about the call, as the text has nothing from the body.
+    #[must_use]
+    pub(crate) fn with_note(mut self, note: &'static str) -> Self {
+        self.0.note = Some(note);
+        self
     }
 
     /// The HTTP method of the request.
@@ -382,7 +392,11 @@ impl fmt::Display for DecodeError {
             e.status,
             self.line(),
             self.column()
-        )
+        )?;
+        match e.note {
+            Some(note) => write!(f, "; {note}"),
+            None => Ok(()),
+        }
     }
 }
 
