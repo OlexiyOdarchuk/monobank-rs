@@ -362,11 +362,13 @@ impl ClientBuilder {
     /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl) if the base URL is plain
     ///   `http` to a host other than this machine, without
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the token is empty or blank,
+    ///   has whitespace at its start or end, or has characters a header cannot carry.
     pub fn build(self) -> Result<Client> {
         Ok(Client {
             inner: Arc::new(Inner {
                 transport: self.transport.build()?,
-                auth: TokenAuth::new(self.token),
+                auth: TokenAuth::checked(self.token)?,
             }),
         })
     }

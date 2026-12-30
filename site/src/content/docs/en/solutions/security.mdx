@@ -29,8 +29,9 @@ cargo test -p monobank --example security
   with `FromStr`, which never fails. So it can sit in your configuration struct as is.
 - `Debug` of every API's client does not show the token; the corporate API's key shows
   only its id.
-- An empty token, or one an HTTP header cannot carry (one with a line break, say), is not
-  refused by `Client::new`: each call returns `Error::InvalidRequest` and sends nothing.
+- An empty token, one with a space or line break at an end (read from a file, say) and one
+  an HTTP header cannot carry are refused by the builder's `build()`. `Client::new` does not
+  refuse them: each call returns `Error::InvalidRequest` and sends nothing.
 
 ## Personal data in `Debug`
 
