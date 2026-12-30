@@ -16,7 +16,7 @@ use crate::error::{Error, Result};
 use crate::front::{
     CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, announced_too_large, check_proxy_url,
     checked_base_url, judge, request_headers, request_span, request_url, transport_failure,
-    url_origin,
+    url_origin, user_agent_value,
 };
 use crate::limit::{RateLimitContext, RateLimiter};
 use crate::report;
@@ -24,7 +24,7 @@ use crate::request::ApiRequest;
 use crate::retry::{Attempt, RetryPolicy, run_with_retries};
 use crate::secret::Secret;
 use crate::transport_error::TransportError;
-use crate::wire::{Headers, Method, StatusCode};
+use crate::wire::{HeaderValue, Headers, Method, StatusCode};
 
 /// Sends requests for an API crate: base URL, retries, rate limit, errors, tracing.
 ///
@@ -55,6 +55,8 @@ struct Inner {
     options: Vec<&'static str>,
     /// How a report of undocumented behaviour would leave: through the same proxy.
     via: report::Via,
+    /// `monobank-rs/<version>`, after the application's part if it set one.
+    user_agent: HeaderValue,
 }
 
 /// The HTTP client, built on first use (or by `TransportBuilder::build` when the user
@@ -92,7 +94,8 @@ impl Transport {
     /// fails: a problem shows up on the first call.
     #[must_use]
     pub fn new(default_base_url: &'static str) -> Self {
-        TransportBuilder::new(default_base_url).into_transport()
+        TransportBuilder::new(default_base_url)
+            .into_transport(HeaderValue::from_static(crate::front::USER_AGENT))
     }
 
     /// A builder whose base URL is `default_base_url` unless the user sets another.
@@ -117,6 +120,7 @@ impl Transport {
                 // The same client to a report: its settings and proxy.
                 options: inner.options.clone(),
                 via: inner.via.clone(),
+                user_agent: inner.user_agent.clone(),
             }),
         }
     }
@@ -305,7 +309,7 @@ impl Transport {
         let (method, route) = (*request.method(), request.route());
         let query: Vec<&'static str> = request.query_pairs().map(|(name, _)| name).collect();
         let (query, body_shape, options) = (&query, &request.body_shape, &inner.options);
-        let headers = request_headers(request)?;
+        let headers = request_headers(request, &inner.user_agent)?;
         let replay_safe = request.is_replay_safe();
         if let Some(limiter) = &inner.limiter {
             limiter
@@ -515,6 +519,8 @@ pub struct TransportBuilder {
     limiter: Option<Arc<dyn RateLimiter>>,
     /// The settings changed, by their report names.
     options: Vec<&'static str>,
+    /// The application's part of the `User-Agent`; checked by `build`.
+    user_agent: Option<String>,
 }
 
 /// `Fn`, not `FnOnce`: a failed lazy build is tried again on the next call.
@@ -537,6 +543,9 @@ impl fmt::Debug for TransportBuilder {
             .field("root_certificates", &self.roots.len())
             .field("retry", &self.retry)
             .field("rate_limiter", &self.limiter.is_some())
+            // Whether an application name is set; not the name (and not "user": the
+            // origin test looks for a leaked URL user name by that word).
+            .field("app_name", &self.user_agent.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -558,6 +567,7 @@ impl TransportBuilder {
             retry: RetryPolicy::default(),
             limiter: None,
             options: Vec::new(),
+            user_agent: None,
         }
     }
 
@@ -681,6 +691,15 @@ impl TransportBuilder {
     }
 
     /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
+    /// [`build`](Self::build). Not among the options a report names: the vocabulary Go,
+    /// Rust and the Worker share has no word for it, and the Worker refuses a report
+    /// with an unknown one.
+    pub fn user_agent(mut self, app: impl Into<String>) -> Self {
+        self.user_agent = Some(app.into());
+        self
+    }
+
+    /// See [`transport_builder_methods!`](crate::transport_builder_methods). Checked by
     /// [`build`](Self::build).
     pub fn base_url(mut self, url: impl Into<String>) -> Self {
         self.base_url = Some(url.into());
@@ -724,9 +743,13 @@ impl TransportBuilder {
     /// - [`Error::InvalidRequest`] if a root certificate has no PEM block or does not
     ///   parse, or no TLS feature is on to use it; if the proxy URL is not an `http` or
     ///   `https` URL (the message does not quote it: it may hold a password).
+    /// - [`Error::InvalidRequest`] if the application name given to [`user_agent`](Self::user_agent)
+    ///   is empty or has anything but visible ASCII and spaces (the message does not
+    ///   quote it).
     /// - [`Error::Transport`] if the user adjusts the HTTP client and it cannot be
     ///   built (TLS start-up failed, or the adjustment is invalid).
     pub fn build(mut self) -> Result<Transport> {
+        let user_agent = user_agent_value(self.user_agent.as_deref())?;
         let mut report_proxy = None;
         if let Some(proxy) = self.proxy.take() {
             let proxy = parse_proxy(&proxy)?;
@@ -737,7 +760,7 @@ impl TransportBuilder {
             self = with_root(self, &pem)?;
         }
         let eager = self.custom.is_some();
-        let mut transport = self.into_transport();
+        let mut transport = self.into_transport(user_agent);
         if let Some(inner) = Arc::get_mut(&mut transport.inner) {
             inner.via = report::Via::of(&inner.options, report_proxy);
         }
@@ -753,7 +776,7 @@ impl TransportBuilder {
     }
 
     /// The transport, with any configuration error kept for the first call.
-    fn into_transport(self) -> Transport {
+    fn into_transport(self, user_agent: HeaderValue) -> Transport {
         let base_url = checked_base_url(
             self.base_url.as_deref(),
             self.default_base_url,
@@ -776,6 +799,7 @@ impl TransportBuilder {
                 limiter: self.limiter,
                 via: report::Via::of(&self.options, None),
                 options: self.options,
+                user_agent,
             }),
         }
     }
@@ -922,6 +946,9 @@ macro_rules! __reqwest_0_13_builder_method {
         /// bytes, the token included, at trace level). A whole TLS configuration given
         /// with `tls_backend_preconfigured` cannot be checked or undone: it is used as
         /// is, and its safety is yours.
+        ///
+        /// A `user_agent` set here has no effect: every request carries the SDK's own
+        /// header. Name your application with [`user_agent`](Self::user_agent).
         ///
         /// With it the client is built by `build`, so a TLS start-up failure shows up
         /// there (`Error::Transport`), not on the first call. `configure` runs once per

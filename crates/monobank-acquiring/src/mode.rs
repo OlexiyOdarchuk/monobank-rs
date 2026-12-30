@@ -52,7 +52,8 @@ use core::fmt;
 /// matching section of the testing guide. Its text is not part of the API: match on the
 /// error variant, not on the message.
 ///
-/// ```
+#[cfg_attr(feature = "tokio", doc = "```")]
+#[cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 /// use monobank_acquiring::{Client, Mode};
 ///
 /// # fn run() -> monobank_acquiring::Result<()> {

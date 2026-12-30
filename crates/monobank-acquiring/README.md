@@ -18,6 +18,17 @@
 вводу-виводу: для власного транспорту чи пристрою. Без feature `std` крейт збирається як
 `no_std` з `alloc`.
 
+Типові features: `std`, `tokio` і `rustls`. Якщо їх вимкнути, назвіть клієнт і його TLS:
+сама `native-tls` клієнта не дає, а `blocking` потребує `rustls` або `native-tls`. Збірка
+без tokio потребує вимкнених типових features.
+
+```toml
+# Асинхронний клієнт, TLS через бібліотеку платформи:
+monobank-acquiring = { version = "1", default-features = false, features = ["tokio", "native-tls"] }
+# Блокуючий клієнт, без tokio:
+monobank-acquiring = { version = "1", default-features = false, features = ["blocking", "rustls"] }
+```
+
 ```rust
 use monobank_acquiring::invoice::InvoiceRequest;
 use monobank_acquiring::{Client, Currency, Money};
