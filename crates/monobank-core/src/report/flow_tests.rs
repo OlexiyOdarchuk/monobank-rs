@@ -353,3 +353,55 @@ fn an_unknown_webhook_type_stays_out_of_the_payload_and_may_show_in_the_link() {
     assert!(!reports[0].payload().contains("Petrenko"));
     assert!(reports[0].warn(Sending::Off).contains("PetrenkoTransfer"));
 }
+
+/// `Call::json_with` finishes the model with the answer's headers, so the call's type is
+/// not the model: the reports still check the model, also after `map`.
+#[tokio::test]
+async fn a_call_finished_from_the_headers_reports_on_its_model() {
+    use crate::{Answer, Call, StatusCode};
+
+    fn call() -> Call<(ClientInfo, StatusCode)> {
+        Call::json_with(
+            ApiRequest::get("/personal/client-info"),
+            |info: ClientInfo, answer: &Answer<'_>| Ok((info, answer.status())),
+        )
+    }
+
+    let route = "/personal/client-info";
+    let place = "GET /personal/client-info";
+    let mock = server(
+        route,
+        200,
+        &client_info("jsonWithCard", "1"),
+        "application/json",
+    )
+    .await;
+    let (_, status) = transport(&mock)
+        .execute_call(call(), &NoAuth)
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::OK);
+    let reports = noticed(place, "unknown-value");
+    assert!(
+        reports.iter().any(|r| r.value == "jsonWithCard"),
+        "{reports:?}"
+    );
+
+    let mock = server(
+        route,
+        200,
+        &client_info("mappedCard", "1"),
+        "application/json",
+    )
+    .await;
+    let status = transport(&mock)
+        .execute_call(call().map(|(_, status)| status), &NoAuth)
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::OK);
+    let reports = noticed(place, "unknown-value");
+    assert!(
+        reports.iter().any(|r| r.value == "mappedCard"),
+        "{reports:?}"
+    );
+}

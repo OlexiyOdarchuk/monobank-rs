@@ -254,6 +254,7 @@ impl<T> Call<T> {
     /// # Ok(())
     /// # }
     /// ```
+    #[doc(hidden)]
     pub fn json_with<B: DeserializeOwned + 'static>(
         request: ApiRequest,
         f: impl FnOnce(B, &Answer<'_>) -> Result<T> + Send + Sync + 'static,

@@ -66,7 +66,7 @@ h2 = { workspace = true, optional = true }
 # The blocking client's check that a client certificate's key belongs to it, before ureq
 # would panic on the first request (tls.rs). The same rustls ureq uses, with the provider
 # ureq picks.
-rustls = { version = "0.23.48", default-features = false, features = ["std", "tls12", "aws_lc_rs"], optional = true }
+rustls = { workspace = true, optional = true }
 # Wipes the SDK's own copy of a client certificate's key (tls.rs, rustls).
 zeroize = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }

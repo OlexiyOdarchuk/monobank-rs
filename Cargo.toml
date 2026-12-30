@@ -71,6 +71,7 @@ subtle = "2.6"
 uuid = { version = "1", default-features = false }
 tower = { version = "0.5", features = ["util"] }
 zeroize = "1"
+rustls = { version = "0.23.48", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
 axum = { version = "0.8", default-features = false }
 # Ready webhook resources for actix-web 4 (feature `actix-web`). 4.21 is the first that
 # requires an actix-http with every RUSTSEC fix (3.22); 4.24.2 requires 3.23.2, which also
