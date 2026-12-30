@@ -65,9 +65,11 @@ fn client(var: impl Fn(&str) -> Option<String>) -> Result<Client, String> {
 /// The refund to ask for: the whole payment, or `asked` kopiykas of it. `ext_ref` is
 /// your id of the refund, kept in your records before sending. An id the invoice's
 /// refunds list was taken by the bank, so it is not sent again. An id they do not list
-/// proves nothing yet: after a lost answer it may still appear. That is what your record
-/// is for: mark the id as sent before sending, and if it is marked and not listed, do not
-/// call `plan` again.
+/// proves nothing yet: after a lost answer it may still appear.
+///
+/// Mark the id as sent in your records before sending. Do not call `plan` again if it is
+/// marked as sent, is not in `cancel_list`, and that attempt got no definite 4xx answer
+/// (408 and 429 do not count as one).
 fn plan(invoice: &Invoice, asked: Option<i64>, ext_ref: &str) -> Result<CancelRequest, String> {
     if ext_ref.trim().is_empty() {
         return Err("give the refund an id of your own".to_owned());

@@ -62,9 +62,10 @@ made. Send a new refund, with a new id, only when that attempt surely failed:
   was lost.
 
 In any other case wait for the webhook or read the invoice again later: a partial refund
-could be paid twice. Mark the id as sent in your records before sending; if it is marked
-and not listed, do not call `plan` again. An attempt that is never listed (after a 500
-`CANCEL_NOT_AVAILABLE`, for example) stays unknown: a person checks the web cabinet or
+could be paid twice. Mark the id as sent in your records before sending. Do not call
+`plan` again if it is marked as sent, is not in `cancel_list`, and that attempt got no
+definite 4xx answer (408 and 429 do not count as one). An attempt that is never
+listed (after a 500 `CANCEL_NOT_AVAILABLE`, for example) stays unknown: a person checks the web cabinet or
 asks the bank's support before a new one is sent. The bank does not document whether it recognises a repeated
 `ext_ref`. The statement's `cancel_list` does not help: it has neither your id nor a
 status. An answer without an error says only that the refund was accepted.
