@@ -224,6 +224,9 @@ impl KeyStore {
         {
             return Some(refusal);
         }
+        if !registration.target.url().is_usable() {
+            return Some(Refusal::bad_request("the target's URL cannot be used"));
+        }
         let limit = Self::slot_limit(map, owner);
         if registration.slot && limit > 0 {
             let used = targets
@@ -573,9 +576,10 @@ impl KeyStore {
     }
 
     /// Puts the static targets, then those of the state file, in the list; the keys are
-    /// loaded already. A stored target that the options no longer allow is held back,
-    /// not dropped, with a warning: a wrong option must not lose somebody's
-    /// registration, nor keep the relay from starting. `sender` gives the client of a
+    /// loaded already. A stored target that the options no longer allow, or whose URL no
+    /// longer passes the checks, is held back, not dropped, with a warning: a wrong
+    /// option or a stricter check must not lose somebody's registration, nor keep the
+    /// relay from starting. `sender` gives the client of a
     /// target by its owner.
     pub(super) fn restore(
         &self,
@@ -601,8 +605,6 @@ impl KeyStore {
                 }
                 _ => {}
             }
-            let url = TargetUrl::registered(&row.url)
-                .ok_or_else(|| invalid("the target's URL cannot be used"))?;
             if map.targets.iter().any(|other| {
                 other.owner == owner
                     && other.slot == row.slot
@@ -610,6 +612,7 @@ impl KeyStore {
             }) {
                 return Err(invalid("its owner has the URL twice"));
             }
+            let url = TargetUrl::stored(row.url);
             let target = Target::registered(id, url, sender(&owner));
             target.set_health(row.last_success_at, row.failing_since);
             map.targets.push(Registration {
@@ -632,8 +635,8 @@ impl KeyStore {
                     target_id = registration.target.id().as_str(),
                     owner = registration.owner.as_str(),
                     why = &*refusal.text,
-                    "monobank relay: a target of the state file is paused: the options no \
-                     longer allow it"
+                    "monobank relay: a target of the state file is paused: its URL or the \
+                     options no longer allow it"
                 );
             }
             if let Some(registration) = map.targets.get(last) {

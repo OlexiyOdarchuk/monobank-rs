@@ -493,7 +493,9 @@ pub(crate) type Predicate = Arc<dyn Fn(&StatementEvent) -> bool + Send + Sync>;
 /// of a webhook URL are often its secret.
 #[derive(Clone)]
 pub(crate) struct TargetUrl {
-    url: Url,
+    /// `None` for a target of the state file whose URL cannot be sent to: it is held
+    /// back, and nothing is sent.
+    url: Option<Url>,
     /// As it was given: what the state file and the API's answers hold, and what URLs
     /// are compared by.
     raw: String,
@@ -519,26 +521,37 @@ impl TargetUrl {
         }
         ensure_secure_url(&parsed, allow_insecure)?;
         Ok(Self {
-            url: parsed,
+            url: Some(parsed),
             raw: url.to_owned(),
         })
     }
 
-    /// The URL of a target registered over HTTP, which the address rules have checked
-    /// (or will refuse, for one of the state file kept paused): `None` when it cannot be
-    /// sent to.
+    /// The URL of a target registered over HTTP, which the address rules have checked:
+    /// `None` when it cannot be sent to.
     pub(crate) fn registered(raw: &str) -> Option<Self> {
         ensure_explicit_host(raw, "a relay target").ok()?;
         let url = Url::parse(raw).ok()?;
         url.host_str().filter(|host| !host.is_empty())?;
         Some(Self {
-            url,
+            url: Some(url),
             raw: raw.to_owned(),
         })
     }
 
+    /// The URL of a target of the state file, kept as it is even when it cannot be sent
+    /// to ([`is_usable`](Self::is_usable)).
+    pub(crate) fn stored(raw: String) -> Self {
+        let url = Self::registered(&raw).and_then(|target| target.url);
+        Self { url, raw }
+    }
+
+    /// Whether it can be sent to.
+    pub(crate) fn is_usable(&self) -> bool {
+        self.url.is_some()
+    }
+
     fn host(&self) -> &str {
-        self.url.host_str().unwrap_or("")
+        self.url.as_ref().and_then(Url::host_str).unwrap_or("")
     }
 
     pub(crate) fn raw(&self) -> &str {
