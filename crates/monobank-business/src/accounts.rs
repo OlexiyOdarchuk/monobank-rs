@@ -40,8 +40,8 @@ impl Account {
     ///
     /// # Errors
     ///
-    /// [`AmountError`]: the currency is not in the SDK's ISO 4217 table (its decimals
-    /// are unknown), or the balance has more decimals than the currency or does not fit
+    /// [`AmountError`]: the currency is not in the SDK's ISO 4217 table or has no minor
+    /// unit there (its decimals are unknown), or the balance has more decimals than the currency or does not fit
     /// `i64` minor units.
     pub fn balance_money(&self) -> Result<Money, AmountError> {
         self.balance.to_money(self.currency)

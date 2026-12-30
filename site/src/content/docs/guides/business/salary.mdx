@@ -122,7 +122,8 @@ MONO_BUSINESS_TOKEN=... MONO_SENDER_IBAN=UA... MONO_ALLOW_SALARY=yes-change-real
   Обмеження на кількість одержувачів специфікація не називає. Ключ працює так само, як
   для пакета.
 - `Client::salary_registry_status`, `GET /ext/v1/payments/salary/registries/{id}/status`.
-  Опитуйте, доки `RegistryStatus::is_final()`.
+  Опитуйте, доки `RegistryStatus::is_final()`. `is_failed()` каже, що реєстр відхилено; обидва методи читають і старі `FAIL` та
+  `PAYMENTS_DONE`.
 
 | `RegistryStatus` | Що це означає |
 |---|---|

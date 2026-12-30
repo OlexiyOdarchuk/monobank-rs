@@ -123,7 +123,8 @@ second registry.
   `Idempotency-Key` header (a UUID). Every recipient here needs a `full_name`. The spec
   states no limit on the number of recipients. The key works as for a batch.
 - `Client::salary_registry_status`, `GET /ext/v1/payments/salary/registries/{id}/status`.
-  Poll until `RegistryStatus::is_final()`.
+  Poll until `RegistryStatus::is_final()`. `is_failed()` says the registry was declined; both helpers also read the older
+  `FAIL` and `PAYMENTS_DONE`.
 
 | `RegistryStatus` | What it means |
 |---|---|

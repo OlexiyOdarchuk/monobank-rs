@@ -311,7 +311,8 @@ impl DecimalAmount {
     /// # Errors
     ///
     /// - [`AmountError::UnknownCurrency`] if `currency` is not in the ISO 4217 table
-    ///   of the SDK: its number of decimals is unknown, so no scale is invented.
+    ///   of the SDK, or ISO 4217 gives it no minor unit (gold `XAU`, `XDR`, `XXX` and
+    ///   the like): its number of decimals is unknown, so no scale is invented.
     /// - [`AmountError::Parse`] with [`ParseMoneyError::TooManyDecimals`] if the
     ///   number has a non-zero digit past the currency's decimals (`1.505` UAH), or
     ///   [`ParseMoneyError::Overflow`] if it does not fit `i64` minor units.
@@ -326,7 +327,7 @@ impl DecimalAmount {
     /// assert_eq!(balance.to_money(Currency::UAH).unwrap(), Money::new(4250, Currency::UAH));
     /// ```
     pub fn to_money(&self, currency: Currency) -> core::result::Result<Money, AmountError> {
-        if currency.alpha3().is_none() {
+        if currency.alpha3().is_none() || has_no_minor_unit(currency) {
             return Err(AmountError::UnknownCurrency(currency));
         }
         Money::parse_major(&self.0, currency).map_err(AmountError::Parse)
@@ -341,6 +342,14 @@ impl DecimalAmount {
         };
         plain_decimal(&text).map(|plain| Self(plain.into_boxed_str()))
     }
+}
+
+/// Whether ISO 4217 lists the code with "N.A." as its minor unit: bond market units,
+/// precious metals, units of account, the testing code and "no currency".
+/// [`Currency::decimals`] answers 2 for them, which is right for showing a number and
+/// wrong for turning a balance into minor units.
+fn has_no_minor_unit(currency: Currency) -> bool {
+    matches!(currency.numeric(), 955..=965 | 994 | 999)
 }
 
 /// `text` as a plain decimal (no exponent), if it is a JSON number.
@@ -438,8 +447,8 @@ impl Serialize for DecimalAmount {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AmountError {
-    /// The currency is not in the SDK's ISO 4217 table, so its number of decimals is
-    /// unknown. Use [`DecimalAmount::as_str`] and the bank's docs for that currency.
+    /// The currency is not in the SDK's ISO 4217 table or has no minor unit there, so
+    /// its number of decimals is unknown. Use [`DecimalAmount::as_str`] and the bank's docs for that currency.
     UnknownCurrency(Currency),
     /// The number does not fit the currency: too many decimals or too large.
     Parse(ParseMoneyError),
@@ -450,7 +459,7 @@ impl fmt::Display for AmountError {
         match self {
             Self::UnknownCurrency(currency) => write!(
                 f,
-                "currency {currency} is not in the ISO 4217 table, so its decimals are unknown"
+                "the number of decimals of currency {currency} is unknown: it is not in the ISO 4217 table or has no minor unit"
             ),
             Self::Parse(e) => write!(f, "{e}"),
         }
