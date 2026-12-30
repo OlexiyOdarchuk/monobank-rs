@@ -119,6 +119,8 @@ impl Client {
     ///
     /// # fn run(cert_pem: String, key_pem: String) -> monobank_openbanking::Result<()> {
     /// let client = Client::builder(Environment::Production)
+    ///     // Your application, before `monobank-rs/<version>` in the User-Agent.
+    ///     .user_agent("myshop/2.1")
     ///     .identity(cert_pem, key_pem)
     ///     .build()?;
     /// # let _ = client;
@@ -308,6 +310,9 @@ impl ClientBuilder {
     /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl) if the base URL is plain
     ///   `http` to a host other than this machine, without
     ///   [`allow_insecure_base_url`](Self::allow_insecure_base_url).
+    /// - [`Error::InvalidRequest`](crate::Error::InvalidRequest) if the application name
+    ///   given to [`user_agent`](Self::user_agent) is empty or has anything but visible
+    ///   ASCII and spaces.
     pub fn build(self) -> Result<Client> {
         let Self {
             mut transport,

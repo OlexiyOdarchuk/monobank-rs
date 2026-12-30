@@ -58,6 +58,9 @@ in `processing` a payment is under way, so it leaves the desk alone:
 
 <Example example="monobank/acquiring_qr#wait" />
 
+The desk may hold another invoice by then, so the example first checks that
+`qr_details` still names its own.
+
 `qr_reset_amount` takes the amount off: its invoice can no longer be paid. It is a `POST`
 and is not repeated by the SDK.
 

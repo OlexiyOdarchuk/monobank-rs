@@ -35,8 +35,11 @@ guide shows [how to run it](/rust/en/guides/acquiring/testing/#test-token).
 - A basket (`MerchantPaymInfo::basket_item`) is required with a connected cash
   register. `destination` and `comment` take at most 280 characters, `metadata` at most 10
   entries; the SDK checks this before sending.
-- `create_invoice` is sent once. After `Error::Transport` the invoice may exist: do not
-  create another one blindly. The statement shows it later by your `reference`.
+- `create_invoice` is sent once. After an error that leaves the outcome open
+  (`Error::Transport`, `Error::Decode`, `Error::ResponseTooLarge`, or `Error::Api` with a
+  5xx status) the invoice may exist. An unpaid one is harmless, as nobody got its page
+  address: create a new invoice for the order, and the lost one stays unpaid until it
+  expires.
 
 ## 2. Send the buyer to the page
 
@@ -53,7 +56,8 @@ At each change of status the bank POSTs the invoice, signed, to `webHookUrl`.
 - `Receiver` checks the signature (`X-Sign`) with the bank's key, which it fetches and
   keeps. A forged or unsigned request is answered 401 and never reaches your code.
 - It answers a repeated delivery of the same state with 200 without calling your code
-  again. Anything but 200 makes the bank try again, up to three times.
+  again. After anything but 200 the bank sends it again, at most three
+  attempts in all.
 - Match the invoice to one you created: id, amount, currency and `reference`. The
   signature says the bank sent it, not that it is about your order.
 - Webhooks may come out of order: keep the state with the later `modified_date`.

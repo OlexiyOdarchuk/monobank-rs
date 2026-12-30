@@ -5,14 +5,15 @@
 //! ```sh
 //! # An invoice paid on a test token: no real money moves.
 //! export MONO_ACQUIRING_TEST_TOKEN=...
-//! cargo run -p monobank --features acquiring --example acquiring_refund -- p2_9ZgpZVsl3
-//! cargo run -p monobank --features acquiring --example acquiring_refund -- p2_9ZgpZVsl3 2500
+//! cargo run -p monobank --features acquiring --example acquiring_refund -- p2_9ZgpZVsl3 order-7-refund-1
+//! cargo run -p monobank --features acquiring --example acquiring_refund -- p2_9ZgpZVsl3 order-7-refund-2 2500
 //!
 //! # A POS payment, found by its RRN: refund 25.00 UAH of it.
 //! cargo run -p monobank --features acquiring --example acquiring_refund -- pos 060189181768 2500
 //! ```
 //!
-//! The amount is in kopiykas; without it the whole payment is refunded. With the
+//! The refund id is yours (keep it with the order): a rerun with the same id does not
+//! refund again. The amount is in kopiykas; without it the whole payment is refunded. With the
 //! shop's own token in `MONO_ACQUIRING_TOKEN` the refund is real money going back to a
 //! card, so the program also needs `MONO_ALLOW_REFUND=yes-refund-real-money`; without it
 //! it stops before reading the token.
@@ -60,8 +61,18 @@ fn client(var: impl Fn(&str) -> Option<String>) -> Result<Client, String> {
 
 // region: plan
 /// The refund to ask for: the whole payment, or `asked` kopiykas of it. `ext_ref` is
-/// your id of the refund, so that you find it in the invoice afterwards.
+/// your id of the refund, kept in your records before sending: the invoice's refunds
+/// list it, so a rerun after a lost answer finds it there instead of refunding again.
 fn plan(invoice: &Invoice, asked: Option<i64>, ext_ref: &str) -> Result<CancelRequest, String> {
+    if ext_ref.trim().is_empty() {
+        return Err("give the refund an id of your own".to_owned());
+    }
+    if let Some(earlier) = find_refund(invoice, ext_ref) {
+        return Err(format!(
+            "refund {ext_ref} is already in the invoice ({}): it is not sent again",
+            earlier.status
+        ));
+    }
     if invoice.status != InvoiceStatus::Success {
         return Err(format!(
             "only a paid invoice is refunded; this one is {}",
@@ -108,26 +119,40 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let client = client(|name| std::env::var(name).ok())?;
     match args.as_slice() {
         [pos, rrn, amount] if pos == "pos" => refund_pos(&client, rrn, amount.parse()?).await,
-        [invoice] => refund(&client, InvoiceId::new(invoice.as_str()), None).await,
-        [invoice, amount] => {
+        [invoice, ext_ref] => {
+            refund(&client, InvoiceId::new(invoice.as_str()), ext_ref, None).await
+        }
+        [invoice, ext_ref, amount] => {
             refund(
                 &client,
                 InvoiceId::new(invoice.as_str()),
+                ext_ref,
                 Some(amount.parse()?),
             )
             .await
         }
-        _ => Err("usage: acquiring_refund <invoice id> [kopiykas] | pos <rrn> <kopiykas>".into()),
+        _ => Err(
+            "usage: acquiring_refund <invoice id> <refund id> [kopiykas] | pos <rrn> <kopiykas>"
+                .into(),
+        ),
     }
 }
 
-async fn refund(client: &Client, id: InvoiceId, asked: Option<i64>) -> Result<(), Box<dyn Error>> {
+async fn refund(
+    client: &Client,
+    id: InvoiceId,
+    ext_ref: &str,
+    asked: Option<i64>,
+) -> Result<(), Box<dyn Error>> {
     // region: refund
     let invoice = client.invoice_status(&id).await?;
-    // Your own id of this refund: the invoice's id and the refund's number.
-    let ext_ref = format!("{id}-refund-{}", invoice.cancel_list.len() + 1);
-    let request = plan(&invoice, asked, &ext_ref)?;
-    // Sent once: after a transport error, read the invoice before trying again.
+    // `ext_ref` is your id of this refund, from your records (such as `order-7-refund-1`):
+    // a rerun with the same id finds the refund in the invoice and stops.
+    let request = plan(&invoice, asked, ext_ref)?;
+    println!("asking for refund {ext_ref}");
+    // Sent once. After an error that leaves the outcome open (`Error::Transport`,
+    // `Error::Decode`, `Error::ResponseTooLarge` or a 5xx `Error::Api`), the refund may have been made:
+    // rerun with the same id, which reads the invoice's refunds first.
     let accepted = client.cancel_invoice(&request).await?;
     println!("refund {ext_ref}: {}", accepted.status);
     // endregion
@@ -136,7 +161,7 @@ async fn refund(client: &Client, id: InvoiceId, asked: Option<i64>) -> Result<()
     // The answer says the refund was accepted; the invoice's refunds say how it ended.
     for _ in 0..24 {
         let invoice = client.invoice_status(&id).await?;
-        match find_refund(&invoice, &ext_ref).map(|refund| &refund.status) {
+        match find_refund(&invoice, ext_ref).map(|refund| &refund.status) {
             Some(CancelStatus::Success) => {
                 println!("refunded; the invoice is now {}", invoice.status);
                 return Ok(());
@@ -152,7 +177,10 @@ async fn refund(client: &Client, id: InvoiceId, asked: Option<i64>) -> Result<()
 
 async fn refund_pos(client: &Client, rrn: &str, amount: i64) -> Result<(), Box<dyn Error>> {
     // region: pos
-    // A POS sale has no invoice: it is found by the RRN on its slip.
+    // A POS sale has no invoice: it is found by the RRN on its slip. Sent once, and never
+    // repeated blindly: after an error that leaves the outcome open, the refund may have
+    // started, and no call looks a refund up by its RRN. Wait for the `pos_refund`
+    // webhook before deciding by hand: a second request may be a second refund.
     let started = client
         .pos_cancel(&PosCancelRequest::new(Rrn::new(rrn), amount))
         .await?;
@@ -280,6 +308,35 @@ mod tests {
         let paid = invoice("success", 10000, &serde_json::json!([]));
         assert!(plan(&paid, Some(0), "r1").is_err());
         assert!(plan(&paid, Some(-5), "r1").is_err());
+    }
+
+    #[test]
+    fn a_rerun_with_the_same_refund_id_is_refused() {
+        // The first run's answer was lost, but the bank made the refund: a rerun with the
+        // same id must not refund again.
+        let refunded = invoice(
+            "success",
+            7500,
+            &serde_json::json!([refund("success", 2500, "order-7-refund-1")]),
+        );
+        let text = plan(&refunded, Some(2500), "order-7-refund-1").unwrap_err();
+        assert!(text.contains("order-7-refund-1"), "{text}");
+        // Refused too after the bank refused it: read why, then choose a new id.
+        let refused = invoice(
+            "success",
+            10000,
+            &serde_json::json!([refund("failure", 2500, "order-7-refund-1")]),
+        );
+        assert!(plan(&refused, Some(2500), "order-7-refund-1").is_err());
+        // A new id is a new refund.
+        assert!(plan(&refunded, Some(2500), "order-7-refund-2").is_ok());
+    }
+
+    #[test]
+    fn a_blank_refund_id_is_refused() {
+        let paid = invoice("success", 10000, &serde_json::json!([]));
+        assert!(plan(&paid, None, "").is_err());
+        assert!(plan(&paid, None, "  ").is_err());
     }
 
     #[test]

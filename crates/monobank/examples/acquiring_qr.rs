@@ -91,13 +91,18 @@ async fn charge(client: &Client, wanted: &str, amount: i64) -> Result<(), Box<dy
             &InvoiceRequest::new(Money::new(amount, Currency::UAH)).qr_id(desk.qr_id.clone()),
         )
         .await?;
-    let details = client.qr_details(&desk.qr_id).await?;
-    match details.amount() {
-        Some(on_desk) => println!(
+    // Only a check: a failed read must not skip the wait below, which frees the desk.
+    match client
+        .qr_details(&desk.qr_id)
+        .await
+        .map(|details| details.amount())
+    {
+        Ok(Some(on_desk)) => println!(
             "{on_desk} on desk {}: ask the buyer to scan it",
             desk.short_qr_id
         ),
-        None => println!("no amount on desk {} yet", desk.short_qr_id),
+        Ok(None) => println!("no amount on desk {} yet", desk.short_qr_id),
+        Err(error) => println!("could not read desk {}: {error}", desk.short_qr_id),
     }
     // endregion
 
@@ -107,8 +112,19 @@ async fn charge(client: &Client, wanted: &str, amount: i64) -> Result<(), Box<dy
         PollOutcome::Done(invoice) => {
             println!("invoice {}: {}", invoice.invoice_id, invoice.status);
         }
-        // Nobody started paying: free the desk for the next purchase.
+        // Nobody started paying: free the desk for the next purchase, unless another
+        // invoice has taken it in the meantime (reset clears whatever is on it).
         PollOutcome::TimedOut(Some(last)) if last.status == InvoiceStatus::Created => {
+            let details = client.qr_details(&desk.qr_id).await.inspect_err(|_| {
+                println!(
+                    "the amount may still be on the desk: run `reset {}`",
+                    desk.short_qr_id
+                );
+            })?;
+            if details.invoice_id.as_ref() != Some(&created.invoice_id) {
+                println!("not paid in 3 minutes; the desk holds another invoice now");
+                return Ok(());
+            }
             match client.qr_reset_amount(&desk.qr_id).await {
                 Ok(()) => println!("not paid in 3 minutes: the amount is off the desk"),
                 // The buyer scanned it in the meantime.

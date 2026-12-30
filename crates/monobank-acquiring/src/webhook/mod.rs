@@ -13,8 +13,8 @@
 //!    ([`InvoiceRequest::webhook_url`](crate::invoice::InvoiceRequest::webhook_url)).
 //! 3. At each change of the invoice's status the bank POSTs the invoice, in the form of
 //!    [`Client::invoice_status`](crate::Client::invoice_status), signed with `X-Sign`
-//!    ([`verify`]). Answer 200; anything else makes it try again (up to 3 times, no
-//!    timing given).
+//!    ([`verify`]). Answer 200; anything else makes it try again (up to 3 attempts in
+//!    all, no timing given).
 //!
 //! What to rely on:
 //!
@@ -129,7 +129,7 @@
 //!
 //! # Laravel for Rust
 //!
-//! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.5.0)
+//! [Laravel for Rust](https://laravel.com/rust/docs) (checked with `laravel-rust` 0.7.0)
 //! runs on axum 0.8, http 1 and tokio 1, as the SDK does. Four things differ from a
 //! plain axum handler:
 //!
@@ -168,7 +168,7 @@
 //! mounts the receiver at the secret path from `MONOBANK_ACQUIRING_WEBHOOK_PATH_SECRET`.
 //! By hand, the route file below is `monobank-laravel`'s
 //! [`examples/acquiring_by_hand.rs`](https://github.com/OlexiyOdarchuk/monobank-rs/blob/main/crates/monobank-laravel/examples/acquiring_by_hand.rs),
-//! compiled in CI against `laravel-rust` 0.5.0 (`tests/manual_pattern.rs` runs the same
+//! compiled in CI (`tests/manual_pattern.rs` runs the same
 //! pattern in each of the places above):
 //!
 //! ```ignore

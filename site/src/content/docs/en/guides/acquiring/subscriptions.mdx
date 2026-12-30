@@ -50,10 +50,19 @@ A successful charge counts even before the summary catches up.
 
 <Example example="monobank/acquiring_subscription#access" />
 
+- Access needs one charge that went through: a first charge still `new`, or failed,
+  gives `NotPaid`, not a grace period. `summary.total_paid` counts the paid charges, also
+  those older than the ones read.
 - One failed charge is not the end: the buyer may top up the card, and the bank charges
   again at the next interval. The bank does not say whether it retries sooner.
 - A card that could not be saved is the end: no call binds another card to a
   subscription, so the buyer needs a new one.
+- A cancelled subscription keeps access to the end of the interval its last paid charge
+  covers (`Ending`): the example counts it from that charge's `charged_at` and the
+  interval, as `next_charge_date` is not documented after a cancel. If the charge failed
+  or either value cannot be read, access stops at once.
+- The example reads the charges of the last two intervals (400 days if the interval
+  cannot be read), so a yearly subscriber's latest charge is in the list.
 - The bank gives no "paid until" date. Read `next_charge_date`, and keep the dates as the
   text the bank sends: `start_date_timestamp()` and the other `*_timestamp()` methods
   read a date-time with an offset and give `None` for anything else.

@@ -57,6 +57,9 @@ cargo run -p monobank --features acquiring --example acquiring_qr -- charge OBJE
 
 <Example example="monobank/acquiring_qr#wait" />
 
+На касі тоді вже може бути інший рахунок, тож приклад спершу перевіряє, що `qr_details`
+називає саме його рахунок.
+
 `qr_reset_amount` знімає суму: її рахунок більше не можна оплатити. Це `POST`, і SDK його
 не повторює.
 

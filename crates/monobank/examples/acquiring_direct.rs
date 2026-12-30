@@ -4,9 +4,12 @@
 //!
 //! ```sh
 //! export MONO_ACQUIRING_TEST_TOKEN=...   # a test token from https://api.monobank.ua/
-//! cargo run -p monobank --features acquiring --example acquiring_direct -- direct 4200
-//! cargo run -p monobank --features acquiring --example acquiring_direct -- sync 4200
+//! cargo run -p monobank --features acquiring --example acquiring_direct -- direct order-1041 4200
+//! cargo run -p monobank --features acquiring --example acquiring_direct -- sync order-1042 4200
 //! ```
+//!
+//! The order number is yours, one per order: it goes to the bank as the payment's
+//! `reference`, the only way to find the payment if its answer is lost.
 //!
 //! Both calls are only for merchants the bank allowed to handle card data (PCI DSS;
 //! `sync_payment` through monobank's support). The program pays with the bank's test
@@ -25,6 +28,7 @@ use monobank::acquiring::order::MerchantPaymInfo;
 use monobank::acquiring::{Client, InitiationKind, Mode, Timestamp};
 use monobank::{Currency, Money};
 
+const USAGE: &str = "usage: acquiring_direct direct|sync <order number> <kopiykas>";
 const TOKEN_VAR: &str = "MONO_ACQUIRING_TEST_TOKEN";
 /// Any number that passes the Luhn check works on a test token (the bank names none).
 const TEST_CARD: &str = "4444444444444448";
@@ -78,10 +82,13 @@ fn check_card(pan: &str, exp: &str, cvv: &str, today: Date) -> Result<(), &'stat
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (command, amount) = match args.as_slice() {
-        [command, amount] => (command.as_str(), amount.parse::<i64>()?),
-        _ => return Err("usage: acquiring_direct direct|sync <kopiykas>".into()),
+    let (command, order, amount) = match args.as_slice() {
+        [command, order, amount] => (command.as_str(), order.as_str(), amount.parse::<i64>()?),
+        _ => return Err(USAGE.into()),
     };
+    if order.trim().is_empty() {
+        return Err("the order number is blank".into());
+    }
     let token = std::env::var(TOKEN_VAR)
         .map_err(|_| format!("set {TOKEN_VAR} to a test token from api.monobank.ua"))?;
     let client = Client::builder(token).mode(Mode::Test).build()?;
@@ -89,28 +96,34 @@ async fn main() -> Result<(), Box<dyn Error>> {
     check_card(TEST_CARD, TEST_EXPIRY, TEST_CVV, today)?;
     let amount = Money::new(amount, Currency::UAH);
     match command {
-        "direct" => direct(&client, amount).await,
-        "sync" => sync(&client, amount).await,
-        _ => Err("usage: acquiring_direct direct|sync <kopiykas>".into()),
+        "direct" => direct(&client, order, amount).await,
+        "sync" => sync(&client, order, amount).await,
+        _ => Err(USAGE.into()),
     }
 }
 
-async fn direct(client: &Client, amount: Money) -> Result<(), Box<dyn Error>> {
+async fn direct(client: &Client, reference: &str, amount: Money) -> Result<(), Box<dyn Error>> {
     // region: direct
     // The buyer is on your page, so 3-D Secure may be asked for: give the address the
-    // bank sends the buyer back to.
-    // Your order number: after a lost answer there is no invoice id, only this.
-    let reference = format!("direct-{}", std::process::id());
+    // bank sends the buyer back to. `reference` is your order number, saved with the
+    // order before sending: after a lost answer there is no invoice id, only this.
     let request =
         DirectPaymentRequest::new(amount, CardData::new(TEST_CARD, TEST_EXPIRY, TEST_CVV))
-            .merchant_paym_info(MerchantPaymInfo::new().reference(reference.as_str()))
+            .merchant_paym_info(MerchantPaymInfo::new().reference(reference))
             .initiation_kind(InitiationKind::Client)
             .redirect_url("https://shop.example/paid");
-    // Sent once: a repeat could charge twice. After `Error::Transport` look the payment
-    // up by `reference` in the statement (`Client::statement`) before trying again.
+    println!("paying order {reference}");
+    // Sent once, never repeated by the program: a repeat could charge twice. After an
+    // error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
+    // `Error::ResponseTooLarge`, a 5xx `Error::Api`), look for `reference` in the
+    // statement (`Client::statement`): a row is proof of payment, a missing row is not (it
+    // may come later). Wait for the webhook, look again, and decide by hand.
     let result = client.payment_direct(&request).await?;
     match (&result.tds_url, &result.status) {
-        (Some(url), _) => println!("send the buyer to {url} for 3-D Secure"),
+        (Some(url), _) => println!(
+            "invoice {}: send the buyer to {url} for 3-D Secure",
+            result.invoice_id
+        ),
         (None, PaymentStatus::Success) => println!("paid: invoice {}", result.invoice_id),
         (None, status) => println!("invoice {}: {status}", result.invoice_id),
     }
@@ -118,15 +131,20 @@ async fn direct(client: &Client, amount: Money) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-async fn sync(client: &Client, amount: Money) -> Result<(), Box<dyn Error>> {
+async fn sync(client: &Client, reference: &str, amount: Money) -> Result<(), Box<dyn Error>> {
     // region: sync
     // Your own 3-D Secure gives the ECI (`eciIndicator`) and, with it, the CAVV; for Visa
     // "07" means the payment was not authenticated.
     let card = SyncCardData::new(TEST_CARD, CardNumberType::Fpan, TEST_EXPIRY, "07").cvv(TEST_CVV);
-    let request = SyncPaymentRequest::new(amount, SyncPaymentSource::Card(card))
-        .reference(format!("sync-{}", std::process::id()));
-    // Answers with the invoice at once; sent once, like every call that moves money, so
-    // after `Error::Transport` look the payment up by its reference in the statement.
+    let request =
+        SyncPaymentRequest::new(amount, SyncPaymentSource::Card(card)).reference(reference);
+    println!("paying order {reference}");
+    // Answers with the invoice at once.
+    // Sent once, never repeated by the program: a repeat could charge twice. After an
+    // error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
+    // `Error::ResponseTooLarge`, a 5xx `Error::Api`), look for `reference` in the
+    // statement (`Client::statement`): a row is proof of payment, a missing row is not (it
+    // may come later). Wait for the webhook, look again, and decide by hand.
     let invoice = client.sync_payment(&request).await?;
     println!("invoice {}: {}", invoice.invoice_id, invoice.status);
     // endregion

@@ -40,7 +40,7 @@ openssl ec -in monopay-private.pem -pubout -out monopay-public.pem
 
 ```sh
 export MONO_ACQUIRING_TEST_TOKEN=...
-cargo run -p monobank --features acquiring --example acquiring_monopay -- import "$(base64 -w0 monopay-public.pem)" shop-2027
+cargo run -p monobank --features acquiring --example acquiring_monopay -- import "$(base64 < monopay-public.pem | tr -d '\n')" shop-2027
 ```
 
 <Example example="monobank/acquiring_monopay#import" />
@@ -79,7 +79,9 @@ cargo run -p monobank --features acquiring --example acquiring_monopay -- sign m
   `JSON.stringify`. Беріть суму й товари з власних даних, ніколи з браузера, і не кладіть
   туди нічого, чого покупцю не слід бачити: `payloadBase64` є кодуванням, а не
   шифрування.
-- Request id живе 10 хвилин (документація): робіть новий для кожного замовлення.
+- Request id живе 10 хвилин (документація): робіть новий для кожного замовлення,
+  зберігайте його із замовленням і, поки він живий, беріть той самий, коли сторінка знову
+  показує те саме замовлення, щоб одне замовлення не стало двома запитами на оплату.
 
 <Example example="monobank/acquiring_monopay#order" />
 

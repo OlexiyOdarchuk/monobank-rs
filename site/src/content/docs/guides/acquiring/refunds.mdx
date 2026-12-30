@@ -21,7 +21,7 @@ RRN.
 На тестовому токені справжні гроші не рухаються:
 
 ```sh
-MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --example acquiring_refund -- p2_9ZgpZVsl3 2500
+MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --example acquiring_refund -- p2_9ZgpZVsl3 order-7-refund-1 2500
 ```
 
 З токеном магазину в `MONO_ACQUIRING_TOKEN` повернення означає справжні гроші назад на
@@ -50,9 +50,13 @@ MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --examp
 
 <Example example="monobank/acquiring_refund#refund" />
 
-`cancel_invoice` надсилається один раз: повтор міг би повернути двічі. Після
-`Error::Transport` прочитайте рахунок і пошукайте свій `ext_ref`, перш ніж пробувати
-знову. Відповідь каже лише, що повернення прийнято.
+`cancel_invoice` надсилається один раз: повтор міг би повернути двічі. Тож кожне
+повернення несе ваш власний ідентифікатор (`ext_ref`, наприклад `order-7-refund-1`),
+збережений із замовленням і надрукований до надсилання. Після помилки, що лишає результат
+невідомим (`Error::Transport`, `Error::Decode`, `Error::ResponseTooLarge` або `Error::Api`
+зі статусом 5xx), повернення могли зробити: запустіть знову з тим самим ідентифікатором.
+Програма спершу читає рахунок і, якщо в `cancel_list` він уже є, зупиняється, а не
+повертає вдруге. Відповідь каже лише, що повернення прийнято.
 
 ## 3. Простежте його
 
@@ -75,6 +79,10 @@ MONO_ACQUIRING_TEST_TOKEN=... cargo run -p monobank --features acquiring --examp
 - `PosCancelRequest::new(rrn, amount)` повертає `amount` копійок оплати POS із цим RRN.
   Сума має бути додатною і не більшою за те, що лишилося після попередніх повернень.
   `language` задає мову відповіді банку (`Accept-Language`, типово `uk`).
+- Він надсилається один раз; не повторюйте його наосліп. Після помилки, що лишає
+  результат невідомим, повернення могло початися, а жоден виклик не шукає повернення за
+  RRN: дочекайтеся вебхука `pos_refund` і вирішуйте вручну, бо другий запит може стати
+  другим поверненням.
 - Відповідь означає, що повернення почалося. Його результат приходить вебхуком
   `pos_refund`, тіла якого банк не опублікував, або з `pos_cancel_status`. Цей виклик
   приймає `cancelRef` повернення, а документація банку не каже, звідки він береться:

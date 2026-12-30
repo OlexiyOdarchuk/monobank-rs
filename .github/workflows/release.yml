@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       packages:
-        description: Crates to publish, separated by spaces (empty for the whole workspace)
+        description: Crates to publish, separated by spaces (empty for all crates of this tag)
         type: string
         default: ""
 
@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   publish:
-    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    if: github.ref_type == 'tag' && (startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'monobank-laravel-v'))
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: release
@@ -33,27 +33,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
-      - name: Match the tag to the workspace version
-        run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
-          test "$version" != 0.0.0
-          test "$GITHUB_REF_NAME" = "v$version"
-      - name: Choose the crates and dry run
+      - name: Check the tag, choose the crates and dry run
         env:
           PACKAGES: ${{ inputs.packages }}
         run: |
-          read -ra names <<< "$PACKAGES"
-          args=()
-          for name in "${names[@]}"; do
-            if ! [[ $name =~ ^monobank(-[a-z]+)*$ ]]; then
-              echo "::error::packages takes crate names such as monobank-core"
-              exit 1
-            fi
-            args+=(--package "$name")
-          done
-          if [ ${#args[@]} -eq 0 ]; then
-            args=(--workspace)
-          fi
+          selected=$(python3 scripts/release.py)
+          read -ra args <<< "$selected"
           # Cargo orders the selected crates by their dependencies.
           echo "PUBLISH_ARGS=${args[*]}" >> "$GITHUB_ENV"
           cargo publish "${args[@]}" --dry-run --locked
