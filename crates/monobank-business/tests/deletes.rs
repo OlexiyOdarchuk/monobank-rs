@@ -345,7 +345,7 @@ async fn a_refused_repeat_says_the_earlier_attempt_may_have_worked() {
         ] {
             for (result, who) in through_both(delete, || gateway_server(status, rest)).await {
                 assert_eq!(
-                    status_of(&result).map(monobank_core::StatusCode::as_u16),
+                    status_of(&result).map(StatusCode::as_u16),
                     Some(status),
                     "{who}: {result:?}"
                 );

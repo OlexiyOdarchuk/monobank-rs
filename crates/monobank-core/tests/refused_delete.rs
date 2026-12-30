@@ -67,9 +67,9 @@ fn setup() -> (String, ServerFromTheSecondAttempt, ApiRequest, RetryPolicy) {
     (format!("http://127.0.0.1:{port}"), auth, request, retry)
 }
 
-fn is_404(error: Error, auth: &ServerFromTheSecondAttempt) {
+fn is_404(error: &Error, auth: &ServerFromTheSecondAttempt) {
     assert!(
-        matches!(&error, Error::Api(e) if e.status() == StatusCode::NOT_FOUND),
+        matches!(error, Error::Api(e) if e.status() == StatusCode::NOT_FOUND),
         "{error:?}"
     );
     assert_eq!(auth.attempts.load(Ordering::SeqCst), 2);
@@ -94,7 +94,7 @@ fn a_refused_connection_is_not_an_attempt() {
                 .await
         })
         .unwrap_err();
-    is_404(error, &auth);
+    is_404(&error, &auth);
 
     let (url, auth, request, retry) = setup();
     let error = blocking::Transport::builder("https://api.monobank.ua")
@@ -104,5 +104,5 @@ fn a_refused_connection_is_not_an_attempt() {
         .unwrap()
         .execute_call(Call::<()>::json(request), &auth)
         .unwrap_err();
-    is_404(error, &auth);
+    is_404(&error, &auth);
 }
