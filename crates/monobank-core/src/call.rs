@@ -180,6 +180,27 @@ impl<T> Call<T> {
         self
     }
 
+    /// The same call for a change: the error of an answer that cannot be read says the
+    /// change may have been done all the same.
+    #[doc(hidden)]
+    pub fn may_have_applied(self) -> Self
+    where
+        T: 'static,
+    {
+        let parse = self.parse;
+        Call {
+            request: self.request,
+            parse: Box::new(move |answer: &Answer<'_>, now| {
+                parse(answer, now).map_err(|error| match error {
+                    Error::Decode(e) => Error::Decode(e.after_write()),
+                    other => other,
+                })
+            }),
+            #[cfg(feature = "tokio")]
+            model: self.model,
+        }
+    }
+
     /// The same call, its result passed through `f` (an answer wrapped in an object,
     /// say).
     pub fn map<U>(self, f: impl FnOnce(T) -> U + Send + Sync + 'static) -> Call<U>
@@ -673,6 +694,22 @@ mod tests {
         assert_eq!(e.status(), StatusCode::OK);
         assert_eq!(*e.method(), Method::GET);
         assert_eq!(e.body(), r#"{"nom":"A"}"#);
+    }
+
+    #[test]
+    fn a_write_with_an_unreadable_answer_says_it_may_be_done() {
+        let h = Headers::new();
+        let message = |call: Call<Info>| {
+            let error = call
+                .finish(&answer(200, &h, br#"{"nom":"A"}"#), None)
+                .unwrap_err();
+            assert!(matches!(error, Error::Decode(_)), "{error:?}");
+            alloc::format!("{error}")
+        };
+        let write = Call::json(ApiRequest::post("/x")).may_have_applied();
+        assert!(message(write).contains("may have been done"));
+        let read = Call::json(ApiRequest::get("/x"));
+        assert!(!message(read).contains("may have been done"));
     }
 
     #[test]

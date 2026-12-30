@@ -1619,7 +1619,9 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   checks the spec's text lengths in characters (`destination` 6–420, `payCode` 3,
   `additionalInfo` 6–130 with no line break, `externalReference` 3–256,
   `ultimateDebit.name` 3–240; #193). An empty or
-  `{}` 200 answer to a call that returns an id is a decode error. Ids that the spec
+  `{}` 200 answer to a call that returns an id is a decode error, and so is a blank id,
+  payment state or registry status; for a call that changes something the error's text
+  says it may have been done (`Call::may_have_applied` in core). Ids that the spec
   types as UUIDs are checked, so a value like `search` cannot turn
   `/salary-contacts/{id}` into another endpoint. A statement row needs only `id`,
   `time` and `amount`; an unknown or missing `currencyCode` or `status` is `None`, so

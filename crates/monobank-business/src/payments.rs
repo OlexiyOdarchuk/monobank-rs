@@ -3,7 +3,7 @@
 use core::fmt;
 use core::ops::RangeInclusive;
 
-use monobank_core::{ApiRequest, IdempotencyKey, Result, endpoints};
+use monobank_core::{ApiRequest, Call, IdempotencyKey, Result, endpoints};
 use monobank_types::{Currency, Money};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize, Serializer};
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use crate::blocking;
 #[cfg(feature = "tokio")]
 use crate::client::Client;
-use crate::common::{ExternalReference, Iban, PaymentId, invalid, require_text};
+use crate::common::{ExternalReference, Iban, PaymentId, invalid, not_blank, require_text};
 use crate::prelude::*;
 use crate::redact::{Initial, Redacted};
 
@@ -293,6 +293,7 @@ impl Serialize for PaymentRequest {
 #[doc(alias = "CreatePaymentResponse")]
 pub struct PreparedPayment {
     /// The payment's id (`id`), for [`Client::payment_state`](crate::LinkClient::payment_state).
+    #[serde(deserialize_with = "not_blank")]
     pub id: PaymentId,
 }
 
@@ -320,6 +321,7 @@ pub struct PaymentStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<PaymentId>,
     /// Where it is (`state`).
+    #[serde(deserialize_with = "not_blank")]
     pub state: PaymentState,
 }
 
@@ -363,8 +365,8 @@ endpoints! {
     ///   [`description`](crate::ApiError::description) says why); 403 for a wrong
     ///   token or a token without the right to pay; 406. A 5xx: the bank may have the
     ///   payment, see above.
-    /// - [`Error::Decode`](crate::Error::Decode): the answer has no payment id (an
-    ///   empty body included). The bank may have the payment: see above.
+    /// - [`Error::Decode`](crate::Error::Decode): the answer has no payment id, or a
+    ///   blank one (an empty body included). The bank may have the payment: see above.
     /// - [`Error::Transport`](crate::Error::Transport),
     ///   [`Error::ResponseTooLarge`](crate::Error::ResponseTooLarge): see above.
     ///
@@ -438,9 +440,10 @@ endpoints! {
             require_text(reference.as_str(), "externalReference is empty or blank")?;
         }
         payment.check_texts()?;
-        ApiRequest::post(PREPARE)
+        let request = ApiRequest::post(PREPARE)
             .json(payment)?
-            .idempotency_key(key.clone())
+            .idempotency_key(key.clone());
+        Call::json(request).may_have_applied()
     }
 
     /// The state of a prepared payment, by the bank's id.

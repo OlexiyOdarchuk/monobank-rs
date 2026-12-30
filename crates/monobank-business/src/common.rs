@@ -493,6 +493,21 @@ pub(crate) mod lenient_time {
     }
 }
 
+/// An id or a state in an answer: a blank one is refused like a missing one, since
+/// nothing can be done with it.
+pub(crate) fn not_blank<'de, D, T>(deserializer: D) -> core::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: From<String>,
+{
+    let text = String::deserialize(deserializer)?;
+    if monobank_core::is_blank(&text) {
+        Err(de::Error::custom("expected a value that is not blank"))
+    } else {
+        Ok(text.into())
+    }
+}
+
 /// A code the spec types as a string but shows as a number in its examples
 /// (`counterEdrpou: 21133352`): either is read as text.
 pub(crate) fn text_or_number<'de, D: Deserializer<'de>>(
