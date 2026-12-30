@@ -48,10 +48,10 @@ Spec drift found on 2026-12-16 against the Go SDK's last check (2026-11-16):
 Planned for 1.0.0 (maintainer, 2026-12-17): a blocking client (ureq 3, feature
 `blocking`) and a device front-end for ESP32 with embassy (`monobank-embassy`), both on
 a public layer of calls that build requests and parse answers without I/O. Built so far:
-the calls layer (#162), core's blocking transport (#163), personal's calls, blocking
-clients and `no_std` build (#164) and acquiring's calls and blocking client (#165); the
-other API crates' blocking clients and the device front-end are not built yet. Design:
-`plans/embedded-and-blocking.md`.
+the calls layer (#162), core's blocking transport (#163), and the calls, blocking
+clients and `no_std` builds of personal (#164), acquiring (#165) and business (#168). The
+other API crates follow one by one ("Per-API notes" says what each has); the device
+front-end is not built yet. Design: `plans/embedded-and-blocking.md`.
 
 ### Out of scope (each has an issue for votes and pull requests)
 
@@ -101,12 +101,14 @@ Rules:
   --no-default-features --target riscv32imc-unknown-none-elf` builds on Rust 1.89 with
   `RUSTFLAGS="--cfg portable_atomic_unsafe_assume_single_core"`: `jiff` needs
   `portable-atomic`'s CAS on a chip without atomics, and only the firmware can choose
-  single-core or critical-section mode (esp-hal turns one on). The API crates turn on
-  core's `tokio` until their own `std`/`tokio` features come (#164 to #168, #174).
+  single-core or critical-section mode (esp-hal turns one on). An API crate has
+  the same `std`/`tokio`/`blocking` features, passed on to core (`monobank-business`,
+  #168), or turns on core's `tokio` until it gets them (#164 to #167, #174).
   A third feature, `blocking` (off by default, implies `std`; #163), is the blocking
   front-end on ureq 3: `blocking::Transport`, the `BlockingRateLimiter` trait. It pulls
   no tokio and no reqwest: `cargo tree -p monobank-core --no-default-features
-  --features blocking,rustls` shows neither (the `features` CI job checks it).
+  --features blocking,rustls` shows neither (the `features` CI job checks it, and the
+  same for each API crate that has the feature).
 - The facade has a feature per API (`personal`, `corporate`, `business`, `acquiring`,
   `installment`, `openbanking`), `axum` and `actix-web` for webhook handlers, `rustls` (default) or
   `native-tls`, and `reqwest-0_13` (see "Public dependencies"). Default features:
@@ -140,7 +142,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `jiff` 1.x | Time in the public API: `Timestamp` for unix times, `civil::Date` for dates, `Europe/Kyiv` where the API speaks local time. Also a dev-dependency of the facade: today's date in Kyiv in the business, installment and Open Banking examples, with the time-zone database features (`tzdb-zoneinfo`, `tzdb-bundle-platform`, whose crates are already in the tree). The same for `monobank-laravel`, as a dev-dependency of its examples: the installment one dates the order in Kyiv, which needs the time-zone database. |
 | `thiserror` 2 | Error enums. The workspace entry has no default features (so `monobank-core` builds `no_std`); the crates that need `std` turn it on. |
 | `http` 1 | `HeaderMap` and `StatusCode` in the framework-agnostic webhook APIs, and the types reqwest speaks. Not in core's pure layer (`http` 1.6 does not build `no_std`): errors, `ApiRequest` and `Call` use core's own `Method`, `StatusCode` and `Headers`, which convert to and from `http`'s with the `std` feature (#162). |
-| `futures-util` | `Stream` for paginators. |
+| `futures-util` | `Stream` for paginators (business: with `tokio`). |
 | `h2` 0.4 (core) | Only to recognise the HTTP/2 refusals (`REFUSED_STREAM`, graceful `GOAWAY`) in reqwest's error chain, for the retry rule forced after `configure_reqwest_0_13`. Already in the tree through reqwest's `http2`. Not public. |
 | `tracing` | One span per request; no tokens or bodies at any level. The webhook receivers log a rejected delivery by its variant and status only. |
 | `k256` | secp256k1: corporate request signing, personal webhook verification. |
@@ -150,7 +152,7 @@ test well are written by hand; parsers of untrusted input and cryptography are n
 | `tower` (dev) | Exercise the business webhook router with in-process HTTP requests, and the personal one where a test runs on tokio's paused clock (real sockets would let that clock jump); in `monobank-laravel`, send the app's router a body that breaks off (with `futures-util`), which Laravel's test requests cannot. |
 | `laravel-rust` with `database-sqlite` (dev) | `monobank-laravel`'s deduper tests run `CacheDeduper` on the database cache store, on SQLite: a store that several app instances share, with real locks, and no server to run. |
 | `base64` | Already in the tree through reqwest, so it costs nothing to use. Open Banking's test-certificate desk takes the CSR as base64 of its PEM; the business token endpoint writes its tokens in base64url. |
-| `url` | (core: with `tokio` or `blocking`; acquiring: with `std`, as `url` does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter, so a `no_std` build shows a URL's origin in `Debug` only when it is already in the parser's form, else its scheme or `***`; personal: with `std`, to check webhook and callback URLs and for `Debug` of them, which without `std` are checked as text and show as `***`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
+| `url` | (core: with `tokio` or `blocking`; acquiring: with `std`, as `url` does not build on riscv32imc, which has no atomic read-modify-write for its `Origin` counter, so a `no_std` build shows a URL's origin in `Debug` only when it is already in the parser's form, else its scheme or `***`; business: with `std`; personal: with `std`, to check webhook and callback URLs and for `Debug` of them, which without `std` are checked as text and show as `***`) `Url` and its `Host` (loopback check of base URLs, the proxy URL, links the API crates parse, the origin a URL shows in `Debug` in acquiring, business, corporate, installment and Open Banking; in `monobank-laravel`, the origin the `monobank:webhook` command shows, read as the bank reads the URL, not by scanning the string); reqwest is built on it, so it costs nothing. Not public. |
 | `getrandom` | (core: with `std`; a device passes its own random numbers to `IdempotencyKey::from_random_bytes` and `RetryPolicy::next_delay`) Randomness for UUIDs, jitter, webhook claim tokens (`ClaimToken::random`) and the personal relay's keys and state-file temp names (already in the tree through the crypto crates). Corporate and monopay signatures need none: they are deterministic (RFC 6979). Also a dev-dependency of the facade: the order codes of the `jar_payments` example. |
 | `sec1` | Reads the SEC1 structure of the corporate key and of the monopay key, to say why a key is refused (wrong curve, public key not matching). Already in the tree through `k256`. |
 | `laravel-rust` (`monobank-laravel` only, no default features) | The framework that crate plugs into (`ServiceProvider`, `Section`, the container). Default features off, so the package does not force Inertia and MiniJinja on apps. Needs Rust 1.99, hence the crate's own `rust-version`. |
@@ -1581,6 +1583,32 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   (either order, each bound included or not, rows of a second shuffled) checks that
   every row comes once, rows are missing only at seconds holding a page, and then
   the stream ends with `PageOverflow`.
+  The `calls` layer (#168, step 3 of `plans/embedded-and-blocking.md`): the 27 calls
+  are written once in an `endpoints!` list per module, which makes the async method
+  and a pure `calls::x` returning a `Call`; the six lists are gathered into one public
+  `calls` module, and `Client::send` runs a call through the transport. Calls whose
+  answer the spec documents as empty or `{}` read nothing of a success (`Call::bytes`
+  mapped to `()`); payslip answers wrapped in `result` are unwrapped by a `map`. The
+  statement walk is a pure machine, `calls::StatementPager` (`new(account, from, to,
+  now)`, then `next_call` and `take` for each answer); `statement_stream` is a small
+  async loop around it, and the property test checks that the machine fed directly
+  gives the stream's rows, calls and error. Unlike personal's, its `next_call` gives
+  `Some(Err(PageOverflow))` once after the last call, since the overflow is reported
+  after every other row. Seen ids are a `BTreeSet`, in the contact streams too, whose
+  offsets are a pure machine as well (`ContactWalk`). Features: `std`, `tokio` (both
+  default) and `blocking`. Without `std` the crate is `no_std` + `alloc` (checked with
+  `cargo +1.89 build -p monobank-business --no-default-features --target
+  riscv32imc-unknown-none-elf` and core's single-core `portable_atomic` cfg): the
+  models, the calls and the pager. `save_webhook` and `webhooks` need `std`: url does
+  not build on riscv32imc, and setting webhook URLs is a server's job. The webhook
+  receiver and the token endpoint need `tokio`, as core's webhook building blocks do.
+  `blocking::Client` runs the same calls on ureq; its `statement_stream` and the two
+  contact streams are iterators over the same machines. It does not report undocumented
+  behaviour (only the async transport does). `tests/blocking.rs` runs every
+  endpoint and stream through both clients against one mock and compares the requests
+  and results. Docs shared by every build link the client's methods through a private
+  `LinkClient` alias (the async client, else the blocking one, else `calls`), so no
+  link breaks with a feature off.
   Contact streams follow `hasMore`, or without it go on while pages are full, and
   yield each contact id once.
   `Debug` masks IBANs (country + last 4), tax numbers, documents, names (first
