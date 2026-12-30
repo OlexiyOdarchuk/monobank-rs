@@ -34,6 +34,12 @@ Application::configure()
 | корпоративний (провайдери) | `MONOBANK_CORPORATE_KEY_FILE` | `monobank::corporate::Client` |
 | Open Banking | `MONOBANK_OPENBANKING_CERT_FILE`, `MONOBANK_OPENBANKING_KEY_FILE`, необов'язкові `MONOBANK_OPENBANKING_ENVIRONMENT`, `MONOBANK_OPENBANKING_ROOT_CERT_FILE` | `monobank::openbanking::Client` |
 
+`MONOBANK_USER_AGENT=shop/2.0` (необов'язкова) називає ваш застосунок у `User-Agent`
+кожного клієнта: `shop/2.0 monobank-rs/<version>`. Дозволені лише друковані символи ASCII та
+пробіли. Банк отримує цей рядок із кожним запитом, тож без секретів і персональних даних.
+Якщо змінної немає або вона порожня, у заголовку лише назва SDK; `APP_NAME` для цього не
+береться.
+
 Жодна змінна не підміняє іншу. Тестовий токен еквайрингу з <https://api.monobank.ua/> це
 ваш особистий токен, і в нього своя змінна, `MONOBANK_ACQUIRING_TEST_TOKEN`: клієнт із неї
 збудовано з `Mode::Test`, тож він ще до надсилання відмовляє у викликах, які з тестовим
@@ -101,7 +107,8 @@ pub async fn balance(mono: Inject<monobank::personal::Client>) -> laravel::Resul
   `with_errors`.
 - Змінна, задана без feature свого API, не зупиняє запуск: у журнал іде попередження з
   назвою змінної й feature.
-- Застосунок не запускається, якщо змінна задана, але порожня (самі пробіли), задано
+- Застосунок не запускається, якщо в `MONOBANK_USER_AGENT` є щось, крім друкованих символів
+  ASCII та пробілів, змінна задана, але порожня (самі пробіли), задано
   лише одну з пари Покупки частинами або лише сертифікат чи лише ключ Open Banking,
   задано обидва токени еквайрингу, середовище Open Banking не `production` і не `stage`
   або `MONOBANK_ACQUIRING_TOKEN` дорівнює `MONOBANK_PERSONAL_TOKEN`. Повідомлення

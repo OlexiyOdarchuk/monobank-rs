@@ -96,8 +96,10 @@
 //!
 //! To replace the secret, put the old pair into `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN`
 //! and `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`, the new one into the two
-//! variables above, call `save_webhook` with the new pair, and remove the old pair 12
-//! minutes later or more: until then tokens issued for it can still arrive.
+//! variables above in every instance, then call `save_webhook` with the new pair when no
+//! delivery is waiting to be repeated, and remove the old pair 30 minutes later or more: a
+//! delivery that failed before the switch can come back about 20 minutes later. See
+//! "Replacing the secret" of `monobank::business::webhook::TokenEndpoint`.
 //!
 //! An app's own `TokenEndpoint` in `with_services` (an `on_rejected` hook, more pairs)
 //! replaces the provider's for the route and for the receiver's tokens. An app's own

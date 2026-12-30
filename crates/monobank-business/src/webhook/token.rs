@@ -142,9 +142,15 @@ struct Pair {
 /// # Replacing the secret
 ///
 /// Add the new pair beside the old one ([`add_credentials`](TokenEndpointBuilder::add_credentials))
-/// in every instance, call `save_webhook` with the new pair, and remove the old pair
-/// 12 minutes later or more: until then tokens issued for it can still arrive. All
-/// pairs are of one company; for several companies build an endpoint for each.
+/// in every instance, then call `save_webhook` with the new pair when no delivery is
+/// waiting to be repeated, and remove the old pair 30 minutes later or more: a delivery
+/// that failed before the switch can come back about 20 minutes later (up to 5 tries, 4
+/// to 5 minutes apart, by the bank's support and spec), and a 401 would end it. Then
+/// compare the statement with the payments received: support also says that changing the
+/// receiver's token stops sending. Which token that means is not clear and not checked,
+/// so deliveries that were waiting may never come.
+///
+/// All pairs are of one company; for several companies build an endpoint for each.
 ///
 /// # Answers
 ///

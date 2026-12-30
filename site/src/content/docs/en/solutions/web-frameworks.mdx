@@ -66,9 +66,11 @@ only some of them it does not start. This part is the same in both examples:
 
 The token endpoint takes only `POST` and issues a token only for the right login and token
 secret; any other pair gets `401` (see [the business webhook
-guide](/rust/en/guides/business/webhook/)). When you replace the token secret, keep the old
-pair beside the new one with `add_credentials` until `save_webhook` has run with the new one,
-and for at least 12 minutes more: tokens issued for the old pair can still arrive.
+guide](/rust/en/guides/business/webhook/)). When you replace the token secret, add the new
+pair beside the old one with `add_credentials` in every instance, only then run
+`save_webhook` with the new pair, and keep the old one for at least 30 minutes more. The
+guide says [when to switch and what to check
+afterwards](/rust/en/guides/business/webhook/#replace-the-token-secret).
 
 The routes:
 
@@ -91,8 +93,8 @@ actix-web gives it on its own. Behind a reverse proxy, list the proxy in
 
 ## Timeouts
 
-The bank waits about 5 seconds for the answer to a webhook and then delivers again later,
-so keep your handler short and put long work on a queue. The ready handlers finish it even
+The bank waits 5 seconds for the answer to a personal webhook and 15 seconds to a business
+one, then delivers again later, so keep your handler short and put long work on a queue. The ready handlers finish it even
 when the bank hangs up.
 
 A device that pulls its events from the relay keeps a request open for up to 25 seconds.

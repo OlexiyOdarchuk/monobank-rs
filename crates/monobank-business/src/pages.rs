@@ -24,15 +24,22 @@
 //! read on both sides and the stream ends with [`PageOverflow`] for the first such
 //! second.
 
-use std::collections::HashSet;
-use std::future::Future;
+use alloc::collections::BTreeSet;
+#[cfg(feature = "tokio")]
+use core::future::Future;
 
+#[cfg(feature = "tokio")]
 use futures_util::Stream;
 use jiff::Timestamp;
 use monobank_core::{DecodeError, Error, PageOverflow, Result, statement_walk_end};
 use monobank_core::{Method, StatusCode};
 
-use crate::common::{Page, PaymentId, invalid, second};
+use crate::calls::{self, Call};
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+use crate::common::Page;
+use crate::common::{Iban, PaymentId, invalid, require_text, second};
+use crate::prelude::*;
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 use crate::salary::{SalaryContact, SalaryContactId, SalaryContactPage};
 use crate::statement::StatementItem;
 
@@ -48,6 +55,7 @@ pub(crate) const MAX_CALL_SECONDS: i64 = 31 * 24 * 60 * 60;
 /// The rows of `[from, to]` (Unix seconds, inclusive; `to = None` is the time of the
 /// first poll), fetched with `fetch(wire_from, wire_to)`, which asks for `page_rows`
 /// rows. The wire bounds always differ and are at most [`MAX_CALL_SECONDS`] apart.
+#[cfg(feature = "tokio")]
 pub(crate) fn statement_rows<F, Fut>(
     from: i64,
     to: Option<i64>,
@@ -63,6 +71,7 @@ where
 
 /// [`statement_rows`] with calls at most `max_call` seconds apart (2 or more), so
 /// tests can use short parts.
+#[cfg(feature = "tokio")]
 fn statement_rows_in_parts<F, Fut>(
     from: i64,
     to: Option<i64>,
@@ -80,6 +89,7 @@ where
 
 /// [`statement_rows_in_parts`] with the clock (Unix seconds) as an input, read once at
 /// the first poll, so tests can fix "now".
+#[cfg(feature = "tokio")]
 fn statement_rows_with_clock<F, Fut>(
     from: i64,
     to: Option<i64>,
@@ -92,48 +102,217 @@ where
     F: FnMut(i64, i64) -> Fut,
     Fut: Future<Output = Result<Vec<StatementItem>>>,
 {
-    let pager = StatementPager {
+    let state = StatementStream {
         fetch,
         clock,
-        page_rows,
-        max_call,
         from,
         to,
+        page_rows,
+        max_call,
         started: false,
-        windows: Vec::new(),
-        seen: HashSet::new(),
-        seen_at: None,
+        walk: None,
         rows: Vec::new().into_iter(),
-        overflow: None,
-        includes_from: false,
-        includes_to: false,
-        order: Order::Unknown,
     };
-    futures_util::stream::unfold(pager, |mut pager| async move {
-        let row = pager.next_row().await?;
-        Some((row, pager))
+    futures_util::stream::unfold(state, |mut state| async move {
+        let row = state.next_row().await?;
+        Some((row, state))
     })
 }
 
-struct StatementPager<F> {
+/// The stream's loop around a [`Walk`]: it fetches the walk's calls and hands out
+/// their rows one at a time.
+#[cfg(feature = "tokio")]
+struct StatementStream<F> {
     fetch: F,
-    /// "Now" in Unix seconds, read once by [`StatementPager::start`].
+    /// "Now" in Unix seconds, read once at the first poll.
     clock: fn() -> i64,
+    from: i64,
+    to: Option<i64>,
+    page_rows: usize,
+    max_call: i64,
+    started: bool,
+    /// `None` before the first poll and after an error.
+    walk: Option<Walk>,
+    rows: vec::IntoIter<StatementItem>,
+}
+
+#[cfg(feature = "tokio")]
+impl<F, Fut> StatementStream<F>
+where
+    F: FnMut(i64, i64) -> Fut,
+    Fut: Future<Output = Result<Vec<StatementItem>>>,
+{
+    async fn next_row(&mut self) -> Option<Result<StatementItem>> {
+        loop {
+            if let Some(row) = self.rows.next() {
+                return Some(Ok(row));
+            }
+            if !self.started {
+                self.started = true;
+                let now = (self.clock)();
+                match Walk::new(self.from, self.to, now, self.page_rows, self.max_call) {
+                    Ok(walk) => self.walk = Some(walk),
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+            let walk = self.walk.as_mut()?;
+            let (from, to) = match walk.next_call()? {
+                Ok(bounds) => bounds,
+                Err(overflow) => return Some(Err(overflow)),
+            };
+            match (self.fetch)(from, to)
+                .await
+                .and_then(|answer| walk.take(answer))
+            {
+                Ok(rows) => self.rows = rows.into_iter(),
+                Err(e) => {
+                    self.walk = None;
+                    return Some(Err(e));
+                }
+            }
+        }
+    }
+}
+
+/// A statement walk without I/O: which call comes next, and which operations of its
+/// answer are new. Both ends of the period are included, in whole seconds; the walk
+/// ends at `to`, or `now` for `to = None`, but at most an hour after `now`.
+///
+/// [`Client::statement_stream`] runs this machine and
+/// documents the walk (parts of 31 days, the bank's order read from its answers, a full
+/// answer of 500 asked again from the second where it was cut). A front-end of your
+/// own (a blocking client, a device) runs it the same way:
+///
+/// 1. [`next_call`](Self::next_call) gives the [`Call`] to send; `None` at the end of
+///    the walk; once, at the very end, [`Error::PageOverflow`] when 500 operations or
+///    more share one second.
+/// 2. Its answer, read with [`Call::finish`], goes to [`take`](Self::take), which
+///    returns the new operations in the bank's order.
+/// 3. Go back to 1. There is no wait of its own: pace the calls as the bank's limits
+///    for the company require.
+///
+/// The pager does not see errors of the calls: [`next_call`](Self::next_call) gives the
+/// same call until an answer to it is taken. When a call fails, send it again, or
+/// stop: the operations given out so far are correct.
+///
+/// ```
+/// use monobank_business::calls::StatementPager;
+/// use monobank_business::{Iban, Timestamp};
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let now = Timestamp::from_second(1_767_225_600)?;
+/// let from = Timestamp::from_second(1_764_633_600)?;
+/// let iban = Iban::new("UA293220010000026000000000001");
+/// let mut pager = StatementPager::new(&iban, from, None, now)?;
+/// while let Some(call) = pager.next_call() {
+///     let call = call?;
+///     // Send `call.request()` with the token, read the answer with `call.finish(..)`.
+///     # let _ = call;
+///     let answer = Vec::new();
+///     for row in pager.take(answer)? {
+///         println!("{} {:?}", row.time, row.amount());
+///     }
+/// }
+/// # Ok(())
+/// # }
+/// ```
+#[cfg_attr(
+    any(feature = "tokio", feature = "blocking"),
+    doc = "[`Client::statement_stream`]: crate::LinkClient::statement_stream"
+)]
+#[cfg_attr(
+    not(any(feature = "tokio", feature = "blocking")),
+    doc = concat!(
+        "[`Client::statement_stream`]: https://docs.rs/monobank-business/",
+        env!("CARGO_PKG_VERSION"),
+        "/monobank_business/struct.Client.html#method.statement_stream"
+    )
+)]
+#[derive(Debug)]
+pub struct StatementPager {
+    account: Iban,
+    walk: Walk,
+}
+
+impl StatementPager {
+    /// A walk over the operations of `account` from `from` to `to`, both included
+    /// (`to = None`: until `now`). `now` stands for the current time; the walk ends at
+    /// most an hour after it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`]: `account` is empty; `from` is before 1970; `to` is
+    /// before `from`; with `to = None`, `from` is after `now`; or `from` is more than
+    /// an hour after `now` (the end of the walk is cut to that hour, so nothing would
+    /// be left to read).
+    pub fn new(
+        account: &Iban,
+        from: Timestamp,
+        to: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Result<Self> {
+        require_text(account.as_str(), "the account's IBAN is empty")?;
+        let walk = Walk::new(
+            from.as_second(),
+            to.map(Timestamp::as_second),
+            now.as_second(),
+            usize::from(STATEMENT_PAGE_ROWS),
+            MAX_CALL_SECONDS,
+        )?;
+        Ok(Self {
+            account: account.clone(),
+            walk,
+        })
+    }
+
+    /// The next call to send: `GET /ext/v1/statement/{account}/{from}/{to}?limit=500`,
+    /// at most 31 days, bounds included. The same call until its answer is taken.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PageOverflow`], once, after the last call: 500 operations or more share
+    /// one second, so some of them may be missing. [`at`](crate::PageOverflow::at) is
+    /// the first such second the walk met; every operation of every other second was
+    /// given out.
+    pub fn next_call(&mut self) -> Option<Result<Call<Vec<StatementItem>>>> {
+        Some(
+            self.walk
+                .next_call()?
+                .map(|(from, to)| calls::statement_window(&self.account, from, to)),
+        )
+    }
+
+    /// The answer to the last call: its operations not given out before, in the bank's
+    /// order. An answer with no call waiting for it is ignored.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Decode`]: the answer is not sorted by time or has an operation outside
+    /// the period asked, so the walk cannot know what it missed. The walk is then over.
+    pub fn take(&mut self, answer: Vec<StatementItem>) -> Result<Vec<StatementItem>> {
+        self.walk.take(answer)
+    }
+}
+
+/// The statement walk without I/O, in Unix seconds: [`next_call`](Self::next_call)
+/// gives the bounds of the next call, [`take`](Self::take) reads its answer. The
+/// stream and the public pager run it.
+#[derive(Debug)]
+pub(crate) struct Walk {
     page_rows: usize,
     /// The longest span of one call.
     max_call: i64,
-    from: i64,
-    /// `None` until the first poll resolves "now".
-    to: Option<i64>,
-    started: bool,
     /// The windows still to read; the last one is read next.
     windows: Vec<Window>,
-    /// Ids yielded at the second `seen_at` where a full answer was cut: a window still
-    /// to read holds that second, so they may come again. Kept until no window does,
-    /// even when a later answer (from a bank whose rows changed) is cut elsewhere.
-    seen: HashSet<PaymentId>,
+    /// The call handed out by `next_call` and not answered yet: its window and the
+    /// bounds sent.
+    asked: Option<(Window, i64, i64)>,
+    /// Ids given out at the second `seen_at` where a full answer was cut: a window
+    /// still to read holds that second, so they may come again. Kept until no window
+    /// does, even when a later answer (from a bank whose rows changed) is cut
+    /// elsewhere.
+    seen: BTreeSet<PaymentId>,
     seen_at: Option<i64>,
-    rows: std::vec::IntoIter<StatementItem>,
     /// The first crowded second, reported after every other row.
     overflow: Option<PageOverflow>,
     /// Whether an answer had a row at the `{from}` or `{to}` it was asked for.
@@ -172,65 +351,100 @@ enum Order {
     Unknown,
 }
 
-impl<F, Fut> StatementPager<F>
-where
-    F: FnMut(i64, i64) -> Fut,
-    Fut: Future<Output = Result<Vec<StatementItem>>>,
-{
-    async fn next_row(&mut self) -> Option<Result<StatementItem>> {
-        loop {
-            if let Some(row) = self.rows.next() {
-                return Some(Ok(row));
-            }
-            if !self.started {
-                self.started = true;
-                if let Err(e) = self.start() {
-                    return Some(Err(e));
-                }
-            }
-            let Some(&window) = self.windows.last() else {
-                return self.overflow.take().map(|o| Err(Error::from(o)));
-            };
-            if let Err(e) = self.step(window).await {
-                self.windows.clear();
-                self.overflow = None;
-                return Some(Err(e));
-            }
-        }
-    }
-
-    fn start(&mut self) -> Result<()> {
-        if self.from < 0 {
+impl Walk {
+    /// A walk over `[from, to]` (`to = None` is `now`), cut at an hour after `now`,
+    /// asking for `page_rows` rows per call, calls at most `max_call` seconds apart
+    /// (2 or more).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidRequest`]: `from` is before 1970, after `to`, more than an hour
+    /// after `now` (after `now` with `to = None`), or the walk would end at the last
+    /// time there is.
+    pub(crate) fn new(
+        from: i64,
+        to: Option<i64>,
+        now: i64,
+        page_rows: usize,
+        max_call: i64,
+    ) -> Result<Self> {
+        if from < 0 {
             return Err(invalid("the statement must not start before 1970"));
         }
         // `to`, or now, at most an hour after now (#276): no row is later, and the
         // oldest-first walk would spend a call on every 31 days up to a far `to`.
-        let to = statement_walk_end(self.from, self.to, (self.clock)())?;
-        self.to = Some(to);
+        let to = statement_walk_end(from, to, now)?;
         // The second after `to` goes out too, and must be a time.
         if to >= Timestamp::MAX.as_second() {
             return Err(invalid(
                 "the statement range ends after the last time there is",
             ));
         }
-        self.windows.push(Window::new(self.from, to));
-        Ok(())
+        Ok(Self {
+            page_rows,
+            max_call,
+            windows: vec![Window::new(from, to)],
+            asked: None,
+            seen: BTreeSet::new(),
+            seen_at: None,
+            overflow: None,
+            includes_from: false,
+            includes_to: false,
+            order: Order::Unknown,
+        })
     }
 
-    /// Reads the last window once, or cuts it to a length one call takes.
-    async fn step(&mut self, window: Window) -> Result<()> {
+    /// The `{from}` and `{to}` of the next call; the same until its answer is taken.
+    /// `Some(Err(..))` once at the end when a second held a page of rows or more;
+    /// `None` when the walk is over.
+    pub(crate) fn next_call(&mut self) -> Option<Result<(i64, i64)>> {
         // Two seconds for the bounds' neighbours. Parts are read oldest first, so the
         // stream is in one order when the bank's is oldest first (the spec's).
         let longest = self.max_call - 2;
-        if window.to - window.from > longest {
-            self.windows.pop();
-            let last = window.from + longest;
-            self.windows.push(Window::new(last + 1, window.to));
-            self.windows.push(Window::new(window.from, last));
-            return Ok(());
+        loop {
+            let Some(&window) = self.windows.last() else {
+                self.asked = None;
+                return self.overflow.take().map(|o| Err(Error::from(o)));
+            };
+            if window.to - window.from > longest {
+                self.windows.pop();
+                let last = window.from + longest;
+                self.windows.push(Window::new(last + 1, window.to));
+                self.windows.push(Window::new(window.from, last));
+                continue;
+            }
+            let (lo, hi) = self.wire(window);
+            self.asked = Some((window, lo, hi));
+            return Some(Ok((lo, hi)));
         }
-        let (lo, hi) = self.wire(window);
-        let answer = (self.fetch)(lo, hi).await?;
+    }
+
+    /// The answer to the call [`next_call`](Self::next_call) gave: its rows not given
+    /// before, in the bank's order. Without a call waiting for it, the answer is
+    /// ignored.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Decode`]: the answer is not sorted by time or has a row outside the
+    /// bounds asked. The walk is then over.
+    pub(crate) fn take(&mut self, answer: Vec<StatementItem>) -> Result<Vec<StatementItem>> {
+        let Some((window, lo, hi)) = self.asked.take() else {
+            return Ok(Vec::new());
+        };
+        let rows = self.read(window, answer, (lo, hi));
+        if rows.is_err() {
+            self.windows.clear();
+            self.overflow = None;
+        }
+        rows
+    }
+
+    fn read(
+        &mut self,
+        window: Window,
+        answer: Vec<StatementItem>,
+        (lo, hi): (i64, i64),
+    ) -> Result<Vec<StatementItem>> {
         let order = check_answer(&answer, lo, hi)?;
         self.learn(&answer, window, lo, hi, order);
         let full = answer.len() >= self.page_rows;
@@ -240,9 +454,9 @@ where
             // of a neighbouring second, which showed the bank includes that bound and
             // so the exact bound goes out; or, for one second, it showed the bank's
             // order, which picks the other neighbour (`wire`). Ask again; nothing is
-            // yielded. Knowledge only grows, so this happens at most three times per
-            // stream.
-            return Ok(());
+            // given. Knowledge only grows, so this happens at most three times per
+            // walk.
+            return Ok(Vec::new());
         }
         if window.from == window.to {
             self.one_second(window, answer, full, order, (lo, hi))
@@ -296,27 +510,27 @@ where
     }
 
     /// A window of two seconds or more. A full answer here has no row outside it
-    /// (see `step`).
+    /// (see `read`).
     fn span(
         &mut self,
         window: Window,
         answer: Vec<StatementItem>,
         full: bool,
         order: Order,
-    ) -> Result<()> {
+    ) -> Result<Vec<StatementItem>> {
         let rows = inside(answer, window);
         if !full {
             // The bank had no more rows in the window than it sent.
-            self.emit(rows, None);
+            let rows = self.emit(rows, None);
             self.done();
-            return Ok(());
+            return Ok(rows);
         }
         // The last row is the newest of an oldest-first answer and the oldest of a
         // newest-first one: the second where the answer was cut. The window keeps it.
         let cut = rows.last().map_or(window.from, |row| row.time.as_second());
-        match order {
+        let rows = match order {
             Order::OldestFirst | Order::NewestFirst => {
-                self.emit(rows, Some(cut));
+                let rows = self.emit(rows, Some(cut));
                 if let Some(top) = self.windows.last_mut() {
                     if order == Order::OldestFirst {
                         top.from = cut;
@@ -324,11 +538,12 @@ where
                         top.to = cut;
                     }
                 }
+                rows
             }
             Order::Unknown => {
                 // A full answer within one second: it holds a page of rows or more.
                 // The rest of the window is read on both sides of it.
-                self.emit(rows, None);
+                let rows = self.emit(rows, None);
                 self.windows.pop();
                 self.crowded(cut)?;
                 let older = (window.from < cut).then(|| Window::new(window.from, cut - 1));
@@ -341,13 +556,14 @@ where
                 self.windows.extend(then);
                 self.windows.extend(first);
                 self.forget_read_ids();
+                rows
             }
-        }
-        Ok(())
+        };
+        Ok(rows)
     }
 
     /// A window of one second `s`, sent with a neighbour (`wire`). This relies on
-    /// `step` having asked again when the answer first showed the bank's order and
+    /// `read` having asked again when the answer first showed the bank's order and
     /// that order picks the other neighbour: so a full answer reaching here was sent
     /// with the neighbour `wire` picks for everything known now.
     fn one_second(
@@ -357,7 +573,7 @@ where
         full: bool,
         order: Order,
         (lo, hi): (i64, i64),
-    ) -> Result<()> {
+    ) -> Result<Vec<StatementItem>> {
         let s = window.from;
         let last = answer.last().map(|row| row.time.as_second());
         let complete = match last {
@@ -371,23 +587,23 @@ where
             Some(_) if self.puts_first(lo, hi, s) => true,
             Some(_) if self.order == Order::Unknown && !window.other_side && s > 0 => {
                 // One of the two neighbours comes after `s` in the bank's order: try
-                // the other one. Nothing is yielded.
+                // the other one. Nothing is given.
                 if let Some(top) = self.windows.last_mut() {
                     top.other_side = true;
                 }
-                return Ok(());
+                return Ok(Vec::new());
             }
             // Both neighbours hid it: neither comes after it, so it has no rows.
             Some(_) if window.other_side => true,
             // Second 0 can only go out with second 1, which hides it.
             Some(_) => false,
         };
-        self.emit(inside(answer, window), None);
+        let rows = self.emit(inside(answer, window), None);
         self.done();
         if !complete {
             self.crowded(s)?;
         }
-        Ok(())
+        Ok(rows)
     }
 
     /// Whether the bank's known order puts second `s` before the neighbour in `lo..=hi`.
@@ -399,10 +615,10 @@ where
         }
     }
 
-    /// Queues `rows` but those already yielded. `cut` is the second the next answer
+    /// `rows` but those already given. `cut` is the second the next answer
     /// asks again: its ids are remembered in place of the old ones, whose second the
     /// narrowed window no longer holds.
-    fn emit(&mut self, rows: Vec<StatementItem>, cut: Option<i64>) {
+    fn emit(&mut self, rows: Vec<StatementItem>, cut: Option<i64>) -> Vec<StatementItem> {
         let rows: Vec<StatementItem> = rows
             .into_iter()
             .filter(|row| !self.seen.contains(&row.id))
@@ -415,7 +631,7 @@ where
                 .collect();
             self.seen_at = Some(cut);
         }
-        self.rows = rows.into_iter();
+        rows
     }
 
     fn done(&mut self) {
@@ -491,9 +707,9 @@ fn unexpected(message: &'static str) -> Error {
     ))
 }
 
-/// Every contact, `limit` per call, fetched with `fetch(page)` until the bank says
-/// there are no more (or, without `hasMore`, sends a page that is not full). A contact
-/// that comes twice (the list moved under the offsets) is yielded once.
+/// Every contact, `limit` per call, fetched with `fetch(page)` until [`ContactWalk`]
+/// is over. An error ends the stream.
+#[cfg(feature = "tokio")]
 pub(crate) fn contact_rows<F, Fut>(
     limit: u16,
     fetch: F,
@@ -502,55 +718,85 @@ where
     F: FnMut(Page) -> Fut,
     Fut: Future<Output = Result<SalaryContactPage>>,
 {
-    let pager = ContactPager {
-        fetch,
-        limit,
-        offset: Some(0),
-        rows: Vec::new().into_iter(),
-        yielded: HashSet::new(),
-    };
-    futures_util::stream::unfold(pager, |mut pager| async move {
+    let state = (ContactWalk::new(limit), fetch, Vec::new().into_iter());
+    futures_util::stream::unfold(state, |(mut walk, mut fetch, mut rows)| async move {
         loop {
-            if let Some(row) = pager.rows.next() {
-                if pager.yielded.insert(row.id.clone()) {
-                    return Some((Ok(row), pager));
-                }
-                continue;
+            if let Some(row) = rows.next() {
+                return Some((Ok(row), (walk, fetch, rows)));
             }
-            let offset = pager.offset.take()?;
-            match (pager.fetch)(Page::new(pager.limit, offset)).await {
-                Ok(page) => {
-                    let count = u32::try_from(page.contacts.len()).unwrap_or(u32::MAX);
-                    let more = page
-                        .has_more
-                        .unwrap_or_else(|| count >= u32::from(pager.limit));
-                    // An empty page that claims more would loop for ever.
-                    if more && count > 0 {
-                        pager.offset = offset.checked_add(count);
-                    }
-                    pager.rows = page.contacts.into_iter();
+            let page = walk.next_page()?;
+            match fetch(page).await {
+                Ok(answer) => rows = walk.take(answer).into_iter(),
+                Err(e) => {
+                    walk.stop();
+                    return Some((Err(e), (walk, fetch, rows)));
                 }
-                Err(e) => return Some((Err(e), pager)),
             }
         }
     })
 }
 
-struct ContactPager<F> {
-    fetch: F,
+/// The salary contact list without I/O: the page to ask for next, and the contacts of
+/// its answer not given before. It goes on while the bank says there are more (or,
+/// without `hasMore`, while pages are full). A contact that comes twice (the list moved
+/// under the offsets) is given once.
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+#[derive(Debug)]
+pub(crate) struct ContactWalk {
     limit: u16,
-    /// The offset of the next call; `None` once the list is read or failed.
+    /// The offset of the next call; `None` once the list is read or stopped.
     offset: Option<u32>,
-    rows: std::vec::IntoIter<SalaryContact>,
-    yielded: HashSet<SalaryContactId>,
+    given: BTreeSet<SalaryContactId>,
+}
+
+#[cfg(any(feature = "tokio", feature = "blocking"))]
+impl ContactWalk {
+    pub(crate) fn new(limit: u16) -> Self {
+        Self {
+            limit,
+            offset: Some(0),
+            given: BTreeSet::new(),
+        }
+    }
+
+    /// The page to ask for, the same until its answer is taken; `None` at the end.
+    pub(crate) fn next_page(&self) -> Option<Page> {
+        self.offset.map(|offset| Page::new(self.limit, offset))
+    }
+
+    /// The answer to [`next_page`](Self::next_page): its contacts not given before.
+    /// Ignored when no page is waiting for it.
+    pub(crate) fn take(&mut self, answer: SalaryContactPage) -> Vec<SalaryContact> {
+        let Some(offset) = self.offset.take() else {
+            return Vec::new();
+        };
+        let count = u32::try_from(answer.contacts.len()).unwrap_or(u32::MAX);
+        let more = answer
+            .has_more
+            .unwrap_or_else(|| count >= u32::from(self.limit));
+        // An empty page that claims more would loop for ever.
+        if more && count > 0 {
+            self.offset = offset.checked_add(count);
+        }
+        answer
+            .contacts
+            .into_iter()
+            .filter(|contact| self.given.insert(contact.id.clone()))
+            .collect()
+    }
+
+    /// Ends the walk (the caller met an error).
+    pub(crate) fn stop(&mut self) {
+        self.offset = None;
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    // A test binary links std even when the crate is `no_std`.
+    extern crate std;
 
-    use futures_util::StreamExt;
-    use proptest::prelude::*;
+    use std::sync::{Arc, Mutex};
 
     use super::*;
 
@@ -615,39 +861,13 @@ mod tests {
             }
             if !self.oldest_first {
                 // Newest first by time; a second's rows keep their (shuffled) order.
-                rows.sort_by_key(|r| std::cmp::Reverse(r.0));
+                rows.sort_by_key(|r| core::cmp::Reverse(r.0));
             }
             rows.into_iter()
                 .take(self.limit)
                 .map(|(t, id)| row(id, t))
                 .collect()
         }
-    }
-
-    async fn collect(bank: &Bank, from: i64, to: i64) -> (Vec<StatementItem>, Option<Error>) {
-        collect_in_parts(bank, from, to, MAX_CALL_SECONDS).await
-    }
-
-    async fn collect_in_parts(
-        bank: &Bank,
-        from: i64,
-        to: i64,
-        max_call: i64,
-    ) -> (Vec<StatementItem>, Option<Error>) {
-        let stream = statement_rows_in_parts(from, Some(to), bank.limit, max_call, |f, t| {
-            let answer = bank.answer(f, t);
-            async move { Ok(answer) }
-        });
-        let items: Vec<Result<StatementItem>> = stream.collect().await;
-        let mut rows = Vec::new();
-        let mut error = None;
-        for item in items {
-            match item {
-                Ok(row) => rows.push(row),
-                Err(e) => error = Some(e),
-            }
-        }
-        (rows, error)
     }
 
     fn bank(rows: Vec<(i64, usize)>, oldest_first: bool, limit: usize) -> Bank {
@@ -668,17 +888,20 @@ mod tests {
         ids
     }
 
+    #[cfg(feature = "tokio")]
     fn no_equal_bounds(bank: &Bank) {
         for (from, to) in bank.calls.lock().unwrap().iter() {
             assert!(from < to, "sent from {from} to {to}");
         }
     }
 
+    #[cfg(feature = "tokio")]
     fn calls(bank: &Bank) -> Vec<(i64, i64)> {
         bank.calls.lock().unwrap().clone()
     }
 
     /// Each bound included or not, in all four ways.
+    #[cfg(feature = "tokio")]
     fn banks(rows: &[(i64, usize)], oldest_first: bool, limit: usize) -> Vec<Bank> {
         let mut banks = Vec::new();
         for includes_from in [true, false] {
@@ -691,544 +914,836 @@ mod tests {
         }
         banks
     }
-
-    /// go-monobank-sdk's B1 case: 25 rows, oldest-first bank, page of 1 gave 1/25. A
-    /// page of one row shows no order, so each second counts as crowded, but every
-    /// row comes.
-    #[tokio::test]
-    async fn page_of_one_in_either_order() {
-        let rows: Vec<(i64, usize)> = (0..25)
-            .map(|i| (1000 + i64::try_from(i).unwrap(), i))
-            .collect();
-        for oldest_first in [true, false] {
-            for b in banks(&rows, oldest_first, 1) {
-                let (got, error) = collect(&b, 1000, 2000).await;
-                assert!(matches!(error, Some(Error::PageOverflow(_))), "{error:?}");
-                assert_eq!(ids(&got).len(), 25);
-                assert_eq!(got.len(), 25);
-                no_equal_bounds(&b);
-            }
-        }
-        // Two rows a page show the order: no error.
-        for oldest_first in [true, false] {
-            for b in banks(&rows, oldest_first, 2) {
-                let (got, error) = collect(&b, 1000, 2000).await;
-                assert!(error.is_none(), "{oldest_first}: {error:?}");
-                assert_eq!(ids(&got).len(), 25);
-                no_equal_bounds(&b);
-            }
-        }
-    }
-
-    /// B1/B2: 12 rows in the window's first second, page of 10. Go yielded 10/25
-    /// (oldest first) or 23/25 without an error (newest first).
-    #[tokio::test]
-    async fn burst_in_one_second_is_reported_last() {
-        let mut rows: Vec<(i64, usize)> = (0..12).map(|i| (1000, i)).collect();
-        rows.extend((12..25).map(|i| (1000 + i64::try_from(i).unwrap(), i)));
-        for oldest_first in [true, false] {
-            let b = bank(rows.clone(), oldest_first, 10);
-            let stream = statement_rows(1000, Some(2000), 10, |f, t| {
-                let answer = b.answer(f, t);
-                async move { Ok(answer) }
-            });
-            let items: Vec<Result<StatementItem>> = stream.collect().await;
-            let (last, before) = items.split_last().unwrap();
-            let Err(Error::PageOverflow(overflow)) = last else {
-                panic!("expected PageOverflow last, got {last:?}");
-            };
-            assert_eq!(overflow.at(), second(1000).unwrap());
-            assert_eq!(overflow.page_rows(), 10);
-            let got: Vec<StatementItem> =
-                before.iter().map(|r| r.as_ref().unwrap().clone()).collect();
-            // Every row outside the crowded second, and a page of it.
-            assert_eq!(got.iter().filter(|r| r.time.as_second() > 1000).count(), 13);
-            assert_eq!(ids(&got).len(), got.len());
-            assert!(got.len() >= 23, "{oldest_first}: {}", got.len());
-            no_equal_bounds(&b);
-        }
-        // A page larger than the burst reads everything.
-        for oldest_first in [true, false] {
-            let (got, error) = collect(&bank(rows.clone(), oldest_first, 13), 1000, 2000).await;
-            assert!(error.is_none(), "{error:?}");
-            assert_eq!(ids(&got).len(), 25);
-        }
-    }
-
-    /// The re-review's case: two crowded seconds (5 and 7) and the end second 8. Every
-    /// row comes, and the error names a second that holds a page.
-    #[tokio::test]
-    async fn two_crowded_seconds_lose_nothing_else() {
-        let rows = vec![(7, 0), (5, 1), (8, 2), (5, 3), (7, 4)];
-        for oldest_first in [true, false] {
-            for b in banks(&rows, oldest_first, 2) {
-                let (got, error) = collect(&b, 2, 8).await;
-                assert_eq!(ids(&got), ["p0", "p1", "p2", "p3", "p4"]);
-                let Some(Error::PageOverflow(overflow)) = error else {
-                    panic!("expected PageOverflow, got {error:?}");
-                };
-                let at = overflow.at().as_second();
-                assert!(at == 5 || at == 7, "{at}");
-                no_equal_bounds(&b);
-            }
-        }
-    }
-
-    /// One second whose neighbours each fill an answer: the bank's order is not known,
-    /// so both neighbours are tried, and the second turns out empty.
-    #[tokio::test]
-    async fn a_lone_second_between_full_ones_is_empty() {
-        let rows = vec![(9, 0), (9, 1), (11, 2), (11, 3)];
-        for oldest_first in [true, false] {
-            let b = bank(rows.clone(), oldest_first, 2);
-            // Learn that both bounds are included, with no order shown.
-            let (got, error) = collect(&b, 10, 10).await;
-            assert!(error.is_none(), "{oldest_first}: {error:?}");
-            assert!(got.is_empty());
-            no_equal_bounds(&b);
-        }
-        // With a row at 10 one of the two calls shows it.
-        let mut rows = rows;
-        rows.push((10, 4));
-        for oldest_first in [true, false] {
-            for b in banks(&rows, oldest_first, 2) {
-                let (got, error) = collect(&b, 10, 10).await;
-                assert_eq!(ids(&got), ["p4"], "{oldest_first}: {error:?}");
-                assert!(error.is_none(), "{oldest_first}: {error:?}");
-                no_equal_bounds(&b);
-            }
-        }
-    }
-
     const NOW: i64 = 1_766_000_000;
     const HOUR: i64 = 60 * 60;
     const DAY: i64 = 24 * HOUR;
 
-    /// The stream with the clock fixed at [`NOW`]: rows, the error, and the calls.
-    async fn collect_at_now(
-        bank: &Bank,
-        from: i64,
-        to: Option<i64>,
-    ) -> (Vec<StatementItem>, Option<Error>, Vec<(i64, i64)>) {
-        let stream = statement_rows_with_clock(
-            from,
-            to,
-            bank.limit,
-            MAX_CALL_SECONDS,
-            || NOW,
-            |f, t| {
+    /// Runs a [`Walk`] against `bank`: rows, the error, and the calls.
+    fn drive(bank: &Bank, mut walk: Walk) -> (Vec<StatementItem>, Option<Error>) {
+        let mut rows = Vec::new();
+        while let Some(next) = walk.next_call() {
+            let (from, to) = match next {
+                Ok(bounds) => bounds,
+                Err(e) => return (rows, Some(e)),
+            };
+            assert!(bank.calls.lock().unwrap().len() < 10_000, "runaway");
+            match walk.take(bank.answer(from, to)) {
+                Ok(new) => rows.extend(new),
+                Err(e) => return (rows, Some(e)),
+            }
+        }
+        (rows, None)
+    }
+
+    fn walk(from: i64, to: Option<i64>, page_rows: usize, max_call: i64) -> Walk {
+        Walk::new(from, to, NOW, page_rows, max_call).unwrap()
+    }
+
+    #[test]
+    fn the_walk_refuses_a_range_it_cannot_read() {
+        for (from, to) in [
+            // Before 1970.
+            (-1, Some(10)),
+            // Ends before it starts.
+            (101, Some(100)),
+            // No `to` is now.
+            (NOW + 1, None),
+            // More than an hour ahead.
+            (NOW + HOUR + 1, Some(NOW + DAY)),
+        ] {
+            let refused = Walk::new(from, to, NOW, 500, MAX_CALL_SECONDS);
+            assert!(
+                matches!(refused, Err(Error::InvalidRequest(_))),
+                "{from} {to:?}"
+            );
+        }
+        // The second after the end goes out too, and must be a time.
+        let last = Timestamp::MAX.as_second();
+        assert!(matches!(
+            Walk::new(last - 10, None, last, 500, MAX_CALL_SECONDS),
+            Err(Error::InvalidRequest(_))
+        ));
+    }
+
+    #[test]
+    fn the_first_call_asks_a_second_more_on_each_side() {
+        let mut w = walk(100, Some(200), 500, MAX_CALL_SECONDS);
+        assert_eq!(w.next_call().unwrap().unwrap(), (99, 201));
+        // Second 0 has no second before it.
+        let mut w = walk(0, Some(200), 500, MAX_CALL_SECONDS);
+        assert_eq!(w.next_call().unwrap().unwrap(), (0, 201));
+        // `to = None` is now; a far `to` is cut at an hour after now.
+        let mut w = walk(NOW - DAY, None, 500, MAX_CALL_SECONDS);
+        assert_eq!(w.next_call().unwrap().unwrap(), (NOW - DAY - 1, NOW + 1));
+        let mut w = walk(NOW - DAY, Some(NOW + 400 * DAY), 500, MAX_CALL_SECONDS);
+        assert_eq!(
+            w.next_call().unwrap().unwrap(),
+            (NOW - DAY - 1, NOW + HOUR + 1)
+        );
+    }
+
+    #[test]
+    fn the_same_call_comes_until_its_answer_is_taken() {
+        let mut w = walk(100, Some(200), 500, MAX_CALL_SECONDS);
+        let first = w.next_call().unwrap().unwrap();
+        assert_eq!(w.next_call().unwrap().unwrap(), first);
+        assert_eq!(w.next_call().unwrap().unwrap(), first);
+        // An empty answer reads the window: the walk is over.
+        assert!(w.take(Vec::new()).unwrap().is_empty());
+        assert!(w.next_call().is_none());
+        // An answer with no call waiting for it is ignored.
+        assert!(w.take(vec![row(1, 150)]).unwrap().is_empty());
+        assert!(w.next_call().is_none());
+    }
+
+    #[test]
+    fn a_long_period_goes_out_in_parts_oldest_first() {
+        let max_call = 10;
+        let mut w = walk(100, Some(130), 500, max_call);
+        let mut calls = Vec::new();
+        while let Some(next) = w.next_call() {
+            let (from, to) = next.unwrap();
+            assert!(from < to && to - from <= max_call, "{from} {to}");
+            calls.push((from, to));
+            assert!(w.take(Vec::new()).unwrap().is_empty());
+        }
+        // Every second of [100, 130] in some call, the parts in order.
+        assert_eq!(calls.first().map(|c| c.0), Some(99));
+        assert_eq!(calls.last().map(|c| c.1), Some(131));
+        assert!(calls.windows(2).all(|p| p[0].1 <= p[1].0 + 2), "{calls:?}");
+    }
+
+    #[test]
+    fn take_gives_the_rows_inside_in_the_banks_order() {
+        let mut w = walk(100, Some(200), 500, MAX_CALL_SECONDS);
+        let (from, to) = w.next_call().unwrap().unwrap();
+        // The neighbouring seconds' rows are dropped; the order is the bank's.
+        let answer = vec![row(1, from), row(2, 150), row(3, 120), row(4, to)];
+        let answer: Vec<StatementItem> = {
+            let mut a = answer;
+            a.sort_by_key(|r| core::cmp::Reverse(r.time));
+            a
+        };
+        let got = w.take(answer).unwrap();
+        assert_eq!(
+            got.iter().map(|r| r.id.to_string()).collect::<Vec<_>>(),
+            ["p2", "p3"]
+        );
+        assert!(w.next_call().is_none());
+    }
+
+    #[test]
+    fn a_row_in_a_neighbouring_second_makes_that_bound_exact() {
+        // A full answer (page of 2) with a row at `{to}`'s neighbour: the bank includes
+        // `{to}`, so the call goes again with the exact bound and nothing is given.
+        let mut w = walk(100, Some(200), 2, MAX_CALL_SECONDS);
+        assert_eq!(w.next_call().unwrap().unwrap(), (99, 201));
+        assert!(w.take(vec![row(1, 201), row(2, 200)]).unwrap().is_empty());
+        assert_eq!(w.next_call().unwrap().unwrap(), (99, 200));
+    }
+
+    #[test]
+    fn a_crowded_second_ends_the_walk_with_an_overflow_after_every_row() {
+        // A page of 3 rows in second 150, and one row on each side of it.
+        let mut rows: Vec<(i64, usize)> = vec![(120, 0), (180, 1)];
+        rows.extend((2..5).map(|id| (150, id)));
+        for oldest_first in [true, false] {
+            let b = bank(rows.clone(), oldest_first, 3);
+            let (got, error) = drive(&b, walk(100, Some(200), 3, MAX_CALL_SECONDS));
+            let got = ids(&got);
+            assert!(got.contains(&"p0".to_owned()) && got.contains(&"p1".to_owned()));
+            match error {
+                Some(Error::PageOverflow(o)) => assert_eq!(o.at().as_second(), 150),
+                other => panic!("{other:?}"),
+            }
+        }
+        // After the overflow, nothing more.
+        let b = bank(rows, true, 3);
+        let mut w = walk(100, Some(200), 3, MAX_CALL_SECONDS);
+        loop {
+            match w.next_call() {
+                Some(Ok((from, to))) => {
+                    w.take(b.answer(from, to)).unwrap();
+                }
+                Some(Err(_)) => break,
+                None => panic!("no overflow"),
+            }
+        }
+        assert!(w.next_call().is_none());
+    }
+
+    #[test]
+    fn an_answer_it_cannot_trust_ends_the_walk() {
+        for answer in [
+            // Not sorted by time.
+            vec![row(1, 150), row(2, 120), row(3, 160)],
+            // A row outside the call's bounds.
+            vec![row(1, 50)],
+        ] {
+            let mut w = walk(100, Some(200), 500, MAX_CALL_SECONDS);
+            w.next_call().unwrap().unwrap();
+            assert!(matches!(w.take(answer), Err(Error::Decode(_))));
+            assert!(w.next_call().is_none());
+        }
+    }
+
+    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    mod contacts {
+        use super::*;
+
+        fn contact_page(json: &str) -> SalaryContactPage {
+            serde_json::from_str(json).unwrap()
+        }
+
+        fn contact_ids(rows: &[SalaryContact]) -> Vec<String> {
+            rows.iter().map(|c| c.id.to_string()).collect()
+        }
+
+        #[test]
+        fn the_contact_walk_follows_has_more() {
+            let mut walk = ContactWalk::new(2);
+            assert_eq!(walk.next_page(), Some(Page::new(2, 0)));
+            // The same page until its answer is taken.
+            assert_eq!(walk.next_page(), Some(Page::new(2, 0)));
+            let rows = walk.take(contact_page(
+                r#"{"hasMore":true,"contacts":[{"id":"a"},{"id":"b"}]}"#,
+            ));
+            assert_eq!(contact_ids(&rows), ["a", "b"]);
+            assert_eq!(walk.next_page(), Some(Page::new(2, 2)));
+            // `hasMore` wins over a page that is not full.
+            let rows = walk.take(contact_page(r#"{"hasMore":true,"contacts":[{"id":"c"}]}"#));
+            assert_eq!(contact_ids(&rows), ["c"]);
+            assert_eq!(walk.next_page(), Some(Page::new(2, 3)));
+            assert!(
+                walk.take(contact_page(r#"{"hasMore":false,"contacts":[]}"#))
+                    .is_empty()
+            );
+            assert_eq!(walk.next_page(), None);
+            // An answer with no page waiting for it is ignored.
+            assert!(
+                walk.take(contact_page(r#"{"contacts":[{"id":"z"}]}"#))
+                    .is_empty()
+            );
+        }
+
+        #[test]
+        fn without_has_more_the_contact_walk_goes_on_while_pages_are_full() {
+            let mut walk = ContactWalk::new(2);
+            walk.take(contact_page(r#"{"contacts":[{"id":"a"},{"id":"b"}]}"#));
+            assert_eq!(walk.next_page(), Some(Page::new(2, 2)));
+            // "b" again: the list moved under the offsets.
+            let rows = walk.take(contact_page(r#"{"contacts":[{"id":"b"},{"id":"c"}]}"#));
+            assert_eq!(contact_ids(&rows), ["c"]);
+            assert_eq!(walk.next_page(), Some(Page::new(2, 4)));
+            let rows = walk.take(contact_page(r#"{"contacts":[{"id":"d"}]}"#));
+            assert_eq!(contact_ids(&rows), ["d"]);
+            assert_eq!(walk.next_page(), None);
+        }
+
+        #[test]
+        fn the_contact_walk_ends_on_an_empty_page_that_claims_more_or_when_stopped() {
+            let mut walk = ContactWalk::new(2);
+            assert!(
+                walk.take(contact_page(r#"{"hasMore":true,"contacts":[]}"#))
+                    .is_empty()
+            );
+            assert_eq!(walk.next_page(), None);
+            let mut walk = ContactWalk::new(2);
+            walk.stop();
+            assert_eq!(walk.next_page(), None);
+        }
+    }
+
+    /// The async stream over the same machines, against the same fake banks.
+    #[cfg(feature = "tokio")]
+    mod stream {
+        use futures_util::StreamExt;
+        use proptest::prelude::*;
+
+        use super::*;
+
+        async fn collect(bank: &Bank, from: i64, to: i64) -> (Vec<StatementItem>, Option<Error>) {
+            collect_in_parts(bank, from, to, MAX_CALL_SECONDS).await
+        }
+
+        async fn collect_in_parts(
+            bank: &Bank,
+            from: i64,
+            to: i64,
+            max_call: i64,
+        ) -> (Vec<StatementItem>, Option<Error>) {
+            let stream = statement_rows_in_parts(from, Some(to), bank.limit, max_call, |f, t| {
                 let answer = bank.answer(f, t);
                 async move { Ok(answer) }
-            },
-        );
-        let items: Vec<Result<StatementItem>> = stream.collect().await;
-        let mut rows = Vec::new();
-        let mut error = None;
-        for item in items {
-            match item {
-                Ok(row) => rows.push(row),
-                Err(e) => error = Some(e),
+            });
+            let items: Vec<Result<StatementItem>> = stream.collect().await;
+            let mut rows = Vec::new();
+            let mut error = None;
+            for item in items {
+                match item {
+                    Ok(row) => rows.push(row),
+                    Err(e) => error = Some(e),
+                }
+            }
+            (rows, error)
+        }
+
+        /// go-monobank-sdk's B1 case: 25 rows, oldest-first bank, page of 1 gave 1/25. A
+        /// page of one row shows no order, so each second counts as crowded, but every
+        /// row comes.
+        #[tokio::test]
+        async fn page_of_one_in_either_order() {
+            let rows: Vec<(i64, usize)> = (0..25)
+                .map(|i| (1000 + i64::try_from(i).unwrap(), i))
+                .collect();
+            for oldest_first in [true, false] {
+                for b in banks(&rows, oldest_first, 1) {
+                    let (got, error) = collect(&b, 1000, 2000).await;
+                    assert!(matches!(error, Some(Error::PageOverflow(_))), "{error:?}");
+                    assert_eq!(ids(&got).len(), 25);
+                    assert_eq!(got.len(), 25);
+                    no_equal_bounds(&b);
+                }
+            }
+            // Two rows a page show the order: no error.
+            for oldest_first in [true, false] {
+                for b in banks(&rows, oldest_first, 2) {
+                    let (got, error) = collect(&b, 1000, 2000).await;
+                    assert!(error.is_none(), "{oldest_first}: {error:?}");
+                    assert_eq!(ids(&got).len(), 25);
+                    no_equal_bounds(&b);
+                }
             }
         }
-        (rows, error, bank.calls.lock().unwrap().clone())
-    }
 
-    /// #276: oldest first, a `to` ten years ahead would walk about 118 empty 31-day
-    /// windows into the future. The walk ends an hour after now instead (the
-    /// neighbouring second the pager sends past `to` may add one).
-    #[tokio::test]
-    async fn a_far_future_to_makes_no_call_past_an_hour_after_now() {
-        let rows = vec![(NOW - 35 * DAY, 0), (NOW - HOUR, 1), (NOW, 2)];
-        for oldest_first in [true, false] {
-            let b = bank(rows.clone(), oldest_first, 500);
-            let (got, error, calls) =
-                collect_at_now(&b, NOW - 40 * DAY, Some(NOW + 10 * 365 * DAY)).await;
+        /// B1/B2: 12 rows in the window's first second, page of 10. Go yielded 10/25
+        /// (oldest first) or 23/25 without an error (newest first).
+        #[tokio::test]
+        async fn burst_in_one_second_is_reported_last() {
+            let mut rows: Vec<(i64, usize)> = (0..12).map(|i| (1000, i)).collect();
+            rows.extend((12..25).map(|i| (1000 + i64::try_from(i).unwrap(), i)));
+            for oldest_first in [true, false] {
+                let b = bank(rows.clone(), oldest_first, 10);
+                let stream = statement_rows(1000, Some(2000), 10, |f, t| {
+                    let answer = b.answer(f, t);
+                    async move { Ok(answer) }
+                });
+                let items: Vec<Result<StatementItem>> = stream.collect().await;
+                let (last, before) = items.split_last().unwrap();
+                let Err(Error::PageOverflow(overflow)) = last else {
+                    panic!("expected PageOverflow last, got {last:?}");
+                };
+                assert_eq!(overflow.at(), second(1000).unwrap());
+                assert_eq!(overflow.page_rows(), 10);
+                let got: Vec<StatementItem> =
+                    before.iter().map(|r| r.as_ref().unwrap().clone()).collect();
+                // Every row outside the crowded second, and a page of it.
+                assert_eq!(got.iter().filter(|r| r.time.as_second() > 1000).count(), 13);
+                assert_eq!(ids(&got).len(), got.len());
+                assert!(got.len() >= 23, "{oldest_first}: {}", got.len());
+                no_equal_bounds(&b);
+            }
+            // A page larger than the burst reads everything.
+            for oldest_first in [true, false] {
+                let (got, error) = collect(&bank(rows.clone(), oldest_first, 13), 1000, 2000).await;
+                assert!(error.is_none(), "{error:?}");
+                assert_eq!(ids(&got).len(), 25);
+            }
+        }
+
+        /// The re-review's case: two crowded seconds (5 and 7) and the end second 8. Every
+        /// row comes, and the error names a second that holds a page.
+        #[tokio::test]
+        async fn two_crowded_seconds_lose_nothing_else() {
+            let rows = vec![(7, 0), (5, 1), (8, 2), (5, 3), (7, 4)];
+            for oldest_first in [true, false] {
+                for b in banks(&rows, oldest_first, 2) {
+                    let (got, error) = collect(&b, 2, 8).await;
+                    assert_eq!(ids(&got), ["p0", "p1", "p2", "p3", "p4"]);
+                    let Some(Error::PageOverflow(overflow)) = error else {
+                        panic!("expected PageOverflow, got {error:?}");
+                    };
+                    let at = overflow.at().as_second();
+                    assert!(at == 5 || at == 7, "{at}");
+                    no_equal_bounds(&b);
+                }
+            }
+        }
+
+        /// One second whose neighbours each fill an answer: the bank's order is not known,
+        /// so both neighbours are tried, and the second turns out empty.
+        #[tokio::test]
+        async fn a_lone_second_between_full_ones_is_empty() {
+            let rows = vec![(9, 0), (9, 1), (11, 2), (11, 3)];
+            for oldest_first in [true, false] {
+                let b = bank(rows.clone(), oldest_first, 2);
+                // Learn that both bounds are included, with no order shown.
+                let (got, error) = collect(&b, 10, 10).await;
+                assert!(error.is_none(), "{oldest_first}: {error:?}");
+                assert!(got.is_empty());
+                no_equal_bounds(&b);
+            }
+            // With a row at 10 one of the two calls shows it.
+            let mut rows = rows;
+            rows.push((10, 4));
+            for oldest_first in [true, false] {
+                for b in banks(&rows, oldest_first, 2) {
+                    let (got, error) = collect(&b, 10, 10).await;
+                    assert_eq!(ids(&got), ["p4"], "{oldest_first}: {error:?}");
+                    assert!(error.is_none(), "{oldest_first}: {error:?}");
+                    no_equal_bounds(&b);
+                }
+            }
+        }
+
+        /// The stream with the clock fixed at [`NOW`]: rows, the error, and the calls.
+        async fn collect_at_now(
+            bank: &Bank,
+            from: i64,
+            to: Option<i64>,
+        ) -> (Vec<StatementItem>, Option<Error>, Vec<(i64, i64)>) {
+            let stream = statement_rows_with_clock(
+                from,
+                to,
+                bank.limit,
+                MAX_CALL_SECONDS,
+                || NOW,
+                |f, t| {
+                    let answer = bank.answer(f, t);
+                    async move { Ok(answer) }
+                },
+            );
+            let items: Vec<Result<StatementItem>> = stream.collect().await;
+            let mut rows = Vec::new();
+            let mut error = None;
+            for item in items {
+                match item {
+                    Ok(row) => rows.push(row),
+                    Err(e) => error = Some(e),
+                }
+            }
+            (rows, error, bank.calls.lock().unwrap().clone())
+        }
+
+        /// #276: oldest first, a `to` ten years ahead would walk about 118 empty 31-day
+        /// windows into the future. The walk ends an hour after now instead (the
+        /// neighbouring second the pager sends past `to` may add one).
+        #[tokio::test]
+        async fn a_far_future_to_makes_no_call_past_an_hour_after_now() {
+            let rows = vec![(NOW - 35 * DAY, 0), (NOW - HOUR, 1), (NOW, 2)];
+            for oldest_first in [true, false] {
+                let b = bank(rows.clone(), oldest_first, 500);
+                let (got, error, calls) =
+                    collect_at_now(&b, NOW - 40 * DAY, Some(NOW + 10 * 365 * DAY)).await;
+                assert!(error.is_none(), "{error:?}");
+                assert_eq!(got.len(), 3);
+                // 40 days and an hour: two calls of at most 31 days.
+                assert_eq!(calls.len(), 2, "{calls:?}");
+                for (from, to) in calls {
+                    assert!(from < to && to <= NOW + HOUR + 1, "{from} {to}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn no_to_ends_at_the_clock_s_now() {
+            let b = bank(vec![(NOW - HOUR, 0), (NOW, 1)], true, 500);
+            let (got, error, calls) = collect_at_now(&b, NOW - DAY, None).await;
             assert!(error.is_none(), "{error:?}");
-            assert_eq!(got.len(), 3);
-            // 40 days and an hour: two calls of at most 31 days.
-            assert_eq!(calls.len(), 2, "{calls:?}");
-            for (from, to) in calls {
-                assert!(from < to && to <= NOW + HOUR + 1, "{from} {to}");
-            }
+            assert_eq!(got.len(), 2);
+            assert!(calls.iter().all(|&(_, to)| to <= NOW + 1), "{calls:?}");
         }
-    }
 
-    #[tokio::test]
-    async fn no_to_ends_at_the_clock_s_now() {
-        let b = bank(vec![(NOW - HOUR, 0), (NOW, 1)], true, 500);
-        let (got, error, calls) = collect_at_now(&b, NOW - DAY, None).await;
-        assert!(error.is_none(), "{error:?}");
-        assert_eq!(got.len(), 2);
-        assert!(calls.iter().all(|&(_, to)| to <= NOW + 1), "{calls:?}");
-    }
+        #[tokio::test]
+        async fn a_from_more_than_an_hour_ahead_is_refused_without_a_call() {
+            let b = bank(Vec::new(), true, 500);
+            let (_, error, calls) =
+                collect_at_now(&b, NOW + HOUR + 1, Some(NOW + 10 * 365 * DAY)).await;
+            assert!(matches!(error, Some(Error::InvalidRequest(_))), "{error:?}");
+            assert!(calls.is_empty());
+            // An hour ahead is the last second the walk reaches.
+            let (got, error, calls) = collect_at_now(&b, NOW + HOUR, Some(NOW + DAY)).await;
+            assert!(got.is_empty() && error.is_none(), "{error:?}");
+            assert_eq!(calls.len(), 1);
+        }
 
-    #[tokio::test]
-    async fn a_from_more_than_an_hour_ahead_is_refused_without_a_call() {
-        let b = bank(Vec::new(), true, 500);
-        let (_, error, calls) =
-            collect_at_now(&b, NOW + HOUR + 1, Some(NOW + 10 * 365 * DAY)).await;
-        assert!(matches!(error, Some(Error::InvalidRequest(_))), "{error:?}");
-        assert!(calls.is_empty());
-        // An hour ahead is the last second the walk reaches.
-        let (got, error, calls) = collect_at_now(&b, NOW + HOUR, Some(NOW + DAY)).await;
-        assert!(got.is_empty() && error.is_none(), "{error:?}");
-        assert_eq!(calls.len(), 1);
-    }
+        #[tokio::test]
+        async fn unsorted_or_outside_answers_are_errors() {
+            let stream = statement_rows(10, Some(20), 3, |_, _| async {
+                Ok(vec![row(1, 12), row(2, 11), row(3, 13)])
+            });
+            let items: Vec<_> = stream.collect().await;
+            assert!(matches!(items.as_slice(), [Err(Error::Decode(_))]));
 
-    #[tokio::test]
-    async fn unsorted_or_outside_answers_are_errors() {
-        let stream = statement_rows(10, Some(20), 3, |_, _| async {
-            Ok(vec![row(1, 12), row(2, 11), row(3, 13)])
-        });
-        let items: Vec<_> = stream.collect().await;
-        assert!(matches!(items.as_slice(), [Err(Error::Decode(_))]));
+            // 9 and 21 are the seconds asked for around the period; 22 is outside.
+            let stream = statement_rows(10, Some(20), 3, |_, _| async { Ok(vec![row(1, 22)]) });
+            let items: Vec<_> = stream.collect().await;
+            assert!(matches!(items.as_slice(), [Err(Error::Decode(_))]));
+        }
 
-        // 9 and 21 are the seconds asked for around the period; 22 is outside.
-        let stream = statement_rows(10, Some(20), 3, |_, _| async { Ok(vec![row(1, 22)]) });
-        let items: Vec<_> = stream.collect().await;
-        assert!(matches!(items.as_slice(), [Err(Error::Decode(_))]));
-    }
-
-    #[tokio::test]
-    async fn bounds_that_are_not_times_are_refused() {
-        // Since #276 a `to` past an hour after now is cut there, so a `to` at the last
-        // second a `Timestamp` holds is no longer refused for itself; a `from` there is,
-        // as more than an hour in the future.
-        let last = Timestamp::MAX.as_second();
-        for (from, to) in [(20, 10), (-1, 10), (last - 1, last - 1)] {
-            let stream = statement_rows(from, Some(to), 3, |_, _| async { Ok(Vec::new()) });
+        #[tokio::test]
+        async fn bounds_that_are_not_times_are_refused() {
+            // Since #276 a `to` past an hour after now is cut there, so a `to` at the last
+            // second a `Timestamp` holds is no longer refused for itself; a `from` there is,
+            // as more than an hour in the future.
+            let last = Timestamp::MAX.as_second();
+            for (from, to) in [(20, 10), (-1, 10), (last - 1, last - 1)] {
+                let stream = statement_rows(from, Some(to), 3, |_, _| async { Ok(Vec::new()) });
+                let items: Vec<_> = stream.collect().await;
+                assert!(
+                    matches!(items.as_slice(), [Err(Error::InvalidRequest(_))]),
+                    "{from} {to}: {items:?}"
+                );
+            }
+            // The second after `to` goes out too, so with a clock at the last second there
+            // is, the end is refused; a second earlier it is accepted.
+            let clocks: [(fn() -> i64, bool); 2] = [
+                (|| Timestamp::MAX.as_second(), true),
+                (|| Timestamp::MAX.as_second() - 1, false),
+            ];
+            for (clock, refused) in clocks {
+                let from = Timestamp::MAX.as_second() - 1;
+                let stream = statement_rows_with_clock(
+                    from,
+                    None,
+                    3,
+                    MAX_CALL_SECONDS,
+                    clock,
+                    |_, _| async { Ok(Vec::new()) },
+                );
+                let items: Vec<_> = stream.collect().await;
+                assert_eq!(
+                    matches!(items.as_slice(), [Err(Error::InvalidRequest(_))]),
+                    refused,
+                    "{items:?}"
+                );
+                assert!(refused || items.is_empty(), "{items:?}");
+            }
+            // `to = Some(MAX)` with the clock a few seconds before it: the cut leaves `to`
+            // at MAX (now + 1 h is past it), and MAX is refused: the second after it, which
+            // the pager sends, is no time.
+            let last = Timestamp::MAX.as_second();
+            let stream = statement_rows_with_clock(
+                last - 10,
+                Some(last),
+                3,
+                MAX_CALL_SECONDS,
+                || Timestamp::MAX.as_second() - 5,
+                |_, _| async { Ok(Vec::new()) },
+            );
             let items: Vec<_> = stream.collect().await;
             assert!(
                 matches!(items.as_slice(), [Err(Error::InvalidRequest(_))]),
-                "{from} {to}: {items:?}"
-            );
-        }
-        // The second after `to` goes out too, so with a clock at the last second there
-        // is, the end is refused; a second earlier it is accepted.
-        let clocks: [(fn() -> i64, bool); 2] = [
-            (|| Timestamp::MAX.as_second(), true),
-            (|| Timestamp::MAX.as_second() - 1, false),
-        ];
-        for (clock, refused) in clocks {
-            let from = Timestamp::MAX.as_second() - 1;
-            let stream =
-                statement_rows_with_clock(from, None, 3, MAX_CALL_SECONDS, clock, |_, _| async {
-                    Ok(Vec::new())
-                });
-            let items: Vec<_> = stream.collect().await;
-            assert_eq!(
-                matches!(items.as_slice(), [Err(Error::InvalidRequest(_))]),
-                refused,
                 "{items:?}"
             );
-            assert!(refused || items.is_empty(), "{items:?}");
         }
-        // `to = Some(MAX)` with the clock a few seconds before it: the cut leaves `to`
-        // at MAX (now + 1 h is past it), and MAX is refused: the second after it, which
-        // the pager sends, is no time.
-        let last = Timestamp::MAX.as_second();
-        let stream = statement_rows_with_clock(
-            last - 10,
-            Some(last),
-            3,
-            MAX_CALL_SECONDS,
-            || Timestamp::MAX.as_second() - 5,
-            |_, _| async { Ok(Vec::new()) },
-        );
-        let items: Vec<_> = stream.collect().await;
-        assert!(
-            matches!(items.as_slice(), [Err(Error::InvalidRequest(_))]),
-            "{items:?}"
-        );
-    }
 
-    /// B8: a period of one second is never sent with equal bounds.
-    #[tokio::test]
-    async fn one_second_goes_out_with_its_neighbours() {
-        let b = bank(vec![(1000, 0), (1000, 1)], true, 500);
-        let (got, error) = collect(&b, 1000, 1000).await;
-        assert!(error.is_none(), "{error:?}");
-        assert_eq!(ids(&got), ["p0", "p1"]);
-        assert_eq!(calls(&b), [(999, 1001)]);
-        // Second 0 has no second before it.
-        let b = bank(vec![(0, 0), (1, 1)], true, 500);
-        let (got, error) = collect(&b, 0, 0).await;
-        assert!(error.is_none(), "{error:?}");
-        assert_eq!(ids(&got), ["p0"]);
-        assert_eq!(calls(&b), [(0, 1)]);
-    }
+        /// B8: a period of one second is never sent with equal bounds.
+        #[tokio::test]
+        async fn one_second_goes_out_with_its_neighbours() {
+            let b = bank(vec![(1000, 0), (1000, 1)], true, 500);
+            let (got, error) = collect(&b, 1000, 1000).await;
+            assert!(error.is_none(), "{error:?}");
+            assert_eq!(ids(&got), ["p0", "p1"]);
+            assert_eq!(calls(&b), [(999, 1001)]);
+            // Second 0 has no second before it.
+            let b = bank(vec![(0, 0), (1, 1)], true, 500);
+            let (got, error) = collect(&b, 0, 0).await;
+            assert!(error.is_none(), "{error:?}");
+            assert_eq!(ids(&got), ["p0"]);
+            assert_eq!(calls(&b), [(0, 1)]);
+        }
 
-    /// A bank that leaves out `{from}` or `{to}` loses nothing: the stream asks for a
-    /// second more on each side.
-    #[tokio::test]
-    async fn exclusive_bounds_lose_no_rows() {
-        let rows: Vec<(i64, usize)> = (0..6)
-            .map(|i| (1000 + i64::try_from(i).unwrap(), i))
-            .collect();
-        for oldest_first in [true, false] {
-            for b in banks(&rows, oldest_first, 3) {
-                let (got, error) = collect(&b, 1000, 1005).await;
-                assert!(error.is_none(), "{error:?}");
-                assert_eq!(ids(&got), ["p0", "p1", "p2", "p3", "p4", "p5"]);
-                no_equal_bounds(&b);
+        /// A bank that leaves out `{from}` or `{to}` loses nothing: the stream asks for a
+        /// second more on each side.
+        #[tokio::test]
+        async fn exclusive_bounds_lose_no_rows() {
+            let rows: Vec<(i64, usize)> = (0..6)
+                .map(|i| (1000 + i64::try_from(i).unwrap(), i))
+                .collect();
+            for oldest_first in [true, false] {
+                for b in banks(&rows, oldest_first, 3) {
+                    let (got, error) = collect(&b, 1000, 1005).await;
+                    assert!(error.is_none(), "{error:?}");
+                    assert_eq!(ids(&got), ["p0", "p1", "p2", "p3", "p4", "p5"]);
+                    no_equal_bounds(&b);
+                }
             }
         }
-    }
 
-    /// Rows of the seconds around the period never come out, and once they show up in
-    /// a full answer the stream asks for exactly the period.
-    #[tokio::test]
-    async fn rows_around_the_period_are_dropped() {
-        let rows = vec![(1006, 9), (1006, 8), (1006, 7), (1005, 5), (1004, 4)];
-        let b = bank(rows, false, 3);
-        let (got, error) = collect(&b, 1000, 1005).await;
-        assert!(error.is_none(), "{error:?}");
-        assert_eq!(ids(&got), ["p4", "p5"]);
-        assert_eq!(calls(&b), [(999, 1006), (999, 1005)]);
+        /// Rows of the seconds around the period never come out, and once they show up in
+        /// a full answer the stream asks for exactly the period.
+        #[tokio::test]
+        async fn rows_around_the_period_are_dropped() {
+            let rows = vec![(1006, 9), (1006, 8), (1006, 7), (1005, 5), (1004, 4)];
+            let b = bank(rows, false, 3);
+            let (got, error) = collect(&b, 1000, 1005).await;
+            assert!(error.is_none(), "{error:?}");
+            assert_eq!(ids(&got), ["p4", "p5"]);
+            assert_eq!(calls(&b), [(999, 1006), (999, 1005)]);
 
-        let rows = vec![(999, 9), (999, 8), (999, 7), (1000, 0), (1001, 1)];
-        let b = bank(rows, true, 3);
-        let (got, error) = collect(&b, 1000, 1005).await;
-        assert!(error.is_none(), "{error:?}");
-        assert_eq!(ids(&got), ["p0", "p1"]);
-        assert_eq!(calls(&b), [(999, 1006), (1000, 1006)]);
-    }
-
-    #[tokio::test]
-    async fn the_window_keeps_its_boundary_second() {
-        // Oldest first, page of 3: [1000, 1001, 1001] is cut inside 1001.
-        let b = bank(
-            vec![(1000, 0), (1001, 1), (1001, 2), (1002, 3), (1003, 4)],
-            true,
-            3,
-        );
-        let (got, error) = collect(&b, 1000, 1005).await;
-        assert!(error.is_none(), "{error:?}");
-        assert_eq!(ids(&got), ["p0", "p1", "p2", "p3", "p4"]);
-        // The second call shows that the bank includes `{from}`: asked again exactly.
-        assert_eq!(
-            calls(&b),
-            [(999, 1006), (1000, 1006), (1001, 1006), (1002, 1006)]
-        );
-        // Newest first, the same rows: [1003, 1002, 1001] is cut inside 1001.
-        let b = bank(b.rows.clone(), false, 3);
-        let (got, error) = collect(&b, 1000, 1005).await;
-        assert!(error.is_none(), "{error:?}");
-        assert_eq!(ids(&got), ["p0", "p1", "p2", "p3", "p4"]);
-        assert_eq!(
-            calls(&b),
-            [(999, 1006), (999, 1002), (999, 1001), (999, 1000)]
-        );
-    }
-
-    #[tokio::test]
-    async fn rows_come_in_the_banks_order() {
-        let mut rows: Vec<(i64, usize)> = (0..5).map(|i| (1010, i)).collect();
-        rows.extend((5..15).map(|i| (1000 + i64::try_from(i).unwrap(), i)));
-        for oldest_first in [true, false] {
-            let (got, _) = collect(&bank(rows.clone(), oldest_first, 4), 1000, 1030).await;
-            let times: Vec<i64> = got.iter().map(|r| r.time.as_second()).collect();
-            let mut sorted = times.clone();
-            sorted.sort_unstable();
-            if !oldest_first {
-                sorted.reverse();
-            }
-            assert_eq!(times, sorted, "{oldest_first}");
+            let rows = vec![(999, 9), (999, 8), (999, 7), (1000, 0), (1001, 1)];
+            let b = bank(rows, true, 3);
+            let (got, error) = collect(&b, 1000, 1005).await;
+            assert!(error.is_none(), "{error:?}");
+            assert_eq!(ids(&got), ["p0", "p1"]);
+            assert_eq!(calls(&b), [(999, 1006), (1000, 1006)]);
         }
-    }
 
-    /// A long period goes out in parts of at most 31 days, bounds included, oldest
-    /// part first.
-    #[tokio::test]
-    async fn a_long_period_is_read_in_parts() {
-        const { assert!(MAX_CALL_SECONDS <= 2_682_000) };
-        let day = 86_400;
-        let rows: Vec<(i64, usize)> = (0..20)
-            .map(|i| ((i64::try_from(i).unwrap() + 1) * 5 * day, i))
-            .collect();
-        for oldest_first in [true, false] {
-            for b in banks(&rows, oldest_first, 3) {
-                let (got, error) = collect(&b, 0, 100 * day).await;
-                assert!(error.is_none(), "{error:?}");
-                assert_eq!(ids(&got).len(), 20);
+        #[tokio::test]
+        async fn the_window_keeps_its_boundary_second() {
+            // Oldest first, page of 3: [1000, 1001, 1001] is cut inside 1001.
+            let b = bank(
+                vec![(1000, 0), (1001, 1), (1001, 2), (1002, 3), (1003, 4)],
+                true,
+                3,
+            );
+            let (got, error) = collect(&b, 1000, 1005).await;
+            assert!(error.is_none(), "{error:?}");
+            assert_eq!(ids(&got), ["p0", "p1", "p2", "p3", "p4"]);
+            // The second call shows that the bank includes `{from}`: asked again exactly.
+            assert_eq!(
+                calls(&b),
+                [(999, 1006), (1000, 1006), (1001, 1006), (1002, 1006)]
+            );
+            // Newest first, the same rows: [1003, 1002, 1001] is cut inside 1001.
+            let b = bank(b.rows.clone(), false, 3);
+            let (got, error) = collect(&b, 1000, 1005).await;
+            assert!(error.is_none(), "{error:?}");
+            assert_eq!(ids(&got), ["p0", "p1", "p2", "p3", "p4"]);
+            assert_eq!(
+                calls(&b),
+                [(999, 1006), (999, 1002), (999, 1001), (999, 1000)]
+            );
+        }
+
+        #[tokio::test]
+        async fn rows_come_in_the_banks_order() {
+            let mut rows: Vec<(i64, usize)> = (0..5).map(|i| (1010, i)).collect();
+            rows.extend((5..15).map(|i| (1000 + i64::try_from(i).unwrap(), i)));
+            for oldest_first in [true, false] {
+                let (got, _) = collect(&bank(rows.clone(), oldest_first, 4), 1000, 1030).await;
+                let times: Vec<i64> = got.iter().map(|r| r.time.as_second()).collect();
+                let mut sorted = times.clone();
+                sorted.sort_unstable();
+                if !oldest_first {
+                    sorted.reverse();
+                }
+                assert_eq!(times, sorted, "{oldest_first}");
+            }
+        }
+
+        /// A long period goes out in parts of at most 31 days, bounds included, oldest
+        /// part first.
+        #[tokio::test]
+        async fn a_long_period_is_read_in_parts() {
+            const { assert!(MAX_CALL_SECONDS <= 2_682_000) };
+            let day = 86_400;
+            let rows: Vec<(i64, usize)> = (0..20)
+                .map(|i| ((i64::try_from(i).unwrap() + 1) * 5 * day, i))
+                .collect();
+            for oldest_first in [true, false] {
+                for b in banks(&rows, oldest_first, 3) {
+                    let (got, error) = collect(&b, 0, 100 * day).await;
+                    assert!(error.is_none(), "{error:?}");
+                    assert_eq!(ids(&got).len(), 20);
+                    for (f, t) in calls(&b) {
+                        assert!(f < t && t - f <= MAX_CALL_SECONDS, "{f} {t}");
+                    }
+                    if oldest_first {
+                        let times: Vec<i64> = got.iter().map(|r| r.time.as_second()).collect();
+                        assert!(times.is_sorted(), "{times:?}");
+                    }
+                }
+            }
+        }
+
+        /// The re-review's trace: a bank whose rows change between calls. The row at the
+        /// cut second must not come twice after a crowded answer in between.
+        #[tokio::test]
+        async fn a_row_at_the_cut_second_comes_once_when_the_bank_changes() {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let fetch = |f: i64, t: i64| {
+                let answer = {
+                    let mut calls = calls.lock().unwrap();
+                    calls.push((f, t));
+                    match calls.len() {
+                        1 => vec![row(99, 9), row(25, 8)],
+                        2 => vec![row(9, 5), row(8, 5)],
+                        _ => [row(25, 8)]
+                            .into_iter()
+                            .filter(|r| (f..=t).contains(&r.time.as_second()))
+                            .collect(),
+                    }
+                };
+                async move { Ok(answer) }
+            };
+            let items: Vec<_> = statement_rows(3, Some(9), 2, fetch).collect().await;
+            let mut got: Vec<String> = items
+                .iter()
+                .filter_map(|r| r.as_ref().ok())
+                .map(|r| r.id.to_string())
+                .collect();
+            assert!(matches!(items.last(), Some(Err(Error::PageOverflow(_)))));
+            got.sort();
+            assert_eq!(got, ["p25", "p8", "p9", "p99"]);
+            assert_eq!(calls.lock().unwrap()[..2], [(2, 10), (2, 9)]);
+        }
+
+        proptest! {
+            // `PROPTEST_CASES` sets the number of cases (256 by default).
+            #![proptest_config(ProptestConfig::default())]
+
+            /// Every row once, whatever the order, whether `{from}` and `{to}` are
+            /// included and how rows of one second are shuffled. Rows may be missing only
+            /// at seconds no call can split, and then the stream ends with an overflow
+            /// that names one of them.
+            #[test]
+            fn every_row_once(
+                times in proptest::collection::vec(0i64..41, 0..60),
+                oldest_first in any::<bool>(),
+                includes_from in any::<bool>(),
+                includes_to in any::<bool>(),
+                shuffle in proptest::option::of(any::<u64>()),
+                limit in 1usize..8,
+                from in 0i64..6,
+                span in 0i64..40,
+                max_call in 2i64..17,
+                bursts in proptest::collection::vec((0i64..8, any::<bool>()), 0..3),
+            ) {
+                let to = from + span;
+                let part_len = max_call - 1;
+                let mut times = times;
+                // A page of rows at a part's first or last second.
+                for (part, last) in bursts {
+                    let at = from + part * part_len + if last { part_len - 1 } else { 0 };
+                    times.extend(core::iter::repeat_n(at, limit));
+                }
+                let rows: Vec<(i64, usize)> = times.iter().copied().zip(0..).collect();
+                let mut b = bank(rows.clone(), oldest_first, limit);
+                b.includes_from = includes_from;
+                b.includes_to = includes_to;
+                b.shuffle = shuffle;
+                let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+                let (got, error) = runtime.block_on(collect_in_parts(&b, from, to, max_call));
+                // The machine alone, against the same bank: the same rows in the same
+                // order, the same calls, the same error.
+                let machine_bank = Bank { calls: Arc::default(), ..b.clone() };
+                let (machine_rows, machine_error) = drive(
+                    &machine_bank,
+                    Walk::new(from, Some(to), NOW, limit, max_call).unwrap(),
+                );
+                let in_order = |rows: &[StatementItem]| -> Vec<String> {
+                    rows.iter().map(|r| r.id.to_string()).collect()
+                };
+                prop_assert_eq!(in_order(&machine_rows), in_order(&got));
+                prop_assert_eq!(calls(&machine_bank), calls(&b));
+                let kind = |e: &Option<Error>| match e {
+                    None => "none".to_owned(),
+                    Some(Error::PageOverflow(o)) => format!("overflow {}", o.at()),
+                    Some(other) => format!("{other}"),
+                };
+                prop_assert_eq!(kind(&machine_error), kind(&error));
+                let got_ids = ids(&got);
+                let mut unique = got_ids.clone();
+                unique.dedup();
+                prop_assert_eq!(unique.len(), got_ids.len(), "a row came twice");
                 for (f, t) in calls(&b) {
-                    assert!(f < t && t - f <= MAX_CALL_SECONDS, "{f} {t}");
+                    prop_assert!(f < t && t - f <= max_call, "sent from {} to {}", f, t);
                 }
-                if oldest_first {
-                    let times: Vec<i64> = got.iter().map(|r| r.time.as_second()).collect();
-                    assert!(times.is_sorted(), "{times:?}");
+                for r in &got {
+                    prop_assert!((from..=to).contains(&r.time.as_second()), "row outside");
                 }
+                // Parts oldest first, the bank's order inside a part.
+                let part = |at: i64| (at - from) / part_len;
+                for pair in got.windows(2) {
+                    let (a, z) = (pair[0].time.as_second(), pair[1].time.as_second());
+                    prop_assert!(part(a) <= part(z), "part of {} after part of {}", a, z);
+                    if part(a) == part(z) {
+                        prop_assert!(if oldest_first { a <= z } else { a >= z }, "{} then {}", a, z);
+                    }
+                }
+                let in_second = |at: i64| rows.iter().filter(|(t, _)| *t == at).count();
+                // A page or more in one second. Second 0 can only go out with second 1,
+                // so there it is the two together.
+                let crowded = |at: i64| {
+                    in_second(at) >= limit || (at == 0 && in_second(0) + in_second(1) >= limit)
+                };
+                let overflow = match error {
+                    None => None,
+                    Some(Error::PageOverflow(overflow)) => Some(overflow.at().as_second()),
+                    Some(other) => return Err(TestCaseError::fail(format!("error {other:?}"))),
+                };
+                if let Some(at) = overflow {
+                    prop_assert!(crowded(at), "overflow at {} which is not crowded", at);
+                }
+                for (t, id) in rows.iter().filter(|(t, _)| (from..=to).contains(t)) {
+                    if got_ids.contains(&format!("p{id}")) {
+                        continue;
+                    }
+                    // Documented: a bank that leaves out `{from}` never returns second 0.
+                    if *t == 0 && !includes_from {
+                        continue;
+                    }
+                    prop_assert!(crowded(*t), "p{} at {} missing", id, t);
+                    prop_assert!(overflow.is_some(), "p{} at {} missing without an error", id, t);
+                }
+                let parts = usize::try_from(span / part_len + 1).unwrap();
+                let bound = 4 * rows.len() + 4 * parts + 8;
+                prop_assert!(calls(&b).len() <= bound, "{} calls", calls(&b).len());
             }
         }
-    }
 
-    /// The re-review's trace: a bank whose rows change between calls. The row at the
-    /// cut second must not come twice after a crowded answer in between.
-    #[tokio::test]
-    async fn a_row_at_the_cut_second_comes_once_when_the_bank_changes() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let fetch = |f: i64, t: i64| {
-            let answer = {
-                let mut calls = calls.lock().unwrap();
-                calls.push((f, t));
-                match calls.len() {
-                    1 => vec![row(99, 9), row(25, 8)],
-                    2 => vec![row(9, 5), row(8, 5)],
-                    _ => [row(25, 8)]
-                        .into_iter()
-                        .filter(|r| (f..=t).contains(&r.time.as_second()))
-                        .collect(),
-                }
+        #[tokio::test]
+        async fn contacts_follow_offsets_and_stop() {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let pages = |page: Page| {
+                calls.lock().unwrap().push((page.limit, page.offset));
+                let body = match page.offset {
+                    0 => r#"{"hasMore":true,"contacts":[{"id":"a"},{"id":"b"}]}"#,
+                    2 => r#"{"hasMore":true,"contacts":[{"id":"c"}]}"#,
+                    _ => r#"{"hasMore":false,"contacts":[]}"#,
+                };
+                let page: SalaryContactPage = serde_json::from_str(body).unwrap();
+                async move { Ok(page) }
             };
-            async move { Ok(answer) }
-        };
-        let items: Vec<_> = statement_rows(3, Some(9), 2, fetch).collect().await;
-        let mut got: Vec<String> = items
-            .iter()
-            .filter_map(|r| r.as_ref().ok())
-            .map(|r| r.id.to_string())
-            .collect();
-        assert!(matches!(items.last(), Some(Err(Error::PageOverflow(_)))));
-        got.sort();
-        assert_eq!(got, ["p25", "p8", "p9", "p99"]);
-        assert_eq!(calls.lock().unwrap()[..2], [(2, 10), (2, 9)]);
-    }
-
-    proptest! {
-        // `PROPTEST_CASES` sets the number of cases (256 by default).
-        #![proptest_config(ProptestConfig::default())]
-
-        /// Every row once, whatever the order, whether `{from}` and `{to}` are
-        /// included and how rows of one second are shuffled. Rows may be missing only
-        /// at seconds no call can split, and then the stream ends with an overflow
-        /// that names one of them.
-        #[test]
-        fn every_row_once(
-            times in proptest::collection::vec(0i64..41, 0..60),
-            oldest_first in any::<bool>(),
-            includes_from in any::<bool>(),
-            includes_to in any::<bool>(),
-            shuffle in proptest::option::of(any::<u64>()),
-            limit in 1usize..8,
-            from in 0i64..6,
-            span in 0i64..40,
-            max_call in 2i64..17,
-            bursts in proptest::collection::vec((0i64..8, any::<bool>()), 0..3),
-        ) {
-            let to = from + span;
-            let part_len = max_call - 1;
-            let mut times = times;
-            // A page of rows at a part's first or last second.
-            for (part, last) in bursts {
-                let at = from + part * part_len + if last { part_len - 1 } else { 0 };
-                times.extend(std::iter::repeat_n(at, limit));
-            }
-            let rows: Vec<(i64, usize)> = times.iter().copied().zip(0..).collect();
-            let mut b = bank(rows.clone(), oldest_first, limit);
-            b.includes_from = includes_from;
-            b.includes_to = includes_to;
-            b.shuffle = shuffle;
-            let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
-            let (got, error) = runtime.block_on(collect_in_parts(&b, from, to, max_call));
-            let got_ids = ids(&got);
-            let mut unique = got_ids.clone();
-            unique.dedup();
-            prop_assert_eq!(unique.len(), got_ids.len(), "a row came twice");
-            for (f, t) in calls(&b) {
-                prop_assert!(f < t && t - f <= max_call, "sent from {} to {}", f, t);
-            }
-            for r in &got {
-                prop_assert!((from..=to).contains(&r.time.as_second()), "row outside");
-            }
-            // Parts oldest first, the bank's order inside a part.
-            let part = |at: i64| (at - from) / part_len;
-            for pair in got.windows(2) {
-                let (a, z) = (pair[0].time.as_second(), pair[1].time.as_second());
-                prop_assert!(part(a) <= part(z), "part of {} after part of {}", a, z);
-                if part(a) == part(z) {
-                    prop_assert!(if oldest_first { a <= z } else { a >= z }, "{} then {}", a, z);
-                }
-            }
-            let in_second = |at: i64| rows.iter().filter(|(t, _)| *t == at).count();
-            // A page or more in one second. Second 0 can only go out with second 1,
-            // so there it is the two together.
-            let crowded = |at: i64| {
-                in_second(at) >= limit || (at == 0 && in_second(0) + in_second(1) >= limit)
-            };
-            let overflow = match error {
-                None => None,
-                Some(Error::PageOverflow(overflow)) => Some(overflow.at().as_second()),
-                Some(other) => return Err(TestCaseError::fail(format!("error {other:?}"))),
-            };
-            if let Some(at) = overflow {
-                prop_assert!(crowded(at), "overflow at {} which is not crowded", at);
-            }
-            for (t, id) in rows.iter().filter(|(t, _)| (from..=to).contains(t)) {
-                if got_ids.contains(&format!("p{id}")) {
-                    continue;
-                }
-                // Documented: a bank that leaves out `{from}` never returns second 0.
-                if *t == 0 && !includes_from {
-                    continue;
-                }
-                prop_assert!(crowded(*t), "p{} at {} missing", id, t);
-                prop_assert!(overflow.is_some(), "p{} at {} missing without an error", id, t);
-            }
-            let parts = usize::try_from(span / part_len + 1).unwrap();
-            let bound = 4 * rows.len() + 4 * parts + 8;
-            prop_assert!(calls(&b).len() <= bound, "{} calls", calls(&b).len());
+            let got: Vec<_> = contact_rows(2, pages).collect().await;
+            let ids: Vec<String> = got.into_iter().map(|c| c.unwrap().id.to_string()).collect();
+            assert_eq!(ids, ["a", "b", "c"]);
+            assert_eq!(*calls.lock().unwrap(), [(2, 0), (2, 2), (2, 3)]);
         }
-    }
 
-    #[tokio::test]
-    async fn contacts_follow_offsets_and_stop() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let pages = |page: Page| {
-            calls.lock().unwrap().push((page.limit, page.offset));
-            let body = match page.offset {
-                0 => r#"{"hasMore":true,"contacts":[{"id":"a"},{"id":"b"}]}"#,
-                2 => r#"{"hasMore":true,"contacts":[{"id":"c"}]}"#,
-                _ => r#"{"hasMore":false,"contacts":[]}"#,
+        #[tokio::test]
+        async fn without_has_more_a_full_page_asks_for_the_next() {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let pages = |page: Page| {
+                calls.lock().unwrap().push(page.offset);
+                // The list moved: "b" comes again on the second page.
+                let body = match page.offset {
+                    0 => r#"{"contacts":[{"id":"a"},{"id":"b"}]}"#,
+                    2 => r#"{"contacts":[{"id":"b"},{"id":"c"}]}"#,
+                    _ => r#"{"contacts":[{"id":"d"}]}"#,
+                };
+                let page: SalaryContactPage = serde_json::from_str(body).unwrap();
+                async move { Ok(page) }
             };
-            let page: SalaryContactPage = serde_json::from_str(body).unwrap();
-            async move { Ok(page) }
-        };
-        let got: Vec<_> = contact_rows(2, pages).collect().await;
-        let ids: Vec<String> = got.into_iter().map(|c| c.unwrap().id.to_string()).collect();
-        assert_eq!(ids, ["a", "b", "c"]);
-        assert_eq!(*calls.lock().unwrap(), [(2, 0), (2, 2), (2, 3)]);
-    }
+            let got: Vec<_> = contact_rows(2, pages).collect().await;
+            let ids: Vec<String> = got.into_iter().map(|c| c.unwrap().id.to_string()).collect();
+            assert_eq!(ids, ["a", "b", "c", "d"]);
+            assert_eq!(*calls.lock().unwrap(), [0, 2, 4]);
+        }
 
-    #[tokio::test]
-    async fn without_has_more_a_full_page_asks_for_the_next() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let pages = |page: Page| {
-            calls.lock().unwrap().push(page.offset);
-            // The list moved: "b" comes again on the second page.
-            let body = match page.offset {
-                0 => r#"{"contacts":[{"id":"a"},{"id":"b"}]}"#,
-                2 => r#"{"contacts":[{"id":"b"},{"id":"c"}]}"#,
-                _ => r#"{"contacts":[{"id":"d"}]}"#,
-            };
-            let page: SalaryContactPage = serde_json::from_str(body).unwrap();
-            async move { Ok(page) }
-        };
-        let got: Vec<_> = contact_rows(2, pages).collect().await;
-        let ids: Vec<String> = got.into_iter().map(|c| c.unwrap().id.to_string()).collect();
-        assert_eq!(ids, ["a", "b", "c", "d"]);
-        assert_eq!(*calls.lock().unwrap(), [0, 2, 4]);
-    }
-
-    #[tokio::test]
-    async fn an_empty_page_that_claims_more_ends_the_list() {
-        let got: Vec<_> = contact_rows(5, |_| async {
-            Ok(
-                serde_json::from_str::<SalaryContactPage>(r#"{"hasMore":true,"contacts":[]}"#)
-                    .unwrap(),
-            )
-        })
-        .collect()
-        .await;
-        assert!(got.is_empty());
+        #[tokio::test]
+        async fn an_empty_page_that_claims_more_ends_the_list() {
+            let got: Vec<_> = contact_rows(5, |_| async {
+                Ok(
+                    serde_json::from_str::<SalaryContactPage>(r#"{"hasMore":true,"contacts":[]}"#)
+                        .unwrap(),
+                )
+            })
+            .collect()
+            .await;
+            assert!(got.is_empty());
+        }
     }
 }
