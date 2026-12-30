@@ -25,7 +25,10 @@ cargo run -p monobank --features installment --example installment_guarantee -- 
 
 <Example example="monobank/installment_guarantee#pdf" />
 
-The SDK accepts the answer only as a PDF, up to 50 MiB, so a cut file never comes back. The
+The SDK accepts the answer only if it begins as a PDF or as CMS SignedData (a signed PDF,
+`.p7s`), whatever its `Content-Type`. The bytes come back as the bank sent them;
+`monobank::installment::guarantee::extract_pdf` takes the PDF out of either form (it does not
+verify the signature). Up to 50 MiB is read, and a file cut at that limit never comes back. The
 letter holds the buyer's name, tax number and passport: store it as personal data.
 
 ## The letter as data
@@ -43,7 +46,9 @@ fields does not.
 <Example example="monobank/installment_guarantee#totals" />
 
 Amounts are `Money`, so no kopiyka is lost. A row without an amount adds nothing. The answer is
-read up to 8 MiB (about 25 000 operations).
+read up to 32 MiB (about 100 000 operations). An answer without `orders`, or an operation
+without its `order_id`, is `Error::Decode`, not an empty day. A date the SDK cannot read is kept
+as text (`BankTime::Unread`).
 
 ## What can go wrong
 

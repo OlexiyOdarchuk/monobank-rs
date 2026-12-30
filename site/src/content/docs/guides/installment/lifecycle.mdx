@@ -46,8 +46,9 @@ cargo run -p monobank --features installment --example installment_lifecycle -- 
 
 <Example example="monobank/installment_lifecycle#reject" />
 
-Обидва виклики надсилаються один раз. Після `Error::Transport` прочитайте `order_state`.
-Віддавайте товар лише на `SUCCESS`.
+Обидва виклики надсилаються один раз. Після `Error::Transport` або `Error::Decode` (відповідь
+без ідентифікатора чи стану) дію, можливо, вже виконано: прочитайте `order_state`. Віддавайте
+товар лише на `SUCCESS`.
 
 ## Чи все виплачено
 

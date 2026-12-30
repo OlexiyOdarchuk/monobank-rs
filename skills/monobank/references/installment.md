@@ -9,7 +9,12 @@ Installment orders for stores: 3 to 25 monthly parts, the store gets the whole p
 - A callback is a hint, never proof: ask `order_state` or `confirm_order`.
 - Hand over goods only on `SUCCESS`. A QR cart confirms itself: `SUCCESS/ACTIVE`.
 - `create_order` is safe to send again with the same `store_order_id`. Nothing else that
-  changes an order is repeated: read the state (or `order_data`) first.
+  changes an order is repeated: read the state (or `order_data`) first. The same after
+  `Error::Decode` of create, confirm, reject or return: the action may have been done.
+- `guarantee_letter_pdf` gives the bytes as sent: a PDF or a signed one (CMS SignedData);
+  `monobank::installment::guarantee::extract_pdf` gives the PDF of either.
+- Dates of answers are `BankTime`: `.get()` for the value, `.unread()` for a text the SDK
+  cannot read.
 - Phones, names, tax numbers, cards, IBANs and guarantee letters are personal data.
 - `create_order` always sends `"type":"payment_installments"` in the program: the sandbox refused
   an order without it on 2026-12-24. There is nothing to set.

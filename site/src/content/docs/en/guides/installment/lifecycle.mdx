@@ -47,8 +47,9 @@ limit.
 
 <Example example="monobank/installment_lifecycle#reject" />
 
-Both calls are sent once. After `Error::Transport`, read `order_state`. Hand over the goods
-only on `SUCCESS`.
+Both calls are sent once. After `Error::Transport` or `Error::Decode` (an answer without an id
+or a state) the action may have been done: read `order_state`. Hand over the goods only on
+`SUCCESS`.
 
 ## Is it paid off
 

@@ -376,7 +376,7 @@ fn hand_built_envelopes() {
 
 #[test]
 fn deep_nesting_is_refused_without_a_deep_stack() {
-    // Far past any envelope: constructed OCTET STRINGs inside one another.
+    // Far past any envelope: constructed octet strings inside one another.
     let mut content = b"\x24\x80".repeat(200_000);
     content.extend_from_slice(b"\x04\x04%PDF");
     content.extend(b"\x00\x00".repeat(200_000));

@@ -38,7 +38,8 @@ tests miss. Each target checks a property, not only that nothing panics.
 | `personal_unparsed` | body | `UnparsedEvent::from_body(..).report()` does not panic; the issue link is at most 6144 bytes |
 | `personal_verify` | `X-Sign`, body | with a fixed key (go-monobank-sdk's test key): `Ok` only for the signed test body. A flag supplies the known body and signature to cover success, no panic |
 | `acquiring_parse`, `acquiring_verify` | body; `X-Sign`, body | as for personal, with a p256 key |
-| `installment_callback` | body, signature | `parse_callback` does not panic; `verify_callback` is `Ok` exactly for the HMAC the target computes itself |
+| `installment_callback` | body, signature | `parse_callback` does not panic and takes no blank order id or state; `verify_callback` is `Ok` exactly for the HMAC the target computes itself |
+| `installment_letter` | a guarantee letter | `extract_pdf` (CMS from outside) does not panic; what it returns starts with `%PDF` and is no longer than the letter |
 | `corporate_signature_callback` | body | `parse_callback` does not panic |
 | `business_token_request` | headers, body | `TokenEndpoint::issue` does not panic; it issues a token only for the right pair |
 | `business_verify` | headers, body | the corp-api receiver's check without I/O (`verify(headers, body, now)`), the delivery signed by the target with a known secret so the parse behind the MAC is reached; no panic; a delivery is taken only with the active token and the right signature, and always when it has them, well-formed headers and a fresh time, whatever the body |
