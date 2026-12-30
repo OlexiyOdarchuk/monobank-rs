@@ -29,6 +29,7 @@ cargo test -p monobank --example http_client
 | `connect_timeout` | 10 с | З'єднання разом із рукостисканням TLS |
 | `proxy(url)` | Проксі середовища | `http://` чи `https://`, з `user:password@` за потреби. HTTPS до банку йде тунелем, проксі запитів не бачить |
 | `root_certificate(pem)` | Немає | Додатковий CA для тестового хоста чи проксі, що розшифровує TLS. Банку не потрібен |
+| `user_agent(app)` | Лише назва SDK | Ваш застосунок перед нею: `myshop/2.1 monobank-rs/<version>`. Видимі символи ASCII та пробіли; рядок іде до банку, тож без секретів і персональних даних |
 | `base_url` | Адреса банку | Тестовий сервер. Простий `http://` лише для цієї машини |
 | `retry`, `rate_limiter` | 3 спроби, без лімітера | Див. [Помилки й повтори](/rust/solutions/errors-and-retries/) і [Ліміти](/rust/solutions/rate-limits/) |
 

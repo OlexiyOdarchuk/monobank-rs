@@ -40,10 +40,10 @@ Rules, whichever framework you use:
 
 | API | Bank waits | Delivers again |
 |---|---|---|
-| Personal | 5 s | after 60 and 600 s, then turns the webhook off |
+| Personal | 5 s | The bank retries after 60 and 600 s, then disables the webhook after the third failure. Bank support confirmed on 2026-12-24 that sending stops after these failures, and said on 2026-12-30 that the webhook has to be registered again for later transactions. Once the endpoint is working, call `Client::set_webhook` again. |
 | Corporate | 5 s | at most 3 tries (at once, 60 s, 600 s); stays on |
 | Acquiring | not documented | up to 3 attempts in all, until it gets 200 (the spec is not consistent on this) |
-| corp-api | 15 s, no redirects | after timeout, connection error, 3xx, 408, 429, 5xx; never after another 4xx |
+| corp-api | 15 s, no redirects | after timeout, connection error, 3xx, 408, 429, 5xx; never after another 4xx. Per bank support (2026-12-24): 5 attempts, one every 4 minutes (the spec says about every five minutes, and not to rely on the interval or a fixed number of attempts); `Retry-After` is ignored; `X-Bank-Delivery-Id` is new on every attempt (use the dedup key); changing the receiver's token stops sending; same-company transfers arrive as two events |
 
 Dedup keys: personal and corporate `account|id`; acquiring the whole invoice state
 (`invoiceId|modifiedDate|status|...`); corp-api `payment.id|status|reverse|X-Bank-Event-Type`;
