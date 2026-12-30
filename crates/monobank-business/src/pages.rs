@@ -47,9 +47,9 @@ use crate::calls::{self, Call};
 use crate::common::Page;
 use crate::common::{Iban, invalid, require_text, second};
 use crate::prelude::*;
-#[cfg(any(feature = "tokio", feature = "blocking"))]
-#[cfg(test)]
+#[cfg(all(test, any(feature = "tokio", feature = "blocking")))]
 use crate::salary::CONTACTS as CONTACTS_ROUTE;
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 use crate::salary::{SalaryContact, SalaryContactId, SalaryContactPage};
 use crate::statement::StatementItem;
 

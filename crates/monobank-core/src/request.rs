@@ -431,7 +431,6 @@ impl ApiRequest {
 
     /// Whether an answer with `status` that could not be read leaves a change that may
     /// have been made.
-    #[cfg(any(feature = "tokio", feature = "blocking"))]
     pub(crate) fn may_have_changed(&self, status: StatusCode) -> bool {
         self.changes && self.expects(status)
     }
