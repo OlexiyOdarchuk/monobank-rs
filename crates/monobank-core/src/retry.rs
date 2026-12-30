@@ -59,7 +59,8 @@ use crate::wire::{Headers, StatusCode};
 /// above first and then for the limiter. The two do not add up with an
 /// [`IntervalLimiter`]: its interval runs from the attempt before, so the longer of the
 /// two decides. A call that is repeated takes longer that way: with an interval of 60 s
-/// and three attempts, up to two minutes more. If a late answer is of no use to you, turn
+/// and three attempts, up to two minutes more, and longer if other calls are waiting for
+/// the same limiter (a retry goes after them). If a late answer is of no use to you, turn
 /// the retries off with [`none`](Self::none).
 ///
 /// ```

@@ -45,8 +45,8 @@ most `max_delay`, and otherwise returns the error with `retry_after()` set.
 
 ```text
 call → [your code] → limiter waits its turn → request → answer
-                       ↑                         │
-                       └── retry policy's pause ←┘ temporary failure
+                       ↑                                  │
+                       └── the retry policy's pause ──────┘ temporary failure
 ```
 
 `IntervalLimiter` keeps a minimum interval between calls:
@@ -74,8 +74,9 @@ How the limiter behaves:
   `Retry-After`) and then for the limiter. The interval runs from the attempt before, so
   the longer of the two decides; they do not add up.
 - **A repeated call takes longer.** With an interval of 60 s and the default three
-  attempts, up to two minutes more. If a late answer is of no use, turn the repeats off with
-  `RetryPolicy::none()`.
+  attempts, up to two minutes more, and longer if other calls are waiting for the same
+  limiter: a repeat goes after them. If a late answer is of no use, turn the repeats off
+  with `RetryPolicy::none()`.
 - **Waiting calls go out in the order they asked.** A dropped call leaves its slot taken,
   so the limit errs on the slow side.
 - **Memory stays bounded.** A key quiet for a whole interval is forgotten when the limiter
