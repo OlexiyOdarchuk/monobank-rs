@@ -2031,7 +2031,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   400); `orders` in the daily report (up to 32 MiB) and an id in each row; at least one
   field of an order in `data` and `info`. A decode error of create, QR cart, confirm,
   reject and return says the action may have been done, and so does their `ApiError` for
-  a 5xx or an unexpected 2xx (not for a 4xx, a refusal). A blank or invalid store id is
+  408, 429, a 5xx or an unexpected 2xx (not for any other 4xx, a refusal). A blank or invalid store id is
   refused by `build()`; an empty `result_callback`, store name or IBAN is not sent.
   Requests are checked before sending (phone `+` and 1 to 15 digits, positive UAH
   amounts, 3 to 25 parts, field lengths of the spec).

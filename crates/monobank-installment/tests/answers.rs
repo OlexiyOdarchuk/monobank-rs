@@ -421,8 +421,8 @@ fn banks<T: std::fmt::Debug>(call: Call<T>, status: u16) -> String {
     }
 }
 
-/// A failure of the bank, or a success that is not the expected one, leaves open whether
-/// the money moved; a refusal (4xx) does not.
+/// A failure of the bank, a 408, a 429 or a success that is not the expected one leaves
+/// open whether the money moved; any other 4xx is a refusal.
 #[test]
 fn an_unexpected_status_of_a_money_call_says_it_may_be_done() {
     let says = |text: String, done: &str| {
@@ -430,7 +430,7 @@ fn an_unexpected_status_of_a_money_call_says_it_may_be_done() {
         assert!(text.contains("may have been"), "{text}");
     };
     let silent = |text: String| assert!(!text.contains("may have been"), "{text}");
-    for status in [500, 502, 503, 504, 202, 204] {
+    for status in [408, 429, 500, 502, 503, 504, 202, 204] {
         says(
             banks(calls::create_order(&create()).unwrap(), status),
             "created",
@@ -457,7 +457,7 @@ fn an_unexpected_status_of_a_money_call_says_it_may_be_done() {
         banks(calls::create_qr_cart(&cart()).unwrap(), 200),
         "new store_order_id",
     );
-    for status in [400, 401, 403, 404, 409, 429] {
+    for status in [400, 401, 403, 404, 409] {
         silent(banks(calls::create_order(&create()).unwrap(), status));
         silent(banks(calls::confirm_order(&order_id()).unwrap(), status));
         silent(banks(calls::reject_order(&order_id()).unwrap(), status));
