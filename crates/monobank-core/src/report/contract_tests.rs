@@ -16,7 +16,12 @@ use super::shape::{self, Shape};
 use super::tree::Node;
 use super::vocab::{Action, JsonType};
 
-const GOLDENS: [(&str, &str); 5] = [
+const GOLDENS: [(&str, &str); 6] = [
+    // Ours too: a time that came as a number (#457), so `got.type` is not `string`.
+    (
+        "unknown-value-integer",
+        include_str!("../../tests/fixtures/reports/unknown-value-integer.json"),
+    ),
     // Ours, for go-monobank-sdk to copy: a field that describes a person, so the
     // report says nothing of its value (#457). Written from the issue, not from this
     // code's output.
@@ -123,6 +128,32 @@ struct MonoId {
 
 const MONO_ID_BODY: &str = r#"{"clientId":"kKGVoZuHWzqVoZuH","fName":"Петро","lName":"Петренко","gender":"IvanPetrenko","inn":"1234567890"}"#;
 
+/// A time read leniently, as the providers API reads a grant's.
+fn unreadable<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    crate::__private::note_unreadable(&value);
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code, reason = "only decoded")]
+struct GrantsAnswer {
+    grants: Vec<GrantAnswer>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code, reason = "only decoded")]
+struct GrantAnswer {
+    request_id_mask: String,
+    name: String,
+    #[serde(deserialize_with = "unreadable")]
+    granted_at: (),
+}
+
+const GRANTS_BODY: &str = r#"{"grants":[{"requestIdMask":"kKGVoZuHWzqVoZuH","name":"Петренко Іван","grantedAt":1801389600}]}"#;
+
 /// Go's `clientInfoBody`.
 const CLIENT_INFO_BODY: &str = concat!(
     r#"{"clientId":"kKGVoZuHWzqVoZuH","name":"Петренко Іван","webHookUrl":"https://example.com/hook","#,
@@ -139,7 +170,8 @@ const STATEMENT_BODY: &str = concat!(
 const INVOICE_ERROR_BODY: &str = r#"{"errCode":"leak-comment-7f3a","errText":"Петренко Іван"}"#;
 
 /// The values the inputs carry; none may reach a payload, a link or a warn.
-const PRIVATE: [&str; 13] = [
+const PRIVATE: [&str; 14] = [
+    "1801389600",
     "kKGVoZuHWzqVoZuH",
     "Петренко",
     "example.com",
@@ -272,6 +304,23 @@ fn reports() -> HashMap<&'static str, Behaviour> {
             Some(hidden_body),
             hidden_cut,
         ),
+    );
+
+    let (found, body, cut) = read::<GrantsAnswer>(GRANTS_BODY);
+    let (path, value) = found.unknown.first().cloned().unwrap();
+    let got = found.unknown_types[&(path.clone(), value.clone())];
+    out.insert(
+        "unknown-value-integer",
+        Behaviour::new(
+            go_env(),
+            What::UnknownValue { path, value },
+            Action::DecodedAsUnknown,
+            &personal(1, "/personal/corp/grants"),
+            Some(body),
+            cut,
+        )
+        .came_as(got)
+        .without_value(),
     );
 
     let (found, body, cut) = read::<Vec<StatementItem>>(STATEMENT_BODY);

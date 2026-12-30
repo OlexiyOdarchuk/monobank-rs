@@ -393,11 +393,14 @@ async fn a_400_in_a_known_format_is_expected_where_no_4xx_is_listed() {
     assert_eq!(listed.len(), 1, "{listed:?}");
 }
 
-/// A time the decoder could not read and that came as a number: the report says so
-/// (#457), with the class and length of its digits and never the digits.
+/// A time the decoder could not read says which JSON type it came as (#457), and
+/// nothing of its text, however short.
 #[tokio::test]
 async fn an_unreadable_value_is_reported_with_the_type_it_came_as() {
     /// Stands for a time field of an API crate's lenient decoder.
+    #[derive(serde::Deserialize)]
+    #[serde(transparent)]
+    struct Lenient(#[serde(deserialize_with = "lenient")] ());
     fn lenient<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
         let value = Value::deserialize(deserializer)?;
         crate::__private::note_unreadable(&value);
@@ -405,23 +408,51 @@ async fn an_unreadable_value_is_reported_with_the_type_it_came_as() {
     }
     #[derive(serde::Deserialize)]
     struct Model {
-        #[serde(rename = "date", deserialize_with = "lenient")]
-        _date: (),
+        #[serde(rename = "date")]
+        _date: Vec<Lenient>,
     }
 
     let route = "/api/merchant/pubkey";
-    let server = server(route, 200, r#"{"date":1801389600}"#, "application/json").await;
+    let body = r#"{"date":[17,true,1.5,[41],{"id":"x41"}]}"#;
+    let server = server(route, 200, body, "application/json").await;
     transport(&server)
         .execute::<Model>(ApiRequest::get(route), &NoAuth)
         .await
         .unwrap();
     let reports = noticed("GET /api/merchant/pubkey", "unknown-value");
-    assert_eq!(reports.len(), 1, "{reports:?}");
-    assert_eq!(
-        payload(&reports[0])["got"],
-        serde_json::json!({"class":"digits","length":10,"type":"integer"})
-    );
-    assert!(!reports[0].payload().contains("1801389600"));
+    let types: Vec<Value> = reports
+        .iter()
+        .map(|report| payload(report)["got"]["type"].clone())
+        .collect();
+    assert_eq!(types, ["integer", "boolean", "number", "array", "object"]);
+    for report in &reports {
+        let link = url::Url::parse(&report.issue_url()).unwrap();
+        let shape = link
+            .query_pairs()
+            .find(|(name, _)| name == "shape")
+            .unwrap()
+            .1;
+        let got = shape.lines().find(|line| line.contains("\"got\"")).unwrap();
+        assert!(got.ends_with(r#""value":"?"}"#), "{got}");
+        let warn = report.warn(Sending::Off);
+        assert!(warn.contains("date[] was a value, which the SDK"), "{warn}");
+    }
+}
+
+/// Only the docs portal documents the subscriptions; its statuses count as the spec's.
+#[tokio::test]
+async fn a_route_of_the_portal_reports_only_an_unlisted_status() {
+    let route = "/api/merchant/subscription/list";
+    let place = "GET /api/merchant/subscription/list";
+    for (status, expected) in [(405, 0), (409, 1)] {
+        let server = server(route, status, r#"{"errCode":4149}"#, "application/json").await;
+        let error = transport(&server)
+            .execute::<Value>(ApiRequest::get(route), &NoAuth)
+            .await;
+        assert!(matches!(error, Err(Error::Api(_))), "{error:?}");
+        let reports = noticed(place, "unexpected-status");
+        assert_eq!(reports.len(), expected, "{status}: {reports:?}");
+    }
 }
 
 #[tokio::test]

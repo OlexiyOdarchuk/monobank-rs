@@ -3,3 +3,6 @@
   reported, without its text, and a number in place of a time is reported as a number.
   A 400 in a known error format from an endpoint whose spec lists no 4xx is no longer
   reported.
+- Reports of undocumented behaviour: an unexpected status is now noticed on the acquiring
+  endpoints only the docs portal documents (subscriptions, the split receivers, POS
+  cancel, T2P, monopay keys).

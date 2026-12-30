@@ -1042,6 +1042,8 @@ a known error format) and `new-field` (a key the model does not have).
   link and the signature. The list is `HIDDEN_VALUE_FIELDS` in the crate and
   `edge/report/hidden.json` in the Worker (a test keeps them equal), matched against the
   last name of the path; the Worker refuses a class or a length for them.
+  The statuses are those of the specs; for acquiring, of the ReDoc spec and the docs
+  portal's together (`scripts/report-vocab.py`).
   `unexpected-status` leaves out 401, 403, 404 on a path with an id, 429, every 5xx,
   empty and non-JSON bodies, and endpoints with no statuses in the vocabulary (jars:
   `POST /api/handler`, `GET /bank/jar/{longJarId}`). It also leaves out a 400 with a known

@@ -26,7 +26,7 @@ for jars (no spec), an embedded or blocking mode (Rust has none).
 
 | Kind | Seen where | `expected` / `got` | Actions |
 |---|---|---|---|
-| `unknown-value` | a `string_enum!` decoded into `Unknown(_)` | `{"enum":true,"path":..,"type":"string"}` / `{"class":..,"length":..,"type":"string"}` | `decoded-as-unknown`, `answered-200-to-OnUnknownType` |
+| `unknown-value` | a `string_enum!` decoded into `Unknown(_)` | `{"enum":true,"path":..,"type":"string"}` / `{"class":..,"length":..,"type":..}`: `type` is what the value came as, `string` but for a time that came as something else | `decoded-as-unknown`, `answered-200-to-OnUnknownType` |
 | `unparsed` | a 2xx body or a signed webhook body that does not decode | the first field that does not fit, its expected and actual JSON type | `returned-decode-error`, `answered-200-to-OnUnparsed`, `answered-400`, `answered-500` |
 | `unexpected-status` | a status the spec does not list for the endpoint, or an error body in no known format | `{"path":"","type":"object"}` / the body's JSON type | `returned-api-error` |
 | `new-field` | a key the model does not read; only with `autoreport`, once per endpoint and model per process | `{"path":"a.b.?","type":"object"}` / the new value's type | `decoded-as-unknown` |
@@ -54,6 +54,8 @@ of `UnparsedEvent::report`) stays as it is: Go also keeps the released form of i
   copy of `edge/report/`: a crate on crates.io cannot read files outside itself. A test
   checks the two agree, and another that every endpoint the API crates document (doc
   alias next to its method and path) is in it.
+  An acquiring route's statuses are those of the ReDoc spec and the docs portal's spec
+  together (2026-12-30).
 - `class`: `enum_class` and the rule for showing a value in the local link, exactly the
   rules of the 2026-12-18 comment.
 - `probe`: a deserializer over a tree of the body (integers and numbers told apart by

@@ -363,3 +363,16 @@ describe('fields that describe a person', () => {
     assert.doesNotMatch(text, /class|characters|"length"/);
   });
 });
+
+describe('an unknown value that did not come as a string', () => {
+  const integer = () => payload('unknown-value-integer');
+
+  test('is accepted with its type, with the golden\'s signature', async () => {
+    assert.doesNotThrow(() => check(JSON.stringify(integer()), NOW));
+    assert.doesNotThrow(() => check(JSON.stringify(golden('unknown-value-integer').payload), NOW));
+    assert.equal(await signature(integer()), golden('unknown-value-integer').signature);
+    const { env, github } = setup();
+    assert.ok((await post(env, integer())).ok);
+    assert.ok(github[0].data.body.includes('"got": {"class":"digits","length":10,"type":"integer"}'), github[0].data.body);
+  });
+});

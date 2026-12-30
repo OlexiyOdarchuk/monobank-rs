@@ -354,7 +354,7 @@ pub(crate) fn grant_time<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> core::result::Result<Option<Timestamp>, D::Error> {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
-    Ok(value.filter(|value| !value.is_null()).and_then(|value| {
+    Ok(value.and_then(|value| {
         let time = value.as_str().and_then(|text| text.parse().ok());
         if time.is_none() {
             monobank_core::__private::note_unreadable(&value);
