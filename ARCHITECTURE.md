@@ -559,10 +559,13 @@ size, and the limit also counts what a user's HTTP client decompresses.
   repeats every DELETE and shows it). An endpoint that answers success for an object
   already gone may opt in, and so may one whose crate says what a repeated 404 means
   (`gone_if_repeated`, one object; `unknown_if_repeated`, a list).
+- A 4xx on a repeat of a call with an `Idempotency-Key`, after an attempt that may have
+  reached the bank (as below), says that attempt may have been carried out and to repeat
+  only with the same key: read as a clean refusal it could be paid again with a new one.
 - What a repeat of such a DELETE is told. An earlier attempt counts if it may have reached
   the bank: a lost or broken answer, a timeout after sending, 408 or 5xx; a refused
   connection and a 429 do not (the SDK does not repeat a 408 itself). After one:
-  a 404 with an empty or JSON body is success for one object and stays an error with the
+  a 404 with an empty body or a JSON object is success for one object and stays an error with the
   crate's note for a list; a 404 with any other body (a gateway's page, one that breaks
   off) is `Error::Api` 404 saying the outcome is unknown; another 4xx keeps its status and
   says the earlier attempt may have been carried out. A first answer is never changed.

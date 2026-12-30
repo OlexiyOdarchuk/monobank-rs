@@ -11,6 +11,8 @@ mod support;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::str::FromStr;
+use std::time::Duration;
 
 use monobank_business::payments::{PaymentReceiver, PaymentRequest};
 use monobank_business::payslips::{
@@ -307,5 +309,92 @@ async fn an_answer_that_leaves_a_change_unknown_says_so() {
         for text in reads {
             assert!(!text.contains("may have been done"), "{status}: {text}");
         }
+    }
+}
+
+const PREPARE: &str = "/ext/v1/payment/prepare";
+
+/// The first answers, one per status, then `body` with the last status.
+async fn answering(statuses: &[u16], body: &str) -> MockServer {
+    let server = MockServer::start().await;
+    for (i, status) in statuses.iter().enumerate() {
+        let mut answer = ResponseTemplate::new(*status).set_body_string(body);
+        if *status == 429 {
+            answer = answer.insert_header("retry-after", "0");
+        }
+        let mock = Mock::given(any())
+            .respond_with(answer)
+            .with_priority(u8::try_from(i + 1).unwrap());
+        if i + 1 < statuses.len() {
+            mock.up_to_n_times(1).mount(&server).await;
+        } else {
+            mock.mount(&server).await;
+        }
+    }
+    server
+}
+
+/// The error text of `prepare_payment` through each client.
+async fn preparing(statuses: &[u16], body: &str) -> [String; 2] {
+    let retry = || {
+        RetryPolicy::default()
+            .base_delay(Duration::from_millis(1))
+            .max_delay(Duration::from_secs(1))
+    };
+    let key = || IdempotencyKey::from_str(KEY).unwrap();
+    let server = answering(statuses, body).await;
+    let client = Client::builder(TOKEN)
+        .base_url(server.uri())
+        .retry(retry())
+        .build()
+        .unwrap();
+    let first = client.prepare_payment(&payment(), &key()).await;
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        statuses.len()
+    );
+    let server = answering(statuses, body).await;
+    let url = server.uri();
+    let second = tokio::task::spawn_blocking(move || {
+        blocking::Client::builder(TOKEN)
+            .base_url(url)
+            .retry(retry())
+            .build()
+            .unwrap()
+            .prepare_payment(&payment(), &key())
+    })
+    .await
+    .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert!(requests.iter().all(|r| r.url.path() == PREPARE));
+    [first, second].map(|result| result.unwrap_err().to_string())
+}
+
+/// A refusal of a repeat does not undo an attempt that may have arrived.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_repeat_of_a_keyed_call_says_the_earlier_attempt_may_have_worked() {
+    const EARLIER: &str = "an earlier attempt may have been carried out";
+    for statuses in [&[502, 403][..], &[500, 404], &[502, 429, 400]] {
+        for text in preparing(statuses, "").await {
+            assert!(text.contains(EARLIER), "{statuses:?}: {text}");
+            assert!(
+                text.contains("same idempotency key"),
+                "{statuses:?}: {text}"
+            );
+        }
+    }
+    // Nothing earlier, or only a refusal.
+    for statuses in [&[403][..], &[429, 403]] {
+        for text in preparing(statuses, "").await {
+            assert!(!text.contains(EARLIER), "{statuses:?}: {text}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_cannot_be_read_says_to_repeat_with_the_same_key() {
+    for text in preparing(&[200], "{}").await {
+        assert!(text.contains("may have been done"), "{text}");
+        assert!(text.contains("same idempotency key"), "{text}");
     }
 }
