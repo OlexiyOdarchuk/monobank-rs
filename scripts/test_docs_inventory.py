@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -231,6 +232,53 @@ class About(unittest.TestCase):
         self.assertTrue(inventory.about("business", "x", "use monobank::business::Client;"))
         self.assertTrue(inventory.about("business", "x", "monobank_business::Client"))
         self.assertFalse(inventory.about("business", "guides/personal/statements", "personal::"))
+
+
+SKIPPED = re.compile(
+    r'//[^\n]*'
+    r'|r(#*)"(?s:.*?)"\1'
+    r"|'(?:\\.|[^'\\\n])'"
+    r'|"(?:\\(?s:.)|[^"\\])*"'
+)
+LIST = re.compile(r"^(?:monobank_core::)?endpoints! \{", re.MULTILINE)
+
+
+def listed_calls(crate):
+    """(client, name) of every `pub fn` in the crate's `endpoints!` blocks.
+
+    Found by matching braces, apart from the reader under test, so that a call it
+    loses is noticed.
+    """
+    found = []
+    for file in sorted((crate / "src").rglob("*.rs")):
+        # Comments, strings and character literals may hold braces and quotes.
+        text = file.read_text(encoding="utf-8")
+        code = SKIPPED.sub("", text)
+        blocks = list(LIST.finditer(code))
+        # None may be lost with a string that was not skipped as one.
+        assert len(blocks) == len(LIST.findall(text)), f"{file}: a list was skipped"
+        for block in blocks:
+            depth, end = 1, block.end()
+            while depth:
+                depth += {"{": 1, "}": -1}.get(code[end], 0)
+                end += 1
+            # rustfmt closes the macro at column 0; anything else is a lost count.
+            assert code[end - 2 : end] == "\n}", f"{file}: unmatched braces"
+            body = code[block.end() : end]
+            client = re.search(r"\bimpl ([\w:]+) via\b", body).group(1).rsplit("::", 1)[-1]
+            found += [(client, name) for name in re.findall(r"\bpub fn (\w+)", body)]
+    return found
+
+
+class RealCrates(unittest.TestCase):
+    def test_every_call_of_every_list_is_in_the_inventory_under_its_client(self):
+        for api in ("personal", "corporate", "business", "acquiring", "installment", "openbanking"):
+            with self.subTest(api):
+                path = inventory.CRATES / f"monobank-{api}"
+                listed = listed_calls(path)
+                self.assertTrue(listed, "no `endpoints!` list found")
+                inventoried = {(row["client"], row["name"]) for row in inventory.calls(path)}
+                self.assertEqual(sorted(set(listed) - inventoried), [])
 
 
 if __name__ == "__main__":
