@@ -308,3 +308,58 @@ describe('issues', () => {
     assert.ok([...rows.keys()].some((k) => k.startsWith('pending|')));
   });
 });
+
+describe('fields that describe a person', () => {
+  const hidden = () => payload('unknown-value-hidden');
+
+  test('type alone is accepted, with the golden\'s signature', async () => {
+    assert.doesNotThrow(() => check(JSON.stringify(hidden()), NOW));
+    assert.doesNotThrow(() => check(JSON.stringify(golden('unknown-value-hidden').payload), NOW));
+    assert.equal(await signature(hidden()), golden('unknown-value-hidden').signature);
+  });
+
+  test('a class or a length for them is refused with 400', async () => {
+    const { env, github } = setup();
+    for (const path of ['gender', 'documentType', 'accounts[].gender', 'accounts.documentType', 'gender[]']) {
+      const alone = hidden();
+      alone.expected.path = path;
+      assert.doesNotThrow(() => check(JSON.stringify(alone), NOW), path);
+      for (const got of [
+        { class: 'lowercase', length: 3, type: 'string' },
+        { class: 'lowercase', type: 'string' },
+        { length: 3, type: 'string' },
+      ]) {
+        const told = hidden();
+        told.expected.path = path;
+        told.got = got;
+        assert.equal((await post(env, told)).status, 400, `${path} ${JSON.stringify(got)}`);
+      }
+    }
+    assert.equal(github.length, 0);
+  });
+
+  test('any other field needs all three', () => {
+    for (const path of ['accounts[].type', 'type', 'gender.type']) {
+      for (const got of [{ type: 'string' }, { class: 'lowercase', type: 'string' }, { length: 3, type: 'string' }]) {
+        const p = hidden();
+        p.expected.path = path;
+        p.got = got;
+        assert.throws(() => check(JSON.stringify(p), NOW), `${path} ${JSON.stringify(got)}`);
+      }
+      const all = hidden();
+      all.expected.path = path;
+      all.got = { class: 'lowercase', length: 3, type: 'string' };
+      assert.doesNotThrow(() => check(JSON.stringify(all), NOW), path);
+    }
+  });
+
+  test('the issue says only that the value is not one the SDK knows', async () => {
+    assert.equal(reason(hidden()), golden('unknown-value-hidden').issue.reason.replace(', which the SDK does not know', ' the SDK does not know'));
+    assert.equal(title(hidden()), golden('unknown-value-hidden').issue.title);
+    const { env, github } = setup();
+    assert.ok((await post(env, hidden())).ok);
+    const text = github[0].data.body;
+    assert.ok(text.includes('"got": {"type":"string"}'), text);
+    assert.doesNotMatch(text, /class|characters|"length"/);
+  });
+});
