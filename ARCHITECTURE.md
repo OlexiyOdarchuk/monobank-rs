@@ -370,7 +370,7 @@ Decided (maintainer, 2026-12-17; `plans/embedded-and-blocking.md`, section 2), b
   both and compares attempts, waits and results. What an answer means (expected, too
   large, repeat with the bank's `Retry-After`, final error) is one function too
   (`front::judge`), shared by both transports with the base URL checks and the headers
-  every request gets. `IntervalLimiter`'s slot decision takes `now` (`reserve_at`); its
+  every request gets. `IntervalLimiter`'s decisions take `now` (`ask`, `look`); its
   clock is tokio's with `tokio`, else the standard library's. It implements both
   `RateLimiter` and `BlockingRateLimiter` over the same queue, so one limiter in an
   `Arc` paces an async and a blocking client together.
@@ -577,7 +577,13 @@ size, and the limit also counts what a user's HTTP client decompresses.
   the method, the route template and the optional key, and can grow; a limiter that
   cannot decide (a shared store is down) returns `Error::RateLimiter` and nothing is
   sent. Built in: `IntervalLimiter` (minimum
-  interval, optionally per key, idle keys dropped lazily on access, no background task).
+  interval, optionally per key, no background task).
+- `IntervalLimiter`'s invariants (#453, 2026-12-30): two calls let through are never closer
+  than the interval, counted from when they really went and not from planned slots; waiting
+  calls go in the order they asked; a dropped wait leaves nothing behind (the calls after it
+  move up, and with none after it the next call waits no longer). A waiting call that nobody
+  polls does not stop the others: a later one passes it once its own turn has come. Quiet
+  keys are looked for once an interval, not on every call.
 - The limiter is asked before every attempt, repeats included (#437, 2026-12-30; before
   that once per call): the bank counts every request, and go-monobank-sdk does the same. A
   repeat waits for its pause (backoff or `Retry-After`) first and then asks, with the same

@@ -938,14 +938,20 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_repeat_waits_behind_the_calls_that_asked_before_it() {
         use crate::limit::{IntervalLimiter, RateLimitContext, RateLimiter};
-        let limiter = IntervalLimiter::new(Duration::from_secs(60));
+        let limiter = std::sync::Arc::new(IntervalLimiter::new(Duration::from_secs(60)));
         let ask = || limiter.acquire(RateLimitContext::new(&crate::wire::Method::GET, "/x", None));
         let mut first = true;
         let (result, times) = attempt_times_with(RetryPolicy::default(), 1, None, || {
             let slot = ask();
             // Another call asks while the first attempt is out: it gets the slot at 60 s.
             if std::mem::take(&mut first) {
-                drop(ask());
+                let limiter = std::sync::Arc::clone(&limiter);
+                tokio::spawn(async move {
+                    let get = &crate::wire::Method::GET;
+                    limiter
+                        .acquire(RateLimitContext::new(get, "/x", None))
+                        .await
+                });
             }
             slot
         })
