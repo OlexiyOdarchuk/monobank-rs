@@ -33,7 +33,7 @@ std = [
 tokio = ["std", "monobank-personal/tokio", "monobank-core/tokio", "dep:futures-util"]
 # The blocking client on ureq (`blocking::Client`). The crate's own code needs no tokio
 # or reqwest for it.
-blocking = ["std", "monobank-core/blocking"]
+blocking = ["std", "monobank-core/blocking", "monobank-personal/blocking"]
 autoreport = ["tokio", "monobank-core/autoreport"]
 rustls = ["monobank-core/rustls", "monobank-personal/rustls"]
 # TLS through the platform's library. With the default features off, turn on `tokio` or

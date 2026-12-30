@@ -144,7 +144,6 @@ impl<T> Call<T> {
     /// async client then reports what that model does not read, as it does for
     /// [`json`](Self::json). Answers with another status are not checked.
     #[doc(hidden)]
-    #[must_use]
     pub fn with_model_on<B: DeserializeOwned + 'static>(self, status: StatusCode) -> Self {
         #[cfg(feature = "tokio")]
         {
