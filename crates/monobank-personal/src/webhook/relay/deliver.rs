@@ -541,7 +541,9 @@ mod tests {
     async fn a_get_to_a_name_with_a_private_address_is_refused_before_it_connects() {
         let (lookup, calls) = stub(vec![vec!["10.0.0.1:0", "93.184.215.14:0"]]);
         let sender = Sender::checked_with(false, lookup).unwrap();
-        let url = TargetUrl::parse("https://rebind.example:8443/hook", false).unwrap();
+        // The address rule does not depend on the scheme, and `http` needs no TLS, so
+        // every build states it.
+        let url = TargetUrl::parse("http://rebind.example:8443/hook", true).unwrap();
         for _ in 0..2 {
             assert!(matches!(
                 sender.validate(&url).await,
@@ -553,6 +555,17 @@ mod tests {
             2,
             "resolved again for each connection"
         );
+
+        // An HTTP client without TLS refuses `https` before it resolves the name, so
+        // only a build with TLS can say why. Another crate in the same build may turn
+        // TLS on, so without these features only the refusal is certain.
+        let url = TargetUrl::parse("https://rebind.example:8443/hook", false).unwrap();
+        let refused = sender.validate(&url).await;
+        if cfg!(any(feature = "rustls", feature = "native-tls")) {
+            assert!(matches!(refused, Err(GetFailure::Forbidden)), "{refused:?}");
+        } else {
+            assert!(refused.is_err());
+        }
     }
 
     fn job(body: &[u8]) -> Job {
