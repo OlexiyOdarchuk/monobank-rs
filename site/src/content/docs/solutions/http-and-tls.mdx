@@ -57,7 +57,7 @@ HTTP-бібліотеки є його `source()`, для журналу.
 платформи, вимкніть типові функції фасаду (`default-features = false`):
 
 ```sh
-cargo add monobank --no-default-features --features personal,native-tls
+cargo add monobank --no-default-features --features personal,tokio,native-tls
 ```
 
 Тоді rustls справді не потрапляє в збірку: кожен крейт SDK має ті самі функції `rustls`

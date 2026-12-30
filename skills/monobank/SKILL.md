@@ -5,11 +5,11 @@ description: "Write correct Rust code for the monobank (Ukraine) APIs with the u
 
 # monobank-rs
 
-An unofficial async Rust SDK for the monobank APIs. Not made by monobank. Docs:
+An unofficial Rust SDK for the monobank APIs. Not made by monobank. Docs:
 <https://monobank.ishawyha.dev/rust/en/> (<https://monobank.ishawyha.dev/rust/llms.txt> has every page as text).
 The API reference of each item is `cargo doc` / docs.rs. **Do not guess names: look them up.**
 
-Add **one** crate, `monobank`; each API is a module behind a feature:
+For server applications add **one** crate, `monobank`; each API is a module behind a feature:
 
 ```sh
 cargo add monobank                        # personal (default): rates, jars, accounts, statements
@@ -18,8 +18,19 @@ cargo add monobank --features acquiring   # also acquiring
 
 Write `use monobank::personal::...` / `use monobank::acquiring::...`. Items every API shares are at
 the root: `monobank::{Error, Result, Money, Currency, Mcc, Secret, RetryPolicy, IntervalLimiter}`,
-plus `monobank::types` and `monobank::webhook` (the parts of a webhook receiver). Do not add the smaller `monobank-*` crates it is built from. Reference:
+plus `monobank::types` and `monobank::webhook` (the parts of a webhook receiver). These exports assume the default async build. Reference:
 <https://docs.rs/monobank>.
+
+## Choose a runtime
+
+- Defaults are `personal`, `tokio` and `rustls`. Keep `tokio` for async clients and receivers.
+- Synchronous thread: `cargo add monobank --no-default-features --features personal,blocking,rustls`.
+  Use `monobank::personal::blocking::Client`. Both client features enable `std`.
+  Share an `IntervalLimiter`. Verify the original webhook bytes before parsing them.
+- Device: enable the API alone for pure `calls` with an allocator. Use the separate
+  `monobank-embassy` crate, an Embassy timer and a TLS connector. See
+  `examples/esp32c3` for provisioning. Prefer tokenless rates or jar balances.
+  Never put tokens in firmware. Coordinate statement reads per token across devices.
 
 ## Which module
 
@@ -31,7 +42,7 @@ plus `monobank::types` and `monobank::webhook` (the parts of a webhook receiver)
 | My accounts, balances, statements (personal token) | `personal` | `Client::client_info`, `Client::statement_stream` |
 | Take card payments (merchant token) | `acquiring` | `monobank::acquiring::Client::create_invoice`, `Client::invoice_status`; no reference file here, read the module docs: `cargo doc -p monobank --features acquiring --open` |
 | Money, currencies, merchant categories | always | `monobank::{Money, Currency, Mcc}`, `monobank::types` |
-| Errors, retries, limiter, secrets | always | `monobank::{Error, RetryPolicy, IntervalLimiter, Secret}` |
+| Errors, retries, limiter, secrets | `std` for the limiter | `monobank::{Error, RetryPolicy, IntervalLimiter, Secret}` |
 
 This skill covers what the table lists. For the `corporate`, `business`, `installment` and
 `openbanking` features read the docs of their module (`cargo doc -p monobank --all-features`) first

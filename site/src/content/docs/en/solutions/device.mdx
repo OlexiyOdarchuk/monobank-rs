@@ -1,0 +1,57 @@
+---
+title: "monobank on a device with Embassy"
+description: "Choose a call for an ESP32, stream statement rows and protect the token. Includes an ESP32-C3 example."
+sidebar:
+  order: 12
+  label: "On a device"
+counterpart: solutions/device
+---
+
+import Example from '~/components/Example.astro';
+
+## Choose the least access you need
+
+| Task | Device path |
+|---|---|
+| Show rates | `GET /bank/currency`, no token. Refresh at most every five minutes. |
+| Show a jar balance and goal | `GET /bank/jar/{id}`, no token. This does not identify payers. |
+| List your accounts or track payments | Personal token. Use client info for accounts and the statement for rows. |
+| Show a payment QR or check an order | Acquiring invoice calls or installment order status with the corresponding credentials. |
+| Receive events | Run an HTTPS receiver on a server. Pull from a relay with a separate client and relay key. |
+| Corporate, business or Open Banking | Use pure calls with your own transport. Open Banking needs mTLS with a QWAC. The SDK’s device TLS connector cannot present one. |
+
+## Build the request
+
+Enable only the needed API, for example `cargo add monobank --no-default-features --features personal`.
+A call builds a request and knows how to decode its answer. This host example prints the method without contacting the bank.
+
+<Example example="monobank/device_call#call" />
+
+On the board use the separate `monobank-embassy` crate. Supply an allocator, an Embassy timer
+and TCP. The optional `embedded-tls-0_19` connector needs 32 fresh random bytes with Wi-Fi
+active. It checks the server name and chain against bundled roots. Without a trusted clock
+it skips validity dates. Use `Tls::with_clock` when trusted time is available. A rates display
+does not need a client certificate.
+
+## Stream a statement
+
+`Client::execute` buffers up to 32 KiB. A page of 500 rows can exceed 200 KB.
+`execute_rows_as::<StatementSummary>` splits the JSON array one element at a time.
+Each complete element must fit in 8 KiB, including fields you skip. Process rows idempotently.
+A read may fail after you have seen some rows.
+
+The [ESP32-C3 firmware](https://github.com/OlexiyOdarchuk/monobank-rs/tree/main/examples/esp32c3)
+waits for DHCP, allows 30 seconds per call and feeds a 60-second watchdog. It saves the newest
+second and IDs at that second only after a complete, non-full page changes the cursor.
+Re-read that second on restart. Reconcile a full page before advancing.
+Share **one statement call per 60 seconds per token** across devices and accounts.
+Relay pulls verify the bank signature. Reconcile gaps from the statement.
+
+## Protect access
+
+Use your own token for your own accounts only. Provision encrypted NVS separately, enable
+flash encryption and Secure Boot v2, and keep credentials out of source control and firmware
+images. The example keeps timestamps and IDs in a separate unencrypted journal.
+Revoke a lost device’s token at [api.monobank.ua](https://api.monobank.ua/).
+A provider signing key or business token carries at least the same risk. Prefer a server
+when the device cannot protect those credentials.

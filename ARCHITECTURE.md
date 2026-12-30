@@ -19,7 +19,7 @@ config and client singletons of `monobank-laravel` (#85), its webhook routes and
 
 ## What this is
 
-An unofficial, async Rust SDK for every public monobank API. It is a rewrite of
+An unofficial Rust SDK for every public monobank API. It is a rewrite of
 [go-monobank-sdk](https://github.com/OlexiyOdarchuk/go-monobank-sdk) (v2.3.0), not a port:
 the Go code is the source of domain knowledge (what the API really does, where the
 spec is wrong or silent), the Rust code follows Rust idioms. The Go code also has bugs:
@@ -45,13 +45,13 @@ Spec drift found on 2026-12-16 against the Go SDK's last check (2026-11-16):
   changed (the file hash changed), so `monobank-business` is checked field by field.
 - personal, acquiring, installment, open banking: unchanged.
 
-Planned for 1.0.0 (maintainer, 2026-12-17): a blocking client (ureq 3, feature
-`blocking`) and a device front-end for ESP32 with embassy (`monobank-embassy`), both on
-a public layer of calls that build requests and parse answers without I/O. Built so far:
-the calls layer (#162), core's blocking transport (#163), personal and acquiring
-with blocking and device builds (#164, #165), and the Embassy transport (#170)
-with both APIs and signed relay pulls. Design:
-`plans/embedded-and-blocking.md`.
+All six APIs expose pure `calls` that build requests and parse answers without I/O.
+The async and blocking clients run the same calls. A device can build the API crates
+with `no_std` and `alloc`. The separate `monobank-embassy` crate runs calls over a
+supplied connector and streams arrays one element at a time. Its TLS connector supports
+server authentication. Open Banking requires a separate mTLS connector.
+See `examples/esp32c3` for the standalone firmware and `plans/embedded-and-blocking.md`
+for the design.
 
 ### Out of scope (each has an issue for votes and pull requests)
 
@@ -111,12 +111,15 @@ Rules:
 - The facade has a feature per API (`personal`, `corporate`, `business`, `acquiring`,
   `installment`, `openbanking`), `axum` and `actix-web` for webhook handlers, `rustls` (default) or
   `native-tls`, and `reqwest-0_13` (see "Public dependencies"). Default features:
-  `personal` + `rustls`. Users write
+  `personal` + `tokio` + `rustls`. Both `tokio` and `blocking` imply `std`. The facade
+  forwards these three features to enabled APIs only. Without defaults,
+  `personal,blocking,rustls` selects ureq without reqwest or Tokio. Users write
   `cargo add monobank --features acquiring` and `use monobank::acquiring::Client`.
   The facade is wired from the start (2026-12-16): a crate's own pull request adds its
   feature and re-export to `crates/monobank/` (and its `rustls`/`native-tls`/`axum`/`actix-web`
   passthrough with `?`), so the docs and examples always use `monobank`.
-- All crates share one version and are released together (workspace version), except
+- `monobank-embassy` has its own 0.x version line. The remaining crates share
+  the workspace version except
   `monobank-laravel` (maintainer, 2026-12-17; `plans/laravel.md`). It sits on top of
   the facade, with the facade's API features forwarded, so `Inject<monobank::x::Client>`
   in an app is the type it registers. Its version follows `laravel-rust`'s minor,

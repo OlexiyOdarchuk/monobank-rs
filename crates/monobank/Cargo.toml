@@ -306,6 +306,14 @@ name = "http_client"
 required-features = ["tokio", "personal"]
 test = true
 
+[[example]]
+name = "blocking"
+required-features = ["personal", "blocking", "rustls"]
+
+[[example]]
+name = "device_call"
+required-features = ["personal"]
+
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
