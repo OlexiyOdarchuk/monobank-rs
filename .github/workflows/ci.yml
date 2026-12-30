@@ -63,6 +63,10 @@ jobs:
       - run: cargo clippy -p monobank-acquiring --lib --no-default-features --locked -- -D warnings
       - run: cargo clippy -p monobank-acquiring --lib --no-default-features --features std --locked -- -D warnings
       - run: cargo clippy -p monobank-acquiring --lib --no-default-features --features blocking,rustls --locked -- -D warnings
+      # Its tests in the same three builds: the workspace runs test it with every feature.
+      - run: cargo test -p monobank-acquiring --no-default-features --locked
+      - run: cargo test -p monobank-acquiring --no-default-features --features std --locked
+      - run: cargo test -p monobank-acquiring --no-default-features --features blocking,rustls --locked
 
   test:
     # An HTTP SDK has little OS-specific code, but TLS backends and paths differ.

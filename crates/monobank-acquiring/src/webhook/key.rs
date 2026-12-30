@@ -74,7 +74,7 @@ impl WebhookKey {
         &self.0
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "tokio"))]
     pub(crate) fn from_verifying_key(key: VerifyingKey) -> Self {
         Self(key)
     }
@@ -191,6 +191,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tokio")]
     #[test]
     fn a_bad_key_in_the_answer_is_a_decode_error_without_the_key() {
         let err = serde_json::from_str::<PubKeyAnswer>(r#"{"key":"bm90IGEga2V5"}"#)
