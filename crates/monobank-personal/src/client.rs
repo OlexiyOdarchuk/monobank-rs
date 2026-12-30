@@ -252,8 +252,9 @@ monobank_core::endpoints! {
     /// fragment, and plain `http` only to this machine (for local tests). A query is
     /// allowed. The SDK sends it as you wrote it, so a URL with something a parser would
     /// correct or drop is refused: a space, a line break, a backslash, a `%` without two
-    /// hex digits after it. Serve the webhook at a path with a
-    /// secret segment, such as `/webhooks/monobank/personal/<secret>` (see
+    /// hex digits after it, or a host or path the parser would change (`127.1`, `..`,
+    /// look-alike characters; write a host name with `ß` in its `xn--` form). Serve the
+    /// webhook at a path with a secret segment, such as `/webhooks/monobank/personal/<secret>` (see
     /// [`webhook`](crate::webhook#the-url)); to change the secret, call this again with
     /// the new URL. To turn the webhook off, use [`delete_webhook`](Self::delete_webhook):
     /// an empty `url` is refused here.

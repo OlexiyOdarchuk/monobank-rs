@@ -194,7 +194,8 @@ endpoints! {
     ///   is empty, the two secrets are equal, or a URL is not an `https://` URL or has a
     ///   part the URL parser would correct or drop (a user name or password, a fragment,
     ///   a backslash, a space, a line break or another control character, a `%` without two
-    ///   hex digits after it); nothing was
+    ///   hex digits after it), or a host or path the parser would change (`127.1`, `..`,
+    ///   look-alike characters; write a host name with `ß` in its `xn--` form); nothing was
     ///   sent.
     /// - [`Error::InsecureUrl`](crate::Error::InsecureUrl): a URL is plain `http://`
     ///   (to any host: the bank calls it, not this machine); nothing was sent.

@@ -93,8 +93,11 @@ pub fn ensure_url_text_as_written(url: &str, what: &str) -> Result<()> {
 /// - in the host: invisible characters (Unicode's category `Cf`), the dots U+3002,
 ///   U+FF0E and U+FF61, the full-width forms U+FF01 to U+FF5E, `%`, and a number that is
 ///   not a dotted IPv4 address as usually written (`127.1`, `0x7f.1`, `2130706433`);
-/// - in a non-ASCII host also: anything but letters, decimal digits and marks, variation
-///   selectors, U+034F, and whatever the parser's mapping replaces or drops;
+/// - in a non-ASCII host also: anything but letters, decimal digits, marks and the signs
+///   U+00B7, U+3007 and U+30FB, variation selectors, U+034F, and whatever the parser's
+///   mapping replaces or drops (mathematical and segmented digits, which it reads as an
+///   IPv4 address, among them). `ß` passes; write such a name in its `xn--` form, since
+///   old parsers read it as `ss`;
 /// - in the path: the segments `.` and `..`, also written with `%2e`.
 ///
 /// The parser may still change the letter case of the scheme and host, drop a default or
@@ -170,7 +173,10 @@ fn host_labels_read_as_written(authority: &str) -> bool {
         .filter(|label| !label.is_ascii())
         .all(|label| {
             let allowed = label.chars().all(|c| {
-                (c.is_ascii() || letters_digits_marks.contains(categories.get(c)))
+                (c.is_ascii()
+                || letters_digits_marks.contains(categories.get(c))
+                // Signs that real domains use.
+                || matches!(c, '\u{b7}' | '\u{3007}' | '\u{30fb}'))
                     && !matches!(
                         c,
                         '\u{34f}' | '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}'
@@ -403,6 +409,9 @@ mod tests {
             "пр\u{fe0f}иклад.укр",
             "пр\u{34f}иклад.укр",
             "пр\u{115f}иклад.укр",
+            // Digits that the mapping turns into an ordinary IPv4 address.
+            "\u{1d7cf}\u{1d7d0}\u{1d7d5}.0.0.\u{1d7cf}",
+            "\u{1fbf1}\u{1fbf2}\u{1fbf7}.0.0.\u{1fbf1}",
             "127.1.",
             "h.example.0x",
         ] {
@@ -430,6 +439,10 @@ mod tests {
             "ΟΔΟΣ.ελ",
             "οδος.ελ",
             "faß.example",
+            // Three signs real domains use.
+            "コカ\u{30fb}コーラ.jp",
+            "二\u{3007}二.jp",
+            "col\u{b7}legi.cat",
             "xn--80aikifvh.укр",
             // Decomposed letters.
             "и\u{306}од.укр",

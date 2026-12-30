@@ -4,7 +4,7 @@
 - Fixed (`monobank-personal`): a rate without a readable `date` no longer fails the table (`Rate::date` is now an `Option`), and a negative rate is the new `ConvertError::NegativeRate`.
 - Fixed (`monobank-personal`): `JarClient::by_long_id` reads an `errCode` sent with HTTP 200 as an error; `by_short_id` answers `Error::MissingData` for a page that is not a jar.
 - Changed (`monobank-personal`): `Debug` of payments hides card masks and the amounts of `legs`.
-- Fixed (`monobank-personal`): a webhook or callback URL with a space, a line break, a backslash or a broken `%` escape is refused before sending.
+- Fixed (`monobank-personal`): a webhook or callback URL with a space, a line break, a backslash, a broken `%` escape, a short or look-alike host or a dot segment is refused before sending.
 - Fixed (`monobank-personal`): the relay starts with a state file that holds a target whose URL it can no longer use: that target is paused with a warning and stays in the file.
 - Fixed (`monobank-personal`): `ShortJarId::from_link` takes an older link without `/jar/` whose id has 9 characters, not only 10.
 - Changed (`monobank-types`): the text `ANG` reads as 532, which prints as `XCG`: the number passed from one to the other 1:1.
