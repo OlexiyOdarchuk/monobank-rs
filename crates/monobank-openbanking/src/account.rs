@@ -5,6 +5,8 @@
 //! ([`AccessRight`](crate::consent::AccessRight)). The consent id is also the key the
 //! client's rate limiter counts these calls under, so
 //! `IntervalLimiter::per_key(..)` paces each consent's `frequencyPerDay` on its own.
+//! Reads repeated after a temporary failure may count towards it too (the spec does not
+//! say).
 //!
 //! When the customer is in front of your app, say so with
 //! `Client::with_psu_ip_address`; for a refresh in the background, do not. The pure

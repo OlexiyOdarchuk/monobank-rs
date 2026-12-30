@@ -15,7 +15,9 @@
 //! `frequencyPerDay` is a budget of account calls a day that you commit to. The spec
 //! does not say how the bank answers when it is spent, nor which calls count against
 //! it: pace yourself (the account calls give the consent id to the client's rate
-//! limiter as its key).
+//! limiter as its key). A read repeated after a temporary failure may count as well, so
+//! leave room for repeats or turn them off
+//! ([`RetryPolicy::none`](crate::RetryPolicy::none)).
 
 use core::fmt;
 

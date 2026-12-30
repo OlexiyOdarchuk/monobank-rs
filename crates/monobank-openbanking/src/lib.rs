@@ -106,6 +106,9 @@
 //! client's rate limiter as its key, so
 //! `IntervalLimiter::per_key(Duration::from_secs(86_400 / 4))` paces each consent of 4
 //! calls a day.
+//! Repeated reads may count too: an account call makes up to 3 attempts by default, and
+//! the spec does not say whether each one is counted. Leave room in the budget for them,
+//! or turn repeats off with [`RetryPolicy::none`].
 //!
 //! # Errors
 //!

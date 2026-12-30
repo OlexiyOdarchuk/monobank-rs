@@ -35,7 +35,8 @@ Rules that are easy to get wrong:
   `Cancelled` are final failures.
 - A consent's frequency per day is the budget of account calls; the account calls pass the
   consent id to the client's rate limiter as its key, so `IntervalLimiter::per_key` keeps each
-  consent within it. Each page of `transactions_stream` is one call.
+  consent within it. Each page of `transactions_stream` is one call. A read repeated after a
+  temporary failure may count as well (the spec does not say).
 - A currency other than the account's gets `CURRENCY_MISMATCH`.
 - A missing, expired or refused certificate usually ends the TLS handshake: `Error::Transport`,
   not an HTTP status. Each environment needs its own certificate.
