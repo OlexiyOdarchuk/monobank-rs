@@ -430,17 +430,36 @@ pub(crate) fn check_body<T: DeserializeOwned>(
 /// [`check_body`] for the model a [`Call`](crate::Call) decodes into, kept without its
 /// type: the call's parse step may map the model to another type.
 #[derive(Clone, Copy)]
-pub(crate) struct ModelCheck(fn(&Seen<'_>, &[u8], Outcome, Action));
+pub(crate) struct ModelCheck {
+    check: fn(&Seen<'_>, &[u8], Outcome, Action),
+    /// The one status whose answers are the model; `None` for every expected status.
+    only: Option<u16>,
+}
 
 impl ModelCheck {
-    /// The check of `T`.
+    /// The check of `T`, for every expected status.
     pub(crate) fn of<T: DeserializeOwned>() -> Self {
-        Self(check_body::<T>)
+        Self {
+            check: check_body::<T>,
+            only: None,
+        }
+    }
+
+    /// The check of `T`, only for answers with `status`: a call that also expects
+    /// another status (an error the parse step reads) has another body there.
+    pub(crate) fn on<T: DeserializeOwned>(status: u16) -> Self {
+        Self {
+            check: check_body::<T>,
+            only: Some(status),
+        }
     }
 
     /// Runs it.
     pub(crate) fn check(self, seen: &Seen<'_>, body: &[u8], outcome: Outcome, action: Action) {
-        (self.0)(seen, body, outcome, action);
+        if self.only.is_some_and(|status| status != seen.status) {
+            return;
+        }
+        (self.check)(seen, body, outcome, action);
     }
 }
 

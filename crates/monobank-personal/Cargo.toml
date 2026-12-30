@@ -45,6 +45,8 @@ tokio = [
 blocking = ["std", "monobank-core/blocking"]
 autoreport = ["tokio", "monobank-core/autoreport"]
 rustls = ["monobank-core/rustls"]
+# TLS through the platform's library. With the default features off (to drop rustls), turn
+# on `tokio` or `blocking` too: without one there is no client.
 native-tls = ["monobank-core/native-tls"]
 # `configure_reqwest_0_13` on the client builders: adjust the reqwest 0.13 client.
 reqwest-0_13 = ["tokio", "monobank-core/reqwest-0_13"]

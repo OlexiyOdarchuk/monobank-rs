@@ -451,7 +451,8 @@ impl SignatureCallback {
 /// The callback is not authenticated (see the [module docs](self)): take its request
 /// id and ask the bank.
 ///
-/// ```no_run
+#[cfg_attr(feature = "tokio", doc = "```no_run")]
+#[cfg_attr(not(feature = "tokio"), doc = "```ignore")]
 /// use monobank_corporate::Client;
 /// use monobank_corporate::signature::parse_callback;
 ///

@@ -148,6 +148,63 @@ async fn an_unknown_value_is_reported_and_the_call_succeeds() {
     assert!(!report.payload().contains("platinumCard"));
 }
 
+/// A call that decodes its answers itself (`Call::new_at`, as corporate's access
+/// status: 200 is the model, an expected 401 an error text) reports what the model
+/// does not read once it names the model, and checks no other status against it.
+#[tokio::test]
+async fn a_call_with_its_own_parse_step_reports_on_its_model() {
+    use crate::{Answer, Call, StatusCode};
+
+    fn call(route: &'static str) -> Call<Option<ClientInfo>> {
+        let request = ApiRequest::get(route).expect(&[StatusCode::OK, StatusCode::UNAUTHORIZED]);
+        Call::new_at(request, |answer: &Answer<'_>, _| {
+            if answer.status() == StatusCode::OK {
+                Ok(Some(serde_json::from_slice(answer.body()).unwrap()))
+            } else {
+                Ok(None)
+            }
+        })
+        .with_model_on::<ClientInfo>(StatusCode::OK)
+    }
+
+    let route = "/personal/auth/request";
+    let mock = server(
+        route,
+        200,
+        &client_info("goldCard", "1"),
+        "application/json",
+    )
+    .await;
+    let info = transport(&mock)
+        .execute_call(call(route), &NoAuth)
+        .await
+        .unwrap();
+    assert_eq!(
+        info.unwrap().accounts[0].kind,
+        AccountType::Unknown("goldCard".to_owned())
+    );
+    let reports = noticed("GET /personal/auth/request", "unknown-value");
+    assert!(reports.iter().any(|r| r.value == "goldCard"), "{reports:?}");
+
+    // A 401 is not the model: nothing about it is checked against it.
+    let route = "/personal/corp/settings";
+    let mock = server(
+        route,
+        401,
+        r#"{"errorDescription":"X-Request-Id unauthorized","goldCard":1}"#,
+        "application/json",
+    )
+    .await;
+    let none = transport(&mock)
+        .execute_call(call(route), &NoAuth)
+        .await
+        .unwrap();
+    assert!(none.is_none());
+    let place = "GET /personal/corp/settings";
+    assert!(noticed(place, "unparsed").is_empty());
+    assert!(noticed(place, "new-field").is_empty());
+}
+
 #[tokio::test]
 async fn a_body_that_does_not_decode_is_reported_with_the_decode_error() {
     // Statement is a different route from the other tests: its signatures are its own.

@@ -153,8 +153,9 @@
 //!   `blocking::Client::statement_iter` for a statement over any period. No tokio and
 //!   no reqwest: `default-features = false, features = ["blocking", "rustls"]`.
 //! - `rustls` (default): TLS through rustls.
-//! - `native-tls`: TLS through the platform's library. Turn off the default features to
-//!   drop rustls.
+//! - `native-tls`: TLS through the platform's library. Turning off the default
+//!   features to drop rustls also drops `std` and `tokio`, so turn on `tokio` or
+//!   `blocking` with it: without one there is no client.
 //! - `axum`: `webhook::Receiver::into_router`, and `WebhookError` implements
 //!   `axum::response::IntoResponse`.
 //! - `reqwest-0_13`: `configure_reqwest_0_13` on the client builders, to adjust the

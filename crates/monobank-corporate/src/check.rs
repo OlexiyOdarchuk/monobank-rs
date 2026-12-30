@@ -2,8 +2,6 @@
 
 use alloc::borrow::Cow;
 
-#[cfg(any(feature = "tokio", feature = "blocking"))]
-use monobank_core::ensure_secure_url;
 use monobank_core::{Error, InvalidRequest, Result};
 
 use crate::prelude::*;
@@ -17,10 +15,10 @@ pub(crate) fn invalid(message: impl Into<Cow<'static, str>>) -> Error {
 /// machine, for local tests). A query is allowed. Messages never quote the URL, which
 /// often holds a secret.
 ///
-/// With a front-end (`tokio` or `blocking`) the URL goes through `url`'s parser, as the
-/// transports read URLs. Without one (a device), [`url_text`] checks the same rules
-/// on the text, a little more strictly; the bank checks the rest.
-#[cfg(any(feature = "tokio", feature = "blocking"))]
+/// With `std` the URL goes through `url`'s parser, as the transports read URLs.
+/// Without it (a device; `url` does not build for every chip), [`url_text`] checks the
+/// same rules on the text, more strictly; the bank checks the rest.
+#[cfg(feature = "std")]
 pub(crate) fn url(url: &str, what: &'static str) -> Result<()> {
     let parsed =
         url::Url::parse(url).map_err(|_| invalid(format!("{what} is not a valid absolute URL")))?;
@@ -35,11 +33,22 @@ pub(crate) fn url(url: &str, what: &'static str) -> Result<()> {
     if parsed.fragment().is_some() {
         return Err(invalid(format!("{what} must not have a fragment")));
     }
-    ensure_secure_url(&parsed, false)
+    // As the transports' `ensure_secure_url`, which needs a front-end: plain `http`
+    // only to this machine.
+    let loopback = match parsed.host() {
+        Some(url::Host::Domain(domain)) => domain == "localhost",
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    if parsed.scheme() == "http" && !loopback {
+        return Err(Error::InsecureUrl(parsed.origin().ascii_serialization()));
+    }
+    Ok(())
 }
 
-/// [`url`] without a front-end: [`url_text`].
-#[cfg(not(any(feature = "tokio", feature = "blocking")))]
+/// [`url`] without `std`: [`url_text`].
+#[cfg(not(feature = "std"))]
 pub(crate) fn url(url: &str, what: &'static str) -> Result<()> {
     url_text(url, what)
 }
@@ -51,7 +60,7 @@ pub(crate) fn url(url: &str, what: &'static str) -> Result<()> {
 /// do not start or end with `-`, four decimal numbers of 255 or less, or an IPv6
 /// literal in brackets; an internationalized host (a label starting `xn--`) is refused,
 /// as its punycode cannot be checked here.
-#[cfg_attr(any(feature = "tokio", feature = "blocking"), allow(dead_code))]
+#[cfg_attr(feature = "std", allow(dead_code))]
 pub(crate) fn url_text(url: &str, what: &'static str) -> Result<()> {
     let not_a_url = || invalid(format!("{what} is not a valid absolute URL"));
     let not_https = || invalid(format!("{what} must be https, with a host"));
@@ -81,6 +90,30 @@ pub(crate) fn url_text(url: &str, what: &'static str) -> Result<()> {
         return Err(not_https());
     }
     if !host_is_valid(host, literal) {
+        let punycode = !literal
+            && host.split('.').any(|label| {
+                label
+                    .get(..4)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("xn--"))
+            });
+        if punycode {
+            return Err(invalid(format!(
+                "{what} has an internationalized (punycode) host, which cannot be checked \
+                 without the std feature"
+            )));
+        }
+        // Characters a host may have that this check does not verify: the URL may well
+        // be valid, so say what is refused rather than call it invalid.
+        if !literal
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+        {
+            return Err(invalid(format!(
+                "{what} has a host this check cannot verify without the std feature (only \
+                 ASCII letters, digits and - in labels, or four decimal numbers)"
+            )));
+        }
         return Err(not_a_url());
     }
     if plain && !is_loopback(host) {
@@ -274,7 +307,7 @@ mod tests {
         "http://[::1]:9000/x",
     ];
 
-    const TEXT_BAD: [&str; 36] = [
+    const TEXT_BAD: [&str; 37] = [
         "http://example.com/cb",
         "https://user:pw@example.com/",
         "https://user@example.com/",
@@ -313,12 +346,13 @@ mod tests {
         "https://ex_ample.com/",
         "https://a..b/",
         "https://-a.example/",
+        "https://xn--a.example/",
     ];
 
     /// Parts of URLs combined into every URL of the agreement test below: hosts the
     /// parser takes and refuses, ports, paths, schemes.
-    #[cfg(any(feature = "tokio", feature = "blocking"))]
-    const HOSTS: [&str; 34] = [
+    #[cfg(feature = "std")]
+    const HOSTS: [&str; 35] = [
         "example.com",
         "EXAMPLE.com",
         "a-b.example",
@@ -334,6 +368,7 @@ mod tests {
         "exa%41mple.com",
         "xn--",
         "xn--bcher-kva.example",
+        "xn--a.example",
         "ex|ample.com",
         "ex^ample.com",
         "ex`ample.com",
@@ -354,11 +389,11 @@ mod tests {
         "-a.com",
         "localhost",
     ];
-    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    #[cfg(feature = "std")]
     const PORTS: [&str; 7] = ["", ":", ":443", ":65535", ":65536", ":-1", ":0x10"];
-    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    #[cfg(feature = "std")]
     const TAILS: [&str; 4] = ["", "/", "/cb?x=1", "?x"];
-    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    #[cfg(feature = "std")]
     const SCHEMES: [&str; 3] = ["https://", "http://", "HTTPS://"];
 
     /// The text check, written from the rules of `url` (not from its output): the
@@ -385,7 +420,7 @@ mod tests {
     /// Stricter, never looser: what the text check takes, the parser takes too. Run
     /// over the lists above and over every URL made of `SCHEMES`, `HOSTS`, `PORTS` and
     /// `TAILS`; the parser must refuse some of each list for the test to mean anything.
-    #[cfg(any(feature = "tokio", feature = "blocking"))]
+    #[cfg(feature = "std")]
     #[test]
     fn url_text_accepts_nothing_the_parser_refuses() {
         let mut urls: Vec<String> = TEXT_OK
@@ -420,6 +455,39 @@ mod tests {
         // The review's cases are ones the parser refuses.
         for bad in TEXT_BAD.iter().skip(21).take(9) {
             assert!(url(bad, "u").is_err(), "{bad}");
+        }
+    }
+
+    /// With `std`, whatever else is on, the parser decides: hosts the text check cannot
+    /// verify are taken, and the text check says why it refuses them.
+    #[cfg(feature = "std")]
+    #[test]
+    fn with_std_the_parser_decides() {
+        for host in ["xn--e1afmkfd.xn--j1amh", "my_app.example.com"] {
+            let text = format!("https://{host}/cb");
+            assert!(url(&text, "u").is_ok(), "{text}");
+            let refused = url_text(&text, "u").unwrap_err().to_string();
+            assert!(!refused.contains("not a valid"), "{refused}");
+        }
+        assert!(
+            url_text("https://xn--e1afmkfd.xn--j1amh/cb", "u")
+                .unwrap_err()
+                .to_string()
+                .contains("punycode")
+        );
+    }
+
+    #[cfg(feature = "std")]
+    proptest::proptest! {
+        /// Never looser than the parser, over URLs made of characters hosts and ports
+        /// are made of, the odd ones included.
+        #[test]
+        fn url_text_is_never_looser_than_the_parser(
+            text in "(https?|HTTPS|ftp)://[a-zA-Z0-9._~%!@:\\[\\]-]{0,24}(:[0-9a-x]{0,6})?(/[a-z?=#]{0,5})?",
+        ) {
+            if url_text(&text, "u").is_ok() {
+                proptest::prop_assert!(url(&text, "u").is_ok(), "{}", text);
+            }
         }
     }
 
