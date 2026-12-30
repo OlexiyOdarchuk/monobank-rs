@@ -273,17 +273,21 @@ impl Behaviour {
         };
         match what {
             What::UnknownValue { path, value } => {
+                // A field that describes a person: nothing about its value is kept.
+                let hidden = vocab::describes_a_person(&path);
                 report.path = path;
                 report.expected = JsonType::STRING;
                 report.is_enum = true;
                 report.got = JsonType::STRING;
-                report.length = class::enum_length(&value);
-                report.class = class::enum_class(&value);
-                report.value = if class::shown(&value) {
-                    value
-                } else {
-                    "?".to_owned()
-                };
+                if !hidden {
+                    report.length = class::enum_length(&value);
+                    report.class = class::enum_class(&value);
+                    report.value = if class::shown(&value) {
+                        value
+                    } else {
+                        "?".to_owned()
+                    };
+                }
             }
             What::Unparsed(mismatch) => {
                 // Without a mismatch nothing says which field differs: such a report
@@ -496,10 +500,10 @@ impl Behaviour {
     }
 
     /// The got part, canonical: for an unknown value its class and length, never the
-    /// value.
+    /// value; for a field that describes a person its type alone.
     fn got_json(&self) -> String {
         let mut out = String::from("{");
-        if self.kind == Kind::UnknownValue {
+        if !self.class.is_empty() {
             out.push_str("\"class\":");
             string(self.class, &mut out);
             let _ = write!(out, ",\"length\":{},", self.length);

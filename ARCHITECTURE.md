@@ -1047,8 +1047,13 @@ a known error format) and `new-field` (a key the model does not have).
   documents for another call, `MissingData`). A call may name top-level keys its
   endpoint documents and its model does not read, which are then not new: the other
   answer of `GET /personal/client-info`, what the jar page sends besides `JarPage`.
-  Unknown values of monoID's `gender` and `documentType`, and an access end that is not
-  a time (`AccessEnd::Unknown`), are reported as `unknown-value` without the value.
+  An access end that is not a time (`AccessEnd::Unknown`) is reported as `unknown-value`
+  without the value. So are unknown values of `gender` and `documentType`, without its
+  class and length too: these fields describe a person, so nothing about their value is
+  sent, and their `got` is `{"type":"string"}` in the payload, the log line, the issue
+  link and the signature. The list is `HIDDEN_VALUE_FIELDS` in the crate and
+  `edge/report/hidden.json` in the Worker (a test keeps them equal), matched against the
+  last name of the path; the Worker refuses a class or a length for them.
   `unexpected-status` leaves out 401, 403, 404 on a path with an id, 429, every 5xx,
   empty and non-JSON bodies, and endpoints with no statuses in the vocabulary (jars:
   `POST /api/handler`; `GET /bank/jar/{longJarId}` is not listed yet, so its reports are
@@ -1062,7 +1067,8 @@ a known error format) and `new-field` (a key the model does not have).
   Worker has no word for it, and an unknown one is refused), query names, header names
   from a short list, the body
   shapes (JSON type names as leaves, a model's keys in its order, any other key `?`),
-  expected and got. For `unknown-value` the payload has the value's class and length,
+  expected and got. For `unknown-value` the payload has the value's class and length (but for the fields
+  above),
   never the value; the local link shows it only when it is a short plain word. The
   signature is the hex SHA-256 of `v1|kind|where|expected|got|action` with canonical
   JSON, equal to Go's for the same behaviour (`tests/fixtures/reports/` are Go's goldens,
