@@ -50,6 +50,7 @@ mod public_key {
     use serde::{Deserialize, Deserializer, Serializer};
 
     use crate::PublicKey;
+    use crate::prelude::*;
 
     /// Writes base64 of the uncompressed point, as the bank sends it.
     pub(super) fn serialize<S: Serializer>(

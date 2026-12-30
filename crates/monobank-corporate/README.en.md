@@ -7,7 +7,9 @@ the client's accounts, jars and statements, receives their new transactions by w
 and asks them to sign documents with monoКЕП. Every request is signed with the
 company's secp256k1 key (ECDSA, `X-Key-Id`/`X-Time`/`X-Sign`); the key's `Debug` shows
 only its id. Also: applying for access, the company's settings, name and details,
-revoking a client's access.
+revoking a client's access. With `blocking` there is a blocking client,
+`blocking::Client` (ureq); every call also has a pure form in `calls`, signed with
+`calls::signature_headers` at a time you give, for a front-end of your own.
 
 ```rust
 use monobank_corporate::{AccessRequest, Client, CorporateKey, Permission};

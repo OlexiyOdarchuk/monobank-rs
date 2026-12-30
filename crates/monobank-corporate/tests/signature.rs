@@ -1,5 +1,7 @@
 //! monoКЕП calls against a mock server.
 
+#![cfg(feature = "tokio")]
+
 mod support;
 
 use monobank_corporate::signature::{

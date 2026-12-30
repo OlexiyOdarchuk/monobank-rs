@@ -1,11 +1,13 @@
 //! Access requests and a client's data against a mock server.
 
+#![cfg(feature = "tokio")]
+
 mod support;
 
 use futures_util::TryStreamExt as _;
 use monobank_corporate::{
-    AccessDenied, AccessRequest, AccountId, AuthStatus, ClientId, CompanyUpdate, Error, Permission,
-    Permissions, ProlongStatus, RequestId, RetryPolicy, SendId,
+    AccessDenied, AccessEnd, AccessRequest, AccountId, AuthStatus, ClientId, CompanyUpdate, Error,
+    Permission, Permissions, ProlongStatus, RequestId, RetryPolicy, SendId,
 };
 use serde_json::json;
 use support::{
@@ -180,7 +182,7 @@ async fn access_status_granted_decodes_the_spec_example() {
     let AuthStatus::Granted(grant) = status else {
         panic!("{status:?}")
     };
-    assert_eq!(grant.valid_until, Some(at(1_801_389_600)));
+    assert_eq!(grant.valid_until, AccessEnd::At(at(1_801_389_600)));
     assert_eq!(grant.prolong_status, Some(ProlongStatus::WaitDecision));
     let body = assert_call(
         &only_request(&server).await,
@@ -485,4 +487,57 @@ async fn statement_stream_walks_back_in_windows() {
     for (request, route) in requests.iter().zip([&newest, &oldest]) {
         assert_call(request, "GET", route, None, &Signed::RequestId(REQUEST_ID));
     }
+}
+
+#[tokio::test]
+async fn statement_limiter_separates_accesses_and_accounts() {
+    use monobank_core::{BoxFuture, RateLimitContext, RateLimiter};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<String>>);
+    impl RateLimiter for Recorder {
+        fn acquire<'a>(
+            &'a self,
+            context: RateLimitContext<'a>,
+        ) -> BoxFuture<'a, monobank_core::Result<()>> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(context.key().unwrap().to_owned());
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let recorder = Arc::new(Recorder::default());
+    let (server, client) = setup_with(|b| b.rate_limiter(Arc::clone(&recorder))).await;
+    Mock::given(matchers::method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&server)
+        .await;
+    let now = monobank_corporate::Timestamp::now().as_second();
+    for (access, account, end) in [
+        ("first", "0", Some(at(now))),
+        ("second", "0", Some(at(now))),
+        ("first", "other", Some(at(now))),
+        ("first", "0", None),
+        ("first/x", "other", None),
+        ("first", "x/other", None),
+    ] {
+        client
+            .statement(
+                &RequestId::new(access),
+                &AccountId::new(account),
+                at(now - 60),
+                end,
+            )
+            .await
+            .unwrap();
+    }
+    let keys = recorder.0.lock().unwrap();
+    assert_ne!(keys[0], keys[1]);
+    assert_ne!(keys[0], keys[2]);
+    assert_eq!(keys[0], keys[3]);
+    assert_ne!(keys[4], keys[5]);
+    assert!(!keys[0].contains("first"));
 }

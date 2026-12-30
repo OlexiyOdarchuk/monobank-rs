@@ -139,6 +139,25 @@ impl<T> Call<T> {
         }
     }
 
+    /// Names the model of the answers with `status`, for a call made with
+    /// [`new`](Self::new) or [`new_at`](Self::new_at) that decodes them itself: the
+    /// async client then reports what that model does not read, as it does for
+    /// [`json`](Self::json). Answers with another status are not checked.
+    #[doc(hidden)]
+    pub fn with_model_on<B: DeserializeOwned + 'static>(self, status: StatusCode) -> Self {
+        #[cfg(feature = "tokio")]
+        {
+            let mut call = self;
+            call.model = Some(crate::report::ModelCheck::on::<B>(status.as_u16()));
+            call
+        }
+        #[cfg(not(feature = "tokio"))]
+        {
+            let _ = status;
+            self
+        }
+    }
+
     /// The request to send.
     #[must_use]
     pub fn request(&self) -> &ApiRequest {
