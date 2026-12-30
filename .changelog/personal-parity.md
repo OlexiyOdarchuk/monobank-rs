@@ -1,0 +1,1 @@
+- Fixed (`monobank-personal`, `monobank-corporate`, `monobank-business`): the statement streams dropped a row without an error when it had the id of a row already given: a reversal under the payment's id, or one of several rows without an id. Rows are now compared by second, id, amount (and `reverse` in corp-api), and counted, only at the second where a full answer was cut.

@@ -585,8 +585,9 @@ refreshes, and webhook handlers serving requests in parallel.
 Paginators return `impl Stream<Item = Result<T, Error>>` (lazy, stop on drop, no
 background task). Personal and corporate statements: 31-day windows, at most 500 rows per
 answer, newest first, no cursor; the stream re-anchors `to` at the oldest row and drops
-duplicates by id (observed by the Go SDK and now in the personal spec; transaction ids are
-unique, also across a client's accounts, monobank's support said on 2026-12-23). corp-api statements
+the rows it gave at that second (observed by the Go SDK and now in the personal spec, which
+says to drop duplicates by id; transaction ids are unique, also across a client's accounts,
+monobank's support said on 2026-12-23). corp-api statements
 have no cursor either: the stream narrows the period past each full answer (see
 `monobank-business` below). Salary contacts follow offsets and `hasMore`;
 subscriptions have their own cursors.
@@ -609,9 +610,20 @@ go-monobank-sdk): a window that starts in the future gets the corporate spec's 4
 `Value 'from' must be before current time`, and the hour covers a client clock that is
 behind. A `from` after that end is `InvalidRequest` (`walk_end`, in `monobank-core` as
 `statement_walk_end` since #276, shared with `monobank-business`). At most one answer
-and the ids of one second are held. A property test against a fake bank (any answer
-order, bursts of rows at window edges) checks that every row comes once, or the overflow is
+and what tells apart the rows of one second are held. A property test against a fake bank
+(any answer order, another one in each answer, bursts of rows at window edges, ids shared
+and missing) checks that every row comes as often as the bank has it, or the overflow is
 real.
+
+Which rows of the next answer are the ones already given (#450; the personal, corporate and
+corp-api streams alike): only rows at the second where the full answer was cut, since only
+that second is asked again. There two rows are the same row when their id and amount are
+equal, and in corp-api the `reverse` flag; equal rows are counted, and as many are dropped as
+were given. A row with an empty id is compared whole. An id alone is not enough: nothing
+says which id a reversal has, and an id seen at another second would drop a row without an
+error. The personal API has no reversal flag, but a reversal's amount has the other sign.
+Whole rows are not compared when there is an id: `hold`, a balance or a receipt number may
+change between two answers, and one row would come twice.
 
 ### Webhooks
 
@@ -1622,7 +1634,8 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
   `time` and `amount`; an unknown or missing `currencyCode` or `status` is `None`, so
   one odd row cannot fail a page.
   `statement_stream` has no cursor to follow: it narrows the period past each full
-  page of 500, re-asks the boundary second and drops ids it has yielded, and reads the
+  page of 500, re-asks the boundary second and drops the rows it has yielded there (the
+  rule is under "Pagination"), and reads the
   order (oldest or newest first) from the answers rather than from `direction`
   (deprecated). No call spans more than 31 days, the two extra seconds included (the
   spec gives no limit; personal's is 31 days and 1 hour); a longer period is read in

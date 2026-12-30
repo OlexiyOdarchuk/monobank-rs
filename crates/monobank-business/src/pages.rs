@@ -23,7 +23,15 @@
 //! that second holds a page of rows or more: no window can split it, so the rest is
 //! read on both sides and the stream ends with [`PageOverflow`] for the first such
 //! second.
+//!
+//! After a full answer the second where it was cut is asked again, so the rows given at
+//! it come again. Two rows are the same row when the id, the second, the amount and the
+//! reversal flag are equal ([`same_row`]), and equal rows are counted: as many of them are
+//! left out as were given. An id alone does not say it: nothing says which id a reversal
+//! has, and an id may be empty. Neither does the order of the rows, which may differ from
+//! answer to answer.
 
+#[cfg(any(feature = "tokio", feature = "blocking"))]
 use alloc::collections::BTreeSet;
 #[cfg(feature = "tokio")]
 use core::future::Future;
@@ -307,12 +315,10 @@ pub(crate) struct Walk {
     /// The call handed out by `next_call` and not answered yet: its window and the
     /// bounds sent.
     asked: Option<(Window, i64, i64)>,
-    /// Ids given out at the second `seen_at` where a full answer was cut: a window
-    /// still to read holds that second, so they may come again. Kept until no window
-    /// does, even when a later answer (from a bank whose rows changed) is cut
-    /// elsewhere.
-    seen: BTreeSet<PaymentId>,
-    seen_at: Option<i64>,
+    /// Rows given out at a second where a full answer was cut: a window still to read
+    /// holds that second, so they may come again. Kept until no window does, even when a
+    /// later answer (from a bank whose rows changed) is cut elsewhere.
+    given: Vec<StatementItem>,
     /// The first crowded second, reported after every other row.
     overflow: Option<PageOverflow>,
     /// Whether an answer had a row at the `{from}` or `{to}` it was asked for.
@@ -385,8 +391,7 @@ impl Walk {
             max_call,
             windows: vec![Window::new(from, to)],
             asked: None,
-            seen: BTreeSet::new(),
-            seen_at: None,
+            given: Vec::new(),
             overflow: None,
             includes_from: false,
             includes_to: false,
@@ -538,6 +543,7 @@ impl Walk {
                         top.to = cut;
                     }
                 }
+                self.forget_read_rows();
                 rows
             }
             Order::Unknown => {
@@ -555,7 +561,7 @@ impl Walk {
                 };
                 self.windows.extend(then);
                 self.windows.extend(first);
-                self.forget_read_ids();
+                self.forget_read_rows();
                 rows
             }
         };
@@ -615,37 +621,29 @@ impl Walk {
         }
     }
 
-    /// `rows` but those already given. `cut` is the second the next answer
-    /// asks again: its ids are remembered in place of the old ones, whose second the
-    /// narrowed window no longer holds.
+    /// `rows` but those already given. `cut` is the second the next answer asks again:
+    /// the rows given at it are remembered.
     fn emit(&mut self, rows: Vec<StatementItem>, cut: Option<i64>) -> Vec<StatementItem> {
-        let rows: Vec<StatementItem> = rows
-            .into_iter()
-            .filter(|row| !self.seen.contains(&row.id))
-            .collect();
+        let rows = not_given(&self.given, rows);
         if let Some(cut) = cut {
-            self.seen = rows
-                .iter()
-                .filter(|row| row.time.as_second() == cut)
-                .map(|row| row.id.clone())
-                .collect();
-            self.seen_at = Some(cut);
+            let at_cut = rows.iter().filter(|row| row.time.as_second() == cut);
+            self.given.extend(at_cut.cloned());
         }
         rows
     }
 
     fn done(&mut self) {
         self.windows.pop();
-        self.forget_read_ids();
+        self.forget_read_rows();
     }
 
-    /// The remembered ids go once no window holds their second.
-    fn forget_read_ids(&mut self) {
-        let pending = |at: i64| self.windows.iter().any(|w| (w.from..=w.to).contains(&at));
-        if !self.seen_at.is_some_and(pending) {
-            self.seen.clear();
-            self.seen_at = None;
-        }
+    /// The remembered rows go once no window holds their second.
+    fn forget_read_rows(&mut self) {
+        let windows = &self.windows;
+        self.given.retain(|row| {
+            let at = row.time.as_second();
+            windows.iter().any(|w| (w.from..=w.to).contains(&at))
+        });
     }
 
     fn crowded(&mut self, at: i64) -> Result<()> {
@@ -658,6 +656,33 @@ impl Walk {
         }
         Ok(())
     }
+}
+
+/// The rows of an answer without the ones in `given`, equal rows as many times as they
+/// are there.
+fn not_given(given: &[StatementItem], mut rows: Vec<StatementItem>) -> Vec<StatementItem> {
+    let mut left: Vec<&StatementItem> = given.iter().collect();
+    rows.retain(
+        |row| match left.iter().position(|given| same_row(given, row)) {
+            Some(at) => {
+                left.swap_remove(at);
+                false
+            }
+            None => true,
+        },
+    );
+    rows
+}
+
+/// Whether two rows of the statement, from two answers, are one operation. Not by every
+/// field: some change between the answers (`status`, `completedTime`, the receipt), and
+/// one operation would become two. A row without an id has nothing else to go by, so it is
+/// compared whole.
+fn same_row(a: &StatementItem, b: &StatementItem) -> bool {
+    if monobank_core::is_blank(a.id.as_str()) {
+        return a == b;
+    }
+    a.amount == b.amount && a.reverse == b.reverse && a.time == b.time && a.id == b.id
 }
 
 /// The rows of `answer` inside `window`.
@@ -796,6 +821,8 @@ mod tests {
     // A test binary links std even when the crate is `no_std`.
     extern crate std;
 
+    #[cfg(feature = "tokio")]
+    use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
     use super::*;
@@ -820,10 +847,33 @@ mod tests {
         includes_from: bool,
         includes_to: bool,
         shuffle: Option<u64>,
+        /// So many ids for all rows, one of them empty; without it each row has its own.
+        /// Rows `2k` and `2k + 1` are a payment and its reversal.
+        shared_ids: Option<usize>,
+        /// Rows this far apart are alike in everything but the time.
+        twins: Option<usize>,
         calls: Arc<Mutex<Vec<(i64, i64)>>>,
     }
 
     impl Bank {
+        /// Row number `n`.
+        fn row(&self, n: usize, time: i64) -> StatementItem {
+            let n = self.twins.map_or(n, |twins| n % twins);
+            let mut row = row(n, time);
+            row.reverse = n % 2 == 1;
+            row.amount = i64::try_from(n / 2 + 1).unwrap();
+            if !row.reverse {
+                row.amount = -row.amount;
+            }
+            if let Some(ids) = self.shared_ids {
+                row.id = match n / 2 % ids {
+                    0 => PaymentId::new(""),
+                    n => PaymentId::new(format!("shared{n}")),
+                };
+            }
+            row
+        }
+
         fn answer(&self, from: i64, to: i64) -> Vec<StatementItem> {
             let call = {
                 let mut calls = self.calls.lock().unwrap();
@@ -865,7 +915,14 @@ mod tests {
             }
             rows.into_iter()
                 .take(self.limit)
-                .map(|(t, id)| row(id, t))
+                .map(|(t, id)| {
+                    let mut row = self.row(id, t);
+                    if !row.id.as_str().is_empty() {
+                        // Another status text in each answer.
+                        row.description = format!("answer {from}..{to}");
+                    }
+                    row
+                })
                 .collect()
         }
     }
@@ -878,6 +935,8 @@ mod tests {
             includes_from: true,
             includes_to: true,
             shuffle: None,
+            shared_ids: None,
+            twins: None,
             calls: Arc::default(),
         }
     }
@@ -1070,6 +1129,64 @@ mod tests {
             }
         }
         assert!(w.next_call().is_none());
+    }
+
+    /// Pages of 3 over rows that share an id (or have none), the cut between a payment and
+    /// its reversal: given as often as the bank has them, at the cut second and at others.
+    #[test]
+    fn rows_with_one_id_are_told_apart_by_second_and_count() {
+        for shared_ids in [Some(1), Some(2), None] {
+            for oldest_first in [true, false] {
+                let rows = vec![(10, 1), (20, 2), (20, 3), (30, 7), (40, 9)];
+                let mut b = bank(rows, oldest_first, 3);
+                b.shared_ids = shared_ids;
+                let (got, error) = drive(&b, walk(0, Some(50), 3, MAX_CALL_SECONDS));
+                assert!(error.is_none(), "{error:?}");
+                let mut amounts: Vec<i64> = got.iter().map(|r| r.amount).collect();
+                amounts.sort_unstable();
+                assert_eq!(amounts, [-2, 1, 2, 4, 5], "{shared_ids:?} {oldest_first}");
+            }
+        }
+    }
+
+    #[test]
+    fn rows_alike_in_everything_are_counted_at_the_cut_second() {
+        let twin = || row(1, 20);
+        let mut w = walk(10, Some(50), 3, MAX_CALL_SECONDS);
+        assert_eq!(w.next_call().unwrap().unwrap(), (9, 51));
+        let given = w.take(vec![row(0, 11), twin(), twin()]).unwrap();
+        assert_eq!(given.len(), 3);
+        assert_eq!(w.next_call().unwrap().unwrap(), (19, 51));
+        // Asked with the second before; four of them now, so two are new.
+        let given = w.take(vec![twin(), twin(), twin(), twin()]).unwrap();
+        assert_eq!(given.len(), 2);
+    }
+
+    /// A reversal shares the id and the second: which of the two was given is read from
+    /// the row, whatever order the bank sends them in.
+    #[test]
+    fn a_changed_row_is_the_one_given_and_a_reversal_is_not() {
+        let reversal = |at| {
+            let mut r = row(1, at);
+            r.reverse = true;
+            r.amount = 1;
+            r
+        };
+        let mut w = walk(10, Some(50), 2, MAX_CALL_SECONDS);
+        w.next_call().unwrap().unwrap();
+        w.take(vec![row(0, 11), row(1, 20)]).unwrap();
+        w.next_call().unwrap().unwrap();
+        // Two rows with a neighbour's bound asked: full, all in one second.
+        let given = w.take(vec![reversal(20), row(1, 20)]).unwrap();
+        assert_eq!(given, [reversal(20)]);
+
+        let mut w = walk(10, Some(50), 2, MAX_CALL_SECONDS);
+        w.next_call().unwrap().unwrap();
+        w.take(vec![row(0, 11), row(1, 20)]).unwrap();
+        w.next_call().unwrap().unwrap();
+        let mut settled = row(1, 20);
+        settled.description = "settled".into();
+        assert!(w.take(vec![settled]).unwrap().is_empty());
     }
 
     #[test]
@@ -1605,6 +1722,8 @@ mod tests {
                 includes_from in any::<bool>(),
                 includes_to in any::<bool>(),
                 shuffle in proptest::option::of(any::<u64>()),
+                shared_ids in proptest::option::of(1usize..5),
+                twins in proptest::option::of(1usize..9),
                 limit in 1usize..8,
                 from in 0i64..6,
                 span in 0i64..40,
@@ -1624,6 +1743,8 @@ mod tests {
                 b.includes_from = includes_from;
                 b.includes_to = includes_to;
                 b.shuffle = shuffle;
+                b.shared_ids = shared_ids;
+                b.twins = twins;
                 let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
                 let (got, error) = runtime.block_on(collect_in_parts(&b, from, to, max_call));
                 // The machine alone, against the same bank: the same rows in the same
@@ -1633,8 +1754,8 @@ mod tests {
                     &machine_bank,
                     Walk::new(from, Some(to), NOW, limit, max_call).unwrap(),
                 );
-                let in_order = |rows: &[StatementItem]| -> Vec<String> {
-                    rows.iter().map(|r| r.id.to_string()).collect()
+                let in_order = |rows: &[StatementItem]| -> Vec<i64> {
+                    rows.iter().map(|r| r.amount).collect()
                 };
                 prop_assert_eq!(in_order(&machine_rows), in_order(&got));
                 prop_assert_eq!(calls(&machine_bank), calls(&b));
@@ -1644,10 +1765,23 @@ mod tests {
                     Some(other) => format!("{other}"),
                 };
                 prop_assert_eq!(kind(&machine_error), kind(&error));
-                let got_ids = ids(&got);
-                let mut unique = got_ids.clone();
-                unique.dedup();
-                prop_assert_eq!(unique.len(), got_ids.len(), "a row came twice");
+                // Rows may share an id, and twins are alike in everything: counted by the
+                // second and what tells operations apart.
+                let mark = |r: &StatementItem| {
+                    (r.time.as_second(), r.id.to_string(), r.amount, r.reverse)
+                };
+                let mut given = BTreeMap::new();
+                for r in &got {
+                    *given.entry(mark(r)).or_insert(0_usize) += 1;
+                }
+                let mut held = BTreeMap::new();
+                for (t, n) in rows.iter().filter(|(t, _)| (from..=to).contains(t)) {
+                    *held.entry(mark(&b.row(*n, *t))).or_insert(0_usize) += 1;
+                }
+                for (row, count) in &given {
+                    let most = held.get(row).copied().unwrap_or(0);
+                    prop_assert!(*count <= most, "{:?} given {} times", row, count);
+                }
                 for (f, t) in calls(&b) {
                     prop_assert!(f < t && t - f <= max_call, "sent from {} to {}", f, t);
                 }
@@ -1677,16 +1811,17 @@ mod tests {
                 if let Some(at) = overflow {
                     prop_assert!(crowded(at), "overflow at {} which is not crowded", at);
                 }
-                for (t, id) in rows.iter().filter(|(t, _)| (from..=to).contains(t)) {
-                    if got_ids.contains(&format!("p{id}")) {
+                for (row, count) in &held {
+                    let t = row.0;
+                    if given.get(row) == Some(count) {
                         continue;
                     }
                     // Documented: a bank that leaves out `{from}` never returns second 0.
-                    if *t == 0 && !includes_from {
+                    if t == 0 && !includes_from {
                         continue;
                     }
-                    prop_assert!(crowded(*t), "p{} at {} missing", id, t);
-                    prop_assert!(overflow.is_some(), "p{} at {} missing without an error", id, t);
+                    prop_assert!(crowded(t), "{:?} missing", row);
+                    prop_assert!(overflow.is_some(), "{:?} missing without an error", row);
                 }
                 let parts = usize::try_from(span / part_len + 1).unwrap();
                 let bound = 4 * rows.len() + 4 * parts + 8;

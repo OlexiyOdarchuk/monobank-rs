@@ -9,8 +9,14 @@
 //! than an answer holds, the bank keeps the **newest** 500 and drops the older ones.
 //! Everything else (the order of rows inside an answer) is not relied on. If the bank
 //! ever cut the newest rows instead, rows would be missed without an error.
+//!
+//! A full answer is asked again up to the second where it was cut, so the rows given at
+//! that second come again. Two rows are the same row when the id, the second and the
+//! amount are equal ([`Known`]), and equal rows are counted: as many of them are left out
+//! as were given. An id alone does not say it: the bank calls ids unique, but does not
+//! say which id a reversal has, and a row may come without one. Neither does the order of
+//! the rows, which may differ from answer to answer.
 
-use alloc::collections::BTreeSet;
 #[cfg(any(feature = "tokio", feature = "blocking"))]
 use core::time::Duration;
 
@@ -294,7 +300,7 @@ impl RowLoop {
 /// A statement walk without I/O: which call comes next, and which rows of its answer are
 /// new. Both ends of the range are included, in whole seconds; windows of at most 31
 /// days go from `to` back to `from`, and a full answer (500 rows) is asked again up to
-/// its oldest second, its rows already given dropped by id.
+/// its oldest second, where the rows already given are dropped.
 ///
 /// The async [`Client::statement_stream`](crate::Client::statement_stream) runs this
 /// machine; a front-end of your own (a blocking client, a device) runs it the same way:
@@ -313,7 +319,8 @@ impl RowLoop {
 /// or stop: the rows given out so far are correct, so a new walk can go on from the
 /// time of the last row. Asking for the call again forgets the rows of the broken
 /// answer that went to [`row`](Self::row), so they are given out again when the
-/// answer comes again: drop the ones you have by id.
+/// answer comes again: put the rows of an answer away for good only after
+/// [`end_answer`](Self::end_answer).
 ///
 /// ```
 /// use monobank_personal::{AccountId, Timestamp, calls::StatementPager};
@@ -376,6 +383,9 @@ impl StatementPager {
 
     /// One row of the answer to the last call: `true` if it is new, so give it out.
     /// Ignored (`false`) when no call is waiting for its answer.
+    ///
+    /// Rows of one id and second are told apart by their amount, and those with one
+    /// amount are counted, so a payment and its reversal both come, whatever the order.
     pub fn row(&mut self, row: &StatementItem) -> bool {
         self.walk.row(row)
     }
@@ -423,20 +433,62 @@ struct Window {
     from: i64,
     /// Rows newer than this are given out already; `None` once the window is read.
     upto: Option<i64>,
-    /// Ids given out at second `boundary`: a full answer is asked again up to and
+    /// Rows given out at second `boundary`: a full answer is asked again up to and
     /// including that second, so they come again.
     boundary: i64,
-    seen: BTreeSet<StatementItemId>,
+    given: Vec<Known>,
+    /// The last answer was a full one of `boundary` alone, which is asked once more.
+    crowded: bool,
+}
+
+/// What a row given out is known by when its second (the boundary) is asked again.
+///
+/// Not every field, since some change between two answers (`hold`, the balance, the
+/// receipt number), and one row would become two. The amount is there for a reversal,
+/// which may come under the payment's id: this API has no field that marks one
+/// (corp-api has `reverse`), but the money goes the other way, so the amount has the
+/// other sign.
+#[derive(Debug, Clone, PartialEq)]
+enum Known {
+    Id {
+        amount: i64,
+        id: StatementItemId,
+    },
+    /// A row without an id, compared whole: nothing else tells it from another one.
+    Whole(Box<StatementItem>),
+}
+
+impl Known {
+    fn of(row: &StatementItem) -> Self {
+        if monobank_core::is_blank(row.id.as_str()) {
+            Self::Whole(Box::new(row.clone()))
+        } else {
+            Self::Id {
+                amount: row.amount,
+                id: row.id.clone(),
+            }
+        }
+    }
+
+    fn is(&self, row: &StatementItem) -> bool {
+        match self {
+            Self::Id { amount, id } => *amount == row.amount && *id == row.id,
+            Self::Whole(known) => **known == *row,
+        }
+    }
 }
 
 /// What the rows of the current answer showed so far.
 #[derive(Debug, Default)]
 struct Tally {
     rows: usize,
-    /// The oldest second of any row, and the ids at it: by time, not by position, as the
-    /// order of an answer is not documented.
+    /// The oldest second of any row, and the rows given out at it: by time, not by
+    /// position, as the order of an answer is not documented.
     oldest: Option<i64>,
-    at_oldest: Vec<StatementItemId>,
+    at_oldest: Vec<Known>,
+    /// The rows given out at the window's boundary that this answer has not repeated
+    /// yet.
+    left: Vec<Known>,
     /// Rows given out.
     new: usize,
 }
@@ -465,19 +517,23 @@ impl Walk {
         }
         let (from, upto) = match self.pending {
             // Asked again: the answer to it broke off, and comes again whole.
-            Some(pending) => {
-                self.tally = Tally::default();
-                pending
-            }
+            Some(pending) => pending,
             None => {
                 let Some(bounds) = self.next_bounds() else {
                     self.done = true;
                     return None;
                 };
                 self.pending = Some(bounds);
-                self.tally = Tally::default();
                 bounds
             }
+        };
+        self.tally = Tally {
+            left: self
+                .window
+                .as_ref()
+                .map(|window| window.given.clone())
+                .unwrap_or_default(),
+            ..Tally::default()
         };
         // The bank refuses `to == from`, so a lone second is asked together with the
         // second before it, not after: the bank cuts the older rows of a full answer,
@@ -497,19 +553,25 @@ impl Walk {
         };
         let second = row.time.as_second();
         let tally = &mut self.tally;
+        let repeated = second == window.boundary
+            && match tally.left.iter().position(|known| known.is(row)) {
+                Some(at) => {
+                    tally.left.swap_remove(at);
+                    true
+                }
+                None => false,
+            };
+        let new = (from..=upto).contains(&second) && !repeated;
         tally.rows += 1;
-        match tally.oldest {
-            Some(oldest) if second > oldest => {}
-            Some(oldest) if second == oldest => tally.at_oldest.push(row.id.clone()),
-            _ => {
-                tally.oldest = Some(second);
-                tally.at_oldest.clear();
-                tally.at_oldest.push(row.id.clone());
-            }
+        if tally.oldest.is_none_or(|oldest| second < oldest) {
+            tally.oldest = Some(second);
+            tally.at_oldest.clear();
         }
-        let new = (from..=upto).contains(&second) && !window.seen.contains(&row.id);
         if new {
             tally.new += 1;
+            if tally.oldest == Some(second) {
+                tally.at_oldest.push(Known::of(row));
+            }
         }
         new
     }
@@ -520,7 +582,7 @@ impl Walk {
     ///
     /// As [`StatementPager::end_answer`].
     pub fn end_answer(&mut self) -> Result<()> {
-        let (Some((from, _)), Some(window)) = (self.pending, self.window.as_mut()) else {
+        let (Some((from, upto)), Some(window)) = (self.pending, self.window.as_mut()) else {
             return Ok(());
         };
         self.pending = None;
@@ -533,19 +595,22 @@ impl Walk {
             window.upto = None;
             return Ok(());
         }
-        if tally.new == 0 {
-            // A full answer with nothing new: all of it is ids seen at the boundary
-            // second, so that second holds a page of rows or more, and no `to` can
-            // split it.
+        // A full answer of one second, the newest asked for: that second holds a page of
+        // rows or more, and no `to` can split it.
+        let crowded = oldest == upto;
+        if tally.new == 0 || (crowded && window.crowded) {
+            // Nothing new; or something new again, which would go on for ever if the
+            // bank changed rows without an id in every answer.
             self.done = true;
             let at = Timestamp::from_second(oldest).unwrap_or(Timestamp::UNIX_EPOCH);
             return Err(Error::from(PageOverflow::new(ROUTE, at, PAGE_ROWS)));
         }
         if oldest != window.boundary {
-            window.seen.clear();
+            window.given.clear();
             window.boundary = oldest;
         }
-        window.seen.extend(tally.at_oldest);
+        window.crowded = crowded;
+        window.given.extend(tally.at_oldest);
         window.upto = Some(oldest);
         Ok(())
     }
@@ -585,7 +650,8 @@ impl Walk {
             from,
             upto: Some(next_to),
             boundary: next_to,
-            seen: BTreeSet::new(),
+            given: Vec::new(),
+            crowded: false,
         });
         Some((from, next_to))
     }
@@ -1119,7 +1185,7 @@ mod tests {
             let mut p = pager(100, Some(200), NOW).unwrap();
             assert_eq!(bounds(&mut p), Some((100, 200)));
             // The connection breaks after 300 rows.
-            let mut given: BTreeSet<String> = BTreeSet::new();
+            let mut given: HashSet<String> = HashSet::new();
             for r in &answer[..300] {
                 assert!(p.row(r));
                 given.insert(r.id.to_string());
@@ -1262,6 +1328,163 @@ mod tests {
         }
     }
 
+    /// Rows that share an id, told apart by their amount.
+    mod repeated_ids {
+        use super::*;
+
+        fn with_amount(id: &str, time: i64, amount: i64) -> StatementItem {
+            StatementItem {
+                amount,
+                ..row(id, time)
+            }
+        }
+
+        /// `count` rows with ids of their own, one per second, the oldest at `oldest`.
+        fn newer(count: i64, oldest: i64) -> Vec<StatementItem> {
+            (0..count)
+                .map(|i| row(&format!("n{i}"), oldest + i))
+                .collect()
+        }
+
+        /// The amounts of the rows with this id, sorted.
+        fn amounts(rows: &[StatementItem], id: &str) -> Vec<i64> {
+            let mut amounts: Vec<i64> = rows
+                .iter()
+                .filter(|r| r.id.as_str() == id)
+                .map(|r| r.amount)
+                .collect();
+            amounts.sort_unstable();
+            amounts
+        }
+
+        /// The rows of `[0, 2000]`, whole answers and row by row, checked to be the same.
+        async fn walk(rows: Vec<StatementItem>, oldest_first: bool) -> Vec<StatementItem> {
+            let bank = Bank::new(rows, oldest_first);
+            let whole: Vec<StatementItem> = collect(&bank, 0, 2000)
+                .await
+                .into_iter()
+                .map(Result::unwrap)
+                .collect();
+            let mut machine = Walk::new(0, Some(2000), NOW).unwrap();
+            let mut single = Vec::new();
+            while let Some((from, to)) = machine.next_call() {
+                let answer = bank.fetch()(from, to).await.unwrap();
+                single.extend(answer.into_iter().filter(|r| machine.row(r)));
+                machine.end_answer().unwrap();
+            }
+            let sorted = |rows: &[StatementItem]| {
+                let mut keys: Vec<_> = rows
+                    .iter()
+                    .map(|r| (r.time, r.id.to_string(), r.amount))
+                    .collect();
+                keys.sort();
+                keys
+            };
+            assert_eq!(sorted(&single), sorted(&whole));
+            whole
+        }
+
+        #[tokio::test]
+        async fn the_same_id_at_another_second_is_another_row() {
+            for oldest_first in [false, true] {
+                // The answer is cut right after X at 900; the older X comes next.
+                let mut rows = newer(499, 901);
+                rows.extend([with_amount("X", 900, -5), with_amount("X", 890, 5)]);
+                rows.push(row("last", 880));
+                let got = walk(rows, oldest_first).await;
+                assert_eq!(got.len(), 502);
+                assert_eq!(amounts(&got, "X"), [-5, 5]);
+            }
+        }
+
+        #[tokio::test]
+        async fn rows_with_one_id_in_the_cut_second_come_as_often_as_the_bank_has_them() {
+            for id in ["X", ""] {
+                for oldest_first in [false, true] {
+                    // The page takes two of the five.
+                    let mut rows = newer(498, 901);
+                    rows.extend((1..=5).map(|n| with_amount(id, 900, n)));
+                    let got = walk(rows, oldest_first).await;
+                    assert_eq!(got.len(), 503);
+                    assert_eq!(amounts(&got, id), [1, 2, 3, 4, 5]);
+                    // Rows alike in everything are counted too.
+                    let mut rows = newer(498, 901);
+                    rows.extend((1..=5).map(|_| with_amount(id, 900, 7)));
+                    let got = walk(rows, oldest_first).await;
+                    assert_eq!(amounts(&got, id), [7; 5]);
+                }
+            }
+        }
+
+        /// A payment and its reversal under one id, and the second asked again in another
+        /// order, with the payment's hold settled meanwhile.
+        #[test]
+        fn a_reversal_is_not_the_payment_and_a_changed_payment_still_is() {
+            let mut first = newer(499, 901);
+            first.push(StatementItem {
+                hold: true,
+                balance: 100,
+                ..with_amount("X", 900, -5)
+            });
+            let next = [with_amount("X", 900, 5), with_amount("X", 900, -5)];
+            let mut walk = Walk::new(0, Some(2000), NOW).unwrap();
+            assert_eq!(walk.next_call(), Some((0, 2000)));
+            assert_eq!(walk.take(first).unwrap().len(), 500);
+            assert_eq!(walk.next_call(), Some((0, 900)));
+            let given = walk.take(next.to_vec()).unwrap();
+            assert_eq!(given, [with_amount("X", 900, 5)]);
+        }
+
+        /// Without an id every field counts.
+        #[test]
+        fn rows_without_an_id_are_compared_whole() {
+            let named = |name: &str| StatementItem {
+                description: name.to_owned(),
+                ..with_amount("", 900, -5)
+            };
+            let mut first = newer(499, 901);
+            first.push(named("a"));
+            let mut walk = Walk::new(0, Some(2000), NOW).unwrap();
+            walk.next_call();
+            walk.take(first).unwrap();
+            walk.next_call();
+            let given = walk.take(vec![named("b"), named("a"), named("a")]).unwrap();
+            assert_eq!(given, [named("b"), named("a")]);
+        }
+
+        /// A page of rows without an id, changed in every answer: the walk still ends.
+        #[test]
+        fn a_crowded_second_that_changes_all_the_time_ends_the_walk() {
+            let mut walk = Walk::new(0, Some(2000), NOW).unwrap();
+            let mut calls = 0;
+            let error = loop {
+                walk.next_call().unwrap();
+                calls += 1;
+                assert!(calls < 10, "runaway");
+                let answer = (0..500).map(|i| with_amount("", 900, calls * 1000 + i));
+                if let Err(error) = walk.take(answer.collect()) {
+                    break error;
+                }
+            };
+            assert!(matches!(error, Error::PageOverflow(_)), "{error:?}");
+            assert_eq!(walk.next_call(), None);
+        }
+
+        #[test]
+        fn an_answer_that_broke_off_does_not_use_up_the_rows_given() {
+            let mut first = newer(499, 901);
+            first.push(with_amount("X", 900, 1));
+            let mut walk = Walk::new(0, Some(2000), NOW).unwrap();
+            walk.next_call();
+            walk.take(first).unwrap();
+            for _ in 0..2 {
+                assert_eq!(walk.next_call(), Some((0, 900)));
+                assert!(!walk.row(&with_amount("X", 900, 1)));
+                assert!(walk.row(&with_amount("X", 900, 1)));
+            }
+        }
+    }
+
     mod properties {
         use std::collections::BTreeMap;
 
@@ -1336,8 +1559,28 @@ mod tests {
             (yielded, error, calls)
         }
 
-        /// The bank's answer to `f..=t`: newest first, ties by id, cut to a page (the bank
-        /// keeps the newest), then reversed or shuffled as the case says.
+        /// What tells the rows apart: some share an id, so the amount too. Not the
+        /// fields `answer` changes.
+        fn marks(rows: &[StatementItem]) -> Vec<(String, i64)> {
+            rows.iter().map(|r| (r.id.to_string(), r.amount)).collect()
+        }
+
+        /// How often each row is there.
+        fn counted<'a>(
+            rows: impl IntoIterator<Item = &'a StatementItem>,
+        ) -> BTreeMap<(i64, String, i64), usize> {
+            let mut counts = BTreeMap::new();
+            for r in rows {
+                let key = (r.time.as_second(), r.id.to_string(), r.amount);
+                *counts.entry(key).or_default() += 1;
+            }
+            counts
+        }
+
+        /// The bank's answer to `f..=t`: newest first, the order inside a second another
+        /// one for each `t`, cut to a page (the bank keeps the newest), then reversed or
+        /// shuffled as the case says. Rows with an id have another balance and hold in
+        /// each answer.
         fn answer(
             rows: &[StatementItem],
             f: i64,
@@ -1350,13 +1593,24 @@ mod tests {
                 .filter(|r| (f..=t).contains(&r.time.as_second()))
                 .cloned()
                 .collect();
-            // Newest first, ties by id, cut to a page: the bank keeps the newest.
-            answer.sort_by(|a, b| (b.time, b.id.as_str()).cmp(&(a.time, a.id.as_str())));
+            // Rows alike in everything stay side by side, which changes nothing.
+            let tie = |r: &StatementItem| {
+                (r.amount ^ t)
+                    .wrapping_mul(0x5851_F42D_4C95_7F2D)
+                    .rotate_left(29)
+            };
+            answer.sort_by_key(|r| (std::cmp::Reverse(r.time), tie(r)));
             answer.truncate(PAGE_ROWS);
+            for r in answer.iter_mut().filter(|r| !r.id.as_str().is_empty()) {
+                r.balance = t;
+                r.hold = t % 2 == 0;
+            }
             if oldest_first {
                 answer.reverse();
             }
-            if let Some(mut seed) = shuffle_seed {
+            if let Some(seed) = shuffle_seed {
+                // Another order for each `t`.
+                let mut seed = seed ^ t.unsigned_abs();
                 // A fixed pseudo-random shuffle, so a failing case repeats.
                 for i in (1..answer.len()).rev() {
                     seed = seed
@@ -1425,12 +1679,9 @@ mod tests {
             let (got, error, calls) = run(rows.to_vec(), from, to, oldest_first, shuffle_seed);
             // The machine, which the stream runs, gives the same rows and calls; fed one row
             // at a time, the same rows in the answers' order.
-            let ids_of = |rows: &[StatementItem]| -> Vec<String> {
-                rows.iter().map(|r| r.id.to_string()).collect()
-            };
             let (whole, whole_error, whole_calls) =
                 run_machine(rows, from, to, oldest_first, shuffle_seed, false);
-            prop_assert_eq!(ids_of(&whole), ids_of(&got));
+            prop_assert_eq!(marks(&whole), marks(&got));
             prop_assert_eq!(&whole_calls, &calls);
             // The same error: none, or an overflow at the same second.
             let overflow_at = |e: &Option<Error>| match e {
@@ -1443,16 +1694,16 @@ mod tests {
             // rows in the same order, the same calls, the same end.
             let (blocking, blocking_error, blocking_calls) =
                 run_blocking(rows, from, to, oldest_first, shuffle_seed);
-            prop_assert_eq!(ids_of(&blocking), ids_of(&got));
+            prop_assert_eq!(marks(&blocking), marks(&got));
             prop_assert_eq!(&blocking_calls, &calls);
             prop_assert_eq!(overflow_at(&blocking_error), overflow_at(&error));
             let (single, single_error, single_calls) =
                 run_machine(rows, from, to, oldest_first, shuffle_seed, true);
-            let mut single_ids = ids_of(&single);
-            let mut got_ids = ids_of(&got);
-            single_ids.sort();
-            got_ids.sort();
-            prop_assert_eq!(single_ids, got_ids);
+            let mut single_rows = marks(&single);
+            let mut got_rows = marks(&got);
+            single_rows.sort();
+            got_rows.sort();
+            prop_assert_eq!(single_rows, got_rows);
             prop_assert_eq!(&single_calls, &calls);
             prop_assert_eq!(overflow_at(&single_error), overflow_at(&error));
             let in_range = |r: &&StatementItem| (from..=to).contains(&r.time.as_second());
@@ -1460,21 +1711,24 @@ mod tests {
             for r in rows.iter().filter(in_range) {
                 *per_second.entry(r.time.as_second()).or_default() += 1;
             }
-            let ids: Vec<&str> = got.iter().map(|r| r.id.as_str()).collect();
-            let unique: HashSet<&str> = ids.iter().copied().collect();
-            prop_assert_eq!(unique.len(), ids.len(), "duplicates; calls {:?}", calls);
+            let want = counted(rows.iter().filter(in_range));
+            let yielded = counted(&got);
+            for (key, count) in &yielded {
+                prop_assert!(
+                    want.get(key).is_some_and(|held| count <= held),
+                    "{:?} given {} times; calls {:?}",
+                    key,
+                    count,
+                    calls
+                );
+            }
             prop_assert!(got.iter().all(|r| in_range(&r)), "a row out of range");
             prop_assert!(
                 got.windows(2).all(|w| w[0].time >= w[1].time),
                 "not newest first"
             );
-            let want: HashSet<&str> = rows
-                .iter()
-                .filter(in_range)
-                .map(|r| r.id.as_str())
-                .collect();
             match error {
-                None => prop_assert_eq!(unique, want, "missing rows; calls {:?}", calls),
+                None => prop_assert_eq!(yielded, want, "missing rows; calls {:?}", calls),
                 Some(Error::PageOverflow(overflow)) => {
                     let at = overflow.at().as_second();
                     let held = per_second.get(&at).copied().unwrap_or(0);
@@ -1485,10 +1739,8 @@ mod tests {
                         held,
                         calls
                     );
-                    for r in rows.iter().filter(in_range) {
-                        if r.time.as_second() > at {
-                            prop_assert!(unique.contains(r.id.as_str()), "a newer row missing");
-                        }
+                    for (key, held) in want.iter().filter(|(key, _)| key.0 > at) {
+                        prop_assert_eq!(yielded.get(key), Some(held), "a newer row missing");
                     }
                 }
                 Some(e) => prop_assert!(false, "unexpected error {e:?}"),
@@ -1507,14 +1759,14 @@ mod tests {
                     Just(WINDOW_SECONDS + 1),
                     Just(2 * WINDOW_SECONDS + 3600),
                 ],
-                proptest::collection::vec((0_u32..6, 0_i64..40, 1_usize..420), 0..8),
+                proptest::collection::vec((0_u32..6, 0_i64..40, 1_usize..420, 0_i64..8), 0..8),
                 any::<bool>(),
                 proptest::option::of(any::<u64>()),
             )
                 .prop_map(move |(len, bursts, oldest_first, shuffle)| {
                     let to = from + len;
                     let mut rows = Vec::new();
-                    for (anchor, offset, count) in bursts {
+                    for (anchor, offset, count, naming) in bursts {
                         // Bursts near the range ends and the window edges.
                         let base = match anchor {
                             0 => from,
@@ -1526,7 +1778,25 @@ mod tests {
                         };
                         let time = (base + offset - 20).clamp(from - 2, to + 2);
                         for _ in 0..count {
-                            rows.push(row(&format!("id{:06}", rows.len()), time));
+                            let n = i64::try_from(rows.len()).unwrap();
+                            let (id, amount) = match naming {
+                                // Some without an id, some alike in everything.
+                                0 => (String::new(), n),
+                                1 => (String::new(), n % 3),
+                                // A few ids, shared with other seconds too.
+                                2 => (format!("shared{}", n % 5), n),
+                                3 => (format!("shared{}", n % 5), n % 2),
+                                // A payment and its reversal under one id.
+                                4 | 5 => {
+                                    let sign = if n % 2 == 0 { -1 } else { 1 };
+                                    (format!("pay{}", n / 2), sign * (n / 2 + 1))
+                                }
+                                _ => (format!("id{n:06}"), n),
+                            };
+                            rows.push(StatementItem {
+                                amount,
+                                ..row(&id, time)
+                            });
                         }
                     }
                     (rows, from, to, oldest_first, shuffle)

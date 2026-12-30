@@ -687,10 +687,11 @@ mod with_tokio {
         /// - The period is cut into windows of at most 31 days, the newest first.
         /// - When more rows match than an answer holds (500), the bank keeps the newest
         ///   and leaves older ones out (observed). Following the spec, the stream asks
-        ///   the window again up to the oldest row's second and drops rows
-        ///   already yielded by id (transaction ids are unique, also across a client's
-        ///   accounts, monobank's support said on 2026-12-23). The order of the rows inside
-        ///   an answer is not relied on.
+        ///   the window again up to the oldest row's second and drops the
+        ///   rows already yielded at that second: those with the same id and amount, as
+        ///   many as were yielded. So a reversal under the payment's id comes too, though
+        ///   transaction ids are unique, monobank's support said on 2026-12-23. The order
+        ///   of the rows inside an answer is not relied on.
         /// - Between its own calls it waits the client's
         ///   [`statement_pacing`](ClientBuilder::statement_pacing) (60 s by default), so a
         ///   year takes 12 calls or more and at least 11 minutes of waiting between them.

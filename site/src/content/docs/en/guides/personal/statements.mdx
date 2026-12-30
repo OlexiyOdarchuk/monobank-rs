@@ -60,7 +60,7 @@ What `statement_stream(&account.id, from, to)` does:
 - **Windows.** The period is cut into windows of at most 31 days, walked from the newest
   to the oldest, so the rows come **newest first** all the way.
 - **Full answers.** A window that returns 500 rows may have more. The stream asks it again
-  up to the second of the oldest row it got, and drops rows whose ids it already
+  up to the second of the oldest row it got, and drops the rows it already
   yielded. It relies on the observed behaviour that a full answer keeps the *newest* 500
   rows; the order of rows inside an answer does not matter to it.
 - **Pacing.** Between its own calls it waits 60 seconds (`statement_pacing` on the
