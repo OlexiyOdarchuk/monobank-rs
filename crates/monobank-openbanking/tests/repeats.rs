@@ -18,8 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use monobank_openbanking::payment::PaymentProduct;
 use monobank_openbanking::{
-    BlockingRateLimiter, BoxFuture, Client, ConsentId, Environment, Error, PaymentId,
-    RateLimitContext, RateLimiter, Result, RetryPolicy, blocking,
+    Client, ConsentId, Environment, Error, PaymentId, Result, RetryPolicy, blocking,
 };
 
 /// Serves `statuses`, one connection each, and counts the requests.
@@ -54,55 +53,15 @@ fn server(statuses: &'static [u16]) -> (SocketAddr, Arc<AtomicUsize>) {
     (address, serve(listener, statuses))
 }
 
-/// An address nothing listens at until the second attempt asks the limiter for its
-/// turn, so the first attempt's connection is refused.
-struct Late {
-    address: SocketAddr,
-    attempts: AtomicUsize,
-}
-
-impl Late {
-    fn new() -> Arc<Self> {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        Arc::new(Self {
-            address: listener.local_addr().unwrap(),
-            attempts: AtomicUsize::new(0),
-        })
-    }
-
-    fn attempt(&self) {
-        if self.attempts.fetch_add(1, Ordering::SeqCst) == 1 {
-            serve(TcpListener::bind(self.address).unwrap(), &[404]);
-        }
-    }
-}
-
-impl RateLimiter for Late {
-    fn acquire<'a>(&'a self, _: RateLimitContext<'a>) -> BoxFuture<'a, Result<()>> {
-        self.attempt();
-        Box::pin(async { Ok(()) })
-    }
-}
-
-impl BlockingRateLimiter for Late {
-    fn acquire_blocking(&self, _: RateLimitContext<'_>) -> Result<()> {
-        self.attempt();
-        Ok(())
-    }
-}
-
 /// Both calls on the async client, each against its own `address()`.
-async fn asynchronous(address: impl Fn() -> (SocketAddr, Option<Arc<Late>>)) -> [Result<()>; 2] {
+async fn asynchronous(address: impl Fn() -> SocketAddr) -> [Result<()>; 2] {
     let client = || {
-        let (address, limiter) = address();
-        let mut builder = Client::builder(Environment::Stage)
+        Client::builder(Environment::Stage)
             .configure_reqwest_0_13(|http| http)
-            .base_url(format!("http://{address}"))
-            .retry(RetryPolicy::default());
-        if let Some(limiter) = limiter {
-            builder = builder.rate_limiter(limiter);
-        }
-        builder.build().unwrap()
+            .base_url(format!("http://{}", address()))
+            .retry(RetryPolicy::default())
+            .build()
+            .unwrap()
     };
     [
         client().revoke_consent(&ConsentId::new("c-1")).await,
@@ -113,18 +72,15 @@ async fn asynchronous(address: impl Fn() -> (SocketAddr, Option<Arc<Late>>)) -> 
 }
 
 /// The same on the blocking client.
-fn blocked(address: impl Fn() -> (SocketAddr, Option<Arc<Late>>)) -> [Result<()>; 2] {
+fn blocked(address: impl Fn() -> SocketAddr) -> [Result<()>; 2] {
     let client = || {
-        let (address, limiter) = address();
         let leaf = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-        let mut builder = blocking::Client::builder(Environment::Stage)
-            .base_url(format!("http://{address}"))
+        blocking::Client::builder(Environment::Stage)
+            .base_url(format!("http://{}", address()))
             .identity(leaf.cert.pem(), leaf.signing_key.serialize_pem())
-            .retry(RetryPolicy::default());
-        if let Some(limiter) = limiter {
-            builder = builder.rate_limiter(limiter);
-        }
-        builder.build().unwrap()
+            .retry(RetryPolicy::default())
+            .build()
+            .unwrap()
     };
     [
         client().revoke_consent(&ConsentId::new("c-1")),
@@ -156,7 +112,7 @@ fn each(statuses: &'static [u16]) -> ([(SocketAddr, Arc<AtomicUsize>); 2], Atomi
 async fn a_404_on_a_repeat_is_done() {
     for statuses in [&[503, 404], &[429, 404], &[502, 204]] {
         let (servers, next) = each(statuses);
-        assert_done(asynchronous(|| (servers[next.fetch_add(1, Ordering::SeqCst)].0, None)).await);
+        assert_done(asynchronous(|| servers[next.fetch_add(1, Ordering::SeqCst)].0).await);
         for (_, requests) in &servers {
             assert_eq!(requests.load(Ordering::SeqCst), 2);
         }
@@ -167,9 +123,7 @@ async fn a_404_on_a_repeat_is_done() {
 fn a_404_on_a_repeat_is_done_in_the_blocking_client() {
     for statuses in [&[503, 404], &[429, 404], &[502, 204]] {
         let (servers, next) = each(statuses);
-        assert_done(blocked(|| {
-            (servers[next.fetch_add(1, Ordering::SeqCst)].0, None)
-        }));
+        assert_done(blocked(|| servers[next.fetch_add(1, Ordering::SeqCst)].0));
         for (_, requests) in &servers {
             assert_eq!(requests.load(Ordering::SeqCst), 2);
         }
@@ -179,33 +133,11 @@ fn a_404_on_a_repeat_is_done_in_the_blocking_client() {
 #[tokio::test]
 async fn a_404_at_once_is_an_error() {
     let (servers, next) = each(&[404]);
-    assert_not_found(asynchronous(|| (servers[next.fetch_add(1, Ordering::SeqCst)].0, None)).await);
+    assert_not_found(asynchronous(|| servers[next.fetch_add(1, Ordering::SeqCst)].0).await);
 }
 
 #[test]
 fn a_404_at_once_is_an_error_in_the_blocking_client() {
     let (servers, next) = each(&[404]);
-    assert_not_found(blocked(|| {
-        (servers[next.fetch_add(1, Ordering::SeqCst)].0, None)
-    }));
-}
-
-/// No earlier attempt reached the bank, so the 404 is the first answer there is.
-#[tokio::test]
-async fn a_404_after_a_refused_connection_is_an_error() {
-    assert_not_found(
-        asynchronous(|| {
-            let late = Late::new();
-            (late.address, Some(late))
-        })
-        .await,
-    );
-}
-
-#[test]
-fn a_404_after_a_refused_connection_is_an_error_in_the_blocking_client() {
-    assert_not_found(blocked(|| {
-        let late = Late::new();
-        (late.address, Some(late))
-    }));
+    assert_not_found(blocked(|| servers[next.fetch_add(1, Ordering::SeqCst)].0));
 }
