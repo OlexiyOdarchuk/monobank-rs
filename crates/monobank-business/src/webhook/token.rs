@@ -66,6 +66,32 @@ impl TokenCredentials {
             token_secret,
         }
     }
+
+    /// What is wrong with the pair, `None` when the token endpoint takes it: the check
+    /// [`TokenEndpointBuilder::build`] makes. Ask it before `build` to name your own
+    /// setting (an environment variable, a config key) in the message, without reading
+    /// the error's text. The login is checked first.
+    ///
+    /// ```
+    /// use monobank_business::Secret;
+    /// use monobank_business::webhook::{CredentialsProblem, TokenCredentials};
+    ///
+    /// let pair = TokenCredentials::new("shop-webhooks", Secret::new("too-short"));
+    /// assert_eq!(pair.problem(), Some(CredentialsProblem::ShortSecret));
+    /// ```
+    #[must_use]
+    pub fn problem(&self) -> Option<CredentialsProblem> {
+        let secret = self.token_secret.expose_secret();
+        if self.login.expose_secret().is_empty() {
+            Some(CredentialsProblem::EmptyLogin)
+        } else if secret.is_empty() {
+            Some(CredentialsProblem::EmptySecret)
+        } else if secret.len() < MIN_SECRET_BYTES {
+            Some(CredentialsProblem::ShortSecret)
+        } else {
+            None
+        }
+    }
 }
 
 impl fmt::Debug for TokenCredentials {
@@ -252,25 +278,15 @@ impl TokenEndpointBuilder {
     /// secret is empty, or a token secret is shorter than 32 bytes. The error names the
     /// pair by its place (0 is the one given to [`TokenEndpoint::builder`], then the
     /// [`add_credentials`](Self::add_credentials) in order), as go-monobank-sdk's does,
-    /// and never quotes a value. [`TokenCredentialsRefused::of`] reads the pair and the
-    /// problem from it as data.
+    /// and never quotes a value. [`TokenCredentials::problem`] says the same of one pair
+    /// as data.
     pub fn build(self) -> crate::Result<TokenEndpoint> {
-        for (pair, credentials) in self.credentials.iter().enumerate() {
-            let secret = credentials.token_secret.expose_secret();
-            let problem = if credentials.login.expose_secret().is_empty() {
-                CredentialsProblem::EmptyLogin
-            } else if secret.is_empty() {
-                CredentialsProblem::EmptySecret
-            } else if secret.len() < MIN_SECRET_BYTES {
-                CredentialsProblem::ShortSecret
-            } else {
-                continue;
-            };
-            let refused = TokenCredentialsRefused { pair, problem };
-            return Err(crate::Error::InvalidRequest(InvalidRequest::with_detail(
-                format!("token endpoint credentials {pair}: {refused}"),
-                refused,
-            )));
+        for (index, credentials) in self.credentials.iter().enumerate() {
+            if let Some(problem) = credentials.problem() {
+                return Err(crate::Error::InvalidRequest(InvalidRequest::new(format!(
+                    "token endpoint credentials {index}: the {problem}"
+                ))));
+            }
         }
         Ok(TokenEndpoint {
             inner: Arc::new(Inner {
@@ -281,54 +297,9 @@ impl TokenEndpointBuilder {
     }
 }
 
-/// Which pair of credentials [`TokenEndpointBuilder::build`] refused, and why: read
-/// from its error with [`of`](Self::of), so a program can name its own setting (an
-/// environment variable, a config key) without reading the error's text.
-///
-/// `Display` is the problem as the error words it (`the login is empty`), never a
-/// value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TokenCredentialsRefused {
-    pair: usize,
-    problem: CredentialsProblem,
-}
-
-impl TokenCredentialsRefused {
-    /// The refusal in an error of [`TokenEndpointBuilder::build`]; `None` for any other
-    /// error.
-    #[must_use]
-    pub fn of(error: &crate::Error) -> Option<&Self> {
-        match error {
-            crate::Error::InvalidRequest(invalid) => {
-                std::error::Error::source(invalid)?.downcast_ref()
-            }
-            _ => None,
-        }
-    }
-
-    /// The place of the pair: 0 is the one given to [`TokenEndpoint::builder`], then
-    /// the [`add_credentials`](TokenEndpointBuilder::add_credentials) in order.
-    #[must_use]
-    pub fn pair(&self) -> usize {
-        self.pair
-    }
-
-    /// What is wrong with it.
-    #[must_use]
-    pub fn problem(&self) -> CredentialsProblem {
-        self.problem
-    }
-}
-
-impl fmt::Display for TokenCredentialsRefused {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the {}", self.problem)
-    }
-}
-
-impl std::error::Error for TokenCredentialsRefused {}
-
-/// What [`TokenEndpointBuilder::build`] found wrong with a pair of credentials.
+/// Why the token endpoint refuses a pair of credentials: from
+/// [`TokenCredentials::problem`]. `Display` is the words of the
+/// [`build`](TokenEndpointBuilder::build) error (`login is empty`), never a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CredentialsProblem {
@@ -376,9 +347,8 @@ impl TokenEndpoint {
     /// whole with [`refuse_incomplete_body`](Self::refuse_incomplete_body); answer with
     /// what they return.
     ///
-    /// Answer `Ok` with 200, [`IssuedToken::body`], `Content-Type: application/json`
-    /// and `Cache-Control: no-store`; answer `Err` with [`TokenError::status`] and
-    /// [`TokenError::body`]. Refusals have been logged and given to
+    /// Answer `Ok` with [`IssuedToken::response`]; answer `Err` with
+    /// [`TokenError::status`] and [`TokenError::body`], as `application/json`. Refusals have been logged and given to
     /// [`on_rejected`](TokenEndpointBuilder::on_rejected) already.
     ///
     /// # Errors
@@ -659,6 +629,8 @@ impl IssuedToken {
     /// The whole answer, as the ready endpoints send it: 200, `Content-Type:
     /// application/json`, `Cache-Control: no-store` and [`body`](Self::body). For a
     /// server the SDK has no ready endpoint for; the token must not be cached.
+    ///
+    /// `{:?}` of the answer shows its body, the token included: do not log it.
     #[must_use]
     pub fn response(&self) -> http::Response<Vec<u8>> {
         use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};

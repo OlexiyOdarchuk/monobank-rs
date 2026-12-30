@@ -35,9 +35,9 @@ the old pair 12 minutes later or more. Without axum, pass the headers and the bo
 with `IssuedToken::response()` (200, JSON, `Cache-Control: no-store`, as the ready
 endpoints send it), a refusal with its `status()` and `body()`. A longer body, or one
 cut off, never reaches `issue`: answer with what `refuse_too_large` or
-`refuse_incomplete_body` returns, and `on_rejected` sees the refusal. When `build`
-refuses the pairs, `TokenCredentialsRefused::of(&error)` says which pair (`pair()`, 0
-the first) and what is wrong (`problem()`), so you can name your own setting.
+`refuse_incomplete_body` returns, and `on_rejected` sees the refusal. To name
+your own setting when a pair is wrong, ask it before `build`:
+`TokenCredentials::problem()` says what the endpoint would refuse it for.
 
 On actix-web (the `actix-web` feature instead of `axum`), the same receiver gives
 `Receiver::into_actix_resource(path, handler)`: an `actix_web::Resource` that answers POST

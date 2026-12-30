@@ -60,8 +60,7 @@ pub(crate) mod unparsed;
 
 pub use token::{
     CredentialsProblem, IssuedToken, MAX_TOKEN_REQUEST_BYTES, MalformedTokenRequest,
-    TOKEN_EXPIRES_IN, TokenCredentials, TokenCredentialsRefused, TokenEndpoint,
-    TokenEndpointBuilder, TokenError,
+    TOKEN_EXPIRES_IN, TokenCredentials, TokenEndpoint, TokenEndpointBuilder, TokenError,
 };
 pub use unparsed::UnparsedEvent;
 

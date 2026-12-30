@@ -445,31 +445,39 @@ impl MonobankConfig {
         Ok(())
     }
 
-    /// Builds the token endpoint from the pairs, so its rules (such as the shortest
-    /// secret) live in `monobank-business` alone, and names the variable it refused.
-    /// The endpoint names a pair by its place, 0 for the current one and 1 for the
-    /// previous one, and never quotes a value.
+    /// Asks each pair what the token endpoint would refuse it for, so the rules (such as
+    /// the shortest secret) live in `monobank-business` alone, and names its variable.
     #[cfg(feature = "business")]
     fn check_token_endpoint(&self) -> Result<(), String> {
-        use monobank::business::webhook::TokenEndpoint;
-
-        let mut pairs = self.token_pairs().into_iter();
-        let Some(current) = pairs.next() else {
-            return Ok(());
-        };
-        let builder = pairs.fold(TokenEndpoint::builder(current), |builder, pair| {
-            builder.add_credentials(pair)
-        });
-        let Err(error) = builder.build() else {
-            return Ok(());
-        };
-        Err(token_endpoint_refusal(&error))
+        for (login, secret, credentials) in self.named_token_pairs() {
+            if let Some(problem) = credentials.problem() {
+                return Err(token_pair_refusal(login, secret, problem));
+            }
+        }
+        Ok(())
     }
 
     /// The token endpoint's credentials, the current pair first; empty when it is not
     /// set. Whole pairs only: [`check`](Self::check) refuses the rest at the start.
     #[cfg(feature = "business")]
     pub(crate) fn token_pairs(&self) -> Vec<monobank::business::webhook::TokenCredentials> {
+        self.named_token_pairs()
+            .map(|(_, _, credentials)| credentials)
+            .collect()
+    }
+
+    /// [`token_pairs`](Self::token_pairs), each after the names of its login and token
+    /// secret variables.
+    #[cfg(feature = "business")]
+    fn named_token_pairs(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            &'static str,
+            &'static str,
+            monobank::business::webhook::TokenCredentials,
+        ),
+    > {
         use monobank::business::webhook::TokenCredentials;
 
         let whole = |login: Option<&Secret>, secret: Option<&Secret>| {
@@ -478,17 +486,24 @@ impl MonobankConfig {
                 secret?.clone(),
             ))
         };
-        let Some(current) = whole(
+        let current = whole(
             self.business_webhook_login.as_ref(),
             self.business_webhook_token_secret.as_ref(),
-        ) else {
-            return Vec::new();
-        };
-        let previous = whole(
-            self.business_webhook_previous_login.as_ref(),
-            self.business_webhook_previous_token_secret.as_ref(),
-        );
-        std::iter::once(current).chain(previous).collect()
+        )
+        .map(|pair| (BUSINESS_WEBHOOK_LOGIN, BUSINESS_WEBHOOK_TOKEN_SECRET, pair));
+        // The previous pair serves only beside the current one.
+        let previous = current.as_ref().and_then(|_| {
+            let pair = whole(
+                self.business_webhook_previous_login.as_ref(),
+                self.business_webhook_previous_token_secret.as_ref(),
+            )?;
+            Some((
+                BUSINESS_WEBHOOK_PREVIOUS_LOGIN,
+                BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET,
+                pair,
+            ))
+        });
+        current.into_iter().chain(previous)
     }
 
     /// The Open Banking client needs the certificate and its key together; the
@@ -661,37 +676,26 @@ impl MonobankConfig {
     }
 }
 
-/// What the start says when the token endpoint refuses the pairs: the variable of the
-/// refused pair (0 the current one, 1 the previous one), from the endpoint's typed
-/// refusal, never from its text; the endpoint's own words, which name no value, for an
-/// error of another kind.
+/// What the start says of a pair the token endpoint refuses, given the names of its
+/// login and token secret variables.
 #[cfg(feature = "business")]
-fn token_endpoint_refusal(error: &monobank::Error) -> String {
-    use monobank::business::webhook::{CredentialsProblem, TokenCredentialsRefused};
+fn token_pair_refusal(
+    login: &str,
+    secret: &str,
+    problem: monobank::business::webhook::CredentialsProblem,
+) -> String {
+    use monobank::business::webhook::CredentialsProblem;
 
-    let names = |pair: usize| match pair {
-        0 => Some((BUSINESS_WEBHOOK_LOGIN, BUSINESS_WEBHOOK_TOKEN_SECRET)),
-        1 => Some((
-            BUSINESS_WEBHOOK_PREVIOUS_LOGIN,
-            BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET,
-        )),
-        _ => None,
-    };
-    let refused = TokenCredentialsRefused::of(error);
-    match refused.and_then(|refused| Some((names(refused.pair())?, refused))) {
-        Some(((login, _), refused)) if refused.problem() == CredentialsProblem::EmptyLogin => {
-            format!("{login} is refused by the token endpoint: {refused}")
+    match problem {
+        CredentialsProblem::EmptyLogin => {
+            format!("{login} is refused by the token endpoint: the {problem}")
         }
-        Some(((_, secret), refused)) => format!(
-            "{secret} is refused by the token endpoint: {refused}. The tokens are computed \
-             with it; make one with `openssl rand -base64 32`"
+        CredentialsProblem::EmptySecret | CredentialsProblem::ShortSecret => format!(
+            "{secret} is refused by the token endpoint: the {problem}. The tokens are \
+             computed with it; make one with `openssl rand -base64 32`"
         ),
-        // Another error, or a pair the package does not set: the endpoint's own words,
-        // which name no value.
-        None => format!(
-            "{BUSINESS_WEBHOOK_LOGIN} and the other token endpoint variables are refused: \
-             {error}"
-        ),
+        // A rule added to `monobank-business` later: it may concern either variable.
+        _ => format!("{login} and {secret} are refused by the token endpoint: the {problem}"),
     }
 }
 
@@ -1167,77 +1171,63 @@ mod tests {
         );
     }
 
-    /// The error of building a token endpoint from `pairs` (login, secret).
-    #[cfg(feature = "business")]
-    fn build_error(pairs: &[(&str, &str)]) -> monobank::Error {
-        use monobank::business::webhook::{TokenCredentials, TokenEndpoint};
-
-        let mut pairs = pairs.iter().map(|(login, secret)| {
-            TokenCredentials::new(*login, Secret::new((*secret).to_owned()))
-        });
-        let first = pairs.next().unwrap();
-        pairs
-            .fold(TokenEndpoint::builder(first), |builder, pair| {
-                builder.add_credentials(pair)
-            })
-            .build()
-            .unwrap_err()
-    }
-
     #[cfg(feature = "business")]
     #[test]
-    fn a_refused_pair_names_its_variable_from_the_typed_refusal() {
-        let error = token_endpoint_refusal(&build_error(&[("", TOKEN_SECRET)]));
-        assert_eq!(
-            error,
-            format!(
-                "{BUSINESS_WEBHOOK_LOGIN} is refused by the token endpoint: the login is empty"
-            )
-        );
-        let error =
-            token_endpoint_refusal(&build_error(&[("shop", TOKEN_SECRET), ("", TOKEN_SECRET)]));
-        assert_eq!(
-            error,
-            format!(
-                "{BUSINESS_WEBHOOK_PREVIOUS_LOGIN} is refused by the token endpoint: the login \
-                 is empty"
-            )
-        );
-        let error = token_endpoint_refusal(&build_error(&[("shop", "")]));
-        assert!(
-            error.starts_with(&format!(
-                "{BUSINESS_WEBHOOK_TOKEN_SECRET} is refused by the token endpoint: the token \
-                 secret is empty. "
-            )),
-            "{error}"
-        );
-    }
-
-    #[cfg(feature = "business")]
-    #[test]
-    fn a_refusal_the_package_cannot_place_keeps_the_endpoints_words() {
-        // A third pair has no variable.
-        let third = build_error(&[
-            ("shop", TOKEN_SECRET),
-            ("old", TOKEN_SECRET),
-            ("", TOKEN_SECRET),
-        ]);
-        assert_eq!(
-            token_endpoint_refusal(&third),
-            format!(
-                "{BUSINESS_WEBHOOK_LOGIN} and the other token endpoint variables are refused: \
-                 invalid request: token endpoint credentials 2: the login is empty"
-            )
-        );
-        // An error of another kind.
-        let other = monobank::Error::InsecureUrl("http://shop.example".to_owned());
-        assert_eq!(
-            token_endpoint_refusal(&other),
-            format!(
-                "{BUSINESS_WEBHOOK_LOGIN} and the other token endpoint variables are refused: \
-                 {other}"
-            )
-        );
+    fn each_refused_pair_names_its_own_variable() {
+        let secret = |value: &str| Some(Secret::new(value.to_owned()));
+        let short = &TOKEN_SECRET[1..];
+        for (login, token_secret, login_refused, problem) in [
+            ("", TOKEN_SECRET, true, "the login is empty"),
+            ("shop", "", false, "the token secret is empty"),
+            (
+                "shop",
+                short,
+                false,
+                "the token secret is shorter than 32 bytes",
+            ),
+        ] {
+            // Past `check`, which refuses a blank variable before it asks the endpoint's
+            // rules, and set directly, as an empty variable reads as unset.
+            let current = MonobankConfig {
+                business_webhook_login: secret(login),
+                business_webhook_token_secret: secret(token_secret),
+                ..token_config(&[])
+            };
+            let previous = MonobankConfig {
+                business_webhook_previous_login: secret(login),
+                business_webhook_previous_token_secret: secret(token_secret),
+                ..token_config(&[
+                    (BUSINESS_WEBHOOK_LOGIN, "shop"),
+                    (BUSINESS_WEBHOOK_TOKEN_SECRET, TOKEN_SECRET),
+                ])
+            };
+            for (config, login_name, secret_name) in [
+                (
+                    current,
+                    BUSINESS_WEBHOOK_LOGIN,
+                    BUSINESS_WEBHOOK_TOKEN_SECRET,
+                ),
+                (
+                    previous,
+                    BUSINESS_WEBHOOK_PREVIOUS_LOGIN,
+                    BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET,
+                ),
+            ] {
+                let name = if login_refused {
+                    login_name
+                } else {
+                    secret_name
+                };
+                let error = config.check_token_endpoint().unwrap_err();
+                assert!(
+                    error.starts_with(&format!(
+                        "{name} is refused by the token endpoint: {problem}"
+                    )),
+                    "{error}"
+                );
+                assert_eq!(error.contains("openssl rand"), !login_refused, "{error}");
+            }
+        }
     }
 
     #[cfg(feature = "business")]

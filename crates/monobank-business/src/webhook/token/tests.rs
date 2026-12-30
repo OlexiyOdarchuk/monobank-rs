@@ -309,55 +309,61 @@ fn build_refuses_bad_credentials() {
 }
 
 #[test]
-fn a_build_error_says_which_pair_and_what_as_data_with_the_same_text() {
+fn a_pair_says_its_own_problem() {
+    let good = "s".repeat(32);
+    for (login, secret, problem) in [
+        ("l", good.clone(), None),
+        ("", good, Some(CredentialsProblem::EmptyLogin)),
+        ("l", String::new(), Some(CredentialsProblem::EmptySecret)),
+        ("l", "s".repeat(31), Some(CredentialsProblem::ShortSecret)),
+        // In bytes: 16 two-byte letters are enough, 15 and one byte are not.
+        ("l", "ї".repeat(16), None),
+        (
+            "l",
+            format!("{}s", "ї".repeat(15)),
+            Some(CredentialsProblem::ShortSecret),
+        ),
+        // The login is checked first.
+        ("", String::new(), Some(CredentialsProblem::EmptyLogin)),
+    ] {
+        assert_eq!(
+            pair(login, &secret).problem(),
+            problem,
+            "{login:?} {secret:?}"
+        );
+    }
+}
+
+#[test]
+fn a_build_error_names_the_first_bad_pair_by_its_place_and_problem() {
     let good = "s".repeat(32);
     let short = "s".repeat(31);
-    for (pairs, pair, problem, text) in [
+    for (first, more, text) in [
         (
-            vec![pair("", &good)],
-            0,
-            CredentialsProblem::EmptyLogin,
+            pair("", &good),
+            vec![pair("", "")],
             "token endpoint credentials 0: the login is empty",
         ),
         (
-            vec![pair("l", &good), pair("l", "")],
-            1,
-            CredentialsProblem::EmptySecret,
+            pair("l", &good),
+            vec![pair("l", "")],
             "token endpoint credentials 1: the token secret is empty",
         ),
         (
-            vec![pair("l", &good), pair("l", &good), pair("l", &short)],
-            2,
-            CredentialsProblem::ShortSecret,
+            pair("l", &good),
+            vec![pair("l", &good), pair("l", &short)],
             "token endpoint credentials 2: the token secret is shorter than 32 bytes",
         ),
-        // The login is checked first, and the first pair that fails is named.
-        (
-            vec![pair("", ""), pair("", "")],
-            0,
-            CredentialsProblem::EmptyLogin,
-            "token endpoint credentials 0: the login is empty",
-        ),
     ] {
-        let mut pairs = pairs.into_iter();
-        let first = pairs.next().unwrap();
-        let builder = pairs.fold(
-            TokenEndpoint::builder(first),
-            TokenEndpointBuilder::add_credentials,
-        );
-        let err = builder.build().unwrap_err();
-        let refused = TokenCredentialsRefused::of(&err).copied();
-        assert_eq!(
-            refused.map(|r| (r.pair(), r.problem())),
-            Some((pair, problem)),
-            "{err}"
-        );
+        let err = more
+            .into_iter()
+            .fold(
+                TokenEndpoint::builder(first),
+                TokenEndpointBuilder::add_credentials,
+            )
+            .build()
+            .unwrap_err();
         assert_eq!(err.to_string(), format!("invalid request: {text}"));
-        let refused = refused.unwrap();
-        assert!(text.ends_with(&refused.to_string()), "{refused}");
-        // The refusal is the error's source, for a reader that walks the chain.
-        let source = std::error::Error::source(&err).and_then(|s| s.downcast_ref());
-        assert_eq!(source, Some(&refused));
     }
 }
 
@@ -372,18 +378,6 @@ fn the_answer_with_a_token_is_200_json_and_not_cached() {
     assert_eq!(answer.headers()["cache-control"], "no-store");
     assert_eq!(answer.headers().len(), 2);
     assert_eq!(answer.body(), &issued.body());
-}
-
-#[test]
-fn another_error_has_no_refused_credentials() {
-    let other = crate::Error::InvalidRequest(InvalidRequest::new(
-        "token endpoint credentials 0: the login is empty",
-    ));
-    assert_eq!(
-        TokenCredentialsRefused::of(&other),
-        None,
-        "the text is not read"
-    );
 }
 
 #[test]
