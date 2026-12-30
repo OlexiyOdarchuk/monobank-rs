@@ -53,29 +53,89 @@ fn pick_desk<'a>(desks: &'a [QrCashDesk], wanted: &str) -> Result<&'a QrCashDesk
 /// What is known about your invoice when its answer was lost.
 #[derive(Debug, PartialEq, Eq)]
 enum Lost {
-    /// Found, in the statement or on the desk: it was made. Go on with this id, and do not charge again.
+    /// Found, in the statement or on the desk: it was made. Go on with this id, and do not
+    /// charge again.
     Ours(InvoiceId),
-    /// The desk holds somebody else's, or one whose `reference` the bank did not give.
+    /// The desk holds somebody else's, or one whose `reference` the bank did not give:
+    /// leave it alone, and do not charge again before you know how yours ended.
     Other,
-    /// Neither has it. That proves nothing: it may still appear.
+    /// Neither has it. It may still appear: look again a little later before charging anew.
     NotSeen,
+    /// A read failed and the other one did not find it: do not charge again.
+    Unknown,
 }
 
-/// `reference` is the one you gave your invoice; `on_desk` is what the desk holds. The
-/// statement comes first: a paid invoice may already be off the desk.
-fn find_lost(reference: &str, statement: &[StatementItem], on_desk: Option<&Invoice>) -> Lost {
-    let paid = statement
-        .iter()
-        .find(|row| row.reference.as_deref() == Some(reference));
-    if let Some(row) = paid {
+/// What the desk showed.
+#[derive(Debug, Clone, Copy)]
+enum Desk<'a> {
+    Empty,
+    Holds(&'a Invoice),
+    /// It could not be read.
+    Unread,
+}
+
+/// `reference` is the one you gave your invoice; `statement` is `None` if it could not be
+/// read. A failed attempt (`failure`) with your reference is not the lost invoice.
+fn find_lost(reference: &str, desk: Desk<'_>, statement: Option<&[StatementItem]>) -> Lost {
+    let ours = |status: fn(&InvoiceStatus) -> bool| {
+        statement
+            .unwrap_or_default()
+            .iter()
+            .find(|row| row.reference.as_deref() == Some(reference) && status(&row.status))
+    };
+    // A paid row first, then one that is not final yet (`hold`, `processing`).
+    let row = ours(|status| *status == InvoiceStatus::Success)
+        .or_else(|| ours(|status| *status != InvoiceStatus::Failure));
+    if let Some(row) = row {
         return Lost::Ours(row.invoice_id.clone());
     }
-    match on_desk {
-        Some(invoice) if invoice.reference.as_deref() == Some(reference) => {
+    let desk = match desk {
+        // The failed attempt, still on the desk.
+        Desk::Holds(old)
+            if old.reference.as_deref() == Some(reference)
+                && old.status == InvoiceStatus::Failure =>
+        {
+            Desk::Empty
+        }
+        desk => desk,
+    };
+    match (desk, statement) {
+        (Desk::Holds(invoice), _) if invoice.reference.as_deref() == Some(reference) => {
             Lost::Ours(invoice.invoice_id.clone())
         }
-        Some(_) => Lost::Other,
-        None => Lost::NotSeen,
+        // Yours may be paid and off the desk already.
+        (Desk::Unread, _) | (_, None) => Lost::Unknown,
+        (Desk::Holds(_), Some(_)) => Lost::Other,
+        (Desk::Empty, Some(_)) => Lost::NotSeen,
+    }
+}
+
+/// Looks for the invoice whose answer was lost. An amount on a printed code can be paid by
+/// anyone who scans it, so look before you reset the desk or charge again.
+async fn look_for_lost(client: &Client, desk: &QrCashDesk, reference: &str) -> Lost {
+    // The desk first, then the statement. The other way round, a buyer who pays between the
+    // two reads is in neither: no row yet in the statement, and the desk already empty.
+    let on_desk = invoice_on(client, desk).await;
+    let since = Timestamp::now() - SignedDuration::from_hours(24);
+    let statement = client.statement(&StatementQuery::since(since)).await;
+    let on_desk = match &on_desk {
+        Ok(Some(invoice)) => Desk::Holds(invoice),
+        Ok(None) => Desk::Empty,
+        Err(error) => {
+            println!("could not read the desk: {error}");
+            Desk::Unread
+        }
+    };
+    if let Err(error) = &statement {
+        println!("could not read the statement: {error}");
+    }
+    find_lost(reference, on_desk, statement.as_deref().ok())
+}
+
+async fn invoice_on(client: &Client, desk: &QrCashDesk) -> monobank::Result<Option<Invoice>> {
+    match client.qr_details(&desk.qr_id).await?.invoice_id {
+        Some(id) => client.invoice_status(&id).await.map(Some),
+        None => Ok(None),
     }
 }
 
@@ -85,32 +145,15 @@ fn outcome_open(error: &monobank::Error) -> bool {
         monobank::Error::Transport(_)
         | monobank::Error::Decode(_)
         | monobank::Error::ResponseTooLarge(_) => true,
-        monobank::Error::Api(api) => api.status().is_server_error(),
+        monobank::Error::Api(api) => status_open(api.status().as_u16()),
         _ => false,
     }
 }
 
-/// The id of the invoice whose answer was lost, if the desk holds it. An amount on a
-/// printed code can be paid by anyone who scans it, so it is not left there unknown, and
-/// a second invoice is not made before looking.
-async fn look_for_lost(
-    client: &Client,
-    desk: &QrCashDesk,
-    reference: &str,
-) -> Result<InvoiceId, Box<dyn Error>> {
-    let since = Timestamp::now() - SignedDuration::from_hours(24);
-    let statement = client.statement(&StatementQuery::since(since)).await?;
-    let invoice = match client.qr_details(&desk.qr_id).await?.invoice_id {
-        Some(id) => Some(client.invoice_status(&id).await?),
-        None => None,
-    };
-    match find_lost(reference, &statement, invoice.as_ref()) {
-        Lost::Ours(id) => Ok(id),
-        Lost::Other => Err("the desk holds another invoice: leave it alone".into()),
-        Lost::NotSeen => {
-            Err("not seen yet: look again later, do not charge once more blindly".into())
-        }
-    }
+/// The HTTP statuses that leave it open: 5xx, and 408 and 429, which say nothing about the
+/// invoice. Any other 4xx is a refusal.
+fn status_open(status: u16) -> bool {
+    matches!(status, 408 | 429) || status >= 500
 }
 // endregion
 
@@ -173,7 +216,24 @@ async fn charge(
         Ok(created) => created.invoice_id,
         Err(error) if outcome_open(&error) => {
             println!("sale {reference}: no readable answer ({error}); looking at the desk");
-            look_for_lost(client, desk, reference).await?
+            match look_for_lost(client, desk, reference).await {
+                Lost::Ours(id) => id,
+                Lost::Other => {
+                    return Err(
+                        "the desk holds another invoice: leave it alone, and do not \
+                                charge again before you know how yours ended"
+                            .into(),
+                    );
+                }
+                Lost::NotSeen => {
+                    return Err(
+                        "not seen yet: look again a little later before charging anew".into(),
+                    );
+                }
+                Lost::Unknown => {
+                    return Err("could not find out: do not charge again, look later".into());
+                }
+            }
         }
         Err(error) => return Err(error.into()),
     };
@@ -247,36 +307,182 @@ mod tests {
         .unwrap()
     }
 
+    fn row(id: &str, reference: &str, status: &str) -> StatementItem {
+        serde_json::from_value(serde_json::json!({
+            "invoiceId": id, "status": status, "amount": 4200, "ccy": 980,
+            "date": "2026-12-24T10:00:00Z", "reference": reference,
+        }))
+        .unwrap()
+    }
+
+    fn ours(id: &str) -> Lost {
+        Lost::Ours(InvoiceId::new(id))
+    }
+
     #[test]
     fn a_lost_invoice_is_known_on_the_desk_by_its_reference() {
-        assert_eq!(
-            find_lost("sale-7", &[], Some(&invoice(Some("sale-7")))),
-            Lost::Ours(InvoiceId::new("p2_9ZgpZVsl3"))
-        );
-        assert_eq!(
-            find_lost("sale-7", &[], Some(&invoice(Some("sale-70")))),
-            Lost::Other
-        );
-        assert_eq!(find_lost("sale-7", &[], Some(&invoice(None))), Lost::Other);
-        assert_eq!(find_lost("sale-7", &[], None), Lost::NotSeen);
+        let find = |reference| {
+            let invoice = invoice(reference);
+            find_lost("sale-7", Desk::Holds(&invoice), Some(&[]))
+        };
+        assert_eq!(find(Some("sale-7")), ours("p2_9ZgpZVsl3"));
+        assert_eq!(find(Some("sale-70")), Lost::Other);
+        assert_eq!(find(None), Lost::Other);
+        assert_eq!(find_lost("sale-7", Desk::Empty, Some(&[])), Lost::NotSeen);
     }
 
     #[test]
     fn a_lost_invoice_already_paid_is_found_in_the_statement() {
-        let row = |reference: &str| -> StatementItem {
-            serde_json::from_value(serde_json::json!({
-                "invoiceId": "p2_paid", "status": "success", "amount": 4200, "ccy": 980,
-                "date": "2026-12-24T10:00:00Z", "reference": reference,
-            }))
-            .unwrap()
-        };
-        let ours = Lost::Ours(InvoiceId::new("p2_paid"));
-        // The buyer paid and the desk is empty, or already has the next sale.
-        assert_eq!(find_lost("sale-7", &[row("sale-7")], None), ours);
         let next = invoice(Some("sale-8"));
-        assert_eq!(find_lost("sale-7", &[row("sale-7")], Some(&next)), ours);
+        for status in ["success", "hold", "processing"] {
+            let rows = [row("p2_paid", "sale-7", status)];
+            // The desk is empty, has the next sale, or could not be read.
+            for desk in [Desk::Empty, Desk::Holds(&next), Desk::Unread] {
+                assert_eq!(find_lost("sale-7", desk, Some(&rows)), ours("p2_paid"));
+            }
+        }
         // Another sale's row says nothing about this one.
-        assert_eq!(find_lost("sale-7", &[row("sale-6")], None), Lost::NotSeen);
+        let other = [row("p2_paid", "sale-6", "success")];
+        assert_eq!(
+            find_lost("sale-7", Desk::Empty, Some(&other)),
+            Lost::NotSeen
+        );
+    }
+
+    #[test]
+    fn a_failed_earlier_attempt_is_not_the_lost_invoice() {
+        // `sale-7` failed, was charged again, and that answer was lost.
+        let failed = row("p2_failed", "sale-7", "failure");
+        let rows = std::slice::from_ref(&failed);
+        let new = invoice(Some("sale-7"));
+        let next = invoice(Some("sale-8"));
+        assert_eq!(
+            find_lost("sale-7", Desk::Holds(&new), Some(rows)),
+            ours("p2_9ZgpZVsl3")
+        );
+        assert_eq!(
+            find_lost("sale-7", Desk::Holds(&next), Some(rows)),
+            Lost::Other
+        );
+        assert_eq!(find_lost("sale-7", Desk::Empty, Some(rows)), Lost::NotSeen);
+        // The failed one may still be on the desk.
+        let mut old = invoice(Some("sale-7"));
+        old.status = InvoiceStatus::Failure;
+        assert_eq!(
+            find_lost("sale-7", Desk::Holds(&old), Some(rows)),
+            Lost::NotSeen
+        );
+        assert_eq!(find_lost("sale-7", Desk::Holds(&old), None), Lost::Unknown);
+        // Every row counts, not only the first; a paid one before one not final yet.
+        for later in ["success", "hold", "processing"] {
+            let both = [failed.clone(), row("p2_new", "sale-7", later)];
+            assert_eq!(
+                find_lost("sale-7", Desk::Empty, Some(&both)),
+                ours("p2_new")
+            );
+        }
+        let rows = [
+            row("p2_wait", "sale-7", "processing"),
+            row("p2_paid", "sale-7", "success"),
+        ];
+        assert_eq!(
+            find_lost("sale-7", Desk::Empty, Some(&rows)),
+            ours("p2_paid")
+        );
+    }
+
+    #[test]
+    fn a_failed_read_is_not_taken_for_an_absent_invoice() {
+        let mine = invoice(Some("sale-7"));
+        let next = invoice(Some("sale-8"));
+        let failed = [row("p2_failed", "sale-7", "failure")];
+        assert_eq!(find_lost("sale-7", Desk::Unread, Some(&[])), Lost::Unknown);
+        assert_eq!(
+            find_lost("sale-7", Desk::Unread, Some(&failed)),
+            Lost::Unknown
+        );
+        assert_eq!(find_lost("sale-7", Desk::Unread, None), Lost::Unknown);
+        assert_eq!(find_lost("sale-7", Desk::Empty, None), Lost::Unknown);
+        // The desk has moved on to the next sale: ours may have been paid before it.
+        assert_eq!(find_lost("sale-7", Desk::Holds(&next), None), Lost::Unknown);
+        assert_eq!(
+            find_lost("sale-7", Desk::Holds(&mine), None),
+            ours("p2_9ZgpZVsl3")
+        );
+    }
+
+    #[test]
+    fn only_a_definite_refusal_says_the_invoice_was_not_made() {
+        for open in [408, 429, 500, 502, 503, 504] {
+            assert!(status_open(open), "{open}");
+        }
+        for refusal in [400, 401, 403, 404, 405, 422] {
+            assert!(!status_open(refusal), "{refusal}");
+        }
+    }
+
+    /// A bank where the buyer pays `sale-7` right after the first of the two reads: the
+    /// invoice leaves the desk and gets its row. `refused` is a path answered 403.
+    async fn look(refused: &'static str) -> Lost {
+        use axum::http::{StatusCode, Uri};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let paid = Arc::new(AtomicBool::new(false));
+        let app = axum::Router::new().fallback(move |uri: Uri| {
+            let path = uri.path().to_owned();
+            // `invoice/status` belongs to the desk's read; it does not pay.
+            let was_paid = if path.ends_with("invoice/status") {
+                paid.load(Ordering::SeqCst)
+            } else {
+                paid.swap(true, Ordering::SeqCst)
+            };
+            let status = if was_paid { "success" } else { "created" };
+            let body = match path.as_str() {
+                "/api/merchant/qr/details" if was_paid => {
+                    serde_json::json!({ "shortQrId": "OBJE" })
+                }
+                "/api/merchant/qr/details" => {
+                    serde_json::json!({ "shortQrId": "OBJE", "invoiceId": "p2_7" })
+                }
+                "/api/merchant/invoice/status" => serde_json::json!({
+                    "invoiceId": "p2_7", "status": status, "amount": 4200, "ccy": 980,
+                    "reference": "sale-7",
+                }),
+                "/api/merchant/statement" if was_paid => serde_json::json!({ "list": [{
+                    "invoiceId": "p2_7", "status": "success", "amount": 4200, "ccy": 980,
+                    "date": "2026-12-24T10:00:00Z", "reference": "sale-7",
+                }]}),
+                _ => serde_json::json!({ "list": [] }),
+            };
+            let code = if path == refused {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::OK
+            };
+            async move { (code, body.to_string()) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let client = Client::builder("fake").base_url(url).build().unwrap();
+        let desk = desk("OBJE", "XJ_DiM4rTd5V", "merchant");
+        let found = look_for_lost(&client, &desk, "sale-7").await;
+        server.abort();
+        found
+    }
+
+    #[tokio::test]
+    async fn a_payment_between_the_two_reads_is_not_missed() {
+        assert_eq!(look("").await, ours("p2_7"));
+    }
+
+    #[tokio::test]
+    async fn one_failed_read_does_not_hide_what_the_other_shows() {
+        // The desk could not be read, but the statement already has the payment.
+        assert_eq!(look("/api/merchant/qr/details").await, ours("p2_7"));
+        // The statement could not be read, but the desk held the invoice.
+        assert_eq!(look("/api/merchant/statement").await, ours("p2_7"));
     }
 
     fn desk(short: &str, qr: &str, amount_type: &str) -> QrCashDesk {

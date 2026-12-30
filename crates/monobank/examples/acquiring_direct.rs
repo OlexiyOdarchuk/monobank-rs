@@ -119,8 +119,9 @@ async fn direct(client: &Client, reference: &str, amount: Money) -> Result<(), B
     // Sent once, never repeated by the program: a repeat could charge twice. After an
     // error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
     // `Error::ResponseTooLarge`, a 5xx `Error::Api`), wait for the webhook and look for
-    // `reference` in the statement: only a `success` row proves the payment, its `cancel_list`
-    // says what went back, and a missing row proves nothing (`find_order` in the `acquiring_wallet` example).
+    // `reference` in the statement: only a `success` row proves the payment, its
+    // `cancel_list` says what went back, and a missing row proves nothing (`find_order`
+    // in the `acquiring_wallet` example).
     let result = client.payment_direct(&request).await?;
     match (&result.status, &result.tds_url) {
         // A settled payment needs no confirmation, whatever else the answer has.
@@ -148,9 +149,10 @@ async fn sync(client: &Client, reference: &str, amount: Money) -> Result<(), Box
     // Sent once, never repeated by the program: a repeat could charge twice. After an
     // error that leaves the outcome open (`Error::Transport`, `Error::Decode`,
     // `Error::ResponseTooLarge`, a 5xx `Error::Api`), look for `reference` in the
-    // statement, and again later: only a `success` row proves the payment, its `cancel_list`
-    // says what went back, and a missing row proves nothing (`find_order` in the `acquiring_wallet` example). This request
-    // takes no webhook address, so no webhook will say it.
+    // statement, and again later: only a `success` row proves the payment, its
+    // `cancel_list` says what went back, and a missing row proves nothing (`find_order`
+    // in the `acquiring_wallet` example). This request takes no webhook address, so no
+    // webhook will say it.
     let invoice = client.sync_payment(&request).await?;
     println!("invoice {}: {}", invoice.invoice_id, invoice.status);
     // endregion

@@ -49,13 +49,25 @@ amount:
 - `qr_details` shows the amount on the desk and its invoice; it works for activated desks
   only.
 - `with_app_url` is not supported for QR payments (spec v2412).
-- `create_invoice` is sent once, and here a lost answer is not harmless: the amount may
-  already be on a printed code that anyone can scan. After an error that leaves the
-  outcome open (`Error::Transport`, `Error::Decode`, `Error::ResponseTooLarge`, or
-  `Error::Api` with a 5xx status), look for your reference in the statement first (the
-  buyer may have paid already), then compare it with the invoice in `qr_details`. An empty
-  desk does not prove that the request was lost. Do this before you reset the desk or
-  charge again:
+
+### If the answer was lost
+
+`create_invoice` is sent once, and here a lost answer is not harmless: the amount may
+already be on a printed code that anyone can scan. After an error that leaves the outcome
+open (`Error::Transport`, `Error::Decode`, `Error::ResponseTooLarge`, or `Error::Api` with
+408, 429 or a 5xx status), look for your reference before you reset the desk or charge
+again:
+
+1. Read the desk first (`qr_details` and its invoice), then the statement. The other way
+   round, you miss a buyer who pays between the two reads.
+2. A row with your reference that is `success`, `hold` or `processing` is your invoice
+   (the last two are not final yet). A `failure` row does not count: it is an earlier
+   attempt.
+3. Without such a row, your invoice is the one on the desk, if it has your reference.
+4. In neither: look again a little later before charging anew. The bank does not document
+   how soon a payment appears in the statement.
+5. If a read failed and the other one did not find it, you do not know: do not charge
+   again.
 
 <Example example="monobank/acquiring_qr#lost" />
 

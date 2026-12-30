@@ -42,28 +42,35 @@ Amounts are `Money` in minor units (kopiykas). A `debit` or `hold` invoice of 0 
 refused before sending: the bank refuses such amounts. `create_invoice`,
 `finalize_invoice`, `cancel_invoice`, `wallet_payment` and the other calls that move money
 are sent once, never retried. `Error::Transport`, `Error::Decode`,
-`Error::ResponseTooLarge` and a 5xx `Error::Api` all leave the outcome open: the money may
+`Error::ResponseTooLarge` and an `Error::Api` with 408, 429 or 5xx all leave the outcome open: the money may
 have moved. Then:
 
 - `finalize_invoice`, `cancel_invoice`: read the invoice before trying again. Give each
   refund your own `ext_ref` and refuse one already in `cancel_list`. Send a new
   refund only when the invoice's `cancel_list` lists that attempt as failed, or the bank
   answered that very attempt with a 4xx other than 408 and 429 (a refusal of a repeat says
-  nothing about an earlier lost one). The statement's `cancel_list` has no id and no
+  nothing about an earlier lost one). Mark the id as sent in the shop's records before
+  sending; if it is marked and not listed, do not send again. One that is never listed
+  stays unknown: a person checks the web cabinet or asks the bank's support before a new
+  one is sent. The statement's `cancel_list` has no id and no
   status.
 - `cancel_subscription` with a refund: read `subscription_status`; no field shows the
   refund, so never resend the amount blindly.
 - `create_invoice`: a lost unpaid invoice is harmless (nobody got its page URL); create a
   new one. An unpaid invoice is not documented to appear in the statement. Exception:
-  with `qr_id` the amount may be payable on a printed code, so look for your reference in the
-  statement, then in the invoice of `qr_details`, before resetting the desk or charging
-  again. An empty desk proves nothing.
+  with `qr_id` the amount may be payable on a printed code, so look for your reference
+  before resetting the desk or charging again. Read the desk first (`qr_details` and its
+  invoice), then the statement, or a payment between the reads is missed. A `success`,
+  `hold` or `processing` row with your reference is your invoice; a `failure` row does not
+  count; without a row it is the one on the desk, if it has your reference. In neither:
+  look again a little later before charging anew (the bank documents no delay). If a read
+  failed and the other did not find it, do not charge again.
 - `wallet_payment`, `payment_direct`, `sync_payment`: there is no invoice id. Give the
   request your order number as its reference (`MerchantPaymInfo::reference`, or
   `SyncPaymentRequest::reference`). In the statement only a row with it whose status is
-  `success` proves the payment (read its `cancel_list` for refunds before shipping): `hold` means blocked money, `processing` wait, `failure`
-  that attempt failed, and a missing row proves nothing (no documented delay; 3-D Secure
-  may be pending). Set `webhook_url` on the first two and wait for the webhook;
+  `success` proves the payment (read its `cancel_list` for refunds before shipping):
+  `hold` means blocked money, `processing` wait, `failure` that attempt failed, and a
+  missing row proves nothing (no documented delay; 3-D Secure may be pending). Set `webhook_url` on the first two and wait for the webhook;
   `sync_payment` takes none. Look again, never repeat automatically.
 - `pos_cancel`: no call finds a POS refund by RRN; wait for the bank's POS refund webhook.
 
