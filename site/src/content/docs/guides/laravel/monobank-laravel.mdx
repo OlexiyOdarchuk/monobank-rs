@@ -187,8 +187,12 @@ routing.routes(monobank_laravel::webhook::business_token_routes);
 екземпляр із тими самими змінними видає й приймає ті самі токени, зокрема після перезапуску.
 
 - **Заміна секрету:** стару пару запишіть у `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN` і
-  `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`, нову — у дві змінні вище, викличте
-  `save_webhook` з новою парою, а стару приберіть щонайменше за 12 хвилин.
+  `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`, нову — у дві змінні вище, у кожному
+  екземплярі, а далі йдіть за [кроками гайду з вебхука
+  business](/rust/guides/business/webhook/#замініть-секрет-токенів): коли викликати
+  `save_webhook` і коли прибрати стару пару. Змінні вміщують один секрет підпису, тож
+  передайте в `save_webhook` той самий; щоб замінити і його, додайте у `with_services` власний
+  `monobank::business::webhook::Receiver` з обома секретами (`add_signing_secret`).
 - Token secret коротший за 32 байти чи пара без однієї половини зупиняють старт.
 - Власний `monobank::business::webhook::TokenEndpoint` у `with_services` (хук `on_rejected`,
   більше пар) замінює пакетний для обох маршрутів. Хук бачить усі відмови, крім двох, на які

@@ -82,7 +82,8 @@ monobank_core::endpoints! {
     /// [Official docs](https://api.monobank.ua/docs/index.html#tag/Platezhi-kliyenta/paths/~1personal~1payment~1create/post).
     ///
     /// Enable payments for the token at <https://api.monobank.ua/>. The bank chooses
-    /// the source card. Confirmation expires after three minutes. The spec lists
+    /// the source card unless [`PaymentRequest::account`] is set. Confirmation expires
+    /// after three minutes. The spec lists
     /// HTTP 429 without a rate.
     ///
     /// The call is never repeated automatically. After a timeout, a 5xx or an answer
@@ -384,10 +385,17 @@ fn post_webhook_call<F: Serialize>(url: &str, filter: Option<&F>) -> Result<Call
 }
 
 fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
-    // The spec (`v250818`, `ClientPaymentCreateRequest.ccy`): "поки підтримується лише
+    // The spec (`v261218`, `ClientPaymentCreateRequest.ccy`): "поки підтримується лише
     // гривня (980)" (only the hryvnia for now), and `amount` has `minimum: 100`.
     if payment.amount.currency() != crate::Currency::UAH || payment.amount.minor() < 100 {
         return Err(invalid("payment amount must be at least 1 UAH"));
+    }
+    if payment
+        .account
+        .as_ref()
+        .is_some_and(|id| id.as_str().trim().is_empty())
+    {
+        return Err(invalid("account must not be blank"));
     }
     if payment.external_id.as_str().chars().count() > 50 {
         return Err(invalid("externalId must have at most 50 characters"));
@@ -427,6 +435,8 @@ fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Body<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        account: Option<&'a str>,
         external_id: &'a crate::payment::ExternalId,
         receiver: Destination<'a>,
         amount: i64,
@@ -436,6 +446,7 @@ fn create_payment_request(payment: &PaymentRequest) -> Result<ApiRequest> {
         callback_url: Option<&'a str>,
     }
     ApiRequest::post("/personal/payment/create").json(&Body {
+        account: payment.account.as_ref().map(AsRef::as_ref),
         external_id: &payment.external_id,
         receiver: match &payment.payee {
             Payee::Iban(details) => Destination::Iban {
