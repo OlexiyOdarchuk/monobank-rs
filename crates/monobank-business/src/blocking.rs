@@ -73,6 +73,38 @@ impl fmt::Debug for Client {
 }
 
 impl Client {
+    /// Execute a [business call](crate::calls) and keep the successful
+    /// answer's `X-Rate-Limit-Remaining` alongside the decoded value.
+    ///
+    /// Only a successful answer gives a count: an error does not carry one, even when
+    /// the bank sent it. After a 429, [`ApiError::retry_after`](crate::ApiError::retry_after)
+    /// says how long to wait.
+    ///
+    /// The statement and contact streams give no counts. To see them, ask the pages
+    /// yourself: run each call of [`calls::StatementPager`],
+    /// or [`calls::salary_contacts`] page by page, with
+    /// this method.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same transport, API and decoding errors as the ordinary call.
+    ///
+    /// ```
+    /// use monobank_business::calls;
+    ///
+    /// # fn run(client: &monobank_business::blocking::Client) -> monobank_business::Result<()> {
+    /// let response = client.execute_with_metadata(calls::accounts()?)?;
+    /// if let Some(left) = response.rate_limit_remaining {
+    ///     println!("{left} requests remaining");
+    /// }
+    /// let accounts = response.value;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn execute_with_metadata<T: 'static>(&self, call: Call<T>) -> Result<calls::Response<T>> {
+        self.send(calls::with_metadata(call))
+    }
+
     /// A client with the defaults: `https://corp-api.monobank.ua`,
     /// [`RetryPolicy::default`](crate::RetryPolicy::default), no rate limiter.
     ///

@@ -188,9 +188,12 @@ restart.
 
 - **Replacing the secret:** put the old pair into `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_LOGIN`
   and `MONOBANK_BUSINESS_WEBHOOK_PREVIOUS_TOKEN_SECRET`, the new one into the two above,
-  in every instance, then call `save_webhook` with the new pair, and remove the old one 30
-  minutes later or more ([when to switch and what to check
-  afterwards](/rust/en/guides/business/webhook/#replace-the-token-secret)).
+  in every instance, then follow [the steps of the business webhook
+  guide](/rust/en/guides/business/webhook/#replace-the-token-secret): when to call
+  `save_webhook` and when to remove the old pair. The variables hold one signing secret, so pass
+  the same one to `save_webhook`; to replace it too, put your own
+  `monobank::business::webhook::Receiver` with both secrets (`add_signing_secret`) in
+  `with_services`.
 - A token secret shorter than 32 bytes, or a pair with one half missing, stops the start.
 - Your own `monobank::business::webhook::TokenEndpoint` in `with_services` (an
   `on_rejected` hook, more pairs) replaces the package's for both routes. The hook sees
