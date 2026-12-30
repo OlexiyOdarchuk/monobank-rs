@@ -1201,6 +1201,107 @@ async fn a_write_the_bank_answered_is_not_a_timeout_when_its_body_is_lost() {
     }
 }
 
+#[derive(Debug, PartialEq, serde::Deserialize)]
+struct Paid {
+    id: String,
+}
+
+// The rule of issue #453: what came of a write's answer is enough if it is one complete
+// JSON value the model reads; only the end of the transfer is missing. Else the error says
+// that the operation may have been done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_whose_answer_came_whole_before_the_break_is_a_success() {
+    let write = || Call::<Paid>::json(ApiRequest::post("/pay"));
+    for stall in [false, true] {
+        for body in [r#"{"id":"p1"}"#, "{\"id\":\"p1\"}\r\n"] {
+            let script = broken_answer("200 OK", body, stall);
+            for (result, connections) in on_broken(vec![script], write).await {
+                assert_eq!(result.unwrap(), Paid { id: "p1".into() });
+                assert_eq!(connections, 1);
+            }
+        }
+        // Not complete, not what the model reads, or more than one value.
+        for body in [r#"{"id":"p1""#, r#"{"error":"x"}"#, r#"{"id":"p1"}{"#, ""] {
+            let script = broken_answer("200 OK", body, stall);
+            for (result, _) in on_broken(vec![script], write).await {
+                let Err(Error::Transport(e)) = result else {
+                    panic!("{body}: {result:?}");
+                };
+                assert!(e.is_body() && !e.is_timeout(), "{body}: {e:?}");
+                assert!(e.to_string().contains("may have been done"), "{body}: {e}");
+            }
+        }
+    }
+}
+
+// A refusal sent with a 200, read whole before the break, is what the caller learns.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_in_a_complete_answer_is_told_although_the_end_is_lost() {
+    let script = broken_answer("200 OK", r#"{"message":"no"}"#, false);
+    let call = || {
+        Call::new(ApiRequest::post("/pay"), |_| {
+            Err::<(), _>(Error::MissingData("refused"))
+        })
+    };
+    for (result, _) in on_broken(vec![script], call).await {
+        assert!(
+            matches!(result, Err(Error::MissingData("refused"))),
+            "{result:?}"
+        );
+    }
+}
+
+// `12` can be the start of `123`: a value without an end of its own is not complete.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_number_is_not_a_complete_answer() {
+    for body in ["12", "null", "true"] {
+        let script = broken_answer("200 OK", body, false);
+        let call = || json_call(ApiRequest::post("/pay"));
+        for (result, _) in on_broken(vec![script], call).await {
+            assert!(
+                matches!(result, Err(Error::Transport(_))),
+                "{body}: {result:?}"
+            );
+        }
+    }
+}
+
+// A read asks again instead, even when what came looks complete.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_whose_answer_broke_off_after_a_complete_value_is_repeated() {
+    let scripts = vec![
+        broken_answer("200 OK", r#"{"id":"old"}"#, false),
+        Script::Write(b"HTTP/1.1 200 OK\r\ncontent-length: 12\r\n\r\n{\"id\":\"new\"}".to_vec()),
+    ];
+    let read = || Call::<Paid>::json(ApiRequest::get("/x"));
+    for (result, connections) in on_broken(scripts, read).await {
+        assert_eq!(result.unwrap(), Paid { id: "new".into() });
+        assert_eq!(connections, 2);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_over_the_limit_says_that_a_write_may_have_been_done() {
+    // With the length announced, and without one.
+    let answers = [
+        "HTTP/1.1 200 OK\r\ncontent-length: 20\r\n\r\n[1,2,3,4,5,6,7,8,90]",
+        "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n[1,2,3,4,5,6,7,8,90]",
+    ];
+    for answer in answers {
+        for (method, write) in [(Method::POST, true), (Method::GET, false)] {
+            let script = Script::Write(answer.as_bytes().to_vec());
+            let call = move || json_call(ApiRequest::new(method, "/x").max_body(10));
+            for (result, connections) in on_broken(vec![script], call).await {
+                let err = result.unwrap_err();
+                assert!(matches!(err, Error::ResponseTooLarge(_)), "{err:?}");
+                let text = err.to_string();
+                assert_eq!(text.contains("may have been done"), write, "{text}");
+                assert_eq!(connections, 1);
+            }
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_whose_body_does_not_come_in_time_is_a_timeout() {
     let reads: [fn() -> ApiRequest; 2] = [

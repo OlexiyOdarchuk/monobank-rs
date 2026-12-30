@@ -409,15 +409,16 @@ impl core::error::Error for DecodeError {}
 /// The answer to a call is larger than the limit the SDK reads, so it stopped reading
 /// and discarded the rest (HTTP/1.1 closes the connection, HTTP/2 resets the stream).
 ///
-/// The limit is 8 MiB for a successful answer unless the call raises it (the endpoints
-/// that return documents do), and 64 KiB for an error answer, which is then still
+/// The limit is the builder's `max_response_size` (8 MiB) for a successful answer unless
+/// the call has its own (the endpoints that return documents do), and 64 KiB for an error answer, which is then still
 /// classified by its status as an [`ApiError`] and never gets here. The usual cause is
 /// not the bank: a proxy, a captive portal or a wrong base URL answering with a page
 /// that does not end.
 ///
 /// `Display` and `Debug` have the call (method and path template), the status and the
 /// limit, and nothing from the body, which was not kept. Not repeated by the SDK: a
-/// second try would meet the same answer.
+/// second try would meet the same answer. The bank answered with success, so a call that
+/// changes something **may have been done**, which the text says: check before you repeat it.
 pub struct ResponseTooLarge(Box<ResponseTooLargeInner>);
 
 struct ResponseTooLargeInner {
@@ -425,6 +426,7 @@ struct ResponseTooLargeInner {
     route: &'static str,
     status: StatusCode,
     limit: usize,
+    write: bool,
 }
 
 impl ResponseTooLarge {
@@ -437,7 +439,14 @@ impl ResponseTooLarge {
             route,
             status,
             limit,
+            write: false,
         }))
+    }
+
+    /// The call may have changed something, which the text then says.
+    pub(crate) fn after_write(mut self) -> Self {
+        self.0.write = true;
+        self
     }
 
     /// The HTTP method of the request.
@@ -473,7 +482,11 @@ impl fmt::Display for ResponseTooLarge {
             "the answer to {} {} (HTTP {}) is larger than the limit of {} bytes; \
              the SDK stopped reading it",
             e.method, e.route, e.status, e.limit
-        )
+        )?;
+        if e.write {
+            f.write_str(": the operation may have been done, so check it before you repeat it")?;
+        }
+        Ok(())
     }
 }
 

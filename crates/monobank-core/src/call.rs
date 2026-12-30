@@ -303,7 +303,6 @@ impl<T> Call<T> {
     }
 
     /// Whether the call reads the body of a success.
-    #[cfg(any(feature = "tokio", feature = "blocking"))]
     #[cfg(feature = "blocking")]
     pub(crate) fn request_mut(&mut self) -> &mut ApiRequest {
         &mut self.request

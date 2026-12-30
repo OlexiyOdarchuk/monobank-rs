@@ -19,7 +19,8 @@ use crate::error::{Error, Result};
 use crate::front::{
     BodyEnd, CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, announced_too_large, answer,
     broken_answer, check_max_response_size, check_proxy_url, checked_base_url, is_loopback, judge,
-    request_headers, request_span, request_url, transport_failure, url_origin, user_agent_value,
+    request_headers, request_span, request_url, transport_failure, unread, url_origin,
+    user_agent_value,
 };
 use crate::limit::{BlockingRateLimiter, RateLimitContext};
 use crate::proxy_env::{EnvProxy, proxy_for};
@@ -133,24 +134,26 @@ impl Transport {
             .set_default_max_body(self.inner.max_response_size);
         let span = request_span(call.request());
         let _entered = span.enter();
-        let (status, headers, body) =
+        let (status, headers, body, lost) =
             self.send_attempts(call.request(), call.needs_body(), auth, &span)?;
         // The time, as for an unexpected status: an API that answers some errors with an
         // expected status may send a `Retry-After` date in them (`Call::new_at`).
-        call.parse_at(
+        let read = call.parse_at(
             &answer(status, &headers, &body),
             Some(jiff::Timestamp::now()),
-        )
+        );
+        read.map_err(|error| unread(error, lost))
     }
 
-    /// Sends the attempts; returns the expected answer.
+    /// Sends the attempts; returns the expected answer, with the error of
+    /// [`Verdict::Expected`] if its end was lost.
     fn send_attempts(
         &self,
         request: &ApiRequest,
         needs_body: bool,
         auth: &dyn Authorizer,
         span: &tracing::Span,
-    ) -> Result<(StatusCode, Headers, Vec<u8>)> {
+    ) -> Result<(StatusCode, Headers, Vec<u8>, Option<Error>)> {
         let inner = &*self.inner;
         let base_url = inner.base_url()?;
         let url = request_url(base_url, request)?;
@@ -232,7 +235,9 @@ impl Transport {
                 end,
                 Some(jiff::Timestamp::now()),
             ) {
-                Verdict::Expected => Attempt::Done(Ok((status, response_headers, body))),
+                Verdict::Expected(lost) => {
+                    Attempt::Done(Ok((status, response_headers, body, lost)))
+                }
                 Verdict::TooLarge(error) => Attempt::Done(Err(error)),
                 Verdict::Broken { error, repeat } => broken_answer(error, repeat),
                 Verdict::Retry {

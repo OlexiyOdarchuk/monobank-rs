@@ -553,7 +553,11 @@ size, and the limit also counts what a user's HTTP client decompresses.
   body the call needs is `Error::Transport` (`TransportError::is_body`). A read (GET, HEAD)
   is then retried by the usual rule, as a second one does nothing twice; anything else
   never is, whatever its key or class: the host has the request (maintainer, 2026-12-30;
-  before that nothing was). An answer past the size limit is not asked again.
+  before that nothing was). If what came of a write's answer is one complete JSON value
+  that the model reads, the call succeeds: the data is whole and only the end of the
+  transfer is missing (agreed with go-monobank-sdk, 2026-12-30). A bare number, `true` or
+  `null` does not count, as it does not show its end. An answer past the size limit is not
+  asked again; to a write its error says that the operation may have been done.
 - A success to a write whose body is lost must not look like an ordinary failure to a retry
   loop around the SDK: its text names the status and says that the operation may have been
   done, and `is_timeout()` is false for it even when the time ran out. A write here is any
@@ -2063,7 +2067,7 @@ Reports from monobank's developer chat (#71), separate from the API contracts:
 |---|---|
 | Network / TLS | `Error::Transport`. Every method can retry a failed connection before sending. Timeouts and other failures before an answer require a request that is safe to repeat. |
 | An error answer's body breaks off or times out | Judged by its status, as a whole one: `Error::Api` with what was read, retried if a whole one would be. Not reported as undocumented; a 403 is an edge block only if what came is a page. |
-| A success's body breaks off or times out | A call that needs no body succeeds. Else `Error::Transport` with `is_body()`; a read (GET, HEAD) is retried first, a write never. For a write the text says that the operation may have been done, and `is_timeout()` is false. |
+| A success's body breaks off or times out | A call that needs no body succeeds, and so does a write whose answer came as one complete JSON value before the break. Else `Error::Transport` with `is_body()`; a read (GET, HEAD) is retried first, a write never. For a write the text says that the operation may have been done, and `is_timeout()` is false. |
 | An environment that names a SOCKS proxy | The blocking client: `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent. |
 | A token that is blank or has whitespace at an end | `Error::InvalidRequest` from `build`, or from the first call of a client made with `new`; nothing sent (the bank answers 403 with no hint). |
 | 429 | Retried with backoff if allowed, after the client's rate limiter if it has one; else `ApiError` with `retry_after`. |

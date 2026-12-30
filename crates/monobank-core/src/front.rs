@@ -157,8 +157,9 @@ pub(crate) enum BodyEnd {
 #[derive(Debug)]
 pub(crate) enum Verdict {
     /// An expected status with the whole body, or a call that does not need it: the
-    /// call's step reads it.
-    Expected,
+    /// call's step reads it. With an error, the end of a write's answer was lost after
+    /// one complete JSON value: the error stands if the step cannot read that value.
+    Expected(Option<Error>),
     /// An expected status whose body the call needs, and the body broke off. `repeat`
     /// for a read, which a second request cannot do twice; never for a write, whatever
     /// its key: the bank handled it.
@@ -203,12 +204,15 @@ pub(crate) fn judge(
                 // Not `is_replay_safe`: a key makes the SDK's own repeat safe, but a loop
                 // around the SDK may make a new key.
                 let write = !matches!(request.retry_class(), RetryClass::Safe);
-                Verdict::Broken {
-                    error: Error::Transport(error.after_status(status, write)),
-                    repeat: !write && [Method::GET, Method::HEAD].contains(request.method()),
+                let error = Error::Transport(error.after_status(status, write));
+                let repeat = !write && [Method::GET, Method::HEAD].contains(request.method());
+                if !repeat && is_complete_json(body) {
+                    Verdict::Expected(Some(error))
+                } else {
+                    Verdict::Broken { error, repeat }
                 }
             }
-            BodyEnd::Broken(_) | BodyEnd::Whole => Verdict::Expected,
+            BodyEnd::Broken(_) | BodyEnd::Whole => Verdict::Expected(None),
         };
     }
     // An error body cut at the limit is not parsed for a message (`ApiError` skips any
@@ -230,6 +234,23 @@ pub(crate) fn judge(
             error,
             whole: matches!(end, BodyEnd::Whole),
         }
+    }
+}
+
+/// Whether `body` is one JSON value that shows its own end. A number does not (`12` may be
+/// the start of `123`), so only an object, an array or a string counts.
+fn is_complete_json(body: &[u8]) -> bool {
+    matches!(body.trim_ascii_start().first(), Some(b'{' | b'[' | b'"'))
+        && serde_json::from_slice::<serde::de::IgnoredAny>(body).is_ok()
+}
+
+/// The error of a call whose step returned `error`, `lost` being [`Verdict::Expected`]'s.
+/// Only an answer the step could not read is unknown: a refusal it read (some APIs send
+/// one with a 200) is what the bank said.
+pub(crate) fn unread(error: Error, lost: Option<Error>) -> Error {
+    match (error, lost) {
+        (Error::Decode(_), Some(lost)) => lost,
+        (error, _) => error,
     }
 }
 
@@ -756,7 +777,7 @@ mod tests {
                 BodyEnd::Whole,
                 now()
             ),
-            Verdict::Expected
+            Verdict::Expected(None)
         ));
         assert!(matches!(
             judge(
@@ -781,7 +802,7 @@ mod tests {
                 BodyEnd::Whole,
                 now()
             ),
-            Verdict::Expected
+            Verdict::Expected(None)
         ));
         // 200 is not expected by this request: an error, not a success.
         assert!(matches!(
@@ -939,7 +960,10 @@ mod tests {
                 Verdict::Failed { whole: false, .. }
             ));
         }
-        assert!(matches!(judged(false, StatusCode::OK), Verdict::Expected));
+        assert!(matches!(
+            judged(false, StatusCode::OK),
+            Verdict::Expected(None)
+        ));
         assert!(matches!(
             judged(true, StatusCode::OK),
             Verdict::Broken {

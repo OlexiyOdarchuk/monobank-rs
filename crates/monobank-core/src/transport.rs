@@ -16,7 +16,8 @@ use crate::error::{Error, Result};
 use crate::front::{
     BodyEnd, CONNECT_TIMEOUT, Deferred, REQUEST_TIMEOUT, Verdict, announced_too_large,
     broken_answer, check_max_response_size, check_proxy_url, checked_base_url, is_loopback, judge,
-    request_headers, request_span, request_url, transport_failure, url_origin, user_agent_value,
+    request_headers, request_span, request_url, transport_failure, unread, url_origin,
+    user_agent_value,
 };
 use crate::limit::{RateLimitContext, RateLimiter};
 use crate::report;
@@ -180,7 +181,7 @@ impl Transport {
     ) -> Result<ApiResponse<T>> {
         request.set_default_max_body(self.inner.max_response_size);
         let span = request_span(&request);
-        let (response, attempt) = self
+        let (response, attempt, lost) = self
             .send_attempts(&request, true, auth, &span)
             .instrument(span.clone())
             .await?;
@@ -191,6 +192,7 @@ impl Transport {
             attempt,
             |answer: &Answer<'_>, _| decode_json::<T>(method, route, answer),
             Some(report::ModelCheck::of::<T>()),
+            lost,
         )?;
         Ok(ApiResponse {
             status: response.status,
@@ -212,15 +214,17 @@ impl Transport {
         let (mut request, parse, model) = call.into_parts();
         request.set_default_max_body(self.inner.max_response_size);
         let span = request_span(&request);
-        let (response, attempt) = self
+        let (response, attempt, lost) = self
             .send_attempts(&request, needs_body, auth, &span)
             .instrument(span.clone())
             .await?;
-        self.decode(&request, &response, attempt, parse, model)
+        self.decode(&request, &response, attempt, parse, model, lost)
     }
 
     /// Reads an answer with an expected status with `parse`, and reports what the
-    /// model `model` does not read (`crate::report`).
+    /// model `model` does not read (`crate::report`). `lost` is the error of an answer
+    /// whose end was lost ([`Verdict::Expected`]): [`unread`] says when it is
+    /// returned, and nothing is reported.
     fn decode<T>(
         &self,
         request: &ApiRequest,
@@ -228,6 +232,7 @@ impl Transport {
         attempt: u32,
         parse: impl FnOnce(&Answer<'_>, Option<jiff::Timestamp>) -> Result<T>,
         model: Option<report::ModelCheck>,
+        lost: Option<Error>,
     ) -> Result<T> {
         let headers = Headers::from(&response.headers);
         let answer = Answer::new(StatusCode::from(response.status), &headers, &response.body);
@@ -235,6 +240,9 @@ impl Transport {
         let decoded = parse(&answer, Some(jiff::Timestamp::now()));
         let unknown = watch.saw_unknown();
         drop(watch);
+        if let Some(lost) = lost {
+            return decoded.map_err(|error| unread(error, Some(lost)));
+        }
         // A step that returns another error than `Decode` made something else of the body
         // (an error the bank sends with a 200, an answer it documents for another call):
         // the model is not what to compare it with.
@@ -308,7 +316,11 @@ impl Transport {
         self.send_attempts(&request, true, auth, &span)
             .instrument(span.clone())
             .await
-            .map(|(response, _)| response)
+            .and_then(|(response, _, lost)| match lost {
+                // Nothing here reads the body, so nothing can say that it is whole.
+                Some(lost) => Err(lost),
+                None => Ok(response),
+            })
     }
 
     /// Sends the attempts; the answer comes with the number of the attempt it answered.
@@ -318,7 +330,7 @@ impl Transport {
         needs_body: bool,
         auth: &dyn Authorizer,
         span: &tracing::Span,
-    ) -> Result<(ApiResponse<Bytes>, u32)> {
+    ) -> Result<(ApiResponse<Bytes>, u32, Option<Error>)> {
         let inner = &*self.inner;
         let base_url = inner.base_url.as_ref().map_err(Deferred::to_error)?;
         let url = request_url(base_url, request)?;
@@ -402,13 +414,14 @@ impl Transport {
                 Some(jiff::Timestamp::now()),
             );
             match verdict {
-                Verdict::Expected => Attempt::Done(Ok((
+                Verdict::Expected(lost) => Attempt::Done(Ok((
                     ApiResponse {
                         status: http_status,
                         headers: response_headers,
                         body,
                     },
                     attempt,
+                    lost,
                 ))),
                 Verdict::TooLarge(error) => Attempt::Done(Err(error)),
                 Verdict::Broken { error, repeat } => broken_answer(error, repeat),

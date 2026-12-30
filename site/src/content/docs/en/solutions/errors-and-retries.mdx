@@ -71,6 +71,9 @@ error, with the details (an OS error, a TLS alert), is its `source()`, for logs.
 The SDK repeats a read (`GET`) whose answer broke off by the usual rule, and never a call
 that changes something: the bank has handled it.
 
+If a complete JSON answer came before the break, a call that changes something succeeds:
+only the end of the transfer is missing.
+
 An error status is `Error::Api` even when its body broke off, and a call that returns
 nothing succeeds without the body.
 

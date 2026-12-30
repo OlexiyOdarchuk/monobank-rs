@@ -115,7 +115,9 @@ impl TransportError {
     /// names the status.
     ///
     /// An error status whose body was lost is [`Error::Api`](crate::Error::Api), and a
-    /// call that returns nothing succeeds without the body.
+    /// call that returns nothing succeeds without the body. So does a call that changes
+    /// something if what came is a complete JSON answer, with only the end of the transfer
+    /// missing.
     #[must_use]
     pub fn is_body(&self) -> bool {
         self.kind.body

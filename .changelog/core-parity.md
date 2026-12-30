@@ -3,7 +3,8 @@
   and a call that returns nothing succeeds. New `Call::empty` makes such a call.
 - **Changed behaviour:** when a call that changes something was answered with success and the
   body was lost, `TransportError::is_timeout()` is false, and the error's text names the
-  status and says that the operation may have been done.
+  status and says that the operation may have been done. If what came is a complete JSON
+  answer, the call succeeds. The text of `ResponseTooLarge` says the same for such a call.
 - **Changed behaviour:** a read (`GET`, `HEAD`) whose answer broke off is repeated by the
   usual rule. A call that changes something never is.
 - New `max_response_size(bytes)` on the builder of every client: the largest successful
