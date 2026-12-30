@@ -845,8 +845,10 @@ is the ready Laravel for Rust package (`plans/laravel.md`): a `MonobankServicePr
 that reads a `#[derive(Section)]` config from `MONOBANK_*` variables (one per
 credential, no fallback between them; secrets parse into `Secret` through its
 infallible `FromStr`), registers each API's client as a singleton only when all its
-variables are set, maps `monobank::Error` to 502, and fails the app's boot (no network)
-on a blank credential, half of the installment pair, half of the Open Banking config, an
+variables are set, puts the optional `MONOBANK_USER_AGENT` (#383; never taken from
+`APP_NAME`) into every client it makes with `user_agent`, maps `monobank::Error` to 502,
+and fails the app's boot (no network) on a `MONOBANK_USER_AGENT` the builders would
+refuse, a blank credential, half of the installment pair, half of the Open Banking config, an
 Open Banking environment that is neither `production` nor `stage`,
 `MONOBANK_ACQUIRING_TOKEN` and `MONOBANK_ACQUIRING_TEST_TOKEN` both set, or
 `MONOBANK_ACQUIRING_TOKEN` equal to `MONOBANK_PERSONAL_TOKEN` (a test token in the
